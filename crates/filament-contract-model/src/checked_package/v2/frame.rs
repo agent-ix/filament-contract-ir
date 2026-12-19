@@ -48,7 +48,7 @@ use super::PackageReadStage;
 use super::{
     BodyTerm, CheckedFieldScope, CheckedFrameModification, CheckedNodeKind, CheckedScopedDeletion,
     CheckedTerm, FrameEntryKind, ModelForm, RawSemanticNodeV2 as CheckedSemanticNodeV2,
-    RelationForm, TermNode, WorkMeter,
+    ReadContext, RelationForm, TermNode,
 };
 use crate::checked_package::common::{Trail, ValidationFailure};
 use crate::checked_package::shared::CheckedOperandEntry;
@@ -133,11 +133,11 @@ impl FrameBody {
     #[cfg(test)]
     pub(super) fn into_checked_term(
         self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<CheckedTerm, ValidationFailure> {
-        let mut modifies = meter.vec(self.modifies.len())?;
+        let mut modifies = cx.vec(self.modifies.len())?;
         for entry in self.modifies {
-            meter.push(
+            cx.push(
                 &mut modifies,
                 match entry {
                     ModifiesEntry::Relationship { declaration } => {
@@ -158,9 +158,9 @@ impl FrameBody {
                 },
             )?;
         }
-        let mut deletes_scoped = meter.vec(self.deletes_scoped.len())?;
+        let mut deletes_scoped = cx.vec(self.deletes_scoped.len())?;
         for entry in self.deletes_scoped {
-            meter.push(
+            cx.push(
                 &mut deletes_scoped,
                 match entry {
                     DeletesScopedEntry::Receiver => CheckedScopedDeletion::Receiver,
@@ -178,17 +178,17 @@ impl FrameBody {
         })
     }
 
-    /// Copies the retained typed representation using the same caller meter.
+    /// Copies the retained typed representation using the same caller's read context.
     pub(super) fn checked_term(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<CheckedTerm, ValidationFailure> {
-        let mut modifies = meter.vec(self.modifies.len())?;
+        let mut modifies = cx.vec(self.modifies.len())?;
         for entry in &self.modifies {
             modifies.push(match entry {
                 ModifiesEntry::Relationship { declaration } => {
                     CheckedFrameModification::Relationship {
-                        declaration: meter.clone_id(declaration)?,
+                        declaration: cx.clone_id(declaration)?,
                     }
                 }
                 ModifiesEntry::Field {
@@ -196,8 +196,8 @@ impl FrameBody {
                     name,
                     scope,
                 } => CheckedFrameModification::Field {
-                    declaration: meter.clone_id(declaration)?,
-                    name: meter.boxed_str(name)?,
+                    declaration: cx.clone_id(declaration)?,
+                    name: cx.boxed_str(name)?,
                     scope: match scope {
                         FieldScope::EveryObject => CheckedFieldScope::EveryObject,
                         FieldScope::Receiver => CheckedFieldScope::Receiver,
@@ -205,20 +205,20 @@ impl FrameBody {
                 },
             });
         }
-        let mut creates = meter.vec(self.creates.len())?;
+        let mut creates = cx.vec(self.creates.len())?;
         for id in &self.creates {
-            creates.push(meter.clone_id(id)?);
+            creates.push(cx.clone_id(id)?);
         }
-        let mut deletes = meter.vec(self.deletes.len())?;
+        let mut deletes = cx.vec(self.deletes.len())?;
         for id in &self.deletes {
-            deletes.push(meter.clone_id(id)?);
+            deletes.push(cx.clone_id(id)?);
         }
-        let mut deletes_scoped = meter.vec(self.deletes_scoped.len())?;
+        let mut deletes_scoped = cx.vec(self.deletes_scoped.len())?;
         for entry in &self.deletes_scoped {
             deletes_scoped.push(match entry {
                 DeletesScopedEntry::Receiver => CheckedScopedDeletion::Receiver,
                 DeletesScopedEntry::Parameter { name } => CheckedScopedDeletion::Parameter {
-                    name: meter.boxed_str(name)?,
+                    name: cx.boxed_str(name)?,
                 },
             });
         }
@@ -236,7 +236,7 @@ impl FrameBody {
 pub(super) fn read_frame_body(
     body: TermNode<'_>,
     row: &[CheckedOperandEntry],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: &Trail<'_>,
 ) -> Result<(FrameBody, u64), ValidationFailure> {
     let invalid = |position: &Trail<'_>| {
@@ -262,24 +262,24 @@ pub(super) fn read_frame_body(
         };
     let modifies_at = at.key("modifies");
     let modifies_items = entries("modifies")?;
-    let mut modifies = meter.vec(modifies_items.len())?;
+    let mut modifies = cx.vec(modifies_items.len())?;
     for (index, entry) in modifies_items.enumerate() {
-        let parsed = read_modifies_entry(entry, row, meter, &modifies_at.index(index))?;
-        meter.push(&mut modifies, parsed)?;
+        let parsed = read_modifies_entry(entry, row, cx, &modifies_at.index(index))?;
+        cx.push(&mut modifies, parsed)?;
     }
     reject_repeat(&modifies, &modifies_at)?;
     let creates_at = at.key("creates");
-    let creates = read_node_keys(entries("creates")?, row, meter, &creates_at)?;
+    let creates = read_node_keys(entries("creates")?, row, cx, &creates_at)?;
     reject_repeat(&creates, &creates_at)?;
     let deletes_at = at.key("deletes");
-    let deletes = read_node_keys(entries("deletes")?, row, meter, &deletes_at)?;
+    let deletes = read_node_keys(entries("deletes")?, row, cx, &deletes_at)?;
     reject_repeat(&deletes, &deletes_at)?;
     let deletes_scoped_at = at.key("deletes_scoped");
     let deletes_items = entries("deletes_scoped")?;
-    let mut deletes_scoped = meter.vec(deletes_items.len())?;
+    let mut deletes_scoped = cx.vec(deletes_items.len())?;
     for (index, entry) in deletes_items.enumerate() {
-        let parsed = read_deletes_scoped_entry(entry, meter, &deletes_scoped_at.index(index))?;
-        meter.push(&mut deletes_scoped, parsed)?;
+        let parsed = read_deletes_scoped_entry(entry, cx, &deletes_scoped_at.index(index))?;
+        cx.push(&mut deletes_scoped, parsed)?;
     }
     reject_repeat(&deletes_scoped, &deletes_scoped_at)?;
     let count = |len: usize| u64::try_from(len).unwrap_or(u64::MAX);
@@ -318,10 +318,10 @@ fn reject_repeat<T: Ord>(entries: &[T], at: &Trail<'_>) -> Result<(), Validation
 fn read_node_key(
     value: TermNode<'_>,
     row: &[CheckedOperandEntry],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: &Trail<'_>,
 ) -> Result<CheckedNodeId, ValidationFailure> {
-    meter.read_id(value, row)?.valid().ok_or_else(|| {
+    cx.read_id(value, row)?.valid().ok_or_else(|| {
         ValidationFailure::refused(
             CheckedPackageRefusalCode::InvalidSemanticGraph,
             at.pointer(),
@@ -332,14 +332,14 @@ fn read_node_key(
 fn read_node_keys(
     values: crate::checked_package::v2::TermItems<'_>,
     row: &[CheckedOperandEntry],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: &Trail<'_>,
 ) -> Result<Vec<CheckedNodeId>, ValidationFailure> {
     let count = values.len();
-    let mut keys = meter.vec(count)?;
+    let mut keys = cx.vec(count)?;
     for (index, value) in values.enumerate() {
-        let key = read_node_key(value, row, meter, &at.index(index))?;
-        meter.push(&mut keys, key)?;
+        let key = read_node_key(value, row, cx, &at.index(index))?;
+        cx.push(&mut keys, key)?;
     }
     Ok(keys)
 }
@@ -349,7 +349,7 @@ fn read_node_keys(
 fn read_modifies_entry(
     entry: TermNode<'_>,
     row: &[CheckedOperandEntry],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: &Trail<'_>,
 ) -> Result<ModifiesEntry, ValidationFailure> {
     let invalid = || {
@@ -373,12 +373,7 @@ fn read_modifies_entry(
     if !entry.exact_members(members) {
         return Err(invalid());
     }
-    let declaration = read_node_key(
-        entry.get("declaration").ok_or_else(invalid)?,
-        row,
-        meter,
-        at,
-    )?;
+    let declaration = read_node_key(entry.get("declaration").ok_or_else(invalid)?, row, cx, at)?;
     Ok(match kind {
         FrameEntryKind::Relationship => ModifiesEntry::Relationship { declaration },
         FrameEntryKind::Field => {
@@ -394,7 +389,7 @@ fn read_modifies_entry(
                 .ok_or_else(invalid)?;
             ModifiesEntry::Field {
                 declaration,
-                name: meter.boxed_str(name)?,
+                name: cx.boxed_str(name)?,
                 scope,
             }
         }
@@ -404,7 +399,7 @@ fn read_modifies_entry(
 /// One closed scoped-deletion entry at `at`.
 fn read_deletes_scoped_entry(
     entry: TermNode<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: &Trail<'_>,
 ) -> Result<DeletesScopedEntry, ValidationFailure> {
     let invalid = || {
@@ -425,7 +420,7 @@ fn read_deletes_scoped_entry(
                 .filter(|name| is_identifier(name))
                 .ok_or_else(invalid)?;
             Ok(DeletesScopedEntry::Parameter {
-                name: meter.boxed_str(name)?,
+                name: cx.boxed_str(name)?,
             })
         }
         _ => Err(invalid()),
@@ -565,7 +560,7 @@ pub(super) fn validate_frame_semantics(
     kinds: &[CheckedNodeKind],
     index: &GraphIndex<'_>,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let graph = StepGraph {
         nodes,
@@ -579,7 +574,7 @@ pub(super) fn validate_frame_semantics(
         let Some(node) = nodes.get(*position) else {
             continue;
         };
-        if let Some(failure) = frame_defect(node_id, node, *position, body, &graph, meter)? {
+        if let Some(failure) = frame_defect(node_id, node, *position, body, &graph, cx)? {
             return Err(failure);
         }
     }
@@ -593,7 +588,7 @@ fn frame_defect(
     frame_position: usize,
     body: &FrameBody,
     graph: &StepGraph<'_, '_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
     let mut defect = None;
     let receiver_scoped = matches!(
@@ -633,7 +628,7 @@ fn frame_defect(
             Ok((node, kind)) => match entry {
                 ModifiesEntry::Relationship { .. } => None,
                 ModifiesEntry::Field { name, scope, .. } => {
-                    match resolve_field(node, kind, name, graph, meter)? {
+                    match resolve_field(node, kind, name, graph, cx)? {
                         Some(refusal) => Some(refusal),
                         None if receiver_scoped && *scope == FieldScope::Receiver => {
                             Some(ModelRefusal::malformed())
@@ -692,7 +687,7 @@ fn frame_defect(
             Some(entry) => at.key("body").key(defect.position.wire_key()).index(entry),
         };
         return Ok(Some(stage_storage::refuse(
-            meter,
+            cx,
             &Site::new(PackageReadStage::Graph, frame_position, "state", path),
             Refusal::new(defect.refusal.code, path)
                 .because(defect.refusal.cause)
@@ -710,16 +705,17 @@ fn frame_defect(
         .iter()
         .filter(|entry| matches!(entry, ModifiesEntry::Field { .. }))
         .count();
-    let mut scopes: Vec<(&CheckedNodeId, &str, FieldScope, usize)> = stage_storage::vec(
-        meter,
-        &Site::new(
-            PackageReadStage::Graph,
-            frame_position,
-            "state",
-            modifies_at,
-        ),
-        field_count,
-    )?;
+    let mut scopes: stage_storage::ScratchVec<(&CheckedNodeId, &str, FieldScope, usize)> =
+        stage_storage::scratch_vec(
+            cx,
+            &Site::new(
+                PackageReadStage::Graph,
+                frame_position,
+                "state",
+                modifies_at,
+            ),
+            field_count,
+        )?;
     for (entry_index, entry) in body.modifies.iter().enumerate() {
         if let ModifiesEntry::Field {
             declaration,
@@ -748,7 +744,7 @@ fn frame_defect(
     if let Some((declaration, receiver_index)) = conflict {
         let path = modifies_at.index(receiver_index);
         return Ok(Some(stage_storage::refuse(
-            meter,
+            cx,
             &Site::new(PackageReadStage::Graph, frame_position, "state", path),
             Refusal::new(CheckedPackageRefusalCode::InvalidModelBinding, path)
                 .because(CheckedPackageRefusalCause::ConflictingBinding)
@@ -773,7 +769,7 @@ fn frame_defect(
             .index(frame_position)
             .key("body");
         Ok(Some(stage_storage::refuse(
-            meter,
+            cx,
             &Site::new(PackageReadStage::Graph, frame_position, "state", path),
             Refusal::new(CheckedPackageRefusalCode::InvalidSemanticGraph, path).at_node(frame_id),
         )))
@@ -789,7 +785,7 @@ fn resolve_field(
     kind: CheckedNodeKind,
     name: &str,
     graph: &StepGraph<'_, '_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<ModelRefusal>, ValidationFailure> {
     if (kind == CheckedNodeKind::Model(ModelForm::RecordValueType)
         && !matches!(
@@ -805,7 +801,7 @@ fn resolve_field(
     Ok(
         match graph
             .owners
-            .resolve_member(declaring, MemberKind::Field, name, meter)?
+            .resolve_member(declaring, MemberKind::Field, name, cx)?
         {
             Ok(_) => None,
             Err(refusal) if refusal == ModelRefusal::ineligible() => {
@@ -881,6 +877,7 @@ mod tests {
 mod document_storage_tests {
     use super::super::{CheckedJson, NativeJoinBudget};
     use super::*;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use ix_trace_rs::trace;
     use serde_json::json;
 
@@ -891,31 +888,26 @@ mod document_storage_tests {
 
     #[trace("TC-472", "FR-038-AC-504", "FR-038-AC-511")]
     #[test]
-    fn frame_document_and_retained_term_pay_exact_blocks_before_allocation() {
+    fn frame_document_and_retained_term_reserve_live_blocks_before_allocation() {
         let body = document();
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-            let mut result = None;
-            let measured = allocation_counter::measure(|| {
-                let mut meter = WorkMeter::over(&mut budget);
-                meter.at_node(7, "state");
-                result = Some(
-                    read_frame_body(
-                        TermNode::of(&body),
-                        &[crate::CheckedOperandEntry::Node(42)],
-                        &mut meter,
-                        &Trail::Base(&[]),
-                    )
-                    .and_then(|(frame, work)| {
-                        frame
-                            .checked_term(&mut meter)
-                            .map(|term| (frame, term, work))
-                    }),
-                );
-            });
-            (result.unwrap(), measured.bytes_total, budget)
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let result = {
+                let mut cx = ReadContext::over(&mut budget);
+                cx.at_node(7, "state");
+                read_frame_body(
+                    TermNode::of(&body),
+                    &[crate::CheckedOperandEntry::Node(42)],
+                    &mut cx,
+                    &Trail::Base(&[]),
+                )
+                .and_then(|(frame, work)| {
+                    frame.checked_term(&mut cx).map(|term| (frame, term, work))
+                })
+            };
+            (result, budget)
         };
-        let (result, allocated, budget) = run(u64::MAX);
+        let (result, budget) = run(u64::MAX);
         let (frame, term, work) = result.unwrap();
         assert_eq!(work, 4);
         assert_eq!(
@@ -925,54 +917,60 @@ mod document_storage_tests {
         assert_eq!(
             term,
             frame
-                .into_checked_term(&mut WorkMeter::new(u64::MAX))
+                .into_checked_term(&mut ReadContext::new(u64::MAX))
                 .unwrap()
         );
-        let required = budget.read_storage_consumed();
-        assert_eq!(allocated, required);
-        assert!(run(required).0.is_ok());
-        assert!(matches!(
-            run(required - 1).0,
-            Err(ValidationFailure::Budget(_))
-        ));
-        assert_eq!(run(0).1, 0);
+        assert!(
+            budget.storage().live() > 0,
+            "the retained frame holds live storage"
+        );
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0);
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
+        assert!(needed > 0);
+        assert!(run(needed).0.is_ok());
+        let (short, budget) = run(needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
+        let storage = budget.storage().clone();
+        drop(short);
+        drop(budget);
+        assert_eq!(storage.live(), 0);
+        assert!(run(0).0.as_ref().is_err_and(is_storage_failure));
     }
 
     #[trace("TC-472", "FR-038-AC-504", "FR-038-AC-511")]
     #[test]
-    fn borrowed_frame_copy_keeps_its_source_and_stops_before_unpaid_storage() {
+    fn borrowed_frame_copy_keeps_its_source_and_stops_before_unreserved_storage() {
         let body = document();
         let (frame, _) = read_frame_body(
             TermNode::of(&body),
             &[crate::CheckedOperandEntry::Node(42)],
-            &mut WorkMeter::new(u64::MAX),
+            &mut ReadContext::new(u64::MAX),
             &Trail::Base(&[]),
         )
         .unwrap();
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-            let mut result = None;
-            let measured = allocation_counter::measure(|| {
-                let mut meter = WorkMeter::over(&mut budget);
-                meter.at_node(7, "state");
-                result = Some(frame.checked_term(&mut meter));
-            });
-            (result.unwrap(), measured.bytes_total, budget)
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let result = {
+                let mut cx = ReadContext::over(&mut budget);
+                cx.at_node(7, "state");
+                frame.checked_term(&mut cx)
+            };
+            (result, budget)
         };
-        let (result, allocated, budget) = run(u64::MAX);
+        let (result, budget) = run(u64::MAX);
         let expected = result.unwrap();
-        let required = budget.read_storage_consumed();
-        assert!(required > 0);
-        assert_eq!(allocated, required);
-        assert_eq!(run(required).0.unwrap(), expected);
-        let (result, allocated, budget) = run(required - 1);
-        assert!(matches!(result, Err(ValidationFailure::Budget(_))));
-        assert_eq!(allocated, budget.read_storage_consumed());
-        assert_eq!(
-            budget.first_unpaid_read_storage(),
-            Some("argument".len() as u128)
-        );
-        let locus = budget.first_unpaid_locus().unwrap();
+        assert!(budget.storage().live() > 0, "the copy holds live storage");
+        drop(budget);
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
+        assert!(needed > 0);
+        assert_eq!(run(needed).0.unwrap(), expected);
+        let (result, budget) = run(needed - 1);
+        assert!(result.as_ref().is_err_and(is_storage_failure), "{result:?}");
+        let locus = budget.denial_locus().unwrap();
         assert_eq!(
             locus.source,
             super::super::NativeJoinLocusSource::PackageRead(
@@ -981,6 +979,10 @@ mod document_storage_tests {
             )
         );
         assert_eq!(locus.form, "state");
+        let storage = budget.storage().clone();
+        drop(result);
+        drop(budget);
+        assert_eq!(storage.live(), 0);
         assert_eq!(run(u64::MAX).0.unwrap(), expected);
     }
 
@@ -1061,13 +1063,13 @@ mod document_storage_tests {
         (nodes, kinds, bodies)
     }
 
-    fn measured_semantics(
+    fn bounded_semantics(
         nodes: &[CheckedSemanticNodeV2],
         kinds: &[CheckedNodeKind],
         bodies: &[(usize, FrameBody)],
         limit: u64,
-    ) -> (Result<(), ValidationFailure>, u64, NativeJoinBudget) {
-        let mut setup = WorkMeter::new(u64::MAX);
+    ) -> (Result<(), ValidationFailure>, NativeJoinBudget) {
+        let mut setup = ReadContext::new(u64::MAX);
         let index = GraphIndex::build(nodes.iter().map(|node| &node.node_id), &mut setup).unwrap();
         let owners = ModelOwners::build(
             &[],
@@ -1080,52 +1082,56 @@ mod document_storage_tests {
             .iter()
             .map(|(position, body)| (&nodes[*position].node_id, *position, body.clone()))
             .collect();
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-        let mut result = None;
-        let measured = allocation_counter::measure(|| {
-            let mut meter = WorkMeter::over(&mut budget);
-            meter.at_node(7, "relation");
-            result = Some(validate_frame_semantics(
-                frames, nodes, kinds, &index, &owners, &mut meter,
-            ));
-        });
-        (result.unwrap(), measured.bytes_total, budget)
+        let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+        let result = {
+            let mut cx = ReadContext::over(&mut budget);
+            cx.at_node(7, "relation");
+            validate_frame_semantics(frames, nodes, kinds, &index, &owners, &mut cx)
+        };
+        (result, budget)
     }
 
     #[trace("TC-472", "FR-038-AC-504", "FR-038-AC-511", "FR-038-AC-513")]
     #[test]
-    fn nonempty_frame_semantics_pay_each_scope_table_at_its_own_node() {
+    fn nonempty_frame_semantics_reserve_each_scope_table_at_its_own_node() {
         let (nodes, kinds, bodies) = semantic_fixture();
-        let (result, allocated, budget) = measured_semantics(&nodes, &kinds, &bodies, u64::MAX);
+        let (result, budget) = bounded_semantics(&nodes, &kinds, &bodies, u64::MAX);
         assert!(result.is_ok(), "{result:?}");
-        let required = budget.read_storage_consumed();
-        assert_eq!(allocated, required);
-        assert_eq!(
-            required as usize,
-            3 * std::mem::size_of::<(&CheckedNodeId, &str, FieldScope, usize)>()
-        );
-        assert!(measured_semantics(&nodes, &kinds, &bodies, required)
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0, "the scope tables are released");
+        // The larger frame at node 15 sets the live peak; alone, the frame at
+        // node 71 is denied at its own node.
+        for (frames, node) in [(&bodies[..], 15), (&bodies[1..], 71)] {
+            let needed = smallest_unstopped(|limit| {
+                bounded_semantics(&nodes, &kinds, frames, limit)
+                    .0
+                    .as_ref()
+                    .is_err_and(is_storage_failure)
+            });
+            assert!(needed > 0);
+            assert!(bounded_semantics(&nodes, &kinds, frames, needed).0.is_ok());
+            let (result, budget) = bounded_semantics(&nodes, &kinds, frames, needed - 1);
+            assert!(result.as_ref().is_err_and(is_storage_failure), "{result:?}");
+            let locus = budget.denial_locus().unwrap();
+            assert_eq!(
+                locus.source,
+                super::super::NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, node)
+            );
+            assert_eq!(locus.form, "state");
+            let storage = budget.storage().clone();
+            drop(budget);
+            assert_eq!(storage.live(), 0);
+        }
+        assert!(bounded_semantics(&nodes, &kinds, &bodies, 0)
             .0
-            .is_ok());
-        let (result, allocated, budget) = measured_semantics(&nodes, &kinds, &bodies, required - 1);
-        assert!(matches!(result, Err(ValidationFailure::Budget(_))));
-        assert_eq!(allocated, budget.read_storage_consumed());
-        let locus = budget.first_unpaid_locus().unwrap();
-        assert_eq!(
-            locus.source,
-            super::super::NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 71)
-        );
-        assert_eq!(locus.form, "state");
-        assert_eq!(
-            budget.first_unpaid_read_storage(),
-            Some(std::mem::size_of::<(&CheckedNodeId, &str, FieldScope, usize)>() as u128)
-        );
-        assert_eq!(measured_semantics(&nodes, &kinds, &bodies, 0).1, 0);
+            .as_ref()
+            .is_err_and(is_storage_failure));
     }
 
     #[trace("TC-472", "FR-038-AC-504", "FR-038-AC-511", "TC-053", "TC-056")]
     #[test]
-    fn frame_meaning_precedes_scope_conflicts_and_pays_only_the_selected_diagnostic() {
+    fn frame_meaning_precedes_scope_conflicts_and_reserves_only_the_selected_diagnostic() {
         let (nodes, kinds, mut bodies) = semantic_fixture();
         bodies[0].1.modifies.push(ModifiesEntry::Field {
             declaration: semantic_id(0),
@@ -1133,7 +1139,7 @@ mod document_storage_tests {
             scope: FieldScope::Receiver,
         });
         bodies[0].1.creates = vec![semantic_id(999)];
-        let (result, allocated, budget) = measured_semantics(&nodes, &kinds, &bodies, u64::MAX);
+        let (result, budget) = bounded_semantics(&nodes, &kinds, &bodies, u64::MAX);
         let Err(ValidationFailure::Refused(refusal)) = result else {
             panic!("expected meaning refusal: {result:?}")
         };
@@ -1144,16 +1150,24 @@ mod document_storage_tests {
             "/semantic_graph/nodes/15/body/creates/0"
         );
         assert_eq!(refusal.locus.as_ref(), Some(&semantic_id(999)));
-        assert_eq!(allocated, budget.read_storage_consumed());
-        let required = budget.read_storage_consumed();
+        drop(budget);
+        let needed = smallest_unstopped(|limit| {
+            bounded_semantics(&nodes, &kinds, &bodies, limit)
+                .0
+                .as_ref()
+                .is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0);
         assert!(matches!(
-            measured_semantics(&nodes, &kinds, &bodies, required).0,
+            bounded_semantics(&nodes, &kinds, &bodies, needed).0,
             Err(ValidationFailure::Refused(_))
         ));
-        let (short, allocated, short_budget) =
-            measured_semantics(&nodes, &kinds, &bodies, required - 1);
-        assert!(matches!(short, Err(ValidationFailure::Budget(_))));
-        assert_eq!(allocated, short_budget.read_storage_consumed());
+        let (short, short_budget) = bounded_semantics(&nodes, &kinds, &bodies, needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
+        let storage = short_budget.storage().clone();
+        drop(short);
+        drop(short_budget);
+        assert_eq!(storage.live(), 0);
     }
 
     #[trace("TC-472", "FR-038-AC-504", "FR-038-AC-511", "TC-056")]
@@ -1173,7 +1187,7 @@ mod document_storage_tests {
             scope,
         })
         .collect();
-        let (result, allocated, budget) = measured_semantics(&nodes, &kinds, &bodies, u64::MAX);
+        let (result, budget) = bounded_semantics(&nodes, &kinds, &bodies, u64::MAX);
         let Err(ValidationFailure::Refused(refusal)) = result else {
             panic!("expected conflict refusal: {result:?}")
         };
@@ -1187,6 +1201,8 @@ mod document_storage_tests {
             "/semantic_graph/nodes/15/body/modifies/3"
         );
         assert_eq!(refusal.locus.as_ref(), Some(&semantic_id(0)));
-        assert_eq!(allocated, budget.read_storage_consumed());
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0);
     }
 }

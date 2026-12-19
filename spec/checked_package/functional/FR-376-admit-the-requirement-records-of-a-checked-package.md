@@ -69,10 +69,12 @@ and compare each value-validity record's terminal frame id with the
 independently derived chain for its application occurrence. Operation-contract records have no owner
 or path condition and SHALL NOT be assigned frames. A mismatch is refused; the
 reader SHALL NOT trust the emitter's table without this comparison. The
-reader SHALL charge the caller's reader budget before each FR-825 validation
+reader SHALL count one visit against the caller's visit limit before each FR-825 validation
 item.
-When the budget is exhausted, the reader SHALL return `incomplete` at the
-first uncharged member, with no partial package.
+When the visit limit is reached, the reader SHALL return `incomplete` at the
+first member whose visit is denied, with no partial package. Every retained
+requirement-record, frame and view allocation reserves its live bytes before
+allocation; a denied reservation returns the original `Stop` with no partial package.
 
 The reader SHALL compare a value-validity node's identity terminal frame id
 with its body binding and SHALL derive/validate the path-condition chain as
@@ -177,8 +179,8 @@ equal rows, frames and path-condition views in equal order.
 | --- | --- | --- |
 | FR-376-AC-1 | The reader admits TC-2053's packages of FR-825-AC-1 to AC-3. For AC-1, `requirement_items()` returns two `value-validity` rows keyed at the `+` node's expression occurrences 0 and 1; their records retain `f`, their separate bounds and conversions, roots `[x]` and no objects. The first record has no terminal frame; the second has the terminal id of the `g(x + 1)` guard frame, whose view yields that guard with holds true. `path_condition_frames()` returns the shared table and `path_condition(record)` returns a borrowed outermost-first view. `value_validity_records_of(f)` returns `[0, 1]` and the read for `g` is empty. AC-3's operation-contract row returns the `OperationContract` variant with the Boolean bound, invariant marker, operation, model-object references and populations equal to the source record; the temporal row has no record. The writer round trip and a package with graph nodes in another order yield equal rows, frames and views. An empty package returns empty rows, frames and owner indices. | Test (TC-488) |
 | FR-376-AC-2 | Each refusing mutation of FSpec FR-825-AC-4, AC-5 and AC-10, and each refusing package of FR-322-AC-473 (the two check-order packages and the `claim_names` row naming a record node), refuses with FR-825's or FR-322's exact code, cause and pointer, observed separately through the public reader, and none admits a partial package; an unknown `claim` form still refuses at `semantic_form`. | Test (TC-488) |
-| FR-376-AC-3 | The requirement-record step runs after `probabilistic_join::validate` and before `checked_term_data` validation: a package with a probabilistic defect and a record defect refuses at the probabilistic defect, and one with a record defect and a reversed probabilistic row refuses at the record defect. The reader charges each frame, record and owner-body node once; a budget one validation visit short returns `incomplete` at the first uncharged item and no partial package. An owner with multiple records is walked once. | Test (TC-488) |
-| FR-376-AC-4 | Admit a package with 1,000 value-validity records under a 1,000-deep nested guard body and 1,000 shared condition frames. The retained requirement-record, frame and view storage is at most 1,000 record entries plus 1,000 frame entries and O(1) indexes per entry (linear in records plus unique guards); the measured reader storage charge for those records is linear in the frame and record counts, and no record retains a 1,000-element guard vector. | Test, Analysis (TC-488) |
+| FR-376-AC-3 | The requirement-record step runs after `probabilistic_join::validate` and before `checked_term_data` validation: a package with a probabilistic defect and a record defect refuses at the probabilistic defect, and one with a record defect and a reversed probabilistic row refuses at the record defect. The reader counts each frame, record and owner-body node once; a visit limit one validation visit short returns `incomplete` at the first denied item and no partial package. An owner with multiple records is walked once. | Test (TC-488) |
+| FR-376-AC-4 | Admit a package with 1,000 value-validity records under a 1,000-deep nested guard body and 1,000 shared condition frames. The retained requirement-record, frame and view storage is at most 1,000 record entries plus 1,000 frame entries and O(1) indexes per entry (linear in records plus unique guards); the live bytes leased for those records are linear in the frame and record counts, and no record retains a 1,000-element guard vector. | Test, Analysis (TC-488) |
 
 ## Dependencies
 

@@ -3,9 +3,8 @@
 
 use crate::fixture_support::{canonical, evidence_for};
 use filament_contract_model::{
-    CheckedBodyLocationOrigin, CheckedBodyLocationReadError, CheckedKeyOrdinal,
-    CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageV2,
-    CheckedPackageV2ReadResult,
+    CheckedBodyLocationOrigin, CheckedKeyOrdinal, CheckedPackageEvidence, CheckedPackageLimit,
+    CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult,
 };
 use ix_trace_rs::trace;
 use serde::ser::{SerializeMap, SerializeSeq};
@@ -188,19 +187,39 @@ fn bl_d1_one_hundred_thousand_left_nested_applications_admit_at_the_reader() {
 }
 
 fn assert_lazy_paths(package: &CheckedPackageV2, count: usize, lets: bool) {
+    use filament_contract_model::CheckedBodyLocationCursorError as CursorError;
+    use filament_exact::{Bounds, CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass};
     let rows = &package.checked_term_data().unwrap().body_locations;
     let CheckedBodyLocationOrigin::FunctionBody { function, .. } = &rows[0].location.origin;
-    let bound = u64::try_from(count).unwrap() * 100 + 10_000;
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage_bound =
+        u64::try_from(package.resolved_graph().nodes.len() + rows.len()).unwrap() * 512 + 65_536;
+    let storage = StorageBudget::new(StorageClass::Workspace, storage_bound);
+    let run = |bounds: &Bounds, storage: &StorageBudget| -> Result<usize, CursorError<Stop>> {
+        let mut cursor = package.body_locations_with_native_budget(function, bounds, storage)?;
+        let mut seen = 0;
+        while cursor.next_location()?.is_some() {
+            seen += 1;
+        }
+        Ok(seen)
+    };
     // Cancel a partial read before measuring the independent full traversal.
     {
-        let mut cancelled = package.body_locations(function, bound).unwrap();
+        let mut cancelled = package
+            .body_locations_with_native_budget(function, &bounds, &storage)
+            .unwrap();
         assert!(cancelled.next_location().unwrap().is_some());
+        assert!(storage.live() > 0, "the partial read leases its blocks");
     }
-    let mut exact = 0;
+    assert_eq!(storage.live(), 0, "a dropped cursor returns its leases");
+    let mut peak = 0;
     let allocations = allocation_counter::measure(|| {
-        let mut cursor = package.body_locations(function, bound).unwrap();
+        let mut cursor = package
+            .body_locations_with_native_budget(function, &bounds, &storage)
+            .unwrap();
         let mut seen = 0;
         while let Some(location) = cursor.next_location().unwrap() {
+            peak = peak.max(storage.live());
             assert_eq!(location.path.len(), seen + usize::from(lets));
             if [0, count / 2, count - 1].contains(&seen) {
                 if lets {
@@ -218,10 +237,7 @@ fn assert_lazy_paths(package: &CheckedPackageV2, count: usize, lets: bool) {
             seen += 1;
         }
         assert_eq!(seen, count);
-        exact = cursor.work_consumed();
     });
-    let storage_bound =
-        u64::try_from(package.resolved_graph().nodes.len() + rows.len()).unwrap() * 512 + 65_536;
     assert!(
         allocations.bytes_max <= storage_bound,
         "lazy cursor storage is linear: {allocations:?}, bound {storage_bound}"
@@ -231,41 +247,51 @@ fn assert_lazy_paths(package: &CheckedPackageV2, count: usize, lets: bool) {
         "cursor storage is released on drop"
     );
     assert!(
-        exact <= bound,
-        "lazy reconstruction stays linear: {exact}/{bound}"
+        peak > 0 && peak <= storage_bound,
+        "leased storage stays linear: {peak}/{storage_bound}"
     );
-    let mut exact_cursor = package.body_locations(function, exact).unwrap();
-    let mut seen = 0;
-    while exact_cursor.next_location().unwrap().is_some() {
-        seen += 1;
-    }
-    assert_eq!(seen, count);
-    assert_eq!(exact_cursor.work_consumed(), exact);
-    let mut short = package.body_locations(function, exact - 1).unwrap();
-    loop {
-        match short.next_location() {
-            Ok(Some(_)) => {}
-            Err(CheckedBodyLocationReadError::WorkExhausted { limit, consumed }) => {
-                assert_eq!(limit, exact - 1);
-                assert!(consumed > limit);
-                break;
-            }
-            other => panic!("one-short lazy cursor must exhaust: {}", other.is_ok()),
-        }
-    }
-    assert!(
-        short.next_location().unwrap().is_none(),
-        "exhaustion is fused"
-    );
+    assert_eq!(storage.live(), 0, "every lease is returned");
+    assert_eq!(run(&bounds, &storage).unwrap(), count);
+    assert_eq!(storage.live(), 0);
+
+    // A bound below the storage the walk holds at one row is the typed stop.
+    let short = StorageBudget::new(StorageClass::Workspace, peak - 1);
     assert!(matches!(
-        package.body_locations(function, 0),
-        Err(CheckedBodyLocationReadError::WorkExhausted {
-            limit: 0,
-            consumed: 1
-        })
+        run(&bounds, &short),
+        Err(CursorError::Budget(Stop::Physical(
+            PhysicalStop::WorkspaceLimit { .. }
+        )))
     ));
+    assert_eq!(short.live(), 0, "a stopped cursor returns its leases");
+
+    let cancelled = filament_contract_model::exact_fixture::bounds();
+    cancelled.cancel().cancel(CancelCause::Deadline);
+    assert!(matches!(
+        run(&cancelled, &storage),
+        Err(CursorError::Budget(Stop::Cancelled {
+            cause: CancelCause::Deadline
+        }))
+    ));
+    assert_eq!(storage.live(), 0);
+
+    let during = filament_contract_model::exact_fixture::bounds();
+    let mut cursor = package
+        .body_locations_with_native_budget(function, &during, &storage)
+        .unwrap();
+    assert!(cursor.next_location().unwrap().is_some());
+    during.cancel().cancel(CancelCause::Requested);
+    assert!(matches!(
+        cursor.next_location(),
+        Err(CursorError::Budget(Stop::Cancelled { .. }))
+    ));
+    assert!(
+        cursor.next_location().unwrap().is_none(),
+        "cancellation is fused"
+    );
+    drop(cursor);
+    assert_eq!(storage.live(), 0);
     println!(
-        "lazy paths: lets={lets}, rows={count}, exact_work={exact}, peak_bytes={}, storage_bound={storage_bound}; kth path oracles, cancellation and one-short passed",
+        "lazy paths: lets={lets}, rows={count}, peak_leased={peak}, peak_bytes={}, storage_bound={storage_bound}; kth path oracles, cancellation and storage bound passed",
         allocations.bytes_max
     );
 }

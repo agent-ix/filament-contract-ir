@@ -8,12 +8,7 @@
 
 mod abstraction;
 mod budgeted_read;
-pub(in crate::checked_package) use budgeted_read::BudgetStop;
-pub use budgeted_read::{
-    CheckedPackageBudgetIncomplete, CheckedPackageBudgetedDispatchResult,
-    CheckedPackageHostAllocationFailed, CheckedPackagePendingOutcome, CheckedPackageReadExhausted,
-    CheckedPackageV2BudgetedReadResult, PackageReadDeniedCharge, PackageReadResource,
-};
+pub use budgeted_read::{CheckedPackageBudgetedDispatchResult, CheckedPackageV2BudgetedReadResult};
 mod callable;
 mod induction;
 pub use induction::CheckedInduction;
@@ -24,8 +19,8 @@ pub use checked_json::{CheckedJson, CheckedJsonError};
 pub(in crate::checked_package) use document_de::{exact_vec, DecodeContext};
 mod model_operations;
 pub use model_operations::{
-    CheckedModelOperation, CheckedModelOperationMeter, CheckedModelOperations,
-    CheckedOperationParameter, CheckedOperationReadError, CheckedOperationReadErrorCode,
+    CheckedModelOperation, CheckedModelOperations, CheckedOperationParameter,
+    CheckedOperationReadError, CheckedOperationReadErrorCode,
 };
 mod checked_term_data;
 mod clause_populations;
@@ -104,20 +99,17 @@ pub use operation_catalog::{initialize_operation_catalog, CatalogReadError};
 mod body_location_read;
 mod node_id_read;
 mod traversal_budget;
-pub use node_id_read::read_checked_node_id_with_budget;
+pub use node_id_read::{read_checked_node_id_with_budget, CheckedOwnedNodeId};
 pub use traversal_budget::{
     compare_ids as compare_checked_node_ids, CheckedNativeTraversalBudget,
     CheckedNodeComparisonError, CheckedNodeComparisonErrorCode, CheckedTraversalBudget,
-    CheckedTraversalBudgetError, CheckedTraversalBudgetErrorCode, CheckedTraversalCharge,
-    CheckedTraversalFootprint,
 };
 mod body_locations;
 mod use_location_read;
 mod use_location_walk;
 mod use_locations;
 pub use use_location_read::{
-    CheckedUseLocationRead, CheckedUseLocationReadError, CheckedUseLocationSetupError,
-    CheckedUseLocations,
+    CheckedUseLocationRead, CheckedUseLocationReadError, CheckedUseLocations,
 };
 pub use use_location_walk::CheckedUseLocationLocus;
 mod claim_names;
@@ -173,6 +165,10 @@ mod timed_model;
 mod typed_terms;
 mod vocabulary;
 
+pub use body_location_read::{
+    CheckedBodyLocationCursorError, CheckedBodyLocationCursorErrorCode, CheckedBodyLocationRead,
+    CheckedBodyLocationReadError, CheckedBodyLocationsWithBudget,
+};
 pub use callable::{
     CheckedCallable, CheckedCallableIdentity, CheckedCallableRead, CheckedCallableReadError,
     CheckedCallableReadErrorCode, CheckedCallableTable,
@@ -209,7 +205,7 @@ pub use dispatch_projection::{CheckedDispatchReadError, CheckedDispatchView};
 pub use equality_projection::{
     AdmittedEqualityReadError, AdmittedEqualityReadErrorCode, EqualityDimensionRole,
     EqualityFactWitness, EqualityOperandTypeRole, EqualityUnitRole, EqualityWitnessKind,
-    SelectedEqualityApplicationRow, SelectedEqualityFactRow,
+    LeasedEqualityDecision, SelectedEqualityApplicationRow, SelectedEqualityFactRow,
 };
 pub use execution_point_accessor::{CheckedExecutionPointError, CheckedExecutionPointRefusal};
 pub use guarantee_terms::{
@@ -249,37 +245,11 @@ pub use monitor_plan::{
     SelectedMonitorTypeClosure, SelectedMonitorTypeClosureError,
     SelectedMonitorTypeClosureErrorCode,
 };
-#[cfg(feature = "test-support")]
-mod native_budget_observer;
-#[cfg(feature = "test-support")]
-pub use native_budget_observer::{
-    with_native_allocation_class, with_native_budget_observer, NativeBudgetEvent,
-    NativeBudgetResource,
-};
-/// Classifies an actual reservation callback without changing its budget.
-pub(in crate::checked_package) fn observe_allocation_class<R>(
-    class: &'static str,
-    request: impl FnOnce() -> R,
-) -> R {
-    #[cfg(feature = "test-support")]
-    {
-        with_native_allocation_class(class, request)
-    }
-    #[cfg(not(feature = "test-support"))]
-    {
-        let _ = class;
-        request()
-    }
-}
-
-pub use body_location_read::{
-    CheckedBodyLocationCursorError, CheckedBodyLocationCursorErrorCode, CheckedBodyLocationRead,
-    CheckedBodyLocationReadError, CheckedBodyLocations, CheckedBodyLocationsWithBudget,
-};
 pub use native_join_budget::{
-    NativeJoinBudget, NativeJoinCharge, NativeJoinChargeKind, NativeJoinDeniedCharge,
-    NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
+    NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, NativeJoinVisitDenial,
+    PackageReadStage,
 };
+pub use native_join_storage::{DiagnosticNode, DiagnosticText, LeasedVec};
 pub use protocol_locations::CheckedProtocolLocationReadError;
 pub use protocol_requirement_occurrences::{
     CheckedProtocolRequirementOccurrence, ProtocolRequirementOccurrenceRow,
@@ -356,9 +326,8 @@ pub use source_object::{
     SelectedSourceObjects, SelectedSourcePopulation,
 };
 pub use source_operation::{
-    CheckedSourceOperation, CheckedSourceOperationReadError,
-    CheckedSourceOperationReadErrorCode, CheckedSourceOperations, SelectedSourceOperationRow,
-    SelectedSourceOperations,
+    CheckedSourceOperation, CheckedSourceOperationReadError, CheckedSourceOperationReadErrorCode,
+    CheckedSourceOperations, SelectedSourceOperationRow, SelectedSourceOperations,
 };
 pub use step_read::StepReadSet;
 pub use step_relation::{
@@ -1701,9 +1670,9 @@ pub enum CheckedPackageV2ReadResult {
     /// checked: a skew between the reader and its catalog dependency, not a
     /// verdict on the input.
     CatalogUnavailable(CatalogReadError),
-    /// The host refused an allocation the read needed; the input was not
-    /// judged, and a larger limit would not change it.
-    HostAllocationFailed(CheckedPackageHostAllocationFailed),
+    /// Bounded execution stopped without deciding validity: cancellation, a
+    /// value limit, a live storage bound or an allocation failure.
+    Stopped(filament_exact::Stop),
 }
 
 /// The graph in its wire form and the positions of the nodes whose own ID
@@ -1728,13 +1697,13 @@ pub struct CheckedPackageV2 {
     admission_binding: Option<AdmissionBinding>,
     wire: Arc<CheckedPackageWireV2>,
     kinds: Arc<Vec<CheckedNodeKind>>,
-    schedulability_claim_index: Vec<(usize, usize, usize)>,
-    monitor_plan_index: Vec<monitor_plan::Plan>,
-    timed_model_roots: Vec<usize>,
+    schedulability_claim_index: RetainedVector<(usize, usize, usize)>,
+    monitor_plan_index: RetainedVector<monitor_plan::Plan>,
+    timed_model_roots: RetainedVector<usize>,
     /// Admission-derived lookup; excluded from content equality.
     node_index: Arc<PositionIndex>,
     /// Graph-local wire IDs rebuilt as shared, document-independent keys.
-    structural_keys: Vec<std::sync::Arc<CheckedNodeId>>,
+    structural_keys: RetainedVector<std::sync::Arc<CheckedNodeId>>,
     /// Exact consuming roots and row ranges proved by complete admission.
     use_location_roots: Option<Arc<use_locations::Retained>>,
     /// Model terminal declarations retained in structural node-key order.
@@ -1746,7 +1715,7 @@ pub struct CheckedPackageV2 {
     /// Admission-derived position of each exact source occurrence.
     pub(in crate::checked_package) source_index: Arc<PositionIndex>,
     /// Body terms and resolved lowering edges, retained from graph admission.
-    lowering_facts: Vec<lower::LoweringNodeFacts>,
+    lowering_facts: RetainedVector<lower::LoweringNodeFacts>,
     /// The byte limit this package was read under: the ceiling of every
     /// encode its lowering makes.
     bytes: u64,
@@ -1761,20 +1730,32 @@ pub struct CheckedPackageV2 {
     /// Exact identities reachable through the direct edges, shared with children.
     closure_index: ClosureIndex,
     correlation: protocol_correlation::Retained,
-    protocol_requirement_joins: Vec<protocol_requirement_occurrences::RowJoins>,
+    protocol_requirement_joins: RetainedVector<protocol_requirement_occurrences::RowJoins>,
     /// The operation catalog this package was admitted against.
     catalog: operation_catalog::CatalogRef,
 }
 
+type RetainedVector<T> = filament_exact::StorageBox<native_join_storage::Leased<Vec<T>>>;
+
 /// The original immutable buffers read by native identity validation. No
 /// dependency packages are retained, preserving iterative dependency drop.
 struct AdmissionBuffers {
+    /// The live storage held by the admitted reader backing allocations.
+    read_storage: std::sync::OnceLock<filament_exact::StorageLease>,
     wire: Arc<CheckedPackageWireV2>,
     kinds: Arc<Vec<CheckedNodeKind>>,
     models: Arc<RetainedModels>,
     node_index: Arc<PositionIndex>,
     source_index: Arc<PositionIndex>,
     selected_documents: Arc<Vec<Arc<filament_canonical::Document>>>,
+    // These vectors can own nested storage admitted by the same reader. A
+    // retained binding keeps their backing allocations alive with that lease.
+    _schedulability_claim_index: RetainedVector<(usize, usize, usize)>,
+    _monitor_plan_index: RetainedVector<monitor_plan::Plan>,
+    _timed_model_roots: RetainedVector<usize>,
+    _structural_keys: RetainedVector<std::sync::Arc<CheckedNodeId>>,
+    _lowering_facts: RetainedVector<lower::LoweringNodeFacts>,
+    _protocol_requirement_joins: RetainedVector<protocol_requirement_occurrences::RowJoins>,
 }
 
 /// Opaque capability issued by one admitted V2 read.
@@ -1783,7 +1764,7 @@ struct AdmissionBuffers {
 /// issue a distinct capability. Only [`CheckedPackageV2::admission_binding`]
 /// can issue one, and [`CheckedPackageV2::retains`] checks membership.
 #[derive(Clone)]
-pub struct AdmissionBinding(Arc<AdmissionBuffers>);
+pub struct AdmissionBinding(filament_exact::StorageBox<AdmissionBuffers>);
 
 impl std::fmt::Debug for AdmissionBinding {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1795,7 +1776,7 @@ impl std::fmt::Debug for AdmissionBinding {
 
 impl PartialEq for AdmissionBinding {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        std::ptr::eq(self.0.as_ref(), other.0.as_ref())
     }
 }
 impl Eq for AdmissionBinding {}
@@ -1843,17 +1824,36 @@ impl CheckedPackageV2 {
     ) -> Result<Self, ValidationFailure> {
         let site = read_charge::Site::new(PackageReadStage::Retained, 0, "admission_binding");
         let buffers = AdmissionBuffers {
+            read_storage: std::sync::OnceLock::new(),
             wire: Arc::clone(&self.wire),
             kinds: Arc::clone(&self.kinds),
             models: Arc::clone(&self.models),
             node_index: Arc::clone(&self.node_index),
             source_index: Arc::clone(&self.source_index),
             selected_documents: Arc::clone(&self.selected_documents),
+            _schedulability_claim_index: self.schedulability_claim_index.clone(),
+            _monitor_plan_index: self.monitor_plan_index.clone(),
+            _timed_model_roots: self.timed_model_roots.clone(),
+            _structural_keys: self.structural_keys.clone(),
+            _lowering_facts: self.lowering_facts.clone(),
+            _protocol_requirement_joins: self.protocol_requirement_joins.clone(),
         };
-        self.admission_binding = Some(AdmissionBinding(read_charge::new_arc(
-            budget, site, buffers,
-        )?));
+        budget.set_active_locus(Some(site.locus()));
+        self.admission_binding = Some(AdmissionBinding(
+            filament_exact::StorageBox::admitted(buffers, budget.bounds(), budget.storage())
+                .map_err(ValidationFailure::Stopped)?,
+        ));
         Ok(self)
+    }
+
+    fn retain_read_storage(&self, storage: Option<filament_exact::StorageLease>) {
+        if let (Some(binding), Some(storage)) = (&self.admission_binding, storage) {
+            binding
+                .0
+                .read_storage
+                .set(storage)
+                .expect("a package's read storage is transferred once");
+        }
     }
 }
 
@@ -1904,50 +1904,51 @@ impl PartialEq for CheckedPackageV2 {
 
 impl Eq for CheckedPackageV2 {}
 
-/// Cumulative validation work, charged to a caller meter, a native budget, or
-/// one limit of its own (lowering and unit tests).
-pub(super) struct WorkMeter<'b> {
-    source: WorkSource<'b>,
-    /// Where the graph stage's heap requests are charged.
+/// The validation visits and live read storage of one read: a caller's
+/// context (the strict read), or a bounded context of its own (lowering and
+/// unit tests).
+pub(super) struct ReadContext<'b> {
+    source: ContextSource<'b>,
+    execution: native_join_budget::JoinExecution,
+    /// Where the graph stage's heap requests are reserved.
     site: Option<graph_storage::ReadSite>,
     /// The node bodies as handles into the retained document, with the
     /// operand row of each node, once the graph stage has them.
     bodies: Option<graph_storage::BodyTable<'b>>,
 }
 
-enum WorkSource<'b> {
-    Own { consumed: u64, limit: u64 },
+enum ContextSource<'b> {
+    Own(Box<NativeJoinBudget>),
     Budget(&'b mut NativeJoinBudget),
-    Caller {
-        consumed: u64,
-        limit: u64,
-        meter: &'b mut dyn model_operations::CheckedModelOperationMeter,
-    },
 }
 
-impl read_charge::ReadStorage for WorkMeter<'_> {
-    #[implements("FSpec-FR-330-AC-17")]
-    fn read_storage_consumed(&self) -> u64 {
-        match &self.source {
-            WorkSource::Own { .. } | WorkSource::Caller { .. } => 0,
-            WorkSource::Budget(budget) => budget.read_storage_consumed(),
+impl ContextSource<'_> {
+    fn budget(&self) -> &NativeJoinBudget {
+        match self {
+            Self::Own(budget) => budget,
+            Self::Budget(budget) => budget,
         }
     }
 
+    fn budget_mut(&mut self) -> &mut NativeJoinBudget {
+        match self {
+            Self::Own(budget) => budget,
+            Self::Budget(budget) => budget,
+        }
+    }
+}
+
+impl read_charge::ReadStorage for ReadContext<'_> {
     fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
-        match &self.source {
-            WorkSource::Own { .. } | WorkSource::Caller { .. } => None,
-            WorkSource::Budget(budget) => budget.known_name(text),
-        }
+        self.source.budget().known_name(text)
     }
 
-    /// Heap requests charge the caller's budget; a meter with a limit of its
-    /// own (lowering, unit tests) holds no read-storage account.
     fn reserve(&mut self, bytes: u128, site: read_charge::Site) -> Result<(), read_charge::Denied> {
-        match &mut self.source {
-            WorkSource::Own { .. } | WorkSource::Caller { .. } => Ok(()),
-            WorkSource::Budget(budget) => budget.reserve(bytes, site),
-        }
+        self.source.budget_mut().reserve(bytes, site)
+    }
+
+    fn release(&mut self, bytes: u64) {
+        self.source.budget_mut().release_read_allocation(bytes);
     }
 
     #[implements("FR-038-AC-508", "FR-358-AC-11")]
@@ -1957,152 +1958,100 @@ impl read_charge::ReadStorage for WorkMeter<'_> {
         site: read_charge::Site,
         at: &mut dyn FnMut() -> JsonPointer,
     ) -> Result<(), ValidationFailure> {
-        match &mut self.source {
-            WorkSource::Own { .. } | WorkSource::Caller { .. } => self.charge(work, at),
-            WorkSource::Budget(budget) => budget.charge_work(work, site, at),
-        }
-    }
-
-    fn reserve_diagnostic(
-        &mut self,
-        bytes: u128,
-        site: read_charge::Site,
-        pending: CheckedPackagePendingOutcome,
-    ) -> Result<(), read_charge::Denied> {
-        match &mut self.source {
-            WorkSource::Own { .. } | WorkSource::Caller { .. } => Ok(()),
-            WorkSource::Budget(budget) => budget.reserve_diagnostic(bytes, site, pending),
-        }
+        let budget = self.source.budget_mut();
+        let previous = budget.active_locus();
+        budget.set_active_locus(Some(site.locus()));
+        let charged = self.charge(work, at);
+        self.source.budget_mut().set_active_locus(previous);
+        charged
     }
 
     fn denial(&self) -> ValidationFailure {
-        match &self.source {
-            WorkSource::Own { .. } | WorkSource::Caller { .. } => {
-                ValidationFailure::Budget(BudgetStop {
-                    resource: PackageReadResource::ReadStorage,
-                    amount: 0,
-                    path: None,
-                })
-            }
-            WorkSource::Budget(budget) => budgeted_read::denial(budget),
-        }
+        budgeted_read::denial(self.source.budget())
     }
 }
 
-impl<'b> WorkMeter<'b> {
-    pub(super) const fn new(limit: u64) -> Self {
+impl<'b> ReadContext<'b> {
+    /// A bounded context of its own: `limit` visits, the bounded reader's
+    /// value limits and live storage bound.
+    pub(super) fn new(limit: u64) -> Self {
+        let mut limits = CheckedPackageReadLimits::bounded();
+        limits.work = limit;
+        let budget = NativeJoinBudget::for_reader(limits);
+        let execution = budget.execution().clone();
         Self {
-            source: WorkSource::Own { consumed: 0, limit },
+            source: ContextSource::Own(Box::new(budget)),
+            execution,
             site: None,
             bodies: None,
         }
     }
 
-    /// The caller's budget when this meter charges one (the strict read), so
-    /// the read's heap requests are charged to it as well; `None` for a meter
-    /// with a work limit of its own.
-    pub(super) fn budget_mut(&mut self) -> Option<&mut NativeJoinBudget> {
-        match &mut self.source {
-            WorkSource::Own { .. } | WorkSource::Caller { .. } => None,
-            WorkSource::Budget(budget) => Some(&mut **budget),
-        }
+    /// The context whose bounds, visits and live storage this read context uses.
+    pub(super) fn budget_mut(&mut self) -> &mut NativeJoinBudget {
+        self.source.budget_mut()
     }
 
-    /// A meter that charges the caller's budget work counter.
+    /// A pure validation phase may allocate temporary indexes and worklists.
+    /// When the phase succeeds, none of those buffers is retained.
+    fn with_validation_scratch(
+        &mut self,
+        validate: impl FnOnce(&mut Self) -> Result<(), ValidationFailure>,
+    ) -> Result<(), ValidationFailure> {
+        let mark = self.budget_mut().read_allocation_mark();
+        validate(self)?;
+        self.budget_mut().release_read_scratch(mark);
+        Ok(())
+    }
+
+    /// A read context over the caller's context.
     pub(super) fn over(budget: &'b mut NativeJoinBudget) -> Self {
+        let execution = budget.execution().clone();
         Self {
-            source: WorkSource::Budget(budget),
+            source: ContextSource::Budget(budget),
+            execution,
             site: None,
             bodies: None,
         }
     }
 
-    #[implements("FR-355-AC-4")]
-    pub(super) fn caller(
-        meter: &'b mut dyn model_operations::CheckedModelOperationMeter,
-    ) -> Self {
-        let limit = meter.remaining_work();
-        Self {
-            source: WorkSource::Caller {
-                consumed: 0,
-                limit,
-                meter,
-            },
-            site: None,
-            bodies: None,
-        }
-    }
-
+    /// Visits admitted so far.
     pub(super) fn consumed(&self) -> u64 {
-        match &self.source {
-            WorkSource::Own { consumed, .. } | WorkSource::Caller { consumed, .. } => *consumed,
-            WorkSource::Budget(budget) => budget.consumed().work,
-        }
+        self.source.budget().visits()
     }
 
+    /// Visits admitted so far plus those of the denied step, if any.
+    pub(super) fn attempted(&self) -> u64 {
+        let budget = self.source.budget();
+        let denied = budget.visit_denial().map_or(0, |denial| denial.visits);
+        u64::try_from(u128::from(budget.visits()).saturating_add(denied)).unwrap_or(u64::MAX)
+    }
+
+    /// Visits still admissible.
     pub(super) fn limit(&self) -> u64 {
-        match &self.source {
-            WorkSource::Own { limit, .. } | WorkSource::Caller { limit, .. } => *limit,
-            WorkSource::Budget(budget) => budget.work_limit().saturating_sub(budget.consumed().work),
-        }
+        let budget = self.source.budget();
+        budget.visit_limit().saturating_sub(budget.visits())
     }
 
-    /// Charges `work` for the value at `at`, which an exhausted budget
-    /// reports as the value whose charge failed.
+    /// Admits `work` visits for the value at `at`, which the visit limit's
+    /// `incomplete` names when it refuses.
     #[implements("FR-355-AC-4")]
     pub(super) fn charge(
         &mut self,
         work: u64,
         at: impl FnOnce() -> JsonPointer,
     ) -> Result<(), ValidationFailure> {
-        match &mut self.source {
-            WorkSource::Own { consumed, limit } => {
-                *consumed = consumed.saturating_add(work);
-                if exceeds(*consumed, *limit) {
-                    #[cfg(test)]
-                    work_probe::charge_denied();
-                    Err(ValidationFailure::incomplete(
-                        CheckedPackageLimit::Work,
-                        *limit,
-                        *consumed,
-                        Some(at()),
-                    ))
-                } else {
-                    Ok(())
-                }
-            }
-            WorkSource::Caller {
-                consumed,
-                limit,
-                meter,
-            } => {
-                *consumed = consumed.saturating_add(work);
-                if !meter.charge_work(work) {
-                    #[cfg(test)]
-                    work_probe::charge_denied();
-                    Err(ValidationFailure::incomplete(
-                        CheckedPackageLimit::Work,
-                        *limit,
-                        *consumed,
-                        Some(at()),
-                    ))
-                } else {
-                    Ok(())
-                }
-            }
-            WorkSource::Budget(budget) => {
-                if budget.charge(NativeJoinChargeKind::Work, u128::from(work)) {
-                    Ok(())
-                } else {
-                    #[cfg(test)]
-                    work_probe::charge_denied();
-                    Err(ValidationFailure::Budget(BudgetStop {
-                        resource: PackageReadResource::Work,
-                        amount: u128::from(work),
-                        path: Some(at()),
-                    }))
-                }
-            }
+        self.execution
+            .bounds
+            .poll()
+            .map_err(ValidationFailure::Stopped)?;
+        let budget = self.source.budget_mut();
+        if budget.visit(u128::from(work)) {
+            Ok(())
+        } else {
+            #[cfg(test)]
+            work_probe::charge_denied();
+            Err(read_charge::visit_denial(budget, at()))
         }
     }
 }
@@ -2144,6 +2093,40 @@ mod work_probe {
     pub(super) fn mutant_enabled() -> bool {
         CONTINUE_AFTER_DENIAL.with(Cell::get)
     }
+}
+
+/// The smallest live-storage allowance under which `succeeds` holds, assuming
+/// it holds for every larger allowance.
+#[cfg(test)]
+fn smallest_allowance(succeeds: impl Fn(u64) -> bool) -> u64 {
+    if succeeds(0) {
+        return 0;
+    }
+    let mut high = 1_u64;
+    while !succeeds(high) {
+        high = high.checked_mul(2).expect("the run fits some allowance");
+    }
+    let mut low = high / 2;
+    while high - low > 1 {
+        let middle = low + (high - low) / 2;
+        if succeeds(middle) {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    high
+}
+
+/// Whether `failure` is the typed stop at the live storage bound.
+#[cfg(test)]
+fn workspace_limited(failure: &ValidationFailure) -> bool {
+    matches!(
+        failure,
+        ValidationFailure::Stopped(filament_exact::Stop::Physical(
+            filament_exact::PhysicalStop::WorkspaceLimit { .. }
+        ))
+    )
 }
 
 fn refuse(code: CheckedPackageRefusalCode, path: JsonPointer) -> ValidationFailure {
@@ -2206,7 +2189,7 @@ fn classify_dependency_entry_shape_with<'d>(
                     .any(|member| object.get(member).is_none())
             });
         if lacks_member {
-            refusal.code = CheckedPackageRefusalCode::MalformedWire;
+            refusal.building_mut().code = CheckedPackageRefusalCode::MalformedWire;
             refusal.set_primary_path(JsonPointer::parse(&entry));
         }
     }
@@ -2326,9 +2309,9 @@ impl CheckedPackageV2 {
             Some(version)
                 if PackageWireTag::from_wire(version) == Some(PackageWireTag::ContractVersion) => {}
             Some(version) => {
-                let mut meter = WorkMeter::over(budget);
+                let mut cx = ReadContext::over(budget);
                 let mut failure = stage_storage::refuse(
-                    &mut meter,
+                    &mut cx,
                     &stage_storage::Site::new(
                         PackageReadStage::WireDecode,
                         0,
@@ -2342,7 +2325,7 @@ impl CheckedPackageV2 {
                     .with_extra(version.len()),
                 );
                 if let ValidationFailure::Refused(ref mut refusal) = failure {
-                    refusal.contract_version = Some(version.into());
+                    refusal.building_mut().contract_version = Some(version.into());
                 }
                 return Err(failure);
             }
@@ -2355,9 +2338,9 @@ impl CheckedPackageV2 {
                 } else {
                     stage_storage::Path::root()
                 };
-                let mut meter = WorkMeter::over(budget);
+                let mut cx = ReadContext::over(budget);
                 return Err(stage_storage::refuse(
-                    &mut meter,
+                    &mut cx,
                     &stage_storage::Site::new(PackageReadStage::WireDecode, 0, "wire", path),
                     stage_storage::Refusal::new(CheckedPackageRefusalCode::MalformedWire, path),
                 ));
@@ -2365,12 +2348,43 @@ impl CheckedPackageV2 {
         }
         if package.get("name").is_none() {
             let path = stage_storage::Path::root();
-            let mut meter = WorkMeter::over(budget);
+            let mut cx = ReadContext::over(budget);
             return Err(stage_storage::refuse(
-                &mut meter,
+                &mut cx,
                 &stage_storage::Site::new(PackageReadStage::WireDecode, 0, "wire", path),
                 stage_storage::Refusal::new(CheckedPackageRefusalCode::MalformedWire, path),
             ));
+        }
+        // The canonical document already bounds raw bytes. The typed graph
+        // decoder knows the exact array length before reserving or decoding
+        // its node vector, so reject a node past the cap here.
+        if let Some(nodes) = package
+            .get("semantic_graph")
+            .and_then(|graph| graph.get("nodes"))
+            .and_then(TermNode::items)
+        {
+            let node_count = count(nodes.len());
+            if exceeds(node_count, limits.nodes) {
+                let index = usize::try_from(limits.nodes).unwrap_or(usize::MAX);
+                let path = stage_storage::Path::root()
+                    .key("semantic_graph")
+                    .key("nodes")
+                    .index(index);
+                let mut cx = ReadContext::over(budget);
+                return Err(stage_storage::incomplete(
+                    &mut cx,
+                    &stage_storage::Site::new(
+                        PackageReadStage::WireDecode,
+                        index,
+                        "semantic_graph.nodes",
+                        path,
+                    ),
+                    CheckedPackageLimit::Nodes,
+                    limits.nodes,
+                    node_count,
+                    path,
+                ));
+            }
         }
         let names = name_table::NameTable::build(
             &document,
@@ -2504,8 +2518,24 @@ impl CheckedPackageV2 {
         // retained JSON payload. Root bodies served validators only and the
         // package source document can be released before retained indexes and
         // the final Arc-backed package are built.
+        let body_table_bytes = filament_exact::length_amount(
+            bodies
+                .capacity()
+                .saturating_mul(std::mem::size_of::<CheckedJson>()),
+        );
         drop(bodies);
+        budget.release_read_allocation(body_table_bytes);
+        let document_bytes = (Arc::strong_count(&document) == 1).then(|| {
+            filament_exact::length_amount(
+                document
+                    .retained_bytes()
+                    .saturating_add(read_charge::arc_block_bytes::<filament_canonical::Document>()),
+            )
+        });
         drop(document);
+        if let Some(bytes) = document_bytes {
+            budget.release_read_allocation(bytes);
+        }
         let node_index = retained_index::node_index(&wire, budget)?;
         let source_index = super::selected_population::source_index(&wire.source_map, budget)?;
         let terminal_rows = claim_terminal::retain_rows(
@@ -2541,6 +2571,14 @@ impl CheckedPackageV2 {
         let source_index = read_charge::new_arc(budget, package, source_index)?;
         let selected_documents = read_charge::new_arc(budget, package, selected_documents)?;
         let slot_view = read_charge::new_arc(budget, package, std::sync::OnceLock::new())?;
+        let schedulability_claim_index =
+            read_charge::retain_vec(budget, package, schedulability_claim_index)?;
+        let monitor_plan_index = read_charge::retain_vec(budget, package, monitor_plan_index)?;
+        let timed_model_roots = read_charge::retain_vec(budget, package, timed_model_roots)?;
+        let structural_keys = read_charge::retain_vec(budget, package, structural_keys)?;
+        let lowering_facts = read_charge::retain_vec(budget, package, lowering_facts)?;
+        let protocol_requirement_joins =
+            read_charge::retain_vec(budget, package, protocol_requirement_joins)?;
         let use_location_roots = if use_locations.roots.is_empty() {
             None
         } else {
@@ -2668,7 +2706,7 @@ impl CheckedPackageV2 {
     }
 
     /// Finds the canonical local handle for an identity using the caller's
-    /// funded comparison. The callback receives the borrowed candidate row and
+    /// bounded comparison. The callback receives the borrowed candidate row and
     /// must charge before inspecting it; its typed error is returned unchanged.
     /// Handles are scoped to this retained index, shared by package clones,
     /// and distinct across independent admissions.
@@ -2988,7 +3026,7 @@ impl CheckedPackageV2 {
 /// Checks the contract version and nonempty package name.
 fn check_package_header(
     wire: &RawCheckedPackageWireV2,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     if PackageWireTag::from_wire(&wire.contract_version) != Some(PackageWireTag::ContractVersion) {
         return Err(ValidationFailure::unknown_contract_version(
@@ -2998,7 +3036,7 @@ fn check_package_header(
     if !is_nonempty(&wire.name) {
         let path = stage_storage::Path::root().key("name");
         return Err(stage_storage::refuse(
-            meter,
+            cx,
             &stage_storage::Site::new(PackageReadStage::WireChecks, 0, "wire", path),
             stage_storage::Refusal::new(CheckedPackageRefusalCode::MalformedWire, path),
         ));
@@ -3030,10 +3068,10 @@ struct ValidatedGraph<'w> {
     terms: Vec<CheckedTerm>,
     declarations: DeclarationIndex,
     lowering_facts: Vec<lower::LoweringNodeFacts>,
-    /// The source-map check's paid table, when a graph phase already needs it.
+    /// The source-map check's reserved table, when a graph phase already needs it.
     source_map_index: Option<source_map::ValidatedSources<'w>>,
     /// Result of the one admitted declaration-set/own-node resolver, by row.
-    own_claim_rows: Vec<bool>,
+    own_claim_rows: stage_storage::ScratchVec<bool>,
 }
 
 struct ValidationArgs<'a> {
@@ -3064,28 +3102,35 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         opaque_law_definitions,
         allow_unselected_law_definitions,
     } = args;
-    check_package_header(wire, &mut WorkMeter::over(budget))?;
-    temporal_intervals::check_shape(wire, &mut WorkMeter::over(budget))?;
-    type_invariants::check_shape(wire, &mut WorkMeter::over(budget))?;
+    check_package_header(wire, &mut ReadContext::over(budget))?;
+    temporal_intervals::check_shape(wire, &mut ReadContext::over(budget))?;
+    type_invariants::check_shape(wire, &mut ReadContext::over(budget))?;
     // The body grammar is strict wire validation: a body outside it refuses
     // here, before any identity is recomputed (FR-038-AC-116).
     let flat_kinds = flat_wire::check(wire, bodies, budget)?;
     if let Some(data) = wire.checked_term_data.as_ref() {
-        clause_populations::shape(data, &mut WorkMeter::over(budget))?;
+        clause_populations::shape(data, &mut ReadContext::over(budget))?;
         use_locations::shape(
             data.use_locations.as_deref().unwrap_or_default(),
-            &mut WorkMeter::over(budget),
+            &mut ReadContext::over(budget),
         )?;
     }
     let structural_keys = node_index::check(document, wire, evidence, budget)?;
     flat_wire::check_interval_bounds(wire, &flat_kinds, budget)?;
-    let mut meter = WorkMeter::over(budget);
-    meter.attach_bodies(bodies, &wire.semantic_graph.operand_rows);
+    let flat_bytes = filament_exact::length_amount(
+        flat_kinds
+            .capacity()
+            .saturating_mul(std::mem::size_of::<CheckedNodeKind>()),
+    );
+    drop(flat_kinds);
+    budget.release_read_allocation(flat_bytes);
+    let mut cx = ReadContext::over(budget);
+    cx.attach_bodies(bodies, &wire.semantic_graph.operand_rows);
     let LockAdmission {
         models,
         documents,
         dependencies,
-    } = validate_lock(wire, evidence, &mut meter, limits.bytes)?;
+    } = validate_lock(wire, evidence, &mut cx, limits.bytes)?;
     let ValidatedGraph {
         imported_sources,
         index: graph_index,
@@ -3102,7 +3147,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         wire,
         bodies,
         limits,
-        &mut meter,
+        &mut cx,
         &models,
         &dependencies,
         evidence,
@@ -3120,70 +3165,84 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             &wire.source_map,
             &wire.lock.sources,
             limits,
-            &mut meter,
+            &mut cx,
         )?,
     };
-    identity::validate_equivalence_occurrences(wire, &kinds, &mut meter)?;
-    state::validate_imported_sources(
-        &wire.semantic_graph.nodes,
-        &wire.source_map,
-        &source_map_index,
-        &imported_sources,
-        wire.checked_term_data.as_ref().map_or(&[], |data| {
-            data.use_locations.as_deref().unwrap_or_default()
-        }),
-        &graph_index,
-        &mut meter,
-    )?;
-    extension::validate_source_regions(wire, &kinds, &mut meter)?;
-    temporal_intervals::validate_maps(wire, &kinds, &terms, &graph_index, &mut meter)?;
-    validate_capabilities(wire, evidence, &mut meter)?;
+    cx.with_validation_scratch(|cx| identity::validate_equivalence_occurrences(wire, &kinds, cx))?;
+    cx.with_validation_scratch(|cx| {
+        state::validate_imported_sources(
+            &wire.semantic_graph.nodes,
+            &wire.source_map,
+            &source_map_index,
+            &imported_sources,
+            wire.checked_term_data.as_ref().map_or(&[], |data| {
+                data.use_locations.as_deref().unwrap_or_default()
+            }),
+            &graph_index,
+            cx,
+        )
+    })?;
+    cx.with_validation_scratch(|cx| extension::validate_source_regions(wire, &kinds, cx))?;
+    cx.with_validation_scratch(|cx| {
+        temporal_intervals::validate_maps(wire, &kinds, &terms, &graph_index, cx)
+    })?;
+    cx.with_validation_scratch(|cx| validate_capabilities(wire, evidence, cx))?;
 
-    validate_diagnostics(wire, limits, &mut meter)?;
-    let models = RetainedModels::build(declarations, models, &mut Budget::node(&mut meter, 0))?;
-    operation_effects::validate(
-        wire.operation_effects.as_deref(),
-        wire,
-        &kinds,
-        &terms,
-        &models,
-        &mut meter,
-    )?;
+    cx.with_validation_scratch(|cx| validate_diagnostics(wire, limits, cx))?;
+    let models = RetainedModels::build(declarations, models, &mut Budget::node(&mut cx, 0))?;
+    cx.with_validation_scratch(|cx| {
+        operation_effects::validate(
+            wire.operation_effects.as_deref(),
+            wire,
+            &kinds,
+            &terms,
+            &models,
+            cx,
+        )
+    })?;
     // Runs before `checked_term_data` validation (FR-322 check order).
     // Candidates whose receiver is outside the table's family are skipped here
     // and refused by dispatch validation.
-    operation_bodies::validate(
-        wire.operation_bodies.as_deref(),
-        wire,
-        &kinds,
-        &terms,
-        &models,
-        &mut meter,
-    )?;
-    probabilistic_join::validate(wire, &kinds, &terms, &models, &structural_keys, &mut meter)?;
-    requirement_records::validate(
-        wire.requirement_items.as_deref(),
-        wire.path_condition_frames.as_deref(),
-        &wire.semantic_graph.nodes,
-        &kinds,
-        &terms,
-        &graph_index,
-        &structural_keys,
-        &wire.semantic_graph.operand_rows,
-        &wire.source_map,
-        evidence,
-        &mut meter,
-    )?;
-    clause_populations::validate(
-        wire,
-        &kinds,
-        &terms,
-        &graph_index,
-        &structural_keys,
-        &models,
-        &own_claim_rows,
-        &mut meter,
-    )?;
+    cx.with_validation_scratch(|cx| {
+        operation_bodies::validate(
+            wire.operation_bodies.as_deref(),
+            wire,
+            &kinds,
+            &terms,
+            &models,
+            cx,
+        )
+    })?;
+    cx.with_validation_scratch(|cx| {
+        probabilistic_join::validate(wire, &kinds, &terms, &models, &structural_keys, cx)
+    })?;
+    cx.with_validation_scratch(|cx| {
+        requirement_records::validate(
+            wire.requirement_items.as_deref(),
+            wire.path_condition_frames.as_deref(),
+            &wire.semantic_graph.nodes,
+            &kinds,
+            &terms,
+            &graph_index,
+            &structural_keys,
+            &wire.semantic_graph.operand_rows,
+            &wire.source_map,
+            evidence,
+            cx,
+        )
+    })?;
+    cx.with_validation_scratch(|cx| {
+        clause_populations::validate(
+            wire,
+            &kinds,
+            &terms,
+            &graph_index,
+            &structural_keys,
+            &models,
+            &own_claim_rows,
+            cx,
+        )
+    })?;
     let use_indexes = use_locations::AdmissionIndexes {
         graph: &graph_index,
         sources: &source_map_index,
@@ -3199,11 +3258,11 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             use_indexes,
             &own_claim_rows,
             &imported_sources,
-            &mut meter,
+            &mut cx,
         )?
     } else {
-        require_probabilistic_sidecar(&kinds, &mut meter)?;
-        body_locations::validate(wire, &kinds, &terms, &[], &mut meter)?;
+        cx.with_validation_scratch(|cx| require_probabilistic_sidecar(&kinds, cx))?;
+        cx.with_validation_scratch(|cx| body_locations::validate(wire, &kinds, &terms, &[], cx))?;
         use_locations::validate(
             use_locations::ValidationInput {
                 wire,
@@ -3215,19 +3274,21 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
                 own_claim_rows: &own_claim_rows,
                 imported: &imported_sources,
             },
-            &mut meter,
+            &mut cx,
         )?
     };
-    type_invariants::validate(
-        wire,
-        &graph_index,
-        catalog,
-        &kinds,
-        &terms,
-        &models,
-        &documents,
-        &mut meter,
-    )?;
+    cx.with_validation_scratch(|cx| {
+        type_invariants::validate(
+            wire,
+            &graph_index,
+            catalog,
+            &kinds,
+            &terms,
+            &models,
+            &documents,
+            cx,
+        )
+    })?;
     let protocol_requirement_joins = protocol_requirement_occurrences::admit(
         wire,
         &kinds,
@@ -3235,10 +3296,13 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         &graph_index,
         &structural_keys,
         &source_map_index,
-        &mut meter,
+        &mut cx,
     )?;
     drop(source_map_index);
-    models.charge_selected_owner_visits(&mut meter)?;
+    drop(graph_index);
+    drop(own_claim_rows);
+    state::release_imported_sources(imported_sources, &mut cx);
+    cx.with_validation_scratch(|cx| models.charge_selected_owner_visits(cx))?;
     Ok(ValidatedPackage {
         kinds,
         schedulability_claim_index,
@@ -3256,14 +3320,14 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
 /// A probabilistic claim cannot silently lose its required sidecar rows.
 fn require_probabilistic_sidecar(
     kinds: &[CheckedNodeKind],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     if !kinds.contains(&CheckedNodeKind::Claim(ClaimForm::ProbabilisticClaim)) {
         return Ok(());
     }
     let path = stage_storage::Path::root().key("checked_term_data");
     Err(stage_storage::refuse(
-        meter,
+        cx,
         &stage_storage::Site::new(
             PackageReadStage::CheckedTermData,
             0,
@@ -3287,7 +3351,7 @@ struct LockAdmission<'a> {
 fn validate_lock<'a>(
     wire: &'a RawCheckedPackageWireV2,
     evidence: &'a CheckedPackageEvidence,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     bytes: u64,
 ) -> Result<LockAdmission<'a>, ValidationFailure> {
     let lock = &wire.lock;
@@ -3312,39 +3376,39 @@ fn validate_lock<'a>(
                 .key("definition")
         })?;
     }
-    validate_dependency_selections(&lock.dependency_selections, meter)?;
-    validate_refinement_internals(lock.refinement_internals.as_deref(), meter)?;
+    validate_dependency_selections(&lock.dependency_selections, cx)?;
+    validate_refinement_internals(lock.refinement_internals.as_deref(), cx)?;
     validate_dependency_clock_selections(
         lock.dependency_clock_selections.as_deref(),
         wire.temporal_bindings.as_deref(),
-        meter,
+        cx,
     )?;
     for (index, definition) in lock.definition_selections.iter().enumerate() {
         validate_definition_ref(definition, &|| {
             member_pointer(&["lock", "definition_selections"]).index(index)
         })?;
     }
-    let roots = selected_model_roots(&wire.semantic_graph.nodes, meter)?;
+    let roots = selected_model_roots(&wire.semantic_graph.nodes, cx)?;
     let unit_refs = if roots.is_empty() {
-        no_unit_refs(meter)?
+        no_unit_refs(cx)?
     } else {
-        let terms = identity::duration_terms(&wire.semantic_graph.nodes, meter)?;
-        checked_unit_refs(&wire.semantic_graph.nodes, &terms, meter)?
+        let terms = identity::duration_terms(&wire.semantic_graph.nodes, cx)?;
+        checked_unit_refs(&wire.semantic_graph.nodes, &terms, cx)?
     };
     let (mut models, documents) =
-        validate_domain_packages(&roots, &wire.name, evidence, meter, bytes, &unit_refs)?;
-    resolve_model_durations(&unit_refs, &mut models, &wire.semantic_graph.nodes, meter)?;
+        validate_domain_packages(&roots, &wire.name, evidence, cx, bytes, &unit_refs)?;
+    resolve_model_durations(&unit_refs, &mut models, &wire.semantic_graph.nodes, cx)?;
     // Implements: FR-322. Every selected dependency's admitted package is supplied and
     // binds to its entry, before any `dependency_reference` is read.
-    let dependencies = admit_dependencies(&lock.dependency_selections, evidence, meter)?;
+    let dependencies = admit_dependencies(&lock.dependency_selections, evidence, cx)?;
     check_derived_closure(
         &wire.name,
         &lock.dependency_selections,
-        &dependencies.packages(meter)?,
+        &dependencies.packages(cx)?,
         stage_storage::Path::root(),
-        meter,
+        cx,
     )?;
-    validate_required_features(&lock.required_features, meter)?;
+    validate_required_features(&lock.required_features, cx)?;
     validate_definition_ref(&wire.diagnostics.catalog, &|| {
         member_pointer(&["diagnostics", "catalog"])
     })?;
@@ -3352,7 +3416,7 @@ fn validate_lock<'a>(
     // so a step 1 refusal at any row outranks a table charge at an earlier one;
     // the tables precede the graph stage, so an exhausted limit outranks a
     // graph refusal.
-    build_field_tables(&mut models, meter)?;
+    build_field_tables(&mut models, cx)?;
     Ok(LockAdmission {
         models,
         documents,
@@ -3362,14 +3426,14 @@ fn validate_lock<'a>(
 
 /// Admits the document supplied under each selected domain package identity
 /// (FR-322 "Model-owned members" step 1) and returns its declarations, in
-/// ascending identity order. Each document is charged to `meter` at its
+/// ascending identity order. Each document is charged to `cx` at its
 /// root's owner (`/semantic_graph/nodes/<i>/owner`), and an exhausted `work`
 /// limit is `incomplete` there.
 fn validate_domain_packages(
     roots: &[(&str, usize)],
     checked_package: &str,
     evidence: &CheckedPackageEvidence,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     bytes: u64,
     unit_refs: &UnitRefs,
 ) -> Result<(Vec<DomainModel>, Vec<Arc<filament_canonical::Document>>), ValidationFailure> {
@@ -3383,13 +3447,13 @@ fn validate_domain_packages(
             .key("semantic_graph")
             .key("nodes"),
     );
-    let mut models = stage_storage::vec(meter, &site, roots.len())?;
-    let mut documents = stage_storage::vec(meter, &site, roots.len())?;
+    let mut models = stage_storage::vec(cx, &site, roots.len())?;
+    let mut documents = stage_storage::vec(cx, &site, roots.len())?;
     for (position, (identity, root)) in roots.iter().enumerate() {
         let root = *root;
         let selected = {
             let mut budget =
-                Budget::new(meter, root, bytes).at(PackageReadStage::ModelDocument, position);
+                Budget::new(cx, root, bytes).at(PackageReadStage::ModelDocument, position);
             admit_selection(identity, checked_package, evidence, &mut budget, unit_refs)
         };
         let selected = selected.map_err(|failure| {
@@ -3429,7 +3493,7 @@ fn validate_domain_packages(
                             path,
                         );
                         stage_storage::refuse(
-                            meter,
+                            cx,
                             &site,
                             stage_storage::Refusal::new(refusal.code, path)
                                 .because(refusal.cause)
@@ -3443,7 +3507,7 @@ fn validate_domain_packages(
                             .key("owner");
                         let path = member.map_or(path, |member| path.key(member));
                         stage_storage::refuse(
-                            meter,
+                            cx,
                             &stage_storage::Site::new(
                                 PackageReadStage::ModelDocument,
                                 position,
@@ -3554,14 +3618,14 @@ fn validate_node_id_charged(
 /// the ordinary ID shape, uniqueness and reference rules still apply.
 fn validate_recursion_group_paths(
     nodes: &[RawSemanticNodeV2],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    meter.at_node(0, "recursion_groups");
+    cx.at_node(0, "recursion_groups");
     let count = nodes
         .iter()
         .filter(|node| node.recursion_group.is_some() && node.declaration.is_some())
         .count();
-    let mut declarations = meter.vec::<(&str, Option<&CheckedNodeId>)>(count)?;
+    let mut declarations = cx.vec::<(&str, Option<&CheckedNodeId>)>(count)?;
     declarations.extend(
         nodes
             .iter()
@@ -3604,7 +3668,7 @@ fn validate_recursion_group_paths(
                 .key("node_id")
                 .key("path");
             return Err(stage_storage::refuse(
-                meter,
+                cx,
                 &stage_storage::Site::new(
                     PackageReadStage::Graph,
                     position,
@@ -3848,22 +3912,18 @@ fn decode_admitted_body(
     body: &CheckedJson,
     row: &[CheckedOperandEntry],
     position: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<CheckedTerm, ValidationFailure> {
     let at = || node_pointer(position).key("body");
     let node_at = || node_pointer(position);
     let node = TermNode::of(body);
     if source_nominal_body(kind, node.get("term").and_then(TermNode::as_str)) {
-        let nominal = identity::NominalBody::from_document(node, row, &at, &node_at, meter)?;
-        meter.reserve(std::mem::size_of::<identity::NominalBody>())?;
+        let nominal = identity::NominalBody::from_document(node, row, &at, &node_at, cx)?;
+        cx.reserve(std::mem::size_of::<identity::NominalBody>())?;
         return Ok(CheckedTerm::NominalBody(Box::new(nominal)));
     }
     let site = read_charge::Site::new(PackageReadStage::Graph, position, kind.tag().as_wire());
-    // Every graph read owns its caller's budget; authored V1 bodies use
-    // contract_package's separate decoder and never enter this function.
-    let budget = meter
-        .budget_mut()
-        .expect("the strict graph decoder has a caller budget");
+    let budget = cx.budget_mut();
     let result = if kind == CheckedNodeKind::State(StateForm::OperationAnchor) {
         node.decode_anchor_in(body.document(), budget, site, row)?
     } else {
@@ -3874,7 +3934,7 @@ fn decode_admitted_body(
 
 /// The nominal body a V1 package's graph node `position` carries, validated
 /// as the checked-package reader validates it. The V1 readers hold no read
-/// storage account (their other body walks are unmetered), so the meter here
+/// storage account (their other body walks are unmetered), so the read context here
 /// has a limit of its own and charges nothing.
 fn wire_nominal_body(
     kind: CheckedNodeKind,
@@ -3893,7 +3953,7 @@ fn wire_nominal_body(
         &[],
         &|| node_pointer(position).key("body"),
         &|| node_pointer(position),
-        &mut WorkMeter::new(u64::MAX),
+        &mut ReadContext::new(u64::MAX),
     )
     .map(Some)
 }
@@ -4405,7 +4465,7 @@ fn declaration_name<'a>(
     Some((namespace, name))
 }
 fn declaration_name_failure(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     position: usize,
     path: stage_storage::Path<'_>,
     code: CheckedPackageRefusalCode,
@@ -4415,7 +4475,7 @@ fn declaration_name_failure(
     let site =
         stage_storage::Site::new(PackageReadStage::Graph, position, "declaration_names", path);
     stage_storage::refuse(
-        meter,
+        cx,
         &site,
         stage_storage::Refusal::new(code, path)
             .because(cause)
@@ -4427,7 +4487,7 @@ fn validate_declaration_names(
     nodes: &[RawSemanticNodeV2],
     kinds: &[CheckedNodeKind],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let at = |position| {
         stage_storage::Path::root()
@@ -4467,7 +4527,7 @@ fn validate_declaration_names(
                 || has_protocol_owner_operand);
         if !path_matches {
             return Err(declaration_name_failure(
-                meter,
+                cx,
                 position,
                 at(position).key("node_id").key("path"),
                 CheckedPackageRefusalCode::InvalidPackage,
@@ -4476,12 +4536,12 @@ fn validate_declaration_names(
             ));
         }
     }
-    meter.at_node(0, "declaration_names");
+    cx.at_node(0, "declaration_names");
     let count = index
         .values()
         .filter(|&&position| declaration_name(&nodes[position], kinds.get(position)).is_some())
         .count();
-    let mut holders = meter.vec::<(u8, DeclarationName<'_>)>(count)?;
+    let mut holders = cx.vec::<(u8, DeclarationName<'_>)>(count)?;
     for (&node_id, &position) in index {
         let node = &nodes[position];
         let Some((namespace, name)) = declaration_name(node, kinds.get(position)) else {
@@ -4500,7 +4560,7 @@ fn validate_declaration_names(
                     at(position)
                 };
                 return Err(declaration_name_failure(
-                    meter,
+                    cx,
                     position,
                     path,
                     CheckedPackageRefusalCode::AmbiguousDeclaration,
@@ -4547,7 +4607,7 @@ fn with_node_locus(failure: ValidationFailure, node_id: &CheckedNodeId) -> Valid
                 )
             ) && refusal.locus.is_none() =>
         {
-            refusal.locus = Some(node_id.clone());
+            refusal.building_mut().locus = Some(node_id.clone());
             ValidationFailure::Refused(refusal)
         }
         other => other,
@@ -4616,16 +4676,16 @@ fn decode_node_kind<Body>(
 fn selected_body_document(
     body: &CheckedTerm,
     position: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<filament_canonical::Document, ValidationFailure> {
-    struct Paid<'p, 'm> {
-        meter: &'p mut WorkMeter<'m>,
+    struct Reserving<'p, 'm> {
+        cx: &'p mut ReadContext<'m>,
         site: read_charge::Site,
         denied: bool,
     }
-    impl filament_canonical::Reservation for Paid<'_, '_> {
+    impl filament_canonical::Reservation for Reserving<'_, '_> {
         fn reserve(&mut self, bytes: usize) -> Result<(), filament_canonical::ReservationDenied> {
-            read_charge::ReadStorage::reserve(self.meter, bytes as u128, self.site).map_err(|_| {
+            read_charge::ReadStorage::reserve(self.cx, bytes as u128, self.site).map_err(|_| {
                 self.denied = true;
                 filament_canonical::ReservationDenied
             })
@@ -4638,15 +4698,15 @@ fn selected_body_document(
             Ok(())
         }
     }
-    let mut paid = Paid {
-        meter,
+    let mut reserving = Reserving {
+        cx,
         site: read_charge::Site::new(PackageReadStage::Graph, position, "import_body"),
         denied: false,
     };
     let limits = filament_canonical::Limits::new(u64::MAX);
-    let stop = |paid: &Paid<'_, '_>| {
-        if paid.denied {
-            read_charge::ReadStorage::denial(paid.meter)
+    let stop = |reserving: &Reserving<'_, '_>| {
+        if reserving.denied {
+            read_charge::ReadStorage::denial(reserving.cx)
         } else {
             refuse(
                 CheckedPackageRefusalCode::MalformedWire,
@@ -4655,18 +4715,21 @@ fn selected_body_document(
         }
     };
     let mut count = Count(0);
-    if filament_canonical::encode_with_reservation(&mut count, body, limits, &mut paid).is_err() {
-        return Err(stop(&paid));
+    if filament_canonical::encode_with_reservation(&mut count, body, limits, &mut reserving)
+        .is_err()
+    {
+        return Err(stop(&reserving));
     }
-    if filament_canonical::Reservation::reserve(&mut paid, count.0).is_err() {
-        return Err(stop(&paid));
+    if filament_canonical::Reservation::reserve(&mut reserving, count.0).is_err() {
+        return Err(stop(&reserving));
     }
     let mut held = Vec::with_capacity(count.0);
-    if filament_canonical::encode_with_reservation(&mut held, body, limits, &mut paid).is_err() {
-        return Err(stop(&paid));
+    if filament_canonical::encode_with_reservation(&mut held, body, limits, &mut reserving).is_err()
+    {
+        return Err(stop(&reserving));
     }
-    filament_canonical::read_exact_with_reservation(&held, u64::MAX, &mut paid)
-        .map_err(|_| stop(&paid))
+    filament_canonical::read_exact_with_reservation(&held, u64::MAX, &mut reserving)
+        .map_err(|_| stop(&reserving))
 }
 
 /// Compare a selected import's complete content after resolving each graph-
@@ -4680,16 +4743,16 @@ fn imported_node_matches<B>(
     selected_keys: &[Arc<CheckedNodeId>],
     importer_row: &[CheckedOperandEntry],
     selected_row: &[CheckedOperandEntry],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     let mut same_id =
         |left: &CheckedNodeId, right: &CheckedNodeId| -> Result<bool, ValidationFailure> {
             Ok(
                 match (
-                    node_index::resolve_id_charged(left, importer_keys, meter)?,
-                    node_index::resolve_id_charged(right, selected_keys, meter)?,
+                    node_index::resolve_id_charged(left, importer_keys, cx)?,
+                    node_index::resolve_id_charged(right, selected_keys, cx)?,
                 ) {
-                    (Some(left), Some(right)) => meter.compare_ids(&left, &right)?.is_eq(),
+                    (Some(left), Some(right)) => cx.compare_ids(&left, &right)?.is_eq(),
                     _ => false,
                 },
             )
@@ -4730,7 +4793,7 @@ fn imported_node_matches<B>(
         selected_keys,
         importer_row,
         selected_row,
-        meter,
+        cx,
     )
 }
 
@@ -4760,7 +4823,7 @@ fn validate_graph<'w>(
     wire: &'w RawCheckedPackageWireV2,
     bodies: &[CheckedJson],
     limits: CheckedPackageReadLimits,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     models: &[DomainModel],
     dependencies: &SuppliedDependencies<'_>,
     evidence: &CheckedPackageEvidence,
@@ -4778,7 +4841,6 @@ fn validate_graph<'w>(
     }
     let node_count = count(graph.nodes.len());
     if exceeds(node_count, limits.nodes) {
-        // The first node past the ceiling is the one whose charge failed.
         return Err(ValidationFailure::incomplete(
             CheckedPackageLimit::Nodes,
             limits.nodes,
@@ -4788,15 +4850,15 @@ fn validate_graph<'w>(
             )),
         ));
     }
-    meter.at_node(0, graph_storage::node_form(&graph.nodes[0].node_tag));
-    let index = GraphIndex::build(graph.nodes.iter().map(|node| &node.node_id), meter)?
-        .with_ranks(structural_keys, meter)?;
+    cx.at_node(0, graph_storage::node_form(&graph.nodes[0].node_tag));
+    let index = GraphIndex::build(graph.nodes.iter().map(|node| &node.node_id), cx)?
+        .with_ranks(structural_keys, cx)?;
     let repeated_id = index.first_repeat();
-    let mut kinds = meter.vec(graph.nodes.len())?;
-    let mut references: Vec<Vec<BodyReference>> = meter.vec(graph.nodes.len())?;
-    let mut reference_paths: Vec<Vec<JsonPointer>> = meter.vec(graph.nodes.len())?;
-    let mut body_terms = meter.vec(graph.nodes.len())?;
-    let mut terms = meter.vec(graph.nodes.len())?;
+    let mut kinds = cx.vec(graph.nodes.len())?;
+    let mut references: Vec<Vec<BodyReference>> = cx.vec(graph.nodes.len())?;
+    let mut reference_paths: Vec<Vec<JsonPointer>> = cx.vec(graph.nodes.len())?;
+    let mut body_terms = cx.vec(graph.nodes.len())?;
+    let mut terms = cx.vec(graph.nodes.len())?;
     // Each frame node's typed body, read once here and joined by the frame step.
     let frame_nodes = graph
         .nodes
@@ -4807,12 +4869,12 @@ fn validate_graph<'w>(
                 == Some(CheckedNodeKind::State(StateForm::Frame))
         })
         .count();
-    let mut frames = meter.vec(frame_nodes)?;
+    let mut frames = cx.vec(frame_nodes)?;
     let mut edges = 0_u64;
     let mut import_index = None;
     for (position, node) in graph.nodes.iter().enumerate() {
         let at = |member: &str| node_pointer(position).key(member);
-        meter.at_node(position, graph_storage::node_form(&node.node_tag));
+        cx.at_node(position, graph_storage::node_form(&node.node_tag));
         validate_node_id(&node.node_id, || at("node_id"))?;
         let expected_package = match node.owner.as_ref() {
             Some(
@@ -4828,8 +4890,7 @@ fn validate_graph<'w>(
                     .is_some()
             {
                 if import_index.is_none() {
-                    import_index =
-                        Some(dependencies.structural_import_index(structural_keys, meter)?);
+                    import_index = Some(dependencies.structural_import_index(structural_keys, cx)?);
                 }
                 match import_index.as_ref().and_then(
                     |lookup: &dependency_references::StructuralImportIndex<'_>| {
@@ -4845,9 +4906,9 @@ fn validate_graph<'w>(
                         {
                             Some((selected_node, selected_row)) => {
                                 // The selected body is retained as a typed term; the
-                                // comparison reads its document form, paid for first.
+                                // comparison reads its document form, reserved first.
                                 let selected_body =
-                                    selected_body_document(&selected_node.body, position, meter)?;
+                                    selected_body_document(&selected_node.body, position, cx)?;
                                 imported_node_matches(
                                     node,
                                     selected_node,
@@ -4856,7 +4917,7 @@ fn validate_graph<'w>(
                                     &selected_package.structural_keys,
                                     &wire.semantic_graph.operand_rows[position],
                                     selected_row,
-                                    meter,
+                                    cx,
                                 )?
                             }
                             None => false,
@@ -4875,7 +4936,7 @@ fn validate_graph<'w>(
                     .key("node_id")
                     .key("package");
                 return Err(stage_storage::refuse(
-                    meter,
+                    cx,
                     &stage_storage::Site::new(
                         PackageReadStage::Graph,
                         position,
@@ -4892,7 +4953,7 @@ fn validate_graph<'w>(
         // Charge the graph-node visit before checking identity uniqueness so
         // a denied visit cannot proceed to the duplicate-id refusal.
         stage_storage::work(
-            meter,
+            cx,
             &stage_storage::Site::new(
                 PackageReadStage::Graph,
                 position,
@@ -4912,7 +4973,7 @@ fn validate_graph<'w>(
                 .index(position)
                 .key("node_id");
             return Err(stage_storage::refuse(
-                meter,
+                cx,
                 &stage_storage::Site::new(
                     PackageReadStage::Graph,
                     position,
@@ -5006,7 +5067,7 @@ fn validate_graph<'w>(
                     &wire.semantic_graph.operand_rows[position],
                     &|| at("body"),
                     &|| node_pointer(position),
-                    meter,
+                    cx,
                 )
                 .map_err(|failure| with_node_locus(failure, &node.node_id))?,
             )
@@ -5019,7 +5080,7 @@ fn validate_graph<'w>(
                     TermNode::of(&bodies[position]),
                     stage_storage::Position::Trail(Trail::Base(&body_steps)),
                     read_charge::ids(
-                        &mut *meter,
+                        &mut *cx,
                         PackageReadStage::Graph,
                         position,
                         CheckedNodeTag::from_wire(&node.node_tag)
@@ -5029,9 +5090,9 @@ fn validate_graph<'w>(
                 )?;
                 let site = read_charge::Site::new(PackageReadStage::Graph, position, "references");
                 for target in extension::targets(&body) {
-                    read_charge::charge_node_id_clone(meter, site, target)?;
+                    read_charge::charge_node_id_clone(cx, site, target)?;
                     read_charge::push_charged(
-                        meter,
+                        cx,
                         site,
                         &mut targets,
                         (
@@ -5046,10 +5107,10 @@ fn validate_graph<'w>(
                 extension::body_work(&body)
             }
             BodyGrammar::Frame => {
-                let (body, row) = meter.body(position).expect("graph bodies are attached");
+                let (body, row) = cx.body(position).expect("graph bodies are attached");
                 let (body, work) =
-                    frame::read_frame_body(body, row, meter, &Trail::Base(&body_steps))?;
-                frame_term = Some(body.checked_term(meter)?);
+                    frame::read_frame_body(body, row, cx, &Trail::Base(&body_steps))?;
+                frame_term = Some(body.checked_term(cx)?);
                 frames.push((&node.node_id, position, body));
                 work
             }
@@ -5070,7 +5131,7 @@ fn validate_graph<'w>(
                     )
                 },
                 read_charge::ids(
-                    &mut *meter,
+                    &mut *cx,
                     PackageReadStage::Graph,
                     position,
                     CheckedNodeTag::from_wire(&node.node_tag)
@@ -5105,7 +5166,7 @@ fn validate_graph<'w>(
                     )
                 },
                 read_charge::ids(
-                    &mut *meter,
+                    &mut *cx,
                     PackageReadStage::Graph,
                     position,
                     CheckedNodeTag::from_wire(&node.node_tag)
@@ -5117,7 +5178,7 @@ fn validate_graph<'w>(
             .map_err(|failure| with_node_locus(failure, &node.node_id))?,
         };
         stage_storage::work(
-            meter,
+            cx,
             &stage_storage::Site::new(
                 PackageReadStage::Graph,
                 position,
@@ -5139,7 +5200,7 @@ fn validate_graph<'w>(
                 at("occurrences"),
             ));
         }
-        if let Some(repeat) = graph_storage::first_repeat(node.occurrences.iter(), meter)? {
+        if let Some(repeat) = graph_storage::first_repeat(node.occurrences.iter(), cx)? {
             return Err(refuse(
                 CheckedPackageRefusalCode::InvalidSourceMap,
                 at("occurrences").index(repeat),
@@ -5153,7 +5214,7 @@ fn validate_graph<'w>(
             Some(term) => Ok(term),
             None => {
                 if let Some(nominal) = nominal {
-                    meter.reserve(std::mem::size_of::<identity::NominalBody>())?;
+                    cx.reserve(std::mem::size_of::<identity::NominalBody>())?;
                     Ok(CheckedTerm::NominalBody(Box::new(nominal)))
                 } else {
                     decode_admitted_body(
@@ -5161,7 +5222,7 @@ fn validate_graph<'w>(
                         &bodies[position],
                         &wire.semantic_graph.operand_rows[position],
                         position,
-                        meter,
+                        cx,
                     )
                 }
             }
@@ -5181,7 +5242,7 @@ fn validate_graph<'w>(
             Err(failure) => return Err(failure),
         });
     }
-    model_root::validate_shape(&graph.nodes, &kinds, &terms, meter)?;
+    model_root::validate_shape(&graph.nodes, &kinds, &terms, cx)?;
     let missing_protocol_temporal_selection =
         protocol_body::has_missing_temporal_selection(&kinds, &terms, &index, &wire.lock);
     let binding_result = temporal_binding::validate(
@@ -5192,7 +5253,7 @@ fn validate_graph<'w>(
         &index,
         structural_keys,
         &wire.lock,
-        meter,
+        cx,
     );
     if let Err(failure) = binding_result {
         // An absent temporal selection makes this clock-kind reference
@@ -5226,9 +5287,9 @@ fn validate_graph<'w>(
             "name_sources",
             stage_storage::Path::root(),
         ),
-        meter,
+        cx,
     )?;
-    let wrappers = claim_names::body_wrappers(&kinds, &terms, &index, meter)?;
+    let wrappers = claim_names::body_wrappers(&kinds, &terms, &index, cx)?;
     temporal_clause_names::validate(
         wire.temporal_clause_names.as_deref(),
         &graph.nodes,
@@ -5237,9 +5298,9 @@ fn validate_graph<'w>(
         &name_sources,
         &index,
         structural_keys,
-        meter,
+        cx,
     )?;
-    claim_names::validate_refinement_names(&kinds, &terms, &graph.nodes, meter)?;
+    claim_names::validate_refinement_names(&kinds, &terms, &graph.nodes, cx)?;
     let own_claim_rows = claim_names::validate(
         wire.claim_names.as_deref(),
         wire.temporal_clause_names.as_deref(),
@@ -5250,7 +5311,7 @@ fn validate_graph<'w>(
         &wire.lock,
         &index,
         structural_keys,
-        meter,
+        cx,
     )?;
     // Graph-shape body and dependency rules precede declaration, frame, state
     // and operation checks. All of them
@@ -5265,10 +5326,10 @@ fn validate_graph<'w>(
         &index,
         structural_keys,
         Some(models),
-        meter,
+        cx,
     )?;
-    validate_owner_joins(wire, &kinds, &terms, models, meter)?;
-    schedulability::validate_graph(&graph.nodes, &kinds, &terms, &index, meter)?;
+    validate_owner_joins(wire, &kinds, &terms, models, cx)?;
+    schedulability::validate_graph(&graph.nodes, &kinds, &terms, &index, cx)?;
     validate_derived_type_shapes(
         catalog,
         &graph.nodes,
@@ -5277,13 +5338,13 @@ fn validate_graph<'w>(
         &index,
         structural_keys,
         models,
-        meter,
+        cx,
     )?;
-    validate_selected_type_bounds(models, &terms, structural_keys, meter)?;
+    validate_selected_type_bounds(models, &terms, structural_keys, cx)?;
     // Join stage 4 (FR-322 "One total order of the join stages").
-    edge_existence::validate(&graph.nodes, &kinds, &index, meter)?;
+    edge_existence::validate(&graph.nodes, &kinds, &index, cx)?;
     // Join stage 5 (FR-322 "Model declaration occurrences").
-    model_occurrence::validate(&graph.nodes, &kinds, &wire.source_map, &index, meter)?;
+    model_occurrence::validate(&graph.nodes, &kinds, &wire.source_map, &index, cx)?;
     for &position in index.values() {
         if !matches!(
             kinds.get(position),
@@ -5295,11 +5356,11 @@ fn validate_graph<'w>(
             continue;
         }
         let node = &graph.nodes[position];
-        meter.at_node(position, graph_storage::node_form(&node.node_tag));
+        cx.at_node(position, graph_storage::node_form(&node.node_tag));
         let targets = references[position]
             .iter()
             .filter(|(_, site)| site.member == ReferenceMember::Target);
-        let mut expected = meter.vec(targets.clone().count())?;
+        let mut expected = cx.vec(targets.clone().count())?;
         expected.extend(targets.map(|(target, _)| index.resolved(target, structural_keys)));
         expected.sort_unstable();
         expected.dedup();
@@ -5323,16 +5384,9 @@ fn validate_graph<'w>(
         &references,
         &index,
         structural_keys,
-        meter,
+        cx,
     )?;
-    refinement::validate_dependencies(
-        &graph.nodes,
-        &kinds,
-        &terms,
-        &index,
-        structural_keys,
-        meter,
-    )?;
+    refinement::validate_dependencies(&graph.nodes, &kinds, &terms, &index, structural_keys, cx)?;
     let imported_nominals = validate_nominal_nodes(
         &graph.nodes,
         &kinds,
@@ -5341,22 +5395,25 @@ fn validate_graph<'w>(
         models,
         dependencies,
         &terms,
-        meter,
+        cx,
     )?;
-    validate_declaration_names(&graph.nodes, &kinds, &index, meter)?;
-    validate_recursion_group_paths(&graph.nodes, meter)?;
+    validate_declaration_names(&graph.nodes, &kinds, &index, cx)?;
+    validate_recursion_group_paths(&graph.nodes, cx)?;
     // FR-038 "The timed interval form" stage 2: the last graph check of the
     // nodes before the frame step.
-    validate_timed_bounds_reduced(&graph.nodes, &index, meter)?;
-    validate_protocol_references(&graph.nodes, &kinds, &index, &graph.operand_rows, meter)?;
+    validate_timed_bounds_reduced(&graph.nodes, &index, cx)?;
+    validate_protocol_references(&graph.nodes, &kinds, &index, &graph.operand_rows, cx)?;
     step_read::validate(&graph.nodes, &kinds, &terms, &index, structural_keys)?;
     // FR-322 step 2: retain each selected declaration's model declaration node key.
-    let owners = ModelOwners::build(models, &graph.nodes, &mut Budget::node(meter, 0), |_, _| {
-        Ok(())
-    })?;
-    extension::validate(wire, &kinds, &terms, &index, evidence, &owners, meter)?;
-    let declarations = owners.index_charged(&mut Budget::node(meter, 0))?;
-    frame::validate_frame_semantics(frames, &graph.nodes, &kinds, &index, &owners, meter)?;
+    let owners = ModelOwners::build(
+        models,
+        &graph.nodes,
+        &mut Budget::node(cx, 0),
+        |_, _| Ok(()),
+    )?;
+    extension::validate(wire, &kinds, &terms, &index, evidence, &owners, cx)?;
+    let declarations = owners.index_charged(&mut Budget::node(cx, 0))?;
+    frame::validate_frame_semantics(frames, &graph.nodes, &kinds, &index, &owners, cx)?;
     let imported_sources = state::validate_state(
         &graph.nodes,
         &kinds,
@@ -5364,7 +5421,7 @@ fn validate_graph<'w>(
         &index,
         structural_keys,
         &owners,
-        meter,
+        cx,
     )?;
     claim_terminal::validate_state_graph(&graph.nodes, &kinds, &terms, &index, &owners)?;
     validate_temporal(
@@ -5380,13 +5437,13 @@ fn validate_graph<'w>(
             bindings: wire.temporal_bindings.as_deref(),
             claim_names: wire.claim_names.as_deref(),
         },
-        meter,
+        cx,
     )?;
     // The package-wide source-map check is a pure function of the graph and
     // the map: the first phase that needs it pays for it and the later phases
     // (and the final package stage) read this recorded success.
     let source_map_index = std::cell::RefCell::new(None);
-    let generic_source_map = |meter: &mut WorkMeter| {
+    let generic_source_map = |cx: &mut ReadContext| {
         if source_map_index.borrow().is_some() {
             return Ok(());
         }
@@ -5398,13 +5455,13 @@ fn validate_graph<'w>(
             &wire.source_map,
             &wire.lock.sources,
             limits,
-            meter,
+            cx,
         )?;
         source_map_index.replace(Some(index));
         Ok(())
     };
     if kinds.contains(&CheckedNodeKind::Temporal(TemporalForm::MonitorPlan)) {
-        generic_source_map(meter)?;
+        generic_source_map(cx)?;
     }
     let early_operation_views =
         if kinds.contains(&CheckedNodeKind::Temporal(TemporalForm::MonitorPlan)) {
@@ -5422,7 +5479,7 @@ fn validate_graph<'w>(
                 &wire.lock,
                 &owners,
                 dependencies,
-                meter,
+                cx,
             )?)
         } else {
             None
@@ -5434,16 +5491,9 @@ fn validate_graph<'w>(
         &index,
         structural_keys,
         models,
-        meter,
+        cx,
     )?;
-    abstraction::validate_abstraction(
-        &graph.nodes,
-        &kinds,
-        structural_keys,
-        &index,
-        &owners,
-        meter,
-    )?;
+    abstraction::validate_abstraction(&graph.nodes, &kinds, structural_keys, &index, &owners, cx)?;
     guarantee_composition::validate(
         &graph.nodes,
         &kinds,
@@ -5456,9 +5506,9 @@ fn validate_graph<'w>(
             profile_selections: &wire.lock.profile_selections,
             generic: &generic_source_map,
         },
-        meter,
+        cx,
     )?;
-    claim_terminal::validate_terminal(&graph.nodes, &kinds, &terms, &index, &owners, meter)?;
+    claim_terminal::validate_terminal(&graph.nodes, &kinds, &terms, &index, &owners, cx)?;
     step_relation::validate_step_relations(
         &graph.nodes,
         &kinds,
@@ -5466,22 +5516,22 @@ fn validate_graph<'w>(
         &index,
         structural_keys,
         &owners,
-        meter,
+        cx,
     )?;
-    validate_hyperproperties(&graph.nodes, &kinds, &index, &owners, &terms, meter)?;
+    validate_hyperproperties(&graph.nodes, &kinds, &index, &owners, &terms, cx)?;
     refinement::validate_step_rows(
         &graph.nodes,
         &kinds,
         &terms,
         wire.refinement_step_rows.as_deref(),
         &wire.lock.sources,
-        meter,
+        cx,
     )?;
     if kinds.contains(&CheckedNodeKind::Relation(RelationForm::Refinement)) {
         // FR-375 orders all source-map defects before the refinement meaning
         // step; the ordinary package-wide check below remains the sole check
         // for graphs without a refinement.
-        let source_check = generic_source_map(meter);
+        let source_check = generic_source_map(cx);
         if let Err(failure) = source_check {
             if let ValidationFailure::Refused(refusal) = &failure {
                 if refusal.code == CheckedPackageRefusalCode::InvalidSourceMap {
@@ -5501,7 +5551,7 @@ fn validate_graph<'w>(
                                 &wire.source_map,
                                 wire.refinement_step_rows.as_deref(),
                                 &owners,
-                                meter,
+                                cx,
                             )?;
                         } else if let Some(entry) = path
                             .as_str()
@@ -5541,7 +5591,7 @@ fn validate_graph<'w>(
             &wire.source_map,
             wire.refinement_step_rows.as_deref(),
             &owners,
-            meter,
+            cx,
         )?;
     }
     refinement::validate_refinements(
@@ -5556,11 +5606,11 @@ fn validate_graph<'w>(
         ),
         &wire.lock,
         &owners,
-        meter,
+        cx,
     )?;
-    induction::validate(&graph.nodes, &kinds, &terms, &index, structural_keys, meter)?;
-    hybrid::validate_models(&graph.nodes, &kinds, &terms, &index, meter)?;
-    hybrid::validate_claims(&graph.nodes, &kinds, &terms, &index, meter)?;
+    induction::validate(&graph.nodes, &kinds, &terms, &index, structural_keys, cx)?;
+    hybrid::validate_models(&graph.nodes, &kinds, &terms, &index, cx)?;
+    hybrid::validate_claims(&graph.nodes, &kinds, &terms, &index, cx)?;
     timed_model::validate_models(
         &graph.nodes,
         &kinds,
@@ -5570,7 +5620,7 @@ fn validate_graph<'w>(
         &wire.source_map,
         &owners,
         models,
-        meter,
+        cx,
     )?;
     let schedulability_claim_index = schedulability::validate_carrier(
         &wire.name,
@@ -5579,7 +5629,7 @@ fn validate_graph<'w>(
         &kinds,
         &index,
         structural_keys,
-        meter,
+        cx,
     )?;
     protocol_body::validate_protocol_nodes(
         &graph.nodes,
@@ -5593,7 +5643,7 @@ fn validate_graph<'w>(
             structural_keys,
         },
         &owners,
-        meter,
+        cx,
     )?;
     schedulability::validate_bodies(
         &graph.nodes,
@@ -5606,7 +5656,7 @@ fn validate_graph<'w>(
         &schedulability_claim_index,
         &owners,
         wire.operation_bodies.as_deref(),
-        meter,
+        cx,
     )?;
     refinement::validate_catalog_graph(
         refinement::RefinementGraph::new(
@@ -5619,7 +5669,7 @@ fn validate_graph<'w>(
             &wire.name,
         ),
         &owners,
-        meter,
+        cx,
     )?;
     let admitted_views = match early_operation_views {
         Some(views) => views,
@@ -5637,7 +5687,7 @@ fn validate_graph<'w>(
             &wire.lock,
             &owners,
             dependencies,
-            meter,
+            cx,
         )?,
     };
     for (position, views) in admitted_views {
@@ -5649,8 +5699,8 @@ fn validate_graph<'w>(
         };
         operation.install_admitted_views(views);
     }
-    let mut adjacency = meter.vec(graph.nodes.len())?;
-    let mut lowering_facts = meter.vec(graph.nodes.len())?;
+    let mut adjacency = cx.vec(graph.nodes.len())?;
+    let mut lowering_facts = cx.vec(graph.nodes.len())?;
     let reference_position = |position: usize, reference: usize| match reference_paths
         .get(position)
         .and_then(|paths| paths.get(reference))
@@ -5672,11 +5722,11 @@ fn validate_graph<'w>(
         };
         let at = |member: &str| node_pointer(position).key(member);
         let semantic_type = resolve(&node.semantic_type, &|| at("semantic_type"))?;
-        let mut lowering_successors = meter.vec(1)?;
+        let mut lowering_successors = cx.vec(1)?;
         lowering_successors.push((semantic_type, lower::EdgeRole::Typing));
-        let mut successors = meter.vec(0)?;
+        let mut successors = cx.vec(0)?;
         if semantic_type != position {
-            meter.push(&mut successors, (semantic_type, EdgeSite::SemanticType))?;
+            cx.push(&mut successors, (semantic_type, EdgeSite::SemanticType))?;
         }
         for (dependency_index, dependency) in node.dependencies.iter().enumerate() {
             if let Some(&target) = index.get(dependency) {
@@ -5684,7 +5734,7 @@ fn validate_graph<'w>(
                     == CheckedNodeKind::ScalarType(ScalarTypeForm::BoundedQuantity)
                     && kinds.get(target)
                         == Some(&CheckedNodeKind::ScalarType(ScalarTypeForm::Rational));
-                meter.push(
+                cx.push(
                     &mut lowering_successors,
                     (
                         target,
@@ -5695,7 +5745,7 @@ fn validate_graph<'w>(
                         },
                     ),
                 )?;
-                meter.push(
+                cx.push(
                     &mut successors,
                     (target, EdgeSite::Dependency(dependency_index)),
                 )?;
@@ -5739,7 +5789,7 @@ fn validate_graph<'w>(
                 None => {
                     let at = reference_position(position, reference_index);
                     return Err(stage_storage::refuse(
-                        meter,
+                        cx,
                         &stage_storage::Site::new(
                             PackageReadStage::Graph,
                             position,
@@ -5761,7 +5811,7 @@ fn validate_graph<'w>(
             // the lowering body grammar charges no extension-body reference
             // edges. Preserve that existing per-request closure and budget.
             if kinds.get(position).copied().map(body_grammar) != Some(BodyGrammar::Extension) {
-                meter.push(&mut lowering_successors, (target, role))?;
+                cx.push(&mut lowering_successors, (target, role))?;
             }
             // Only a self-typed node's own top-level `literal.type` — the
             // literal that *is* the node body — may name itself from its body
@@ -5778,18 +5828,18 @@ fn validate_graph<'w>(
             // `recursion_group` or refuse, exactly like every other 1-node
             // cycle reached by this loop.
             if reference_requires_cycle_edge(position, target, semantic_type, *site) {
-                meter.push(
+                cx.push(
                     &mut successors,
                     (target, EdgeSite::Reference(reference_index)),
                 )?;
             }
         }
-        meter.push(&mut adjacency, successors)?;
+        cx.push(&mut adjacency, successors)?;
         let terms = body_terms
             .get(position)
             .copied()
             .ok_or_else(|| refuse(CheckedPackageRefusalCode::InvalidSemanticGraph, at("body")))?;
-        meter.push(
+        cx.push(
             &mut lowering_facts,
             lower::LoweringNodeFacts {
                 terms: Ok(terms),
@@ -5808,8 +5858,8 @@ fn validate_graph<'w>(
             EdgeSite::Reference(reference) => reference_position(vertex, reference),
         }
     };
-    validate_recursion(&graph.nodes, &adjacency, meter, &edge_position)?;
-    let mut admitted_terms = meter.vec(terms.len())?;
+    validate_recursion(&graph.nodes, &adjacency, cx, &edge_position)?;
+    let mut admitted_terms = cx.vec(terms.len())?;
     for (position, term) in terms.into_iter().enumerate() {
         let term = match term {
             Some(term) => term,
@@ -5818,10 +5868,10 @@ fn validate_graph<'w>(
                 &bodies[position],
                 &wire.semantic_graph.operand_rows[position],
                 position,
-                meter,
+                cx,
             )?,
         };
-        meter.push(&mut admitted_terms, term)?;
+        cx.push(&mut admitted_terms, term)?;
     }
     Ok(ValidatedGraph {
         imported_sources,
@@ -5843,7 +5893,7 @@ fn validate_protocol_references(
     kinds: &[CheckedNodeKind],
     index: &GraphIndex<'_>,
     rows: &[Vec<CheckedOperandEntry>],
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
 ) -> Result<(), ValidationFailure> {
     for (&carrier_id, &position) in index {
         if kinds.get(position) != Some(&CheckedNodeKind::Protocol(ProtocolForm::ProtocolReference))
@@ -5858,7 +5908,7 @@ fn validate_protocol_references(
         let row = rows.get(position).map_or(&[][..], Vec::as_slice);
         let Some(target_id) = body
             .get("target")
-            .and_then(|target| meter.read_id(target, row).ok())
+            .and_then(|target| cx.read_id(target, row).ok())
             .and_then(|read| read.valid())
         else {
             return Err(refuse(CheckedPackageRefusalCode::MalformedWire, at()));
@@ -5912,17 +5962,17 @@ fn reference_requires_cycle_edge(
 fn validate_recursion<'p>(
     nodes: &[RawSemanticNodeV2],
     adjacency: &[Vec<(usize, EdgeSite)>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     edge_position: &dyn Fn(usize, EdgeSite) -> stage_storage::Position<'p>,
 ) -> Result<(), ValidationFailure> {
     const UNVISITED: usize = usize::MAX;
     let size = adjacency.len();
-    let mut order = meter.filled(size, UNVISITED)?;
-    let mut low = meter.filled(size, 0_usize)?;
-    let mut on_stack = meter.filled(size, false)?;
-    let mut stack = meter.vec(size)?;
-    let mut calls: Vec<(usize, usize)> = meter.vec(size)?;
-    let mut component: Vec<usize> = meter.vec(size)?;
+    let mut order = cx.filled(size, UNVISITED)?;
+    let mut low = cx.filled(size, 0_usize)?;
+    let mut on_stack = cx.filled(size, false)?;
+    let mut stack = cx.vec(size)?;
+    let mut calls: Vec<(usize, usize)> = cx.vec(size)?;
+    let mut component: Vec<usize> = cx.vec(size)?;
     let mut next = 0_usize;
     for root in 0..size {
         if order.get(root) != Some(&UNVISITED) {
@@ -5944,7 +5994,7 @@ fn validate_recursion<'p>(
                 .copied();
             if let Some((successor, site)) = successor {
                 let charged = stage_storage::work(
-                    meter,
+                    cx,
                     &stage_storage::Site::new(
                         PackageReadStage::Graph,
                         vertex,
@@ -6110,7 +6160,7 @@ fn enter(
 fn validate_capabilities(
     wire: &RawCheckedPackageWireV2,
     evidence: &CheckedPackageEvidence,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     use stage_storage::{Path, Refusal, Site};
     let code = CheckedPackageRefusalCode::UnknownRequiredCapability;
@@ -6126,7 +6176,7 @@ fn validate_capabilities(
     let entries = &wire.capability_report;
     // The reported capabilities, ascending by feature then position.
     let mut reported: Vec<(&str, usize, CheckedCapabilityDisposition)> =
-        stage_storage::vec(meter, &site(0), entries.len())?;
+        stage_storage::vec(cx, &site(0), entries.len())?;
     reported.extend(
         entries.iter().enumerate().map(|(index, capability)| {
             (capability.feature.as_ref(), index, capability.disposition)
@@ -6144,7 +6194,7 @@ fn validate_capabilities(
         .min();
     if let Some(index) = first_empty.into_iter().chain(first_repeat).min() {
         return Err(stage_storage::refuse(
-            meter,
+            cx,
             &site(index),
             Refusal::new(code, report.index(index).key("feature")),
         ));
@@ -6170,7 +6220,7 @@ fn validate_capabilities(
             Some(_) => continue,
         };
         return Err(stage_storage::refuse(
-            meter,
+            cx,
             &site(index),
             Refusal::new(code, path),
         ));
@@ -6181,7 +6231,7 @@ fn validate_capabilities(
 fn validate_diagnostics(
     wire: &RawCheckedPackageWireV2,
     limits: CheckedPackageReadLimits,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     use stage_storage::{Path, Refusal, Site};
     let entries = Path::root().key("diagnostics").key("entries");
@@ -6198,7 +6248,7 @@ fn validate_diagnostics(
         // The first entry past the ceiling is the one whose charge failed.
         let first = usize::try_from(limits.diagnostics).unwrap_or(usize::MAX);
         return Err(stage_storage::incomplete(
-            meter,
+            cx,
             &site(first, entries),
             CheckedPackageLimit::Diagnostics,
             limits.diagnostics,
@@ -6214,7 +6264,7 @@ fn validate_diagnostics(
         .iter()
         .any(|entry| !entry.details.is_empty())
     {
-        nodes = stage_storage::vec(meter, &site(0, entries), wire.semantic_graph.nodes.len())?;
+        nodes = stage_storage::vec(cx, &site(0, entries), wire.semantic_graph.nodes.len())?;
         nodes.extend(wire.semantic_graph.nodes.iter().map(|node| &node.node_id));
         nodes.sort_unstable();
     }
@@ -6234,15 +6284,15 @@ fn validate_diagnostics(
                 detail.node(),
                 false,
                 &detail_at,
-                meter,
+                cx,
                 &detail_site,
                 &mut |target, _site| nodes.binary_search(&target).is_err(),
             )?;
-            stage_storage::work(meter, &detail_site, checked.work)?;
+            stage_storage::work(cx, &detail_site, checked.work)?;
             if let Some(steps) = checked.remembered {
                 let position = Trail::Base(&steps);
                 return Err(stage_storage::refuse(
-                    meter,
+                    cx,
                     &Site::new(
                         PackageReadStage::Diagnostics,
                         entry_index,
@@ -6257,7 +6307,7 @@ fn validate_diagnostics(
             let locus = entry_at.key("loci").index(locus_index);
             if !wire.lock.sources.contains(&region.source) {
                 return Err(stage_storage::refuse(
-                    meter,
+                    cx,
                     &site(entry_index, locus),
                     Refusal::new(
                         CheckedPackageRefusalCode::InvalidSourceMap,
@@ -6267,7 +6317,7 @@ fn validate_diagnostics(
             }
             if region.start >= region.end {
                 return Err(stage_storage::refuse(
-                    meter,
+                    cx,
                     &site(entry_index, locus),
                     Refusal::new(CheckedPackageRefusalCode::InvalidSourceMap, locus),
                 ));
@@ -6401,11 +6451,11 @@ mod test_support {
 #[cfg(test)]
 mod tests {
     use super::{
-        body_grammar, node_pointer, reference_requires_cycle_edge, validate_recursion,
-        validate_recursion_group_paths, validate_value_body, BodyGrammar,
-        CheckedDependencySelection, CheckedNodeKind, CheckedPackageRefusalCode,
-        CheckedSemanticNodeV2, CorrespondenceForm, EdgeSite, ExpressionForm, ReferenceMember,
-        ReferenceSite, StateForm, Step, Trail, ValidationFailure, WorkMeter,
+        body_grammar, node_pointer, reference_requires_cycle_edge, smallest_allowance,
+        validate_recursion, validate_recursion_group_paths, validate_value_body, workspace_limited,
+        BodyGrammar, CheckedDependencySelection, CheckedNodeKind, CheckedPackageRefusalCode,
+        CheckedSemanticNodeV2, CorrespondenceForm, EdgeSite, ExpressionForm, ReadContext,
+        ReferenceMember, ReferenceSite, StateForm, Step, Trail, ValidationFailure,
         DEPENDENCY_SELECTION_MEMBERS,
     };
     use ix_trace_rs::trace;
@@ -6543,13 +6593,13 @@ mod tests {
     fn refinement_internals(
         rows: Option<&[super::CheckedRefinementInternal]>,
     ) -> Result<(), ValidationFailure> {
-        super::validate_refinement_internals(rows, &mut super::WorkMeter::new(u64::MAX))
+        super::validate_refinement_internals(rows, &mut super::ReadContext::new(u64::MAX))
     }
 
     fn dependency_selections(
         rows: &[super::CheckedDependencySelection],
     ) -> Result<(), ValidationFailure> {
-        super::validate_dependency_selections(rows, &mut super::WorkMeter::new(u64::MAX))
+        super::validate_dependency_selections(rows, &mut super::ReadContext::new(u64::MAX))
     }
 
     /// Trace: FR-322-AC-77, TC-233.
@@ -6707,13 +6757,13 @@ mod tests {
         let anonymous = member('b', "A", false);
         assert!(validate_recursion_group_paths(
             &[declared.clone(), anonymous.clone()],
-            &mut super::WorkMeter::new(u64::MAX)
+            &mut super::ReadContext::new(u64::MAX)
         )
         .is_ok());
         assert_recursion_refusal(
             validate_recursion_group_paths(
                 &[declared.clone(), member('b', "other", false)],
-                &mut super::WorkMeter::new(u64::MAX),
+                &mut super::ReadContext::new(u64::MAX),
             ),
             CheckedPackageRefusalCode::InvalidSemanticGraph,
             node_pointer(1).key("node_id").key("path").to_string(),
@@ -6728,7 +6778,7 @@ mod tests {
         assert_recursion_refusal(
             validate_recursion_group_paths(
                 &[declared.clone(), owned_anonymous],
-                &mut super::WorkMeter::new(u64::MAX),
+                &mut super::ReadContext::new(u64::MAX),
             ),
             CheckedPackageRefusalCode::InvalidSemanticGraph,
             node_pointer(1).key("node_id").key("path").to_string(),
@@ -6737,7 +6787,7 @@ mod tests {
         // With no declared member the reader has no path anchor to invent.
         assert!(validate_recursion_group_paths(
             &[member('a', "first", false), member('b', "second", false),],
-            &mut super::WorkMeter::new(u64::MAX)
+            &mut super::ReadContext::new(u64::MAX)
         )
         .is_ok());
         // Several declared nodes each retain their own path, and an anonymous
@@ -6748,14 +6798,14 @@ mod tests {
                 member('c', "C", true),
                 member('b', "chosen", false),
             ],
-            &mut super::WorkMeter::new(u64::MAX)
+            &mut super::ReadContext::new(u64::MAX)
         )
         .is_ok());
     }
 
     #[trace("TC-472", "FR-038-AC-511")]
     #[test]
-    fn recursion_group_join_prepays_its_table_and_refusal() {
+    fn recursion_group_join_reserves_its_table_and_refusal() {
         let mut declared = recursion_test_node('a', Some("group"));
         declared.declaration = Some(super::CheckedDeclaration {
             qualified_name: vec!["group".into()],
@@ -6768,38 +6818,31 @@ mod tests {
                 nodes[1].node_id.path = vec![super::CheckedNodePathSegment::Name("other".into())];
             }
             let run = |limit| {
-                let mut budget =
-                    super::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-                let mut result = None;
-                let measured = allocation_counter::measure(|| {
-                    let mut meter = super::WorkMeter::over(&mut budget);
-                    result = Some(validate_recursion_group_paths(&nodes, &mut meter));
-                });
-                (
-                    result.expect("ran"),
-                    measured.bytes_total,
-                    budget.read_storage_consumed(),
-                )
+                let mut budget = super::NativeJoinBudget::new(u64::MAX, limit);
+                let result = {
+                    let mut cx = super::ReadContext::over(&mut budget);
+                    validate_recursion_group_paths(&nodes, &mut cx)
+                };
+                let storage = budget.storage().clone();
+                drop(budget);
+                assert_eq!(storage.live(), 0);
+                result
             };
-            let (result, allocated, charged) = run(u64::MAX);
-            assert_eq!(allocated, charged);
+            let result = run(u64::MAX);
             assert_eq!(result.is_err(), malformed);
-            assert!(charged > 0);
-            let (exact, allocated, consumed) = run(charged);
-            assert_eq!(allocated, consumed);
-            assert_eq!(exact, result);
-            let (short, allocated, consumed) = run(charged - 1);
-            assert_eq!(allocated, consumed);
-            assert!(short.is_err());
+            let needed = smallest_allowance(|limit| run(limit) == result);
+            assert!(needed > 0);
+            assert_eq!(run(needed), result);
+            assert!(workspace_limited(&run(needed - 1).unwrap_err()));
         }
     }
 
-    /// The recursion-group join charges its declared-member table to the caller's
-    /// read storage before requesting it: the exact allowance admits and one
-    /// byte under is denied at that table's size.
+    /// The recursion-group join reserves its declared-member table from the
+    /// caller's live storage before requesting it: the table's size admits and
+    /// one byte under stops at the storage bound.
     #[trace("FR-038-AC-511", "TC-472")]
     #[test]
-    fn recursion_group_join_charges_its_table_before_requesting_it() {
+    fn recursion_group_join_reserves_its_table_before_requesting_it() {
         let mut declared = recursion_test_node('a', Some("group"));
         declared.declaration = Some(super::CheckedDeclaration {
             qualified_name: vec!["a".into()],
@@ -6807,29 +6850,21 @@ mod tests {
         let mut anonymous = recursion_test_node('b', Some("group"));
         anonymous.node_id.path = declared.node_id.path.clone();
         let nodes = [declared, anonymous];
-        let table = std::mem::size_of::<(&str, &super::CheckedNodeId)>() as u128;
-        let run = |limit: u128| {
-            let mut budget = super::NativeJoinBudget::new(u64::MAX, 0)
-                .with_read_storage_limit(u64::try_from(limit).unwrap());
-            let result =
-                super::validate_recursion_group_paths(&nodes, &mut WorkMeter::over(&mut budget));
-            (result, budget.read_storage_consumed())
+        let table = std::mem::size_of::<(&str, &super::CheckedNodeId)>() as u64;
+        let run = |limit: u64| {
+            let mut budget = super::NativeJoinBudget::new(u64::MAX, limit);
+            super::validate_recursion_group_paths(&nodes, &mut ReadContext::over(&mut budget))
         };
-        let (admitted, consumed) = run(table);
-        assert!(admitted.is_ok());
-        assert_eq!(u128::from(consumed), table);
-        let (denied, _) = run(table - 1);
-        let Err(ValidationFailure::Budget(stop)) = denied else {
-            panic!("one byte under refuses at the table")
-        };
-        assert_eq!(stop.amount, table);
+        assert!(run(table).is_ok());
+        assert_eq!(smallest_allowance(|limit| run(limit).is_ok()), table);
+        assert!(workspace_limited(&run(table - 1).unwrap_err()));
     }
 
     /// The declaration-name check holds one entry per indexed node in a table it
-    /// charges first, and a duplicate declaration still refuses.
+    /// reserves first, and a duplicate declaration still refuses.
     #[trace("FR-038-AC-511", "TC-472")]
     #[test]
-    fn declaration_names_charge_their_holder_table_before_requesting_it() {
+    fn declaration_names_reserve_their_holder_table_before_requesting_it() {
         let declare = |digit: char| {
             let mut node = recursion_test_node(digit, None);
             node.node_tag = "scalar_type".into();
@@ -6851,30 +6886,23 @@ mod tests {
         }
         let entry = std::mem::size_of::<(u8, super::DeclarationName<'_>)>() as u64;
         let run = |nodes: &[super::RawSemanticNodeV2], limit: u64| {
-            let mut budget =
-                super::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-            let result = super::validate_declaration_names(
+            let mut budget = super::NativeJoinBudget::new(u64::MAX, limit);
+            super::validate_declaration_names(
                 nodes,
                 &kinds,
                 &index(nodes),
-                &mut WorkMeter::over(&mut budget),
-            );
-            (result, budget.read_storage_consumed())
+                &mut ReadContext::over(&mut budget),
+            )
         };
-        let (admitted, consumed) = run(&one, entry);
-        assert!(admitted.is_ok());
-        assert_eq!(consumed, entry);
-        let (denied, _) = run(&one, entry - 1);
-        let Err(ValidationFailure::Budget(stop)) = denied else {
-            panic!("one byte under refuses at the table")
-        };
-        assert_eq!(stop.amount, u128::from(entry));
+        assert!(run(&one, entry).is_ok());
+        assert_eq!(smallest_allowance(|limit| run(&one, limit).is_ok()), entry);
+        assert!(workspace_limited(&run(&one, entry - 1).unwrap_err()));
         // Two nodes of equal graph package and one name: the second holder
         // conflicts, whatever the table held.
         let mut second = declare('b');
         second.node_id.path = one[0].node_id.path.clone();
         let pair = [one[0].clone(), second];
-        let (conflict, _) = run(&pair, u64::MAX);
+        let conflict = run(&pair, u64::MAX);
         let Err(ValidationFailure::Refused(refusal)) = conflict else {
             panic!("a repeated declaration name refuses")
         };
@@ -6910,9 +6938,9 @@ mod tests {
             vec![(1, EdgeSite::Reference(0))],
             vec![(0, EdgeSite::Reference(0))],
         ];
-        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cx = ReadContext::new(u64::MAX);
         assert_recursion_refusal(
-            validate_recursion(&mismatch, &cycle, &mut meter, &|_, _| {
+            validate_recursion(&mismatch, &cycle, &mut cx, &|_, _| {
                 super::stage_storage::Path::root()
                     .key("semantic_graph")
                     .key("nodes")
@@ -6928,9 +6956,9 @@ mod tests {
             recursion_test_node('a', Some("shared")),
             recursion_test_node('b', None),
         ];
-        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cx = ReadContext::new(u64::MAX);
         assert_recursion_refusal(
-            validate_recursion(&missing, &cycle, &mut meter, &|_, _| {
+            validate_recursion(&missing, &cycle, &mut cx, &|_, _| {
                 super::stage_storage::Path::root()
                     .key("semantic_graph")
                     .key("nodes")
@@ -6943,9 +6971,9 @@ mod tests {
         );
 
         let orphan = [recursion_test_node('c', Some("orphan"))];
-        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cx = ReadContext::new(u64::MAX);
         assert_recursion_refusal(
-            validate_recursion(&orphan, &[vec![]], &mut meter, &|_, _| {
+            validate_recursion(&orphan, &[vec![]], &mut cx, &|_, _| {
                 super::stage_storage::Path::root()
                     .key("semantic_graph")
                     .key("nodes")
@@ -6973,8 +7001,8 @@ mod tests {
         nodes: &[super::RawSemanticNodeV2],
         adjacency: &[Vec<(usize, EdgeSite)>],
     ) {
-        let mut meter = WorkMeter::new(u64::MAX);
-        let result = validate_recursion(nodes, adjacency, &mut meter, &|_, _| {
+        let mut cx = ReadContext::new(u64::MAX);
+        let result = validate_recursion(nodes, adjacency, &mut cx, &|_, _| {
             super::stage_storage::Path::root()
                 .key("semantic_graph")
                 .key("nodes")
@@ -7209,18 +7237,18 @@ mod tests {
         };
 
         super::work_probe::reset();
-        let mut exact = WorkMeter::new(u64::MAX);
+        let mut exact = ReadContext::new(u64::MAX);
         validate_recursion(&nodes, &adjacency, &mut exact, &at).expect("large cycle admits");
         let minimum = exact.consumed();
         assert_eq!(minimum, MEMBERS as u64);
         assert_eq!(super::work_probe::visits_after_denial(), 0);
 
         super::work_probe::reset();
-        let mut short = WorkMeter::new(minimum - 1);
+        let mut short = ReadContext::new(minimum - 1);
         let Err(ValidationFailure::Incomplete(incomplete)) =
             validate_recursion(&nodes, &adjacency, &mut short, &at)
         else {
-            panic!("one unit less must stop at the first unpaid edge");
+            panic!("one unit less must stop at the first denied edge");
         };
         assert_eq!(incomplete.limit_kind, super::CheckedPackageLimit::Work);
         assert_eq!(incomplete.limit, minimum - 1);
@@ -7233,10 +7261,10 @@ mod tests {
 
         // Apply the continue-after-denial mutation to the actual Tarjan walk,
         // then restore normal propagation. The observer must detect the
-        // unpaid edge visit that the production branch prevents.
+        // unreserved edge visit that the production branch prevents.
         super::work_probe::reset();
         super::work_probe::continue_after_denial(true);
-        let mut mutant = WorkMeter::new(minimum - 1);
+        let mut mutant = ReadContext::new(minimum - 1);
         validate_recursion(&nodes, &adjacency, &mut mutant, &at)
             .expect("test mutation deliberately ignores the denied charge");
         assert_eq!(super::work_probe::visits_after_denial(), 1);
@@ -7416,17 +7444,21 @@ mod tests {
                 let wire = tc_451_private_owned_wire();
                 let package = super::CheckedPackageV2 {
                     correlation: Default::default(),
-                    protocol_requirement_joins: Vec::new(),
-                    schedulability_claim_index: Vec::new(),
-                    monitor_plan_index: Vec::new(),
+                    protocol_requirement_joins: crate::checked_package::v2::retained_vector(
+                        Vec::new(),
+                    ),
+                    schedulability_claim_index: crate::checked_package::v2::retained_vector(
+                        Vec::new(),
+                    ),
+                    monitor_plan_index: crate::checked_package::v2::retained_vector(Vec::new()),
                     terminal_rows: std::sync::Arc::new(Vec::new()),
                     probabilistic_claims: std::sync::Arc::new(Vec::new()),
-                    timed_model_roots: Vec::new(),
+                    timed_model_roots: crate::checked_package::v2::retained_vector(Vec::new()),
                     node_index: std::sync::Arc::new(Default::default()),
-                    structural_keys: keys,
+                    structural_keys: super::retained_vector(keys),
                     slot_view: Default::default(),
                     source_index: std::sync::Arc::new(Default::default()),
-                    lowering_facts: Vec::new(),
+                    lowering_facts: crate::checked_package::v2::retained_vector(Vec::new()),
                     wire: std::sync::Arc::new(wire),
                     kinds: std::sync::Arc::new(Vec::new()),
                     bytes: 0,
@@ -7775,8 +7807,8 @@ mod tests {
             } else {
                 vec![vec![]]
             };
-            let mut meter = WorkMeter::new(u64::MAX);
-            let result = validate_recursion(&[node], &adjacency, &mut meter, &|_, _| {
+            let mut cx = ReadContext::new(u64::MAX);
+            let result = validate_recursion(&[node], &adjacency, &mut cx, &|_, _| {
                 super::stage_storage::Path::root()
                     .key("semantic_graph")
                     .key("nodes")
@@ -7879,7 +7911,7 @@ mod admitted_document_bridge_tests {
 
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn admitted_document_bridge_prepays_retention_and_preserves_operand_rows() {
+    fn admitted_document_bridge_reserves_retention_and_preserves_operand_rows() {
         let cases = [
             (
                 CheckedNodeKind::Expression(ExpressionForm::Reference),
@@ -7912,29 +7944,12 @@ mod admitted_document_bridge_tests {
         for (kind, wire) in cases {
             let body = CheckedJson::from_value(&wire).expect("fixture document");
             let run = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-                let mut outcome = None;
-                let measured = allocation_counter::measure(|| {
-                    let mut meter = WorkMeter::over(&mut budget);
-                    meter.at_node(7, "body");
-                    outcome = Some(decode_admitted_body(
-                        kind,
-                        &body,
-                        &[CheckedOperandEntry::Node(19)],
-                        7,
-                        &mut meter,
-                    ));
-                });
-                (
-                    outcome.expect("ran"),
-                    measured.bytes_total,
-                    budget.read_storage_consumed(),
-                )
+                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+                let mut cx = ReadContext::over(&mut budget);
+                cx.at_node(7, "body");
+                decode_admitted_body(kind, &body, &[CheckedOperandEntry::Node(19)], 7, &mut cx)
             };
-            let (term, allocated, charged) = run(u64::MAX);
-            let term = term.expect("closed body");
-            assert!(charged > 0);
-            assert_eq!(allocated, charged, "{kind:?}");
+            let term = run(u64::MAX).expect("closed body");
             match kind {
                 CheckedNodeKind::Expression(ExpressionForm::Reference) => {
                     let CheckedTerm::Reference { target } = &term else {
@@ -8013,9 +8028,11 @@ mod admitted_document_bridge_tests {
                 }
                 _ => panic!("unexpected test kind"),
             }
-            assert_eq!(run(charged).0.expect("exact allowance"), term);
+            let needed = smallest_allowance(|limit| run(limit).is_ok());
+            assert!(needed > 0, "{kind:?}");
+            assert_eq!(run(needed).expect("smallest allowance"), term);
             assert!(
-                matches!(run(charged - 1).0, Err(ValidationFailure::Budget(_))),
+                workspace_limited(&run(needed - 1).unwrap_err()),
                 "one short: {kind:?}"
             );
         }
@@ -8034,7 +8051,7 @@ mod admitted_document_bridge_tests {
             &body,
             &[],
             3,
-            &mut WorkMeter::new(u64::MAX),
+            &mut ReadContext::new(u64::MAX),
         )
         .expect_err("malformed scalar");
         assert!(matches!(failure,ValidationFailure::Refused(refusal)
@@ -8042,7 +8059,7 @@ mod admitted_document_bridge_tests {
     }
     #[trace("TC-472", "FR-038-AC-512")]
     #[test]
-    fn lock_duration_partial_defers_shape_refusal_but_propagates_reservation_denial() {
+    fn lock_duration_partial_defers_shape_refusal_but_propagates_storage_stop() {
         let malformed = serde_json::json!({"term":"unit","dimension_node_id":{},"target_unit_node_id":null,
             "scale":{"numerator":"1","denominator":"1"},"offset":{"numerator":"0","denominator":"1"}});
         let id = test_support::node_id('1');
@@ -8064,16 +8081,16 @@ mod admitted_document_bridge_tests {
         let bodies =
             graph_storage::OwnedBodies::of_values(std::slice::from_ref(&malformed), vec![vec![]]);
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-            let mut meter = WorkMeter::over(&mut budget);
-            bodies.attach(&mut meter);
-            identity::duration_terms(&nodes, &mut meter)
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let mut cx = ReadContext::over(&mut budget);
+            bodies.attach(&mut cx);
+            identity::duration_terms(&nodes, &mut cx)
         };
         assert!(run(u64::MAX).expect("shape is deferred")[0].is_none());
-        assert!(matches!(run(0), Err(ValidationFailure::Budget(_))));
+        assert!(matches!(run(0), Err(ref failure) if workspace_limited(failure)));
         let handle = CheckedJson::from_value(&malformed).expect("document");
         assert!(
-            matches!(decode_admitted_body(CheckedNodeKind::ScalarType(ScalarTypeForm::Unit),&handle,&[],0,&mut WorkMeter::new(u64::MAX)),
+            matches!(decode_admitted_body(CheckedNodeKind::ScalarType(ScalarTypeForm::Unit),&handle,&[],0,&mut ReadContext::new(u64::MAX)),
             Err(ValidationFailure::Refused(refusal)) if refusal.code==CheckedPackageRefusalCode::MalformedWire)
         );
     }
@@ -8116,7 +8133,7 @@ mod imported_check_mode_tests {
                 &keys,
                 &[],
                 &[],
-                &mut WorkMeter::new(u64::MAX),
+                &mut ReadContext::new(u64::MAX),
             )
             .expect("comparison")
         };
@@ -8134,53 +8151,46 @@ mod missing_claim_sidecar_tests {
 
     #[trace("TC-472", "FR-038-AC-511")]
     #[test]
-    fn missing_claim_sidecar_prepays_refusal_and_denies_before_allocation() {
+    fn missing_claim_sidecar_reserves_its_refusal_and_stops_before_allocation() {
         let claim = [CheckedNodeKind::Claim(ClaimForm::ProbabilisticClaim)];
         let run = |kinds: &[CheckedNodeKind], limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-            let mut result = None;
-            let measured = allocation_counter::measure(|| {
-                let mut meter = WorkMeter::over(&mut budget);
-                result = Some(require_probabilistic_sidecar(kinds, &mut meter));
-            });
-            (result.expect("ran"), measured.bytes_total, budget)
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let result = {
+                let mut cx = ReadContext::over(&mut budget);
+                require_probabilistic_sidecar(kinds, &mut cx)
+            };
+            (result, budget)
         };
-        let (ordinary, allocated, budget) = run(&[], 0);
+        let (ordinary, budget) = run(&[], 0);
         assert_eq!(ordinary, Ok(()));
-        assert_eq!((allocated, budget.read_storage_consumed()), (0, 0));
-        let (missing, allocated, budget) = run(&claim, u64::MAX);
-        let charged = budget.read_storage_consumed();
-        assert_eq!(allocated, charged);
+        assert_eq!(budget.read_allocation_mark(), 0);
+        let (missing, _) = run(&claim, u64::MAX);
         assert!(matches!(&missing, Err(ValidationFailure::Refused(refusal))
             if refusal.code == CheckedPackageRefusalCode::InvalidPackage
                 && refusal.cause == Some(CheckedPackageRefusalCause::InvalidValue)
                 && refusal.primary_path().is_some_and(|path| path.as_str() == "/checked_term_data")));
-        let (exact, allocated, budget) = run(&claim, charged);
+        let needed = smallest_allowance(|limit| run(&claim, limit).0 == missing);
+        assert!(needed > 0);
+        let (exact, _) = run(&claim, needed);
         assert_eq!(exact, missing);
-        assert_eq!(allocated, budget.read_storage_consumed());
-        let (short, allocated, budget) = run(&claim, charged - 1);
-        assert!(matches!(short, Err(ValidationFailure::Budget(_))));
-        assert_eq!((allocated, budget.read_storage_consumed()), (0, 0));
+        let (short, budget) = run(&claim, needed - 1);
+        assert!(workspace_limited(&short.unwrap_err()));
+        assert_eq!(budget.read_allocation_mark(), 0);
         assert_eq!(
-            budget.first_unpaid_read_storage(),
-            Some(u128::from(charged))
-        );
-        assert_eq!(
-            budget.first_unpaid_locus(),
+            budget.denial_locus(),
             Some(NativeJoinLocus {
                 source: NativeJoinLocusSource::PackageRead(PackageReadStage::CheckedTermData, 0),
                 form: "diagnostic",
             })
         );
-        assert_eq!(budget.consumed().storage, 0);
-        assert_eq!(budget.consumed().work, 0);
+        assert_eq!(budget.visits(), 0);
     }
 }
 
 #[cfg(test)]
 mod retained_fixture;
 #[cfg(test)]
-use retained_fixture::{retained_node_index, retained_source_index};
+use retained_fixture::{retained_node_index, retained_source_index, retained_vector};
 
 #[cfg(test)]
 mod namespace_fault_storage_tests {
@@ -8190,17 +8200,17 @@ mod namespace_fault_storage_tests {
 
     #[trace("TC-472", "FR-038-AC-504", "FR-038-AC-510", "FR-038-AC-511")]
     #[test]
-    fn foreign_namespace_fault_is_paid_before_materialization_and_keeps_work_order() {
-        paid_graph_fault(false);
+    fn foreign_namespace_fault_is_reserved_before_materialization_and_keeps_work_order() {
+        reserved_graph_fault(false);
     }
 
     #[trace("TC-472", "FR-038-AC-510", "FR-038-AC-511")]
     #[test]
-    fn duplicate_id_fault_is_paid_after_the_graph_visit() {
-        paid_graph_fault(true);
+    fn duplicate_id_fault_is_reserved_after_the_graph_visit() {
+        reserved_graph_fault(true);
     }
 
-    fn paid_graph_fault(duplicate: bool) {
+    fn reserved_graph_fault(duplicate: bool) {
         let id = test_support::id('a');
         let definition = json!({"authority":"test", "identity":"edition"});
         // No selected dependency owns this otherwise well-formed foreign ID.
@@ -8237,32 +8247,24 @@ mod namespace_fault_storage_tests {
             .iter()
             .map(|node| node.body.clone())
             .collect();
-        let run = |budget: &mut NativeJoinBudget| {
-            let mut result = None;
-            let actual = allocation_counter::measure(|| {
-                result = Some(
-                    match validate_graph(
-                        &catalog,
-                        &wire,
-                        &bodies,
-                        CheckedPackageReadLimits::bounded(),
-                        &mut WorkMeter::over(budget),
-                        &[],
-                        &dependencies,
-                        &evidence,
-                        &[],
-                        false,
-                        false,
-                    ) {
-                        Err(failure) => failure,
-                        Ok(_) => panic!("foreign unselected namespace must refuse"),
-                    },
-                );
-            });
-            (result.unwrap(), actual.bytes_total)
+        let run = |budget: &mut NativeJoinBudget| match validate_graph(
+            &catalog,
+            &wire,
+            &bodies,
+            CheckedPackageReadLimits::bounded(),
+            &mut ReadContext::over(budget),
+            &[],
+            &dependencies,
+            &evidence,
+            &[],
+            false,
+            false,
+        ) {
+            Err(failure) => failure,
+            Ok(_) => panic!("foreign unselected namespace must refuse"),
         };
-        let mut ample = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
-        let (expected, actual) = run(&mut ample);
+        let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let expected = run(&mut ample);
         let ValidationFailure::Refused(refusal) = &expected else {
             panic!("namespace fault")
         };
@@ -8280,37 +8282,34 @@ mod namespace_fault_storage_tests {
                 "/semantic_graph/nodes/0/node_id/package"
             }
         );
-        let required = ample.read_storage_consumed();
-        assert_eq!(actual, required);
+        assert!(ample.read_allocation_mark() > 0);
         assert_eq!(
-            ample.consumed().work,
+            ample.visits(),
             expected_work,
             "namespace rejection precedes visits; duplicate rejection follows its visit"
         );
-        let mut exact = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required);
-        assert_eq!(run(&mut exact), (expected.clone(), required));
-        let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required - 1);
-        let (failure, actual) = run(&mut short);
-        assert!(matches!(failure, ValidationFailure::Budget(_)));
-        assert_eq!(actual, short.read_storage_consumed());
-        assert_eq!(
-            short.first_unpaid_locus(),
-            Some(NativeJoinLocus {
-                source: NativeJoinLocusSource::PackageRead(
-                    PackageReadStage::Graph,
-                    if duplicate { 1 } else { 0 }
-                ),
-                form: "diagnostic",
-            })
-        );
+        let needed = smallest_allowance(|limit| {
+            run(&mut NativeJoinBudget::new(u64::MAX, limit)) == expected
+        });
+        assert!(needed > 0);
+        let mut exact = NativeJoinBudget::new(u64::MAX, needed);
+        assert_eq!(run(&mut exact), expected);
+        let mut short = NativeJoinBudget::new(u64::MAX, needed - 1);
+        assert!(workspace_limited(&run(&mut short)));
+        assert!(matches!(
+            short.denial_locus().map(|locus| locus.source),
+            Some(NativeJoinLocusSource::PackageRead(
+                PackageReadStage::Graph,
+                _
+            ))
+        ));
         let mut zero = NativeJoinBudget::new(u64::MAX, 0);
-        assert!(matches!(run(&mut zero), (ValidationFailure::Budget(_), 0)));
-        let mut repeated = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(2 * required);
-        assert_eq!(run(&mut repeated), (expected.clone(), required));
-        assert_eq!(run(&mut repeated), (expected, required));
-        assert_eq!(repeated.read_storage_consumed(), 2 * required);
-        assert_eq!(repeated.consumed().work, 2 * expected_work);
-        assert_eq!(repeated.first_unpaid_read_storage(), None);
+        assert!(workspace_limited(&run(&mut zero)));
+        for budget in [ample, exact, short, zero] {
+            let storage = budget.storage().clone();
+            drop(budget);
+            assert_eq!(storage.live(), 0);
+        }
     }
 }
 
@@ -8322,33 +8321,28 @@ mod header_fault_storage_tests {
 
     #[trace("TC-451", "TC-472", "FR-038-AC-510", "FR-038-AC-511")]
     #[test]
-    fn empty_name_diagnostic_is_paid_before_allocation_and_keeps_header_order() {
+    fn empty_name_diagnostic_is_reserved_before_allocation_and_keeps_header_order() {
         let mut value = fixture::v2_all_families();
         value["name"] = serde_json::json!("");
         let bytes = fixture::canonical(&value);
         let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).unwrap());
-        let mut setup = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut setup = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let (mut wire, _) = intake::decode_borrowed_wire(&document, &mut setup).unwrap();
 
         let version = std::mem::replace(&mut wire.contract_version, "unknown".into());
-        let mut priority = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut priority = NativeJoinBudget::new(u64::MAX, u64::MAX);
         assert!(
-            matches!(check_package_header(&wire, &mut WorkMeter::over(&mut priority)),
+            matches!(check_package_header(&wire, &mut ReadContext::over(&mut priority)),
             Err(ValidationFailure::Refused(refusal))
                 if refusal.code == CheckedPackageRefusalCode::UnknownContractVersion)
         );
         wire.contract_version = version;
 
         let run = |budget: &mut NativeJoinBudget| {
-            let mut result = None;
-            let allocated = allocation_counter::measure(|| {
-                result = Some(check_package_header(&wire, &mut WorkMeter::over(budget)));
-            })
-            .bytes_total;
-            (result.unwrap(), allocated)
+            check_package_header(&wire, &mut ReadContext::over(budget))
         };
-        let mut ample = NativeJoinBudget::new(0, 0).with_read_storage_limit(u64::MAX);
-        let (expected, allocated) = run(&mut ample);
+        let mut ample = NativeJoinBudget::new(0, u64::MAX);
+        let expected = run(&mut ample);
         let Err(ValidationFailure::Refused(refusal)) = &expected else {
             panic!("empty package name must refuse");
         };
@@ -8356,49 +8350,29 @@ mod header_fault_storage_tests {
         assert_eq!(refusal.cause, None);
         assert_eq!(refusal.locus, None);
         assert_eq!(refusal.primary_path().unwrap().as_str(), "/name");
-        let required = ample.read_storage_consumed();
-        assert_eq!(allocated, required);
-        assert_eq!(ample.consumed().work, 0);
-        assert_eq!(
-            ample.take_paid(),
-            Some(CheckedPackagePendingOutcome::Refused(
-                CheckedPackageRefusalCode::MalformedWire
-            ))
-        );
-        let mut exact = NativeJoinBudget::new(0, 0).with_read_storage_limit(required);
-        assert_eq!(run(&mut exact), (expected.clone(), required));
-        for limit in [0, required - 1] {
-            let mut short = NativeJoinBudget::new(0, 0).with_read_storage_limit(limit);
-            assert!(matches!(
-                run(&mut short),
-                (Err(ValidationFailure::Budget(_)), 0)
-            ));
-            assert_eq!(short.read_storage_consumed(), 0);
+        assert!(ample.read_allocation_mark() > 0);
+        assert_eq!(ample.visits(), 0);
+        let needed =
+            smallest_allowance(|limit| run(&mut NativeJoinBudget::new(0, limit)) == expected);
+        assert!(needed > 0);
+        let mut exact = NativeJoinBudget::new(0, needed);
+        assert_eq!(run(&mut exact), expected);
+        for limit in [0, needed - 1] {
+            let mut short = NativeJoinBudget::new(0, limit);
+            assert!(workspace_limited(&run(&mut short).unwrap_err()));
+            assert_eq!(short.read_allocation_mark(), 0);
             assert_eq!(
-                short.first_unpaid_read_storage(),
-                Some(u128::from(required))
-            );
-            assert_eq!(
-                short.first_unpaid_locus(),
+                short.denial_locus(),
                 Some(NativeJoinLocus {
                     source: NativeJoinLocusSource::PackageRead(PackageReadStage::WireChecks, 0),
                     form: "diagnostic",
                 })
             );
-            assert_eq!(
-                short.take_pending(),
-                Some(CheckedPackagePendingOutcome::Refused(
-                    CheckedPackageRefusalCode::MalformedWire
-                ))
-            );
-            assert_eq!(short.consumed().work, 0);
+            assert_eq!(short.visits(), 0);
+            let storage = short.storage().clone();
+            drop(short);
+            assert_eq!(storage.live(), 0);
         }
-        let mut repeated = NativeJoinBudget::new(0, 0).with_read_storage_limit(2 * required);
-        assert_eq!(run(&mut repeated), (expected.clone(), required));
-        assert_eq!(run(&mut repeated), (expected, required));
-        assert_eq!(repeated.read_storage_consumed(), 2 * required);
-        assert_eq!(repeated.consumed().work, 0);
-        assert_eq!(repeated.first_unpaid_read_storage(), None);
     }
 }
 
@@ -8473,14 +8447,14 @@ mod imported_body_document_tests {
                       selected_row: &[CheckedOperandEntry]| {
             let imported = handle(imported);
             let selected = handle(selected);
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
-            let mut meter = WorkMeter::over(&mut budget);
+            let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+            let mut cx = ReadContext::over(&mut budget);
             let typed = decode_admitted_body(
                 CheckedNodeKind::Value(ValueForm::Literal),
                 &selected,
                 selected_row,
                 0,
-                &mut meter,
+                &mut cx,
             )
             .expect("selected body decodes");
             let on_wire = imported_node_matches(
@@ -8491,10 +8465,10 @@ mod imported_body_document_tests {
                 &keys,
                 imported_row,
                 selected_row,
-                &mut meter,
+                &mut cx,
             )
             .expect("wire comparison");
-            let document = selected_body_document(&typed, 0, &mut meter).expect("document");
+            let document = selected_body_document(&typed, 0, &mut cx).expect("document");
             let on_typed = imported_node_matches(
                 &node(&imported),
                 &node(&selected),
@@ -8503,7 +8477,7 @@ mod imported_body_document_tests {
                 &keys,
                 imported_row,
                 selected_row,
-                &mut meter,
+                &mut cx,
             )
             .expect("typed comparison");
             (on_wire, on_typed)
@@ -8528,12 +8502,12 @@ mod imported_body_document_tests {
         assert_eq!(decide(&slots, &row(3, 5), &off, &row(3, 5)), (false, false));
     }
 
-    /// The encoding and the parse charge exactly what they request, charge no
-    /// work, stop before a request one byte short, and do not recurse on a
-    /// deep body.
+    /// The encoding and the parse reserve live storage before they request
+    /// it, count no visits, stop at the storage bound one byte short, and do
+    /// not recurse on a deep body.
     #[trace("TC-472", "FR-038-AC-650", "FR-038-AC-511")]
     #[test]
-    fn the_selected_body_document_is_paid_for_before_it_is_built() {
+    fn the_selected_body_document_is_reserved_before_it_is_built() {
         let mut body = CheckedTerm::Reference {
             target: test_support::node_id('1'),
         };
@@ -8545,11 +8519,11 @@ mod imported_body_document_tests {
             };
         }
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let allocated = allocation_counter::measure(|| {
-                let mut meter = WorkMeter::over(&mut budget);
-                result = Some(selected_body_document(&body, 7, &mut meter));
+                let mut cx = ReadContext::over(&mut budget);
+                result = Some(selected_body_document(&body, 7, &mut cx));
             });
             (result.expect("ran"), budget, allocated.bytes_total)
         };
@@ -8557,16 +8531,18 @@ mod imported_body_document_tests {
             std::thread::Builder::new()
                 .stack_size(256 * 1024)
                 .spawn_scoped(scope, || {
-                    let (result, budget, allocated) = run(u64::MAX);
+                    let (result, budget, _) = run(u64::MAX);
                     let document = result.expect("document");
-                    let required = budget.read_storage_consumed();
-                    assert_eq!(allocated, required);
-                    assert_eq!(budget.consumed().work, 0);
+                    assert!(budget.read_allocation_mark() > 0);
+                    assert_eq!(budget.visits(), 0);
                     drop(document);
-                    let (result, budget, allocated) = run(required - 1);
-                    assert!(matches!(result, Err(ValidationFailure::Budget(_))));
-                    assert!(budget.first_unpaid_read_storage().is_some());
-                    assert!(allocated <= required - 1 + 4096);
+                    drop(budget);
+                    let needed = smallest_allowance(|limit| run(limit).0.is_ok());
+                    assert!(needed > 0);
+                    let (result, budget, allocated) = run(needed - 1);
+                    assert!(matches!(result, Err(ref failure) if workspace_limited(failure)));
+                    assert!(budget.read_allocation_mark() < needed);
+                    assert!(allocated <= needed - 1 + 4096);
                 })
                 .expect("small-stack thread")
                 .join()

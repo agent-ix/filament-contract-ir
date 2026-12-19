@@ -204,21 +204,21 @@ tuple position and a slot keep the exact match above, and a constructor over a
 contained element (`Sequence<Int[0, 9]>` at `Sequence<Int[0, 10]>`) is not
 contained.
 
-### Work accounting
+### Visit counts
 
 The walk is the reader's existing ancestor walk, reused whole: it does not
-stop at the parameter's (or `P`'s) record, and it charges one `work` unit for
+stop at the parameter's (or `P`'s) record, and it counts one `work` visit for
 every `supertypes` edge reachable from the argument's record, each ancestor's
-edges followed once, to the same meter as the member resolution of
-FR-038-AC-30. The row charged, and reported as `incomplete` at
+edges followed once, against the same visit limit as the member resolution of
+FR-038-AC-30. The row visited, and reported as `incomplete` at
 `/semantic_graph/nodes/<i>/owner`, is the root of the package whose document declares
 the expected record (the parameter's, the case result's, the payload's, the
 callee parameter's or the body result's type), because the walk runs in that
 document; the operation-call and field-read rules have the declaring owner's
-root. A `GiftTaxedMoney` argument therefore costs 2 units at a
+root. A `GiftTaxedMoney` argument therefore counts 2 visits at a
 `Money` parameter and also at a `TaxedMoney` parameter. In a diamond (`D`
-with supertypes `B` and `C`, each with supertype `A`) the walk costs 4 at any
-ancestor. An exact match charges none. A limit one below the work a read used
+with supertypes `B` and `C`, each with supertype `A`) the walk counts 4 visits at any
+ancestor. An exact match counts none. A limit one below the visits a read used
 returns `incomplete` for `work`.
 
 ### Function-call arguments
@@ -286,7 +286,7 @@ outside this requirement's scope (FR-359 cross-repo requirement 7).
 | FR-347-AC-5 | An argument typed at a `composite_type`/`record` node with a source owner, with the same name and fields as `TaxedMoney`, refuses `ill_typed`/`operator-ineligible` at `charge(m: Money)`: ancestry is read from the selected document only. A `TaxedMoney` record of a second selected document does not conform to the first document's `Money` and refuses the same way. | Test (TC-448) |
 | FR-347-AC-6 | A call with two record-typed parameters, a conforming first and a non-conforming second argument, refuses at argument 2 (the second parameter); with both non-conforming it refuses at argument 1. A call with the wrong argument count refuses at `arguments` before any argument is judged, as before. | Test (TC-448) |
 | FR-347-AC-7 | The receiver of a call to `charge` typed at a `Reference` of a subtype of the declaring object refuses `ill_typed`/`operator-ineligible` at `arguments/0`, as before this requirement, and an admitted call's `result_type` that differs from the operation's declared result type by key still refuses `ill_typed`/`operator-ineligible` at `result_type`. | Test (TC-448) |
-| FR-347-AC-8 | Conformance of a `GiftTaxedMoney` argument charges 2 `work` units at a `Money` parameter and also 2 at a `TaxedMoney` parameter (the walk does not stop at the parameter's record); with a diamond `D` (supertypes `B`, `C`; each with supertype `A`) the argument `D` at an `A` parameter charges 4. An exact argument charges none. For each, a work limit one below the measured total returns `incomplete` for `work` and the exact total admits. | Test (TC-448) |
+| FR-347-AC-8 | Conformance of a `GiftTaxedMoney` argument counts 2 `work` visits at a `Money` parameter and also 2 at a `TaxedMoney` parameter (the walk does not stop at the parameter's record); with a diamond `D` (supertypes `B`, `C`; each with supertype `A`) the argument `D` at an `A` parameter counts 4. An exact argument counts none. For each, a work limit one below the measured total returns `incomplete` for `work` and the exact total admits. | Test (TC-448) |
 | FR-347-AC-9 | A `record.project` read of `occurred_at` declared by `OrderPlaced`, with `declaration` naming `OrderPlaced`, admits over an operand typed `OrderPlaced` (the exact record read, which refuses today), over an `ExpressOrderPlaced` child and over a `RushOrderPlaced` grandchild, and admits an inherited field read over a child-typed `declaration` (`order_id` named on `ExpressOrderPlaced`). It refuses `ill_typed`/`operator-ineligible` at `arguments/0` over an unrelated record and over an object type, a read of `promised_by` (declared only by the child) with `declaration` naming `OrderPlaced` refuses at the member's `name`, and an `operation` member naming a record refuses at `name`. | Test (TC-448) |
 | FR-347-AC-10 | A `case` over a union whose arm bodies are typed `TaxedMoney` and `Money` with `result_type` `Money` admits; an arm body typed `Voucher` or `Money` at `result_type` `TaxedMoney` refuses `ill_typed`/`operator-ineligible` at the `case` node, `/semantic_graph/nodes/{n}`; a binder whose `semantic_type` is a conforming child of the payload type refuses (binders stay exact); a non-record `result_type` stays exact. | Test (TC-448) |
 | FR-347-AC-11 | A `union_value` whose member payload is declared `Money` admits a payload term typed `TaxedMoney` and `GiftTaxedMoney`, and refuses `Voucher` and `Money` at a `TaxedMoney` payload with `ill_typed`/`type-mismatch` at the node; a non-record payload stays exact. | Test (TC-448) |

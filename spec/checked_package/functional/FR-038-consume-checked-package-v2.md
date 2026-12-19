@@ -256,19 +256,24 @@ term-validation visits — as stable API, every member finite and no member a
 nesting depth; the reader separately has a fixed 128-container refusal (see
 "Reading"). The V2 read
 takes the bytes, nodes, edges, occurrences and diagnostics members as
-structural validation caps. The budgeted entries
-`CheckedPackageV2::read_with_budget` and `read_checked_package_with_budget`
-bound the V2 read's work and heap by the caller's mutable `NativeJoinBudget` of
-[FR-358](./FR-358-compose-native-identity-join-budget.md) (its work limit and
-its read-storage limit; see "Budget-charged strict read") and do not consult
-the `work` member. The existing entries `CheckedPackageV2::read` and
-`read_checked_package` read under
-`NativeJoinBudget::new(limits.work, u64::MAX).with_read_storage_limit(u64::MAX)`: the `work` member bounds their work exactly as it does today, and their
-heap is bounded by the byte limit and structural caps. The FR-035
-contract-package reader keeps its own use of `work`. A caller of the budgeted
-entries that wants no allowance passes `NativeJoinBudget::unlimited()`.
-`read_checked_package` and its budgeted equivalent have no V1 branch; the
-FR-035 contract-package reader is a separate entry outside the budget. Package
+structural validation caps and checks each of them while it decodes, before
+the read grows any structure for the value that would pass it. The
+`work` member is the read's limit on semantic-term validation visits. The
+entries `CheckedPackageV2::read_with_budget` and
+`read_checked_package_with_budget` read under the caller's mutable
+`NativeJoinBudget` of
+[FR-358](./FR-358-compose-native-identity-join-budget.md): the caller's Exact
+`Bounds` (value limits and cancellation handle), the caller's owner-scoped live
+`StorageBudget`, and a discrete visit limit (see "Bounded strict read"). They
+do not consult the `work` member. The entries `CheckedPackageV2::read` and
+`read_checked_package` build their own context: `limits.work` validation
+visits, value limits derived from the byte limit, and a live storage owner
+whose finite bound derives from the byte limit. The FR-035 contract-package
+reader keeps its own use of `work`. A caller of the bounded entries that wants
+no visit allowance passes `NativeJoinBudget::unlimited()`.
+`read_checked_package` and its bounded equivalent have no V1 branch; the
+FR-035 contract-package reader is a separate entry outside the bounded read.
+Package
 evidence holding
 each selected domain package's Semantic IR 2.0.0 document
 supplied as bytes under its identity, each selected dependency's
@@ -284,41 +289,27 @@ it admits in its own reader — `crates/filament-contract-model/src/checked_pack
 
 ## Outputs
 
-- A closed read result: admitted, refused, incomplete (limit kind, limit,
-  consumed, and the location of the value whose charge failed) or exhausted
-  (the fixed-size budget denial of "Budget-charged strict read", returned when
-  the owned diagnostic of the outcome cannot itself be charged). The budget
-  outcomes exist only on the budgeted entries, so every existing public type
-  keeps its variants and fields: `CheckedPackageV2ReadResult`,
-  `CheckedPackageDispatchResult`, `CheckedPackageLimit`,
-  `CheckedPackageIncomplete`, `NativeJoinChargeKind`, `NativeJoinCharge` and
-  `NativeJoinDeniedCharge` are unchanged, and no existing exhaustive match
-  needs a new arm. The budgeted entries return new types:
+- A closed read result: admitted, refused, incomplete (limit kind, limit, the
+  visit count at the refused visit for the `work` limit, and the location of
+  the value whose limit was reached), catalog unavailable, or stopped. A
+  stopped read carries the exact Exact `Stop` that ended it: a value limit
+  (`Stop::ValueLimit`), cancellation (`Stop::Cancelled`), a live storage bound
+  denial (`Stop::Physical` with `WorkspaceLimit { class, bound, requested }`)
+  or an allocator failure (`Stop::Physical` with `Allocation {
+  requested_bytes }`). A stop is never a refusal, never an incomplete outcome
+  and never a verdict about the package. The bounded entries return:
   - `CheckedPackageV2BudgetedReadResult` with the variants
     `Admitted(Box<CheckedPackageV2>)`, `Refused(CheckedPackageRefusal)`,
-    `Incomplete(CheckedPackageIncomplete)` (structural caps and the byte limit
-    only), `BudgetIncomplete(CheckedPackageBudgetIncomplete)` and
-    `Exhausted(CheckedPackageReadExhausted)`, plus each catalog-gate variant
-    `CheckedPackageV2ReadResult` has;
+    `Incomplete(CheckedPackageIncomplete)` (the structural caps, the byte limit
+    and the visit limit), `CatalogUnavailable` and `Stopped(Stop)`;
   - `CheckedPackageBudgetedDispatchResult`, the same with `AdmittedV2`, to
-    which `read_checked_package_with_budget` maps each variant one to one;
-  - `PackageReadResource` (`Work`, `ReadStorage`) and
-    `PackageReadDeniedCharge { resource: PackageReadResource, amount: u128 }`;
-  - `CheckedPackageBudgetIncomplete { denied: PackageReadDeniedCharge, limit:
-    u64, consumed: u64, path: Option<JsonPointer> }`;
-  - `CheckedPackageReadExhausted`, a `Copy` struct with the public fields
-    `denied: PackageReadDeniedCharge`, `configured_bound: u64`,
-    `locus: NativeJoinLocus` and `pending: Option<CheckedPackagePendingOutcome>`,
-    where the `Copy` enum `CheckedPackagePendingOutcome` has the variants
-    `Refused(CheckedPackageRefusalCode)` and `Incomplete(CheckedPackageLimit)`.
-  The unbudgeted entries return the budgeted entry's outcome under
-  `NativeJoinBudget::new(limits.work, u64::MAX).with_read_storage_limit(u64::MAX)`, mapped variant for variant onto their existing result types. A work
-  `BudgetIncomplete` maps one to one onto the existing
-  `CheckedPackageIncomplete` with `limit_kind` `Work`, the same `limit`
-  (`limits.work`), `consumed` and `path`, which is today's work outcome
-  exactly. The read-storage limit of `u64::MAX` exceeds every possible total
-  of requested bytes, so the unbudgeted entries never return a read-storage
-  `BudgetIncomplete` or an `Exhausted` outcome. A refusal
+    which `read_checked_package_with_budget` maps each variant one to one.
+  The entries `read` and `read_checked_package` return `CheckedPackageV2ReadResult`
+  and `CheckedPackageDispatchResult`, which have the same variants, mapped
+  variant for variant from the bounded entry's outcome. A visit-limit outcome is
+  `CheckedPackageIncomplete` with limit kind `Work`, the configured limit
+  and the pointer. No result, error or package type carries an accounting member
+  (a work total, a consumed total, a paid amount or a footprint). A refusal
   carries a typed code and an ordered, non-empty list of locations, so a caller
   distinguishes the condition and locates it without parsing prose. An
   `invalid_package` refusal may carry the closed `stale-node-key` cause only
@@ -402,16 +393,18 @@ it admits in its own reader — `crates/filament-contract-model/src/checked_pack
 
 ### Locating refusals and limits
 
-The public `CheckedPackageRefusal` carries `loci`, an ordered, non-empty list
-of location records. Each record has `path: Option<JsonPointer>` and
+The public `CheckedPackageRefusal` exposes its immutable diagnostic through
+read-only accessors. Its `locations()` accessor borrows an ordered, non-empty
+list of location records. Each record has `path: Option<JsonPointer>` and
 `source_region: Option<CheckedSourceRegion>`; the first record is the primary
 location. A value refusal has its RFC 6901 pointer in `path`. A refusal about
 the byte stream has one record with no pointer or source region. A location
 has a source region only when the reader can attribute that exact value to one
 admitted source region; it never guesses a region from a graph-node id. The
 separate graph-node `locus`, `document_pointer`, code and cause retain their
-existing meanings. The former single `path` and `related_path` fields are
-absent; callers receive no parallel legacy location fields.
+existing meanings. Every admitted refusal clone shares the diagnostic backing
+and its live storage lease. The last owner releases those allocations. The
+wire and diagnostic serialization preserve the existing fields and meanings.
 
 For a repeated `lock.refinement_internals` row or spelling, the reader reports
 both entries as two locations, in their declaration order, at their exact
@@ -472,25 +465,31 @@ catalog.
 An `unknown_contract_version` refusal points at `/contract_version` and
 carries the version string read there.
 
-An incomplete outcome carries the pointer of the value whose charge failed,
-for every limit except the byte limit. The byte limit is charged before any
-value is parsed. The others are charged as follows:
+An incomplete outcome carries the pointer of the value whose limit was
+reached, for every limit except the byte limit. The byte limit is checked
+against the raw input before any value is parsed, and a value that would pass
+any other limit is refused before the read grows a structure for it. The
+others are reached as follows:
 
 - The node limit at the first node past it.
 - The edge limit at the dependency that took the count past it.
 - The occurrence limit at the source-map entry or region that did.
 - The diagnostic limit at the first entry past it.
-- The work limit at the value whose validation took the meter past it: a
-  node body, a structural id member, an `operation`, a graph edge's
-  member, or a diagnostic detail. On the budgeted entries the work limit is
-  the caller budget's configured work limit, reported as `BudgetIncomplete`.
-- On the budgeted entries, the read-storage limit (a `BudgetIncomplete`
-  outcome) at the value being decoded or validated when the denied allocation
-  was requested, and with no pointer when the denied request
-  belongs to the shared reader, writer, walker or exact-number library's own
-  heap rather than to one value.
+- The work limit (the visit limit) at the value whose validation visit was
+  refused: a node body, a structural id member, an `operation`, a graph edge's
+  member, or a diagnostic detail. On the bounded entries the visit limit is
+  the caller context's configured visit limit. A refused visit is not counted.
 
-Reserved arithmetic work exception (AC-508): parsing n validated decimal digits prepays n * max(1, ceil(ceil(10n/3)/32)) former 32-bit-limb units. No prefix of that parse can touch more limbs. Before a nontrivial GCD, let S be the sum of the operands' significant bit lengths and L their maximum significant 32-bit-limb count; prepay (2S + 1) * L units. In the former binary GCD, each halving decreases S, and every unequal odd subtraction/comparison leads to at least one halving, so at most S halvings and S+1 comparisons each touch at most L limbs. Zero and both-even shortcuts run no GCD and incur no GCD bound. Saturating size calculations deny exhausted work rather than wrap. These are conservative work bounds, not shadow arithmetic or heap estimates: actual filament-exact limb requests remain charged exactly through its caller reservation, with form `exact_number`. Parse/GCD charges retain operand and validation-stage order and the original active work locus; multiplication retains the original product of significant 32-bit-limb counts.
+A storage bound denial, an allocator failure, a value limit and cancellation
+are not incomplete outcomes: each is returned as the original `Stop`, with no
+pointer and no partial package, and takes precedence over a structural
+validation result that was not yet computed.
+
+Arithmetic inside the reader (parsing validated decimal digits, the greatest
+common divisor of operands) is admitted by the caller's Exact `Bounds` and
+reserves its limb storage from the caller's `StorageBudget` before each block
+is requested; it adds no validation visits. Operand size is checked against the
+value limits before the arithmetic starts (AC-508).
 
 ### Reading
 
@@ -521,27 +520,28 @@ The package bytes are read by the one shared strict JSON reader,
 model document ("A model document is a value inside a supplied document"). The
 read SHALL call `read_exact_with_reservation` through its caller-reservation
 entry with the encoded-input provision equal to the byte limit, and SHALL
-charge each working-byte reservation it asks to the caller's budget
-("Budget-charged strict read"). The exact reader parses the input twice and
+reserve each working-byte request from the caller's live storage owner before
+it is made ("Bounded strict read"). The exact reader parses the input twice and
 allocates each document list once at its final size. Pass 1 only counts: its one
 heap list is the open-container stack. Pass 2 asks for each list once, before
 that list's one allocation, in the order decoded text, ranges, tags, child ids,
 members, open-array children, open-object members and duplicate-name sort buffer,
-skipping an empty list, and then fills them; no list grows again. When the budget
+skipping an empty list, and then fills them; no list grows again. When the owner
 admits every request, an admitted package and every byte-stream refusal, with
 its code, offset and pointer, are those of the growing reader. Under a smaller
-budget the first outcome is this one:
+storage bound the first outcome is this one:
 
 - A malformed input in which no object of two or more members closes before the
   fault is refused by pass 1, before any document list is asked for, so
-  `malformed_wire` can come where the budget could not have paid for the lists.
+  `malformed_wire` can come where the storage bound could not have admitted the lists.
 - Every other byte-stream refusal (a duplicate name, a number with no finite
   double, or a malformed input after an object whose names are not yet checked)
   is found by pass 2, after it asked for the lists of the input up to the fault.
-  A budget too small for those lists returns the read-storage denial and not
+  A storage bound too small for those lists returns
+  `Stopped(Stop::Physical(WorkspaceLimit { class, bound, requested }))` and not
   the refusal.
 
-The same bytes, limits and budget give the same outcome and the same charges.
+The same bytes, limits and storage bound give the same outcome.
 The reader returns one arena `filament_canonical::Document`. The canonical-byte
 decision SHALL encode that document with `filament_canonical`'s in-order writer,
 `encode_in_order_with_reservation`, into a comparing sink that owns no heap and
@@ -573,13 +573,15 @@ type, a `literal` term's `value` and a diagnostic's `details`, is a
 record an admitted `CheckedApplicationOperation` keeps is a `CheckedJson` too.
 Before it admits, the read copies the retained payload values, once, into one
 document that holds only them, behind a shared `Arc`, rebinds every retained
-handle to it and releases the package document. Each list of that copy is asked
-of the budget at its exact size before it is made. No payload is parsed again,
+handle to it and releases the package document. Each list of that copy is reserved
+from the storage owner at its exact size before it is made, and the copy's lease
+moves into the admitted package. No payload is parsed again,
 and no accessor of an admitted package parses or allocates to reach one.
 
 The read's term walks run on the shared `filament-walk` walker through its
 caller-reservation entry, so each growth of the walker's own work stacks is
-asked of the budget at its full new size before it is made. Every integer or
+reserved from the storage owner at its full new size before it is made, and the
+lease is released when the walk ends. Every integer or
 rational the read parses, reduces or compares while validating (canonical
 rational literals, dimension exponents and ratios, timed-model magnitudes and
 schedulability bounds) is a `filament-exact` integer built and combined through
@@ -591,17 +593,17 @@ rule.
 
 Every read owns a fresh checked-operation catalog parsed with the shared
 `filament_canonical` reader and decoded into exact-capacity sorted tables. After
-checking the package byte cap, the read SHALL charge each catalog allocation
-to its caller's read-storage account before requesting it, at
-`PackageRead(Envelope, 0)` with form `"operation_catalog"`. The admitted
-package retains its owned catalog through shared ownership; package clones
-share that admitted catalog. No process cache or hidden unlimited budget
+checking the package byte cap, the read SHALL reserve each catalog allocation
+from its caller's storage owner before requesting it. The admitted
+package retains its owned catalog and the catalog's lease through shared
+ownership; package clones share that admitted catalog and its lease, and the
+last owner to drop releases it. No process cache or hidden unlimited storage
 serves a strict read. An unaffordable catalog request returns the same typed
-budget outcome as any other read-storage denial. An unreadable catalog returns
-`CatalogUnavailable`, retaining all prior admitted charges. The public
+`Stop::Physical` outcome as any other storage denial. An unreadable catalog
+returns `CatalogUnavailable` and releases every lease the read held. The public
 `initialize_operation_catalog() -> Result<(), CatalogReadError>` checks the
 published catalog independently; it neither caches it nor exempts later reads
-from charging their own catalog.
+from reserving their own catalog.
 
 Sorting on the read path uses only the in-place `sort_unstable*` functions,
 which allocate nothing. The crate keeps `serde_json` only for uses outside the
@@ -875,14 +877,14 @@ aggregate `ContractPackage`. For each requested key, its record shall equal
 the record from a separate one-key `lower` call under the same profile and
 retained byte ceiling. The operation shares graph indexing and component
 closure work across its requests, but an aggregate package's byte-ceiling
-failure does not replace a one-key result that fits. Each request still bears
-its full work charge and reports the same terminal outcome as its one-key
+failure does not replace a one-key result that fits. Each request still counts
+its full visits and reports the same terminal outcome as its one-key
 call (FR-038-AC-309).
 
 A `failed` record names the limit it failed. The record carries the limit kind
 beside `limit` and `consumed`, as the closed `CheckedPackageLimit` of an
 `incomplete` outcome (FR-038-AC-3) already names it. For `work`, `limit` is the
-caller's work ceiling and `consumed` the counter at the failed charge. For
+caller's visit ceiling and `consumed` the visit count at the refused visit. For
 `bytes`, `limit` is the retained byte limit. When the refusal is
 `filament-canonical`'s canonical-bytes limit (`LimitKind::CanonicalBytes`),
 `consumed` is that refusal's `required`: the length of the canonical output
@@ -1133,8 +1135,8 @@ with no finite double is named when the reader reaches it (`/package/count` for
 a member `count` of the object `package` at the document's root). The document
 is read under the reader's byte limit: bytes that exceed it return `incomplete`
 for `bytes` with that limit and the document's length as consumed and no
-pointer, as every byte-limit outcome is (FR-038-AC-26); the `work` limit charged
-for the same document is located at the root's `owner` (FR-038-AC-30), and the
+pointer, as every byte-limit outcome is (FR-038-AC-26); the `work` visit limit
+applied to the same document is located at the root's `owner` (FR-038-AC-30), and the
 two are different limits with different locations.
 
 The same check refuses a number whose exact value its RFC 8785 encoding loses,
@@ -1483,8 +1485,8 @@ whether it is single-valued (`[0,1]`, `[1,1]`) or finite multi-valued
 `filament.op.model.reaches` over any such end with the same node shape: operands
 0 and 1 stay `Reference` operands checked as above, and the result stays the
 catalog's Boolean node. The reader derives no extra node member from the end's
-multiplicity and carries no charge information, because the traversal charges
-belong to the consumer of the node. The checks run in the order stated by
+multiplicity and carries no visit or storage information, because the traversal
+visits belong to the consumer of the node. The checks run in the order stated by
 FR-322-AC-57: the receiver-endpoint conformance check of operand 0
 (`arguments/0`) and, for `reaches`, of operand 1 (`arguments/1`), each
 conforming to the receiver endpoint type directly or through a supertype;
@@ -1520,13 +1522,13 @@ before reversed multiplicity, and unresolved end type before reversed
 multiplicity. A reference to a declaration refused for its identity or kind
 keeps that declaration's own refusal, independent of node order; it SHALL NOT
 be recast as a missing end type. Selected-document parsing and each
-relationship node and member read are charged through the existing work meter
-at the root's `owner`. Exhaustion of that selection-stage charge returns
-`incomplete` there and no partial package. The complete read also charges
-operation validation and later graph-body reference edges in its existing
-order. A total-reader work limit one below the measured successful total
-reports the first unpayable charge at its own stage pointer, which may be a
-graph argument target; it does not necessarily report the root's `owner`.
+relationship node and member read each count one validation visit against the
+`work` limit at the root's `owner`. Reaching that selection-stage visit limit
+returns `incomplete` there and no partial package. The complete read also counts
+operation validation and later graph-body reference edges as visits in its
+existing order. A total-reader `work` limit one below the measured successful
+visit total reports the first refused visit at its own stage pointer, which may
+be a graph argument target; it does not necessarily report the root's `owner`.
 
 ### Declaration-refusal identity and origin retention
 
@@ -1599,8 +1601,8 @@ declaration, the reader shall retain None for both fields. Existing distinct
 `SelectionFailure::Limit` and `SelectionFailure::InexactNumber` results shall keep
 their current values and precedence. The reader shall keep declaration checks in their existing
 node/table/member-path order, with the same code/cause/member choice and first-refusal behavior.
-It shall acquire metadata from the existing read and charge it to the existing
-bounded document/read/work accounting. No second parse, raised ceiling, unbounded
+It shall acquire metadata from the existing read, under the same bounds, live
+storage reservations and visit limit. No second parse, raised ceiling, unbounded
 diagnostic collection, default origin or diagnostic-prose parsing is allocated.
 
 The reader shall compare full valid typed origin values in production when
@@ -1653,17 +1655,18 @@ multiplicity eligibility refuse at `.../operation/member/name`, the value
 that selected that traversal. These operation refusals retain the calling
 application node's key; selected-document declaration refusals keep the
 selection-row pointer; private intake declaration metadata is governed above. Each ancestor or conformance edge followed and each relationship
-member visited during resolution is charged through the same selected-row
-work meter as other model-member visits; no endpoint or role lookup bypasses
-the bounded read. These rules introduce no new limit or budget domain.
+member visited during resolution counts as one visit against the same
+selected-row `work` limit as other model-member visits; no endpoint or role
+lookup bypasses the bounded read. These rules introduce no new limit.
 
 Every ancestor edge followed, member visited and redefinition pair compared
 in step 3 for an operation, the build of the field tables and the table entries of every field
 resolution (a read, a frame entry, an abstraction relation's field entry) ("Typed accessor for a model object type's fields", which replace
 the step 3 walk for a field), the conformance walk of `conforming_reference`, and the parse and
-read of each selected document (one unit per 1024 document bytes, then one per
-node and member) are charged to the `work` limit at the root of the package
-they belong to, so an exhausted limit is `incomplete` with the pointer
+read of each selected document (one visit for the document, then one per
+node and member) each count as visits against the `work` limit at the root of
+the package they belong to, so a reached visit limit is `incomplete` with the
+pointer
 `/semantic_graph/nodes/<i>/owner`. Each model declaration node key computed in step
 2 is one validation visit at its root.
 
@@ -2299,11 +2302,11 @@ carry the affected declaration's structural node locus; an unresolved or
 wrong-kind declaration uses the supplied declaration id.
 
 The reader SHALL bound this work by the finite caller-selected occurrence and
-validation-work limits. Source-map entries are already charged through the
-occurrence limit; each temporal binding row SHALL be charged before inspection
-through the work limit, and coverage traversal and lookup work SHALL use that
-same work meter. An exhausted limit yields `incomplete` at the first uncharged
-value under the existing limit rules, with no partial admitted row view.
+validation-visit limits. Source-map entries count against the
+occurrence limit; each temporal binding row SHALL count one visit against the
+`work` limit before inspection, and coverage traversal and lookup visits SHALL
+count against that same limit. A reached limit yields `incomplete` at the first
+refused value under the existing limit rules, with no partial admitted row view.
 
 TC-048 SHALL read FSpec's
 `proposals/checked-package-v2/temporal-clock-occurrence-vectors.json` by
@@ -2349,8 +2352,8 @@ vector, where FSpec FR-322's general kind-mismatch rule names
 for the spec lane to align. A trace subject
 takes its time-stamped positions and order from the temporal profile input and
 requires no checked time source. The other three configured profiles keep
-their row requirements and kind joins. Validation and join visits consume the
-existing finite work meter.
+their row requirements and kind joins. Validation and join visits count against the
+existing finite `work` limit.
 
 The bounded package `model_time_for_clause` read SHALL return the selected
 model subject, checked timed-model root, time source and exact admitted unit
@@ -2361,9 +2364,9 @@ clause as the configured `timed` row, as for any other configured profile. A
 Timed clause over a hybrid-model subject has no row and no checked time
 source, so its monitor clock read refuses with the typed `MissingClock` code
 and manufactures no clock. Its
-lookup SHALL charge each inspected root and source against the caller's finite
-work limit; one below the required allowance refuses with a typed work limit
-and no partial view. The read SHALL not manufacture a temporal row or a clock
+lookup SHALL count each inspected root and source as a visit against the
+caller's finite `work` limit; a limit one below the required visits returns
+`incomplete` for `work` and no partial view. The read SHALL not manufacture a temporal row or a clock
 unit for a trace subject. TC-048 SHALL read FSpec's
 `proposals/checked-package-v2/timed-clock-no-row-vectors.json` by reference
 and test TN-01 through TN-09 against admission or exact refusal, including
@@ -2428,10 +2431,10 @@ After every row passes, the reader SHALL check complete coverage. A missing
 `temporal_clause_names` member when any clause exists, or any uncovered
 `claim` occurrence, SHALL refuse `invalid_package`/`invalid-value` at
 `/temporal_clause_names`. A descending row therefore wins over a missing
-row. Each visited row SHALL consume one validation-work visit before
-inspection, using the caller's finite work limit; source-map occurrences
-remain bounded by their existing occurrence limit. An exhausted limit SHALL
-return `incomplete` at the first uncharged value under the existing limit
+row. Each visited row SHALL count one validation visit before
+inspection against the caller's finite `work` limit; source-map occurrences
+remain bounded by their existing occurrence limit. A reached limit SHALL
+return `incomplete` at the first refused value under the existing limit
 rules, without a partial admitted name view.
 
 TC-048 SHALL read FSpec
@@ -2511,7 +2514,7 @@ levels agree. A reference to a binder node of another arm, or to a known
 protocol-stage binder hidden by a same-name arm binder, SHALL retain the
 applicable `missing_declaration`/`missing-name` `BinderScope` refusal with its
 slot owner, name, stage and read detail at the offending protocol owner. This
-rule SHALL preserve the existing let/query local scope, finite metered walk,
+rule SHALL preserve the existing let/query local scope, finite visit-bounded walk,
 and barred model-state-read precedence.
 
 The progress check SHALL follow FSpec FR-464's nested-repeat
@@ -2539,9 +2542,9 @@ compares neither guards nor guard and body.
 After the causal-cycle check and before any progress refusal, the reader
 SHALL run this valuation check on every `repeat` inside another `repeat`'s
 `body`, however deep and even with `maximum: 0`. A `repeat` in `exhausted`
-or outside every other `repeat` body incurs no valuation charge. Atom
-collection and comparison charge nothing; each valuation charges one
-`CheckedPackageReadLimits.work` unit before evaluation. A denied charge
+or outside every other `repeat` body incurs no valuation visit. Atom
+collection and comparison count no visit; each valuation counts one
+`CheckedPackageReadLimits.work` visit before evaluation. A denied visit
 returns incomplete `stage_limit_exceeded`/`work-budget-exceeded` at the
 nested control, with no progress refusal. When valuation completes, the
 reader reports the first nonprogressing `repeat` in tree order as
@@ -2664,7 +2667,7 @@ CheckedProtocolActivation` and `required_temporal: CheckedNodeId`.
 `Each { trigger: CheckedNodeId }`. These values are node keys from the admitted
 graph; the method SHALL return an empty vector when no clause has a required
 temporal clause. Repeated calls and calls on an equal admitted package SHALL
-return equal vectors without changing the package or charging reader work.
+return equal vectors without changing the package or counting a reader visit.
 
 ### Dependency references
 
@@ -2706,9 +2709,9 @@ follows each root type node's `dependencies`. A `model` or
 `relation` node, and a node with a declaration owned by a domain package,
 is a `ModelOwner` carrier. A refusal carries the calling node as its locus.
 Each supplied dependency's graph is indexed once when the lock stage binds it,
-one unit of `work` per node at the entry's pointer; each lookup is one unit at
-the term, and the closure walk charges each parameter binding reference and
-each type node visited.
+one `work` visit per node at the entry's pointer; each lookup is one visit at
+the term, and the closure walk counts one visit for each parameter binding
+reference and each type node visited.
 
 Documented limits, inherited from the reader's operation stage: a call's
 `result_type` and `semantic_type` are not compared with the dependency
@@ -2890,9 +2893,9 @@ fixes, with these entry-specific rules and no `unsupported_construct`:
      order, at the frame body, FR-038-AC-14) are later and lose to the bound. So a
      pattern failure in any node, in any bound, is refused `invalid-value` ahead of a
      non-reduced bound in any node; the stage, the position among the graph checks and
-     the locus are an IR reading, merged text stating only the code. The GCD work is charged to the work limit at the node's
-     body, as other reduced-rational checks charge their
-     own, so a package over the work limit returns `incomplete` naming it
+     the locus are an IR reading, merged text stating only the code. The reduced-rational check counts its discrete visits against the `work` visit limit at the node's
+     body, as other reduced-rational checks count their
+     own, so a package over the visit limit returns `incomplete` naming it
      (FR-038-AC-3) and not a refusal of the bound.
   3. **Profile fit** (below, the temporal step): for each formula reached by a
      clause, under `filament.temporal.timed/v1` the timed form, including a null
@@ -2905,7 +2908,7 @@ fixes, with these entry-specific rules and no `unsupported_construct`:
      open end with `lower = upper`, `invalid_package`/`invalid-value` at the
      application, `/semantic_graph/nodes/{n}/body`. The rationals compare exactly, as
      integers of unbounded size by cross-multiplication, never through a float or a
-     fixed-width integer, and that work is charged to the work limit as in stage 2.
+     fixed-width integer, and those visits count against the `work` visit limit as in stage 2.
      A closed interval with equal bounds, `[3, 3]`, is punctual and admits.
   5. **Member-set defects, at the operation step.** A four-member interval whose
      `lower_end` or `upper_end` is neither `closed` nor `open` (including a null
@@ -3476,8 +3479,8 @@ as holding an event. A walk expands each type at most once, so a recursive type
 ends it. When a walk finds no event, every type it expanded keeps that answer,
 and when it finds one, each type on its way to it keeps that one, so a later
 operand of such a type is not walked again. Each type expanded, each use of a
-kept answer and each body or declaration step is charged to the read's work
-limit. A package that declares no event type, in its graph or in a selected
+kept answer and each body or declaration step counts one visit against the read's `work`
+visit limit. A package that declares no event type, in its graph or in a selected
 domain package, is not walked.
 
 An application refuses `ill_typed`/`operator-ineligible` at the first argument
@@ -3662,7 +3665,7 @@ the owner's `node` in the selected document's `populations` list.
 An operation clause function requires an operation member; an invariant clause
 function requires an object type. The reader SHALL check this
 for every model-owned node whether or not any other node references it, and
-charge one validation visit for each document lookup. A missing selection,
+count one validation visit for each document lookup. A missing selection,
 declaration, member or matching kind SHALL refuse
 `missing_declaration`/`missing-selection` at that node's `node_id`.
 
@@ -3817,20 +3820,20 @@ Each of the following is its own requirement:
    so that `resolve` selects the named field from the table and by no second walk
    of the declarations; the `MemberKind::Operation` case of `resolve` is not
    changed.
-8. The reader shall charge the build of each table to the `work` limit at the
-   root of its package, so that an exhausted limit is `incomplete` with the
+8. The reader shall count the visits of building each table against the `work` visit limit at the
+   root of its package, so that a visit past the limit is `incomplete` with the
    pointer `/semantic_graph/nodes/<i>/owner`.
-9. The charge of one table (one per component, not per member of a cycle) shall
-   be one unit per own field of each member, one per declared supertype edge of
+9. The visits of one table (one per component, not per member of a cycle) shall
+   be one per own field of each member, one per declared supertype edge of
    each member, and one per exposed or hidden entry copied from the table of a
-   supertype outside the component. Each declared edge incurs this copied-entry
-   charge, including repeated edges and both arms of a diamond.
+   supertype outside the component. Each declared edge incurs these copied-entry
+   visits, including repeated edges and both arms of a diamond.
 10. Every resolution of a field through `DomainModel::resolve` (a read,
     including a relationship edge read, a frame entry, or an abstraction
     relation's field entry; a state clause resolves only operations) shall
-    charge, in place of the step 3 walk, one unit per exposed or hidden entry of
+    count, in place of the step 3 walk, one visit per exposed or hidden entry of
     the table it selects from, at the selection's row.
-11. The reader shall build and charge the tables as the last act of the lock
+11. The reader shall build the tables, counting their visits, as the last act of the lock
     stage: after step 1 has admitted every selected package, in ascending
     identity order, and before the graph stage (`validate_graph`).
 12. The reader shall retain the field tables, and an owned index from each
@@ -3911,7 +3914,7 @@ Each of the following is its own requirement:
     their fields private and expose the immutable accessors of items 29 to 31,
     as validated types of the crate do (FR-019).
 34. The accessor shall not panic.
-35. The accessor shall charge no work limit, because it performs no resolution:
+35. The accessor shall count no visit, because it performs no resolution:
     it reads the retained table (items 1 to 14).
 36. The accessor shall return equal results for equal calls and for a clone of
     the package.
@@ -3943,32 +3946,30 @@ Each of the following is its own requirement:
     CG's whole-object subject path can use only calls that return every field
     and its real declaring node.
 
-**Cost, stated.** The charge of items 8 and 9 is proportional to the total size
+**Cost, stated.** The visit count of items 8 and 9 is proportional to the total size
 of the tables, the sum over object types and systems interfaces of (own
-fields + supertype edges + entries copied), not to an ancestor re-walk per type (which would charge about N²/2 edges for a
+fields + supertype edges + entries copied), not to an ancestor re-walk per type (which would visit about N²/2 edges for a
 chain of N before any member). It is still quadratic in the depth of an
 inheritance chain whose types each declare a field, because the table of a
 type at depth k holds k exposed fields, so the output itself is quadratic: for a
-chain of N types with one field each the charge is N(N+1)/2 + N − 1 (the first
-type 1, the type at depth k ≥ 2 charges k + 1: one own field, one edge and k − 1
+chain of N types with one field each the visit count is N(N+1)/2 + N − 1 (the first
+type 1, the type at depth k ≥ 2 takes k + 1 visits: one own field, one edge and k − 1
 copied entries). A flat model, or one whose types declare few fields, costs
-linearly in its fields. Retained memory is at most one table entry per charged
-unit. The packages that change outcome are those that admit today and whose
-selected documents' total table charge, added to their present work, exceeds the
-caller's `work` limit: under `CheckedPackageReadLimits::bounded()` (work
-1,000,000), an unread chain of N = 1500 types with one field each charges
+linearly in its fields. Retained memory is at most one table entry per counted
+visit, held under the live storage lease of its backing allocation. The packages that change outcome are those that admit today and whose
+selected documents' total table visits, added to their present visits, exceed the
+caller's `work` visit limit: under `CheckedPackageReadLimits::bounded()` (work
+1,000,000), an unread chain of N = 1500 types with one field each takes
 1,500 × 1,501 / 2 + 1,499 = 1,127,249 and is `incomplete` at
-`/semantic_graph/nodes/<i>/owner`, where it admits today; a chain of N = 1000 charges
-1,000 × 1,001 / 2 + 999 = 501,499 and still admits (its document charge is
-linear). A cyclic document is charged once per component: a type that extends
-itself with one field charges 2 (one own field, one edge, nothing copied), two
-types that extend each other with one field each charge 4 (two own fields, two
-edges), and both tables hold both fields. A field resolution (a read, a frame entry, an abstraction relation's field entry) no longer charges
-the step 3 walk: it charges one unit per entry of the table it selects from
-(item 10), so a read-heavy package's work count falls (a package `incomplete`
-today for its reads can admit) while the table charge can raise it; the existing
-exact-limit tests of packages with field reads need their limits re-measured by
-the code change. The step 3 walk of `MemberKind::Operation` is not changed. This
+`/semantic_graph/nodes/<i>/owner`, where it admits today; a chain of N = 1000 takes
+1,000 × 1,001 / 2 + 999 = 501,499 visits and still admits (its document visits are
+linear). A cyclic document is visited once per component: a type that extends
+itself with one field takes 2 visits (one own field, one edge, nothing copied), two
+types that extend each other with one field each take 4 (two own fields, two
+edges), and both tables hold both fields. A field resolution (a read, a frame entry, an abstraction relation's field entry) does not perform
+the step 3 walk: it takes one visit per entry of the table it selects from
+(item 10), so a read-heavy package's visit count is lower while the table visits add to it; exact-limit tests of packages with field reads
+measure their limits against these counts. The step 3 walk of `MemberKind::Operation` is not changed. This
 is owner-visible in IR-628-Q2.
 
 Note (not a requirement). The code change that adds the five new public type
@@ -4083,11 +4084,10 @@ settled until the owner confirms):
    at admission, while the consumer already has the exact typed value it needs.
 2. **IR-628-Q2.** Who pays for the field tables? Decided: admission, once, for
    every declared object type of every selected document (not only the unread
-   ones), built incrementally from supertypes' tables and charged per the
-   "Cost, stated" paragraph (items 8 and 9); the accessor charges nothing (item
-   35); every field resolution (read, frame entry, abstraction relation's field entry) charges one unit per table entry in place of the step 3
-   walk (item 10), so reads cost less and the exact-limit tests need
-   re-measuring. Supertype cycles are not refused (item 5): they get one shared
+   ones), built incrementally from supertypes' tables and visit-counted per the
+   "Cost, stated" paragraph (items 8 and 9); the accessor counts no visit (item
+   35); every field resolution (read, frame entry, abstraction relation's field entry) takes one visit per table entry in place of the step 3
+   walk (item 10). Supertype cycles are not refused (item 5): they get one shared
    table per component, equal to what `resolve` returns today (item 6), which
    is an owner-visible choice (the alternative, refusing a cycle at step 1,
    changes what admits today and is not taken here). The cost is quadratic in the
@@ -4110,8 +4110,8 @@ settled until the owner confirms):
 CheckedModelRecordFieldsError>`. It shall read the effective fields already
 retained for the selected model record declaration, in effective declaration
 order, without projecting any field into an Exact value type, reparsing a
-selected document, or deriving a second field table. The read shall not charge
-admission work or change the admitted package.
+selected document, or deriving a second field table. The read shall add
+no admission visit and shall not change the admitted package.
 
 The returned immutable `CheckedModelRecordFields` shall expose `fields()` and
 `field(&str)`. Each `CheckedModelRecordField` shall expose its selected IR
@@ -4410,7 +4410,7 @@ multiplicity, and the direction. It shall also retain the producer-supplied
 `destination_type` from each admitted application's `relationship_end` member.
 The accessor shall not derive that id from the selected document or resolve it
 against graph nodes. The reader shall keep the relationship record outside
-package equality, shall charge no work beyond what admission already charges,
+package equality, shall count no visit beyond what admission already counts,
 and shall not change its refusal order. The accessor shall read the record and
 the admitted member without a second derivation.
 
@@ -4425,7 +4425,7 @@ value. The named node may be absent from the graph, and the accessor neither
 looks it up nor derives another id. `lower`, `upper` and `unique` are the destination
 end's declared multiplicity and `ordered` its declared ordering, with no change
 of value or type: `upper` is `None` when the declaration is unbounded. The
-result carries no member type, charge, population, bound, evaluation or source
+result carries no member type, population, bound, evaluation or source
 text, and no `serde_json::Value`.
 
 **What an admitted application yields.** The reaches branch refuses an
@@ -4458,7 +4458,7 @@ of it. `UnresolvedEnd` is a catch-all in the way `MalformedBody` is for
 (`missing_declaration`, `ill_typed`), so `UnresolvedEnd` is reachable only from a
 package that a crate-internal post-admission mutation changed; no reader-admitted
 package returns it. Each refusal shall return only the typed error and no
-partial end. The accessor shall not panic on any input, shall charge no work,
+partial end. The accessor shall not panic on any input, shall count no visit and reserve no storage,
 shall not change package admission or the V2 reader's refusal order, and shall
 not mutate the package.
 
@@ -4562,7 +4562,7 @@ second selector type.
   or `AdmittedUnbounded` with the same selected binding, occurrence, object
   type and authentic source regions when `max` is absent. The maximum has no
   `u64` cap (FSpec FR-322-AC-74). `reaches_population` shall itself read no `max`,
-  shall charge no work and shall add no second derivation of the object type.
+  shall count no visit and shall add no second derivation of the object type.
 
 `CheckedReachesPopulationError` has the closed variants `UnknownNode`,
 `NotReachesApplication` and `UnresolvedPopulation`. When called with an id
@@ -4682,12 +4682,12 @@ re-exported from the `filament-contract-ir` root (FR-053-AC-5). The new error ty
 is exported at the model root and listed in
 [FR-019](../../model/functional/FR-019-rust-library-interface.md)'s Public items
 table by the code change that exports it, not by this specification change.
-`relationship_end` is unchanged and its result carries no population. FR-038-AC-252's statement that a reaches node carries no charge or multiplicity member is unchanged by the `population` key, which is neither.
+`relationship_end` is unchanged and its result carries no population. FR-038-AC-252's statement that a reaches node carries no cost or multiplicity member is unchanged by the `population` key, which is neither.
 
 ### Typed authored domains of composite equality and inequality operands
 
 When supplied an admitted `filament.op.structural.eq` or `filament.op.structural.ne`
-application node id, an occurrence belonging to that node, and a finite accessor work limit,
+application node id, an occurrence belonging to that node, a finite accessor visit limit and the caller's Exact `Bounds` and `StorageBudget`,
 `CheckedPackageV2::composite_application_operands` shall return the application's
 authentic operands and their package-authored domain structure through public
 Rust types. The accessor shall admit only these two operation identities and the
@@ -4697,13 +4697,14 @@ clauses, four operations, types and errors remain unchanged.
 
 The public call is
 `composite_application_operands(&self, application: &CheckedNodeId,
-occurrence: &CheckedOccurrence, work_limit: u64) ->
-Result<CheckedCompositeOperands, CheckedCompositeOperandError>`.
+occurrence: &CheckedOccurrence, work_limit: u64, bounds: &Bounds,
+storage: &StorageBudget) -> Result<CheckedCompositeOperands, CheckedCompositeOperandError>`,
+where `work_limit` is the limit on discrete visits described below.
 The following are planned public IR-owned API types, not FSL wire types:
 
 | Public type | Exposed fields or closed variants |
 | --- | --- |
-| `CheckedCompositeOperands` | `application: CheckedNodeId`, `occurrence: CheckedOccurrence`, `operator: CheckedCompositeOperator`, `operands: Vec<CheckedCompositeOperand>`, `consumed_work: u64` |
+| `CheckedCompositeOperands` | `application: CheckedNodeId`, `occurrence: CheckedOccurrence`, `operator: CheckedCompositeOperator`, `operands: Vec<CheckedCompositeOperand>` |
 | `CheckedCompositeOperator` | Closed IR-owned variants `Eq` and `Ne`; the consumer maps these to its own equality operator vocabulary |
 | `CheckedCompositeOperand` | `ordinal: u64`, `child: CheckedScalarOperandChild`, `semantic_type: CheckedNodeId`, `domain: CheckedCompositeOperandDomain` |
 | `CheckedCompositeOperandDomain` | `Literal`; `Parameter { shape: Vec<CheckedCompositeShapeEntry>, positions: Vec<CheckedCompositeDomainPosition> }` |
@@ -4714,7 +4715,7 @@ The following are planned public IR-owned API types, not FSL wire types:
 | `CheckedCanonicalIntegerBound` | Validated admitted canonical decimal text exposed by `as_str()`; construction restricted to reader/accessor content |
 | `CheckedAuthoredCompositeDomain` | `IntegerRange { lower: CheckedCanonicalIntegerBound, upper: CheckedCanonicalIntegerBound }`; `UnboundedInteger`; `Collection { kind: CheckedCollectionKind, minimum: CheckedCanonicalIntegerBound, maximum: CheckedCanonicalIntegerBound }`; `UnboundedCollection { kind: CheckedCollectionKind }`; `Enum { ordered: bool, members: Vec<Box<str>> }`; `UnboundedDepth { declaration: CheckedNodeId, reentry_paths: Vec<Vec<u32>> }`; `Whole { kind: CheckedNodeKind }` |
 | `CheckedUnsupportedCompositeOperand` | `InlineInteger`, `InlineNonInteger`, `ApplicationSubterm`, `NonStructuralType`, `NonliteralGraphValue` |
-| `CheckedCompositeOperandError` | The twelve variants and payloads below |
+| `CheckedCompositeOperandError` | The thirteen variants and payloads below |
 
 None of these types shall expose `serde_json::Value` or a serialized term body.
 The result's `operator` shall be `CheckedCompositeOperator::Eq` exactly when the
@@ -4726,10 +4727,10 @@ and occurrence checks, the accessor shall refuse `IneligibleOperator`. The
 existing refusal order and variants are unchanged; no other successful operator
 value is possible. The operator shall be returned together
 with the operands; the consumer shall not need a separate operation lookup.
-The accessor already resolves the application node under the graph lookup's
-one-unit work charge before reading its operation identity. Selecting the typed
-operator from that identity shall add no work charge and shall leave
-`consumed_work`, the existing refusal variants, and operand order unchanged.
+The accessor already resolves the application node as one visit before reading
+its operation identity. Selecting the typed operator from that identity shall add
+no visit and shall leave the existing refusal variants and operand order
+unchanged.
 The result shall retain the actual application and supplied occurrence, and one
 entry per `body.arguments` position in that order, with ordinals `0..n-1`.
 Each entry shall retain its admitted semantic type and actual child identity.
@@ -4749,7 +4750,7 @@ application subterm,
 unsupported value form or value-cycle within it shall refuse `UnsupportedOperand`
 with reason `NonliteralGraphValue`; the enclosing argument ordinal is retained.
 The accessor shall establish closure through a bounded structural walk under the
-same work limit without evaluating an expression. The value tag alone shall not
+same visit limit without evaluating an expression. The value tag alone shall not
 establish closure. A closed graph literal shall retain its own `GraphChild` id
 and `Literal` disposition with no introduced positions. It shall not copy or
 reconstruct the literal value, or replace that singleton with its wider type's
@@ -4794,18 +4795,15 @@ collection and enum-value descendants retain their existing value-form paths;
 the exception applies only where one of those paths reaches the exact wrapper.
 The reader's admission and first-refusal order do not change.
 
-The closed-value walk SHALL charge every graph resolution, visited node and
-traversed term/member edge through its existing work meter before inspection.
-Before validating or comparing a present endpoint, it SHALL charge its full
-UTF-8 byte length once per logical visit even when comparison could stop at
-the sign or an early digit; copying an endpoint SHALL NOT charge those bytes
-again. It SHALL likewise charge the referenced literal's full decimal byte
-length once before comparison. These bytes are examined, never copied into
-the result. A failed charge SHALL return
-`WorkLimit` with the first attempted cumulative charge before a later shape
-or range error, without a partial result. The exact successful work limit
-SHALL succeed and one less SHALL fail. The exception adds no public type,
-second domain derivation, recursion ceiling, or harness draw value.
+The closed-value walk SHALL count one visit for every graph resolution, visited
+node and traversed term/member edge before inspecting it. Comparing a present
+endpoint or the referenced literal examines its decimal text in place; that text
+is bounded by the caller's value limits, polls cancellation at a bounded stride,
+and is never copied into the result. A visit past the visit limit SHALL return
+`WorkLimit` before a later shape or range error, without a partial result. The
+exact successful visit count SHALL succeed and one less SHALL fail. The
+exception adds no public type, second domain derivation, recursion ceiling, or
+harness draw value.
 
 The accessor shall refuse top-level inline integer terms as `UnsupportedOperand`
 with reason `InlineInteger`, and every other top-level inline literal kind as
@@ -4921,7 +4919,8 @@ identity is `None`, never a fabricated node.
 | `MalformedDomain` | `ordinal: u64, type_node: Option<CheckedNodeId>` | Missing type, malformed closed structure/optional wrapper or unanchored type cycle |
 | `UnsupportedDomain` | `ordinal: u64, type_node: CheckedNodeId` | Union payload projection |
 | `PositionOutOfRange` | `ordinal: Option<u64>, type_node: Option<CheckedNodeId>` | Argument ordinal or child path index cannot fit its specified wire width; ordinal is None only when that ordinal itself cannot fit |
-| `WorkLimit` | `limit: u64, consumed: u64` | First unpayable charge or counter overflow |
+| `WorkLimit` | `limit: u64` | First visit past the visit limit or visit counter overflow |
+| `Stopped` | `stop: Stop` | A storage bound denial, allocator failure, cancellation or value limit observed by the accessor, returned unchanged |
 
 For `UnsupportedOperand`, `type_node` shall identify the inline term's declared
 type, the application subterm's result type, or the first offending graph value's
@@ -4938,24 +4937,26 @@ order, then operands in argument order and type positions in depth-first child
 order. Within an operand it shall recognize an inline term first, then an
 application subterm, then resolve a graph reference and its semantic type before
 family eligibility and parameter/literal projection. Thus a defensive inline
-integer case returns InlineInteger rather than NonStructuralType. It shall charge before inspecting the charged item; an exhausted charge
-shall take precedence at that point. Crate-internal post-admission mutations may
+integer case returns InlineInteger rather than NonStructuralType. It shall count a visit before inspecting the visited item; a denied visit
+shall take precedence at that point. Cancellation and a storage or value stop
+are returned as `Stopped` with the original `Stop`, never as `WorkLimit`. Crate-internal post-admission mutations may
 exercise conditions ordinarily rejected by the reader. Diagnostic prose shall
 not classify an error. Recoverable input conditions shall not panic.
 
-The accessor shall charge one unit per logical graph-node resolution attempt
+The accessor shall count one visit per logical graph-node resolution attempt
 (including a missing-node result), per visited shape/position, per traversed
-edge, per retained path element and per UTF-8 byte copied as bound text or an
-identifier. Lookup scan length, index hits and cache strategy shall not change
-these logical charges. Repeated visits at distinct paths shall be charged for
-each path. The finite admitted graph bounds lookup storage; the caller work limit
-bounds semantic traversal and retained projection growth. The accessor shall use
-checked counter, ordinal and path-index arithmetic. `consumed` shall be the
-attempted cumulative charge; on counter overflow it shall be `u64::MAX` and shall
-not authorize another visit. Zero work shall refuse before any node inspection.
-A sufficient budget shall yield deterministic content and consumed_work; its
-exact successful consumed_work budget shall succeed and one less shall refuse.
-This limit is not a harness recursion depth, draw maximum or read-admission limit.
+edge and per retained path element. Lookup scan length, index hits and cache
+strategy shall not change these visit counts. Repeated visits at distinct paths
+count for each path. Every retained path, text and operand vector reserves its
+bytes from the caller's `StorageBudget` before allocation and holds that lease
+until the result drops; temporary scratch releases its lease on drop. The
+caller visit limit bounds semantic traversal and the caller's storage bound
+bounds retained projection growth. The accessor shall use checked counter,
+ordinal and path-index arithmetic; a counter overflow is a denied visit. A zero
+visit limit shall refuse before any node inspection. A sufficient limit shall
+yield deterministic content; the exact successful visit count shall succeed and
+one less shall refuse. This limit is not a harness recursion depth, draw maximum
+or read-admission limit.
 Package equality and reader refusal order shall remain unchanged.
 
 IR shall expose only authored structure and introduced positions. It shall
@@ -5252,36 +5253,36 @@ entry applies (Recursive compared types states where, for a type that reaches
 itself). For a type none of whose nodes reaches an open composite, deriving them
 costs the supplied leaves times the nesting depth times the width of a node's
 fields, since a sibling holding no text is entered and skipped; for a type that
-reaches itself the work budget alone bounds the cost. Each visit is
-charged to the work budget. The component search that decides where a
-memoised count applies costs one work unit per reachable type node, charged to
-the same meter. A compared type that names a node that is not in
+reaches itself the visit limit alone bounds the cost. Each visit is
+counted against the read's visit limit. The component search that decides where
+a memoised count applies counts one visit per reachable type node, against the
+same limit. A compared type that names a node that is not in
 the graph or is not shaped as its form requires refuses `ill_typed` with cause
 `operator-ineligible` at `operation.leaves`; so does a text leaf whose type,
 through its aliases and bounded domains, binds no `text_profile`. A compared
 type that reaches itself through a record or tuple is admitted (Recursive
 compared types, below). Each type node whose entry applies is counted once
 however many fields name it
-and each visit is charged to the work budget, so nesting depth is bounded by
-that budget and a type too large for it is refused as the budget is.
+and each visit is counted against the visit limit, so nesting depth is bounded
+by that limit and a type too large for it returns the `Work` incomplete outcome.
 
 For an application's operation validation, resolving a structural type through
-an `alias` or a non-`model_population` bounded domain shall charge one work
-unit for each distinct forwarding node first entered. The charge precedes
+an `alias` or a non-`model_population` bounded domain shall count one visit
+for each distinct forwarding node first entered. The visit is counted before
 reading that node's `semantic_type`; the terminal structural node contributes
-no forwarding charge. The resolution memo belongs to that one application's
+no forwarding visit. The resolution memo belongs to that one application's
 operation validation, including its union-arm constraint, inner-type checks,
 result-inner selection, and both passes of its leaf walk. A later lookup of a
-memoised forwarding node uses the recorded resolution without charging that
+memoised forwarding node uses the recorded resolution without counting that
 node or its already resolved suffix again. A second application has a fresh
-memo, even when it names the same chain in the same package read. This charge
-is additional to the existing visit and `text_profile` pin charges; a pin's
-own first-visit memo and charge remain as stated above. A failed charge returns
+memo, even when it names the same chain in the same package read. This visit
+is additional to the existing visits and `text_profile` pin visits; a pin's
+own first-visit memo and visit remain as stated above. A denied visit returns
 the reader's typed `incomplete`/`work` outcome at the operation value being
 validated, including from a union-arm predicate or a leaf edge; it shall not
 be turned into an absent type, an `ill_typed` refusal, or an unchecked leaf.
 The memoized count follows the existing rule that a type node's count applies
-once even when many fields name it, and makes the work charged for structural
+once even when many fields name it, and makes the visits counted for structural
 resolution proportional to the distinct forwarding nodes examined by one
 application, rather than the number of repeated references to their suffixes.
 
@@ -5404,12 +5405,13 @@ The count and the path derivation are iterative over an explicit stack, as
 they already were for a type that does not reach itself: a cycle costs heap,
 never call stack, and no recursion on the call stack is used at any depth. A
 reentry is found by the open set, not by exhausting a depth limit. Each node
-visit, and each reentry edge examined, is charged one unit to the work budget
-as every visit is; emitting the recursion leaf there, and consuming it in the
-pass, costs no unit beyond the one that reentry edge was charged. A cyclic type whose leaves or width exceed the budget
-refuses as the budget does (`incomplete` for `work`), so the cost of a type
-such as `n` records that each hold text and an optional field of every other
-record is bounded by the budget and not by the `(n - 1)!` leaves it unfolds
+visit, and each reentry edge examined, counts as one visit against the visit
+limit as every visit does; emitting the recursion leaf there, and consuming it
+in the pass, adds no visit beyond the one that reentry edge counted. A cyclic
+type whose leaves or width exceed the visit limit returns the `Incomplete`
+outcome with limit kind `Work`, so the cost of a type such as `n` records that
+each hold text and an optional field of every other record is bounded by the
+visit limit and not by the `(n - 1)!` leaves it unfolds
 to. The memoised count applies where the paragraph above says. No depth
 limit applies to the cycle itself, since each composite is open at most once
 at a time and a path is no longer than the composites it passes.
@@ -5461,8 +5463,8 @@ cannot be resolved refuses `ill_typed`/`operator-ineligible` at
 non-set-like result, including a `sequence`, has an empty expected list; a
 supplied leaf refuses `operation-law-mismatch` at its first extra entry.
 The compared type's own node and member walk, text-profile pin, law and mode
-rules above remain in force; this selection rule does not relax their work
-charges or refusal order. Leaf-list construction is separate from type
+rules above remain in force; this selection rule does not relax their visit
+counts or refusal order. Leaf-list construction is separate from type
 eligibility: a `structural.eq`, `structural.ne` or `collection.contains`
 compared type that contains Float32 or Float64 at any depth refuses
 `ill_typed`/`operator-ineligible` at `operation.leaves`, even though the IEEE
@@ -5502,11 +5504,11 @@ admitted. The shape, ordering, conflict and state-step rules of the `modifies`
 field entries' `scope` and of `deletes_scoped` are
 [FR-040](./FR-040-admit-frame-entries-and-state-clauses.md)'s.
 
-The frame-body-semantics stage charges no work of its own: every entry it
-walks was already parsed, shape-validated and charged once by the per-node
+The frame-body-semantics stage counts no visit of its own: every entry it
+walks was already parsed, shape-validated and counted once by the per-node
 body-validation loop that ran before it, so its cost is already bounded by
-the same work limit that bounded that earlier walk. A caller cannot grow
-this stage's cost independently of an already-charged input.
+the same visit limit that bounded that earlier walk. A caller cannot grow
+this stage's cost independently of an already-counted input.
 
 The declaration stage ends with two name checks. A node carrying a
 `declaration` (an enum declaration, a dimension or a declared unit) shall use its
@@ -5560,15 +5562,15 @@ order, reporting only that frame's own selected defect; a later frame's
 defect, however it would otherwise rank, is never reached or compared
 against an earlier frame's.
 
-When a caller lowers requested items, the lowerer shall charge work per request and, for each visited reachable node, per node, per body term and per successor edge, return
+When a caller lowers requested items, the lowerer shall count one visit per request and, for each visited reachable node, per node, per body term and per successor edge, return
 `invalid_input` for an absent node key, `unsupported` when any reachable node's
 tag is outside the profile, `requires_bound` when the profile requires bounds
 and a reachable type is unbounded at a position or is recursive (both defined
 below), and `failed` at the work limit. A lowered record
 carries the node, its exact source-map entries, semantic type, reachable
 dependency keys, bounding domain keys, reachable claim keys and no content-derived seal. A non-lowered record carries no node.
-Reusing an admitted graph or closure does not discount any request's work:
-each request reports the same consumed counter and terminal outcome it would
+Reusing an admitted graph or closure does not discount any request's visits:
+each request reports the same visit count and terminal outcome it would
 report when traversed independently. A shared closure is computed once for
 each distinct graph component needed by a lowering call, while the records
 and package still carry each request's full exact dependency population.
@@ -5577,12 +5579,12 @@ The lowerer shall select each request's single record under this total order, so
 that a request satisfying two conditions has one determined outcome rather than
 a traversal-dependent one:
 
-1. The per-request work unit is charged first. A work limit that unit alone
+1. The per-request visit is counted first. A work limit that visit alone
    exceeds returns `failed` before the requested key is looked up, so a zero
    work limit returns `failed` and not `invalid_input`.
 2. An absent node key returns `invalid_input`.
-3. Work is then charged per visited node, per body term and per successor edge;
-   exceeding the limit at any charge returns `failed`.
+3. A visit is then counted per visited node, per body term and per successor
+   edge; exceeding the limit at any visit returns `failed`.
 4. Over the completed closure, `unsupported` is decided before `requires_bound`
    and wins outright: a closure holding both an out-of-profile tag and an
    unbounded type returns `unsupported`.
@@ -5903,7 +5905,7 @@ checking missing visits at `/checked_term_data/use_locations`. Absence is
 empty for coverage, never an attribution fallback. Captured paths SHALL
 remain independent of wire visit paths and source-region selection.
 
-Consuming-root eligibility SHALL use the existing paid own-declaration
+Consuming-root eligibility SHALL use the existing own-declaration
 resolver of FSpec FR-322 "Rows of one declaration". It is per exact
 `claim_names` row: every actual `claim` occurrence on its declaration's own
 node remains eligible, including equal authored declarations sharing a node.
@@ -5915,22 +5917,23 @@ name-resolution refusals and selected-region containment remain unchanged.
 With a present channel the factory SHALL return `MissingRoot` for a non-own
 root; absent-channel `Unavailable` and an eligible empty cursor remain distinct.
 
-Admission SHALL reuse the graph's paid lookup index and structural ranks for
+Admission SHALL reuse the graph's lookup index and structural ranks for
 root ordering rather than repeatedly scanning resolved operand identities.
 Every actual lookup, scalar comparison, traversal and path step SHALL still
-be prepaid, including fallback identity comparisons. Active-path storage MAY
-be reused between roots with paid reset operations; reuse SHALL neither
-deduplicate incoming edges nor hide an active-path cycle. No default work
-increase, replacement allowance or refund is implied by reuse.
+count its discrete visit before it is made, including fallback identity
+comparisons. Active-path storage MAY be reused between roots with counted
+reset operations; reuse SHALL neither deduplicate incoming edges nor hide an
+active-path cycle. Reuse implies no default visit-limit increase and no
+refund of an admitted visit.
 
 The shared slot extractor and multiplicity-preserving walk SHALL establish
 exact root/row ranges during admission. An immutable admitted package MAY
-retain these paid facts for typed reads instead of rebuilding and revalidating
-its graph per requested root. Such facts SHALL be charged before retention,
-derive only from successful complete admission, and remain paired with the
-same immutable package across clones. Typed setup SHALL pay its actual index
-lookups and root-range selection, and each lending advance SHALL pay its row
-and path operations. No mutable global cache, new identity or independent
+retain these admitted facts for typed reads instead of rebuilding and revalidating
+its graph per requested root. Such facts SHALL hold a storage lease from before
+their allocation, derive only from successful complete admission, and remain
+paired with the same immutable package across clones, which share the lease.
+Typed setup SHALL count a visit for each index lookup and root-range selection,
+and each lending advance SHALL count a visit for each row and path operation. No mutable global cache, new identity or independent
 eligibility/walk rule is introduced by this reuse.
 
 A hyperproperty's `match` members SHALL be references to Boolean expression
@@ -5942,27 +5945,26 @@ dependency census SHALL include every match target beside its domain and body.
 Graph admission retains ownership of dependency order. These body joins run
 before the consuming-use carrier checks.
 
-`CheckedPackageV2::use_locations(root, work_limit)` SHALL lend each exact
-root's row and current rebuilt path in visit order. Admission and typed
-reads SHALL charge roots, terms, identity/text comparisons, source joins,
-pending storage, ordinal bytes and removed/appended path entries before
-inspection or allocation. Traversal SHALL be iterative, preserve repeated
-edges and detect active-path cycles. Exhaustion SHALL report attempted work
-and the first unpaid locus without a partial view; a failed cursor SHALL
-be fused. No full-path expansion or fixed additional depth ceiling is
-permitted. Dropping a cursor SHALL leave the admitted package unchanged.
+`CheckedPackageV2::use_locations_with_budget(root, budget)` SHALL lend each
+exact root's row and current rebuilt path in visit order under the caller's
+`NativeJoinBudget` (its visit limit, Exact `Bounds` and live `StorageBudget`).
+Admission and typed reads SHALL count one visit for each root, term,
+identity/text comparison, source join and removed/appended path entry before
+inspecting it, SHALL reserve pending storage and ordinal bytes from the storage
+owner before allocating them, and SHALL poll cancellation. Traversal SHALL be
+iterative, preserve repeated edges and detect active-path cycles. A visit past
+the visit limit SHALL return `VisitLimit` naming the first refused locus, and a
+cancellation, value limit or storage stop SHALL return `Stopped` with the
+original `Stop`; neither returns a partial view, and a failed cursor SHALL be
+fused. No full-path expansion or fixed additional depth ceiling is permitted.
+The cursor's current path holds one storage lease until the cursor drops;
+dropping a cursor releases that lease and SHALL leave the admitted package
+unchanged.
 
-`CheckedPackageV2::use_locations_with_work(root, work_limit)` SHALL perform
-that same setup with one allowance and return the same lending cursor on
-success. On every setup failure, its `CheckedUseLocationSetupError` SHALL
-retain the original `CheckedUseLocationReadError` and the allowance's actual
-successfully paid `consumed_work`, including for unavailable data, a missing
-root or a missing row invariant. A denied operation SHALL leave that paid
-count unchanged; `WorkExhausted.consumed` SHALL remain the attempted cumulative
-work including that entire operation, with its original first-unpaid locus.
-The factory SHALL NOT reconstruct paid work from the attempted amount,
-repeat setup, or create another allowance. The existing `use_locations`
-entry SHALL preserve its return type and errors through this same setup.
+Setup failures retain the original `CheckedUseLocationReadError`, including for
+unavailable data, a missing root or a missing row invariant. A refused visit
+SHALL leave the context's admitted visit count unchanged. The factory SHALL NOT
+repeat setup or create another context.
 
 ### Present checked-term data and probabilistic claim admission
 
@@ -6047,117 +6049,97 @@ an application pairing with that application's row of rank `k` in
 order whose `up` exceeds the previous path or is not the least `up` (`down`
 non-empty and beginning with the entry `up` removed last). A location that
 carries `path`, or lacks `up` or `down`, or an `up` above the safe integer
-range, is `malformed_wire` at the row's `location`. The rebuild charges one
-unit per row and one per entry removed, so the reader's work is linear in the
+range, is `malformed_wire` at the row's `location`. The rebuild visits each row once
+and each removed entry once, so the reader's validation visits are linear in the
 body walk and the entries the rows hold. The typed view exposes each admitted
-row with its `function`, `name`, `index`, `up` and `down`. This replaces the
-earlier public stored `path` field and changes the canonical row bytes.
-`CheckedPackageV2::body_locations(function, work_limit)` SHALL return a lazy
-typed cursor in body-walk order. Each `next_location` view borrows the exact
-captured row and its rebuilt path, keeping only the current path in memory.
-The caller prepays setup entries, traversal steps, pending-task capacity and
-removed/appended path entries; wide decimal ordinals also charge their byte
-length before cloning. Exhaustion returns a typed `WorkExhausted` error and
-no partial view, then ends the cursor. Dropping the cursor cancels the read.
-One complete traversal retains linear state and charges linear work in the
-graph, rows, walk and encoded entries, without eagerly storing every full path.
+row with its `function`, `name`, `index`, `up` and `down`. The stored row has no
+`path` member and the canonical row bytes carry `up` and `down` only.
+`CheckedPackageV2::body_locations_with_budget(function, budget)` SHALL return a
+lazy typed cursor in body-walk order. Each `next_location` view borrows the
+exact captured row and its rebuilt path, keeping only the current path in
+memory. One complete traversal retains linear state in the graph, rows, walk and
+encoded entries, without eagerly storing every full path.
 
-The additive `body_locations_with_budget(function, budget)` factory SHALL
-accept the original caller-owned charging interface. The cursor SHALL retain
-that interface (which may borrow the original meter) through its lifetime,
-without manufacturing a NativeJoinBudget when the caller owns another meter.
-The interface SHALL receive every work/storage charge with its full amount and
-non-owning input locus, before the corresponding operation, and SHALL return
-its original typed denial or cancellation unchanged. A native convenience
-adapter SHALL borrow the original NativeJoinBudget and Cancel through the same
-interface; it SHALL create no allowance. Both funded and work-limited cursors
-SHALL use the same body-walk and path-delta implementation, without creating
-or resetting an allowance. Every graph/index inspection, body/member or owner comparison,
-ordering and slot lookup, traversal/pending step, copied path entry and byte of
-wide ordinal text SHALL be paid before it occurs. Every owned container,
-initialized entry and copied dynamic payload SHALL be admitted under FR-358's
-logical-storage rule before allocation or copying; this is not strict-reader
-read storage. The original caller interface SHALL check its cancellation at each charge and
-preserve its exact cause without inventing an exhausted resource. The native
-adapter SHALL poll its original Cancel at each charge. Factory and advance
-failures SHALL preserve the caller's original error; the native adapter's
-error SHALL retain original paid counters, the full first denied charge,
-configured bound and non-owning input locus;
-a denied charge consumes no allowance. No failed setup yields a cursor, no
-failed advance yields a row/path view, and subsequent advances are fused.
-Dropping or restarting never refunds paid work/storage. The legacy work-limited factory retains its historical traversal/capacity/delta
-work tariff; it is not a complete caller-funded storage/inspection boundary.
-The shared engine emits every additional inspection and logical-storage event
-to the funded caller, without reproducing a walk or retrocharging its result.
-Existing work-limited factory signatures and captured row/path semantics remain
-available.
+The factory SHALL accept the caller's original `CheckedTraversalBudget`, which
+exposes the original Exact `Bounds` and live `StorageBudget`. The cursor SHALL
+retain that budget (which may be borrowed) through its lifetime and SHALL NOT
+construct another context when the caller owns one. The convenience factory
+`body_locations_with_native_budget(function, bounds, storage)` SHALL borrow the
+caller's `Bounds` and `StorageBudget` through the same interface. Both
+factories use the same body-walk and path-delta implementation. Every owned
+container, initialized entry, pending-task stack, appended path entry and copied
+dynamic payload, including wide decimal ordinal text, SHALL reserve a lease from
+the storage owner before allocation or copying, and SHALL release it when the
+container drops or the cursor advances past it. The traversal SHALL poll the
+caller's cancellation in every size-dependent loop. A cancellation or value
+limit stop and a storage denial SHALL return the caller's original typed error
+unchanged, and a physical allocation failure SHALL be distinct from a bound
+denial. No failed setup yields a cursor, no failed advance yields a row or path
+view, and subsequent advances are fused. Dropping the cursor releases every
+lease it holds. A traversal SHALL NOT estimate or replay a completed walk.
 
 ### Original-caller typed traversal admission
 
-The additive funded SDK reads SHALL use one `CheckedTraversalBudget` interface.
-A `CheckedTraversalCharge` SHALL distinguish work, ownership storage and an
-original allocation reservation. Ownership storage SHALL report a
-`CheckedTraversalFootprint` with separate `logical_units` under FR-358 and
-`owned_bytes`: fixed owner-defined container/entry overhead plus the lengths of
-buffers actually owned or being stored. `owned_bytes` SHALL NOT be inferred
-from allocator capacity or resident memory. Allocation reservations SHALL carry
-the original owner's requested bytes separately; they SHALL NOT be relabeled
-as either ownership measure. Every event SHALL carry a non-owning input locus.
-The caller adapter SHALL fund its applicable measure from its original meter,
-retain its original first denial/cancellation, and return its original typed
-error unchanged. The native adapter also preserves a previously recorded
-read-storage denial on the same invocation ledger before any later cancellation
-or work/logical-storage charge; it SHALL NOT clear that failed phase. A native convenience adapter SHALL use the original native
-logical counters and Cancel without resetting or constructing an allowance.
-No SDK read SHALL estimate or retrocharge a completed traversal.
+The additive typed SDK reads SHALL use one `CheckedTraversalBudget` interface.
+It exposes the caller's original Exact `Bounds` (value limits and cancellation
+handle) and live `StorageBudget`, and names the caller's error type, which is
+constructible from an Exact `Stop`. Every owned allocation, growth or deep copy a
+traversal makes SHALL reserve a lease from the storage owner before it is made;
+a temporary allocation releases its lease when it drops, and a retained result
+holds the lease of its backing allocation until its last handle drops. A
+traversal SHALL poll the caller's cancellation in every size-dependent loop and
+SHALL return the caller's original typed error, converted from the observed
+`Stop` without relabelling, for cancellation, a value limit, a storage denial
+(`Stop::Physical(WorkspaceLimit)`) and an allocator failure
+(`Stop::Physical(Allocation)`). A native convenience adapter SHALL borrow the
+original native `Bounds` and `StorageBudget` without resetting or constructing
+another owner. No SDK read SHALL estimate or replay a completed traversal.
 
-The funded body cursor SHALL use these owner events through its sole body-walk
-implementation. A native work-limited cursor retains its legacy boundary; it
-is not a substitute for caller-funded ownership accounting.
+The body cursor SHALL use this interface through its sole body-walk
+implementation.
 
 `with_checked_node_order` SHALL provide a transient, sealed borrowed-ID order
 index for one preparation callback. Its branded rank keys SHALL use precisely
 `CheckedNodeId::Ord` order/equality with allocation-free scalar comparison;
 they SHALL NOT escape the callback or become namespace, node or emission
 identities. Index construction and arbitrary lookup SHALL use the original
-identity comparison owner, whose work, actual frame ownership and original
-pre-growth reservation events occur before the corresponding operation. The
-index SHALL accept duplicate IDs and give equal IDs equal ranks; a nonmember
-lookup SHALL return None. Input-position rank reads SHALL reuse the paid index.
-No graph or identity normalization SHALL be duplicated or reindexed.
+identity comparison owner, whose continuation storage is leased before each
+growth and released when the index drops. The index SHALL accept duplicate IDs
+and give equal IDs equal ranks; a nonmember lookup SHALL return None.
+Input-position rank reads SHALL reuse the built index. No graph or identity
+normalization SHALL be duplicated or reindexed.
 
-The funded reference-target visitor SHALL reuse the original iterative typed
-term traversal, preserving reference-only semantics and exact order for every
-closed specialized body. It SHALL inspect skipped operands under work admission
-and fund its actual pending entries before storage/growth; it SHALL neither
-materialize an uncharged targets Vec nor recurse through nested terms. Literal
-type IDs, operation-member IDs and dependency references remain outside this
-reference-only view. The visitor SHALL propagate the original caller error and
-only expose its successfully paid callback prefix.
+The reference-target visitor SHALL reuse the original iterative typed term
+traversal, preserving reference-only semantics and exact order for every closed
+specialized body. It SHALL lease its pending entries before storage or growth;
+it SHALL neither materialize an unleased targets Vec nor recurse through nested
+terms. Literal type IDs, operation-member IDs and dependency references remain
+outside this reference-only view. The visitor SHALL propagate the caller's
+original error and expose only the callback prefix it completed before a stop.
 
-The funded literal read SHALL preserve `CheckedLiteralRead` and native owned
-integers, rational parts and decimal coefficient/scale. It SHALL use the Exact
-owner's reserved parsing through original reservation events, with the existing
-IR-owned arithmetic-work bounds and cancellation boundary; it SHALL NOT decode
-numbers again in a consumer or format native numbers for reparsing. Decimal
-text buffers and copied bytes SHALL be admitted before creation. Text remains
-borrowed. An original caller denial is distinct from a physical owner-allocation
-failure and malformed directly decoded literals retain their existing result.
+The literal read SHALL preserve `CheckedLiteralRead` and native owned integers,
+rational parts and decimal coefficient/scale. It SHALL use the Exact owner's
+bounded parsing under the caller's `Bounds` and `StorageBudget`, with
+cancellation polled in the size-dependent parse; it SHALL NOT decode numbers
+again in a consumer or format native numbers for reparsing. Decimal text
+buffers and copied bytes SHALL be leased before creation. Text remains
+borrowed. A value-limit or storage stop is distinct from a physical allocation
+failure, and malformed directly decoded literals retain their existing result.
 
-Funded/borrowed model-field projection SHALL retain the actual admitted
+Borrowed and owned model-field projection SHALL retain the actual admitted
 DECLARING node evidence, effective field order, member types and hierarchy
 refusals of the existing object/record getters. It SHALL use the retained owner
-indexes under original caller admission. It SHALL not infer declaring owners
-from a prepared consumer model, clone an uncharged complete field Vec, or copy
-names/member-type payloads without original owner admission.
+indexes under the caller's context. It SHALL not infer declaring owners from a
+prepared consumer model, clone an unleased complete field Vec, or copy
+names/member-type payloads without a lease from the original owner.
 
 For each nonempty `protocol_locations` or `body_locations` array, the reader
 builds one sorted node-position index, one source-map occurrence index and one
-node-occurrence index. The node index is shared with the body walk. It charges
-each indexed node, source-map entry and node occurrence once, and charges the
-index allocations, at `/checked_term_data/<array>`. Each row charges one unit
-for its application lookup and one for its occurrence lookups. An empty array
-builds no row-join indexes. Duplicate, order, missing-node, wrong-form,
+node-occurrence index. The node index is shared with the body walk. It visits
+each indexed node, source-map entry and node occurrence once and leases the
+index allocations before they are made, at `/checked_term_data/<array>`. Each
+row visits its application lookup once and its occurrence lookups once. An empty
+array builds no row-join indexes. Duplicate, order, missing-node, wrong-form,
 missing-occurrence, unmapped-occurrence, location-intake and missing-predecessor
 refusals retain their precedence. The joins perform logarithmic lookups rather
 than scanning the graph, source map or a node's occurrences per row.
@@ -6180,7 +6162,8 @@ span, graph-array position or declaration order as identity. Every
 probabilistic-claim declaration has exactly one row in a present sidecar.
 Rows are in ascending structural declaration identity, then occurrence order.
 The reader retains admitted row identities in the typed sidecar view and
-charges each row to its sidecar work limit before inspection.
+counts each row as one validation visit against its sidecar visit limit before
+inspection.
 
 For an absent-local, foreign, wrong-kind or non-probabilistic declaration, the
 reader refuses `invalid_package`/`invalid-value` at that row's `declaration`.
@@ -6232,9 +6215,10 @@ FR-340 entry joins and canonical array order; equality with the selected
 document's operation frame; repeated key before descending key; then complete
 coverage. The first defect SHALL return FSpec TC-977's existing typed code,
 cause and RFC 6901 locus without an admitted package. Each row and effect
-entry SHALL charge the caller's finite validation-visit budget before
-inspection; exhaustion SHALL return the existing incomplete outcome at the
-first uncharged locus without a partial admitted effect view. Repeated reads
+entry SHALL count one validation visit against the caller's finite
+validation-visit limit before inspection; exceeding the limit SHALL return the
+existing `Incomplete` outcome (limit `work`) at the refused row's locus without
+a partial admitted effect view. Repeated reads
 of one admitted package and its clone SHALL agree. TC-048 SHALL read
 `proposals/checked-package-v2/operation-effect-vectors.json` from the selected
 FSpec checkout by reference, checking OEC-01..07, OES-01..14 and OER-01..26
@@ -6304,15 +6288,14 @@ complete claim body once; these relation rows are scoped to the exact
 occurrence key, not the shared claim node or body.
 
 After aggregate-order validation and before the FR-482 body step, the reader
-SHALL visit index rows in array order. Before inspecting a row it charges one
-validation visit against the caller's existing finite reader budget. It
+SHALL visit index rows in array order. Before inspecting a row it counts one
+validation visit against the caller's existing finite visit limit. It
 checks the local declaration join before the owned `claim` occurrence join,
 then repeated keys before canonical order; total occurrence coverage is last.
 Canonical row order is structural declaration identity followed by occurrence
-ordinal. Exhaustion returns the existing incomplete/resource-exhaustion
-reader result at the first uncharged row, without an admitted package or
-partial typed claim view. No new cap, budget or alternate admission path is
-introduced. Wire validation and existing graph/aggregate stages retain their
+ordinal. Exceeding the visit limit returns the existing `Incomplete` reader result
+(limit `work`) at the refused row, without an admitted package or partial typed
+claim view. No new cap, budget or alternate admission path is introduced. Wire validation and existing graph/aggregate stages retain their
 earlier precedence; a combined-defect control makes each adjacent carrier
 check's precedence observable.
 
@@ -6623,9 +6606,9 @@ expose `node_id` and `result_type` as `&'a CheckedNodeId`, `body` as
 of `&'a CheckedNodeId` in signature order.
 Each entry view SHALL also provide a bounded callable read returning its admitted
 root and entry identities, ordered parameter node handles and expression body handle with
-charged work on success. The read SHALL use the existing admitted entry
-association, inspect no unrelated graph nodes, and refuse with charged work
-one unit below its exact successful limit. It SHALL NOT claim complete type
+its admitted visit count on success. The read SHALL use the existing admitted
+entry association, inspect no unrelated graph nodes, and return `Incomplete`
+(limit `work`) at a visit limit one below its exact successful count. It SHALL NOT claim complete type
 closure from these handles.
 The admitted package SHALL expose indexed native family/form lookup by node ID,
 including an entry's reached expression body. An absent ID SHALL return no kind;
@@ -6637,13 +6620,14 @@ role. It SHALL require the node ID to equal that plan's admitted clause and the
 occurrence to belong to that admitted clause. It SHALL join the exact
 `(declaration, occurrence ordinal)` to the admitted temporal binding and clause
 name rows, returning the selected root ID, clause ID, occurrence, exact
-`ClockConfiguration`, clock name, claim name and charged work without creating
+`ClockConfiguration`, clock name, claim name and admitted visit count without creating
 a clock or executing event semantics. Wrong clause, wrong role, absent claim
 occurrence, clock binding or clause name SHALL refuse with a distinct typed
 cause and native clause/row locus, without a partial value. The read SHALL
-charge each inspected identity or row under a finite allowance, succeed at its
-exact allowance and refuse one unit below with charged work and the first
-uncharged locus. Equal admitted inputs, including a package clone, SHALL give
+count each inspected identity or row as one visit against the caller context's
+finite visit limit, succeed at its exact visit count and return an incomplete
+outcome one visit below, with the visit count reached and the locus of the
+refused visit. Equal admitted inputs, including a package clone, SHALL give
 equal results or first stops. It SHALL inspect no unrelated graph node and
 SHALL NOT select by a caller-supplied name, path or row index.
 The plan's `counter_width_bits`
@@ -6846,94 +6830,116 @@ model declarations, using the guarantee operation checks above.
 FSpec FR-490's dependency set includes every scheduling environment
 `context`; FR-491's also includes every `supplies` context.
 
-### Budget-charged strict read
+### Bounded strict read
+
+Every package read SHALL use a single caller-owned immutable Exact `Bounds`
+and live byte storage budget throughout strict, structural and nested reads.
+On entry the reader SHALL poll cancellation and check the raw byte bound.
+Before admitting each decoded node it SHALL check the node count. As each
+semantic operand or result is decoded, the reader SHALL check its applicable
+value bounds before retaining it. The reader SHALL admit storage before
+allocation or growth, poll cancellation throughout size-dependent work, and
+retain a lease with published owned storage for its lifetime. Failed and
+temporary allocations SHALL release their leases. The directly observed stop
+SHALL propagate without an invalidity verdict.
+When catalog-bound dispatch retries an unselected operation law as an opaque
+structural law, the retry SHALL use the same bounds and storage owner.
+A stopped strict read SHALL terminate dispatch. A stop encountered during
+the retry SHALL remain a stop.
 
 `CheckedPackageV2::read_with_budget(bytes, limits, evidence, budget)` SHALL be
 the one V2 read implementation. It takes the caller's `&mut NativeJoinBudget`
-of [FR-358](./FR-358-compose-native-identity-join-budget.md) and charges to it
-every work step the read meters and every heap allocation the read makes,
-before the step or allocation. `read_checked_package_with_budget` takes and
-passes the same budget. The existing `CheckedPackageV2::read(bytes, limits,
-evidence)` and `read_checked_package(bytes, limits, evidence)` keep their
-signatures, result types and outcomes: each creates
-`NativeJoinBudget::new(limits.work, u64::MAX).with_read_storage_limit(u64::MAX)`, calls the budgeted entry, and maps its result variant for variant, a work
-`BudgetIncomplete` onto the existing `CheckedPackageIncomplete` `Work`
-outcome (see Outputs). No existing caller changes and no existing outcome
-changes. There is no second read implementation, unmetered decoder or private
-work meter. `CheckedPackageReadLimits` members other than `work` remain
-structural validation caps with their existing outcomes and pointers; the
-budgeted entries do not consult `work`.
+of [FR-358](./FR-358-compose-native-identity-join-budget.md), which carries
+the caller's Exact `Bounds`, the caller's live `StorageBudget` and the discrete
+visit limit of the read. Every heap request the read makes reserves its bytes
+from that storage owner before the request is made, and every validation visit
+is counted against the visit limit before the visit is made.
+`read_checked_package_with_budget` takes and passes the same context. The
+existing `CheckedPackageV2::read(bytes, limits, evidence)` and
+`read_checked_package(bytes, limits, evidence)` keep their signatures and result
+variants: each builds a context of its own (`limits.work` visits, value limits
+derived from `limits.bytes`, and a live storage owner whose finite bound
+derives from `limits.bytes`), calls the bounded entry, and maps its result
+variant for variant (see Outputs). There is no second read implementation, no
+unbounded decoder and no read-private counter of allocations or work.
+`CheckedPackageReadLimits` members other than `work` remain structural
+validation caps with their existing outcomes and pointers; the bounded entries
+do not consult `work`.
 
-The read is one budget operation. Before reading the catalog, it clears the
-budget's previous success delta and first-unpaid record while keeping its
-cumulative consumption and limits. On admission it records its exact work
-delta and read-storage delta. Every other outcome leaves both deltas absent
-and keeps every admitted charge in cumulative consumption; a refused,
-incomplete or exhausted read is not refunded.
+The read is one operation of its context. It leaves the context's visit count
+as the admitted visits of every read it ran, keeps the context's limits, and
+leaves no live storage of its own after it returns: on admission the leases of
+the retained package move into the package, and on every other outcome every
+lease the read held is released before the outcome is returned. A refused,
+incomplete or stopped read publishes no package.
 
-**Work.** Each work charge point of the graph, lock, model-document,
-equivalence, diagnostic, operation-effect and checked-term-data validators SHALL
-charge the budget's work counter the same amount, at the same point and in the
-same order as the existing validation-visit rules of this FR (including one unit
-per started 1024 bytes of a selected model document before it is read and the
-resolution cost model of FR-038-AC-144). No other stage charges work. A work
-denial is located as "Locating refusals and limits" states.
+**Visits.** Each visit point of the graph, lock, model-document, equivalence,
+diagnostic, operation-effect and checked-term-data validators SHALL count one
+visit against the read's visit limit at the point and in the order the
+validation-visit rules of this FR state, including one visit per selected model
+document before it is read and the resolution visit rules of FR-038-AC-144. A
+visit count is a count of discrete items (a node, an edge, a row, a member, a
+binder, a stack pop); no visit amount is derived from a byte length. No other
+stage counts visits. A refused visit is not counted, and the read returns
+`Incomplete` with limit kind `Work`, located as "Locating refusals and limits"
+states.
 
 #### Index preparation and consuming-use ownership
 
-The strict reader's general `GraphIndex` preparation SHALL preserve the
-validation-visit work tariff of FR-038-AC-508. Filling its node-position entries,
+The strict reader's general `GraphIndex` preparation SHALL count no visits of
+its own beyond those of FR-038-AC-508. Filling its node-position entries,
 initializing its walk-marker table and ordering those entries SHALL NOT add
-funded-SDK inspection-work charges to that tariff. Their actual allocation and
-comparison-scratch requests SHALL still be admitted to read storage before
-allocation under FR-358. This boundary applies to both budgeted and unbudgeted
-strict-read entries, whether or not the package has consuming roots. Root
-presence SHALL NOT select a different general-index tariff or waive required
-root coverage, body validation or another validator's existing work charge.
+SDK traversal visits. Their actual allocation and comparison-scratch requests
+SHALL still reserve live storage from the owner before allocation under
+FR-358, and the scratch releases when the preparation ends. This boundary
+applies to both bounded and unbounded strict-read entries, whether or not the
+package has consuming roots. Root presence SHALL NOT select a different
+general-index visit rule or waive required root coverage, body validation or
+another validator's existing visits.
 
 Consuming-use admission has a separate validation owner. When that validator
-constructs its node view over an `N`-node graph, it SHALL charge `N` work units
+constructs its node view over an `N`-node graph, it SHALL count `N` visits
 before collecting the view; when it later initializes the walk's active-stamp
-table, it SHALL charge `N` before that initialization. The original intervening
-root, name, source and ordering checks retain their own charges and order; the
-two setup charges are not one upfront `2N` charge. Each names
-`/checked_term_data/use_locations`, and each allocation is separately admitted
-to read storage before it occurs. The validator SHALL reuse the paid general
-index and one active-stamp table across its roots, charging the existing reset
-and traversal operations instead of reconstructing those tables per root.
-When no consuming-use rows or body-use names require this validator's graph
-and walk, that setup is not performed or charged. This is an operation-owner
-boundary, not a special tariff for a rootless strict read.
+table, it SHALL count `N` visits before that initialization. The original
+intervening root, name, source and ordering checks retain their own visits and
+order; the two setup counts are not one upfront `2N` count. Each names
+`/checked_term_data/use_locations`, and each allocation reserves live storage
+before it occurs. The validator SHALL reuse the prepared general index and one
+active-stamp table across its roots, counting the existing reset and traversal
+operations instead of reconstructing those tables per root. When no
+consuming-use rows or body-use names require this validator's graph and walk,
+that setup is not performed or counted. This is an operation-owner boundary,
+not a special rule for a rootless strict read.
 
 After admission, a consuming-use cursor SHALL reuse the retained admitted root
 ranges and general index. Its own availability check, identity and root lookup,
-row, path-delta and completion operations keep their declared work charges; it
-SHALL NOT charge again for the admission graph or active-stamp setup it does not
-perform. Additive caller-funded SDK reads retain their original inspection,
-logical-ownership and allocation-reservation owners and first-denial rules.
-Neither a shared implementation nor reuse of `NativeJoinBudget` transfers
-those SDK tariffs into strict general-index preparation. Failed or abandoned
-operations retain their paid prefix, without refund or payment for an operation
-that was not reached.
+row, path-delta and completion operations keep their declared visits; it SHALL
+NOT count again the admission graph or active-stamp setup it does not perform.
+Typed SDK reads retain their own inspection visits, storage reservations and
+first-denial rules. Neither a shared implementation nor reuse of
+`NativeJoinBudget` transfers those SDK visits into strict general-index
+preparation. A failed or abandoned operation keeps the visits it was admitted
+and releases its temporary storage.
 
 #### Worked setup and strict-read boundaries
 
 Prepare a general index from 200 distinct flat node keys, first in ascending
-order and then in reverse order. In each preparation, the work delta is zero,
-including with zero work available. The requested entry block and initialized
+order and then in reverse order. In each preparation, the visit count is zero,
+including with a visit limit of zero. The requested entry block and initialized
 marker block, and any merge or comparison-scratch block actually needed by the
-reverse-order preparation, still have to be paid from read storage before use.
-An exact read-storage allowance admits that same index; one byte short at an
-actual requested block denies that request before allocation. This preparation
-control establishes no claim that an entire 200-node package reads with zero
-work: its validation visits and any consuming-use admission are separate.
+reverse-order preparation, still reserve live storage before use. A storage
+bound equal to the live requirement admits that same index; one byte less
+denies the request before allocation with `Stop::Physical` carrying
+`WorkspaceLimit`, and leaves no storage live. This preparation control
+establishes no claim that an entire 200-node package reads with zero visits:
+its validation visits and any consuming-use admission are separate.
 
 For the one-node strict-read control, take a self-typed `scalar_type`/`text`
 declaration with an empty aggregate body, no dependencies or consuming-use
 names, one declaration occurrence and its one source-map region, with the
-other limits nonbinding. Its original validation work is:
+other limits nonbinding. Its validation visits are:
 
-| Work in order | Amount | Refusal pointer if this charge is denied |
+| Visit in order | Count | Refusal pointer if this visit is refused |
 | --- | ---: | --- |
 | Graph-node validation visit | 1 | `/semantic_graph/nodes/0/node_id` |
 | Empty aggregate body validation | 1 | `/semantic_graph/nodes/0/body` |
@@ -6942,54 +6948,63 @@ other limits nonbinding. Its original validation work is:
 | Binder-read summary entry for the aggregate | 1 | `/semantic_graph/nodes/0` |
 | Binder-read summary completion for the aggregate | 1 | `/semantic_graph/nodes/0` |
 
-On a fresh budget this read therefore needs six work units. Zero work denies
-the first one-unit validation visit at the `node_id` pointer; exactly six
-admits; five denies the final one-unit validation visit at the node pointer,
-reporting attempted work six and retaining paid work five. General-index setup
-does not add two units or replace the first validation locus with the node
-pointer. A package that also requires consuming-use validation pays that
-validator's actual additional schedule, not a different strict-index tariff.
-On a previously consumed budget, each existing payment and the same ordered
-read delta remain cumulative; no new allowance or refund is introduced.
+On a fresh context this read therefore needs six visits. A visit limit of zero
+refuses the first validation visit at the `node_id` pointer; exactly six
+admits; five refuses the final validation visit at the node pointer, returning
+`Incomplete` with limit kind `Work`, limit five and that pointer, with five
+visits admitted. General-index setup does not add two visits or replace the
+first validation locus with the node pointer. A package that also requires
+consuming-use validation counts that validator's actual additional visits, not
+a different strict-index rule. On a context that already admitted visits, the
+read's visits add to that count and no new allowance is introduced.
 
-**Read storage.** Every heap allocation and reallocation request the read
-makes, its own and those the shared reader and writer, the filament-walk walker
-and filament-exact make on its behalf, charges the budget's read-storage counter
-with the full size of the requested block, under FR-358's read-storage rule.
-The read charges nothing to the budget's logical storage counter. Each request,
-including one on a refusal path and one later dropped, is charged before it is
-made at the locus `NativeJoinLocusSource::PackageRead(stage, index)` of the
-stage making it, with the `index` and static `form` the table below names. A
-charge inside the walker uses the calling check's stage and index with `form`
-`"walk"`; a charge inside filament-exact uses them with `form` `"exact_number"`;
-a charge for an owned refusal or `incomplete` diagnostic uses them with `form`
-`"diagnostic"`.
+**Live storage.** Every heap allocation and reallocation the read makes, its
+own and those the shared reader and writer, the filament-walk walker and
+filament-exact make on its behalf, reserves live bytes from the caller's
+storage owner for the full size of the block it asks for, before the request
+is made. A reservation that the owner's bound cannot admit returns
+`Stop::Physical` with `WorkspaceLimit { class, bound, requested }` and the
+request is not made; an allocator failure for an admitted block returns
+`Stop::Physical` with `Allocation { requested_bytes }` and releases that
+reservation. Scratch and temporary blocks release their lease when they are
+dropped, including on a refusal or stop. The lease of a retained block moves
+into the structure that retains it without a second reservation, and a clone
+of shared retained data shares that lease. Each stage that reserves storage is
+named by the locator `NativeJoinLocusSource::PackageRead(stage, index)`, which
+owns no node, key or string and allocates nothing, with the `index` and static
+`form` the table below names: a reservation inside the walker is attributed to
+the calling check's stage and index with `form` `"walk"`, a reservation inside
+filament-exact with `form` `"exact_number"`, and a reservation for an owned
+refusal or `incomplete` diagnostic with `form` `"diagnostic"`.
 
 **Structural ranks.** A check that compares a graph's structural keys by rank
 (the graph ranks, the dependency order, the import index and the duplicate
 source-key and node-key checks) builds the ranks with filament-exact's shared
 structural rank table (filament-exact FR-389-AC-16 and FR-389-AC-17), over
 the listed keys and every operand reachable from them. The table's
-reservations are charged at the calling check's stage, index and form, not
-with the form `"exact_number"`, each with the full size of the block it grows
+reservations are made at the calling check's stage, index and form, not
+with the form `"exact_number"`, each for the full size of the block it grows
 to and before it is made: the address index and the entry list, each sized
 for every listed key, first; then each growth of its worklist; then one flag
-per distinct identity for the listed-operand check. A key that shares a listed
+per distinct identity for the listed-operand check. The table's scratch
+releases when the check ends. A key that shares a listed
 key's storage is ranked without a request; any other key is ranked as a probe,
-whose worklist and address index are charged the same way at the check's
+whose worklist and address index reserve the same way at the check's
 site. When an operand equals no listed key, or the reachable nodes outnumber
-the listed keys, the table gives no ranks; the reservations already admitted
-stay charged, and the table makes no further request. Each check then does
+the listed keys, the table gives no ranks; the table makes no further request
+and its reservations release. Each check then does
 what it did without the earlier per-graph order: the graph ranks are absent
 and the graph's keys compare in `CheckedNodeId` order; the duplicate
 source-key and node-key checks of the contract package refuse `invalid_package` with cause
 `invalid_value` at the table's pointer; the dependency order matches no
 listed dependency set. The import index and the selected-bound check list
-every operand they reach, so their tables always give ranks.
+every operand they reach, so their tables always give ranks. A storage bound
+denial or cancellation inside the table returns the original `Stop` and is not
+read as an absent rank.
 
-| Stage (`PackageReadStage`) | `index` | `form` | Charged requests |
+| Stage (`PackageReadStage`) | `index` | `form` | Reserved allocations |
 | --- | --- | --- | --- |
-| `Envelope` | 0 | `"operation_catalog"`, then `"package_bytes"` | Every catalog reader, typed catalog decode, exact table and owned catalog reservation, followed by every reservation the shared reader asks while reading the package bytes: arena nodes, child ids and object members, decoded text, the open-container stack and its children, the duplicate-name sort buffer, and the pointer and lexeme of a duplicate-name or number-out-of-range refusal. |
+| `Envelope` | 0 | `"operation_catalog"`, then `"package_bytes"` | Every catalog reader, typed catalog decode, exact table and owned catalog reservation, followed by every reservation the shared reader asks while reading the package bytes, checking the raw byte bound before each growth: arena nodes, child ids and object members, decoded text, the open-container stack and its children, the duplicate-name sort buffer, and the pointer and lexeme of a duplicate-name or number-out-of-range refusal. |
 | `Canonical` | 0 | `"canonical_bytes"` | Every reservation the shared writer asks while encoding the package document into the comparing sink. |
 | `WireDecode` | the position of the decoded value in the innermost wire array holding it, or 0 for a value in no array | the dotted wire path of that array, or of the member for a value in no array, without indices (`"semantic_graph.nodes"`, `"lock.dependency_selections"`, `"diagnostics.entries"`, `"name"`); `"name_table"` (index 0) for the shared name table | Each typed wire container (`Vec`, `Box<[T]>`), owned string (`Box<str>`, `String`), `Box<T>`, structural node-id path and `CheckedJson` handle, at the exact length the document holds. The name table's walk stack, sort list, slice and shared text blocks. |
 | `WireChecks` | graph node index; 0 for the header | `"header"`, `"owner_schema"`, `"flat_wire"` or `"interval_bounds"` | The operand-slot resolution that precedes the owner-schema check (its worklist for each node body, at that node's index with the form `"owner_schema"`; a rewritten slot reuses its own key text and requests nothing), the header and owner-schema checks, `flat_wire::check` and interval-bound checks: the decoded kind table and each temporary they build. |
@@ -7013,11 +7028,11 @@ package document holds (every `package`, `schema_version`, `node_tag`,
 `semantic_form` and `recursion_group` string, and every string of a `path`
 array), as a sorted exact-capacity slice with one shared block per text. It is
 found by a walk on an explicit heap stack, and every request of the walk, the
-sort list and the table is charged at `PackageRead(WireDecode, 0)` with form
-`"name_table"` before it is made. A copy of a text the table holds SHALL share
-its block and request nothing; a text it does not hold is charged and requested
-where it is copied. The table charges no work and is dropped when the read
-returns, whatever the outcome.
+sort list and the table reserves its bytes at `PackageRead(WireDecode, 0)` with
+form `"name_table"` before it is made. A copy of a text the table holds SHALL
+share its block and request nothing; a text it does not hold reserves storage
+and is requested where it is copied. The table counts no visits and is dropped,
+releasing its lease, when the read returns, whatever the outcome.
 
 A container the read builds SHALL have a requested block size the read computes
 before the request: vectors, boxed slices and strings reserved at an exact
@@ -7026,179 +7041,104 @@ sorted exact-capacity slices searched by binary search; the read builds no
 `BTreeMap`, `BTreeSet`, `HashMap` or `serde_json::Map`. A string assembled from
 parts reserves its computed full length first.
 
-**Outcomes of a denial.** A budget denial SHALL first record FR-358's first
-unpaid charge and locus; no request is made for the denied charge. The read
-then charges the owned diagnostic of the outcome it returns, and the only
-requests it makes after the denial are that diagnostic's, each charged before
-it is made. When that charge is admitted, the read returns `BudgetIncomplete`
-with `denied` the first unpaid resource and amount, `limit` the budget's
-configured limit for that resource, `consumed` the cumulative admitted
-consumption of that resource plus the denied amount, and the pointer "Locating
-refusals and limits" names.
-When it is denied, or the original denial was a request for a refusal or
-`incomplete` diagnostic, the read drops what it holds and returns `exhausted`
-(`CheckedPackageReadExhausted`): `denied` is the original first unpaid charge,
-`configured_bound` its resource's configured limit (including zero), `locus`
-its `NativeJoinLocus`, and `pending` the fixed-size class of the refusal or
-structural `incomplete` outcome being built, if any. An `exhausted` outcome
-owns no pointer, locus list or string, and makes no request. The byte limit
-is checked before any request, so an input over it returns `Incomplete`
-with `Bytes`, which owns no heap, at any read-storage limit including zero. No
-outcome exposes a partial package.
+**Outcomes of a stop.** A storage bound denial is
+`Stop::Physical(WorkspaceLimit { class, bound, requested })` and an allocator
+failure is `Stop::Physical(Allocation { requested_bytes })`; cancellation is
+`Stop::Cancelled` and a value limit is `Stop::ValueLimit`. The read records the
+first stop it observes, makes no further request that depends on the stopped
+operation, releases every lease it holds and returns
+`Stopped(Stop)` from the bounded entries, from the entries `read` and
+`read_checked_package`, and from both dispatch entries. The stop is returned
+unchanged. It is not a refusal and never `malformed_wire` or
+`noncanonical_wire`; it is not an `Incomplete` outcome and never a
+`CheckedPackageLimit`; it states nothing about the package. A larger storage
+bound or a later cancellation state can change it, so it is no verdict. The
+read builds no refusal or incomplete diagnostic for it, and a diagnostic that
+is built for a refusal or a visit-limit outcome reserves its own storage from
+the same owner before it is built: a stop that denies that reservation is
+returned as `Stopped`, not as the refusal. The raw byte limit is checked
+against the input before any reservation, so an input over it returns
+`Incomplete` with `Bytes`, which owns no heap, at any storage bound including
+zero. No outcome exposes a partial package.
 
-**Host allocation failure.** The budget admits a charge before the read asks
-the allocator for the block, so the host can still refuse a block the budget
-paid for. When the shared reader (envelope stage) or the canonical writer
-(canonical stage) reports that refusal, the read SHALL stop and return
-`HostAllocationFailed` (`CheckedPackageHostAllocationFailed`) from both the
-budgeted and the unbudgeted entries, and from both dispatch entries. The outcome
-holds:
-- `stage`: the stage whose allocation failed;
-- `locus`: `PackageRead(stage, 0)` with that stage's form (`"package_bytes"`
-  or `"canonical_bytes"`);
-- `requested`: the bytes of the refused block, as the budget charged them;
-- `consumed`: exactly the read storage the budget admitted, that block
-  included, with nothing added for the failure.
-
-The outcome says nothing about the package and nothing about the budget. It is
-not a refusal and never `malformed_wire` or `noncanonical_wire`. It is not a
-structural `incomplete`, and it is never converted to a
-`CheckedPackageIncomplete` or any `CheckedPackageLimit`. It is not
-`BudgetIncomplete` or `exhausted`, because a larger budget would not change it.
-The read builds no diagnostic for it and makes no further request.
-
-**Identical results.** For every input, every budget whose limits are at least
-the read's measured work and read-storage requirement SHALL return the same
-outcome as an unlimited budget: an equal admitted package and equal lowering,
+**Identical results.** For every input, every context whose limits are at least
+the read's measured visit and live-storage requirement SHALL return the same
+outcome as an unlimited context: an equal admitted package and equal lowering,
 or a refusal or structural `incomplete` with equal code, cause, loci and
 `document_pointer`. Reading the same bytes and evidence again, under equal
-limits, charges equal work and read storage and stops at the same first unpaid
-charge. Under an insufficient read-storage budget, the first outcome follows
-the exact reader's specified pass order above; it is deterministic for the
+limits, admits equal visits and stops at the same first refused visit or the
+same first denied reservation. Under an insufficient storage bound, the first
+outcome follows the specified pass order above; it is deterministic for the
 same input, limits and evidence, but need not match the growing reader's
 outcome.
 
-#### Independent derivation of the read counters (FR-038-AC-679)
+#### Independent derivation of the read bounds (FR-038-AC-679)
 
-An independent author derives budget counters of a read from this FR, FR-358
-of this repository (`filament-contract-ir`, the native join budget; not
+An independent author derives the bounds of a read from this FR, FR-358
+of this repository (`filament-contract-ir`, the native join context; not
 `filament-spec-language` FR-358) and the rules below, without the source. FSL
-FR-1062-AC-3 compares "every budget counter"; this section says which
-comparisons are exact and which are not.
+FR-1062-AC-3 compares the limits of a read; this section says which
+comparisons are exact.
 
 **Comparison classes.**
 
-- *Exact.* Package bytes; and, for the read storage of every request from
-  `frame::validate_frame_semantics` onward (the request stream after the
-  `index_charged` call of the Graph stage), each request's own charge, read
-  from the test-support `native_budget_observer` event stream (resource,
-  amount, admission, locus), or the delta between two named requests of that
-  stream. Every unit and size rule below that is not listed as attested is
-  exact in the same way: an independent author compares the per-request and
-  per-event charges it prices, and the sum of a run of them.
-- *Owner-attested.* Every end-of-read total (work, read storage), because each
-  includes the segments below that this FR does not price to the unit. An
-  expected value carries the owner's observed total as a regression pin,
-  labelled owner-observed, with no claim of independent derivation. The
-  attested segments are: the Graph stage's read storage from the
-  `name_sources` request through the `ModelOwners` index, including the
-  requests of `temporal_clause_names`, `claim_names`, `schedulability`,
-  `edge_existence`, `model_occurrence`, the monitor-plan and refinement
-  dependency checks, the nominal-node, declaration-name, recursion-group,
-  timed-bound and protocol-reference checks, `extension` and
-  `ModelOwners::build` (`mod.rs` 4983 to 5125) other than the three requests
-  priced in the size table; and the work of the first operations-scan units
-  and one `timed_model` unit.
+- *Exact.* The raw byte limit and node limit at exact fit and one over; the
+  visit count of every visit rule below; the first refused visit's pointer and
+  the limit kind `Work`; the `Stop` variant and its `requested` and `bound` for
+  a denied reservation of a block whose size this FR states; the order of
+  precedence of simultaneous failures; and that storage live after the read
+  returns equals the bytes the retained package, refusal diagnostic or leased
+  result vector holds, falling to zero when the last clone drops.
+- *Owner-attested.* The total bytes of live storage while the read runs and
+  the `requested` size of an allocation whose layout this FR does not state.
+  An expected value for them carries the owner's observed total as a
+  regression pin, labelled owner-observed, with no claim of independent
+  derivation.
 
-A counter moves from attested to exact by a spec edit that states its sizes
-and unit rules here, never by a fixture comment. The boundary is defined by
-request, not by a fixture's own checkpoint names.
+A quantity moves from attested to exact by a spec edit that states its size and
+rule here, never by a fixture comment.
 
-**Price of a request.** A request charges the byte size of the block it asks
-for, before it is made: `count * size_of::<T>()` for `count` items of element
-type `T` (`reserve_items`), the byte length for a string or byte block. A
-request of zero bytes charges nothing and is not an attempt.
+**Live bytes of a block.** A reservation asks for the byte size of the block it
+precedes: `count * size_of::<T>()` for `count` items of element type `T`, the
+byte length for a string or byte block. A reservation of zero bytes is not a
+request and is not an attempt.
 
-**Growth.** When a list under the graph meter needs `needed` slots and holds
-capacity `c`, it asks once for `max(needed, 2 * c, 4)` items and the whole new
-block is charged; the old block is not credited. A push into a full list under
-the model-union reader asks for `max(2 * c, 4)` items the same way.
+**Growth.** When a list needs `needed` slots and holds capacity `c`, it
+reserves once for `max(needed, 2 * c, 4)` items for the new block and releases
+the old block's lease when the old block drops after the copy.
 
-**Size table.** The fixed `size_of` values below are for rustc on x86_64.
-They follow from the field lists of the named types; the `repr(Rust)` layout
-of each is owner-attested, not a stated contract.
+**Denial.** A denial returns `Stop::Physical(WorkspaceLimit { class, bound,
+requested })` with `bound` the owner's configured bound and `requested` the
+bytes of the denied block, no allocation is made, and the live bytes of the
+owner do not change. The read then releases every lease it holds. An
+independent expected value for a denial compares the `Stop` variant, `class`,
+`bound` and `requested` exactly.
 
-| Element | Where | Bytes |
-| --- | --- | --- |
-| `((&CheckedNodeId, &CheckedOccurrenceRole, u64), usize)`, one per source-map entry when a name row or component composition needs the table | `name_sources`, `declaration_region.rs` 13, 30 to 32 | 32 |
-| `ResolvedKey` (`&CheckedNodeId` and `Option<usize>`) in the dependency `expected` lists | `graph_storage.rs` 1210 | 24 |
-| `(CheckedNodeId, DeclaredNode)`, one per selected declaration, requested once for all rows | `ModelOwners::index_charged`, `model_members.rs` 3722 to 3745 | 80 (48 + 32) |
-| `CheckedNodePathSegment` | `node_id_bytes`, `model_members/charged.rs` 334 to 336 | 32 |
+**Visits.** Each visit is counted once at the stated point, beyond the
+validation-visit rules this FR states for the check. Every amount is a count of
+discrete items.
 
-Each `index_charged` row then requests `path.len() * 32` bytes for its key plus
-the byte length of the declaration's node text. `CheckedNodeId` is 48 bytes (an
-`Arc<str>`, a `Vec` and a `u64`) and `DeclaredNode` 32 (a one-byte form, a
-`usize` and a `Box<str>`). `CheckedNodePathSegment` is 32 bytes (a 24-byte largest variant,
-`Dependency`, plus its tag; `shared.rs` 712 to 731).
-
-**Prepaid diagnostic pointer.** When a stage's read-storage or work request is
-denied, the stage builds the location pointer the outcome will own only after
-paying for it (`stage_storage::denied` through `reserve` and `work`; the
-natural-number path through `natural::work_at`). Let L be the exact byte
-length of that pointer under RFC 6901: each step is its `/` plus its token,
-`~` and `/` written as two bytes, an index in decimal digits, the root 0
-(`step_len`).
-
-1. The denial records the first unpaid charge and its locus. It changes no
-   counter.
-2. The stage charges L bytes to read storage at the denied locus with the form
-   `"diagnostic"`. This is the prepayment, whatever the denied resource.
-3. When the prepayment is admitted the outcome is `BudgetIncomplete` and the
-   outcome's own diagnostic charge is 0. For a read-storage denial `consumed`
-   is the read-storage counter after the prepayment plus the denied amount,
-   so it includes the L bytes. For a work denial `consumed` is the work
-   counter plus the denied amount, and the L prepaid bytes are charged to read
-   storage, which that `consumed` does not show.
-4. When the prepayment is denied the outcome is `exhausted`, and its `denied`
-   is the first unpaid charge, not the prepayment. A recorded pending outcome
-   (a refusal or structural `incomplete` whose own diagnostic was not paid)
-   also forces `exhausted`.
-5. A denial with no prepayment (the shared reader, writer, walker or
-   exact-number library) reads `consumed` first, then charges the byte length
-   of the pointer it holds, or 0, to read storage at the `"diagnostic"` form.
-   That charge is not in `consumed`, and when it is denied the outcome is
-   `exhausted`.
-6. An L of 0 returns no pointer in `stage_storage::denied` (the request path).
-   The natural-number path returns the root pointer `""` when its zero-byte
-   prepayment is admitted.
-
-An independent expected value for a denial compares `consumed`, `limit`,
-`denied` and the pointer exactly.
-
-**Work units.** Each unit is charged once at the stated point, beyond the
-validation-visit rules this FR states for the check.
-
-| Event | Units |
+| Event | Visits |
 | --- | --- |
 | Captured body-location row: `location.up` | 1 |
-| Captured body-location row: origin `name` | its UTF-8 byte length (`intake_body_origin`, `protocol_locations.rs` 419 to 438) |
-| Captured protocol-location row: `type_declaration` origin `name`; `protocol_attempt` origin | name byte length; 0 |
-| Each child-path ordinal of a captured location row | 1, plus the text byte length for an ordinal beyond the safe integer |
-| `fold` or `reduce` argument binding whose value is an aggregate, under the `BoundIsMember` constraint only (`operations.rs` 4266) | 2 |
-| Each `model_correspondence` member (`operations.rs` 721) | 1 |
-| Let-link binder reads: each graph node (`let_binders.rs` 71) | 1 |
-| Let-link summary walk: each pop from the pending stack, including the finishing pop and a repeat push of an already visited term (176) | 1 |
-| Let-link summary: each level of a singleton (277), and each non-trivial `union` call, one that passes its three early returns (305) | 1 |
-| Let-link `wrong_read`: each descent level (357) | 1 |
-| `timed_model` clock-predicate scan: each clock-predicate node (3219), each part of its first member (3242) | 1 |
-| `timed_model` constraint order: each ordered constraint (3286), then each part (3298) | the number of parts in its structural order key (3286), or the number of resolved keys in the part (3298) |
-| `timed_model` model-root members from the third (3681), each timed-model node (3732) | 1 |
-| `timed_model` place and source children from the fourth member (3855), each earlier seen place compared with a new one (3906) | 1 |
-| `timed_model` timed temporal clause (4475), and each model root tested for one model-subject clause (4488) | 1 |
-| `timed_model` reference order: each member (3054), then each member with a source key (3069) | 1; the number of parts in the member's structural order key |
-| `timed_model` member step (1292), term pair (2133), path part (2278), binder examined for a slot step (2295), binder target (2336), order-key visit (2486), source-map region (3025) | 1 each |
-| `timed_model` slots checked against binders (2318); decimal compare (2447) | the slot count; the decimal text length squared |
-| `json_payload` detachment | 0 work; read storage only |
+| Captured body-location row: origin `name` | 1 |
+| Captured protocol-location row: `type_declaration` origin `name`; `protocol_attempt` origin | 1; 0 |
+| Each child-path ordinal of a captured location row | 1 |
+| `fold` or `reduce` argument binding whose value is an aggregate, under the `BoundIsMember` constraint only | 2 |
+| Each `model_correspondence` member | 1 |
+| Let-link binder reads: each graph node | 1 |
+| Let-link summary walk: each pop from the pending stack, including the finishing pop and a repeat push of an already visited term | 1 |
+| Let-link summary: each level of a singleton, and each non-trivial `union` call, one that passes its three early returns | 1 |
+| Let-link `wrong_read`: each descent level | 1 |
+| `timed_model` clock-predicate scan: each clock-predicate node, each part of its first member | 1 |
+| `timed_model` constraint order: each ordered constraint, then each part | the number of parts in its structural order key, or the number of resolved keys in the part |
+| `timed_model` model-root members from the third, each timed-model node | 1 |
+| `timed_model` place and source children from the fourth member, each earlier seen place compared with a new one | 1 |
+| `timed_model` timed temporal clause, and each model root tested for one model-subject clause | 1 |
+| `timed_model` reference order: each member, then each member with a source key | 1; the number of parts in the member's structural order key |
+| `timed_model` member step, term pair, path part, binder examined for a slot step, binder target, order-key visit, source-map region | 1 each |
+| `timed_model` slots checked against binders; decimal compare | the slot count; 1 |
+| `json_payload` detachment | 0 visits; storage lease only |
 
 ### The `CheckedJson` payload type
 
@@ -7212,7 +7152,7 @@ validation-visit rules this FR states for the check.
   encoding, and `CheckedJson::from_value(&serde_json::Value) ->
   Result<CheckedJson, CheckedJsonError>` encodes the value canonically and
   reads it back. `CheckedJsonError` carries the reader's or encoder's typed
-  error. Neither constructor is on the read path or charges a budget.
+  error. Neither constructor is on the read path.
 - Read access. `node(&self) -> filament_canonical::NodeRef<'_>` borrows the
   value through the shared reader's node API (null, boolean, number with its
   source text and double, string, array items, object members in document
@@ -7241,14 +7181,17 @@ reads (from line 286), which read through `node()`; and every external writer
 that builds a `CheckedDiagnosticsV2` for the V2 encoder, which builds its
 details with `from_value` or `from_canonical_bytes`.
 
-### Owner prerequisites of the budget-charged read
+### Owner prerequisites of the bounded read
 
 The read needs these owner entry points before its build can land; each is
-the minimum the read uses.
+the minimum the read uses. Each reserves with the read's reservation before a
+growth, asking for the full new block size, and returns the denial instead of
+continuing; the read maps that denial to the original `Stop` its storage
+owner reported.
 
-- `agent-ix/quire-canonical` PR #17: the writer's caller-reservation entry,
+- `agent-ix/quire-canonical`: the writer's caller-reservation entry,
   asking before each growth of its work lists with the full new block size.
-- `agent-ix/quire-canonical` PR #18: the reader's caller-reservation entry,
+- `agent-ix/quire-canonical`: the reader's caller-reservation entry,
   with the same rule for its arena and scratch lists, the encoded-input
   provision checked first.
 - `agent-ix/quire-canonical`: the reader's duplicate-name refusal carries the
@@ -7262,11 +7205,39 @@ the minimum the read uses.
   Denied>`) before each growth of the walker's task and pending stacks,
   reserving exactly the full new capacity it asks, and that returns the denial
   instead of walking further.
-- `agent-ix/filament-exact`: caller-reservation variants, with the same
-  reservation shape, of parsing a signed decimal integer from text, and of
+- `agent-ix/filament-exact`: operations that take the caller's `&Bounds` and
+  `&StorageBudget`, for parsing a signed decimal integer from text, and for
   integer addition, multiplication, exact division and greatest common
-  divisor, each asking the full size of every limb block it requests before
-  requesting it; comparison and sign tests allocate nothing.
+  divisor, each reserving the full size of every limb block it requests
+  before requesting it and returning the original `Stop`; comparison and sign
+  tests allocate nothing.
+
+### Bounded reader admission
+
+The strict reader and every nested read SHALL use one caller-owned Exact
+`Bounds` and one owner-local `StorageBudget`, including any catalog-bound
+structural classification retry. Poll cancellation at entry and during decoding
+and validation. Enforce raw byte and node limits during decoding, before growth,
+and enforce semantic value limits when decoding the value. Within each operation
+the order is entry cancellation, raw and structural size admission, semantic
+value admission, workspace reservation, physical allocation, then structural
+validation. A bound on a result not yet computed SHALL be checked when the
+result size is known. A typed Exact `Stop` terminates that read, including an
+opaque-law retry. A successful classification-only retry SHALL NOT replace an
+earlier stop or admit a package. A retry that refuses or reaches a discrete
+stage limit SHALL leave the strict refusal as the verdict.
+
+Reserve live bytes before each allocation or growth. Temporary decoder, index,
+validation, and diagnostic builders SHALL release their leases on drop or
+rollback, and transfer the lease for retained graph, key, index, and diagnostic
+data to the published owner. Shared backing allocations SHALL share a lease
+until their final owner drops. A failed admission SHALL publish no partial
+package. Independent discrete validation-visit limits and structural
+validation precedence remain in force. Retained and temporary storage follow
+these live storage and semantic admission rules and no cumulative counter of
+allocations, events or work exists. Package wire members and identities
+are unchanged.
+
 
 ## Acceptance Criteria
 
@@ -7274,7 +7245,7 @@ the minimum the read uses.
 | --- | --- | --- |
 | FR-038-AC-1 | Each positive V2 package fixture this repository builds from its own public vocabulary admits; an unknown, empty, absent or malformed `contract_version` refuses as `unknown_contract_version` or `malformed_wire` before any version-specific decoding; and the strict parse (duplicate-member, noncanonical) refusals occur before a version is selected. | Test (TC-048) |
 | FR-038-AC-2 | PLANNED/UNRUN (IR-1141). The reader refuses malformed, duplicate-member, unknown-member, noncanonical, missing dependency, conflicting definition, unknown required capability, unsupported node tag, invalid graph and invalid source-map inputs with their exact applicable codes and loci before exposing a package; every authored adverse structural mutation returns its declared outcome. It computes no content digest and does not reject a node key merely because its path differs from the body, except for the `protocol_clause.owner_model` consistency check in FR-038-AC-629. | Test (TC-048) |
-| FR-038-AC-3 | Exact byte, node, edge, occurrence, diagnostic and work limits admit a package; each one-over limit returns `incomplete` with that limit kind, the limit and the consumed counter and no package; no limit kind is a depth (FR-038-AC-117). | Test (TC-048) |
+| FR-038-AC-3 | Exact byte, node, edge, occurrence, diagnostic and work (discrete validation visit) limits admit a package; each one-over limit returns `incomplete` with that limit kind, the limit, the count reached and no package; no limit kind is a depth (FR-038-AC-117). | Test (TC-048) |
 | FR-038-AC-4 | A V2 package has a required non-empty `name`, and two admitted packages with that name are structurally equal only when every JSON member and ordered array element equals. Changing a node body or node order changes the complete package value without changing its name; no stale-content refusal or content-derived package identity is computed. | Test |
 | FR-038-AC-5 | Each nominal node carries a structural `{package, path, ordinal}` id. A source `enum`, `dimension` or `unit` has the closed typed body stated in "The flat wire"; an empty aggregate on one, an empty enum member list, a missing unit scale, an extra unit body member or a non-integer dimension exponent refuses `malformed_wire` at the schema step (FSpec FR-322-AC-269, NB-01..NB-05). An enum with `ordered: true` admits as `ordered_enum` (NB-06). After valid wire shape, the reader validates owner, declaration, semantic type, dependencies, enum case and unit rules independently; a semantic mismatch refuses under its applicable `invalid_semantic_graph` or more specific typed rule. A model-owned nominal retains an empty aggregate body; a model owner admits when its identity names a selected domain package and refuses when it names none or carries an empty node. | Test (TC-048) |
 | FR-038-AC-374 | PLANNED/UNRUN (IR-1141). An external default-feature consumer constructs each of the four source nominal bodies through its typed fallible constructor, wraps each in `CheckedTerm::NominalBody`, and observes exact closed-body serialization. The same body read from a conforming package equals the constructed typed body. Empty or duplicate enum members, a nonidentifier member, a noncanonical exponent, an invalid node-id index segment, a noninteger rational numerator, a zero or negative dimension-equivalence `root_scale` numerator, and a nonpositive rational denominator each return `malformed_wire` at the offending body-relative pointer with no body. Public compile-fail probes reject raw variant and field construction, mutation, unchecked conversion and deserialization of `NominalBody`. A body with valid shape but a wrong owner or unresolved graph reference remains constructible and is refused by ordinary package admission under its existing semantic rule. | Test (TC-048, TC-058) |
@@ -7283,7 +7254,7 @@ the minimum the read uses.
 | FR-038-AC-377 | Implemented; evidence: `node_index::published_index_segment_refusals_precede_semantic_checks` and `checked_package_v2_canonical_encoding::tc_048_envelope_refuses_indexed_dependency_reference_node`.  Against the selected FSpec node-index vectors NI-01..NI-07, the reader refuses nested node ids, malformed index objects and a dependency-reference node path containing an index as `malformed_wire` at the patched segment. It accepts only string or closed `{"node": i}` segments with I-JSON integer `i` in range; a `DeclaredNodeId` path is all strings. The selected positive dependency-call fixture admits without an inline nested node id. | Test (TC-048) |
 | FR-038-AC-378 | Implemented; evidence: `node_index::published_index_segment_refusals_precede_semantic_checks` and `checked_package_v2_temporal::tc_048_out_of_range_operand_precedes_interval_semantics`.  NI-08..NI-10 each refuse `malformed_wire` with no cause at the out-of-range segment's `/node` pointer before any semantic-graph defect. With two out-of-range segments, the first in canonical byte order wins. NI-11 and NI-12 each refuse `malformed_wire` with no cause at the first cycle-closing own-path segment ordered by holding graph index then path position, including a self cycle; a forward reference without a cycle admits. The index checks precede every semantic-graph check, including duplicate ids, and retain their exact RFC 6901 pointers. | Test (TC-048) |
 | FR-038-AC-379 | Implemented; evidence: `node_index::imported_index_resolves_in_the_importing_graph` and `checked_package_v2_refinement::refinement_external_abstract_resolves_only_the_directly_selected_package_root`.  Every index segment in a package document resolves against that document's graph, even when the id's `package` names an imported node. NI-14's imported `Int[0, 9]` rebuilds against the importing graph and admits; resolving it against its owner's library graph would create a self-cycle and fails the oracle. An external FR-375 `{package, node}` key resolves against the selected dependency named by the key's own `package`; an unselected dependency or wrong document graph cannot supply the node. A dependency-reference node path remains string-only. | Test (TC-048) |
-| FR-038-AC-380 | Implemented; evidence: `node_index::long_index_chain_admits_on_a_small_stack_with_shared_keys` and iterative `CheckedNodeId` comparison, validation, clone and drop.  NI-13's 100000-node left-nested chain, with reader byte, node, edge, occurrence and diagnostic bounds and a caller budget sized not to decide the result, reads on a 256 KiB thread stack through the shared strict reader, which has no recursion limit. Its wire node ids stay at the fixed JSON depth and at most 200 bytes each; 100001 rebuilt structural keys are distinct and each derived key holds its predecessor's key as its final operand through shared `Arc` nodes. Key comparison, validation, clone and drop do not recurse in proportion to the chain. The existing AC-117 stack and AC-214 memory obligations remain. | Test, Inspection (TC-048) |
+| FR-038-AC-380 | Implemented; evidence: `node_index::long_index_chain_admits_on_a_small_stack_with_shared_keys` and iterative `CheckedNodeId` comparison, validation, clone and drop.  NI-13's 100000-node left-nested chain, with reader byte, node, edge, occurrence and diagnostic bounds and a caller context whose bounds and storage owner are sized not to decide the result, reads on a 256 KiB thread stack through the shared strict reader, which has no recursion limit. Its wire node ids stay at the fixed JSON depth and at most 200 bytes each; 100001 rebuilt structural keys are distinct and each derived key holds its predecessor's key as its final operand through shared `Arc` nodes. Key comparison, validation, clone and drop do not recurse in proportion to the chain. The existing AC-117 stack and AC-214 memory obligations remain. | Test, Inspection (TC-048) |
 | FR-038-AC-381 | Implemented; evidence: `node_index::long_index_chain_admits_on_a_small_stack_with_shared_keys`, `checked_package_v2_flat_wire::tc_048_a_syntax_or_duplicate_defect_is_refused_before_canonical_bytes`, and intake source-span inspection.  The shared strict reader and the closed-schema decoder accept the canonical NI-13 package with no recursion limit and without building a full-document `serde_json::Value`. A malformed node-id segment deep in the graph is reported at its own pointer, and syntax, duplicate-member and noncanonical-byte precedence from AC-24 and AC-214 remains unchanged. An actually nested body past the closed grammar still receives its existing typed refusal. | Test, Inspection (TC-048) |
 | FR-038-AC-382 | A public-reader mutation that relabels an integer-range node as `text_bounds` while retaining its Integer semantic base and body refuses `invalid_package`, no cause, at `/semantic_graph/nodes/<n>/body`, with that node as locus. A `text_bounds` node over Text retains its own minimum, maximum and text profile unchanged. | Test (TC-226) |
 | FR-038-AC-383 | An external `temporal` clause with a fairness argument targeting a compensation template owned by protocol clause `Pay` admits when `Pay.compensations` lists that template exactly once and `Pay.requirements` is empty. The selected protocol and temporal profiles, all ordinary graph dependencies and every other body member are valid; the admitted fairness target retains the template's exact structural node id. Admission does not require a `Pay.requirements` back-edge to the external temporal clause. | Test (TC-048) |
@@ -7296,9 +7267,9 @@ the minimum the read uses.
 | FR-038-AC-579 | The family rule runs after the part's binder join: `FP-04`, a family part with the non-slot binder `self` of FSpec `CL-58` and no `quantifier`, refuses `invalid_package`/`timed-node-reference` at that binder's `target`, `/semantic_graph/nodes/47/body/members/1/value/members/0/members/1/value/members/0/target`, not at the part. | Test (TC-490) |
 | FR-038-AC-580 | The family vectors are read by reference: TC-490 replays FSpec's clause fixture, selected document and `CL-57`, `CL-58`, `CL-63`..`CL-66` patches from the `FILAMENT_SPECIFICATION_DIR` checkout and applies only the edits of `tests/fixtures/family-guard-part/family-part-vectors.json`; no FSpec file is copied. Every member an `FP` edit replaces or removes is first checked by an RFC 6902 `test` operation against the value it must hold (the `ts` maximum `3` in the document and the package, the `audit` slot, the operand slots and rows it renumbers), so a changed FSpec fixture fails the test instead of silently retargeting it. | Test (TC-490) |
 | FR-038-AC-583 | Named type arguments (FSpec FR-322-AC-492). The V2 reader carries the optional `alias` `{package, node}` of a `type_argument` member in `CheckedOperationMember::TypeArgument { declaration, alias }` and re-encodes it, and reads the nine vectors of `type-argument-alias-vectors.json` as published: TA-01 and TA-02 admitted; TA-03 and TA-04 `malformed_wire` at the member's `alias` (wire validation, before any graph stage); TA-05 `missing_declaration`/`missing-selection` at `.../alias/package`; TA-06 and TA-07 `invalid_package`/`invalid-value` at `.../alias/node`; TA-08 `missing_declaration`/`missing-name` at `.../alias/node`; TA-09 `ill_typed`/`type-mismatch` at node 7's `.../alias`, naming nodes 5 and 7, run once the operation stage has passed every application and reporting, of several conflicting aliases, the one whose later member comes first in graph order. A `node` that is not `ix://` + `package` + `/` + identifier-grammar segments (a segment with a space, or an empty segment) is `invalid-value` at `.../alias/node`; a `package` named only by a `lock.dependency_selections` entry joins. For a `model_root` `package`, an alias whose resolution is another type than `declaration`, one the reader cannot map to a node, or an application whose member names no `declaration`, refuses `ill_typed`/`type-mismatch` at `.../alias` and the refusal's `type_argument_detail` carries `expected`, the resolved type's node id (absent when it cannot be mapped), and `actual`, the `declaration`; an alias that resolves to the `declaration` is not refused at the alias. | Test (TC-048) |
-| FR-038-AC-584 | Named type arguments never change checking (FSpec FR-322-AC-493). The base package, TA-02's package and TA-02 with its two keys exchanged are each admitted, and read to the same typed `declaration` for every application, which is the only member an evaluation of the application reads, so an evaluation has the same value and the same charges. Each of two otherwise defective variants of the base package (an application whose `result_type` is no admitted result type of its operator, and one whose `type_argument` `declaration` names another node than its constraints require) is refused the same way, with the same code, cause and locus, without an `alias`, with one `alias` and with another `alias`. | Test (TC-048) |
+| FR-038-AC-584 | Named type arguments never change checking (FSpec FR-322-AC-493). The base package and TA-02 packages read the same typed declaration and evaluation value. A defect in the application result type or type_argument declaration is refused with the same code, cause and locus across alias variants. | Test (TC-048) |
 | FR-038-AC-585 | The reserved `#ieee_operand` binder (FSpec FR-322 "Parameter", FR-322-AC-490 BL-01 and BL-03). A package a checker emits for a temporal clause whose body holds the `filament.op.control.let` the lowering of an IEEE ordering introduces, binding `#ieee_operand` and read by the clause's `holds` formula, is admitted: its `value`/`parameter` node named `#ieee_operand` is a parameter node whatever clause reads it. The same package under any other `#`-prefixed parameter name refuses `invalid_semantic_graph` at that parameter node's `body`. | Test (TC-048) |
-| FR-038-AC-582 | Join stage 5 of FSpec FR-322-AC-275, the model declaration occurrence check of `source_map` (FSpec FR-322 "Model declaration occurrences", FR-322-AC-486), runs in `validate_graph` after the owner, derived-shape and selected-bound stages and before every declaration, frame, state and operation refusal. It runs after join stage 4, the edge existence check: for a node of tag `scalar_type`, `composite_type`, `bounded_domain`, `value`, `expression`, `function` or `model`, in graph order and the `semantic_type` before the `dependencies` of each, an entry that names no node refuses `invalid_semantic_graph` with no cause at the edge member, `/semantic_graph/nodes/{n}/semantic_type` or `/semantic_graph/nodes/{n}/dependencies/{k}` (FSpec fixes no code or locus for stage 4; this is the existing refusal of a dangling edge). Per FSpec FR-322 stage 4 (FSpec PR #772), the `dependencies` of a `dimension`, `unit` or `dimension_equivalence` node are exempt: the nominal join owns their locus (an absent operand refuses at its body operand, FR-038-AC-374, fixed by the nominal join test `constructed_body_does_not_bypass_package_semantic_admission`); their `semantic_type` is still read. A node of any other tag is outside the stage. A package with both a dangling edge and a stage 5 defect reports the stage 4 edge, and the owner join (stage 2) still outranks it (`TW-28`). Stage 4 charges one work unit per node of those tags plus one per `dependencies` entry it reads (none for the exempt nominal scalars), to the same read meter, with saturating arithmetic, and allocates nothing; a node outside the stage is not charged. A model declaration node is a `model` or `relation` node carrying a `ModelOwner`. In `source_map` order the reader refuses the first entry of such a node whose role is not `generated`, whose ordinal is not 0, that repeats an earlier entry of the node, or whose `regions` are not exactly those of the `generated` ordinal-zero entry of the `model_root` node with the same owner `identity` (a package with no such root entry included), as `invalid_package`/`invalid-value` at `/source_map/{i}` with the node as locus; only when every entry passes it refuses the first such node (graph order) with no entry, at `/source_map`. Over FSpec `positive-model-tuple-union.json`, `TW-29` (no entry), `TW-30` (role `expression`), `TW-31` (ordinal 1), `TW-32` (a region of its own) and `TW-33` (a second entry) refuse so, at `/source_map`, `/source_map/3`, `/source_map/3`, `/source_map/3` and `/source_map/38`, and `TW-34` (the root and every declaration entry moved together) is admitted. A `relation` declaration node is checked the same way (`positive-all-families.json` `Order-order-Order`, entry `/source_map/6`: a region of its own or the role `expression` refuse at `/source_map/6`, and removing the entry refuses at `/source_map`). With two selected models, a repeated entry of one root does not hide the other root's entry. A repeated entry, a missing root entry, an entry defect beside a missing entry (the entry is reported) and two missing entries (the first is reported) refuse likewise. The pass charges one work unit per model root entry it puts in its table and per model declaration entry it reads and per model declaration node it checks for an entry, and its two tables (one row per model root and one flag per graph node) as exact-capacity storage and nothing else, to the same read meter as the other graph stages; a package with no model declaration node is not charged. | Test (TC-048) |
+| FR-038-AC-582 | Join stage 5 of FSpec FR-322-AC-275, the model declaration occurrence check of `source_map` (FSpec FR-322 "Model declaration occurrences", FR-322-AC-486), runs in `validate_graph` after the owner, derived-shape and selected-bound stages and before every declaration, frame, state and operation refusal. It runs after join stage 4, the edge existence check: for a node of tag `scalar_type`, `composite_type`, `bounded_domain`, `value`, `expression`, `function` or `model`, in graph order and the `semantic_type` before the `dependencies` of each, an entry that names no node refuses `invalid_semantic_graph` with no cause at the edge member, `/semantic_graph/nodes/{n}/semantic_type` or `/semantic_graph/nodes/{n}/dependencies/{k}` (FSpec fixes no code or locus for stage 4; this is the existing refusal of a dangling edge). Per FSpec FR-322 stage 4 (FSpec PR #772), the `dependencies` of a `dimension`, `unit` or `dimension_equivalence` node are exempt: the nominal join owns their locus (an absent operand refuses at its body operand, FR-038-AC-374, fixed by the nominal join test `constructed_body_does_not_bypass_package_semantic_admission`); their `semantic_type` is still read. A node of any other tag is outside the stage. A package with both a dangling edge and a stage 5 defect reports the stage 4 edge, and the owner join (stage 2) still outranks it (`TW-28`). Stage 4 counts one validation visit per node of those tags plus one per `dependencies` entry it reads (none for the exempt nominal scalars), against the same read visit limit, with saturating arithmetic, and allocates nothing; a node outside the stage is not visited. A model declaration node is a `model` or `relation` node carrying a `ModelOwner`. In `source_map` order the reader refuses the first entry of such a node whose role is not `generated`, whose ordinal is not 0, that repeats an earlier entry of the node, or whose `regions` are not exactly those of the `generated` ordinal-zero entry of the `model_root` node with the same owner `identity` (a package with no such root entry included), as `invalid_package`/`invalid-value` at `/source_map/{i}` with the node as locus; only when every entry passes it refuses the first such node (graph order) with no entry, at `/source_map`. Over FSpec `positive-model-tuple-union.json`, `TW-29` (no entry), `TW-30` (role `expression`), `TW-31` (ordinal 1), `TW-32` (a region of its own) and `TW-33` (a second entry) refuse so, at `/source_map`, `/source_map/3`, `/source_map/3`, `/source_map/3` and `/source_map/38`, and `TW-34` (the root and every declaration entry moved together) is admitted. A `relation` declaration node is checked the same way (`positive-all-families.json` `Order-order-Order`, entry `/source_map/6`: a region of its own or the role `expression` refuse at `/source_map/6`, and removing the entry refuses at `/source_map`). With two selected models, a repeated entry of one root does not hide the other root's entry. A repeated entry, a missing root entry, an entry defect beside a missing entry (the entry is reported) and two missing entries (the first is reported) refuse likewise. The pass counts one validation visit per model root entry it puts in its table, per model declaration entry it reads and per model declaration node it checks for an entry, against the same read visit limit as the other graph stages. Its two tables (one row per model root and one flag per graph node) are exact-capacity allocations whose bytes are reserved from the read's storage owner before allocation and released when the pass drops them; a package with no model declaration node adds no visit. | Test (TC-048) |
 | FR-038-AC-581 | On packages built by reference from FSpec `checked-term-data-vectors.json` `body_locations` cases (FSpec FR-322-AC-490), BL-01 is admitted with one typed row per term of `f`'s body walk, the two `sqrt` rows reading paths `[0]` and `[1]`; BL-02 (one path changed to `[0]`) is admitted with that path; BL-R1 refuses `invalid_package`/`invalid-value` at `/checked_term_data/body_locations`, BL-R2 at the row's `application`, BL-R3 at the last row's `name`, BL-R4 at the last row's `index`, BL-R5 at the row's `function`, BL-R6 at the added row's `application`; BL-01 without its sidecar refuses at `/checked_term_data/body_locations`; a row whose origin `kind` is `type_declaration` is `malformed_wire` at that `kind`. A reader that walks the `dependencies` array instead of the `body` term, or that counts a node reached twice once, counts one row too many for BL-03, whose one `+` node is reached twice, and fails: BL-03 is admitted with two rows for that node, at its `expression` occurrences 0 and 1 with `term_ordinal` 0 each, and refused at `/checked_term_data/body_locations` with the occurrence-1 row removed. A reader that counts a `filament.op.control.let` application as a term finds BL-01's two `#ieee_operand` `let`s without rows and wrongly refuses it. | Test (TC-491) |
 | FR-038-AC-586 | Integer containment at a function or expression result (FSpec FR-322 "Integer containment", FR-322-AC-495 to FR-322-AC-497 and FR-322-AC-499, vectors IC-01 to IC-04 and IC-08). `function c1 using v(x: Int[0, 9]): Int[0, 10] pure { x }`, whose `body` binding references `x`'s parameter node with no `convert` node, is admitted, as is the same function of result `Integer` and an `expression` node whose root application's `result_type` is contained by its `semantic_type`. A result `Int[0, 8]`, a root `Integer` at an `Int[0, 10]` result and `Sequence<Int[0, 9]>[0, 3]` at `Sequence<Int[0, 10]>[0, 3]` each refuse `ill_typed`/`type-mismatch` at the node. A range whose upper bound is raised or whose lower bound is raised is not contained. | Test (TC-492) |
 | FR-038-AC-587 | A call argument keeps the exact match (FR-322-AC-498, IC-05 to IC-07). `g(x)` over `g(a: Int[0, 10])` and `x: Int[0, 9]` is admitted when its argument is one `filament.op.numeric.convert` to `Int[0, 10]`; the bare `reference` to `x`, at an `Int[0, 10]`, `Int[0, 8]` or `Integer` parameter, refuses `ill_typed`/`operator-ineligible` at `body/arguments/1` of the call. | Test (TC-492) |
@@ -7306,12 +7277,12 @@ the minimum the read uses.
 | FR-038-AC-589 | Annotated `let` (FR-322-AC-501, IC-14, IC-15, IC-19, IC-20). `let y: Integer = x in g(y)` over `x: Int[0, 1000]`, whose binder `y` is typed by the builtin `Integer` node, and `let r: Money = make_taxed() in r` are admitted. A bare `Int[0, 1000]` binder passed to an `Integer` parameter refuses `ill_typed`/`operator-ineligible` at the call, not the `let`. The reader checks a `let` binder's `semantic_type` against the bound value through the binder link of FR-038-AC-595, so IC-15 (an `Int[0, 999]` binder over an `Int[0, 1000]` value) refuses `ill_typed`/`operator-ineligible` at the `let` application. | Test (TC-492) |
 | FR-038-AC-590 | Implemented (QSL-2338). Consumes FSpec FR-322 "Clause source unit" (FR-322-AC-359, AC-503) and FR-778-AC-1..AC-12. `TemporalBinding` gains `source_unit`, an optional `CheckedSourceRef` carried by the strict reader and canonical writer; a `temporal`/`temporal_clause` row must name one of the lock's sources and no other row may. After the occurrence join and before the repeated-key check the reader refuses a clause row without it, or a compensation, await or hyperproperty row with it, `invalid_package`/`timed-node-reference` at `/temporal_bindings/{i}`, and an unlocked unit `invalid_package`/`invalid-value` at `/temporal_bindings/{i}/source_unit`. The row's `timestamp_unit` is resolved only among the units that source declares (`missing_declaration`/`missing-name` otherwise, `ill_typed`/`unit-mismatch` for a non-Time or affine unit), never inferred from the clause's subject; every row of one clause names the unit its first row names, and the first row that differs refuses `timed-node-reference` at that row. This is a breaking change of the public `TemporalBinding` (a new field: struct literals and exhaustive destructures outside this crate must change) and the reader now refuses a clause row written without `source_unit`. | Test (TC-048; FSpec FR-322-AC-359, AC-503, FR-778-AC-1..AC-12) |
 | FR-038-AC-595 | Implemented (QSL-2728). Consumes FSpec FR-322 "The binder link" (FR-322-AC-512, IC-14, IC-15, IC-21). The binding term of a `filament.op.control.let` application carries `binder`, the `NodeRef` of its binder's `value`/`parameter` node, and that node is among the application's `dependencies`. The typed `CheckedTerm` binding gains the optional `binder` member and the constructor binding_with_binder; the strict reader and canonical writer carry it. The reader refuses `invalid_package`/`invalid-value` for a `binder` absent from a `let` binding term (at `arguments/0`), for a `binder` that names no `value`/`parameter` node, is outside the `dependencies`, or is named otherwise than the binding (at `arguments/0/binder`), for a `binder` on any other binding term (at that `binder`), and for a read in the `let` body of a second `value`/`parameter` node of the binder's name and level (at that reference). It then checks the binder node's `semantic_type` against the bound value's type, for a binder the body reads and one it never reads, and refuses `ill_typed`/`operator-ineligible` at the `let` application. It never finds a binder by name. This is a breaking change of the public `CheckedTerm` (a new field on its binding variant: exhaustive destructures outside this crate must change), and the reader now refuses a `let` binding term written without `binder`. | Test (TC-492; FSpec FR-322-AC-512) |
-| FR-038-AC-597 | Implemented (QSL-2691). Consumes FSpec FR-322-AC-510 and FR-322-AC-513. BL-04 and BL-05 each return eighteen reconstructed paths across both composite components without resetting the previous path; BL-06 returns [0, 0] and [1, 0] for the shared application occurrence 2 at term ordinals 0 and 1. BL-R11 refuses the nonleast composite delta at row 16 location/up. The public `CheckedBodyLocation.path` field is removed and the canonical row bytes change. The lazy typed body-location cursor returns rebuilt paths in walk order with linear state, caller-prepaid work, exact/one-short exhaustion and cancellation. `CheckedBodyLocation` is `{origin, up, down}`: `up` a safe non-negative integer, `down` a list of `CheckedKeyOrdinal`. On FSpec's `body_locations` vectors BL-01 to BL-03 are admitted; BL-R9 (`up` beyond the previous path) and BL-R10 (`up` not least) are `invalid_package`/`invalid-value` at `/checked_term_data/body_locations/8/location/up`; BL-S5 (`{origin, path}`) and BL-S6 (`up` without `down`) are `malformed_wire`. A path of 100,000 left-nested terms (BL-D1) and 100,000 nested `let`s (BL-D2) rebuild in work linear in the body. | Test (TC-491) |
+| FR-038-AC-597 | Implemented (QSL-2691). Consumes FSpec FR-322-AC-510 and FR-322-AC-513. BL-04 and BL-05 each return eighteen reconstructed paths across both composite components without resetting the previous path; BL-06 returns [0, 0] and [1, 0] for the shared application occurrence 2 at term ordinals 0 and 1. BL-R11 refuses the nonleast composite delta at row 16 location/up. The public `CheckedBodyLocation.path` field is removed and the canonical row bytes change. The lazy typed body-location cursor returns rebuilt paths in walk order with linear state under the caller's bounds and storage owner: storage is reserved before each growth, an exact storage bound admits and one byte short returns the typed `Stop::Physical`, and cancellation returns `Stop::Cancelled`. `CheckedBodyLocation` is `{origin, up, down}`: `up` a safe non-negative integer, `down` a list of `CheckedKeyOrdinal`. On FSpec's `body_locations` vectors BL-01 to BL-03 are admitted; BL-R9 (`up` beyond the previous path) and BL-R10 (`up` not least) are `invalid_package`/`invalid-value` at `/checked_term_data/body_locations/8/location/up`; BL-S5 (`{origin, path}`) and BL-S6 (`up` without `down`) are `malformed_wire`. A path of 100,000 left-nested terms (BL-D1) and 100,000 nested `let`s (BL-D2) rebuild in work linear in the body. | Test (TC-491) |
 | FR-038-AC-598 | Implemented (QSL-2400). Consumes FSpec FR-402 "Wrapper slot scope" (FR-402-AC-14, AC-15; FR-322-AC-508) and Reader order step 3.5. A body wrapper's atom slots are the `slot` parameters its formula reaches, one node per name, in ascending byte order of `name`, at levels 0 to `n - 1`; its `over` is the first. A second node of one name, then a slot whose `level` is not its position, refuse `invalid_semantic_graph` at that slot's `/semantic_graph/nodes/{s}/body/members/1`, and an `over` on another slot refuses `invalid_model_binding`/`malformed-declaration` at `/semantic_graph/nodes/{w}/body/arguments/0`. A binder a leaf of the wrapper introduces (`seq`, `let`, a quantifier, `fold`) takes level `n` for its first, replacing the refusal of binder forms in wrapper leaves. Reversed quantifier prefixes share one wrapper. | Test (TC-048; FSpec FR-402-AC-14, AC-15, FR-322-AC-508, TC-346 HI-19, HI-20) |
 | FR-038-AC-599 | Implemented (QSL-2400). Consumes FSpec FR-322 "Hyper clause source unit" (FR-322-AC-511) and FR-778-AC-13. `ClaimNameRow` gains `source_unit`, an optional `CheckedSourceRef` carried by the strict reader and canonical writer; a `claim`/`hyperproperty` node's row must name one of the lock's sources and no other row may. In the `claim_names` row visit, after the occurrence join and before the repeated-key check, a hyper row without it, a `source_unit` on any other row, or a row of one node naming a different unit than its first row refuses `invalid_package`/`timed-node-reference` at `/claim_names/{i}`, and an unlocked unit `invalid_package`/`invalid-value` at `/claim_names/{i}/source_unit`. The clause's `temporal_bindings` rows carry none, and its `timestamp_unit` and its wrapper's duration bounds resolve only in that unit, after these checks, never inferred. A breaking change of the public `ClaimNameRow` (a new field: struct literals outside this crate must change). | Test (TC-048; FSpec FR-322-AC-511, FR-778-AC-13, TC-1890 step 6) |
 | FR-038-AC-591 | Implemented (QSL-2178). Consumes FSpec FR-154 "Clock reference types" (FR-154-AC-53; TC-234 I37) and FR-322 "Model-owned members". A field typed by a `reference` type definition whose `target` is `ix://filament/native/Clock`, an alias of it or a value type bound to it by `target` is a data member of type `Reference<Clock>` (`CheckedMemberType::ClockReference`, the package's one `scalar_type`/`clock_reference` node), `Option<Reference<Clock>>` under presence `optional` and `Sequence<Reference<Clock>>[0, 3]` under multiplicity `{0, 3, true, false}`; a field typed `ix://filament/native/Clock` stays the clock member, `ix://filament/native/ClockReference` refuses `invalid_model_binding`/`malformed-declaration` at `Field.typeRef` and a map type keyed by the reference type refuses `ill_typed`/`operator-ineligible` at `TypeDefinition.keys`. The public enum `CheckedMemberType` gains the variant `ClockReference`. | Test (TC-048) |
 | FR-038-AC-600 | Consumes FSpec FR-154 "Value types bound to a native by target" (FR-154-AC-51; TC-2048). A type whose kind resolves to `filament.meaning.model.value-type/v1` and whose `target` names a native is read as that native under its own name, including required and optional Clock members and Integer data members. An unknown native refuses `invalid_model_binding`/`malformed-declaration` at `TypeDefinition.target`, and a simultaneous `scalar` refuses it at `TypeDefinition.scalar`. Intake admits Clock constraint keywords `min` and `max`; any other keyword on Clock, and any constraint on another target-bound native, refuses the same at `Constraint.keyword`. The selected document retains the raw constraints; the checker owns clock bounds and the timed refusal of `min`. An object kind with a native target remains an object with its fields, and a numeric or undeclared kind refuses malformed declaration. | Test (TC-048) |
-| FR-038-AC-601 | An admitted dimension-equivalence `NominalBody` exposes a public borrowed view, `dimension_equivalence_details`, of its two authored `CheckedDimensionOperand` members in authored order, each still a local or a package-qualified form, and its exact `CheckedRational` root ratio. Every other nominal body form returns none. The view is constant time, allocates nothing and charges no read budget, and has no mutable output or unchecked constructor. A consumer resolves a local operand through `CheckedPackageV2::term` and `node_kind` of the importing package, and a package operand by selecting the entry of `direct_dependencies` whose `name` equals the reference package, then `term` and `node_kind` of the declared node in that dependency; a node of another form is not a dimension. Existing operand resolution, ordering and owner refusals are unchanged. | Test (TC-048, TC-058) |
+| FR-038-AC-601 | An admitted dimension-equivalence `NominalBody` exposes a public borrowed view, `dimension_equivalence_details`, of its two authored `CheckedDimensionOperand` members in authored order, each still a local or a package-qualified form, and its exact `CheckedRational` root ratio. Every other nominal body form returns none. The view is constant time, allocates nothing and reserves no storage, and has no mutable output or unchecked constructor. A consumer resolves a local operand through `CheckedPackageV2::term` and `node_kind` of the importing package, and a package operand by selecting the entry of `direct_dependencies` whose `name` equals the reference package, then `term` and `node_kind` of the declared node in that dependency; a node of another form is not a dimension. Existing operand resolution, ordering and owner refusals are unchanged. | Test (TC-048, TC-058) |
 | FR-038-AC-596 | Implemented (QSL-2717). Consumes FSpec FR-464 "Canonical order" for protocol reference sets: clause requirements, roles, channels, queues and other reference sets, choice/repeat visible, and attempt/recommend contracts. Canonical order is strictly ascending node-id order of the resolved structural keys of the targets, independent of graph array position (including a reversed graph, FR-322-AC-95) and node-local operand slots numbered by first use. Out-of-order or repeated targets refuse invalid_semantic_graph at the node. An operand-bearing set whose wire-id order differs from structural-key order admits in structural-key order. The temporal fairness pre-pass checks envelope and layout without reference-set order: a valid fairness target depending on a clause with a noncanonical reference set proceeds to the protocol pass and refuses invalid_semantic_graph at that clause; a defective fairness target still refuses in the earlier temporal pass. No public API changes. | Test (TC-048; FSpec FR-464 "Canonical order") |
 | FR-038-AC-602 | Consumes FSpec FR-491-AC-7 and FR-322-AC-514. A `compose Sys` package whose two guarantees are authored in the reverse of their canonical order admits with `declaration` `["Sys"]`, its name row, one declaration entry holding the whole declaration region and one `generated` entry per member (ordinals 0 to 8, the guarantees at 2 and 3), each exposing its own literal authored region; reversing the `source_map` array changes no attribution, and the package survives write and re-read with the same name row, graph and entries. | Test (TC-474; FSpec FR-491-AC-7) |
 | FR-038-AC-603 | A `declaration` member on an `implementation_guarantee` node stays refused as `invalid_semantic_graph` at `/semantic_graph/nodes/{n}/declaration`. | Test (TC-474; FSpec FR-322-AC-514) |
@@ -7322,12 +7293,12 @@ the minimum the read uses.
 | FR-038-AC-608 | A member entry whose region starts at the declaration region's start refuses `invalid_package`/`invalid-value` at its `/source_map/{i}`, though it is nonempty, under the declaration's source and disjoint from every other member; the same region starting one unit inside admits. | Test (TC-474; FSpec FR-491-AC-8) |
 | FR-038-AC-609 | A member entry whose region ends at the declaration region's end refuses `invalid_package`/`invalid-value` at its `/source_map/{i}`, though it is nonempty, under the declaration's source and disjoint from every other member; the same region ending one unit inside admits. | Test (TC-474; FSpec FR-491-AC-8) |
 | FR-038-AC-610 | The member-coordinate check follows the node's identity, dependency and canonical-order checks and precedes the member checks 2 to 5: an out-of-order `guarantees` array and wrong `dependencies` refuse `invalid_semantic_graph` before a coordinate defect, and a duplicate component name refuses only after the coordinates pass. | Test (TC-474; FSpec FR-491-AC-8) |
-| FR-038-AC-611 | The coordinate check indexes member entries listed in descending region order with charged tables: its read storage equals the entry-position table, the candidate table and the rank table, one unit short of that storage refuses as a budget refusal, its work is bounded by one unit per entry plus a logarithmic number of steps per member and one unit short of that work refuses, and an overlap among the descending entries refuses at the first overlapping entry. | Test (TC-474) |
+| FR-038-AC-611 | The coordinate check indexes descending member entries in position, candidate and rank tables reserved under the caller storage owner. A denied allocation returns its typed stop and no index. The coordinate check's independent member and lookup visits remain bounded, and an overlap refuses at the first overlapping entry. | Test (TC-474) |
 | FR-038-AC-612 | The package-wide source-map check requests its tables once in one read: a package holding a composition, and a package holding a composition beside a refinement, each request exactly one occurrence-key table, one entry table, one locked-source table and one region table per entry, with the sizes the package fixes, whatever phases need the check and however many compositions follow. | Test (TC-474) |
 | FR-038-AC-613 | A composition with a removed member occurrence and entry refuses `invalid_package`/`invalid-value` at `/source_map` only after every entry passes, an invalid entry anywhere refuses at its own `/source_map/{i}` first, and where the declaration entry is absent two overlapping member entries still refuse at the later entry while disjoint members refuse at `/source_map`. | Test (TC-474; FSpec FR-491-AC-8) |
-| FR-038-AC-614 | Envelope stage. When the host refuses a block the shared reader charged while reading the package bytes (the first or a later `"package_bytes"` charge), `read_with_budget` and `read` each return `HostAllocationFailed` with `stage` `Envelope`, `locus` `PackageRead(Envelope, 0)`/`"package_bytes"`, `requested` the refused block's charged bytes and `consumed` equal to the read storage the budget admitted (nothing added). It is never a refusal (the reader's allocation failure is not `malformed_wire`), a structural `incomplete`, `BudgetIncomplete` or `exhausted`, and no request follows it. | Test (TC-472) |
-| FR-038-AC-615 | Canonical stage. When the host refuses a block the canonical writer charged while encoding the package document into the comparing sink (the first or a later `"canonical_bytes"` charge), `read_with_budget` and `read` each return `HostAllocationFailed` with `stage` `Canonical`, `locus` `PackageRead(Canonical, 0)`/`"canonical_bytes"`, `requested` the refused block's charged bytes and `consumed` equal to the read storage the budget admitted (nothing added). It is never `noncanonical_wire` or another refusal, a structural `incomplete`, `BudgetIncomplete` or `exhausted`, and no request follows it. | Test (TC-472) |
-| FR-038-AC-686 | `CheckedPackageV2::model_tuple_positions_with_budget` reads the selected model tuple declaration node's complete ordered positions from the retained selected model, independent of producer source-tuple rows. Each position remains in the result in order and carries its own `Option<CheckedMemberType>`; an unmapped middle position is `None` without truncating or shifting later positions. The read distinguishes an unknown graph node from a node that is not a selected model tuple. Original caller denial is returned as a typed budget stop with no partial result. Before alias traversal, intermediate or output allocation, member-type copying, or visiting each position, the read charges its caller for the corresponding work, owned storage and reservation event. Public selected-model admission rejects authored empty tuples. An empty retained tuple table yields an empty position list in the reader's internal defensive branch. | Test (TC-227) |
+| FR-038-AC-614 | Envelope stage. The reader reserves each allocation's bytes from the caller's storage owner before requesting it. A refused reservation returns `Stop::Physical(WorkspaceLimit { class, bound, requested })` and a refused allocator request returns `Stop::Physical(Allocation { requested_bytes })`, each as `Stopped`; the reader makes no subsequent request for that operation, releases its leases and publishes no document. | Test (TC-472) |
+| FR-038-AC-615 | Canonical stage. The writer reserves each allocation's bytes from the caller's storage owner before requesting it. A refused reservation or allocator request returns its original `Stop::Physical` as `Stopped`; the writer makes no subsequent request for that operation, releases its leases and publishes no package. | Test (TC-472) |
+| FR-038-AC-686 | CheckedPackageV2::model_tuple_positions_with_budget returns complete ordered selected tuple positions, independent of source-tuple rows. Each position retains its own Option<CheckedMemberType>; an unmapped middle position remains None without shifting. Unknown graph node and wrong declaration form retain distinct refusals. The original caller's bounds and storage govern aliases, copies and output retention; a stop publishes no partial result. Public model admission rejects an authored empty tuple, while the defensive internal branch returns an empty list. | Test (TC-227) |
 | FR-038-AC-387 | The public reader admits FSpec `XP-01` and `XP-10`, with each local dimension operand as a local `NodeRef` and each foreign dimension operand as a closed `PackageNodeRef {package, node}` of a directly selected dependency. It resolves the foreign declared dimension in that dependency's admitted package, preserves the authored operand form in the typed nominal body and writer, compares the two resolved structural node ids for distinctness and ascending order, and retains only local operands in the equivalence node's `dependencies`. No foreign dimension node is minted into the importing graph. | Test (TC-280) |
 | FR-038-AC-388 | For FSpec `XP-11`, `XP-12` and `XP-15`, a package operand naming only a closure dependency, no selected dependency or the importing package refuses `missing_declaration`/`missing-selection` at `/semantic_graph/nodes/{i}/body/dimension_node_ids/{k}/package`. `XP-13` names no node in its directly selected dependency and refuses `missing_declaration`/`missing-name` at the corresponding `/node`. The reader checks these operands in listed order before pair rules; neither package display names nor an imported graph node substitute for the selected dependency lookup. | Test (TC-280) |
 | FR-038-AC-389 | FSpec `XP-14` supplies a self-minted foreign-package `NodeRef` and refuses `invalid_semantic_graph` at `/semantic_graph/nodes/{i}/body/dimension_node_ids/{k}`. A local operand naming no graph node, or a local or package operand resolving to a node other than `scalar_type`/`dimension`, refuses the same code at that operand before pair validation; `XP-05` names a unit node and refuses there at its wrong-kind operand. FSpec `XP-02` through `XP-04` and `XP-06` through `XP-09` keep their published `invalid_semantic_graph` pair outcomes after operand resolution; a valid mixed-package equivalence still admits. Reversed or duplicate resolved structural dimensions refuse `invalid_semantic_graph` at the later equivalence node in structural node-id order. | Test (TC-280) |
@@ -7336,15 +7307,15 @@ the minimum the read uses.
 | FR-038-AC-392 | The reader checks FSpec `PC-S1` missing occurrence and `PC-S2` extra member as closed-schema `malformed_wire` refusals. For `PC-R1` foreign, `PC-R2` wrong-kind, `PC-R3` absent-local and a non-probabilistic claim declaration, it returns `invalid_package`/`invalid-value` at `/checked_term_data/probabilistic_claims/{i}/declaration`; for `PC-R6` mis-mapped occurrence or wrong occurrence role, it returns that code/cause at `/checked_term_data/probabilistic_claims/{i}/occurrence`. Each refusal has the exact published primary RFC 6901 locus and no admitted package. | Test (TC-048, TC-233) |
 | FR-038-AC-393 | FSpec `PC-R4`'s second row for one declaration with a different valid occurrence and `PC-R5`'s repeated declaration-occurrence key both refuse `invalid_package`/`conflicting-definition` at the later row. `PC-R7`'s reversal of two valid rows refuses `invalid_package`/`invalid-semantic-graph` at the second row. Structural declaration identity and occurrence determine order; display name, source span and graph-array position do not. | Test (TC-048, TC-233) |
 | FR-038-AC-394 | IR tests read FSpec's published `checked-term-data-vectors.json` by reference and construct a complete valid V2 package in the test from its `PC-01` and `PC-02` row identities and resolved-node context. They run the positive and probabilistic-claim adverse mutations against the public strict reader and compare each published typed code, cause and exact RFC 6901 locus. No upstream artifact or vector content is copied into this repository, and the vector file is not treated as a complete checked-package fixture. Each probabilistic-claim refusal carries no partial typed sidecar view. | Test (TC-048, TC-233) |
-| FR-038-AC-617 | The strict read of the IR-constructed claim-row package charges its selected-owner visits at the selected model root after the checked-term sidecar. The smallest whole-read `work` limit that admits is M; M - 1 returns `incomplete` for `work` at that final charge (`/semantic_graph/nodes/24/owner`), and the largest limit below the owner visits returns `incomplete` for `work` at the final probabilistic-claim row `/checked_term_data/probabilistic_claims/1`, with no partial typed sidecar view. | Test (TC-233) |
+| FR-038-AC-617 | The strict read of the IR-constructed claim-row package counts its selected-owner visits at the selected model root after the checked-term sidecar. The smallest whole-read `work` limit that admits is M; M - 1 returns `incomplete` for `work` at that final visit (`/semantic_graph/nodes/24/owner`), and the largest limit below the owner visits returns `incomplete` for `work` at the final probabilistic-claim row `/checked_term_data/probabilistic_claims/1`, with no partial typed sidecar view. | Test (TC-233) |
 | FR-038-AC-395 | A package with a `claim`/`probabilistic_claim` graph node passes the closed `ClaimForm::ProbabilisticClaim` vocabulary and ordinary typed term-body checks, then graph identity, exact dependencies, declaration, owner, occurrence and source-map joins before its probabilistic sidecar row is checked. The node and complete body survive admitted read/write without a fabricated formula or identity. An unknown claim form, malformed term body or broken graph join retains its existing earlier-stage typed refusal rather than being accepted by a matching sidecar row. | Test (TC-048, TC-058) |
 | FR-038-AC-396 | Implemented. The public strict reader admits complete packages constructed around FSpec TC-976 SCC-01 and SCC-02, retains one row for occurrence 0 and two distinct rows for the shared node's occurrences 0 and 1 respectively, and exposes their exact borrowed declaration, claim occurrence and FR-482 body in canonical order. A package with no schedulability occurrence omits the index and returns an empty typed iterator. Equal display names or source regions do not select or merge claims. | Test |
 | FR-038-AC-397 | Implemented. SCC-03/04/05/12 refuse `malformed_wire` at their published row/member loci. SCC-06/07/08 refuse `invalid_package`/`invalid-value` at the published declaration/occurrence loci; additional absent-local, wrong-kind and wrong-role controls have the same corresponding refusal. SCC-09 refuses `invalid_package`/`conflicting-definition` at the later row; SCC-11 refuses `invalid_package`/`invalid-value` there. SCC-10 and an omitted required index refuse that code/cause at `/schedulability_claims`. Each refusal compares the exact typed primary locus and exposes no admitted package. | Test |
-| FR-038-AC-398 | Implemented. Wire and graph/aggregate validation precede carrier joins; declaration precedes occurrence, repeated key precedes order, coverage follows all rows, and carrier validation precedes FR-482 body validation. Combined defects distinguish each adjacent check. Each visited row charges one existing validation visit before inspection; an exact measured budget admits the positive package, and one below the measured charge refuses with the existing incomplete/resource-exhaustion result at the first uncharged row and no partial typed claim view. | Test |
+| FR-038-AC-398 | Implemented. Wire and graph/aggregate validation precede carrier joins; declaration precedes occurrence, repeated key precedes order, coverage follows all rows, and carrier validation precedes FR-482 body validation. Combined defects distinguish each adjacent check. Each visited row counts one validation visit before inspection; an exact measured visit limit admits the positive package, and one below the measured count returns `incomplete` for `work` at the first refused row and no partial typed claim view. | Test |
 | FR-038-AC-399 | Implemented. The reader admits the full FR-482 schedulable/response bodies and validates its shape, literal vocabulary, form fit, strict task order, common time unit and policy-specific task-set premises in that order after the protocol body step. FSpec FR-482-AC-3's adverse bodies, including negative/excess BCET, wrong time unit, duplicate fixed-priority priorities and the EDF equal-priority positive control, have their exact published codes, causes and loci. Existing graph refusals for nonempty dependencies, owner, semantic type or identity precede the dependent body checks. The implemented typed claim/task accessors return the closed kind, policy, arrival and criticality variants, task names, optional response fields, optional HI work and priority, and exact quantity magnitudes with the common unit identity; absent priority stays absent. This criterion covers the claim body; the task-set, release and mode-switch relation views and their model checks are separately owned by FR-038-AC-618 through FR-038-AC-622. | Test |
 | FR-038-AC-400 | Implemented. TC-048 reads FSpec's `proposals/checked-package-v2/schedulability-claim-vectors.json`, TC-976 and FR-482/TC-967 cases by reference from a selected FSpec checkout, constructs complete IR packages around their resolved-node context, applies every carrier mutation and compares admission or exact typed code, cause and primary locus. The evidence states the selected checkout revision; no upstream schema, fixture or vector is copied into IR and the row vectors are not treated as complete packages. Complete public read/encode/read retains every identity row and the body, including both shared-node occurrences and the absent index; the private envelope, raw intake and borrowed encoder agree on the optional member. The default-feature public read validates admitted task-set, release and mode-switch relations against timed-model identities already in the package and exposes them through the typed claim view; it needs no external scheduler-engine input and adds no task-transition template wire member. | Test |
 | FR-038-AC-6 | Every admitted node family lowers independently with exact source, type, dependency, bound and claim correspondence; missing, unsupported, unbounded and over-work requests return `invalid_input`, `unsupported`, `requires_bound` and `failed` without a node and without changing sibling records, except that a package over the byte ceiling fails every requested record (FR-038-AC-95). | Test (TC-050) |
-| FR-038-AC-9 | The shipped default read-limit policy is exactly those six finite values, every member is strictly positive and finite, and each meter is enforced at its own true measured boundary against a real package: the package's exact measured consumption for that meter admits it, and one below that exact value refuses it as `incomplete`, naming that meter and reporting the true consumption. The shipped default is far larger than any fixture, so this boundary is proven against each meter's real measured cost rather than against the default value itself; no fixture approaches that scale, and none is fabricated to do so. | Test (TC-048) |
+| FR-038-AC-9 | The shipped default read-limit policy is exactly those six finite values, every member is strictly positive and finite, and each limit is enforced at its own true measured boundary against a real package: the package's exact measured count for that limit admits it, and one below that exact value refuses it as `incomplete`, naming that limit and reporting it. The shipped default is far larger than any fixture, so this boundary is proven against each limit's real measured count rather than against the default value itself; no fixture approaches that scale, and none is fabricated to do so. | Test (TC-048) |
 | FR-038-AC-7 | Lowering every node of every positive fixture under a profile supporting every tag yields no `invalid_body` and no `body_incomplete` record, and the seven-member record vocabulary is exhaustive: no eighth kind is reachable and each of the seven is named. | Test (TC-052) |
 | FR-038-AC-8 | A closure holding both an out-of-profile tag and an unbounded type returns `unsupported`; a zero work limit returns `failed` for an absent key rather than `invalid_input`; each named offending key is the least in ascending order rather than the first visited; each of the eleven unbounded forms (`integer`, `rational`, `decimal`, `float32`, `float64`, `text`, `sequence`, `set`, `bag`, `ordered_set`, `map`) raises `requires_bound` and each other declared form of those two families, carrying no `recursion_group`, does not; a request whose closure holds a `float32` or `float64` and a `float_rounding` domain typed at it lowers under a bounds-required profile, and lowers under the default profile unbounded; and a lowered record's `dependencies` contains every key in its `bounds` and `claims`. | Test (TC-052) |
 | FR-038-AC-12 | A `creates` or `deletes` entry's eligibility is exactly `model`/`object_type` and `model`/`process`, and this eligibility predicate is checked against every `(member, tag, form)` triple the closed node taxonomy can produce, not sampled; the `modifies` entry shape and its eligibility are [FR-040](./FR-040-admit-frame-entries-and-state-clauses.md)'s. The refusal an ineligible triple drives — `invalid_model_binding` with cause `malformed-declaration`, located at the offending entry — is verified end-to-end through the reader for a representative ineligible triple in each of `creates` and `deletes` and every node family; the reader's mapping from an ineligible predicate result to that refusal depends only on which member the entry sits in, never on its tag or form, so this sample together with the exhaustive predicate check covers the full triple space without driving every one of it through the reader. Each of the two eligible triples the published all-families fixture's own frame body does not already exercise (`process` in `creates`, `object_type` in `deletes`) is independently shown admitted. | Test (TC-053) |
@@ -7359,11 +7330,11 @@ the minimum the read uses.
 | FR-038-AC-23 | An application node whose `dependencies` omits a body reference target, lists them out of structural id order, repeats one, or adds its `result_type` refuses as `invalid_semantic_graph` at `semantic_graph.nodes.dependencies`, located at that node. | Test (TC-048) |
 | FR-038-AC-24 | Every refusal about a value carries the RFC 6901 pointer of that value, built from the reader's own position: member names escaped (`~` as `~0`, `/` as `~1`), array elements by index, resolving in the document read — an unknown member (including one whose name holds `~` or `/`) at that member, a repeated member at that member, a missing member at the object lacking it, a wrongly typed value at that value, a malformed structural id at its exact member, and each graph, lock, source-map, capability and diagnostic refusal at the member its failed check read; malformed JSON and non-canonical bytes carry no pointer. The `unknown field` occurrence-role value of FR-038-AC-2 points exactly at `/semantic_graph/nodes/0/occurrences/0/role`; the genuine extra-member and wrong-kind controls each point at the member or value they change. No refusal code changes. | Test (TC-048) |
 | FR-038-AC-25 | An `unknown_contract_version` refusal points at `/contract_version` and carries the exact `contract_version` string the reader read, including an empty one; no other refusal carries a version. | Test (TC-048) |
-| FR-038-AC-26 | Each one-over limit other than the byte limit returns `incomplete` carrying the RFC 6901 pointer of the value whose charge failed, which resolves in the document read: nodes at the first node past it, edges at the dependency and occurrences at the source-map entry or region that took the count past it, diagnostics at the first entry past it, work at the value whose validation took the caller budget's work counter past its configured work limit, and read storage at the value being decoded or validated when the denied request was made (none for a shared reader, writer, walker or exact-number reservation); the byte limit carries none. A budgeted entry's work or read-storage `BudgetIncomplete` reports the budget's configured limit and the cumulative consumption plus the denied amount. | Test (TC-048, TC-472) |
+| FR-038-AC-26 | Each one-over limit other than the byte limit returns `incomplete` carrying the RFC 6901 pointer of the value at which the check failed, which resolves in the document read: nodes at the first node past it, edges at the dependency and occurrences at the source-map entry or region that took the count past it, diagnostics at the first entry past it, and work at the value whose validation visit took the context's visit count past its configured limit; the byte limit carries none and is checked against the raw input before any growth. A live storage denial is not an `incomplete` outcome: it returns `Stopped(Stop::Physical(WorkspaceLimit { class, bound, requested }))` with nothing retained, and an allocator failure returns `Stopped(Stop::Physical(Allocation { requested_bytes }))`. A budgeted entry's work `incomplete` reports the context's configured visit limit. | Test (TC-048, TC-472) |
 | FR-038-AC-27 | A domain package selection is admitted only by the document the evidence supplies under its identity: no document under the root's identity refuses `missing_import`/`missing-selection` at the root's `owner/identity` (`/semantic_graph/nodes/<i>/owner/identity`); a document holding a number whose text denotes a magnitude past 2^53 refuses `noncanonical_wire` at that pointer (FR-038-AC-93); bytes that do not read refuse `malformed_wire`/`malformed-json` there with no `document_pointer`; a document naming another identity refuses `invalid_model_binding`/`wrong-model-selection` there; and a matching document admits. The document's `package.version` is neither required nor read: a matching document with no `package.version`, or a non-string one, admits, and two documents of one package at different versions admit when each is selected in its own package under the same identity (FR-038-AC-64). | Test (TC-048) |
 | FR-038-AC-28 | A domain package document's declarations refuse at the row, in FR-154's order: a node whose object id is invalid, whose `kind` names no construct, or that shares its identity, refuses for itself and any reference to it reports that refusal, never `missing_declaration`/`missing-name`, wherever the two sort; a node failing two rows reports the earlier (a dangling `typeRef` before a multiplicity with `lower > upper`, a malformed member before both); a `typeRef` naming a relationship refuses `invalid_model_binding`/`malformed-declaration` wherever its declaring node sorts; two nodes with no identity refuse `malformed-declaration`, never `conflicting-binding`. | Test (TC-048) |
 | FR-038-AC-29 | A package whose lock selects a domain package document with declared types, and whose graph holds a `dispatch_call` on one of its operations, admits; the same call naming an operation the document does not declare refuses `ill_typed`/`operator-ineligible` at the member's `name`; an inherited field resolves on a subtype and a subtype conforms to its supertype in either operand order; a field typed at an `Int[lo, hi]` value type has the integer-range member type `[lo, hi]`. | Test (TC-048) |
-| FR-038-AC-30 | Reading a selected domain package and resolving a model-owned member are charged to the `work` limit: a limit one below the work a read used returns `incomplete` for `work` with the pointer `/semantic_graph/nodes/<i>/owner` of the package's root, and the exact work admits. | Test (TC-048) |
+| FR-038-AC-30 | Reading a selected domain package and resolving a model-owned member are counted as validation visits against the `work` limit: a limit one below the visits a read used returns `incomplete` for `work` with the pointer `/semantic_graph/nodes/<i>/owner` of the package's root, and the exact work admits. | Test (TC-048) |
 | FR-038-AC-31 | A lock with two distinct `{identity}` dependency selections in ascending identity order admits when each corresponding admitted dependency package is supplied under a matching `name`; the reader retains those entries exactly. The importers and dependencies carry no `package_id` or identity preimage. | Test (TC-048) |
 | FR-038-AC-32 | An empty dependency identity or a missing required identity refuses `malformed_wire` at the member or entry. An entry carrying `package_id`, `version`, `digest` or a `Selection`/`DefinitionRef` member outside its closed `{identity}` shape refuses `unknown_member` at the first extra member; no legacy shape is accepted. | Test (TC-048) |
 | FR-038-AC-33 | A `dependency_selections` entry repeating an earlier entry's `identity`, adjacent or not, refuses `invalid_package`/`conflicting-definition` at the repeating entry; an entry not strictly after its predecessor in UTF-8 byte order refuses `invalid_package`/`invalid-value` at that entry; entries in UTF-8 byte order where UTF-16 code-unit order differs admit. | Test (TC-048) |
@@ -7378,7 +7349,7 @@ the minimum the read uses.
 | FR-038-AC-40 | Under a bounds-required profile a `bounded_domain` over a shared unbounded type does not bound another position naming it: `{n: Integer, k: Int[0,9]}`, `Sequence<Integer>[0,3]` beside `Int[0,9]`, and `(x + 1) + n` over `x: Int[0,9]` and an `n` typed at `integer` each return `requires_bound` naming `integer`, while `Sequence<Boolean>[0,3]`, a record of bounded collections and ranged fields, and `x + 1` over `x: Int[0,9]` lower. | Test (TC-050) |
 | FR-038-AC-41 | Under a bounds-required profile a `scalar_type` or `composite_type` node declaring a `recursion_group` returns `requires_bound` naming the least offending node key, although every field of the recursive record is bounded. | Test (TC-050) |
 | FR-038-AC-42 | An enum's operand family is `ordered_enum` when its admitted enum declaration is `ordered` and `enum` otherwise (FSpec FR-322): `filament.op.enum.lt`, `le`, `gt` and `ge` over two operands of an ordered enum, member literals or parameters, admit; the same operations over an unordered enum refuse `ill_typed`/`operator-ineligible` at the first argument (FSpec FR-141-AC-5), and over operands of two different enums at the second; `filament.op.enum.eq` and `ne` admit over either. | Test (TC-048) |
-| FR-038-AC-43 | `structural.eq` over an all-integer record, and `collection.contains` over a set of integers, admit with `leaves` empty, because the compared type has no text leaf; the same operations over a record with a nested `text` field, or a set of `text`, refuse `invalid_package`/`operation-law-missing` at `operation.leaves` when `leaves` is empty, and one supplied leaf over two text fields refuses the same way; `collection.flatten` to a `sequence` of text admits with `leaves` empty, while a `set` of text result refuses; a compared type that names a missing node, or that reaches an option or collection again with no record or tuple between the two visits, refuses `ill_typed`/`operator-ineligible` at `operation.leaves`, while a compared type that reaches itself through a record or tuple admits (FR-038-AC-70 through FR-038-AC-72); and a chain of 12 record levels of 4 fields naming the next level is decided inside the work budget. | Test (TC-048) |
+| FR-038-AC-43 | `structural.eq` over an all-integer record, and `collection.contains` over a set of integers, admit with `leaves` empty, because the compared type has no text leaf; the same operations over a record with a nested `text` field, or a set of `text`, refuse `invalid_package`/`operation-law-missing` at `operation.leaves` when `leaves` is empty, and one supplied leaf over two text fields refuses the same way; `collection.flatten` to a `sequence` of text admits with `leaves` empty, while a `set` of text result refuses; a compared type that names a missing node, or that reaches an option or collection again with no record or tuple between the two visits, refuses `ill_typed`/`operator-ineligible` at `operation.leaves`, while a compared type that reaches itself through a record or tuple admits (FR-038-AC-70 through FR-038-AC-72); and a chain of 12 record levels of 4 fields naming the next level is decided inside the work (visit) limit. | Test (TC-048) |
 | FR-038-AC-44 | `operation.leaves` is exactly the derived leaves, the text leaves and, for a type that reaches itself, its recursion leaves (FR-038-AC-70, FR-038-AC-71): a record with `a`, `b` and `c` (an option of text) fields over a `text_bounds` text type that binds the `nfc` profile admits the leaves `["field:a"]`, `["field:b"]` and `["field:c", "inner"]`, a tuple the `position:<n>` segments, and `collection.contains` over a set of text the one empty path, each carrying exactly one catalogued `text_profile` law the lock selects and the mode `{kind: text_profile, value: nfc}`; a text leaf whose type binds no profile refuses `ill_typed`/`operator-ineligible` at `operation.leaves`, with the leaves supplied or not; a leaf with no mode refuses `operation-mode-mismatch` at its `mode`, one of another kind at `mode/kind`, one of an uncatalogued value at `mode/value`, and a catalogued value other than the pinned one `operation-mode-type-mismatch` at `mode/value`; `collection.flatten` to a `sequence` of text refuses one supplied leaf `operation-law-mismatch` at `operation.leaves/0` and admits none; an entry with a law the lock does not select and a supplied leaf but no leaf source refuses `operation-law-mismatch`, not `operation-law-unselected`; two leaves over an all-integer record, one leaf more than the text leaves, and an entry that names no leaf source with a leaf refuse `invalid_package`/`operation-law-mismatch` at the first extra leaf; three unrelated paths, a wrong or missing `inner` segment, two leaves out of order and a wrong segment kind refuse the same way at that leaf's `path`; a leaf with no law, two laws, a law of another role and a law outside the catalogued `text_profile` definitions refuse the same way at that leaf's `laws`; a leaf law the lock does not select refuses `operation-law-unselected` at its `definition`; and 16 levels of 10 fields all naming the next level over text refuse `operation-law-missing` without listing its 10^16 leaves, while the one leaf of a 16-level path with nine integer fields per level admits at its exact path and refuses at a wrong segment. | Test (TC-048) |
 | FR-038-AC-45 | PLANNED/UNRUN (IR-1141). A model-owned node with owner {kind: model, identity, node} and no version resolves its identity against the selected model_root and its node against the selected declaration; a selected field or operation member resolves through that declaration. A foreign owner identity refuses missing_declaration/missing-selection, and malformed owner shape or empty members refuse at their corresponding closed-wire or graph checks. No model-owned node id is recomputed from owner content. | Test (TC-048) |
 | FR-038-AC-46 | PLANNED/UNRUN (IR-1141). A package whose definition references are exactly {authority, identity} at every lock, diagnostics.catalog and operation-law reference site admits when each selection and body check passes. The package has no identity_preimage mirror. | Test (TC-048) |
@@ -7405,7 +7376,7 @@ the minimum the read uses.
 | FR-038-AC-69 | A member of kind `temporal_interval` or `fairness` on an application whose catalogued entry has none of the operator classes `case`, `temporal_formula` and `temporal_fairness` and a member of another kind or none, such as `filament.op.boolean.not` or `filament.op.temporal.clause`, refuses `invalid_package`/`operation-member-mismatch` at the member, and, since IR-549, so does a `fairness` member on a `temporal_formula` identity such as `filament.op.temporal.holds`, which the earlier text refused `unsupported_construct` at `operator`; the operator refusal is gone and every member that disagrees with its entry refuses alike. | Test (TC-048) |
 | FR-038-AC-70 | `structural.eq` over `record Node { label: Text[0, 8; nfc]; next?: Node; }` admits with the leaf `["field:label"]` carrying one catalogued `text_profile` law the lock selects and the mode `{kind: text_profile, value: nfc}` followed by the recursion leaf `["field:next", "inner", "recursion:0"]` with no laws and no mode, and the same comparison with the text leaf alone refuses `invalid_package`/`operation-law-missing` at `operation.leaves`, as does the recursion leaf alone; over `Option<Node>` it admits the leaves `["inner", "field:label"]` and `["inner", "field:next", "inner", "recursion:1"]`; over a mutually recursive pair `A { name: Text[0, 8; binary-utf8]; b?: B }` and `B { tag: Text[0, 4; nfc]; a?: A }` in one package, compared at `A` and compared at `B`, each leaf with the mode its own type pins, it admits `["field:name"]`, `["field:b", "inner", "field:tag"]` and the recursion leaf `["field:b", "inner", "field:a", "inner", "recursion:0"]` at `A`, and `["field:tag"]`, `["field:a", "inner", "field:name"]` and the recursion leaf `["field:a", "inner", "field:b", "inner", "recursion:0"]` at `B`; over `Two { x: Node; y: Node }` it admits exactly the text leaves `["field:x", "field:label"]` and `["field:y", "field:label"]` each followed by its own recursion leaf, `["field:x", "field:next", "inner", "recursion:1"]` and `["field:y", "field:next", "inner", "recursion:1"]`, and refuses the list lacking either recursion leaf `operation-law-missing`; over `Tree2 { label: Text[0, 8; binary-utf8]; kids: Sequence<Tree2>[0, 3]; }` it admits `["field:label"]` and the recursion leaf `["field:kids", "inner", "recursion:0"]`; over a declared tuple `Pair` of a `Text[0, 8; nfc]` and an `Option<Pair>` it admits `["position:0"]` and the recursion leaf `["position:1", "inner", "recursion:0"]`; over `X { t: Text[0, 8; nfc]; n?: Y }`, `Y { u: Text[0, 8; nfc]; x?: X }` and `Wrap { y: Y; x: X }` compared at `Wrap` it admits exactly the four text leaves `["field:y", "field:u"]`, `["field:y", "field:x", "inner", "field:t"]`, `["field:x", "field:t"]` and `["field:x", "field:n", "inner", "field:u"]` with the two recursion leaves its reentries derive in their places, `["field:y", "field:x", "inner", "field:n", "inner", "recursion:1"]` after the second and `["field:x", "field:n", "inner", "field:x", "inner", "recursion:1"]` after the fourth, so a count memoised for `Y` under `field:y` is not reused under `field:x`, where `X` is open, and a list of the four text leaves alone refuses `operation-law-missing` at `operation.leaves` while a list of all six and one further text leaf refuses `operation-law-mismatch` at the seventh entry; over a record `R { a?: Text[0, 8; nfc]; b?: Text[0, 8; nfc] }`, whose two optional fields name one option node, it admits `["field:a", "inner"]` and `["field:b", "inner"]`; over a recursive record that reaches no `text` type, such as a `List` of integers, `structural.eq` and `collection.contains` admit with `leaves` empty; and the `Node` comparison with a second text leaf supplied after `["field:label"]` and the recursion leaf refuses `operation-law-mismatch` at that extra entry, `operation.leaves/2`, so a cyclic type is no longer refused `ill_typed`/`operator-ineligible` at `operation.leaves` and no longer admits unchecked leaves. | Test (TC-048) |
 | FR-038-AC-71 | Over `Node`, the recursion leaf placed before the text leaf, a recursion leaf at `["field:next", "recursion:0"]`, one `["field:next", "inner", "recursion:1"]` with the wrong `d`, and a second recursion leaf after the first each refuse `invalid_package`/`operation-law-mismatch` at that leaf's `path`, one that carries a law refuses the same way at its `laws`, and one that carries a mode refuses `operation-mode-mismatch` at its `mode`; a recursion leaf at a reentry of an integer `List`, which reaches no `text` type, refuses `operation-law-mismatch` at that leaf's `path`; a text leaf inside a recursive record whose type binds no `text_profile` still refuses `ill_typed`/`operator-ineligible` at `operation.leaves`, with the leaves supplied or not; `T` = `Option<T>`, a `Sequence` of itself, and a record that holds a field of such a type each refuse `ill_typed`/`operator-ineligible` at `operation.leaves` under a work limit of 1000, so the refusal is not `incomplete` for `work`, whereas `R { x: Option<R> }` admits; and a leaf law the lock does not select inside a recursive record refuses `operation-law-unselected` at its `definition`. | Test (TC-048) |
-| FR-038-AC-72 | The leaf count and derivation over a cyclic compared type are iterative and decided by the work budget: a cycle of 20000 record nodes, each holding an integer field and naming the next, the last naming the first, with the last also holding one `text` field, admits with its one 20000-segment leaf and its recursion leaf under byte, node, edge and work limits raised to admit it (the default byte limit of 1 MiB is below the package's size), on a thread whose stack is 256 KiB; ten records `R0` to `R9` that each hold a text field and an optional field naming every other record, compared at `R0` with `leaves` empty, return `incomplete` for `work` at `operation.leaves` under the default read limits, rather than a listing of their leaves or any other refusal; and for a ring of 12 records, each holding one text field and an optional field naming the next, compared at the first with its 12 text leaves and its one recursion leaf (the last record's field reenters the first), a work limit one below the work a read used returns `incomplete` for `work` and the exact work admits. | Test (TC-048) |
+| FR-038-AC-72 | The leaf count and derivation over a cyclic compared type are iterative and decided by the visit limit: a cycle of 20000 record nodes, each holding an integer field and naming the next, the last naming the first, with the last also holding one `text` field, admits with its one 20000-segment leaf and its recursion leaf under byte, node, edge and work limits raised to admit it (the default byte limit of 1 MiB is below the package's size), on a thread whose stack is 256 KiB; ten records `R0` to `R9` that each hold a text field and an optional field naming every other record, compared at `R0` with `leaves` empty, return `incomplete` for `work` at `operation.leaves` under the default read limits, rather than a listing of their leaves or any other refusal; and for a ring of 12 records, each holding one text field and an optional field naming the next, compared at the first with its 12 text leaves and its one recursion leaf (the last record's field reenters the first), a work limit one below the visits a read used returns `incomplete` for `work` and the exact visit count admits. | Test (TC-048) |
 | FR-038-AC-73 | Under a bounds-required profile, a quantity position declared directly at a `unit` or `compound_unit` returns `requires_bound` naming that exact underlying type node: a record field at a `unit`, a parameter at a `compound_unit`, and `Sequence<Quantity>[0,3]` with an element at a `unit` each refuse. Three distinct self-typed `scalar_type`/`carried_quantity` positions in FSpec FR-322's `Quantity<u, C>` form each lower: a record field with an admitted `integer_range` carrier, a parameter with an admitted `decimal_range` carrier, and a record field with an admitted `rational_range` carrier. A second field declared directly at the integer-carried field's `unit` in the same closure still refuses naming that `unit`, so the carrier elsewhere never covers it. A `unit` declaration requested as a node, a `compound_unit` requested as a node with its unit nodes in `dependencies`, a record with no quantity position whose closure reaches a unit only as a `literal.type` annotation, and an application whose `result_type` is a quantity over parameters declared at a carried type each lower. | Test (TC-050) |
 | FR-038-AC-74 | For every in-repo positive fixture, canonical encoding of the complete closed V2 envelope agrees with independent canonical JSON. The full graph, including non-ASCII and astral strings and supported integer bounds, is retained once in `semantic_graph`; an added identity preimage or projection is refused as an unknown member. | Test |
 | FR-038-AC-75 | PLANNED/UNRUN (IR-1141). For every positive graph fixture, filament_canonical::to_vec(CheckedSemanticGraphV2) equals independently constructed canonical JSON bytes for the same graph, including declared and derived structural ids, declaration, recursion_group, every JSON body kind, non-ASCII and astral strings, and the supported integer bounds. | Test (TC-048) |
@@ -7425,8 +7396,8 @@ the minimum the read uses.
 | FR-038-AC-89 | The reader preserves published structural node ids, complete graph bodies and canonical package bytes. An independently constructed `{package,path,ordinal}` for each positive declared or derived node equals its wire id; a changed declaration path is checked against the qualified name, while owner or body edits are checked by their independent joins and body rules without re-deriving an id. The test reads FSpec artifacts directly from its authoritative checkout and carries no fixed digest or key golden. | Test (TC-048, TC-228) |
 | FR-038-AC-91 | The canonical bytes of a representative complete V2 envelope equal independently authored expected bytes under `filament-canonical`; one changed semantic member changes those bytes while a source-map edit changes only its source-map bytes. No node or package name is computed. The bound V1 result of FR-023 has no digest or digest preimage. | Test (TC-048) |
 | FR-038-AC-93 | A selected model document holding the number `9007199254740993`, `-9007199254740993`, `9.007199254740993e15`, `1e20` or `18446744073709551617` at `/package/count` refuses `noncanonical_wire` at `/semantic_graph/nodes/<i>/owner/identity` with `document_pointer` equal to `/package/count`; a document holding such numbers at `/b` and then `/a/0` names `/b`, the first in document order (except that a number with no finite double is named when the reader reaches it, FR-038-AC-110); the same document holding `9007199254740992`, `-9007199254740992`, `9.007199254740992e15` or `0.5` at that pointer is not refused for it ; an integer value type whose upper bound is `9007199254740993` in a document that is otherwise admitted refuses the same way, where today it is admitted (the reader change); and a package document refused `noncanonical_wire` for its own bytes (FR-038-AC-79) carries no pointer and no `document_pointer`. | Test (TC-048) |
-| FR-038-AC-94 | A selected model document whose bytes are exactly `limits.bytes` long is read and admitted, with the package itself shorter than that limit; read with a `limits.bytes` one lower the same package returns `incomplete` for `bytes` with that limit and the document's length reported and no pointer, as FR-038-AC-26 states for the byte limit, while a `work` limit one below the work of the same read still returns the root pointer `/semantic_graph/nodes/<i>/owner` (FR-038-AC-30). | Test (TC-048) |
-| FR-038-AC-95 | PLANNED/UNRUN (IR-1141). Bounded canonical encoding of a complete typed node and package succeeds at the exact retained byte ceiling and returns a typed bytes-limit failure one byte below, without a partial value or panic. In a multi-request lowering call, a node-local byte failure preserves successfully lowered independent sibling records; a whole-package byte failure returns no lowered node, dependency node or package bytes. Each failure reports the configured limit and consumed work consistently; a work-budget failure remains distinct. No identity preimage or hash is constructed. | Test (TC-048) |
+| FR-038-AC-94 | A selected model document whose bytes are exactly `limits.bytes` long is read and admitted, with the package itself shorter than that limit; read with a `limits.bytes` one lower the same package returns `incomplete` for `bytes` with that limit and the document's length reported and no pointer, as FR-038-AC-26 states for the byte limit, while a `work` limit that falls inside the selected document's read returns the root pointer `/semantic_graph/nodes/<i>/owner` (FR-038-AC-30). | Test (TC-048) |
+| FR-038-AC-95 | PLANNED/UNRUN (IR-1141). Bounded canonical encoding of a complete typed node and package succeeds at the exact retained byte ceiling and returns a typed bytes-limit failure one byte below, without a partial value or panic. In a multi-request lowering call, a node-local byte failure preserves successfully lowered independent sibling records; a whole-package byte failure returns no lowered node, dependency node or package bytes. Each failure reports its configured limit; a visit-limit failure remains distinct from a bytes-limit failure and from any `Stop`. No identity preimage or hash is constructed. | Test (TC-048) |
 | FR-038-AC-96 | Each of the original fifteen `temporal_formula` identities (`holds`, `true`, `false`, `not`, `and`, `or`, `implies`, `eventually`, `always`, `once`, `historically`, `until`, `release`, `since`, `triggered`) admits as the body root of a `temporal`/`formula` node, with operator `temporal_formula`, no law, `mode` `null`, no leaves, its catalogued member (`temporal_interval` with a closed interval on the eight interval operators, `null` on the other seven, under a clause selecting a bounded `temporal_profile`) and its catalogued operands (`holds` over one `boolean` operand, `true` and `false` over none, `not` and the four unary interval operators over one `reference` to a `temporal`/`formula` node, `and`, `or`, `implies` and the four binary interval operators over two); each formula node is referenced from a clause's formula argument or a formula operand; `filament.op.temporal.fair` admits as the body root of a `temporal`/`fairness` node with a well-formed `fairness` member and no operand, referenced from the fairness argument of a clause selecting `filament.temporal.infinite-trace/v1` (a bounded profile admits no fairness argument); and a package holding a `filament.op.temporal.clause` node whose sixth argument references a `temporal`/`formula` node applying `filament.op.temporal.eventually` with the member `{kind: temporal_interval, interval: {lower: "0", upper: "3"}}` over a second formula node applying `filament.op.temporal.holds` admits with its exact complete bodies and structural node ids retained, and lowers under a profile that supports the `temporal` tag and returns `unsupported` naming `temporal` under one that does not. | Test (TC-048) |
 | FR-038-AC-97 | On each of the eight interval operators the member `{kind: temporal_interval, interval}` admits, under `filament.temporal.infinite-trace/v1`, with `interval` `{lower: "0", upper: "3"}`, `{lower: "9", upper: "10"}`, `{lower: "2", upper: null}` and `null`; `{lower: "-1", upper: "3"}` refuses `invalid_package`/`invalid-value` at the bound (`/semantic_graph/nodes/{n}/body/operation/member/interval/lower`), `{lower: "0", upper: "-2"}` refuses the same way at `.../interval/upper`, and `{lower: "-5", upper: "-2"}` refuses at `.../interval/lower`, the first bound in member order, each in strict wire validation, before any identity check and any temporal step and under every profile (merged FSpec FR-370-AC-9 and the schema's non-negative bound pattern); every other bound outside the pattern (`"1.5"`, `"01"`, `"+1"`, `""`, `"3x"`, and the JSON integer `0`, which is no string) refuses `invalid_package`/`invalid-value` at that bound, `{lower: "1.5", upper: "0"}` at `.../interval/lower`, in the same early stage and first in member order (`lower`, then `upper`), never `operation-member-mismatch` (merged FR-370: "a bound outside its form's pattern ... refuses `invalid_package`/`invalid-value` at that bound's pointer during strict wire validation"); `{lower: "3", upper: "0"}` and `{lower: "10", upper: "9"}` refuse `invalid_package`/`invalid-value` at the application (`/semantic_graph/nodes/{n}/body`), also when the formula node is reached by no clause (the sweep after every clause, an IR reading) and `{lower: "18446744073709551617", upper: "18446744073709551616"}` refuses the same way, so the comparison is numeric and neither lexicographic nor fixed-width; a member of kind `fairness` and an interval holding a third member each refuse `invalid_package`/`operation-member-mismatch` at `operation.member` (an IR reading, merged text silent), and a `null` member on an interval-capable operator refuses `invalid_package`/`operation-member-mismatch` at the application (`/semantic_graph/nodes/{n}/body`, merged FR-370); and any member on `filament.op.temporal.holds`, `filament.op.temporal.not` or `filament.op.temporal.clause` refuses `operation-member-mismatch` at `operation.member`. | Test (TC-048) |
 | FR-038-AC-98 | The `fairness` member of `filament.op.temporal.fair` admits as `{kind: fairness, fairness_kind: weak, granularity: whole, target: {kind: operation, declaration, name}}` and as `strong` with `each`, with a `declaration` and `name` that resolve (the resolution refusals are FR-038-AC-103's); a `fairness_kind` of `medium`, a `granularity` of `part`, an operation target lacking `name`, a member holding an extra member, a `null` member and a member of kind `temporal_interval` each refuse `invalid_package`/`operation-member-mismatch` at `operation.member`; the closed protocol-root, attempt, parallel-branch, compensation-template and hybrid-transition targets preserve their exact identity and selected target data in the canonical typed read, while a missing or unknown target kind, extra target member or malformed structural identity never admits; and a `fairness` member on `filament.op.boolean.not` refuses the same way. | Test (TC-048) |
@@ -7448,7 +7419,7 @@ the minimum the read uses.
 | FR-038-AC-114 | A node body in which an application of any operator class other than `case` stands as an element of another application's `arguments`, as a member of an `aggregate` or as the value of a `binding` refuses `malformed_wire` at that nested application, for `filament.op.function.call`, `filament.op.state.clause` and an application of each of the `temporal`, `temporal_formula` and `temporal_fairness` classes, in each of the three positions, at a pointer such as `/semantic_graph/nodes/{n}/body/arguments/0`; an `aggregate` inside a Group's members, a `binding` whose value is an `aggregate` inside an `aggregate`'s members where the stratum admits only a Leaf value, a `binding` whose value is a `binding`, a `binding` or a Tuple inside a Tuple's members (a Tuple's members are each a Leaf or a Group) and a `binding` as a body root refuse `malformed_wire` at that value; and the same meaning with each composite subterm as its own node reached by `reference` is not refused `malformed_wire`. | Test (TC-048) |
 | FR-038-AC-115 | A `case` application nested inside another term refuses `ill_typed`/`operator-ineligible` at the nested application's `operator`; a non-`case` application at the body root of a node its class does not place it in refuses `ill_typed`/`operator-ineligible` at that node and not `malformed_wire`; and where one body or `details` term holds several offending constructs the refusal is at the first in document pre-order, outermost first: a `details` term that is a `temporal_formula` application with a nested `case` argument refuses at `/diagnostics/entries/{e}/details/{d}/operator`, a `details` aggregate of a `temporal_formula` application and then a `case` application refuses at `/diagnostics/entries/{e}/details/{d}/members/0/operator`, a node body whose `arguments/0` is a nested `case` application and whose `arguments/1` is a nested `filament.op.function.call` application refuses `ill_typed`/`operator-ineligible` at `.../body/arguments/0/operator` and, with the two swapped, `malformed_wire` at `.../body/arguments/0` (an IR reading: merged FR-322 gives the pre-order rule, merged FR-440 decides a nested `case` at the operation step, and the two are unreconciled), and an application of a class other than `temporal_formula`, `temporal_fairness` and `case` in a `details` term refuses `malformed_wire` at that application. | Test (TC-048) |
 | FR-038-AC-116 | A package with a malformed nested non-`case` application refuses `malformed_wire` at that term before graph joins; a nested `case` application refuses `ill_typed`/`operator-ineligible` at its operator. Flattening the body removes that defect and proceeds to the next independent graph or owner check, with no stale-key or package-id stage. | Test (TC-048) |
-| FR-038-AC-117 | `CheckedPackageReadLimits` has no depth member and `CheckedPackageLimit` has no `Depth` variant; the V2 reader's fixed 128-container cap refuses `malformed_wire` at the first container reaching depth 128, with that value's pointer, after complete syntax and duplicate-member scanning and before canonical-byte comparison, on both read paths. No other dynamic depth ceiling or stack-growth helper exists (the crate's v1 modules, their limits and its manifest are outside this scan: FR-019 and FR-023 keep them). A package holding a chain of 100000 nodes, each referencing the previous (a 100000-deep expression, as merged FSpec FR-322-AC-41 and TC-427 BG-03 build it), read under byte, node, edge, occurrence and diagnostic limits and a caller budget all sized so that none decides the outcome, on a thread whose stack is 256 KiB, is admitted and lowered from its last node with no stack overflow and has the same JSON nesting depth as a package of one level. An otherwise canonical document whose node body nests a term 20 levels deep refuses `malformed_wire` at the first value outside the body grammar (FR-038-AC-114); one nested 300 levels deep refuses at the first container reaching the cap with its pointer. Both refuse on a 256 KiB thread in a debug build with no stack overflow. | Test (TC-048) |
+| FR-038-AC-117 | `CheckedPackageReadLimits` has no depth member and `CheckedPackageLimit` has no `Depth` variant; the V2 reader's fixed 128-container cap refuses `malformed_wire` at the first container reaching depth 128, with that value's pointer, after complete syntax and duplicate-member scanning and before canonical-byte comparison, on both read paths. No other dynamic depth ceiling or stack-growth helper exists (the crate's v1 modules, their limits and its manifest are outside this scan: FR-019 and FR-023 keep them). A package holding a chain of 100000 nodes, each referencing the previous (a 100000-deep expression, as merged FSpec FR-322-AC-41 and TC-427 BG-03 build it), read under byte, node, edge, occurrence and diagnostic limits and a caller context all sized so that none decides the outcome, on a thread whose stack is 256 KiB, is admitted and lowered from its last node with no stack overflow and has the same JSON nesting depth as a package of one level. An otherwise canonical document whose node body nests a term 20 levels deep refuses `malformed_wire` at the first value outside the body grammar (FR-038-AC-114); one nested 300 levels deep refuses at the first container reaching the cap with its pointer. Both refuse on a 256 KiB thread in a debug build with no stack overflow. | Test (TC-048) |
 | FR-038-AC-118 | Each of the five `body_grammar_mutations` of FSpec's `adverse.json` (`application-in-application-arguments`, `application-in-aggregate-members`, `application-in-binding-value`, `aggregate-in-group-members` and `binding-as-body-root`) refuses `malformed_wire` as its recorded `outcome` names, through the harness of FR-038-AC-112, whose expected-failure list holds none of them. | Test (TC-048) |
 | FR-038-AC-119 | On each of the eight interval operators under a clause whose `temporal_profile` law names `filament.temporal.timed/v1`, the timed form `{lower, upper, lower_end, upper_end}` admits with bounds `{numerator: "0", denominator: "1"}` and `{numerator: "3", denominator: "1"}` for each of the four end pairs `closed`/`closed`, `closed`/`open`, `open`/`closed` and `open`/`open`; it admits with `lower` `{numerator: "1", denominator: "2"}`, with `lower` and `upper` both `{numerator: "3", denominator: "1"}` and both ends `closed` (a punctual `[3, 3]`), and with `lower` `{numerator: "0", denominator: "1"}`; on each operator the timed form also admits a null upper only with `upper_end: "open"`, for both lower-end values `closed` and `open`; a null upper with `upper_end: "closed"` refuses `invalid_package`/`invalid-value` at the interval's `upper`; and a `null` interval on the same operators admits (merged FR-370-AC-3 and FR-370-AC-8, FR-766). | Test (TC-048) |
 | FR-038-AC-120 | Each invalid timed-form bound refuses invalid_package/invalid-value at its exact lower or upper bound during strict wire validation before graph and timed-body checks, including when another independent graph defect is present. A four-member interval with `upper: null` and `upper_end: "closed"` refuses at the interval upper under every profile; a null upper with `upper_end: "open"` proceeds to clause profile fit, and a malformed end spelling proceeds to the operation-member check. | Test (TC-048) |
@@ -7472,17 +7443,17 @@ the minimum the read uses.
 | FR-038-AC-141 | One derivation with admission (IR-628; implemented, ungated). For each field of AC-138 whose type is a range, `Reference`, `Option` or collection, a read naming the structural type node selected from the accessor's returned type admits, and the same read naming a distinct structural type node for the perturbed type refuses `ill_typed`/`operator-ineligible` at the read. The perturbation is: for an `IntRange`, `upper - 1` when `upper > lower`, `upper + 1` when `lower == upper < i128::MAX`, and `lower - 1` when `lower == upper == i128::MAX`; for a collection's bounds, `upper - 1` when `upper > lower`, `upper + 1` when `lower == upper < u64::MAX`, and `lower - 1` when `lower == upper == u64::MAX`; so every perturbed type node stays well-formed (`min <= max`) and is refused at the read as `ill_typed`, never for its own shape; for a `Reference`, the key of another object type's model declaration node; for `Boolean` and `Integer`, the other scalar; for an `Option` or a collection, the same wrapper over the perturbed element. Mutation rows: an accessor that derives types by its own copy of `field_type` which differs in the optional wrapper, a collection's bounds, or a `Reference` target. | Test (TC-227) |
 | FR-038-AC-142 | Public shape and stability (IR-628 implemented; new typed errors and declaring-node getter PLANNED/UNRUN, IR-1164/IR-1165). A compile-time API fixture shows `model_object_fields` takes `&self` and one `&CheckedNodeId` and no evidence; an exhaustive match over `CheckedMemberType`, `CheckedCollectionKind` and `CheckedModelFieldsError` with no wildcard arm compiles; code constructing `CheckedModelObjectFields` or `CheckedModelField` by struct literal fails to compile; the criterion is the compile fixtures: the exhaustive matches compile from an external crate (`tests/it`) only while the enums are closed. Mutation rows: `#[non_exhaustive]` added to an enum (the wildcard-free match fails to compile); a public field on either struct (the struct-literal fixture compiles); a variant added to an enum (the exhaustive match fails to compile). | Test (TC-227) |
 | FR-038-AC-143 | Pure, total, bounded (IR-628; implemented, ungated). Two calls on one package return equal results; a clone of the package returns an equal result; two admissions of the same bytes under different byte limits (both admitting) are equal as packages and return equal results; a package admitted (under a `work` limit set high enough) from a document with an inheritance chain of 200 object types and 100 redefinitions of one field has a call that returns the fields without panic or stack overflow, and the call does no resolution (a counter on the table-building function of items 2 and 7 reads the same value before and after the call); a node of AC-139's refusal cases returns its error and never panics. Equality of two packages admitted from the same bytes is unchanged by the retained tables. Mutation rows: the accessor panics on an unwrap of a missing owner; it recurses over a 20,000-type chain on a 256 KiB thread stack; it resolves per call; equality of packages gains the retained tables (compared with a crate-internal package holding the same admitted content and cleared tables). | Test (TC-227) |
-| FR-038-AC-144 | Resolution is charged once, at admission (IR-628; implemented, ungated). The selected-owner charge is charged once, at the final selected owner, after graph validation; no charge at the step-2 selected-key root. Cost model of items 8 and 9, with the arithmetic. For a chain of N object types, the first declaring one field and each later one declaring one field and extending the previous, the charge is 1 for the first type and k + 1 for the type at depth k >= 2 (one own field, one supertype edge, k - 1 copied entries), in all N(N + 1)/2 + N - 1: 13 for N = 4 (1 + 3 + 4 + 5) and 43 for N = 8. A crate-internal test reads the table-building counter and asserts 13 and 43. For the same chains, the smallest whole-read `work` limit that admits is M; M - 1 returns `incomplete` at the final selected-owner charge (`/semantic_graph/nodes/<i>/owner`), which follows graph validation. Separately, the limit one below the selected chain's last table-building charge returns `incomplete` at `/semantic_graph/nodes/<i>/owner`, preserving the table-before-graph precedence; these are distinct charges at the same pointer. A duplicate-id chain control finds the first budget that reaches its graph-stage duplicate-id refusal and shows that one below it returns work-`incomplete` at that node's `/semantic_graph/nodes/<n>/node_id` graph charge. Under `CheckedPackageReadLimits::bounded()` (work 1,000,000), a chain of N = 1000 (charge 1,000 x 1,001 / 2 + 999 = 501,499) admits and a chain of N = 1500 (1,500 x 1,501 / 2 + 1,499 = 1,127,249) returns `incomplete` at `/semantic_graph/nodes/<i>/owner`. Precedence (item 11), over one package each: a table charge that exhausts the limit together with a graph-stage refusal (a duplicate node id) returns `incomplete`, because tables precede `validate_graph`; a step 1 refusal at row 1 together with a table charge that exhausts the limit at row 0 returns the step 1 refusal, because every row's step 1 precedes any table charge. An object type with an ambiguous name (AC-139, package A) admits, and its table is charged as any other. Read charge (item 10): a read of a field of the N = 4 chain's deepest type charges 4 units (the four entries of its table, no hidden entries), a read of the root charges 1, and a read of an operation charges the unchanged step 3 walk; a frame entry naming a field and an abstraction relation's field entry on that deepest type each charge the same 4 units, a relationship edge read charges the entries of its table, and none runs the ancestor walk for a field (a counter on the walk stays at its pre-resolution value); a state clause resolves only operations and is unchanged. Cycles (items 4 to 6, 9), each pinned against what `resolve` returns today (the expected tables are recorded by running the pre-change `resolve` over each document before the code change and stored as the test's expected values, so they are not asserted from reading the code): a type `A extends A` declaring one field `f` admits, its table is `{f}` and the charge is 2; types `A extends B` with field `a` and `B extends A` with field `b` admit, the tables of `A` and `B` are the one shared table `{a, b}` and the charge is 4; `A extends A` declaring `f` and `g` where `g` redefines `f` admits and its table equals what `resolve` returns for `A` today (by reading `resolve`, `g` hides `f` and, since `A` is its own ancestor, itself, so neither is exposed); a document with a third type `C extends A` (outside the cycle) has a table equal to `resolve`'s for `C`, charged with the entries copied from the cycle's table. Mutation rows: tables computed after admission or per call (the limit never exhausts); the charge omitted for an unread object (the one-below limit admits); tables built after the graph stage (the precedence row returns the graph refusal); a per-type ancestor re-walk (the counter exceeds 13 for N = 4); an ambiguous table refusing admission; a field resolution (read, frame entry, abstraction field entry) that still runs the walk or charges nothing; a cycle refused at admission, built without termination, or built per member (the charge exceeds 4 for the two-cycle); a cyclic table differing from `resolve`'s. | Test (TC-227) |
+| FR-038-AC-144 | Resolution is counted once, at admission (IR-628; implemented, ungated). The selected-owner visits are counted once, at the final selected owner, after graph validation; none at the step-2 selected-key root. Visit model of items 8 and 9, with the arithmetic. For a chain of N object types, the first declaring one field and each later one declaring one field and extending the previous, the visit count is 1 for the first type and k + 1 for the type at depth k >= 2 (one own field, one supertype edge, k - 1 copied entries), in all N(N + 1)/2 + N - 1: 13 for N = 4 (1 + 3 + 4 + 5) and 43 for N = 8. A crate-internal test reads the table-building visit count and asserts 13 and 43. For the same chains, the smallest whole-read `work` limit that admits is M; M - 1 returns `incomplete` at the final selected-owner visit (`/semantic_graph/nodes/<i>/owner`), which follows graph validation. Separately, the limit one below the selected chain's last table-building visit returns `incomplete` at `/semantic_graph/nodes/<i>/owner`, preserving the table-before-graph precedence; these are distinct visits at the same pointer. A duplicate-id chain control finds the first budget that reaches its graph-stage duplicate-id refusal and shows that one below it returns work-`incomplete` at that node's `/semantic_graph/nodes/<n>/node_id` graph visit. Under `CheckedPackageReadLimits::bounded()` (work 1,000,000), a chain of N = 1000 (visits 1,000 x 1,001 / 2 + 999 = 501,499) admits and a chain of N = 1500 (1,500 x 1,501 / 2 + 1,499 = 1,127,249) returns `incomplete` at `/semantic_graph/nodes/<i>/owner`. Precedence (item 11), over one package each: a table visit that reaches the limit together with a graph-stage refusal (a duplicate node id) returns `incomplete`, because tables precede `validate_graph`; a step 1 refusal at row 1 together with a table visit that reaches the limit at row 0 returns the step 1 refusal, because every row's step 1 precedes any table visit. An object type with an ambiguous name (AC-139, package A) admits, and its table is counted as any other. Read visits (item 10): a read of a field of the N = 4 chain's deepest type counts 4 visits (the four entries of its table, no hidden entries), a read of the root counts 1, and a read of an operation counts the unchanged step 3 walk; a frame entry naming a field and an abstraction relation's field entry on that deepest type each count the same 4 visits, a relationship edge read counts the entries of its table, and none runs the ancestor walk for a field (a counter on the walk stays at its pre-resolution value); a state clause resolves only operations and is unchanged. Cycles (items 4 to 6, 9), each pinned against what `resolve` returns today (the expected tables are recorded by running the pre-change `resolve` over each document before the code change and stored as the test's expected values, so they are not asserted from reading the code): a type `A extends A` declaring one field `f` admits, its table is `{f}` and the visit count is 2; types `A extends B` with field `a` and `B extends A` with field `b` admit, the tables of `A` and `B` are the one shared table `{a, b}` and the visit count is 4; `A extends A` declaring `f` and `g` where `g` redefines `f` admits and its table equals what `resolve` returns for `A` today (by reading `resolve`, `g` hides `f` and, since `A` is its own ancestor, itself, so neither is exposed); a document with a third type `C extends A` (outside the cycle) has a table equal to `resolve`'s for `C`, counted with the entries copied from the cycle's table. Mutation rows: tables computed after admission or per call (the limit is never reached); the visits omitted for an unread object (the one-below limit admits); tables built after the graph stage (the precedence row returns the graph refusal); a per-type ancestor re-walk (the visit count exceeds 13 for N = 4); an ambiguous table refusing admission; a field resolution (read, frame entry, abstraction field entry) that still runs the walk or counts nothing; a cycle refused at admission, built without termination, or built per member (the visit count exceeds 4 for the two-cycle); a cyclic table differing from `resolve`'s. | Test (TC-227) |
 | FR-038-AC-145 | PLANNED/UNRUN (IR-1141). `List { next?: List; }`, `Tree { kids: Sequence<Tree>[0, 3]; }` and the owner-free self-option group admit with retained producer-assigned structural IDs, a shared non-empty group label and exact in-group references. In the `List` and `Tree` groups, each declared member keeps its own declaration path and anonymous derived members use the sole declared member's path. The owner-free self-option group has no declared member: its anonymous derived path is producer chosen and admits without an invented declaration path. Every member, including declared, option, sequence, bounded-domain and off-cycle members, is checked for closed body, owner and reference resolution. The FSpec TC-946 K14 cycle of declared `Flow`, `joinPred` and `Holder` admits under one label with three distinct declaration paths. A group does not bypass those checks; no group-position ordinal is read or derived. | Test (TC-226) |
 | FR-038-AC-146 | PLANNED/UNRUN (IR-1141). Boolean, Integer, integer-range and reference nodes retain their closed-shape checks inside or outside a labelled group. For a node whose closed shape permits `recursion_group`, adding a lone non-empty label to an otherwise valid acyclic node admits: the label constrains actual cycles only (FSpec FR-322; TC-946 K10). A cyclic component whose members do not share one label, or an invalid reference, refuses at its offending member under its independent rule. No stale ordinary key or label hash is compared. | Test (TC-226) |
 | FR-038-AC-147 | PLANNED/UNRUN (IR-1141). Every node carrying one shared non-empty group label participates in that group, including an off-cycle `Set<Int[0,1000]>` member. A valid off-cycle member admits with the producer-assigned path appropriate to its declared or anonymous status, independently of the shared label. A missing member named by an exact structural reference, a cyclic component whose members have unequal labels, malformed structural ordinal, duplicate ID, malformed body or unresolved reference refuses under its independent rule at the offending locus. A wrong exact target that names a type-incompatible member refuses under the body/type rule. A lone labelled acyclic node whose closed shape permits `recursion_group` admits because its label imposes no cycle constraint; a model declaration node remains subject to FSpec FR-322-AC-29. The former group-reference position and size refusals are withdrawn in place because no such wire carrier exists. | Test (TC-226) |
-| FR-038-AC-149 | PLANNED/UNRUN (IR-1141). Every group-member visit, reference resolution, body-term visit and owner join is charged before work under the reader limit, including owner-bearing and off-cycle members. An exact limit succeeds and one unit less returns `Incomplete` with work kind, limit, consumed and failing position. No member or group digest computation is charged. | Test (TC-226) |
+| FR-038-AC-149 | PLANNED/UNRUN (IR-1141). Every group-member visit, reference resolution, body-term visit and owner join is counted as one validation visit before its work under the reader's visit limit, including owner-bearing and off-cycle members. An exact limit succeeds and one unit less returns `Incomplete` with work kind, limit, the count reached and failing position. No member or group digest computation is counted. | Test (TC-226) |
 | FR-038-AC-150 | PLANNED/UNRUN (IR-1141). The reader validates every structural ID for shape and uniqueness, then joins owners and graph references in FSpec FR-322 order. Permuting otherwise valid group members retains their producer-assigned structural IDs and individual paths, shared label and exact in-group and outside references; the complete graph-array value changes, while admission holds. A duplicate ID, invalid shared label or cycle, wrong exact target that is type-incompatible, or unresolved structural reference refuses under its independent graph, label, body/type or reference rule. The former group-position update/refusal branch is withdrawn in place because no group-position carrier exists; no structural-key or label authentication stage is added. | Test (TC-226) |
 | FR-038-AC-151 | Implemented by IR-644 and verified by TC-048. Over the FSL-shaped recursive `List` record with an integer field and `next` encoded as `binding(next, aggregate([binding(optional, reference Option<List>)]))`, `structural.eq` over two `List` values admits with `leaves` empty, and the leaf derivation terminates through the option's `inner` edge at the record reentry. Replacing that integer field with a text field whose profile is selected admits exactly its text leaf followed by `["field:next", "inner", "recursion:0"]`; omission of that recursion leaf refuses `invalid_package`/`operation-law-missing` at `operation.leaves`. Adding a healthy text sibling after `next` retains its own leaf after the recursion leaf in declaration order, proving that the wrapper consumes exactly one field edge. A direct field `reference` to `Option<List>` also admits with the same `field:next`, `inner` path. | Test (TC-048) |
 | FR-038-AC-152 | PLANNED/UNRUN (IR-1141). Starting from a well-formed List comparison, replace only next by each authored malformed or mistyped aggregate. Flat body grammar admits the mutation, and the operation check refuses ill_typed/operator-ineligible at operation.leaves, without silently omitting next or reading a different member. | Test (TC-048) |
 | FR-038-AC-153 | A declared record, tuple and function each carries its source owner in the node and retains the complete package value; FSpec's two-owner packages for `Point` and recursive `List` admit with distinct `Point` ids, distinct `List` group labels and member ids, and equal builtin `Integer` and application-keyed `three` ids under the two owners. An undeclared model declaration and clause function each carries its model owner, while an anonymous type, `source_locus` node and application-keyed node carry no owner. | Test (TC-228) |
 | FR-038-AC-154 | Omitting a required node owner, inserting null, using the wrong owner kind, adding version to ModelOwner or placing an owner on an owner-free node refuses malformed_wire at the node that lacks a required owner or at the present owner, before identity validation. No missing owner is reconstructed from occurrences, source map or lock. A shipped complete package value is refused by AC-310 before any obsolete projection-owner comparison. | Test |
-| FR-038-AC-155 | PLANNED/UNRUN (IR-1141). After strict wire and graph-shape validation, a `SourceOwner` absent from `lock.sources` refuses `missing_declaration`/`missing-selection` at its node's `node_id`; a source-map region of its `declaration` occurrence naming another source pair refuses `invalid_package`/`invalid-value` at that source-map entry even when both pairs are lock-selected. A `ModelOwner` whose `identity` is unselected, whose `node` names no declaration, or whose `node` names the wrong kind refuses `missing_declaration`/`missing-selection` at its node's `node_id`, except a `model`/`tuple_value_type` or `model`/`variant_type` owner refusal, which is at `/owner`; the refusal occurs even if nothing reaches that node. A relationship cannot back `model`/`object_type`, an object type with `interfaceFeatures` cannot back `model`/`object_type`, an object type without `interfaceFeatures` cannot back `model`/`systems_interface`, and a field cannot back an operation clause. An operation member's clause and an object type's invariant pass. Two owner defects select the least structural node id. An owner-selection defect precedes a dependent dangling `semantic_type` or `dependencies` edge, while an independent graph-shape defect precedes the owner join. Each selected-document lookup charges one validation visit. No content-key stage participates in precedence. | Test (TC-228; FR-322-AC-169, FR-322-AC-170) |
+| FR-038-AC-155 | PLANNED/UNRUN (IR-1141). After strict wire and graph-shape validation, a `SourceOwner` absent from `lock.sources` refuses `missing_declaration`/`missing-selection` at its node's `node_id`; a source-map region of its `declaration` occurrence naming another source pair refuses `invalid_package`/`invalid-value` at that source-map entry even when both pairs are lock-selected. A `ModelOwner` whose `identity` is unselected, whose `node` names no declaration, or whose `node` names the wrong kind refuses `missing_declaration`/`missing-selection` at its node's `node_id`, except a `model`/`tuple_value_type` or `model`/`variant_type` owner refusal, which is at `/owner`; the refusal occurs even if nothing reaches that node. A relationship cannot back `model`/`object_type`, an object type with `interfaceFeatures` cannot back `model`/`object_type`, an object type without `interfaceFeatures` cannot back `model`/`systems_interface`, and a field cannot back an operation clause. An operation member's clause and an object type's invariant pass. Two owner defects select the least structural node id. An owner-selection defect precedes a dependent dangling `semantic_type` or `dependencies` edge, while an independent graph-shape defect precedes the owner join. Each selected-document lookup counts one validation visit. No content-key stage participates in precedence. | Test (TC-228; FR-322-AC-169, FR-322-AC-170) |
 | FR-038-AC-159 | For admitted `filament.op.integer.add`, `filament.op.integer.sub`, `filament.op.integer.mul` and `filament.op.integer.negate` applications whose every operand has finite bounds representable in `i128`, `scalar_application_operands` returns one entry per argument, in wire argument order, with ordinals `0..n-1`, typed identities and exact inclusive `i128` ranges; the unary operation returns one entry and the binary operations return two. Swapping two arguments swaps their entries and ordinals without sorting by child id. | Test (TC-048) |
 | FR-038-AC-160 | A reference to a `value`/`parameter` returns `GraphChild` carrying that parameter's node id and its admitted integer-range bounds; a reference to an application subterm returns `GraphChild` carrying that subterm's own node id and result range. Two distinct children of the same integer type remain distinct identities. An admitted graph literal reference carries the literal node id and singleton `(value, value)`, independent of a wider declared type bound. | Test (TC-048) |
 | FR-038-AC-161 | For an admitted inline integer literal argument of value `7`, the result carries `InlineLiteral` naming the application node id, the supplied occurrence key and that argument's ordinal, with range `(7, 7)`; another position or occurrence yields a distinct identity. No `CheckedNodeId` is fabricated for the inline term. | Test (TC-048) |
@@ -7492,10 +7463,10 @@ the minimum the read uses.
 | FR-038-AC-165 | PLANNED / UNRUN (IR-661). A selected, independently authored FCD-shaped document with a global `relationship` slot identity admits, while an owner-nested relationship, a foreign-package identity and a wrong-slot identity each refuse `invalid_model_binding`/`malformed-declaration`. Owner-nested fields, operations and operation parameters still admit; moving a field or operation into the global relationship slot refuses `invalid_model_binding`/`malformed-declaration`. | Test (TC-048) |
 | FR-038-AC-166 | PLANNED / UNRUN (IR-661). Changing only an authored role makes the old name refuse `missing_declaration`/`missing-name` and the new name resolve on the same selected relationship. Destination-type and multiplicity changes are observed through the admitted navigation result nodes of AC-170, not through an unspecified retention accessor. Omitting only `targetEnd.role` admits the document with only its forward named end. Removing `sourceEnd.role`, or setting either present role to null, empty or a non-string, refuses `invalid_model_binding`/`malformed-declaration`; no role is synthesized or checked against an inverse registry. | Test (TC-048) |
 | FR-038-AC-167 | PLANNED / UNRUN (IR-661). An unresolved `sourceEnd.type` or `targetEnd.type` refuses `missing_declaration`/`missing-name`; a type naming a relationship or another declaration of the wrong meaning refuses `invalid_model_binding`/`malformed-declaration`, independent of declaration order. A source end naming another owning type, a malformed end or multiplicity refuses `invalid_model_binding`/`malformed-declaration`; `lower > upper` alone refuses `invalid_model_binding`/`unpreserved-model-meaning`. Each declaration refusal keeps its typed code, cause and root-owner pointer. This criterion verifies refusal semantics only; private metadata retention is verified separately by the dedicated criteria under the declaration-refusal retention contract. | Test (TC-048) |
-| FR-038-AC-168 | PLANNED / UNRUN (IR-661). Repeating a relationship identity, including under two different owners, refuses `invalid_model_binding`/`conflicting-binding` at the root's `owner`. Two missing relationship identities are malformed declarations, not conflicting identities. A malformed role beats an unresolved end type and reversed multiplicity on that relationship; an unresolved end type beats reversed multiplicity. Referencing a node refused for identity or kind keeps its own refusal rather than reporting a missing end type. With other limits sufficient, the measured successful selection-stage work admits that stage; one below its cumulative charge threshold returns `incomplete` at `/semantic_graph/nodes/<i>/owner` with no admitted package. This is separate from AC-171's total-reader work limit. | Test (TC-048) |
+| FR-038-AC-168 | PLANNED / UNRUN (IR-661). Repeating a relationship identity, including under two different owners, refuses `invalid_model_binding`/`conflicting-binding` at the root's `owner`. Two missing relationship identities are malformed declarations, not conflicting identities. A malformed role beats an unresolved end type and reversed multiplicity on that relationship; an unresolved end type beats reversed multiplicity. Referencing a node refused for identity or kind keeps its own refusal rather than reporting a missing end type. With other limits sufficient, the measured successful selection-stage work admits that stage; one below its visit threshold returns `incomplete` at `/semantic_graph/nodes/<i>/owner` with no admitted package. This is separate from AC-171's total-reader work limit. | Test (TC-048) |
 | FR-038-AC-169 | PLANNED / UNRUN (IR-661). `relationship_end.declaration` names the selected relationship's `relation`/`relationship` graph node and resolves through its content-only `ModelOwner`, with an empty body; a valid source or target object node used as its declaration refuses `ill_typed`/`operator-ineligible` at `member.declaration` after owner recovery and before role lookup, without invalidating that object owner. Source role lookup yields the forward end and a present target role yields the inverse end, by exact role bytes rather than the terminal identity segment. An unknown role or absent inverse refuses `missing_declaration`/`missing-name` at the member's `name` before receiver, direction or result checks; two matching roles refuse `ambiguous_declaration`/`ambiguous-name`. A wrong-kind or missing relationship owner keeps the existing owner-join refusal, with no role fallback. | Test (TC-048) |
 | FR-038-AC-170 | PLANNED / UNRUN (IR-661). Forward and inverse navigation choose opposite receiver/destination endpoints and admit the canonical result nodes specified by FSpec FR-152 Navigation. The independently authored finite cases in TC-048 exercise Reference, Option, Set and Bag results; changing only destination type or bounds changes which result node admits. An inherited end admits on a subtype receiver with the same destination type; an unrelated object receiver refuses `ill_typed`/`operator-ineligible`. Wrong result or direction refuses `ill_typed`/`operator-ineligible` at the declared IR path. An eligible direction with an unbounded or ordered destination refuses `unsupported_construct`/`expression-form` at `member.name`, using the relationship-navigation-only variants named in AC-101. A named inverse on a source-to-target relationship refuses direction before unsupported destination multiplicity. | Test (TC-048) |
-| FR-038-AC-171 | PLANNED / UNRUN (IR-661). For `filament.op.model.navigate`, the new relationship-end checks follow the specified operation-step order, explicit calling-node locus and RFC 6901 paths: owner recovery and declaration-kind eligibility before roles; roles before receiver, direction, multiplicity and result comparison. A missing role combined with a wrong receiver, disallowed direction and wrong result reports `missing_declaration`/`missing-name` at `.../operation/member/name`; a valid role with wrong receiver reports at `.../body/arguments/0`; a mismatched result reports at `.../body/result_type`. A successful complete read admits at its measured exact total work limit. One less returns `incomplete` at the first unpayable charge in the existing stage order, without a partial package: operation validation precedes later graph-body reference-edge charges, so the pointer may be `.../body/arguments/0/target`, not the selection row. Selection-stage-minus-one has the separate selection-row oracle of AC-168. | Test (TC-048) |
+| FR-038-AC-171 | PLANNED / UNRUN (IR-661). For `filament.op.model.navigate`, the new relationship-end checks follow the specified operation-step order, explicit calling-node locus and RFC 6901 paths: owner recovery and declaration-kind eligibility before roles; roles before receiver, direction, multiplicity and result comparison. A missing role combined with a wrong receiver, disallowed direction and wrong result reports `missing_declaration`/`missing-name` at `.../operation/member/name`; a valid role with wrong receiver reports at `.../body/arguments/0`; a mismatched result reports at `.../body/result_type`. A successful complete read admits at its measured exact total work limit. One less returns `incomplete` at the first refused visit in the existing stage order, without a partial package: operation validation precedes later graph-body reference-edge visits, so the pointer may be `.../body/arguments/0/target`, not the selection row. Selection-stage-minus-one has the separate selection-row oracle of AC-168. | Test (TC-048) |
 | FR-038-AC-172 | PLANNED / UNRUN (IR-661). A homogeneous self-relationship with a resolved forward or inverse end and an eligible Reference or Option destination admits `filament.op.model.reaches` with two references conforming to its static endpoint owner and Boolean result, including subtype operands. An unrelated operand, heterogeneous destination or otherwise ineligible Set/Bag edge refuses `ill_typed`/`operator-ineligible` at its operand or member-name path. Missing role and object-node declaration produce AC-169's respective typed outcomes; a wrong result node refuses at `body.result_type`. No operand is treated as Reference to the relationship graph node. FR-038-AC-252 supersedes the otherwise-ineligible Set/Bag clause for `filament.op.model.reaches`. | Test (TC-048) |
 | FR-038-AC-173 | PLANNED / UNRUN (IR-661). Removing direction, category, composite or origin, setting each to null or a wrong type, using an unsupported direction/category value, or supplying a malformed common-schema origin branch refuses `invalid_model_binding`/`malformed-declaration` at the selection row before application resolution. Code/cause/pointer and check order remain unchanged. Schema-valid source and generated origins admit without a default direction. This criterion verifies origin validation and admission/refusal semantics only; private metadata retention is verified separately by the dedicated criteria under the declaration-refusal retention contract. | Test (TC-048) |
 | FR-038-AC-174 | IMPLEMENTED; final-head runtime/Clippy checks UNRUN, full gates pending (IR-663 identity retention). When FR-154 intake selects an offending declaration with a supplied string identity, the reader retains that exact FCD identity in the private refusal returned by `admit_selection`, including refused object-id spelling. Missing or non-string identity yields None; no graph node id, inferred owner, repaired string or separate artifact id supplies it. | Test (TC-048) |
@@ -7505,7 +7476,7 @@ the minimum the read uses.
 | FR-038-AC-178 | Implemented by `composite_application_operands`; verified by the TC-048 composite operand tests. A supported closed graph composite literal retains its own GraphChild id and Literal disposition with no introduced positions even under a wider type. A value subtree reading a parameter refuses UnsupportedOperand with enclosing ordinal and reason NonliteralGraphValue; an application subterm refuses reason ApplicationSubterm. Defensive inline integer and noninteger term cases refuse reasons InlineInteger and InlineNonInteger, without fabricated identity or value. No publicly admitted structural.eq or structural.ne integer-inline success is claimed: both owning catalog entries exclude Integer from structural_kind; future success requires an owning eligibility/value specification. | Test (TC-048) |
 | FR-038-AC-179 | Implemented by `composite_application_operands`; verified by the TC-048 composite operand tests. A record containing bounded Sequence of integer-range elements returns its exact field/collection/element paths, Node keys rooted at the operand, and both collection endpoints. Changing only one path's source type changes that descriptor. Bounds beyond i128/u64 retain canonical decimal text; unbounded integer/collection have explicit unbounded descriptors without guessed maxima. | Test (TC-048) |
 | FR-038-AC-180 | Implementation exists in `composite_application_operands`; the corrected 18-form code evidence is PLANNED/UNRUN (IR-491), and the prior 18-form public-admission claim does not discharge it. Tuple, direct Option and optional-presence record edges preserve the specified ordinals without wrapper segments; List with optional tail has Depth key [] and reentry [1,0]. Tree with two optional self-fields retains both [0,0] and [1,0] at Depth key []; shared nonrecursive siblings retain distinct paths without Depth. Boolean introduces no position. Enum retains ordered flag and exact preimage member order, including unordered Blue, Green, Red. Each of the eleven scalar and seven bounded-domain forms has its specified type-walk descriptor or absence, including one Whole at a `text_bounds` wrapper and a Node-keyed Whole without Population key for population-typed leaves. A public reader-admitted comparison over each of the fifteen non-IEEE forms returns its independently enumerated introduced-key set; isolated private type-walk unit controls over `float32`, `float64` and `float_rounding` return their tabled descriptors. Public structural comparisons reaching any of those three forms instead refuse `ill_typed`/`operator-ineligible` at `operation.leaves` under AC-231; no public accessor result is claimed for them. | Test (TC-048) |
-| FR-038-AC-181 | Implemented by `composite_application_operands`; verified by the TC-048 composite operand tests. The public IneligibleOperator assertion uses a reader-admitted `boolean.and` application outside eq/ne (AC-199). Every one of the twelve specified error variants exposes exactly its tabled payload and no partial result or panic. Unsupported union, malformed optional wrapper and unanchored cycle carry the actual enclosing ordinal/type locus. Zero and one below measured successful work refuse WorkLimit; that exact budget succeeds. Checked-index failure returns PositionOutOfRange with authentic available ordinal/type metadata. Equivalent package node order and lookup strategy leave logical consumed_work unchanged; an earlier operand refusal or exhausted charge beats a later defect. | Test (TC-048) |
+| FR-038-AC-181 | Implemented by `composite_application_operands`; verified by the TC-048 composite operand tests. The public IneligibleOperator assertion uses a reader-admitted `boolean.and` application outside eq/ne (AC-199). Every one of the thirteen specified error variants exposes exactly its tabled payload and no partial result or panic. Unsupported union, malformed optional wrapper and unanchored cycle carry the actual enclosing ordinal/type locus. Zero and one below the least sufficient visit limit refuse WorkLimit; that limit succeeds. The result holds its storage lease while it or a clone is held and releases it when the last handle drops; the least storage bound admits and one byte less returns `Stopped` with `Stop::Physical(WorkspaceLimit)` and nothing live; a cancelled `Bounds` returns `Stopped` with the original cancellation, never WorkLimit. Checked-index failure returns PositionOutOfRange with authentic available ordinal/type metadata. Equivalent package node order and lookup strategy leave the logical visit count unchanged; an earlier operand refusal or reached visit limit beats a later defect. | Test (TC-048) |
 | FR-038-AC-182 | Implemented by `composite_application_operands`; verified by the TC-048 composite operand tests. An external consumer calls the named public accessor and exhaustively matches all named output, descriptor, edge, key and error types using the specified fields without body JSON or a FSL model dependency. Repeated/clone calls yield equal content and unchanged package equality. API inspection finds no harness-bound inputs, coverage verdict or obligation encoder; structural.ne eligibility is verified separately by AC-197 through AC-201. | Test, Inspection (TC-048) |
 | FR-038-AC-185 | PLANNED/UNRUN (IR-1141). `CheckedPackageRefusal` retains its typed code, cause, pointer and authentic structural node locus where applicable, but exposes no `expected_node_id()` computation from a content preimage. Every refusal constructor and public forwarder preserves those fields. A malformed wire or pre-graph refusal invents no node locus; Display and serialized forms disclose no fabricated id. | Test, Inspection (TC-048) |
 | FR-038-AC-186 | IMPLEMENTED; final-head runtime/Clippy checks UNRUN, full gates pending (IR-663 source origin). Given a located refusal with a valid FCD Source origin, the reader returns its exact typed source member values and optional-member presence at the private intake boundary, including all four end-coordinate presence combinations and the existing admitted 2^53 boundary. Retention adds no paired-end or span-order constraint. | Test (TC-048) |
@@ -7514,7 +7485,7 @@ the minimum the read uses.
 | FR-038-AC-189 | IMPLEMENTED; final-head runtime/Clippy checks UNRUN, full gates pending (IR-663 origin absence). Given a located refusal with missing or malformed origin, the reader returns None for origin while independently retaining any available declaration identity. Both-branch, partial-branch, unknown-member and invalid-member cases cannot yield a salvaged branch or default origin. | Test (TC-048) |
 | FR-038-AC-190 | IMPLEMENTED; final-head runtime/Clippy checks UNRUN, full gates pending (IR-663 same-identity type-group refinement). For every same-identity type group as defined above, including malformed-declaration and conflicting-binding refusals, the reader retains its common supplied identity and retains origin only if every candidate has a valid origin and all typed values and optional-member presence agree. Any missing, malformed or different valid candidate origin yields None. Candidate permutation cannot select a winner. This IR-local ambiguity refinement does not apply type-group consensus to a sequential relationship refusal. | Test (TC-048) |
 | FR-038-AC-191 | IMPLEMENTED; final-head runtime/Clippy checks UNRUN, full gates pending (IR-663 refusal precedence). Retaining metadata does not change the existing first code, cause or selection-row member in node/table/member-path order. Combining declaration defects preserves that exact first refusal; distinct Limit and InexactNumber alternatives retain their current payloads and precedence. | Test (TC-048) |
-| FR-038-AC-192 | IMPLEMENTED; final-head runtime/Clippy checks UNRUN, full gates pending (IR-663 bounded retention). Retained metadata is acquired and released within the existing bounded document/read/work accounting, without a second parse, raised ceiling or unbounded diagnostic collection. Exact sufficient work succeeds; the first unpayable charge preserves the existing incomplete result and no partial package. | Test (TC-048) |
+| FR-038-AC-192 | IMPLEMENTED; final-head runtime/Clippy checks UNRUN, full gates pending (IR-663 bounded retention). Retained metadata is acquired and released within the existing bounded document and read limits and the read's storage owner, without a second parse, raised ceiling or unbounded diagnostic collection. Exact sufficient visits succeed; the first refused visit preserves the existing incomplete result and no partial package. | Test (TC-048) |
 | FR-038-AC-193 | IMPLEMENTED; source Inspection completed (IR-663 public boundary exclusion). Inspection of the IR-owned model-intake conversion confirms that it projects code, primary location path and cause to ValidationFailure's code/path/cause and adds no declaration metadata field to CheckedPackageRefusal or the IR-owned dispatch result. Unrelated graph-node locus, contract-version and document-pointer behavior remains intact. | Inspection (TC-048) |
 | FR-038-AC-194 | IMPLEMENTED; source Inspection completed (IR-663 production ownership). Inspection passes only when full typed-origin equality determines production group-origin retention, metadata is owned by SelectionRefusal through SelectionFailure::Refused after admit_selection releases the document, and that owner is released by the end of the existing SelectionFailure::Refused(refused) mapping arm to ValidationFailure in checked_package/v2/mod.rs. Explicit teardown or ordinary scoped-owner destruction passes; a field read affecting neither origin retention nor ownership transfer, a read solely to silence lint, a blanket dead_code allowance or a new observer/public API fails. | Inspection (TC-048) |
 | FR-038-AC-195 | The repository lint gate runs both Clippy lanes with warnings denied: workspace all-targets and the model consumer with test-only fault injection disabled. CI invokes that same gate. A compiler failure fails the gate; a suppression or fake observer does not satisfy it. | Analysis (`make lint`) |
@@ -7522,8 +7493,8 @@ the minimum the read uses.
 | FR-038-AC-197 | Implemented (IR-690) by `composite_application_operands`; TC-048 checks an admitted structural.ne application over supported parameter and closed graph-value operands, its actual application, selected authentic occurrence and positional child entries, and exact ordered identities when arguments are swapped or repeated. | Test (TC-048) |
 | FR-038-AC-198 | Implemented (IR-690); TC-048 compares independently admitted structural.eq and structural.ne operand projections with the same authored type/child structures, including canonical bounds, optional/reentry paths, enum order and closed-literal disposition. The shared projection introduces no complement, drawn maximum or altered domain. | Test (TC-048) |
 | FR-038-AC-199 | Implemented (IR-690); TC-048 checks MissingOccurrence with the supplied application and occurrence, exact refusal variants and ordinal/type-node payloads for unsupported inline/subterm and union operands, and a reader-admitted `boolean.and` IneligibleOperator target. Crate-internal admitted-then-mutated Ne probes check malformed domains, nonstructural operands and first-defect order; these defensive probes are not reader-admission evidence. | Test (TC-048) |
-| FR-038-AC-200 | Implemented (IR-690); TC-048 independently counts the shared logical-work charges and checks exact-limit success, one-less and zero WorkLimit payloads, equal eq/ne work, and equal work after reversing admitted graph-node order. | Test (TC-048) |
-| FR-038-AC-201 | Implemented (IR-690); source inspection finds one shared retained-index/family/catalog/reference-resolution and domain-projection owner for eq/ne, with the existing public signature/types and scalar/admission boundaries unchanged; no per-call uncharged index, second traversal owner, depth ceiling, encoder or new dependency was introduced. | Inspection (TC-048) |
+| FR-038-AC-200 | Implemented (IR-690); TC-048 independently counts the shared logical visits and checks exact-limit success, one-less and zero WorkLimit payloads, equal eq/ne work, and equal work after reversing admitted graph-node order. | Test (TC-048) |
+| FR-038-AC-201 | Implemented (IR-690); source inspection finds one shared retained-index/family/catalog/reference-resolution and domain-projection owner for eq/ne, with the existing public signature/types and scalar/admission boundaries unchanged; no per-call unbounded index, second traversal owner, depth ceiling, encoder or new dependency was introduced. | Inspection (TC-048) |
 | FR-038-AC-202 | Implemented (IR-703); tagged local controls exist. For an admitted invariant, precondition or postcondition clause with an authentic claim occurrence and a direct condition reference to a binary integer.eq/ne/lt/le/gt/ge application, the typed accessor returns the actual clause id, claim, kind, comparison id and closed operator; the comparison id alone supplies no observation. | Test (TC-445) |
 | FR-038-AC-203 | Implemented (IR-703); tagged local controls exist. For two eligible reads, the accessor returns exactly ordinals 0 and 1 in authored order, preserving distinct StateField or OperationInput provenance and exact child identities; reversing arguments reverses entries without sorting or deduplication. CG maps only typed StateField to State and OperationInput to Input for its FR-008 census; no name-based V1 kind inference occurs. | Test (TC-445) |
 | FR-038-AC-204 | Implemented (IR-703); the tagged FSL producer-origin case runs only under the named conformance gate. For a fresh FSL-produced and IR-admitted ConfigVersion postcondition `self.versionNumber = pre(self.versionNumber)`, the shared record.project id appears in both entries, the direct path is Post and the state.pre path is Pre. Synthetic hand-built topology is separately labelled and cannot discharge this producer-origin assertion. | Test (TC-445) |
@@ -7546,18 +7517,18 @@ the minimum the read uses.
 | FR-038-AC-214 | CODE-GATED (IR-575; isolated 2026-10-10 measurement passed, final repo gates pending). The production `CheckedPackageV2::read` path decodes the closed wire into the typed package from the shared reader's document without constructing any `serde_json::Value` or allocating a second full-document canonical byte buffer; JSON payloads inside the typed wire are `CheckedJson` handles into the one retained payload document (FR-038-AC-649). Source inspection and the real-reader adverse corpus confirm unchanged duplicate-member, noncanonical-byte, unknown-member and first-refusal code/pointer outcomes (with the shared reader's first-fault order of FR-038-AC-509 among byte-stream faults), unchanged identity and source-map content, and the same public typed result. In three fresh Linux x86_64 reader processes built with the repository's debug `cargo test --locked --test` profile and Rust's default System allocator, using this repository's canonical 100000-reference-chain fixture prebuilt by a separate generator process, `CheckedPackageV2::read` admits the full package under nonbinding limits and uses at most 1.50 GiB (1572864 KiB) additional peak resident memory during the call. Each reader loads input bytes and prepares evidence before recording baseline VmRSS and VmHWM. A run whose pre-read VmHWM differs from pre-read VmRSS is invalid setup and must be recorded and retried in a fresh process, never counted as passing. For each valid run, sample VmRSS during `read`, record VmHWM immediately after return while retaining the admitted package, and compute additional peak as `max(sampled peak VmRSS, post-read VmHWM) - pre-read VmRSS`. Fixture generation, lowering and runtime startup lie outside the interval. Every valid run records input size, admitted node count, baseline/peak/post RSS and HWM, elapsed read time, compiler version, allocator and platform; an over-ceiling run fails. The existing AC-117 admission and stack obligations remain. | Test, Inspection (TC-048) |
 | FR-038-AC-217 | A selected dependency with no package supplied refuses `missing_import`/`missing-selection` at its lock entry. A supplied package whose `name` matches the selected identity admits if otherwise valid. Two unequal packages supplied under one identity through a diamond refuse `invalid_package`/`conflicting-definition` with both dependency paths; equal complete JSON packages admit. | Test (TC-048) |
 | FR-038-AC-218 | `CheckedPackageRefusal` exposes no expected/actual digest pair. Each missing selection, conflicting definition, malformed wire, noncanonical wire, model binding and graph failure retains its typed code, cause and exact pointer; no `stale_dependency`, `content-mismatch` or `digest_domain_mismatch` code/cause is emitted. | Test (TC-048) |
-| FR-038-AC-224 | PLANNED/UNRUN (IR-490). A private operation-stage meter probe over an alias or non-population bounded-domain chain of N distinct forwarding nodes charges exactly N structural-resolution units on its first successful lookup, zero on another lookup of the same head or an already resolved suffix within that application's operation validation, and N again for the same chain in a second application. The terminal type adds zero forwarding units; the first lookup's exact limit succeeds and a limit one below returns typed Work before the failed forwarding node's `semantic_type` is read. For a 300-field record naming different entries of one 300-alias chain, measure total operation work W under a nonbinding limit: W reaches the ordinary `operation-law-missing` decision and W-1 returns typed Work when the required leaves are missing; this case measures the count pass only. In a separate version with every derived leaf and its selected law supplied, both leaf passes execute and the application admits at its measured total work limit W; W-1 returns typed Work. Across those two passes each of the 300 structural forwarding nodes charges once, while leaf-visit and `text_profile` pin charges remain independent and repeated pin lookups retain their separate first-visit charge rule. For each of `union_arms`, `inner:0`, `result_inner`, and a leaf edge, an otherwise valid operation whose remaining work limit is exhausted by structural forwarding returns the reader's `incomplete`/`work` at that operation, with no `ill_typed`/`operator-ineligible`, skipped constraint, or unchecked leaf. | Test (TC-048) |
+| FR-038-AC-224 | PLANNED/UNRUN (IR-490). A private operation-stage visit-count probe over an alias or non-population bounded-domain chain of N distinct forwarding nodes counts exactly N structural-resolution visits on its first successful lookup, zero on another lookup of the same head or an already resolved suffix within that application's operation validation, and N again for the same chain in a second application. The terminal type adds zero forwarding visits; the first lookup's exact limit succeeds and a limit one below returns typed Work before the failed forwarding node's `semantic_type` is read. For a 300-field record naming different entries of one 300-alias chain, measure the total operation visit count W under a nonbinding limit: W reaches the ordinary `operation-law-missing` decision and W-1 returns typed Work when the required leaves are missing; this case measures the count pass only. In a separate version with every derived leaf and its selected law supplied, both leaf passes execute and the application admits at its measured total work limit W; W-1 returns typed Work. Across those two passes each of the 300 structural forwarding nodes counts once, while leaf visits and `text_profile` pin visits remain independent and repeated pin lookups retain their separate first-visit rule. For each of `union_arms`, `inner:0`, `result_inner`, and a leaf edge, an otherwise valid operation whose remaining work limit is reached by structural forwarding returns the reader's `incomplete`/`work` at that operation, with no `ill_typed`/`operator-ineligible`, skipped constraint, or unchecked leaf. | Test (TC-048) |
 | FR-038-AC-225 | The production reader admits the authoritative FSpec `positive-union-nodes.json` with both payload-bearing and nullary union-value bodies. It preserves each structural `{package,path,ordinal}` id and exact aggregate body. Ordinary applications, application-free record values and tuple values remain distinct forms; a private helper result alone cannot pass this admission control. | Test (TC-048) |
 | FR-038-AC-226 | For each authentic FSpec union value, a duplicate structural node id refuses `invalid_semantic_graph` at the later node, an unresolved body reference refuses at its reference, and an invalid union case or payload refuses at the union body. The untampered package admits. No stale-key or expected-key accessor is involved. | Test (TC-048) |
 | FR-038-AC-227 | A reader-admissible recursion group containing a union value and a nonapplication node retains each member's producer-assigned structural ID and shared non-empty label, and resolves in-group and outside references by exact structural target IDs. A duplicate member ID, malformed structural ordinal, invalid cycle label or unresolved reference refuses under its typed graph or wire rule before union-body interpretation. The former group-position refusal branch is withdrawn in place. Reader work and whole-package byte limits remain in force. | Test (TC-048; FSpec TC-940, FR-322-AC-144, FR-322-AC-272 through FR-322-AC-274) |
 | FR-038-AC-228 | PLANNED/UNRUN (IR-491). Through `CheckedPackageV2::read`, otherwise valid `structural.eq` and `structural.ne` packages whose first operand is, separately, a reference to a structural value, a reference directly to its type node, a reference to an expression node with an application at its body root whose `result_type` equals that node's `semantic_type`, or an option-typed `none` literal, each derive the leaves of the selected declared type. An all-integer record admits with `leaves: []`, and a record with one pinned text field admits with exactly that field's selected-law and mode leaf, while removing the required leaf refuses `invalid_package`/`operation-law-missing` at `operation.leaves`. Replacing the first operand's reference with an inline `application` refuses `malformed_wire` at `arguments/0` before leaf checking. Each package's operand and result identities are independently re-derived; changing a declared type does not silently retain the original comparison. | Test (TC-048) |
-| FR-038-AC-229 | PLANNED/UNRUN (IR-491). For `structural.eq`, `structural.ne` and `collection.contains`, a first operand replaced with a `binding`, `aggregate`, `frame` or `abstraction_relation` never admits by skipping type resolution: after any earlier applicable grammar/reference check, it refuses `ill_typed`/`operator-ineligible` at `arguments/0` if it reaches the operand-family check. A `dependency_reference` in that position is refused by the earlier dependency-reference placement check. Separately, a first operand whose family fits but whose required compared or `inner:0` type names no node is refused by join stage 4 (FR-038-AC-582) as `invalid_semantic_graph` with no cause at the `dependencies` entry that names it, with `leaves` empty or nonempty, before this check runs; every type node that is present resolves through its `semantic_type`, so no public-read package reaches an unresolved type at `operation.leaves` and the former `ill_typed`/`operator-ineligible` refusal there has no test (stated reason: stage 4 makes the branch unreachable, not weakened); exhausted structural-resolution work remains `incomplete`/`work`. | Test (TC-048) |
-| FR-038-AC-230 | PLANNED/UNRUN (IR-491). For every catalogued `result_inner` identity (`collection.set`, `.bag`, `.ordered_set`, `.map`, `.flat_map`, `.flatten`, `.convert`), a result of `set`, `bag` or `ordered_set` over pinned text admits exactly the selected element-type leaf at the empty path and refuses an omitted one as `operation-law-missing` at `operation.leaves`; where the catalogued result form permits a valid `sequence` result over that text, it admits with `leaves: []` and refuses one supplied leaf as `operation-law-mismatch` at `operation.leaves/0`. A set-like result whose required element type names no node is refused by join stage 4 (FR-038-AC-582) as `invalid_semantic_graph` with no cause at the `dependencies` entry that names it, rather than admitting either leaf list (the former `ill_typed`/`operator-ineligible` refusal at `operation.leaves` is unreachable for the same reason as FR-038-AC-229); exhausted structural-resolution work remains typed Work. Each positive control admits through the public reader with current catalog and lock selections. | Test (TC-048) |
+| FR-038-AC-229 | PLANNED/UNRUN (IR-491). For `structural.eq`, `structural.ne` and `collection.contains`, a first operand replaced with a `binding`, `aggregate`, `frame` or `abstraction_relation` never admits by skipping type resolution: after any earlier applicable grammar/reference check, it refuses `ill_typed`/`operator-ineligible` at `arguments/0` if it reaches the operand-family check. A `dependency_reference` in that position is refused by the earlier dependency-reference placement check. Separately, a first operand whose family fits but whose required compared or `inner:0` type names no node is refused by join stage 4 (FR-038-AC-582) as `invalid_semantic_graph` with no cause at the `dependencies` entry that names it, with `leaves` empty or nonempty, before this check runs; every type node that is present resolves through its `semantic_type`, so no public-read package reaches an unresolved type at `operation.leaves` and the former `ill_typed`/`operator-ineligible` refusal there has no test (stated reason: stage 4 makes the branch unreachable, not weakened); reaching the visit limit during structural resolution remains `incomplete`/`work`. | Test (TC-048) |
+| FR-038-AC-230 | PLANNED/UNRUN (IR-491). For every catalogued `result_inner` identity (`collection.set`, `.bag`, `.ordered_set`, `.map`, `.flat_map`, `.flatten`, `.convert`), a result of `set`, `bag` or `ordered_set` over pinned text admits exactly the selected element-type leaf at the empty path and refuses an omitted one as `operation-law-missing` at `operation.leaves`; where the catalogued result form permits a valid `sequence` result over that text, it admits with `leaves: []` and refuses one supplied leaf as `operation-law-mismatch` at `operation.leaves/0`. A set-like result whose required element type names no node is refused by join stage 4 (FR-038-AC-582) as `invalid_semantic_graph` with no cause at the `dependencies` entry that names it, rather than admitting either leaf list (the former `ill_typed`/`operator-ineligible` refusal at `operation.leaves` is unreachable for the same reason as FR-038-AC-229); reaching the visit limit during structural resolution remains typed Work. Each positive control admits through the public reader with current catalog and lock selections. | Test (TC-048) |
 | FR-038-AC-231 | PLANNED/UNRUN (IR-491). An otherwise valid `structural.eq` or `structural.ne` over a record, tuple, option or sequence whose selected compared type reaches Float32 or Float64 at any depth, and `collection.contains` over a sequence whose element type does, each refuse `ill_typed`/`operator-ineligible` at `operation.leaves` with `leaves: []` and with a supplied text leaf; changing only that nested IEEE type to an integer type and re-deriving identities admits with its exact empty leaf list. A valid `collection.flatten` result of `sequence<Float32>` or `sequence<Float64>` admits with no leaves because `result_inner` selects no compared type for a sequence result. A `set`, `bag` or `ordered_set` of an IEEE-bearing element is not a positive control: its element type is ineligible under FSpec FR-144. Each adverse comparison is first independently shown to pass strict wire, graph and identity admission without the comparison, so an earlier malformed package cannot satisfy the refusal. | Test (TC-048) |
 | FR-038-AC-232 | Implemented (IR-1003). A fresh FSL FR-093 checked and emitted `record Point { x: Int[0,9]; }` value `Point { x: 3 }` is admitted by the public V2 reader; its `record_value` binding references a `numeric.narrow` conversion whose sole argument references the canonical Integer literal `3`, and whose member declaration, result type and semantic type name the same `Int[0,9]` range. In an admitted structural.eq or structural.ne over that value, `composite_application_operands` returns the original record GraphChild and semantic type with Literal domain and no introduced positions. At the private post-admission seam, an equivalent graph with canonical integer literal and range endpoints beyond i128 has the same result; no copied or narrowed value is returned. | Test (TC-048) |
 | FR-038-AC-233 | Implemented (IR-1003). In crate-internal admitted-then-mutated controls, altering only the narrow node's operator, laws, leaves, mode, member kind/declaration, result type, semantic type or argument count/term; the range's presence, Integer base, endpoint binding/literal shape, endpoint literal type, endpoint grammar/order; or the operand literal's value kind, declared/semantic type or canonical spelling returns `MalformedDomain` with the enclosing ordinal and first valid type locus specified above. For both positive and negative ranges beyond i128, a canonical literal one below min or one above max returns `MalformedDomain` at the actual range node, with no rounded, clamped or partial Literal result; min and max themselves succeed. The negative controls use explicitly authored signed decimal strings on both sides of each bound, so a positive-only or lexicographic comparator fails. | Test (TC-048) |
 | FR-038-AC-234 | Implemented (IR-1003). A narrow whose argument reaches a parameter, another application including a second narrow, or a value cycle returns `UnsupportedOperand`/`NonliteralGraphValue` at the first offending node with the enclosing ordinal; an unrelated application remains refused. A direct parameter operand retains its Parameter projection. Existing closed tuple, Option, collection and enum-value descendants remain accepted by their value-form paths, and a narrow integer field inside a supported composite receives only the stated narrow exception. Reader admission and first-refusal outcomes for the unchanged packages are identical before and after the accessor change. | Test (TC-048) |
-| FR-038-AC-235 | Test controls implemented (IR-1003); qualified Inspection remains planned until IR-1006 lands. Independently count the exact logical graph, term/member, examined-endpoint-byte and examined-literal-byte charges for a small admitted narrow-record fixture. Its measured successful work limit succeeds; one less and zero return `WorkLimit` with the first attempted cumulative charge and no partial operands. At the private seam, a range with long canonical endpoints charges every endpoint byte once per logical visit before comparison even when its first sign or digit decides the order: the independently counted exact limit succeeds, and one less returns `WorkLimit`. A budget exhausted immediately before a malformed wrapper, out-of-range literal or later operand defect returns `WorkLimit` first. Reordering admitted graph nodes leaves the result and consumed work equal. No public accessor type, scalar eligibility, reader admission rule, second domain owner or fixed-width decimal conversion is introduced. | Test (TC-048), Inspection |
+| FR-038-AC-235 | Independently count the discrete graph and term/member visits for a representative narrow-record fixture. The configured stage visit limit refuses at the first denied visit. Endpoint and literal comparison use the caller Bounds and cancellation, including long canonical endpoints. Malformed and out-of-domain inputs retain their established semantic refusal and first locus. No partial operands are returned on any stop. | Test (TC-048), Inspection |
 | FR-038-AC-236 | IMPLEMENTED (IR-777). A selected Semantic IR model declaration of a nonempty variant type, with a self-typed declaration node and exact model owner, is admitted through `CheckedPackageV2::read`. Its declared type is accepted as a field, parameter and result type, including under an optional or bounded sequence field. Changing the owner to an absent or different declaration refuses at the declaration node's `/semantic_graph/nodes/<i>/owner` with `missing_declaration`/`missing-selection`. | Test (TC-048) |
 | FR-038-AC-237 | IMPLEMENTED (IR-777). A value typed by the selected variant accepts an `enum_value` whose `case` is an exact selected UTF-8 case name, including a name with a space, digit prefix or non-ASCII character. Distinct case names or variant declarations have distinct authored structural value paths, and `enum.eq` and `enum.ne` admit otherwise valid operands of the same variant type. `enum.lt` refuses that unordered variant at the first ineligible argument; `structural.eq` over two such values refuses `ill_typed`/`operator-ineligible` at the application node (`/semantic_graph/nodes/36` in the published TW-24 vector). | Test (TC-048) |
 | FR-038-AC-238 | An empty selected case declaration refuses `invalid_model_binding`/`malformed-declaration` at the selected model row; an `enum_value` naming an absent case refuses `invalid_semantic_graph` at the value node. A supplied document with a different case set is read and checked under the same selected identity; ordinary scalar enum values keep their identifier-only case rule. | Test (TC-048) |
@@ -7584,7 +7555,7 @@ the minimum the read uses.
 | FR-038-AC-263 | Implemented (IR-851); V2 wire amendment planned (IR-1141). For admitted reaches applications over a destination end of `{0,3}` unique, `{0,3}` not unique, `{2,3}`, `{0,1}` and `{1,1}`, `relationship_end` returns exactly that `lower`, `upper` and `unique` with `ordered` false and `upper` `Some`, and for a destination end that omits its role it returns `role` `None`; an `unbounded` or `ordered` destination end is refused at admission by FR-038-AC-255, so no application exists to be read. For an admitted application whose operand 1 is a subtype of the receiver endpoint type, `destination_type` remains the producer-supplied id from the member, not the subtype operand's id; the result is `Ok` even when the graph holds no node with that destination id. A present destination node is also admitted and the id returned verbatim (FSpec FR-322-AC-270). | Test (TC-048) |
 | FR-038-AC-264 | For admitted `filament.op.model.navigate` applications naming each role of the bidirectional self-relationship in AC-262, `relationship_end` returns the opposite end's role, bounds, ordering and uniqueness with the corresponding direction, application id, relationship id and supplied `destination_type`. For resolved navigation and reachability ids, `relationship_end_flags` returns the same direction and destination uniqueness without allocating. A raw operand slot refuses `UnknownNode` on this flags accessor without building a slot view. An absent id refuses `UnknownNode`. An application of `filament.op.integer.add`, a relationship declaration node, an object type's declaration node, a field-read node and a `value`/`literal` node each refuse `NotReachesApplication`. Every refusal returns only the typed error and no partial end. | Test (TC-048) |
 | FR-038-AC-265 | For admitted navigation and reachability, removing the retained relationship after admission makes `relationship_end` refuse `UnresolvedEnd` without a partial end. The same error applies when a crate-internal mutation of an admitted reaches application removes its `operation.member`, changes its `kind`, replaces its `declaration` with a non-node-id value or an unresolved relationship, or sets its `name` to a non-text value or text matching neither or both roles. Reader-visible defects are still refused at admission. | Test (TC-048) |
-| FR-038-AC-266 | Implemented (IR-851). When `relationship_end` is called twice on an admitted reaches application and on a clone of the admitted package, the results are equal, the package equals its pre-call self, the accessor charges no work, and every package of FR-038-AC-252 through FR-038-AC-257 yields its pre-change admission or refusal outcome at the same pointer and the same refusal order. | Test (TC-048) |
+| FR-038-AC-266 | Implemented (IR-851). When `relationship_end` is called twice on an admitted reaches application and on a clone of the admitted package, the results are equal, the package equals its pre-call self, the accessor counts no visit and reserves no storage, and every package of FR-038-AC-252 through FR-038-AC-257 yields its pre-change admission or refusal outcome at the same pointer and the same refusal order. | Test (TC-048) |
 | FR-038-AC-267 | Implemented (IR-851). An external Rust API fixture calls `relationship_end` with `&CheckedNodeId`, exhaustively matches `CheckedRelationshipEndError` without a wildcard arm and constructs `CheckedRelationshipEnd` field by field with exactly the nine fields of the table, so a tenth public field or a `serde_json::Value`, `CheckedMemberType` or population member fails to compile. The FR-019 Public items row for the two new types is added by the code change that exports them, not by this specification change. | Test (TC-048) |
 | FR-038-AC-268 | Implemented (IR-851). `model_object_fields` over the object type named by a relationship returns the same fields as before this change and no relationship end, and no `selected_population` item is `pub use`d at the model crate root or re-exported from the `filament-contract-ir` root (FR-053-AC-5); `selected_population` stays reachable only by its module path. | Test (TC-048) |
 | FR-038-AC-269 | Implemented bounded selector path (IR-852); the role-end comparand correction is PLANNED/UNRUN (IR-1249), and the corrected admitted-unbounded and exact-decimal projection are PLANNED/UNRUN (IR-1141). For an admitted `filament.op.model.reaches` application whose `operation.member.population` names a `bounded_domain`/`model_population` node over the selected relationship role end's declared type, with `max` 3 and two `Type` occurrences at ordinals 1 and 4, `reaches_population` returns `Ok(Some(selector))` with the package's exact name, the member's structural node ID and the `Type` occurrence at ordinal 1. `select_population(Admitted)` returns `Finite` with canonical decimal maximum "3", minimum zero, selected object type and authentic source regions. For an otherwise equivalent admitted node without `max`, the same selector carries its exact binding and occurrence and `select_population(Admitted)` returns `AdmittedUnbounded` with the same identity and provenance fields and no finite extent (FSpec FR-322-AC-74). All expected values derive from independently authored input, not from the accessor. | Test (TC-048) |
@@ -7595,7 +7566,7 @@ the minimum the read uses.
 | FR-038-AC-274 | Existing wrong-type refusal implemented (IR-852); the role-end comparand correction is PLANNED/UNRUN (IR-1249). A reaches application whose `operation.member.population` names a `model_population` node over an object type other than the declared type of the selected relationship end role, including a subtype of that type, is refused by the reader with `ill_typed`/`operator-ineligible` at the member's `population` pointer, and one over exactly that role end type is admitted. When the selected role end type is `Order` and the producer-supplied `destination_type` is the structural id of `Shipment`, a `Set<Reference<Order>>` population admits; a population over another declared model type refuses at that pointer. Changing only `destination_type` between schema-valid structural ids does not change the population check or its result. | Test (TC-048) |
 | FR-038-AC-275 | Implemented (IR-852). A `filament.op.model.navigate` application whose `operation.member` carries a `population` key that names a node id its `dependencies` list, whatever the node is (an integer-range node or a valid population node), is refused by the reader with `ill_typed`/`operator-ineligible` at the member's `population` pointer, at the operation stage; a listed id that names no node is refused earlier by join stage 4 (`invalid_semantic_graph`, no cause, at its `dependencies` entry, FR-038-AC-582); the same application whose `dependencies` omit the id is refused earlier by the dependency join (`invalid_semantic_graph`, no cause). An application of an operation other than `navigate` or `reaches` keeps its present outcome for a `population` key: `type_argument`, `temporal_interval`, `fairness` and `state_clause` members refuse as today and `position` and `element` members, and the `field` member of an operation other than `reaches_field`, admit it unread. | Test (TC-048) |
 | FR-038-AC-276 | Implemented (IR-852). A reaches, navigate or reaches_field application whose `operation.member.population` is a node id is admitted by the dependency join only when its `dependencies` hold that id in the unique, structurally ascending list; a package that omits that id, and a package that lists a population id no reaches, navigate or reaches_field application names, are each refused at the structural stage with `invalid_semantic_graph` and no cause, and a reaches application without the key keeps the dependency list it has today. | Test (TC-048) |
-| FR-038-AC-277 | Implemented (IR-852). When `reaches_population` is called twice on an admitted reaches application and on a clone of the admitted package, the results are equal, the package equals its pre-call self and no work is charged; every package of FR-038-AC-252 through FR-038-AC-257 and FR-038-AC-262 through FR-038-AC-268 that carries no `population` key yields its pre-change admission or refusal outcome at the same pointer. | Test (TC-048) |
+| FR-038-AC-277 | Implemented (IR-852). When `reaches_population` is called twice on an admitted reaches application and on a clone of the admitted package, the results are equal, the package equals its pre-call self and no visit is counted or storage reserved; every package of FR-038-AC-252 through FR-038-AC-257 and FR-038-AC-262 through FR-038-AC-268 that carries no `population` key yields its pre-change admission or refusal outcome at the same pointer. | Test (TC-048) |
 | FR-038-AC-278 | Implemented (IR-852). An external Rust API fixture calls `reaches_population` with `&CheckedNodeId`, binds the result as `Result<Option<CheckedSelectedPopulationSelector>, CheckedReachesPopulationError>` and exhaustively matches `CheckedReachesPopulationError` without a wildcard arm, so a fourth variant fails to compile; no `selected_population` item is `pub use`d at the model crate root or re-exported from the `filament-contract-ir` root (FR-053-AC-5). The FR-019 Public items row for the new error type is added by the code change that exports it, not by this specification change. | Test (TC-048) |
 | FR-038-AC-279 | PLANNED/UNRUN (IR-1141 derived-shape and projection correction and IR-1249 role-end comparand; IR-852's earlier bounded-path evidence remains historical). Under FSpec FR-322 "Derived type forms and forwarding" and FR-322-AC-74, a reaches application linked to a `model_population` over the selected relationship role end's declared type with empty aggregate body and no `max` admits; `reaches_population` returns its exact selector and `select_population(Admitted)` returns `AdmittedUnbounded` retaining package name, selected binding, `Type` occurrence, object type and authentic source regions, with no finite extent. A single integer-literal `max` of 0 or 3 admits and projects `Finite` with exact canonical decimal maximum text and minimum zero; a canonical decimal-string `max` above `u64::MAX` also admits and projects unchanged. A negative or non-integer `max`, a second body member, or a wrong semantic target refuses `invalid_package`/`invalid-derived-shape` at the population node's `node_id` (`RM-POP-MAX`); an invalid non-binding body term retains its earlier graph-term refusal, and a noncanonical JSON number retains `noncanonical_wire` before semantic checks. Neither the reader nor the public projection invents a `u64` maximum cap. | Test (TC-048) |
 | FR-038-AC-280 | Implemented (IR-852). A reaches application with an invalid `population` (a listed node id of the graph that is not a population node) and an earlier defect in `check_relationship_member` (an operand 1 that does not conform to the receiver end) is refused for the operand at its `arguments` pointer, not at `population`; a reaches application that carries a mode or a leaf is refused by the identity stage (`operation-mode-mismatch` for the mode, a law mismatch for the leaf) whatever its `population` when the `population` is a node id of the graph listed in the application's `dependencies`, because the catalog gives `filament.op.model.reaches` neither; an invalid `population` id missing from `dependencies` is refused earlier by the dependency join (`invalid_semantic_graph`, no cause), which runs before the identity stage. | Test (TC-048) |
@@ -7617,14 +7588,14 @@ the minimum the read uses.
 | FR-038-AC-349 | A nested guard whose listed visible entry is the composite expression `E = a and b` treats `E` as one independent atom beside `a` and `b`; `E or not a or not b` therefore has a feasible exit and leaves its sole-step outer `repeat` refused. | Test (TC-048; FSpec TC-946 R22)
 | FR-038-AC-350 | A nested guard `eq(a,b) or not eq(a,b)` has an infeasible exit, while `eq(a,b) or not eq(b,a)` has a feasible exit when the two distinct equality nodes are listed; the outer sole-step `repeat` admits only the first. | Test (TC-048; FSpec TC-946 R20)
 | FR-038-AC-351 | An inline or referenced Boolean literal `true` is a constant rather than an atom, so the outer sole-step `repeat` admits when its nested guard is either `true` or `a or true`. | Test (TC-048; FSpec TC-946 R23)
-| FR-038-AC-352 | A nested two-atom tautology charges four valuation work units, while a nested `a or b` charges only its first, all-false valuation; atom collection and comparison add no work units. | Test (TC-048; FSpec TC-946 R21)
-| FR-038-AC-353 | A valuation charge denied by `CheckedPackageReadLimits.work` returns incomplete `stage_limit_exceeded`/`work-budget-exceeded` at the nested control before an enclosing progress refusal, including for a nested maximum of zero. | Test (TC-048; FSpec TC-946 R21)
-| FR-038-AC-354 | A standalone `repeat` guard with 30 visible atoms consumes the same reader work as its `true` replacement, because no valuation runs outside another `repeat` body. | Test (TC-048; FSpec TC-946 R21)
+| FR-038-AC-352 | A nested two-atom tautology takes four valuation visits, while a nested `a or b` takes only its first, all-false valuation; atom collection and comparison add no visits. | Test (TC-048; FSpec TC-946 R21)
+| FR-038-AC-353 | A valuation visit denied by `CheckedPackageReadLimits.work` returns incomplete `stage_limit_exceeded`/`work-budget-exceeded` at the nested control before an enclosing progress refusal, including for a nested maximum of zero. | Test (TC-048; FSpec TC-946 R21)
+| FR-038-AC-354 | A standalone `repeat` guard with 30 visible atoms takes the same reader visits as its `true` replacement, because no valuation runs outside another `repeat` body. | Test (TC-048; FSpec TC-946 R21)
 | FR-038-AC-355 | A nested `repeat max 1 while true` around an `attempt` with an `exhausted` `check` supplies the outer body's step on every outer iteration because its counter resets on entry. | Test (TC-048; FSpec TC-946 R24)
 | FR-038-AC-356 | A causal-cycle refusal precedes nested valuation and progress outcomes; when the cycle is removed, denied valuation precedes the first nonprogressing `repeat` in tree order. | Test (TC-048; FSpec FR-464-AC-12, TC-946 O5/O7/R18/R21)
 | FR-038-AC-291 | Binder levels start at the introducing construct's entry count; protocol `over` is level 0, an `each` trigger follows, captures advance in their authored order, and a control binder is at the size of its readable input set. The reader admits reads within the FR-464/466 stage tables and refuses a wrong level, duplicate readable name, forward or foreign binder, or read after a branch, choice, repeat or await path where the binder is unavailable with the specified code, cause, stage and owner. In a binders-only slot, including each `choice` or `repeat` `visible` entry and guard, a direct read of `over` or model state refuses `ill_typed`/`operator-ineligible` at the read before binder-scope or decision-fact checks. | Test (TC-048) |
 | FR-038-AC-292 | At a `choice` or `repeat` decision the reader admits only FSpec FR-466 visible facts owned by the deciding role and listed individually in `visible`; a field fact from another role, a readable but ineligible `send`, `effect` or `commit` binder or protocol activation binder, a fact reachable only inside a composite entry, or a readable fact omitted from `visible` refuses `wrong_snapshot`/`wrong-observation` with the specified `other-role`, `ineligible-kind` or `unlisted` reason and a retained binder and field. In each of the four `choice`/`repeat` `visible`/guard slots a direct read of protocol input `over` refuses `ill_typed`/`operator-ineligible` at the read, naming the slot, never `wrong_snapshot`. A bare read of any record binder, including the protocol activation binder, with no field projection refuses `ill_typed`/`operator-ineligible` at that bare read with the slot detail after scope and model-state checks and before decision-fact checks; it never fabricates a field or `wrong_snapshot` detail. A read of the finish binder or a compensation-template binder in any of those slots refuses `missing_declaration`/`missing-name` with `read` `stage` or `foreign` respectively, never `wrong_snapshot`. A slot holding both an `over` read and a binder read reports the `over` refusal first; a slot holding an out-of-scope binder read and an in-scope ineligible binder read reports `missing-name` first; a slot holding a bare record binder read and an in-scope ineligible field read reports the bare-read refusal first in either operand order. | Test (TC-048; FSpec FR-466-AC-14/16, TC-948 DF7g/DF7h) |
-| FR-038-AC-324 | For an admitted protocol clause the reader derives one activation-relation row per distinct required temporal clause from the clause's `activation` and `requirements` alone, in ascending required-clause structural node-id order. `CheckedPackageV2::protocol_activation_relation` returns the rows for all local clauses in ascending clause structural node-id order, with exactly the public row fields and `Origin`/`Each` variants specified above, and with no separate wire or identity member; repeated calls and equal admitted packages return equal rows without changing the package or charging reader work. The row contains the protocol clause key, `origin` or `each` with the trigger key, and the required temporal clause key. No requirement gives no row; two source `requires temporal` declarations encoded as one canonical set entry give one row; two duplicate wire entries refuse `invalid_semantic_graph` under the clause's set rule and expose no relation; a second distinct requirement gives two rows; a temporal clause sharing the clock but not required gives no row. An existing `requirements` or `each` trigger target omitted from the clause's `dependencies` refuses `invalid_semantic_graph` at the clause's `/dependencies` before the protocol step; a target listed there but absent from the graph refuses `missing_declaration`/`missing-name` at that target. Neither exposes a partial relation. | Test (TC-048; FSpec TC-946) |
+| FR-038-AC-324 | For an admitted protocol clause the reader derives one activation-relation row per distinct required temporal clause from the clause's `activation` and `requirements` alone, in ascending required-clause structural node-id order. `CheckedPackageV2::protocol_activation_relation` returns the rows for all local clauses in ascending clause structural node-id order, with exactly the public row fields and `Origin`/`Each` variants specified above, and with no separate wire or identity member; repeated calls and equal admitted packages return equal rows without changing the package or taking a reader visit. The row contains the protocol clause key, `origin` or `each` with the trigger key, and the required temporal clause key. No requirement gives no row; two source `requires temporal` declarations encoded as one canonical set entry give one row; two duplicate wire entries refuse `invalid_semantic_graph` under the clause's set rule and expose no relation; a second distinct requirement gives two rows; a temporal clause sharing the clock but not required gives no row. An existing `requirements` or `each` trigger target omitted from the clause's `dependencies` refuses `invalid_semantic_graph` at the clause's `/dependencies` before the protocol step; a target listed there but absent from the graph refuses `missing_declaration`/`missing-name` at that target. Neither exposes a partial relation. | Test (TC-048; FSpec TC-946) |
 | FR-038-AC-325 | The protocol step compares every present refinement `class_catalog` against the complete concrete and abstract classes reconstructed from selected model declarations and the admitted local or directly selected dependency protocol graph, including distinct `fork` and `join` classes on one parallel node, checked binder types and source-default memory classes, even with no step row. The concrete refinement `semantic_type` resolves to a selected package `model_root`, while an owned clause's separate `owner_model` resolves to an object-type node of a model owned by that selected declaration; classes from that clause count even without a step row. Foreign, unselected and wrong-kind owners cannot complete the selected inventory. A source subject with `sc`, `tso` and `ra` defaults admits three distinct `memory drain` entries with `drain: store-buffer-flush`, keyed by (`class`, `memory_model`) and ordered `ra`, `sc`, `tso`, followed by `memory flush` for `tso`; repeated selection of one default adds no entry. An `on each (x: T)` clause admits `activate <protocol>` associated with that clause node and binder types `[T]` for non-record `T`, or the effective fields of record `T` in source supertype order then own declaration order, retaining a diamond field once and placing a redefining field where the hidden field stood; reversing source supertype order changes that binder order. An `on origin` clause admits no activate entry. An ambiguous same-name inherited field without redefinition refuses `ambiguous_declaration`/`ambiguous-name` at `/semantic_graph/nodes/{n}/body/class_catalog/{side}/{i}/binder_types`. A wrong subject, clause/node association, or wrong or reordered binder signature refuses `invalid_model_binding`/`malformed-declaration` at the catalog entry; a missing or extra class refuses `invalid_semantic_graph` at the catalog array or entry; duplicate or misordered catalog keys refuse at the earlier refinement canonical-order check, with memory keys compared by class then model. An absent required or forbidden present catalog refuses `invalid_semantic_graph` at its member. A protocol-body defect reports before this graph join; a refinement-step row/catalog defect reports before either. A later request memory override does not change checked-package catalog facts or package identity. | Test (TC-048; FSpec TC-310) |
 | FR-038-AC-326 | For a protocol activated `on each`, a Boolean `terminal when` condition that reads the protocol's `over` model observation admits, as FSpec FR-464's `terminal` stage and TC-947 TM11 require. The same read admits under `on origin`. Under `on each`, a condition that instead reads a protocol capture or the activation binder refuses `missing_declaration`/`missing-name` at the terminal node with stage `terminal`; under `on origin`, a condition reading an initialized protocol capture admits. The reader applies the stage table to each read independently: allowing `over` under `each` does not make its captures or activation binder readable. | Test (TC-048; FSpec TC-947 TM10 through TM13) |
 | FR-038-AC-327 | For each protocol-family node form with a local body target, omitting an existing target from `dependencies` refuses `invalid_semantic_graph` at `/semantic_graph/nodes/{i}/dependencies` during graph-shape validation, ahead of a simultaneous protocol-body defect; an extra dependency refuses there too. A body target naming no graph node but included in `dependencies` instead reaches its body join and refuses `missing_declaration`/`missing-name` at that target. In particular FSpec TC-946 C13/C13a, A8/A8a, A9/A9a and OM-09 keep these distinct outcomes, with no activation relation exposed. | Test (TC-048; FSpec TC-946) |
@@ -7636,7 +7607,7 @@ the minimum the read uses.
 | FR-038-AC-333 | Implemented (IR-1082). Through the public V2 reader, an admitted rounding-mode operation returns a `CheckedOperationModeView` with `OperationModeKind::Rounding` and its exact admitted value. A different admitted mode kind returns that kind and its value; an operation with no mode returns `None`. A malformed or catalog-ineligible mode is refused by admission and cannot be returned. | Test (TC-048) |
 | FR-038-AC-334 | Implemented (IR-1082). Through the public V2 reader, `law_definitions()` returns the exact admitted `CheckedArtifactRef` authority/identity pair for each law, in admitted order; no laws return an empty view. A law with an unselected or malformed definition is refused by admission and cannot be returned. The accessor exposes no raw operation record. | Test (TC-048) |
 | FR-038-AC-341 | PLANNED (IR-1087). For a V2 reader-admitted operation with no mode, member declaration, field projection, state-clause kind or laws, the five typed accessors return admitted absence or an admitted empty law view; for an otherwise identical direct-deserialized operation without validated views, each returns a typed `NotAdmitted` refusal, never the admitted absence value. Populated V2 operations retain their admitted values under the same fallible accessors. | Test (TC-048) |
-| FR-038-AC-246 | Implemented (IR-803). For a reader-admitted `filament.op.structural.eq` application, `composite_application_operands` returns `CheckedCompositeOperator::Eq` together with its operands; for an otherwise equivalent reader-admitted `filament.op.structural.ne` application it returns `CheckedCompositeOperator::Ne` together with its operands. Between those cases, only the returned operator and the selected application's identity and occurrence may differ; operands (including order, child identities, semantic types and domains), ordinals and `consumed_work` are equal. The AC-182 public-fields inspection in `tests/it/checked_package_v2_composite_operands.rs` (`inspect_public_fields`) must exhaustively match both `CheckedCompositeOperator` variants, without a wildcard arm or `#[non_exhaustive]`. The consumer needs no separate operation lookup. TC-048 composite operand tests verify both cases. | Test (TC-048) |
+| FR-038-AC-246 | Implemented (IR-803). For a reader-admitted `filament.op.structural.eq` application, `composite_application_operands` returns `CheckedCompositeOperator::Eq` together with its operands; for an otherwise equivalent reader-admitted `filament.op.structural.ne` application it returns `CheckedCompositeOperator::Ne` together with its operands. Between those cases, only the returned operator and the selected application's identity and occurrence may differ; operands (including order, child identities, semantic types and domains), ordinals and visit count are equal. The AC-182 public-fields inspection in `tests/it/checked_package_v2_composite_operands.rs` (`inspect_public_fields`) must exhaustively match both `CheckedCompositeOperator` variants, without a wildcard arm or `#[non_exhaustive]`. The consumer needs no separate operation lookup. TC-048 composite operand tests verify both cases. | Test (TC-048) |
 | FR-038-AC-303 | PLANNED/UNRUN (IR-1141). A self-typed relation/population node with no declaration or recursion group, an empty aggregate body, empty dependencies and a ModelOwner admits under its structural id. Its owner joins the selected model declaration. An absent owner refuses malformed_wire before joins, and a wrong fixed member refuses by the model-declaration body-shape rule; no nominal preimage or key recomputation occurs. | Test (TC-229) |
 | FR-038-AC-304 | After FR-154 admission, the reader joins a population reference's `owner.node` to the raw `identity` of a `populations` record in the document selected by `owner.identity`. A record without an `identity` string, with a `node` member, with an unresolved `kind` construct, or with a construct whose meaning is not population refuses `invalid_model_binding`/`malformed-declaration` at the selection before the join. The FSpec `counters` and `archive` owners admit; an unknown node, an object-type node claimed as a population, and a population node claimed as an object type or relationship each refuse `missing_declaration`/`missing-selection` at the first offending node id. The reference node's digest never substitutes for the declaration key. | Test (TC-229) |
 | FR-038-AC-305 | `filament.op.model.all_instances` and `filament.op.model.lookup` each admit a reference to a declared population as operand 0 and list it in dependencies; the same declared population is one reference node across both reads, while the two named populations yield distinct reference and application paths within the same named package. A `value`/`parameter` typed `Population<O>[N]` remains an admitted operand 0. A unit maximum is represented only in the application's result-type collection bounds, not in the declared population node. | Test (TC-229) |
@@ -7646,7 +7617,7 @@ the minimum the read uses.
 | FR-038-AC-300 | A field, operation parameter and operation result `typeRef` `ix://filament/unit/ms` resolve to the checked package's existing `ms` unit node and retain `Quantity<ms>` under scalar, optional and set multiplicities. A missing `ix://filament/unit/ghost` refuses `missing_declaration`/`missing-name`; a `Quantity<s>` or integer argument to a parameter requiring `Quantity<ms>` refuses `ill_typed`/`operator-ineligible`. No unit type node is synthesized from the model document. | Test (TC-230) |
 | FR-038-AC-301 | A unit, dimension and record with the same qualified declaration name admit as three namespaces; two units or two types with that name refuse `ambiguous_declaration`/`ambiguous-name` at the later node in node-id order before operation checks. | Test (TC-230) |
 | FR-038-AC-302 | TC-230 consumes FSpec's selected-checkout QL-01..04, MU-01..06 and NS-01..03 cases directly or constructs their recorded wire shapes through the public reader, checks accepted and refused outcomes by code, cause and locus, and compares strict coverage with the main-branch baseline. | Test (TC-230) |
-| FR-038-AC-308 | For an admitted graph with K distinct requested leaves over one shared R-node closure, at K=2,4,8 and R=4,8,16, the reader validates each body once and retains the resolved adjacency and body-term count; lowering performs no further body grammar validation; each request's closure comes from its own walk over the retained adjacency, so the node IDs it compares are bounded by what it reaches, not by the size of the graph, and no whole-graph index is built per call; and lowering does not scan the full closure separately to decide each candidate bound. Per-request node, term and edge charges, the consumed value at a work-limit stop, each record and the complete package canonical bytes equal the independently lowered baseline. Admission performs R+K body grammar validations for the R shared nodes and K distinct leaves, and lowering performs zero additional validations; a grouped recursive component and a stop within the shared closure preserve the same outcomes. | Test (TC-050) |
+| FR-038-AC-308 | For an admitted graph with K distinct requested leaves over one shared R-node closure, at K=2,4,8 and R=4,8,16, the reader validates each body once and retains the resolved adjacency and body-term count; lowering performs no further body grammar validation; each request's closure comes from its own walk over the retained adjacency, so the node IDs it compares are bounded by what it reaches, not by the size of the graph, and no whole-graph index is built per call; and lowering does not scan the full closure separately to decide each candidate bound. Per-request node, term and edge visit counts, the visit count at a work-limit stop, each record and the complete package canonical bytes equal the independently lowered baseline. Admission performs R+K body grammar validations for the R shared nodes and K distinct leaves, and lowering performs zero additional validations; a grouped recursive component and a stop within the shared closure preserve the same outcomes. | Test (TC-050) |
 | FR-038-AC-309 | `CheckedPackageV2::lower_independent_records` returns one record per requested key in input order, each byte-for-byte equal to the record from `lower` called with only that key and the same profile and retained byte ceiling. For a shared R-node closure under K requests, each request walks the retained adjacency itself at a cost bounded by what it reaches, no whole-graph index is built per call, and no body is validated again. When every one-key package fits but their union exceeds the byte ceiling, this method retains each one-key record while `lower` on the union reports its existing whole-call `failed` result. | Test (TC-048, TC-050) |
 | FR-038-AC-310 | PLANNED/UNRUN (IR-1141). A top-level identity_preimage, package_id or identity_projection member refuses unknown_member at that member. Removing the extra member admits the positive package with its required name, lock and graph. | Test |
 | FR-038-AC-311 | The typed V2 node-family/form vocabulary admits exactly `hybrid`/`hybrid_model`, `hybrid`/`hybrid_mode` and `hybrid`/`hybrid_transition` under the `hybrid` tag. FSpec TC-966's transition with a declaration, mode occurrence of role `claim`, reordered model bindings, class `continuous`, reference target index, mode with no rates, unknown `hybrid_flow` form and ownerless model each refuse `malformed_wire` at strict wire validation, before hybrid body checks; the valid `Braking` and `Tank` nodes reach those checks. | Test (TC-048) |
@@ -7672,7 +7643,7 @@ the minimum the read uses.
 | FR-038-AC-343 | PLANNED/UNRUN (IR-1141). A public V2 read admits a positive package with declared and derived structural ids. A duplicate id, invalid declared path or malformed derived shape refuses at its structural graph or body stage. An owner selecting an absent or unselected declaration refuses `missing_declaration`/`missing-selection` at the owner; an independent dangling `reference` target refuses at that reference; a wrong compound-unit shape refuses `invalid_package`/`invalid-derived-shape`; and a frame whose `semantic_type` names no node refuses `missing_declaration`/`missing-name`. When paired, graph shape precedes owner and body checks, while owner selection precedes dependent dangling semantic-type or dependency edges. Each case checks exact code, cause and RFC 6901 locus through the public reader. No nominal-rekey vector, content-key recomputation, stale-key refusal or copied FSpec artifact is used. | Test (TC-048) |
 | FR-038-AC-357 | IMPLEMENTED; focused TC-048 reader evidence: `timed_clause_admission_retains_one_anchor_occurrence_and_operation_urgency` round-trips every admitted clause body, and `timed_clause_published_vectors_match_reader` checks CL-01 and CL-17..20/27/28. The public V2 reader admits the selected FSpec `CL-01` clause package and verifies the exact closed bodies of `clock_constraint` kinds `place` and `parameter`, `clock_reset` kinds `place` and `parameter`, `clock_guard`, `time_invariant`, and three-binding `clock_place`. It admits `eq` as a constraint comparison outside invariants. `CL-17` through `CL-20`, `CL-27` and `CL-28` refuse at strict wire validation before semantic joins, covering empty guard parts, empty invariant bounds, unknown comparison, a guard part without a constraint, place `guards` and a conditional parameter reset. | Test |
 | FR-038-AC-358 | PLANNED/UNRUN (IR-1141). The existing focused TC-048 reader tests cover the published unlisted-node causes and stage distinctions; the old two-node test orders by a content-derived key and cannot back structural-id order until its fixture is revised. After aggregate order, the reader refuses the first unlisted timed node by structural node-id at that node's own `/body`, before any per-node join: `CL-05` (constraint), `CL-26` (reset) and an omitted guard all return `invalid_package`/`timed-node-reference`. After per-node joins, a second guard for one anchor (`CL-04`) and a root-listed constraint named by no part or invariant (`CL-06`) refuse at FSpec's exact operation and root-constraint loci respectively. A listed clause and a referenced constraint admit in the positive control. | Test |
-| FR-038-AC-359 | IMPLEMENTED; focused TC-048 reader evidence: `timed_clause_published_vectors_match_reader`, `timed_clause_equal_regions_use_structural_order_before_refusing_repetition` and `timed_equal_region_rational_order_charges_before_big_integer_work` cover ordered/adverse pairs and rational ties. Root aggregates, each guard part's constraint list and each invariant's bounds use the region-first then structural key of FSpec FR-322-AC-260/265. `CL-16`, `CL-30`, `CL-32` and each reversed member-key case `CL-34`, `CL-36`, `CL-38`, `CL-40`, `CL-42`, `CL-44`, `CL-46`, `CL-49`, `CL-51`, `CL-53` refuse `invalid_semantic_graph` with null cause at the first nonascending member; their paired ordered cases admit. Numeric rational bounds, comparison rank, owner and slot terms, operation, condition, value, binder and every invariant bound/predicate distinguish ties. `CL-47` admits when a shared term acquires an earlier region; no shared term's region or node id reorders its owner. | Test |
+| FR-038-AC-359 | IMPLEMENTED; focused TC-048 reader evidence: `timed_clause_published_vectors_match_reader`, `timed_clause_equal_regions_use_structural_order_before_refusing_repetition` and `timed_equal_region_rational_order_precedes_big_integer_work` cover ordered/adverse pairs and rational ties. Root aggregates, each guard part's constraint list and each invariant's bounds use the region-first then structural key of FSpec FR-322-AC-260/265. `CL-16`, `CL-30`, `CL-32` and each reversed member-key case `CL-34`, `CL-36`, `CL-38`, `CL-40`, `CL-42`, `CL-44`, `CL-46`, `CL-49`, `CL-51`, `CL-53` refuse `invalid_semantic_graph` with null cause at the first nonascending member; their paired ordered cases admit. Numeric rational bounds, comparison rank, owner and slot terms, operation, condition, value, binder and every invariant bound/predicate distinguish ties. `CL-47` admits when a shared term acquires an earlier region; no shared term's region or node id reorders its owner. | Test |
 | FR-038-AC-360 | IMPLEMENTED; focused TC-048 reader evidence: `timed_clause_admission_retains_one_anchor_occurrence_and_operation_urgency`, `timed_clause_published_vectors_match_reader` and `timed_clause_order_unlisted_join_and_model_wide_stages_are_distinct` cover positive retention and CL-02/03/25/54 first refusals. A guard, reset or parameter constraint joins its `operation` to an `operation_anchor` of the root model with no execution point and retains the anchor's declaration occurrence only once. `CL-02` frame, `CL-03` pointed anchor and `CL-25` valid foreign-model anchor refuse `invalid_package`/`timed-node-reference` at the operation target. The `CL-25` anchor, its frame and its `semantic_type` all belong to `Gadget`, so the state step admits them and the timed-model join refuses. `CL-54` retains the earlier half-rebound anchor: its `context` and `semantic_type` name the foreign model but its frame remains on the first model. It refuses `invalid_model_binding`/`malformed-declaration` at `/semantic_graph/nodes/70` in the state step, before the timed-model join. `CL-03` is reader-level until STD-555 admits the point carrier in the V2 schema; it is not counted as a schema-valid vector. An urgency of kind `operation` retains its model-plus-name form. | Test |
 | FR-038-AC-361 | IMPLEMENTED; focused TC-048 reader evidence: `timed_clause_published_vectors_match_reader` checks CL-01 and CL-07..15/21..24 against exact outcomes. Per-node joins enforce a place clause's owner type, slot count and selector-domain types; reset operation frame write, binder membership/order and Boolean condition; parameter declaration and `Clock` type; guard-part constraint operation; Boolean guard and invariant predicates; and invariant upper-bound comparisons `lt` or `le`. `CL-07` through `CL-15`, `CL-21` through `CL-24` match FSpec's exact typed code, cause and locus, including `ill_typed` owner/slot refusals and `invalid_package`/`timed-node-reference` joins; `CL-01` remains admitted. | Test |
 | FR-038-AC-362 | PLANNED/UNRUN (IR-1141). TC-048 reads FSpec's selected `timed-clause-node-vectors.json` and its published fixture directly from the selected FSpec checkout, applies `CL-01` through `CL-54`, compares exact admission or code, cause and RFC 6901 locus, and checks the order stage independently of the vector label. It checks the dense model and slot fixtures also carry the same closed forms and structural ids. Malformed wire and graph shape precede timed order, then unlisted-node, per-node join and model-wide checks; `CL-54` proves that a state-step anchor/frame mismatch precedes the timed-model join reached by the state-valid `CL-25`; a combined-defect control makes each adjacent precedence observable. No FSpec file is copied into IR. | Test |
@@ -7687,7 +7658,7 @@ the minimum the read uses.
 | FR-038-AC-371 | PLANNED/UNRUN (IR-1164/IR-1165). A subtype redefining an inherited field retains one exposed field at the hidden field’s earliest declaration-order slot, with the redefiner’s name, derived member type and actual redefining owner’s structural node ID; the hidden owner’s ID is not returned. A diamond that reaches one inherited field twice returns it once at the first inherited slot with its original declaring ID. Reversing two authored supertype edges reverses distinct inherited field order but does not change their declaring IDs. The object’s accessor result agrees with the retained `ordered_exposed` table and its binder order; a name-sort, duplicate diamond field, hidden base identity, or later-slot redefiner fails. | Test (TC-227) |
 | FR-038-AC-629 | A `protocol_clause` with a `declaration` and an `owner_model` edge resolving to structural node id `M` has as its `node_id.path` the declaration path followed by exactly one owner-model operand segment, and is admitted when that segment resolves to the same `M` and its dependencies contain `M` in canonical order. Retargeting `/semantic_graph/nodes/{i}/owner_model` and replacing `M` by `N` in that clause's dependencies, where `N` is another valid model node, while leaving `node_id.path` unchanged, refuses `invalid_package`/`stale-node-key` at that exact edge with the clause node as graph-node locus and exposes no package. Updating the path segment to resolve to `N` admits. The same refusal applies when `node_id.path` is the declaration path alone, with the edge unchanged or retargeted (FSpec FR-322 "Protocol clause owner identity", FR-322-AC-538). An owner operand slot that names a dependency position never reaches the owner comparison: the operand checks refuse it as `malformed_wire`, with no cause, at `/semantic_graph/nodes/{i}/node_id/path/{n}/operand` (FSpec FR-322-AC-521). A path with two or more segments past the declaration path refuses `invalid_package`/`declaration-nominal-mismatch` at `/semantic_graph/nodes/{i}/node_id/path`. A `protocol_clause` without `owner_model` keeps its declaration path: one with an operand after that path refuses `invalid_package`/`declaration-nominal-mismatch` at `/semantic_graph/nodes/{i}/node_id/path`. A `protocol_clause` without a `declaration` never reaches the owner comparison: whatever its `node_id.path` holds, strict wire validation refuses it as `malformed_wire` at `/semantic_graph/nodes/{i}`. A malformed target, missing owner edge, missing dependency or unrelated stale path continues to settle under the existing wire, owner, graph or body rule. | Test (TC-048; TC-1063) |
 | FR-038-AC-628 | PLANNED/UNRUN (IR-1164/IR-1165). A selected document whose `Leaf` inherits `Base.b` admits with only the Leaf object declaration node in the graph, as FSpec FR-322-AC-30 permits; `model_object_fields(Leaf)` returns `MissingDeclaringNode` carrying the selected IR field identity of `Base.b` for the entire call, without inventing a Base ID or omitting `b`. Adding the authentic Base declaration node makes the call succeed with Base’s structural node ID. Two distinct admitted `model`/`object_type` nodes matching the same selected owner declaration identity but bearing distinct structural ordinals yield `AmbiguousDeclaringNode` for the first exposed field they own; neither node is chosen. With distinct defects, the first field in effective declaration order decides; `UnknownNode`, `NotModelObjectType` and existing `AmbiguousField` retain their earlier precedence. Malformed or unselected owners retain their independent admission refusal. | Test (TC-227) |
-| FR-038-AC-373 | PLANNED/UNRUN (IR-1164/IR-1165). A public API fixture calls `declaring_node_id()` on every successful `CheckedModelField` and exhaustively matches the closed `CheckedModelFieldsError` variants, including `MissingDeclaringNode` and `AmbiguousDeclaringNode`; it cannot construct a `CheckedModelField` with a fabricated ID through public fields. The accessor returns equal results on equal calls and a package clone, charges no new work, performs no second model-resolution walk and does not read raw graph JSON or a copied domain schema. The revised declaration-order and typed-identity controls supersede only AC-136’s former ascending-name oracle; AC-136’s field set and type obligations remain. | Test (TC-227) |
+| FR-038-AC-373 | PLANNED/UNRUN (IR-1164/IR-1165). A public API fixture calls `declaring_node_id()` on every successful `CheckedModelField` and exhaustively matches the closed `CheckedModelFieldsError` variants, including `MissingDeclaringNode` and `AmbiguousDeclaringNode`; it cannot construct a `CheckedModelField` with a fabricated ID through public fields. The accessor returns equal results on equal calls and a package clone, takes no new visit, performs no second model-resolution walk and does not read raw graph JSON or a copied domain schema. The revised declaration-order and typed-identity controls supersede only AC-136’s former ascending-name oracle; AC-136’s field set and type obligations remain. | Test (TC-227) |
 | FR-038-AC-401 | The strict reader admits FSpec `CQ-W01` through `CQ-W04`: decimal and integer carried-quantity nodes are anonymous, self typed and of family `quantity`; the integer carrier with `exact` and with `nearest-even` produces distinct structural nodes. The public `ScalarTypeForm::CarriedQuantity` and admitted body expose the exact unit, carrier and rounding without evaluating a quantity. | Test (TC-048; FSpec TC-280) |
 | FR-038-AC-402 | The strict reader refuses `CQ-W05` through `CQ-W08` as `invalid_package`/`invalid-derived-shape` at the carried node's `node_id`: a dimension in the unit slot (`RM-CQ-UNIT`), an unbounded scalar rational or decimal carrier (`RM-CQ-CARRIER`), and a decimal carrier whose rounding differs (`RM-CQ-MODE`). Additional missing, extra or reordered bindings and a path/body mismatch receive the same typed refusal after applicable earlier wire or graph checks. No refused node yields an admitted public type. | Test (TC-048; FSpec TC-280) |
 | FR-038-AC-403 | The strict reader admits `CQ-W09`, `CQ-W10` and `CQ-W15`: conversion from a unit-typed quantity or a carried quantity into a carried result of the same dimension with the exact result-pinned mode. It refuses `CQ-W11` and `CQ-W12` as `invalid_package`/`operation-mode-type-mismatch` at the application for a differing or null mode, `CQ-W13` as `ill_typed`/`operator-ineligible` there for a different dimension, and `CQ-W14` with that code and cause for a carried operand of `quantity.add`. Other quantity arithmetic, comparison and `collection.sum.quantity` also reject a carried operand. | Test (TC-048; FSpec TC-280) |
@@ -7695,7 +7666,7 @@ the minimum the read uses.
 | FR-038-AC-405 | `CQ-E01` through `CQ-E20` are referenced as downstream evaluation controls only: the IR strict reader admits their valid carried type and conversion wire independently of the evaluator's completed, refused or incomplete outcome. The reader never emits `inexact_conversion`, `decimal_out_of_domain` or `integer_out_of_domain` as a package-read result for a valid conversion application. | Test (TC-048; FSpec TC-187) |
 | FR-038-AC-406 | planned until the IR-1226 reader lands. The strict reader admits FSpec STD-640 positive vectors OEC-01..07 by reference, including each of the four effect kinds, an intentionally empty effect, multiple own operations and equal member names under distinct selected documents or declaring objects. A present row exposes the exact producer frame entries and provenance through a borrowed typed read; an absent optional carrier yields no effect rows and a typed unavailable-witness outcome for an operation-effect request, never an inferred empty effect. The canonical writer emits the same top-level member from optional borrowed typed input rows and omits it for `None`; a raw input row alone cannot mint an admitted view. | Test |
 | FR-038-AC-407 | planned until the IR-1226 reader lands. The strict reader applies FSpec TC-977's OES-01..14 schema refusals and OER-01..26 semantic refusals to complete selected packages, checking each published code, cause and primary RFC 6901 locus. An explicitly `null`, empty or non-array `operation_effects` refuses `malformed_wire` at `/operation_effects`, unlike omission. It refuses missing/extra row or effect members, wrong entry kinds or provenance, foreign/wrong-kind declaring nodes, undeclared or inherited-only operations, dropped/invented effect entries, repeated or descending keys and missing coverage before admission, in the published precedence. | Test |
-| FR-038-AC-408 | planned until the IR-1226 reader lands. Each visited carrier row and effect entry consumes one validation visit before inspection; a limit one below the required work returns incomplete at the first uncharged locus without a partial effect view. Equal admitted packages and their clones yield equal borrowed row data or equal typed outcomes. TC-048 reads the FSpec STD-640 vector file through the selected checkout and holds no local vector or schema copy. | Test |
+| FR-038-AC-408 | planned until the IR-1226 reader lands. Each visited carrier row and effect entry consumes one validation visit before inspection; a limit one below the required visits returns incomplete at the first refused visit's locus without a partial effect view. Equal admitted packages and their clones yield equal borrowed row data or equal typed outcomes. TC-048 reads the FSpec STD-640 vector file through the selected checkout and holds no local vector or schema copy. | Test |
 | FR-038-AC-409 | planned until IR-1260 lands. A root or nested `text` literal typed by `Text[min, max; profile]` admits exactly when its retained `value` is already normalized under `nfc`, `nfd`, `nfkc`, or `nfkd` when applicable and its scalar-count length (UTF-8 byte count for `binary-utf8`) is within the inclusive bounds. The reader does not normalize or coerce the value. A plain `scalar_type`/`text` literal remains unbounded. | Test (TC-048; FSpec TC-233 DL-07..DL-10) |
 | FR-038-AC-410 | planned until IR-1260 lands. A bounded Text literal below `min`, above `max`, or not in its declared normal form refuses `ill_typed`/`type-mismatch` at its exact `value` pointer, with the containing node as locus and no admitted package. A literal typed by a non-Text family refuses `ill_typed`/`operator-ineligible` at `type` first. No package refusal is reported as FR-141 runtime `text_length_out_of_domain`. | Test (TC-048; FSpec TC-233 DL-08..DL-10) |
 | FR-038-AC-411 | planned until IR-1260 lands. The conformance test reads FSpec `proposals/checked-package-v2/text-literal-vectors.json` at the selected checkout by reference and checks `TX-01`..`TX-14` plus `TX-13s`, including exact admission, refusal code/cause, primary RFC 6901 pointer and graph-node locus. It recomputes length and normalization with the reader's pinned Unicode 17.0.0 implementation and keeps no local vector, schema, table, or fixture copy. | Test (TC-048; FSpec TC-233 DL-07..DL-10) |
@@ -7713,7 +7684,7 @@ the minimum the read uses.
 | FR-038-AC-423 | Implemented reader admission. Entry arity, parameter order/type and result-type defects, and missing/extra outcome cases or wrong Failed payload (MP-10..MP-17, MP-29), refuse ill_typed/type-mismatch at the applicable entry binding or results binding. Ordinary function body typing remains enforced before any admitted entry view is returned. | Test |
 | FR-038-AC-424 | Implemented reader admission. Out-of-range width, gap, event rate and capacity (MP-18..MP-22), negative uncertainty, empty counter, negative rate and noncanonical rational spellings (MP-34, MP-36, MP-38, MP-46, MP-47) refuse invalid_package/invalid-value at the literal's value; descending/repeated/unreached buffer subformulas and missing, mistyped, extra or misordered state fields (MP-23..MP-27, MP-30, MP-31) refuse invalid_semantic_graph at buffers or state. State is exactly integer now, integer history_start, one buffer_<n> sequence per ordered buffer, then activations with the specified ordered record fields. The appended event_position obligation is planned under AC-433; it is not covered by this implemented claim. | Test |
 | FR-038-AC-425 | Implemented reader admission. Paired defects select shape before reference kind, signatures/outcome before premise range, and range before buffers/state; a wrong dependencies set selects the earlier graph-shape invalid_semantic_graph at /dependencies. Two defective roots stored opposite structural order choose the structurally first root at the post-temporal plan step. The exact code, optional cause, primary pointer and root node locus are asserted for each control. | Test |
-| FR-038-AC-426 | Implemented reader admission. A default-feature consumer iterates admitted plans and reads the specified typed root/type/clause keys, resolved root and entry structural content keys through structural_key, exact entry signatures and bodies, width/gap/counter/tick-unit/activation-capacity and exact rational event-rate/uncertainty plus ordered buffers/capacities through private-field borrowed views. Each admitted entry also yields a selective bounded callable body and ordered parameter handles with charged success work; its exact limit admits, one below refuses with charged work, and an unrelated malformed callable does not affect it. Indexed node-ID lookup returns each reached expression's native admitted family/form and no kind for an absent ID, without a driver-specific classifier or graph scan. Two plans sharing labels but differing selected keys remain distinct; empty plans yield an empty iterator. An entry or root content change is observed through the corresponding structural keys without a new persistent plan identity. Raw wire values cannot mint these views, package lifetimes bound all borrows, and reads execute no body or assert complete type closure. | Test |
+| FR-038-AC-426 | Implemented reader admission. A default-feature consumer iterates admitted plans and reads the specified typed root/type/clause keys, resolved root and entry structural content keys through structural_key, exact entry signatures and bodies, width/gap/counter/tick-unit/activation-capacity and exact rational event-rate/uncertainty plus ordered buffers/capacities through private-field borrowed views. Each admitted entry also yields a selective bounded callable body and ordered parameter handles taking the visits it counts; its exact visit limit admits, one below returns `Incomplete` with the admitted visits retained, and an unrelated malformed callable does not affect it. Indexed node-ID lookup returns each reached expression's native admitted family/form and no kind for an absent ID, without a driver-specific classifier or graph scan. Two plans sharing labels but differing selected keys remain distinct; empty plans yield an empty iterator. An entry or root content change is observed through the corresponding structural keys without a new persistent plan identity. Raw wire values cannot mint these views, package lifetimes bound all borrows, and reads execute no body or assert complete type closure. | Test |
 | FR-038-AC-427 | planned until IR-721 lands. TC-048 reads FSpec proposals/checked-package-v2/monitor-plan-vectors.json by reference from the selected FSpec checkout, constructs complete selected packages for the published reader admission recipes, and checks each published admission or refusal code, cause, primary RFC 6901 pointer and structural locus. It exercises MP-32 as an ordinary flatten/sequence expression without adding operation identity. The event_position and alternate activation-status cases are specified by AC-433. Execution and limit outcomes remain FSL/runtime responsibilities: their controls are consumed by reference without executing bodies or inferring package-reader verdicts from runtime outcomes. No upstream vector, schema or fixture is copied into IR. Reader qualification remains independent of producer qualification. | Test |
 | FR-038-AC-428 | Implemented reader admission. MP-33 and MP-43..MP-45 admit zero uncertainty, changed counter, fractional rational rate and changed tick unit with distinct resolved root content keys; a capacity edit MP-02 also changes that key. MP-40 and MP-41 refuse invalid_semantic_graph at tick_unit for a wrong node kind or non-Time unit by the exact base-Time identity test, never invalid-time-quantity. Exact rate and uncertainty are borrowed CheckedRational values with no floating conversion or narrowing. Tick intervals remain derivable from the selected clause and clock/tick-unit scales with no extra binding or rounded metadata; counter, uncertainty and unit are read from the admitted root rather than defaulted. Paired premise defects verify body-order checking through counter and uncertainty after buffer capacities. | Test |
 | FR-038-AC-429 | Implemented reader admission. By-reference MP-48 and MP-49 refuse a missing on_gap or wrong reference kind as invalid_semantic_graph with no cause at /semantic_graph/nodes/{n}/body/members/15; MP-50..MP-52 refuse reordered or noninteger gap parameters and a wrong return type as ill_typed/type-mismatch at the same binding, retaining the root structural locus. MP-53 admits a changed on_gap node with a distinct resolved root content key. The mandatory borrowed on_gap entry view exposes exactly (State, integer gap) and (State, Results), its whole checked body and resolved entry key; no Option/default or fifteen- or sixteen-binding compatibility is admitted. MP-54..MP-57 are consumed by reference as FSL/runtime execution controls, not executed or turned into package-reader verdicts: the reader qualifies admission of their valid program shape independently of runtime gap outcomes. | Test |
@@ -7728,13 +7699,13 @@ the minimum the read uses.
 | FR-038-AC-438 | Implemented. BO-P1 admits two `claim` occurrences of one structural temporal-clause node, each with its own row and distinct valid clock configuration; BO-P2 admits the same twin shape with equal configurations without collapsing the rows. The borrowed read and canonical write/read-back retain each exact `(declaration NodeRef, occurrence ordinal)` key and configuration. Compensation rows use their node's `declaration` occurrence; clause and compensation rows share ascending pair order and are never selected by clock name, formula, array index or inferred path. | Test (TC-048; FSpec FR-322-AC-294, FR-322-AC-361) |
 | FR-038-AC-439 | Implemented. After earlier aggregate-order checks, each temporal binding row completes declaration join, occurrence-role/ordinal join, repeated-pair check and pair-order check before the next row. An absent or wrong-kind declaration refuses `invalid_package`/`timed-node-reference` at `/temporal_bindings/{i}/declaration`; an unowned or wrong-role occurrence (BO-R2) refuses the same pair at `/temporal_bindings/{i}/occurrence`; a repeated pair (BO-R3) refuses `invalid_package`/`conflicting-definition` at the later row. A descent (BO-R4) refuses `invalid_package`/`timed-node-reference` at that row's `declaration` member if the NodeRef descends, or `occurrence` member if its NodeRef equals the predecessor. Repetition wins over descent (BO-R5), and an earlier repeated row wins over a later invalid declaration (BO-R6). | Test (TC-048; FSpec FR-322-AC-363..367) |
 | FR-038-AC-440 | Implemented. After all row joins, duplicates and ordering, every eligible clock-configured `claim` or compensation `declaration` occurrence has one row. An uncovered occurrence (BO-R1) refuses `invalid_package`/`timed-node-reference` at the lowest-index missing node's `/semantic_graph/nodes/{N}/body`; a row-order descent wins over that gap (BO-R7). After coverage, rows are checked in array order, comparing the second occurrence's `clock_name` before `clock.kind`: BO-R8 refuses the same code/cause at `/temporal_bindings/{i}/clock_name`, and BO-R9 at `/temporal_bindings/{i}/clock/kind`. A clause's selected law or a compensation's lock selection supplies the profile; no row supplies a profile default. | Test (TC-048; FSpec FR-322-AC-362, FR-322-AC-368..370) |
-| FR-038-AC-441 | Implemented. TC-048 reads FSpec `proposals/checked-package-v2/temporal-clock-occurrence-vectors.json` from the selected checkout by reference, verifies BO-P1/P2, BO-S1..S3 and BO-R1..R9, and checks each complete package against exact admission or refusal code, cause, primary RFC 6901 pointer and structural node locus. It also reads the updated binding vectors by reference for CB-01..08 and the single- and multi-clause positives. Source-map entries remain charged by the existing occurrence limit; the reader charges binding rows before inspection and coverage work to the validation-work limit, so a first exhausted limit returns `incomplete` with its existing setting and pointer and exposes no partial row view. No vector, schema or fixture is copied into IR. | Test (TC-048; FSpec TC-233) |
+| FR-038-AC-441 | Implemented. TC-048 reads FSpec `proposals/checked-package-v2/temporal-clock-occurrence-vectors.json` from the selected checkout by reference, verifies BO-P1/P2, BO-S1..S3 and BO-R1..R9, and checks each complete package against exact admission or refusal code, cause, primary RFC 6901 pointer and structural node locus. It also reads the updated binding vectors by reference for CB-01..08 and the single- and multi-clause positives. Source-map entries remain bounded by the existing occurrence limit; each binding row and each coverage inspection takes one validation visit before inspection, so the first reached limit returns `incomplete` with its existing setting and pointer and exposes no partial row view. No vector, schema or fixture is copied into IR. | Test (TC-048; FSpec TC-233) |
 | FR-038-AC-442 | Implemented. The strict reader admits the separate closed `temporal_clause_names` rows `{declaration, occurrence, name}` only for local temporal-clause `claim` occurrences and exposes the exact admitted pair and identifier through borrowed typed rows. The canonical writer accepts optional typed borrowed rows, emits each member in the closed shape and supplied order, omits the member for `None`, and preserves both names across read/encode/read-back. It does not derive a name from a node path, source span, source map, formula, clock binding or requirement label. | Test (TC-048; FSpec FR-322-AC-342..345) |
 | FR-038-AC-443 | Implemented. CN-P1 admits one named clause; CN-P2 admits one shared structural clause node with two `claim` occurrences and two distinct name rows; CN-P3 changes a name without changing its node or `node_id`. Two rows for one node may carry equal names as well, without reader uniqueness refusal. The member is absent exactly when no temporal-clause node exists; a clause node's own `declaration` member (CN-G1) refuses `invalid_semantic_graph` at `/semantic_graph/nodes/{N}/declaration` before name-row checks. Name rows do not replace the independent per-occurrence `temporal_bindings` rows. | Test (TC-048; FSpec FR-322-AC-342..345) |
 | FR-038-AC-444 | Implemented. CN-S1..S4 refuse a missing `name`, `occurrence` or `declaration`, or an extra row member, as `malformed_wire` at `/temporal_clause_names/{i}`. CN-S5..S7 refuse a non-string, empty or qualified name, and any other value outside the single identifier grammar, as `malformed_wire` at `/temporal_clause_names/{i}/name`; CN-S8 and a noninteger occurrence refuse `malformed_wire` at `/temporal_clause_names/{i}/occurrence`. No default, alias or declaration-only row is admitted. | Test (TC-048; FSpec FR-322-AC-348..350) |
 | FR-038-AC-445 | Implemented. After temporal-binding checks and before FR-370 clause-body joins, each name row completes declaration join, occurrence join, repeated-pair check and pair-order check before the next. CN-R3/R4 refuse `invalid_package`/`invalid-value` at `/temporal_clause_names/{i}/declaration` for an absent or wrong-kind node; CN-R5 refuses that pair at `/temporal_clause_names/{i}/occurrence` for an ordinal absent or not a `claim` of that node. CN-R6 refuses `invalid_package`/`conflicting-definition` at the later whole row for a repeated `(NodeRef, occurrence)` key; CN-R7 refuses `invalid_package`/`invalid-value` at the later whole row for descending pair order. CN-R9 selects the earlier repeated key over a later absent declaration; CN-R10 selects repetition over descent within one row. | Test (TC-048; FSpec FR-322-AC-351..356) |
 | FR-038-AC-446 | Implemented. After all name-row joins, duplicates and order checks, the reader requires one row for every temporal-clause `claim` occurrence. CN-R1's missing carrier and CN-R2's uncovered second occurrence refuse `invalid_package`/`invalid-value` at `/temporal_clause_names`; CN-R8's declaration-join failure and CN-R11's row descent take precedence over that missing coverage. A graph without a temporal clause admits absence, and the reader never manufactures a name or partial admitted view. | Test (TC-048; FSpec FR-322-AC-345..347, FR-322-AC-357..358) |
-| FR-038-AC-447 | Implemented. TC-048 reads FSpec `proposals/checked-package-v2/temporal-clause-name-vectors.json` by reference from the selected checkout and checks the exact CN-P1..P3, CN-S1..S8, CN-R1..R11 and CN-G1 case sets for admission or exact code, cause, primary RFC 6901 pointer and structural node locus. It also reads the temporal-clock occurrence positives whose name rows cover distinct claim occurrences. Each name row consumes one validation-work visit before inspection, within the caller's finite work budget; an exhausted budget returns `incomplete` at the first uncharged row with no partial name view. No vector, schema or fixture is copied into IR. | Test (TC-048; FSpec TC-233) |
+| FR-038-AC-447 | Implemented. TC-048 reads FSpec `proposals/checked-package-v2/temporal-clause-name-vectors.json` by reference from the selected checkout and checks the exact CN-P1..P3, CN-S1..S8, CN-R1..R11 and CN-G1 case sets for admission or exact code, cause, primary RFC 6901 pointer and structural node locus. It also reads the temporal-clock occurrence positives whose name rows cover distinct claim occurrences. Each name row takes one validation visit before inspection, within the caller's finite visit limit; a visit denied by that limit returns `incomplete` at the first refused row with no partial name view. No vector, schema or fixture is copied into IR. | Test (TC-048; FSpec TC-233) |
 | FR-038-AC-448 | Implemented. On complete packages constructed from FSpec `checked-term-data-vectors.json` by reference, PL-R3-leaf-literal, PL-R3-leaf-local and PL-R3-leaf-reference each refuse `invalid_package`/`invalid-value` at `/checked_term_data/protocol_locations/{i}/application`, with `i` the leaf row index. PL-R3-leaf-copies-enclosing-location admits its application row at index 0 but refuses its following leaf row at index 1 at that member, even though the two locations are equal. Every schema-valid `ValueNode` form and `expression`/`reference` has the same leaf refusal; absent, foreign and other non-application nodes retain their existing row-join outcomes. | Test (TC-048; FSpec FR-322-AC-310..311, TC-233) |
 | FR-038-AC-449 | Implemented. A row naming the admitted `expression`/`call` application node in each PL-R3 graph is not refused by the leaf rule. TC-048 reads FSpec PL-R3 and positive PL-01-root, PL-02-child and PL-03-declaration by reference and checks each published admission or exact refusal code, cause and primary RFC 6901 pointer on a complete IR-owned package; it stores no upstream artifact copy. | Test (TC-048; FSpec FR-322-AC-312, TC-233) |
 | FR-038-AC-450 | Implemented. A `scalar_type`/`carried_quantity` node over a valid bounded `rational_range` carrier with `rounding` `exact` admits as the existing public quantity-family form (CQ-W16). Its exact unit, carrier and mode remain in the three typed bindings and structural path; its dependencies are the unit and carrier nodes in ascending structural order. The reader retains the carrier's existing numerator and denominator bounds without performing value conversion or changing the public-item inventory. | Test (TC-048; FSpec FR-322-AC-382, TC-981) |
@@ -7752,18 +7723,18 @@ the minimum the read uses.
 | FR-038-AC-462 | Implemented (IR-1326). For every reader mutation in the current FSpec `temporal-aggregate-vectors.json`, the strict reader of a complete package returns the published code, cause and body-relative pointer after adding the application's `/semantic_graph/nodes/{n}/body` prefix, with no admitted package or partial temporal view. The temporal step checks a clause's reachable aggregate arguments after its interval bounds and before operation refusals, by ascending formula node id and FSpec FR-370's first-refusal precedence. TC-048 reads the FSpec argument fragments by reference from the selected checkout, constructs each complete package with that row's published profile and argument (including reader profile overrides), and fails if any published positive or reader row is skipped or disagrees. It copies no vector or schema into IR and freezes no row count. | Test (TC-048; FSpec FR-370-AC-18, TC-303) |
 | FR-038-AC-463 | Implemented. The public reader admits FR-465 roles with the optional third `model_member` binding, a Group of nonempty `package` and `node` text bindings naming an admitted Port in the selected package of the referenced model. Two Port identities remain distinct retained role bodies; the borrowed role read exposes both original texts and writer/readback preserves them. Existing two-argument type and whole-model roles still admit without a member. | Test (TC-048; FSpec FR-465-AC-11, TC-947) |
 | FR-038-AC-464 | Implemented. Empty/malformed member identities, a missing/extra/reordered Group binding or unsupported term shape refuse `malformed_wire`. A different package, nonexistent declaration, non-Port declaration or member on a whole-model role refuses `invalid_model_binding`/`malformed-declaration` at the role node, retaining the supplied package/node texts; a nonexistent whole-model selection refuses `missing_declaration`/`missing-selection` first. Published FR-465 role-vector cases are read by reference; no selected kind is inferred from a declaration name. | Test (TC-048; FSpec FR-465-AC-12, TC-947) |
-| FR-038-AC-465 | Implemented. A protocol slot's lexical let/query/count/sum binders are in scope only inside their bound expression bodies, including nested binders and shared graph nodes reached under different lexical scopes. Genuine local reads do not produce `BinderScope`; the reader walks admitted terms with finite metered work and does not scan unrelated graph nodes to infer local ownership. | Test (TC-048) |
+| FR-038-AC-465 | Implemented. A protocol slot's lexical let/query/count/sum binders are in scope only inside their bound expression bodies, including nested binders and shared graph nodes reached under different lexical scopes. Genuine local reads do not produce `BinderScope`; the reader walks admitted terms with a finite visit count and does not scan unrelated graph nodes to infer local ownership. | Test (TC-048) |
 | FR-038-AC-466 | Implemented. A local binder does not scope its own let initializer or an unrelated sibling expression, and a same-name local binding does not forgive a known protocol binder unavailable at that stage. Such external reads retain the typed BinderScope owner/name/stage/read refusal. Barred model-state reads retain their existing precedence and `ModelStateRead` detail. | Test (TC-048) |
 | FR-038-AC-467 | For an admitted selected `Receipt` model record whose effective field refers to an `Other` object declaration present in the selected document but absent from the selected graph, `model_record_fields(Receipt)` returns that field's authentic selected IR identity, name, optional flag and `CheckedMemberType::Reference(Other)` without requiring an Exact projection of `Other`; `project_exact_type(Receipt)` still refuses `UnresolvedSelectedDeclaration`. The accessor reads the retained table without a second derivation or admission charge. | Test |
 | FR-038-AC-468 | For effective record fields with nested `Option` and `Collection` member types, the accessor returns each field in effective declaration order with its exact derived kind, element and bounds; an optional String field whose derived type is `Option(String)` and a required field declared with `Option(Integer)` remain distinguishable by their optional flags. `field(name)` returns the same field as `fields()` and returns `None` for an absent name. A field with no derived member type remains in the returned list with `member_type` `None`. | Test |
 | FR-038-AC-469 | `model_record_fields` returns distinct typed `UnknownNode`, `NotModelRecordType` and `AmbiguousField(name)` errors for an absent graph node, an admitted non-record node and an admitted selected record with conflicting effective field names, respectively; each returns no partial field list. Equal calls and a cloned admitted package return equal values, and none of these calls panics. | Test |
-| FR-038-AC-470 | Given a strict admitted monitor root and an independently selected final-emission clause ID plus full claim occurrence, its borrowed bounded clock read returns that root, exact selected clause and occurrence, admitted `ClockConfiguration`, clock name and claim name with charged work. Two claim occurrences of one admitted clause retain their distinct clock configurations. Wrong clause, wrong role, absent occurrence and an admitted claim without a configured clock give distinct typed refusals with native loci and no partial value; a missing clock row for a configured claim or a missing claim-name row refuses during strict admission before a root can be read. Exact allowance succeeds, one below reports the first uncharged locus, and a cloned package returns equal values or first stops. Unrelated graph nodes are not inspected, and no FSL authority, event semantics or complete type closure is asserted. | Test |
+| FR-038-AC-470 | Given a strict admitted monitor root and an independently selected final-emission clause ID plus full claim occurrence, its borrowed bounded clock read returns that root, exact selected clause and occurrence, admitted `ClockConfiguration`, clock name and claim name, each admitted inspection taking one visit. Two claim occurrences of one admitted clause retain their distinct clock configurations. Wrong clause, wrong role, absent occurrence and an admitted claim without a configured clock give distinct typed refusals with native loci and no partial value; a missing clock row for a configured claim or a missing claim-name row refuses during strict admission before a root can be read. The exact visit limit succeeds, one below reports the first refused visit's locus, and a cloned package returns equal values or first stops. Unrelated graph nodes are not inspected, and no FSL authority, event semantics or complete type closure is asserted. | Test |
 | FR-038-AC-471 | Under a bounds-required profile, a reader-admitted FSL-shaped `quantity.pow` application with a quantity-literal base, an exact `compound_unit` result and a referenced `value`/`literal` Integer exponent whose body is the canonical literal `2` lowers without `requires_bound` from that exponent; its lowered dependencies retain both the literal and Integer type keys, its checked exponent retains value `2`, and its checked result retains the selected compound-unit type. A reader-admitted variant using a `value`/`parameter` typed at plain Integer as the exponent returns `requires_bound` naming Integer. A separate record field typed at that same Integer still returns `requires_bound` despite the literal; a bare quantity field or parameter still returns `requires_bound` naming its exact `unit` or `compound_unit` type. A `value`/`literal` node with a nonliteral body is refused by strict admission before this lowering rule is reached. | Test |
 | FR-038-AC-472 | A valid typed `value`/`literal` with empty dependencies admits with its literal body and type intact. Replacing its body with any nonliteral term refuses `malformed_wire` at `/semantic_graph/nodes/{node}/body`; a literal body with nonempty dependencies refuses `invalid_semantic_graph` at `/semantic_graph/nodes/{node}/dependencies`, with no admitted package or partial view. A genuine FSL U12 square package admits with its Integer literal exponent intact; changing only that exponent body's term to a reference or aggregate refuses at that node's `/body` before bounds-required lowering. | Test |
 | FR-038-AC-473 | For a FSL-emitted `recover` condition containing FSpec FR-440 `case Shape::Circle(...) { Empty: 0; Circle(r): r }`, the public strict reader admits the complete checked package; the admitted case term retains the exact `Circle` arm binder node, its Integer body reference and the `Empty` arm's value `0`, with no `BinderScope` refusal for `r`. An IR-owned admitted-wire control with two arms binding distinct nodes under the same name admits reads of each binder only inside its own arm body. A body reference to the other arm's binder, including one in a shared body node reached under both arm scopes, and a reference to an arm binder from the scrutinee or an enclosing sibling expression each refuses `missing_declaration`/`missing-name` at the protocol owner with `BinderScope` detail naming that binder, slot owner, stage and `read`; a same-name arm local does not forgive a known protocol-stage binder unavailable in that slot. A barred model-state read still precedes binder scope; the existing let/query/count/sum positive and nonleak controls under AC-465/466 keep their outcomes. | Test (TC-048; FSpec FR-440, TC-395) |
 | FR-038-AC-474 | IMPLEMENTED (IR-1358; TC-466 focused tests pass). An admitted `CheckedPackageV2` exposes a public selected-model population catalog from the model documents it admitted at each selected `model_root`. It returns every selected root in ascending selected identity order, including a root with no populations, and every population of each root in ascending original identity order, including populations with no graph occurrence or application. Each row carries the selected model identity, the genuine root node identity and the original population identity; it creates no new model authority or population identity. | Test (TC-466) |
 | FR-038-AC-475 | IMPLEMENTED (IR-1358; TC-466 focused tests pass). Every catalog population returns its complete member original-identity set in ascending identity order. Each member carries the genuine alias-normalized FR-150 `EffectiveId` of its selected object type, including the complete owner/original-key chain. An effective type has a null owner and one selected original-key component; member declarations would carry an owner chain, but are not population member types. Missing, cyclic-alias or wrong-kind member resolution returns a typed error for the entire call, with admitted selected model/root and original population/member locus, never a silently dropped member or successful partial catalog. The accessor borrows admitted retained data instead of copying a selected document or taking caller-supplied model facts. | Test (TC-466) |
-| FR-038-AC-476 | IMPLEMENTED (IR-1358; TC-466 focused tests pass). The catalog call accepts finite explicit work and output-entry limits, charges selected-root, population, alias-resolution and member visits plus copied effective-identity component bytes as work, and every returned root, population and member descriptor as storage before allocation, and returns a typed work or entry-limit refusal without partial catalog. Exact limits succeed, one below the first exceeded charge refuses with consumed amount and the selected model/root and original population/member locus; a cloned admitted package gives the same catalog and charge. No read of an unrelated graph body or second domain-document admission occurs. | Test (TC-466) |
+| FR-038-AC-476 | The catalog accepts the caller Bounds and StorageBudget plus explicit finite population and output-entry limits. Selected roots, populations, alias resolution and member visits obey the independent stage limits. Descriptor storage is reserved before allocation, retained with the complete catalog and released when its owner drops. Refusal preserves its original typed cause and locus and publishes no partial catalog. Unrelated graph bodies and second model admission are unnecessary. | Test (TC-466) |
 | FR-038-AC-477 | IMPLEMENTED (IR-1358; TC-466 focused tests pass). A consumer can validate every selected model's named populations before inspecting an observation, with distinct original population identities even where their normalized member type identities match. The catalog does not use `reaches_population`, `select_population`, source-unused graph inference, or an observation as its source of population facts. | Test (TC-466; FSL FR-390) |
 | FR-038-AC-478 | PLANNED/UNRUN (IR-1362). The strict V2 reader and typed `NominalBody::try_dimension` admit exactly a source dimension body `{term: "dimension", base: boolean, terms}` under FSpec FR-322-AC-387. The constructor requires the explicit flag, and its encoder writes the same boolean. A `base: true` dimension with empty terms and a `base: false` dimension with empty terms both admit as distinct meanings while retaining their assigned declaration-path node ids; a derived dimension with nonempty valid terms admits. Omitting `base` (NB-07), supplying a nonboolean value (NB-09), or putting terms on `base: true` (NB-08) refuses `malformed_wire` at the dimension body before graph or timed-model checks, with no admitted package. The old `{term, terms}` body is not accepted. | Test (TC-233; FSpec NB-07..NB-09) |
 | FR-038-AC-479 | PLANNED/UNRUN (IR-1362). Source and selected-model dimension reads use the explicit admitted or selected-document `base` flag when identifying a base `Time`, validating a dimension term target, choosing a base equivalence root and normalizing a dimension. An empty `base: false` dimension normalizes to a dimensionless derived map; it is never treated as a base dimension or a base `Time`, even when its selected name is `Time`. A `base: true` dimension remains a base only when its terms are empty. Changing only a source dimension's `base` flag does not change its assigned node id, but the reader still validates its body and semantic joins. | Test (TC-280; FSpec FR-322-AC-387) |
@@ -7771,7 +7742,7 @@ the minimum the read uses.
 | FR-038-AC-481 | PLANNED/UNRUN (IR-1362). A public typed writer constructs base and derived source dimension bodies with explicit `base` values, including a derived empty-term body, and emits `true` and `false` verbatim in the canonical checked-package V2 wire. Strict reader admission retains the same flag; the public package writer followed by another strict read returns an equal admitted package and the same declaration-path node identities without a producer-side JSON or lock rewrite. A typed constructor rejects `base: true` with nonempty terms at its body-relative locus before it can emit a package. The round-trip tests use the selected FSpec #625 positive nominal and timed fixtures by reference. | Test (TC-233; TC-367; FSpec FR-322-AC-387) |
 | FR-038-AC-482 | IMPLEMENTED (IR-1361, QSL-2254; TN focused tests pass). A `filament.temporal.timed/v1` clause with `clock_name` `model-time` and no `temporal_bindings` row admits for a model subject whose model root joins one checked `timed_model` root and `time_source` (TN-01); a trace-subject clause with no row refuses `invalid_package`/`timed-node-reference` at its clause body (TN-02), and with one row `{kind: "timed", unit}` naming its clock role admits (TN-06); the other configured profiles retain their current row behavior (TN-05). A model subject with no matching source refuses `invalid_package`/`timed-node-reference` at its clause body with the clause node locus (TN-03). | Test (TC-048) |
 | FR-038-AC-483 | IMPLEMENTED (IR-1361, QSL-2254; TN focused tests pass). Any `temporal_bindings` row naming a Timed model-subject clause refuses `invalid_package`/`timed-node-reference` at the whole row with the clause node locus (TN-04, TN-07), before a row clock-name or configuration-kind comparison; a row of a Timed trace-subject clause that is not `timed`, or is named `model-time`, refuses the same pair at the whole row (TN-08, TN-09); no row is synthesized. | Test (TC-048) |
-| FR-038-AC-484 | IMPLEMENTED (IR-1361, QSL-2254; TN focused tests pass). A bounded public package read of a Timed model clause returns the selected model subject, checked timed-model root, time source and exact unit; it returns absence for a Timed trace clause. The monitor claim clock read exposes the same model-time binding as a distinct alternative for a Timed model clause and the configured `timed` row for a Timed trace clause, with selected monitor root, clause, occurrence, clock name and claim name. Inspected root/source visits consume finite work; exact allowance succeeds and one below yields a typed limit refusal with no partial value. TC-048 reads FSpec's TN-01..TN-09 vectors by reference without copying them. | Test (TC-048) |
+| FR-038-AC-484 | IMPLEMENTED (IR-1361, QSL-2254; TN focused tests pass). A bounded public package read of a Timed model clause returns the selected model subject, checked timed-model root, time source and exact unit; it returns absence for a Timed trace clause. The monitor claim clock read exposes the same model-time binding as a distinct alternative for a Timed model clause and the configured `timed` row for a Timed trace clause, with selected monitor root, clause, occurrence, clock name and claim name. Inspected root/source visits count against the finite visit limit; the exact limit succeeds and one below returns `Incomplete` of limit kind `Work` with no partial value. TC-048 reads FSpec's TN-01..TN-09 vectors by reference without copying them. | Test (TC-048) |
 | FR-038-AC-485 | Implemented. The strict reader admits FSpec FR-322-AC-384's self-typed `bounded_quantity` with ordered unit, min and max bindings, exact canonical rational endpoints, structural identity and dependencies; it refuses a reversed or noncanonical interval as `invalid_package`/`invalid-derived-shape`. The public node kind and typed body expose the admitted values. | Test (TC-048; FSpec TC-280 BQ-01..BQ-06) |
 | FR-038-AC-486 | Implemented. Under a bounds-required profile, a bounded-quantity parameter lowers while a parameter at a bare unit or compound unit still returns `requires_bound`. The strict reader admits bounded operands to quantity add, convert and lt with the existing dimension and mode rules; add returns a unit type, an incompatible comparison refuses, and a carried quantity remains ineligible for add and lt. | Test (TC-048, TC-050; FSpec TC-280 BQ-07..BQ-10) |
 | FR-038-AC-487 | IMPLEMENTED (IR-1364; focused selected-document tests pass). Selected-model Rational value-type constraints admit exact integer bounds as JSON integers of magnitude at most 2^53 or canonical signed-64 decimal strings, including `-9223372036854775808` and `9223372036854775807`. The derived rational-range node and public member type retain those exact bounds. A non-canonical, fractional or out-of-range string refuses `invalid_model_binding`/`malformed-declaration` at the selected `Constraint.operands`; a JSON integer beyond 2^53 refuses earlier as `noncanonical_wire`/`inexact-integer` at its selected-document pointer. TC-981 RV-01..RV-03 supply the source vectors by reference. | Test (TC-981) |
@@ -7836,34 +7807,34 @@ the minimum the read uses.
 | FR-038-AC-492 | An admitted `CheckedPackageV2` shall issue a cloneable, opaque `AdmissionBinding` capability and report whether it retains that capability. Clones from one read are members; an independent read of equal canonical bytes is not. | Test (TC-048) |
 | FR-038-AC-493 | The public capability shall use the reader's original admission binding and expose no construction path, buffer contents, copied carrier, or compatibility representation. | Review (IR-1370) |
 | FR-038-AC-541 | A default-feature producer passes a borrowed `OperationBodyRow` slice as `CheckedPackageSidecarsRef::operation_bodies` and the strict reader returns the same rows from `operation_body_rows`, and each body by key from `operation_body`; absence of the member leaves both `None` and every other member unchanged. The reader reads FSpec TC-987's positive cases OBC-01 to OBC-07, including one dispatch table whose three candidates share a selected operation and join three different rows, and refuses its 13 schema cases OBS-01 to OBS-13 as `malformed_wire`, its 21 reader cases OBR-01 to OBR-20 and OBR-22 with the published code, cause and locus, and its dispatch-join case OBD-01 at the dispatch join, reading the vectors from the FSpec checkout by reference. | Test (TC-987) |
-| FR-038-AC-648 | The package reader reads the package bytes with `filament_canonical::read_exact_with_reservation`, charging each request to the caller's read-storage budget. An unterminated JSON string of 1, 16,384 and 262,144 bytes each refuses `malformed_wire` with no pointer at one same read-storage charge, and a limit equal to that charge gives the same refusal: pass 1 finds the fault before any document list is asked for, so the charge does not depend on the string's length. | Test (TC-472) |
-| FR-038-AC-649 | The `CheckedJson` payloads an admitted package retains (`literal` values, diagnostic `details`, an operation record's `member` and `malformed` payloads, and model-correspondence member values) are copied, at admission, into one document holding only them, and the package document is released. Each request of the copy is charged before it is made, at stage `Retained` with form `"json_payload"`; reading a retained payload allocates nothing. | Test (TC-472) |
-| FR-038-AC-650 | The body of a selected node that an imported node is compared with is the canonical encoding of the selected node's retained typed term, read into a document; the comparison decides as it would on the selected node's wire body, including operand slots resolved through the node's row and dependency segments. The encoding and the document are charged to read storage, at stage `Graph` with form `"import_body"`, and charge no work; neither recurses on the call stack, and a limit one byte short returns the read-storage denial. | Test (TC-048, TC-472) |
-| FR-038-AC-651 | Two node identities of an admitted package whose package names are equal hold the same block, as do equal path names. The name table's requests are each charged before they are made, so the bytes requested equal the bytes charged, and a limit one byte short returns the read-storage denial at `PackageRead(WireDecode, 0)` form `"name_table"` with no table; the walk does not recurse on a 256 KiB stack. A budget holds no name table after a read returns, admitted or not. | Test (TC-472) |
-| FR-038-AC-495 | `CheckedPackageV2::read_with_budget(bytes, limits, evidence, &mut NativeJoinBudget)` and `read_checked_package_with_budget` are the budgeted V2 read entries, and `CheckedPackageV2::read(bytes, limits, evidence)` and `read_checked_package(bytes, limits, evidence)` keep their existing signatures, result types and outcomes. The call graph holds one read implementation: each unbudgeted entry creates `NativeJoinBudget::new(limits.work, u64::MAX).with_read_storage_limit(u64::MAX)`, calls its budgeted entry and maps the result variant for variant, with no second decoder, fallback limit or private work meter. No existing in-repository or downstream caller of the unbudgeted entries changes. For every TC-048 input, including each fixture at its exact work limit and one below it, the unbudgeted entry's outcome equals today's outcome; one below the work requirement it returns `CheckedPackageIncomplete` with `Work`, `limits.work`, the same `consumed` and the same pointer. `read_checked_package_with_budget` has no V1 branch and passes the budget through unchanged. Changing `CheckedPackageReadLimits.work` changes no budgeted-entry outcome; each other member keeps its own `Incomplete` outcome and pointer on every entry. | Test, Inspection (TC-472) |
-| FR-038-AC-496 | A budgeted read clears the budget's previous success deltas and first-unpaid records, keeps cumulative consumption and the configured limits, and on admission records a work delta and a read-storage delta equal to its own charges and a logical storage delta of zero. A refused, `Incomplete`, `BudgetIncomplete` or `Exhausted` read leaves the deltas absent and its admitted charges in cumulative consumption. Two budgeted reads, each affordable alone, composed on one budget whose work or read-storage limit is below their sum, admit the first and stop the second at its first unpaid charge; an FR-358 native join after a read on the same budget has its own unchanged logical storage requirement and shares the work counter. | Test (TC-472) |
-| FR-038-AC-497 | Envelope stage. For a genuine admitted package and for the adverse shapes of FR-038-AC-511, a read-storage limit equal to the read's measured requirement admits the package, and a read-storage limit one below the cumulative read storage admitted through the shared reader's last package-bytes reservation refuses at that reservation: first unpaid `ReadStorage` with the reservation's byte amount, locus `PackageRead(Envelope, 0)` and form `"package_bytes"`, no document and no package. Each reader list class (arena nodes, child ids/members, decoded text, open-container stack and children, duplicate-name sort buffer) is the denied class in at least one one-below case, and the pointer and lexeme of a duplicate-name and of a number-out-of-range refusal are each charged before the refusal is returned. | Test (TC-472) |
-| FR-038-AC-498 | Canonical stage. For a genuine admitted package, a read-storage limit one below the cumulative read storage admitted through the shared writer's last reservation of the canonical comparison refuses at that reservation with locus `PackageRead(Canonical, 0)` and form `"canonical_bytes"`; the comparing sink requests nothing, and a noncanonical package refuses `noncanonical_wire` with no pointer at the same point of the order of checks as before, at any budget at least its requirement. | Test, Inspection (TC-472) |
-| FR-038-AC-499 | WireDecode stage. For a genuine admitted package, a read-storage limit one below the cumulative read storage through the decoder's last request refuses at it with locus `PackageRead(WireDecode, i)`, where `i` and `form` follow the stage table. Separate one-below cases deny a request for a node vector (`"semantic_graph.nodes"`), an owned string, a structural node-id path, a `CheckedJson` handle, a `lock.dependency_selections` item (index = its position) and an `unknown_member` refusal's diagnostic; each charged amount equals the requested block's size. Every owned container is reserved at its exact final length, so no decoded container is reallocated. | Test (TC-472) |
-| FR-038-AC-500 | WireChecks stage. For a genuine admitted package, a read-storage limit one below the cumulative read storage through the last request of the header, owner-schema, flat-wire or interval-bound checks refuses at it with locus `PackageRead(WireChecks, i)` and that check's form; the decoded kind table is the denied request in one case, and the stage's exact limit admits the same kind table as an unlimited budget. | Test (TC-472) |
-| FR-038-AC-501 | NodeIndex stage. For a genuine package with index segments and for the 100000-node chain, a read-storage limit one below the cumulative read storage through the last node-index request refuses at it with locus `PackageRead(NodeIndex, i)`; the shared structural key of node `i`, the uniqueness table and the cycle worklist are each the denied request in one case. A duplicate node id and an index cycle keep their refusal codes and pointers at any budget at least their requirement. | Test (TC-472) |
-| FR-038-AC-502 | Lock stage. For a genuine package with dependency selections, required features, unit nodes and selected models, a read-storage limit one below the cumulative read storage through the lock stage's last request refuses at it with locus `PackageRead(Lock, i)` and the stage table's form; the dependency-identity table, the unit-reference table with its formatted names, the dependency admission worklist and the field tables are each the denied request in one case. A work limit one below the lock stage's cumulative work refuses at the existing lock work charge point. | Test (TC-472) |
-| FR-038-AC-503 | ModelDocument stage. For a package with two selected models, a read-storage limit one below the cumulative read storage through the second document's last reader reservation refuses with locus `PackageRead(ModelDocument, 1)` and form `"model_document"`, and no model admitted; the declaration tables decoded from the document (form `"declarations"`) and its retained `Arc<Document>` are each the denied request in one case. The document is read through the shared reader's reservation entry, its declarations are read from the document without a `serde_json::Value`, and its work charge (one unit per started 1024 bytes) is admitted before the document is read. | Test, Inspection (TC-472) |
-| FR-038-AC-504 | Graph stage. For genuine packages that together reach every node family validator (frame, temporal, protocol, timed model, hybrid, refinement, operation, extension, state, claim and value bodies) and every sidecar row check, a read-storage limit one below the cumulative read storage through the last request the graph stage makes for node `i` refuses at it with locus `PackageRead(Graph, i)` and the node's `node_tag` as form (or the sidecar member and row index for a sidecar row); the typed `CheckedTerm` of node `i`, the declaration index, the lowering facts, one family validator's temporary table, one walker stack growth (form `"walk"`) and one filament-exact limb request (form `"exact_number"`) are each the denied request in one case. A work limit one below the graph stage's cumulative work refuses at the existing graph work charge point with its existing pointer. | Test (TC-472) |
-| FR-038-AC-505 | SourceMap, Equivalence, Extension and Capabilities stages. For a genuine package with source-map entries, equivalence occurrences, extension nodes and capability rows, a read-storage limit one below the cumulative read storage through each stage's last request refuses at it with that stage's locus, index and form from the stage table; each stage's admitted outcome at its exact limit equals the unlimited outcome. | Test (TC-472) |
-| FR-038-AC-506 | Diagnostics, OperationEffects and CheckedTermData stages. For a genuine package with diagnostics, operation-effect rows and checked-term data, a read-storage limit one below the cumulative read storage through each stage's last request refuses at it with that stage's locus, row index and form, and a work limit one below each stage's cumulative work refuses at its existing work charge point. | Test (TC-472) |
-| FR-038-AC-507 | Retained stage. For a genuine package with direct dependencies, a read-storage limit one below the read's full read-storage requirement refuses at the last retained request with locus `PackageRead(Retained, 0)` and no package; the direct-dependency vector, the closure index, the assembled typed semantic graph, the node index, each shared `Arc` of the admitted package, the admission binding and the result `Box` are each the denied request in one case, each reporting its stage-table form. A read-storage limit equal to the requirement admits. | Test (TC-472) |
-| FR-038-AC-508 | Every work charge of the V2 read is charged to the caller budget's work counter, at the same point, amount and order as the validation-visit rules of FR-038 already state, and no other stage charges work, except that reserved decimal parsing and GCD charge the conservative operand-size bounds stated under Work before those operations. Those bounds are no smaller than the former 32-bit-limb parse/GCD work; their exact totals and first attempted amounts replace the former arithmetic-specific totals only. Multiplication and all other validation work keep their existing amounts and order. For each TC-048 exact work fixture, the applicable total is the read's work delta and one below it refuses at that charge's original value and active work locus. | Test (TC-472) |
-| FR-038-AC-676 | General-index preparation over 200 ascending and 200 reverse-ordered distinct flat node keys consumes zero work, including under zero work allowance, while every actual entry, marker and scratch allocation is admitted to read storage before use. The worked one-node strict read keeps work six: zero denies its first one-unit visit at `/semantic_graph/nodes/0/node_id`, exactly six admits, and five denies the final one-unit visit at `/semantic_graph/nodes/0` with attempted work six and paid work five. Budgeted and unbudgeted entries retain each input's original validation schedule regardless of consuming-root presence; actual consuming-use node-view and active-stamp setup each pays its own `N` charge in its original order at `/checked_term_data/use_locations`, without per-root reconstruction or an invented general-index fee. A retained-root cursor pays its own declared lookup and row/path operations without repaying admission setup it does not perform. Exact and one-short work/read-storage controls preserve the actual first unpaid operation, locus, paid prefix and absence of a partial package or view. | Test |
+| FR-038-AC-648 | The shared reader checks syntax on the input before allocating decoded strings. Unterminated strings at multiple lengths retain their malformed-wire refusal, with no invented path; denied storage returns its original typed stop. | Test (TC-472) |
+| FR-038-AC-649 | CheckedJson literal values, diagnostic details and other retained payloads are copied into a shared retained document holding only those payloads. Reserve before each new backing allocation, then release the original package document and its lease when no longer needed. Borrowing a retained value adds no allocation. | Test (TC-472) |
+| FR-038-AC-650 | The selected imported-body comparison uses the retained typed term's canonical encoding, including operand slots and dependency segments. The encoding and document scratch use the original storage owner, are released after comparison, and preserve the first typed stop. | Test (TC-048, TC-472) |
+| FR-038-AC-651 | Equal package and path names share the original backing allocation. Reserve name-table backing storage before growth. Denied storage publishes no table; successful admission retains shared names, and temporary lookup storage releases when the read returns. | Test (TC-472) |
+| FR-038-AC-495 | CheckedPackageV2::read_with_budget and read_checked_package_with_budget use one read implementation and the caller's original Bounds and StorageBudget. The direct convenience entries use finite read defaults. Structural input size and discrete stage visits are checked independently. Typed Stops propagate through dispatch, including a stop during the catalog-only structural retry of an operation-law refusal; a retry that refuses or reaches a discrete stage limit leaves the strict refusal in place. | Test, Inspection (TC-472) |
+| FR-038-AC-496 | A read preserves the caller's Bounds, configured stage visit limits and storage owner. Live storage acquired during a read is released for dropped temporaries and is retained with the admitted package or published typed refusal and incomplete pointer. A second read on the same owner sees the memory still retained by the first. Cloned refusal diagnostics share their admitted backing and the last drop releases it. Cancellation releases unpublished allocations. | Test (TC-472) |
+| FR-038-AC-497 | Envelope stage. The document reader reserves its arena, child lists, decoded text, open-container stack, duplicate-name buffer and diagnostic backing allocations before allocation. A denied reservation returns its original physical stop without publishing a document or package; a malformed input at ample bounds retains its established structural refusal. | Test (TC-472) |
+| FR-038-AC-498 | Canonical stage. The canonical writer reserves its scratch against the original storage owner. The comparing sink retains its no-output-allocation behavior. Scratch leases release after comparison; a physical or cancellation stop is propagated directly and a noncanonical package retains its established refusal. | Test, Inspection (TC-472) |
+| FR-038-AC-499 | WireDecode stage. Node vectors, owned strings, structural paths, retained payload handles, dependencies and diagnostic backing allocations reserve prior to growth. Each denial stops decoding at the original cause and publishes no decoded graph. Decoding checks value and structural limits while reading. | Test (TC-472) |
+| FR-038-AC-500 | WireChecks stage. Header, owner-schema, flat-wire and interval-bound validation use the original execution context. A denied backing allocation or a value refusal returns the original typed stop and no checked kind table. | Test (TC-472) |
+| FR-038-AC-501 | NodeIndex stage. Structural key construction, uniqueness indexes, rank tables and traversal worklists use the caller storage owner and bounds. A failed reservation publishes no index. A duplicate node or index cycle retains its semantic refusal and pointer when the context admits the check. | Test (TC-472) |
+| FR-038-AC-502 | Lock stage. Dependency and unit-reference tables, selected-model data and dependency worklists reserve storage before growth. The lock's discrete inspection limits retain their first-failure ordering. A failed value or storage bound returns its original typed stop. | Test (TC-472) |
+| FR-038-AC-503 | ModelDocument stage. Each selected document is decoded under the original caller context and its document and declaration backing storage is leased before allocation. No partial model is admitted on refusal. The decoder reads its declarations from the document without a separate serde_json::Value tree. | Test, Inspection (TC-472) |
+| FR-038-AC-504 | Graph stage. Each node-family validator and sidecar check uses the original caller context. Typed terms, lowering facts, declaration indexes, temporary tables, walker stack and Exact numeric storage reserve before growth. The graph stage preserves its independent discrete visits and first refusal ordering. | Test (TC-472) |
+| FR-038-AC-505 | SourceMap, Equivalence, Extension and Capabilities stages. Each stage reserves its backing allocations before growth and enforces its own structural limits. A denied reservation returns its original typed stop; at sufficient bounds the established semantic outcome is preserved. | Test (TC-472) |
+| FR-038-AC-506 | Diagnostics, OperationEffects and CheckedTermData stages. Typed diagnostic and row data reserve backing allocations before growth, retain live storage with the result and release scratch. Stage-owned discrete visit limits are enforced at their original structural positions. | Test (TC-472) |
+| FR-038-AC-507 | Retained stage. Complete package storage, including direct dependencies, closure and node indexes, graph, shared allocations and result, retains the backing leases. A denied reservation publishes no package. Clones share the retained backing leases and the final drop releases them. | Test (TC-472) |
+| FR-038-AC-508 | The read preserves the independent discrete validation-visit limits, including structural rows, nodes, edges and occurrences at their established visit points. Exact parsing, reduction, comparison and arithmetic use Bounds and StorageBudget directly. A denied stage visit preserves its first structural locus. | Test (TC-472) |
+| FR-038-AC-676 | General-index preparation over 200 ascending and 200 reverse-ordered distinct flat node keys takes zero visits, including under a visit limit of zero, while every actual entry, marker and scratch allocation reserves live storage before use and releases its lease when the scratch drops. The worked one-node strict read takes six visits: a limit of zero denies its first visit at `/semantic_graph/nodes/0/node_id`, exactly six admits, and five denies the final visit at `/semantic_graph/nodes/0` with `Incomplete` of limit kind `Work`, retaining five admitted visits. Budgeted and unbudgeted entries retain each input's original validation schedule regardless of consuming-root presence; actual consuming-use node-view and active-stamp setup each takes `N` visits in its original order at `/checked_term_data/use_locations`, without per-root reconstruction or an invented general-index visit. A retained-root cursor takes its own declared lookup and row/path visits without repeating admission setup it does not perform. Exact and one-short visit and storage-bound controls preserve the first refused visit or the typed `Stop::Physical(WorkspaceLimit)`, its locus, the admitted visits, the release of every unpublished lease and the absence of a partial package or view. | Test |
 | FR-038-AC-509 | Strict grammar under the shared reader. Package bytes with invalid UTF-8, a byte order mark, an unescaped control character, an invalid escape, a lone surrogate escape, a number outside RFC 8259 grammar, a number with no finite double, or trailing content each refuse `malformed_wire` with no pointer; a repeated member refuses `duplicate_member` at the later member's pointer, including a name holding `~` or `/`; a canonical-grammar package whose bytes differ from its canonical encoding refuses `noncanonical_wire` with no pointer; an unknown member refuses `unknown_member` at it; an explicit `null` for an omitted optional member refuses `malformed_wire` at it. Precedence: invalid UTF-8 anywhere refuses first; a repeated member followed inside the same object by a truncation refuses `malformed_wire` with no pointer; a repeated member in an object closed before a later grammar fault refuses `duplicate_member`; every byte-stream fault precedes `noncanonical_wire`, which precedes `contract_version` and closed-schema checks. A test enumerates the FSpec adverse corpus read under FR-038-AC-112 and fails on any vector holding a repeated member together with a later grammar fault or invalid UTF-8 whose published expected outcome differs from this order. | Test (TC-472) |
-| FR-038-AC-510 | On a budgeted entry, a work denial whose diagnostic is affordable returns `BudgetIncomplete` with `denied` `Work` and its amount, the budget's configured work limit, cumulative work plus the denied amount, and the value's pointer; a read-storage denial likewise returns `BudgetIncomplete` with `denied` `ReadStorage`. When the diagnostic's own request is denied, or the denied request was a refusal diagnostic, the read returns `Exhausted` holding the original denied resource and amount, its configured bound (including zero), its `PackageRead` locus and the pending outcome class (refusal code or structural limit kind), and makes no further request. At a zero read-storage limit, a budgeted read is denied at its first read-storage request, and because the outcome of that denial owns no pointer, locus list or string its diagnostic needs no storage and costs nothing: it returns `BudgetIncomplete` with `denied` `ReadStorage`, `limit` zero and no pointer, observing no request beyond the denied one; it returns `Exhausted` only when the outcome's diagnostic itself needs storage the budget cannot pay (a refusal or `incomplete` outcome that owns a pointer). An input over the byte limit returns `Incomplete` with `Bytes`, no pointer and no request. The unbudgeted entries map a work denial one to one onto `CheckedPackageIncomplete` `Work` with `limits.work`, the same `consumed` and pointer, and never return a read-storage denial or `Exhausted`, including for the 100000-node chain and every adverse shape of AC-511. A read-storage denial while the package bytes are read comes at the point of the order "Reading" states. | Test (TC-472) |
-| FR-038-AC-511 | Whole-read accounting, including each read's owned catalog. A test binary whose global allocator counts, on the reading thread during the call, the size of each allocation request and the new size of each reallocation request reads, under an unlimited budget, an exact budget and each one-below budget of AC-497 through AC-507: every positive TC-048 fixture, the FSpec checked-package conformance packages this repository reads, and the adverse shapes — the 100000-node reference chain, a 10000-node flat graph, a node with 10000 dependencies, a 1 MiB string member, 10000 source-map entries, 10000 diagnostics with detail terms, 64 direct dependencies and two selected model documents of 512 KiB — together with one refused input per refusal code. For every read, non-refusal-diagnostic bytes requested during the call exceed the read-storage delta the budget admitted by at most 4096 bytes, a fixed bound that does not depend on input size. The bound holds for the shapes and names the tests exercise. Unpaid refusal-diagnostic bytes are checked against an independent 2048-byte bound at the final exact and one-below storage boundaries for the targeted FSpec cases OP-21, OP-40, TW-25 and the five population-as-* cases, after a single observer pass records every actual storage request; the test attributes the unpaid remainder on these semantic-refusal paths to the refusal diagnostic. The largest measured refusal-diagnostic remainder across these cases and boundaries is reported by the focused test. These fixed-size diagnostics do not justify adding single-site production charges. Two population-as-* refusals were measured at 70 KB and 187 KB of package and left the same unpaid bytes. This does not cover an unusually long name or pointer on an unpaid refusal path; any production charge for such a path requires evidence that unpaid bytes grow with input size. A package shape read at growing sizes (a reference chain from 50 to 3200 nodes and a string member from 1 KiB to 1 MiB) leaves no more unpaid memory at its largest size than at its smallest; no request is observed for a denied charge; and every request observed after a denial belongs to the charged outcome diagnostic. | Test (TC-472) |
-| FR-038-AC-512 | Over the TC-048 corpus, every budget whose limits are at least the read's measured requirement returns the same outcome as the unlimited budget: an equal admitted package (equal graph, terms, models, selected documents, source map, diagnostics and lowering of every node) or an equal refusal or structural `incomplete` (code, cause, loci, `document_pointer`). Repeating a read with equal bytes, evidence and limits charges equal work and read storage and stops at the same first unpaid charge and locus. Where one document carries a repeated member name and a later out-of-range number, "first fault" means the first fault the shared reader detects: a repeated name is detected when its object closes, so `{"name":"first","name":"duplicate"}` names `duplicate_member` while `{"name":"first","name":"duplicate","later":1e999}` reads the number first and is `malformed_wire`; both are refused, and the guarantees above hold for whichever fault the reader names. | Test (TC-472) |
-| FR-038-AC-513 | The V2 read path (`CheckedPackageV2::read` from entry through returning its result, including the owned catalog, and every function it reaches) calls no `serde_json` parser, deserializer or `RawValue`, constructs no `serde_json::Value`, calls no `num-bigint` parse or arithmetic, sorts only with `sort_unstable*`, and builds no `BTreeMap`, `BTreeSet`, `HashMap` or `serde_json::Map`; its tables are sorted exact-capacity slices and its containers are reserved at exact capacity before they are filled. Every read parses the catalog with the shared `filament_canonical` reader and charges its own catalog storage before allocation. | Inspection (TC-472). 🚧 Planned: no automated inspection of the reached implementation exists yet. This negative source-path obligation is established by inspecting the reached implementation and its transitive calls; parser-input fuzzing and value-order properties do not establish absence of the prohibited calls or containers. |
+| FR-038-AC-510 | An execution stop returns the original typed Exact Stop, including cancellation, workspace denial, capacity or allocator failure. A stage-owned structural limit retains its typed incomplete outcome and location. Refusal diagnostic construction is subject to the same storage owner. An over-limit raw input yields the byte-limit outcome before decoding. | Test (TC-472) |
+| FR-038-AC-511 | An independent allocation observation covers genuine fixtures, wide/deep inputs, selected model documents and refused inputs. The read reserves new backing allocations before growth, releases temporary and failed allocations, and retains backing allocations with the result until its final owner drops. No request follows its denial. Allocation observation verifies current live bytes rather than a cumulative allocation tariff. | Test (TC-472) |
+| FR-038-AC-512 | At sufficient value, structural and storage limits, each TC-048 fixture yields the same admitted graph, terms, models, source maps, diagnostics and lowering, or the same typed refusal and location. Equal inputs and equivalent available bounds preserve decisions. A repeated member and a later out-of-range number retain the shared reader's original first-fault ordering. | Test (TC-472) |
+| FR-038-AC-513 | The V2 read path (`CheckedPackageV2::read` from entry through returning its result, including the owned catalog, and every function it reaches) calls no `serde_json` parser, deserializer or `RawValue`, constructs no `serde_json::Value`, calls no `num-bigint` parse or arithmetic, sorts only with `sort_unstable*`, and builds no `BTreeMap`, `BTreeSet`, `HashMap` or `serde_json::Map`; its tables are sorted exact-capacity slices and its containers are reserved at exact capacity before they are filled. Every read parses the catalog with the shared `filament_canonical` reader and reserves its own catalog storage before allocation, releasing it when the catalog read drops. | Inspection (TC-472). 🚧 Planned: no automated inspection of the reached implementation exists yet. This negative source-path obligation is established by inspecting the reached implementation and its transitive calls; parser-input fuzzing and value-order properties do not establish absence of the prohibited calls or containers. |
 | FR-038-AC-514 | A `literal` term's `value` and each diagnostic detail of an admitted package are `CheckedJson` handles into the package's one retained document. Cloning one shares the retained document without allocating a tree; equality holds exactly when canonical encodings are equal, regardless of document or node identity; `Debug` prints the canonical JSON text; `node()` exposes every JSON kind with number source text; `from_canonical_bytes` refuses non-canonical bytes; `from_value` and `to_value` round-trip; a `CheckedTerm` and a `CheckedDiagnosticV2` serialize to and deserialize from the same JSON as before; equality, `Debug`, encoding and drop use no native recursion; and a complete V2 envelope re-encoded from an admitted package equals the input bytes. | Test (TC-472) |
-| FR-038-AC-515 | Each strict read owns a freshly parsed catalog and charges every catalog allocation to the caller before requesting it, at `PackageRead(Envelope, 0)` with form `"operation_catalog"`. Two reads on fresh equal budgets have equal deltas, independently of earlier reads or `initialize_operation_catalog`; no process cache serves either read. A zero read-storage allowance denies the first catalog allocation without allocating it, the exact catalog requirement admits its catalog, and one byte below a catalog request refuses at that request. An unreadable catalog returns `CatalogUnavailable` with every earlier admitted charge retained; a catalog allocation denial returns the typed budget outcome. | Test (TC-472) |
-| FR-038-AC-516 | The read's term walks call filament-walk's caller-reservation entry, and every integer or rational the read parses, reduces or compares while validating is built and combined through filament-exact's caller-reservation entries. For a package whose canonical rational literals, dimension exponents, timed-model magnitudes and schedulability bounds hold multi-limb values, and for a term walk whose stack grows several times, each walker growth and each limb request is charged at its full requested size, and a one-below limit at each refuses with form `"walk"` or `"exact_number"` and no partial result. Canonical integer spellings are decided on text without a parse. | Test, Inspection (TC-472) |
-| FR-038-AC-517 | The existing public types `CheckedPackageV2ReadResult`, `CheckedPackageDispatchResult`, `CheckedPackageLimit`, `CheckedPackageIncomplete`, `NativeJoinChargeKind`, `NativeJoinCharge` and `NativeJoinDeniedCharge` keep exactly their variants and fields. The budgeted entries return `CheckedPackageV2BudgetedReadResult` and `CheckedPackageBudgetedDispatchResult`, each holding the unbudgeted result's variants plus `BudgetIncomplete(CheckedPackageBudgetIncomplete)` and `Exhausted(CheckedPackageReadExhausted)`, with `read_checked_package_with_budget` mapping each V2 variant to its dispatch variant; `PackageReadResource`, `PackageReadDeniedCharge`, `CheckedPackageBudgetIncomplete`, `CheckedPackageReadExhausted` and `CheckedPackagePendingOutcome` have the fields and variants FR-038's Outputs name. FR-019's public-item inventory lists each new item. The FR-035 contract-package reader returns none of the new outcomes. | Test, Inspection (TC-472) |
+| FR-038-AC-515 | An operation catalog read reserves each newly owned allocation against the caller storage owner. A denied reservation makes no request and returns the original stop. Catalog-unavailable remains a distinct outcome with unpublished allocations released. | Test (TC-472) |
+| FR-038-AC-516 | Term walks and numeric validation use the caller Bounds and StorageBudget. Large integer and rational parts, dimension exponents, timed magnitudes, schedule bounds and growing walk stacks respect semantic value limits and live backing storage, including on the first denied allocation. Canonical textual spellings keep their established acceptance. | Test, Inspection (TC-472) |
+| FR-038-AC-517 | The public types `CheckedPackageV2ReadResult` and `CheckedPackageDispatchResult` have the variants `Admitted`, `Refused`, `Incomplete`, `CatalogUnavailable` and `Stopped(Stop)` (the dispatch result with `AdmittedV2`), and carry no accounting member. The budgeted entries return `CheckedPackageV2BudgetedReadResult` and `CheckedPackageBudgetedDispatchResult`, each with the same variants, with `read_checked_package_with_budget` mapping each V2 variant to its dispatch variant. A storage-bound denial, allocator failure, cancellation or value limit appears only as `Stopped` and is never relabelled as a refusal or an incomplete outcome. No `Exhausted`, `BudgetIncomplete` or host-allocation outcome exists. FR-019's public-item inventory lists each public item. The FR-035 contract-package reader returns no `Stopped` outcome. | Test, Inspection (TC-472) |
 | FR-038-AC-518 | The strict reader matches a `duration` aggregate bound's `type` against the clause's clock unit by `node_id.path` (`["scalar_type", "unit", T]`, `T` the `timestamp_unit` the clause's bindings name) alone, and never builds the clock unit's `node_id` from the clause node's package. A clause in package `example` whose `timestamp_unit` is `ix://acme/orders/unit/ms` admits bounds typed by the model-owned `acme/orders` node of that unit, and refuses an `upper` typed by the `ix://acme/orders/unit/s` node with `ill_typed`/`unit-mismatch` at `upper`'s value (FSpec FR-370-AC-20). | Test (TC-048; FSpec FR-370-AC-20, TC-303) |
 | FR-038-AC-530 | The strict reader's temporal step admits a `reference` to a `temporal`/`fairness` node as a direct member of a quantifier Group of a `claim`/`hyperproperty` node's `quantifiers` Tuple, and refuses `ill_typed`/`operator-ineligible` at the hyperproperty node a reference to a `temporal`/`fairness` node anywhere else in its body (`match`, `align_skip`, the `body` target, a Group `binding` value, a bare `quantifiers` Tuple member, a Group of another `claim` form) and a reference to a `temporal`/`formula` node anywhere in its body; this restates FSpec FR-370 "Placement" and FR-370-AC-21, whose enumeration of the refused places is not exhaustive. The hyperproperty step then runs after the step-relation step and before the hybrid step, over each `claim`/`hyperproperty` node in ascending node-id order, with FSpec FR-402 "Reader order" steps 1 to 4 in that order and the node's first defect the package's: step 1 refuses a body that is not the seven bindings in order, or a quantifier Group that is not `variable`, `quantifier`, `alias` (for a finite domain, whose `domain` is a `reference`, `variable` and `quantifier` only, with no `subjects` member, `alias` binding or fairness reference) and then references only, `invalid_semantic_graph` at the first member that breaks the layout, and a `quantifier` value other than `forall`/`exists` `invalid_package`/`invalid-value` at that value; step 2 refuses a `subjects` target that is no `model`/`model_root` node `invalid_model_binding`/`malformed-declaration` at the target, a Group `alias` naming no `subjects` binding `missing_declaration`/`missing-name` at the `alias` binding, and a `subjects` binding no Group names `invalid_semantic_graph` at the binding; step 4 resolves each Group reference as a clause's fairness member, located at the reference, refusing a non-`operation` target `invalid_model_binding`/`malformed-declaration`, FR-370 "Fairness resolution" steps 1 to 3 with their codes and causes, a declaring node outside the package of its alias's `model_root` `invalid_model_binding`/`malformed-declaration`, and a non-empty set under a body wrapper whose profile admits none `invalid_package`/`operation-member-mismatch`. Step 3 refuses a `behaviours` `body` target that is no `temporal`/`temporal_clause` node `ill_typed`/`operator-ineligible` at the hyperproperty node and a body wrapper whose fairness argument is not empty `invalid_semantic_graph` at the wrapper's `body/arguments/4`, and a finite domain's `body` target that is no `expression` node typed by the `scalar_type`/`boolean` node `ill_typed`/`non-boolean-root` at the target; this PR implements FR-402 "Reader order" in full. | Test (TC-346; FSpec FR-370-AC-21) |
 | FR-038-AC-631 | The strict reader's hyperproperty step (FSpec FR-402 "Reader order" step 4, check 1) refuses `ill_typed`/`operator-ineligible` at the reference `/semantic_graph/nodes/{n}/body/members/3/value/members/{g}/members/{m}` a quantifier Group `reference` whose target is a node other than a `temporal`/`fairness` node (a `temporal`/`temporal_clause`, an `expression` or a `model` node among them), before any fairness-target or resolution check of that reference; a reference to a `temporal`/`formula` node is the temporal step's. | Test (TC-346) |
@@ -7904,31 +7875,31 @@ the minimum the read uses.
 | FR-038-AC-656 | The public typed writer and strict reader retain an absent or present nonnull `use_locations` array with closed root, slot, row and relative-location types; all eleven slot shapes and wide path ordinal strings round-trip, while extra/missing members, wrong types, unknown slots, non-expression row roles and unsafe visit/term/slot/up ordinals refuse `malformed_wire` at their member loci. Existing five-array and body-location shapes remain unchanged. | Test (TC-495; FSpec FR-322-AC-557) |
 | FR-038-AC-657 | Exact `(root, visit)` rows preserve explicitly descending selected occurrence ordinals, selected regions and repeated reaches of one application/occurrence. Root, selected occurrence, source-region membership and declaration containment, duplicate/descending keys, wrong reached application, visit/term ordinal and delta defects refuse with the provider's exact codes and loci before final missing-coverage refusal. An absent array or sidecar refuses covered visits; no coarser location is invented. | Test (TC-495; FSpec FR-322-AC-558, AC-560, AC-561) |
 | FR-038-AC-658 | The one shared slot extractor and iterative walk cover named temporal, state, probabilistic formula-event and hyper claim roots, including guards/captures where present, all aggregate components including threshold, both hyper domains' match entries and finite hyper bodies. A finite match may reference a distinct Boolean expression from its body; both domains refuse a non-reference match member as `invalid_semantic_graph` at that member and a non-Boolean-expression/non-Boolean-literal target as `ill_typed`/`non-boolean-root` at its target, before carrier admission. Hyper temporal wrappers are never standalone owners. Formula preorder counts wrappers/conjuncts and repeated edges; expression traversal follows record/tuple/option containers, passes through reference/control expressions and stops at functions/types/atomic values/foreign references. | Test (TC-495; FSpec FR-322-AC-559) |
-| FR-038-AC-659 | Admission and a typed lending cursor prepay setup, root/row/term/source/identity inspection, pending storage, path changes and wide ordinal bytes. Deep/shared walks retain multiplicity with no full-path expansion; exact work admits/completes, one unit short reports the first unpaid locus and attempted work without a partial view, later cursor calls are fused, and dropping/restarting preserves the package. An active-path cycle refuses at the first repeated graph node in root/walk order. | Test (TC-495; FSpec FR-322-AC-562) |
-| FR-038-AC-660 | The work-reporting consuming-use factory returns the actual paid setup prefix from its sole allowance on every failure, preserving the original error and, for exhaustion, attempted amount and first-unpaid locus. Multi-unit denials exclude the whole unpaid operation; unavailable data and missing-root/invariant failures retain earlier payments. Successful setup returns the same bounded lending cursor with cumulative paid work; the original factory keeps its return type and errors. | Test |
+| FR-038-AC-659 | Admission and lending cursor enforce discrete root, row, term and source visit limits. Stack and path backing storage is reserved before growth, including wide ordinal payloads. Deep shared walks retain edge multiplicity and canonical cycle precedence. A stop fuses the cursor without a partial view; the admitted package remains reusable. | Test (TC-495; FSpec FR-322-AC-562) |
+| FR-038-AC-660 | The consuming-use cursor setup reports admitted discrete visits and the original first denial or typed stop. Setup and cursor traversal share the original caller context; failed setup releases unpublished storage. | Test |
 | FR-038-AC-661 | `resolve_held_id` with the `NodeKey` holder resolves a node-held id to its structural key in the form `graph()` and `resolved_graph()` show it. A name and a node segment are accepted; an operand slot resolves through the holding node's row and an index segment resolves directly, each to the key at that graph index; a dependency position, written as a segment or named by a row entry, is kept as the dependency segment of that package and node. A row slot past the row, or a graph index past the graph, is refused as out of range at the segment's position in the path. `CheckedPackageV2::resolve_node_held` calls it with the holder's operand row and the package's structural keys and returns `None` for a holder past the graph and for every refusal. | Test (TC-048; FSpec FR-322 "Operand index segments") |
 | FR-038-AC-662 | Native UL-O-P01..P04 packages retain all derived name/region metadata while only own-node claim rows require consuming coverage. Equal authored occurrences and a node with both own and contributing rows remain distinct. UL-O-R01..R06 preserve exact extra-root, missing-authored-row, occurrence, region and earlier name-ambiguity refusals; native UL-O-F01/F02 preserve present non-own MissingRoot, absent Unavailable and eligible empty-cursor outcomes. | Test (TC-495; FSpec FR-322-AC-564 through AC-566) |
-| FR-038-AC-663 | Deep/shared native packages reuse paid graph ranks/indexes and active-path storage without repeated resolved-identity scans or graph-sized initialization per root. Repeated incoming edges retain every visit, cycle precedence remains canonical, and added roots have measured incremental work/storage bounded by their actual metadata/traversal rather than a fresh graph. Exact/one-short work, storage denial and cancellation preserve the original first unpaid cause and no partial admission. | Test (TC-495) |
-| FR-038-AC-664 | Typed factories reuse paid admission-derived exact root/row ranges from their immutable package and do not build a graph or revalidate every root. Exact/one-short setup and lending limits retain their paid-prefix contract, including empty/non-own/absent cases, drop/restart and fused failures. Package clones retain the same admitted facts without new mutable shared state; the package remains Send and Sync. | Test (TC-495) |
-| FR-038-AC-665 | The caller-funded body cursor lends the same exact admitted rows/paths as the existing work-limited cursor on deep and shared/repeated bodies, through both a caller's original charging interface and the native adapter's preconsumed NativeJoinBudget/Cancel. Exact work/storage bounds complete; one-short work or storage refuses before the unpaid operation/view, preserving the original bound, denied amount, locus and paid prefix, including setup failures. Wide BeyondSafe ordinal payload copies are charged before copying. Cancellation retains its original cause and paid prefix; failure is fused, dropping/restarting retains cumulative charges, and no fresh allowance or partial cursor/view appears. | Test (TC-491; FR-358-AC-2, AC-3) |
-| FR-038-AC-666 | The sealed funded native-order index preserves original ID order/equality on flat, deep/shared, mixed-segment and duplicate inputs and graph permutations; scalar input-rank comparison allocates nothing. Unknown queries return None, exact/one-short work/storage and denied original comparison growth retain actual paid prefix and original caller error, and branded ranks cannot escape or mix indexes. | Test (FR-358-AC-2, AC-3) |
-| FR-038-AC-667 | The funded reference-target visitor matches existing reference-only ordering for ordinary terms and every specialized body, including binder, nominal, operation-anchor, extension and refinement terms. Deep/shared and skipped-operand controls prove iterative traversal and ownership admission before actual growth; denied work/storage/cancellation preserves original caller failure and its paid prefix without a fabricated targets result. | Test (FR-358-AC-2, AC-3) |
-| FR-038-AC-668 | The funded literal read returns the same native scalar data as the existing literal reader, including large integer/rational parts, signed decimal coefficient/scale, borrowed text and malformed-input outcomes. Original work, owned-buffer and Exact limb-block denials occur before their operations and retain original error/paid prefix, including zero/exact/one-short/cancellation; callers can move native results without to_string/reparse. | Test (FR-358-AC-2, AC-3) |
-| FR-038-AC-669 | One original-caller hook serves body, ordering, reference, literal and field SDK reads. Events independently preserve native logical units, owner-defined fixed overhead plus actual owned buffer LEN bytes, and original reservation requests. No capacity-to-retained conversion, substituted/reset allowance, counter refund, retrocharge or failure relabeling occurs. Native and external adapters return their actual first denial/cancellation. | Test (FR-358-AC-2, AC-3; FSL FR-255 Behavior14) |
-| FR-038-AC-670 | Funded/borrowed object and record field projection preserves exact effective field order, names/member types and actual declaring-node evidence on inherited/redefined fields, including unrelated same-named owners. Unknown/wrong-kind/ambiguous/missing-owner outcomes remain exact; original work/storage/cancellation stops before corresponding lookup/copy/store without publishing a partial field view or guessing owner metadata. | Test (FR-358-AC-2, AC-3) |
+| FR-038-AC-663 | Deep shared native packages reuse retained graph ranks and indexes and active-path storage without repeated graph-sized initialization. Repeated incoming edges retain every visit and cycle precedence remains canonical. Each added root uses storage for its actual metadata and traversal. Bounds and allocation stops preserve the original cause and publish no partial result. | Test (TC-495) |
+| FR-038-AC-664 | Typed factories reuse admission-derived exact root/row ranges from their immutable package and do not build a graph or revalidate every root. Exact and one-short setup and lending limits retain their admitted visits and release unpublished leases, including empty/non-own/absent cases, drop/restart and fused failures. Package clones retain the same admitted facts without new mutable shared state; the package remains Send and Sync. | Test (TC-495) |
+| FR-038-AC-665 | The bounded body cursor lends the same admitted rows and paths for deep and shared bodies. The original caller Bounds and StorageBudget govern traversal and wide ordinal payload copying. Any interruption preserves its typed cause and prevents a partial cursor view; the cursor fuses, and dropping it releases its temporary leases. | Test (TC-491; FR-358-AC-2, AC-3) |
+| FR-038-AC-666 | The bounded native-order index preserves identity order and equality across flat, deep, shared, mixed and duplicate inputs and graph permutations. Scalar rank comparison allocates nothing. Unknown queries return None. Denied rank construction or probing returns the original Stop; ranked handles cannot escape or mix indexes. | Test (FR-358-AC-2, AC-3) |
+| FR-038-AC-667 | The bounded reference-target visitor preserves reference ordering for ordinary terms and each specialized body, including binder, nominal, operation-anchor, extension and refinement terms. Iterative traversal reserves backing storage before growth. Value, allocation and cancellation stops propagate directly without a partial target result. | Test (FR-358-AC-2, AC-3) |
+| FR-038-AC-668 | The bounded literal read returns native large integer and rational parts, signed decimal coefficient and scale, borrowed text and other literal payloads. Bounds are checked during decoding, and owned Exact values and buffers retain their storage leases. Malformed inputs retain their semantic refusal. Cancellation and physical denial propagate directly. | Test (FR-358-AC-2, AC-3) |
+| FR-038-AC-669 | Body, ordering, reference, literal and field SDK reads share the original caller Bounds and StorageBudget. Temporary backing allocations release on drop, retained backing allocations transfer their leases, and typed stops propagate without relabeling. Independent discrete stage limits retain their own semantics. | Test (FR-358-AC-2, AC-3; FSL FR-255 Behavior14) |
+| FR-038-AC-670 | Bounded and borrowed object and record field projection preserves effective field order, names, member types and actual declaring-node evidence, including unrelated same-named owners. Unknown, wrong-kind, ambiguous and missing-owner outcomes remain typed. Allocation, value and cancellation stops preserve their cause and publish no partial field view. | Test (FR-358-AC-2, AC-3) |
 | FR-038-AC-671 | `resolve_held_id` with the `NodeIndex` holder resolves a node-held id to its index form, the form a document view shows: each local operand is written as the index segment of its graph position. A name and a node segment are accepted and kept; an operand slot resolves through the holding node's row, and an index segment is accepted, each to the index segment of that graph index; a dependency position, written as a segment or named by a row entry, is kept as the dependency segment of that package and node. A row slot past the row, or a graph index past the graph, is refused as out of range at the segment's position in the path. The holder carries the row and the number of nodes in the holding document's graph, not its keys. Over the same row, and a graph of as many nodes as the `NodeKey` keys, the `NodeIndex` and `NodeKey` holders accept and refuse the same ids with the same refusal, and the `NodeIndex` result read with the `NodeKey` holder equals the `NodeKey` result. | Test (TC-048; FSpec FR-322 "Operand index segments") |
 | FR-038-AC-672 | Consumes FSpec FR-322-AC-660. An admitted `component_composition` has a `composition_profile` member: `null` does not authorize any profile selection, and a closed `{authority, identity}` reference is admitted only with exactly one equal `lock.profile_selections` row of role `composition_profile`. A missing member or malformed reference refuses `malformed_wire`; a non-null reference with no equal row, a row of another role, or multiple equal rows refuses `invalid_package`/`operation-law-unselected` at `/semantic_graph/nodes/{n}/body/composition_profile`. | Test (TC-474; FSpec FR-322-AC-660) |
-| FR-038-AC-673 | The structural ranks of "Structural ranks" give equal keys one rank and order keys as `CheckedNodeId` order, on flat, deep, shared, independently built equal and mixed-segment key lists. Each of their reservations is charged at the calling check's site, with the full size of its block, before it is made. The build's request kinds occur in an order that is a subsequence of the per-graph structural order the reader used before (pointer table, entries, worklist, positions, in-order stack), and the build's cumulative read storage is at most that order's. For every read-storage limit from zero to the larger of the two totals, the build's first denial is the first request whose cumulative charge exceeds the limit, at the calling site, and no ranks are returned. A probe's reservations are outside that comparison (the earlier order's lookup requested nothing): each is charged at the calling site before it is made, an exact allowance admits the probe and one byte less refuses it at that site, and a probe matches the identity equal to it whether or not its operands share a listed key's storage. An operand that equals no listed key gives no ranks. A path segment's own `Ord` is the same segment order: names, index segments, operand slots, dependency positions, then nested keys, each kind by its members and a nested key by `CheckedNodeId` order. | Test (TC-472) |
+| FR-038-AC-673 | Structural rank construction and probing use Exact generic RankedNode and RankedSegment with the caller's Bounds and StorageBudget. Equal keys receive equal ranks and rank ordering matches CheckedNodeId ordering for flat, deep, shared, independently built equal and mixed-segment keys. Each new allocation is leased before growth and a denied build or probe returns its original Stop. An absent operand yields no match. Segment order remains names, indices, operand slots, dependencies and nested keys, and each kind compares its members. | Test (TC-472) |
 | FR-038-AC-674 | `CheckedPackageV2::structural_keys` borrows the already retained `Arc<CheckedNodeId>` slice in graph order. Repeated calls return the same slice; each entry is the same shared handle the package retains and borrows the same key as `structural_key_at` at that position. Accessing the slice allocates nothing and changes no handle's strong count. A caller can pass the slice to `HeldIn::NodeKey`, obtaining the same resolved ID and retained operand handles as `resolve_node_held`; that method retains AC-661's behavior. | Test |
-| FR-038-AC-675 | Consumes FSpec FR-322-AC-659. A `value`/`map_value` identity retains the selected map type followed by referenced key and value targets in source order, omitting literal operands. Admission compares the derived structural key of the node with the structural keys of those targets; graph-local index input through the public writer and strict reader therefore admits empty, literal, reference and mixed entries. Node-held wire ids still use operand slots through their holding row, document-held ids use graph indices, and nested node-id objects remain refused on the wire. A wrong map-type path operand, referenced target, target order or entry type refuses `invalid_semantic_graph` at the map value's `body`. Path inspection and target-key comparison prepay work and storage from the original read budget; exhaustion preserves its first unpaid locus and publishes no package. NodeKey and NodeIndex holder resolution retain AC-661 and AC-671. | Test (TC-048; FSpec FR-322-AC-659) |
+| FR-038-AC-675 | Consumes FSpec FR-322-AC-659. Map value identity retains the selected map type and reference targets in authored order, omitting literals. Graph-local wire indices admit empty, literal, reference and mixed entries. Wrong type, target, target order or entry type refuses at body. Identity traversal uses the original caller context and direct Stop propagation, publishing no partial package. NodeKey and NodeIndex holder resolution retain AC-661 and AC-671. | Test (TC-048; FSpec FR-322-AC-659) |
 | FR-038-AC-677 | Consumes FSpec FR-322-AC-662, AC-664 and AC-665. The shared source-map and use-location types retain explicit authored temporal interval pairs and their original source-arena ordinals, outside structural identity. Strict admission applies the published member-map and consuming-row join, coverage, ordering, distinct-site ordinal and refusal precedence rules. Whole-formula regions and all other consuming slots retain their meanings. The low-level writer requires producer-supplied facts and never reconstructs them from bounds or source regions. | Test (TC-495; FSpec TC-2090) |
-| FR-038-AC-678 | Consumes FSpec FR-322-AC-666. The existing lending use-location cursor exposes the original interval row and its borrowed captured pair, including source ordinal, under its original cumulative allowance. Every added join, retention and path operation prepays native work/storage; exact allowances succeed, one-short denial exposes no partial fact, retains paid setup, fuses the cursor and preserves the package for retry. | Test (TC-495; FSpec TC-2090) |
-| FR-038-AC-679 | An independent expected observation of a strict read compares package bytes, every request charge and every named-checkpoint delta from `frame::validate_frame_semantics` onward exactly, derived from "Independent derivation of the read counters" with no owner counter; end-of-read totals and the listed Graph-stage segment are labelled owner-observed and carry no independent claim. A request prices at `count * size_of::<T>()` bytes with the stated growth rule. A denial's reading follows the prepaid-pointer rule: for read storage `consumed` is the storage after the prepayment plus the denied amount, for work it is the work counter plus the denied amount, the pointer bytes are charged once at the form `"diagnostic"`, and a denied prepayment returns `exhausted` with the original first unpaid charge. Each work unit in the table is charged once at its stated point. | Test (TC-472; FSL FR-1062-AC-3) |
+| FR-038-AC-678 | Consumes FSpec FR-322-AC-666. The lending use-location cursor exposes the original interval row and borrowed captured pair, including source ordinal. The original caller context and discrete stage visit limits govern every join, retention and path operation. A stop exposes no partial fact, releases failed temporary storage and fuses the cursor. | Test (TC-495; FSpec TC-2090) |
+| FR-038-AC-679 | Independent observation checks structural visit counts at their specified visit sites, and live memory reservation, release and retained ownership relative to actual backing allocations. It verifies that failed reservations make no corresponding allocation and that returned views retain their owning storage lease. Typed execution stops preserve their original cause. | Test (TC-472; FSL FR-1062-AC-3) |
 | FR-038-AC-680 | Consumes FSpec FR-208-AC-4 and FR-208-AC-9. The strict reader refuses a selected domain package whose event type declares any operation or owned relationship as `invalid_model_binding`/`malformed-declaration` at the model root's `owner`, `/semantic_graph/nodes/{n}/owner`, whether or not the package projects a field of that event. Empty or absent operation and relationship lists do not cause this refusal. | Test (TC-048) |
-| FR-038-AC-681 | Consumes FSpec FR-208-AC-9 and FR-322-AC-65 and its event-equality rule. A selected domain field that names an event type directly or holds an event value through aliases, sequences, maps, options, record fields, tuple positions or variant payloads refuses `invalid_model_binding`/`malformed-declaration` at the model root owner before any operation or event-field projection is checked. This applies to object, record and event fields, including a subtype's added field. Fields whose values reach no event remain admitted. Reference types retain identity semantics rather than holding their target value. Each closure-walk step and reservation is charged to the original read allowance; exhaustion publishes no package and preserves the first unpaid locus. | Test (TC-048) |
+| FR-038-AC-681 | Consumes FSpec FR-208-AC-9 and FR-322-AC-65 and its event-equality rule. A selected domain field that names an event type directly or holds an event value through aliases, sequences, maps, options, record fields, tuple positions or variant payloads refuses `invalid_model_binding`/`malformed-declaration` at the model root owner before any operation or event-field projection is checked. This applies to object, record and event fields, including a subtype's added field. Fields whose values reach no event remain admitted. Reference types retain identity semantics rather than holding their target value. Each closure-walk step takes one visit and each allocation reserves live storage under the original read context; a denied visit returns `Incomplete` at its locus and a storage denial returns its typed `Stop`, and neither publishes a package. | Test (TC-048) |
 | FR-038-AC-682 | Consumes FSpec FR-154-AC-50. A rendered collection expression such as `Map<Text, ix://filament/native/Integer>` or `Sequence<ix://filament/native/Integer>` is not a model `typeRef`: a field using one refuses `invalid_model_binding`/`malformed-declaration` at the model root owner. A field naming the corresponding package collection definition remains admitted, including a named map with Text keys and Clock values. The same type-reference grammar applies to parameter and result slots. | Test (TC-048) |
-| FR-038-AC-683 | The strict reader and public typed view admit FSpec FR-322-AC-667 induction relations with exactly the four ordered property, base, step and order function references. It checks the canonical identity, member kinds, arity, common parameter domain and integer order result using the original read allowance; a malformed body, identity or signature refuses invalid_semantic_graph at the induction body, and budget exhaustion publishes no package. The typed writer and reader share one body definition; induction names have a namespace separate from functions. | Test (TC-048) |
-| FR-038-AC-684 | For one admitted package, `find_handle_using` compares each candidate as a borrowed `&CheckedNodeId` through the caller-supplied comparator and propagates its typed error immediately; the caller funds each comparison before inspecting the row. A present identity returns a package-local opaque handle, equal independently built structural identities in that package return the same handle, distinct identities return distinct handles, and an absent identity returns `Ok(None)`. Handles from independent package admissions do not alias even when the packages contain equal identities; a `NodeIdMap` lookup with a foreign handle returns no value rather than another package's value. The map stores and looks up by handles only and does not use structural identity map operations. Clones retaining the same admission share the handle domain. Each admitted index receives a disjoint numeric handle range using checked reservation; if the range cannot be reserved, the read returns a typed refusal without wrapping or reusing handles. The checked-node wire DTO and `{package,path,ordinal}` serialization remain unchanged. | Test (TC-498) |
+| FR-038-AC-683 | The strict reader and public typed view admit FSpec FR-322-AC-667 induction relations with exactly the four ordered property, base, step and order function references. It checks the canonical identity, member kinds, arity, common parameter domain and integer order result under the original read context; a malformed body, identity or signature refuses invalid_semantic_graph at the induction body, and a denied visit or a typed `Stop` publishes no package. The typed writer and reader share one body definition; induction names have a namespace separate from functions. | Test (TC-048) |
+| FR-038-AC-684 | Within one admitted package, find_handle_using borrows each candidate identity through the caller comparator and propagates its typed interruption immediately. Equal independent structural identities in a package share a handle; distinct identities have distinct handles and an absent identity yields None. Foreign-domain handles do not alias. Clones retaining the same admission share the handle domain. Range allocation uses checked reservation without wrap. The checked-node wire DTO and serialization remain unchanged. | Test (TC-498) |
 | FR-038-AC-685 | For clause population bounds (FSpec FR-322-AC-676), a local precondition or postcondition uses the checked own-node decision for its exact Claim row (FR-371-AC-10). Each authored occurrence retains its required bounds group and operation-contract authority, including when its node also carries a contributing occurrence. A contributing occurrence on a derived conjunction has no bounds group. Removing a required authored group, including the contributor's group on its own node, refuses at `/checked_term_data/clause_population_bounds` with the missing node and occurrence. Supplying a group for the contributing occurrence refuses at that row's `clause` or `occurrence` member. These refusals are `invalid_package` with `invalid_value`. The join uses the original read allowance. | Test (TC-048) |
 
 FR-038-AC-66 is retired and its ID is not reused (ADR-0056). It required that every
@@ -7969,14 +7940,14 @@ filament-specification:TC-217 names this repository as their consumer evidence
 owner. The first-party `agent-ix/quire-canonical` crate owns the RFC 8785
 encoder that "Canonical encoding of the wire types" consumes (FR-038-AC-74 through
 FR-038-AC-80, FR-038-AC-89 through FR-038-AC-95 and FR-038-AC-109 through FR-038-AC-111), and the
-shared strict reader and the reservation entries of the budget-charged read
-("Owner prerequisites of the budget-charged read"). The V2 read uses no
+shared strict reader and the reservation entries of the bounded read
+("Owner prerequisites of the bounded read"). The V2 read uses no
 `serde_json` parse; filament-canonical's `Encode` for `serde_json::Value` remains
 for the writer-side uses outside the read.
-[FR-358](./FR-358-compose-native-identity-join-budget.md) owns the budget, its
-read-storage counter and the `PackageRead` loci; `agent-ix/filament-walk` and
-`agent-ix/filament-exact` own the walker and exact-number entries the read
-charges.
+[FR-358](./FR-358-compose-native-identity-join-budget.md) owns the context, live
+storage ownership and the `PackageRead` loci; `agent-ix/filament-walk` and
+`agent-ix/filament-exact` own the walker and exact-number entries that
+reserve storage from the read's owner.
 [FR-040](./FR-040-admit-frame-entries-and-state-clauses.md) owns the
 FSpec FR-340 `modifies` entry shape, scope and `deletes_scoped`, the FR-341 state clause and FR-342
 operation anchor bodies, and the `model` form set.

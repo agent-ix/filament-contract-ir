@@ -261,8 +261,8 @@ fn selected_bytes_clock_map_admits_only_its_bytes_selector() {
                     .contains("Map<Text, ix://filament/native/Clock>[slot]")
         })
         .expect("published Map<Text, Clock> slot place");
-    let path = &mut wire["semantic_graph"]["nodes"][place]["body"]["members"][1]["value"]["members"]
-        [1]["members"];
+    let path = &mut wire["semantic_graph"]["nodes"][place]["body"]["members"][1]["value"]
+        ["members"][1]["members"];
     path[2]["value"]["target"] = bytes_id.clone();
     wire["semantic_graph"]["nodes"][place]["dependencies"] = json!([
         wire["semantic_graph"]["nodes"][place]["dependencies"][0].clone(),
@@ -273,8 +273,8 @@ fn selected_bytes_clock_map_admits_only_its_bytes_selector() {
         (1, "declaring_type"),
         (1, "member_identity"),
     ] {
-        let row = &mut wire["semantic_graph"]["nodes"][place]["body"]["members"][2]["value"]["members"]
-            [row_index]["members"];
+        let row = &mut wire["semantic_graph"]["nodes"][place]["body"]["members"][2]["value"]
+            ["members"][row_index]["members"];
         let value = row
             .as_array_mut()
             .unwrap()
@@ -379,8 +379,8 @@ fn selected_bytes_clock_map_admits_only_its_bytes_selector() {
     );
 
     let mut mismatch = wire;
-    mismatch["semantic_graph"]["nodes"][place]["body"]["members"][1]["value"]["members"][1]["members"]
-        [2]["value"]["target"] = text_id.clone();
+    mismatch["semantic_graph"]["nodes"][place]["body"]["members"][1]["value"]["members"][1]
+        ["members"][2]["value"]["target"] = text_id.clone();
     mismatch["semantic_graph"]["nodes"][place]["dependencies"] = json!([
         mismatch["semantic_graph"]["nodes"][place]["dependencies"][0].clone(),
         text_id
@@ -402,9 +402,7 @@ fn selected_bytes_clock_map_admits_only_its_bytes_selector() {
         (refusal.code, refusal.cause),
         (Code::InvalidPackage, Some(Cause::MalformedClockPlace))
     );
-    let selector_path = format!(
-        "/semantic_graph/nodes/{place}/body/members/1/value/members/1"
-    );
+    let selector_path = format!("/semantic_graph/nodes/{place}/body/members/1/value/members/1");
     assert_eq!(
         refusal.loci[0]
             .path

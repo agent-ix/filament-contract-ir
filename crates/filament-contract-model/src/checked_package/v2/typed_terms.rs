@@ -26,7 +26,7 @@ use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedArtifactRef, CheckedNodeId, CheckedNodePathSegment};
 use crate::identity::ExecutionPoint;
 use filament_canonical::{Encode, Error, FixedShape, Sink, Writer};
-use filament_exact::Integer;
+use filament_exact::{Bounds, DecimalText, Integer, Stop, StorageBox, StorageBudget};
 use ix_trace_rs::implements;
 #[cfg(test)]
 use serde::de::DeserializeOwned;
@@ -540,22 +540,22 @@ impl CheckedApplicationOperationRecord {
 
     pub(super) fn copy_member_context(
         &self,
-        meter: &mut super::WorkMeter,
+        cx: &mut super::ReadContext,
     ) -> Result<Option<CheckedNodeId>, crate::checked_package::common::ValidationFailure> {
         self.member_ids
             .context
             .as_ref()
-            .map(|id| meter.clone_id(id))
+            .map(|id| cx.clone_id(id))
             .transpose()
     }
     pub(super) fn copy_member_declaration(
         &self,
-        meter: &mut super::WorkMeter,
+        cx: &mut super::ReadContext,
     ) -> Result<Option<CheckedNodeId>, crate::checked_package::common::ValidationFailure> {
         self.member_ids
             .declaration
             .as_ref()
-            .map(|id| meter.clone_id(id))
+            .map(|id| cx.clone_id(id))
             .transpose()
     }
 
@@ -789,7 +789,7 @@ pub enum CheckedOperationMember {
         /// Declaring tuple node.
         declaration: CheckedNodeId,
         /// Exact position, including beyond the JSON safe integer range.
-        position: Integer,
+        position: StorageBox<CheckedOperationInteger>,
     },
     /// An element type of a collection.
     Element {
@@ -981,7 +981,7 @@ impl CheckedFairnessTarget {
     pub(super) fn from_validated_node(
         value: super::TermNode<'_>,
         ids: &CheckedOperationMemberIds,
-        meter: &mut super::WorkMeter,
+        cx: &mut super::ReadContext,
     ) -> Result<Option<Self>, crate::checked_package::common::ValidationFailure> {
         use super::TermNode;
         macro_rules! need {
@@ -995,8 +995,8 @@ impl CheckedFairnessTarget {
         let kind = need!(value.get("kind").and_then(TermNode::as_str));
         Ok(Some(match kind {
             "operation" | "hybrid_transition" => {
-                let declaration = meter.clone_id(need!(ids.target_declaration.as_ref()))?;
-                let name = meter.boxed_str(need!(value.get("name").and_then(TermNode::as_str)))?;
+                let declaration = cx.clone_id(need!(ids.target_declaration.as_ref()))?;
+                let name = cx.boxed_str(need!(value.get("name").and_then(TermNode::as_str)))?;
                 if kind == "operation" {
                     Self::Operation { declaration, name }
                 } else {
@@ -1004,17 +1004,17 @@ impl CheckedFairnessTarget {
                 }
             }
             "protocol_root" => Self::ProtocolRoot {
-                node: meter.clone_id(need!(ids.target_node.as_ref()))?,
+                node: cx.clone_id(need!(ids.target_node.as_ref()))?,
             },
             "attempt_node" => Self::AttemptNode {
-                node: meter.clone_id(need!(ids.target_node.as_ref()))?,
+                node: cx.clone_id(need!(ids.target_node.as_ref()))?,
             },
             "compensation_template" => Self::CompensationTemplate {
-                node: meter.clone_id(need!(ids.target_node.as_ref()))?,
+                node: cx.clone_id(need!(ids.target_node.as_ref()))?,
             },
             "parallel_branch" => Self::ParallelBranch {
-                parallel: meter.clone_id(need!(ids.target_parallel.as_ref()))?,
-                branch: meter.boxed_str(need!(value.get("branch").and_then(TermNode::as_str)))?,
+                parallel: cx.clone_id(need!(ids.target_parallel.as_ref()))?,
+                branch: cx.boxed_str(need!(value.get("branch").and_then(TermNode::as_str)))?,
             },
             _ => return Ok(None),
         }))
@@ -1100,10 +1100,10 @@ pub enum CheckedOperationInterval {
     Integer {
         /// Inclusive lower position.
         #[serde(deserialize_with = "decode_decimal_integer")]
-        lower: Integer,
+        lower: StorageBox<CheckedOperationInteger>,
         /// Inclusive upper position, or no upper limit.
         #[serde(deserialize_with = "decode_optional_decimal_integer")]
-        upper: Option<Integer>,
+        upper: Option<StorageBox<CheckedOperationInteger>>,
     },
     /// Time magnitudes with explicit open or closed ends.
     Timed {
@@ -1124,10 +1124,59 @@ pub enum CheckedOperationInterval {
 pub struct CheckedOperationRational {
     /// Decimal numerator.
     #[serde(deserialize_with = "decode_decimal_integer")]
-    pub numerator: Integer,
+    pub numerator: StorageBox<CheckedOperationInteger>,
     /// Decimal denominator.
     #[serde(deserialize_with = "decode_decimal_integer")]
-    pub denominator: Integer,
+    pub denominator: StorageBox<CheckedOperationInteger>,
+}
+
+/// A checked operation's integer together with its bounded canonical spelling.
+/// The spelling is retained at admission so serialization needs no new
+/// arbitrary-precision arithmetic or execution context.
+#[derive(Debug)]
+pub struct CheckedOperationInteger {
+    value: Integer,
+    decimal: DecimalText,
+}
+
+impl CheckedOperationInteger {
+    /// Admit an integer for the operation wire under the original caller's bounds.
+    pub fn new(value: Integer, bounds: &Bounds, storage: &StorageBudget) -> Result<Self, Stop> {
+        let decimal = value.to_decimal_text(bounds, storage)?;
+        Ok(Self { value, decimal })
+    }
+
+    /// Exact native value.
+    pub fn value(&self) -> &Integer {
+        &self.value
+    }
+
+    /// Borrow the original canonical decimal spelling.
+    pub fn as_str(&self) -> &str {
+        self.decimal.as_str()
+    }
+}
+
+impl std::ops::Deref for CheckedOperationInteger {
+    type Target = Integer;
+
+    fn deref(&self) -> &Integer {
+        &self.value
+    }
+}
+
+impl PartialEq for CheckedOperationInteger {
+    fn eq(&self, other: &Self) -> bool {
+        self.value == other.value
+    }
+}
+
+impl Eq for CheckedOperationInteger {}
+
+impl std::fmt::Display for CheckedOperationInteger {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
 }
 
 /// Whether an interval includes its endpoint.
@@ -1291,7 +1340,7 @@ impl CheckedOperationMember {
     pub(super) fn from_validated_node(
         value: super::TermNode<'_>,
         ids: &CheckedOperationMemberIds,
-        meter: &mut super::WorkMeter,
+        cx: &mut super::ReadContext,
     ) -> Result<Option<Self>, crate::checked_package::common::ValidationFailure> {
         use super::TermNode;
         use crate::checked_package::common::ValidationFailure;
@@ -1305,21 +1354,29 @@ impl CheckedOperationMember {
         }
         fn integer(
             value: TermNode<'_>,
-            meter: &mut super::WorkMeter,
-        ) -> Result<Option<Integer>, ValidationFailure> {
+            cx: &mut super::ReadContext,
+        ) -> Result<Option<StorageBox<CheckedOperationInteger>>, ValidationFailure> {
             let text = match value.node_ref().node() {
                 filament_canonical::Node::String(text) => text,
                 filament_canonical::Node::Number(number) => number.text(),
                 _ => return Ok(None),
             };
-            meter.exact_integer(text)
+            let Some(value) = cx.exact_integer(text)? else {
+                return Ok(None);
+            };
+            let value =
+                CheckedOperationInteger::new(value, &cx.execution.bounds, &cx.execution.storage)
+                    .map_err(ValidationFailure::Stopped)?;
+            StorageBox::admitted(value, &cx.execution.bounds, &cx.execution.storage)
+                .map(Some)
+                .map_err(ValidationFailure::Stopped)
         }
         fn rational(
             value: TermNode<'_>,
-            meter: &mut super::WorkMeter,
+            cx: &mut super::ReadContext,
         ) -> Result<Option<CheckedOperationRational>, ValidationFailure> {
-            let numerator = need!(integer(need!(value.get("numerator")), meter)?);
-            let denominator = need!(integer(need!(value.get("denominator")), meter)?);
+            let numerator = need!(integer(need!(value.get("numerator")), cx)?);
+            let denominator = need!(integer(need!(value.get("denominator")), cx)?);
             Ok(Some(CheckedOperationRational {
                 numerator,
                 denominator,
@@ -1327,17 +1384,17 @@ impl CheckedOperationMember {
         }
         fn interval(
             value: TermNode<'_>,
-            meter: &mut super::WorkMeter,
+            cx: &mut super::ReadContext,
         ) -> Result<Option<CheckedOperationInterval>, ValidationFailure> {
             let lower = need!(value.get("lower"));
             let upper = need!(value.get("upper"));
             if value.exact_members(&["lower", "upper"]) {
                 return Ok(Some(CheckedOperationInterval::Integer {
-                    lower: need!(integer(lower, meter)?),
+                    lower: need!(integer(lower, cx)?),
                     upper: if upper.is_null() {
                         None
                     } else {
-                        Some(need!(integer(upper, meter)?))
+                        Some(need!(integer(upper, cx)?))
                     },
                 }));
             }
@@ -1350,11 +1407,11 @@ impl CheckedOperationMember {
                 _ => None,
             };
             Ok(Some(CheckedOperationInterval::Timed {
-                lower: need!(rational(lower, meter)?),
+                lower: need!(rational(lower, cx)?),
                 upper: if upper.is_null() {
                     None
                 } else {
-                    Some(need!(rational(upper, meter)?))
+                    Some(need!(rational(upper, cx)?))
                 },
                 lower_end: need!(end(value.get("lower_end"))),
                 upper_end: need!(end(value.get("upper_end"))),
@@ -1368,8 +1425,8 @@ impl CheckedOperationMember {
         let name = value.get("name").and_then(TermNode::as_str);
         Ok(Some(match kind {
             OperationMemberKind::Field => Self::Field {
-                declaration: meter.clone_id(need!(declaration))?,
-                name: meter.boxed_str(need!(name))?,
+                declaration: cx.clone_id(need!(declaration))?,
+                name: cx.boxed_str(need!(name))?,
                 read_form: match value.get("read_form") {
                     Some(value) => Some(need!(value
                         .as_str()
@@ -1377,44 +1434,43 @@ impl CheckedOperationMember {
                     None => None,
                 },
                 population: if value.get("population").is_some() {
-                    Some(meter.clone_id(need!(ids.population.as_ref()))?)
+                    Some(cx.clone_id(need!(ids.population.as_ref()))?)
                 } else {
                     None
                 },
             },
             OperationMemberKind::Position => Self::Position {
-                declaration: meter.clone_id(need!(declaration))?,
-                position: need!(integer(need!(value.get("position")), meter)?),
+                declaration: cx.clone_id(need!(declaration))?,
+                position: need!(integer(need!(value.get("position")), cx)?),
             },
             OperationMemberKind::Element => Self::Element {
-                declaration: meter.clone_id(need!(declaration))?,
+                declaration: cx.clone_id(need!(declaration))?,
             },
             OperationMemberKind::RelationshipEnd => Self::RelationshipEnd {
-                declaration: meter.clone_id(need!(declaration))?,
-                name: meter.boxed_str(need!(name))?,
-                destination_type: meter.clone_id(need!(ids.destination_type.as_ref()))?,
+                declaration: cx.clone_id(need!(declaration))?,
+                name: cx.boxed_str(need!(name))?,
+                destination_type: cx.clone_id(need!(ids.destination_type.as_ref()))?,
                 population: if value.get("population").is_some() {
-                    Some(meter.clone_id(need!(ids.population.as_ref()))?)
+                    Some(cx.clone_id(need!(ids.population.as_ref()))?)
                 } else {
                     None
                 },
             },
             OperationMemberKind::Operation => Self::Operation {
-                declaration: meter.clone_id(need!(declaration))?,
-                name: meter.boxed_str(need!(name))?,
+                declaration: cx.clone_id(need!(declaration))?,
+                name: cx.boxed_str(need!(name))?,
             },
             OperationMemberKind::History => Self::History {
-                declaration: meter.clone_id(need!(declaration))?,
-                name: meter.boxed_str(need!(name))?,
+                declaration: cx.clone_id(need!(declaration))?,
+                name: cx.boxed_str(need!(name))?,
             },
             OperationMemberKind::TypeArgument => Self::TypeArgument {
-                declaration: meter.clone_id(need!(declaration))?,
+                declaration: cx.clone_id(need!(declaration))?,
                 alias: match value.get("alias") {
                     Some(alias) => Some(CheckedTypeArgumentAlias {
-                        package: meter
+                        package: cx
                             .boxed_str(need!(alias.get("package").and_then(TermNode::as_str)))?,
-                        node: meter
-                            .boxed_str(need!(alias.get("node").and_then(TermNode::as_str)))?,
+                        node: cx.boxed_str(need!(alias.get("node").and_then(TermNode::as_str)))?,
                     }),
                     None => None,
                 },
@@ -1423,7 +1479,7 @@ impl CheckedOperationMember {
                 operator: value
                     .get("operator")
                     .and_then(TermNode::as_str)
-                    .map(|text| meter.boxed_str(text))
+                    .map(|text| cx.boxed_str(text))
                     .transpose()?,
             },
             OperationMemberKind::StateClause => Self::StateClause {
@@ -1444,7 +1500,7 @@ impl CheckedOperationMember {
                     if value.is_null() {
                         None
                     } else {
-                        Some(need!(interval(value, meter)?))
+                        Some(need!(interval(value, cx)?))
                     }
                 },
             },
@@ -1462,11 +1518,11 @@ impl CheckedOperationMember {
                 target: need!(CheckedFairnessTarget::from_validated_node(
                     need!(value.get("target")),
                     ids,
-                    meter
+                    cx
                 )?),
             },
             OperationMemberKind::StepIdentityComponent => Self::StepIdentityComponent {
-                name: meter.boxed_str(need!(name))?,
+                name: cx.boxed_str(need!(name))?,
             },
         }))
     }
@@ -1501,7 +1557,7 @@ impl CheckedOperationMember {
                 };
                 Self::Position {
                     declaration: declaration()?,
-                    position: text.parse().ok()?,
+                    position: decode_standalone_integer(&text).ok()?,
                 }
             }
             OperationMemberKind::Element => Self::Element {
@@ -1608,18 +1664,31 @@ impl CheckedOperationMember {
     }
 }
 
-fn decode_decimal_integer<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Integer, D::Error> {
+// Direct serde decoding uses the finite local read defaults. The admitted
+// package reader instead calls from_validated_node with its caller context.
+fn decode_standalone_integer(
+    text: &str,
+) -> Result<StorageBox<CheckedOperationInteger>, filament_exact::Stop> {
+    let budget = super::NativeJoinBudget::for_reader(super::CheckedPackageReadLimits::bounded());
+    let value = Integer::parse_canonical(text, budget.bounds(), budget.storage())?;
+    let value = CheckedOperationInteger::new(value, budget.bounds(), budget.storage())?;
+    StorageBox::admitted(value, budget.bounds(), budget.storage())
+}
+
+fn decode_decimal_integer<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<StorageBox<CheckedOperationInteger>, D::Error> {
     let text = Box::<str>::deserialize(deserializer)?;
-    text.parse()
+    decode_standalone_integer(&text)
         .map_err(|_| serde::de::Error::custom("expected a canonical decimal integer"))
 }
 
 fn decode_optional_decimal_integer<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> Result<Option<Integer>, D::Error> {
+) -> Result<Option<StorageBox<CheckedOperationInteger>>, D::Error> {
     let text = Option::<Box<str>>::deserialize(deserializer)?;
     text.map(|text| {
-        text.parse()
+        decode_standalone_integer(&text)
             .map_err(|_| serde::de::Error::custom("expected a canonical decimal integer"))
     })
     .transpose()
@@ -1900,7 +1969,7 @@ impl CheckedApplicationOperation {
     #[ix_trace_rs::string_edge]
     pub(super) fn fairness_target_syntax(
         &self,
-        meter: &mut super::WorkMeter,
+        cx: &mut super::ReadContext,
     ) -> Result<Option<CheckedFairnessTarget>, crate::checked_package::common::ValidationFailure>
     {
         let Some(member) = self.member_node() else {
@@ -1916,13 +1985,13 @@ impl CheckedApplicationOperation {
         let Some(target) = member.get("target") else {
             return Ok(None);
         };
-        CheckedFairnessTarget::from_validated_node(target, &self.record.member_ids, meter)
+        CheckedFairnessTarget::from_validated_node(target, &self.record.member_ids, cx)
     }
 
     #[ix_trace_rs::string_edge]
     pub(super) fn hybrid_target_for_join(
         &self,
-        meter: &mut super::WorkMeter,
+        cx: &mut super::ReadContext,
     ) -> Result<Option<CheckedFairnessTarget>, crate::checked_package::common::ValidationFailure>
     {
         let Some(target) = self.member_node().and_then(|member| member.get("target")) else {
@@ -1935,8 +2004,8 @@ impl CheckedApplicationOperation {
             return Ok(None);
         };
         Ok(Some(CheckedFairnessTarget::HybridTransition {
-            declaration: meter.clone_id(declaration)?,
-            name: meter.boxed_str(
+            declaration: cx.clone_id(declaration)?,
+            name: cx.boxed_str(
                 target
                     .get("name")
                     .and_then(super::TermNode::as_str)
@@ -1964,8 +2033,7 @@ impl CheckedApplicationOperation {
 
     fn outside_read_raw(raw: CheckedJson) -> Result<Self, super::document_de::Error> {
         let record = if CheckedApplicationOperationRecord::wire_shape(super::TermNode::of(&raw)) {
-            let mut budget =
-                super::NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(u64::MAX);
+            let mut budget = super::NativeJoinBudget::new(u64::MAX, u64::MAX);
             let context = super::document_de::DecodeContext::new(raw.document(), &mut budget);
             CheckedApplicationOperationRecord::deserialize(
                 context.value_by_id(raw.node().id()).expect("retained node"),
@@ -1978,8 +2046,7 @@ impl CheckedApplicationOperation {
 
     fn outside_read(mut record: CheckedApplicationOperationRecord) -> Self {
         let execution_point = if let Some(member) = record.member.clone() {
-            let mut budget =
-                super::NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(u64::MAX);
+            let mut budget = super::NativeJoinBudget::new(u64::MAX, u64::MAX);
             let context = super::document_de::DecodeContext::new(member.document(), &mut budget);
             record
                 .decode_member_ids(&context)
@@ -2202,7 +2269,7 @@ impl<'de> Deserialize<'de> for CheckedBindingName {
 
 /// A literal's decoded value. Exact numbers are retained without floating point conversion.
 #[implements("FR-038-AC-668", "FSpec-FR-091-AC-56")]
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub enum CheckedLiteralValue<'a> {
     /// Boolean value.
     Boolean(bool),
@@ -2224,7 +2291,7 @@ pub enum CheckedLiteralValue<'a> {
     /// Native string value.
     String(&'a str),
     /// Byte sequence decoded from the canonical lowercase hexadecimal wire text.
-    Bytes(Vec<u8>),
+    Bytes(CheckedLiteralBytes),
     /// Canonical JCS text for one JSON value.
     JsonObject(&'a str),
     /// Canonical UUID spelling.
@@ -2240,7 +2307,7 @@ pub enum CheckedLiteralValue<'a> {
 }
 
 /// A borrowed read of one literal's type, kind, and decoded value.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct CheckedLiteralRead<'a> {
     /// The literal's declared type node.
     pub type_id: &'a CheckedNodeId,
@@ -2298,15 +2365,8 @@ mod reference_targets;
 pub use reference_targets::{CheckedReferenceTraversalError, CheckedReferenceTraversalErrorCode};
 
 mod literal_read;
-pub use literal_read::{CheckedLiteralReadError, CheckedLiteralReadErrorCode};
-
-#[implements("FR-038-AC-668")]
-pub(super) fn literal_value(
-    kind: LiteralKind,
-    value: &CheckedJson,
-) -> Option<CheckedLiteralValue<'_>> {
-    literal_read::unmetered_value(kind, value)
-}
+pub(super) use literal_read::decode as decode_literal;
+pub use literal_read::CheckedLiteralBytes;
 
 /// A body term in an admitted checked-package V2 node.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -2714,8 +2774,7 @@ fn map_operation_ids(
     );
 
     if let Some(member) = operation.record.member.clone() {
-        let mut budget =
-            super::NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(u64::MAX);
+        let mut budget = super::NativeJoinBudget::new(u64::MAX, u64::MAX);
         let context = super::document_de::DecodeContext::new(member.document(), &mut budget);
         operation
             .record
@@ -2820,18 +2879,11 @@ pub(super) enum SelectedTermEdge<'a> {
     Unsupported,
 }
 
-/// One charged step of a borrowed ordinary-term walk.
+/// One step of a borrowed ordinary-term walk.
 #[allow(dead_code)] // The complete selected closure reader will use this visitor.
 pub(super) enum SelectedTermVisit<'a> {
     Term,
     Edge(SelectedTermEdge<'a>, &'a CheckedNodeId),
-}
-
-/// Admission hooks around the shared ordinary-term traversal core.
-pub(super) enum SelectedTermTraversal<'a> {
-    Step,
-    StackStorage(u128),
-    Visit(SelectedTermVisit<'a>),
 }
 
 impl CheckedTerm {
@@ -2889,53 +2941,6 @@ impl CheckedTerm {
             }
         }
         Ok(())
-    }
-
-    /// Read a scalar literal without inspecting its JSON wire payload.
-    /// Returns `None` for another term or a directly decoded malformed literal.
-    #[implements("FR-038-AC-668", "FSpec-FR-091-AC-56")]
-    pub fn literal_read(&self) -> Option<CheckedLiteralRead<'_>> {
-        let Self::Literal {
-            type_id,
-            value_kind,
-            value,
-        } = self
-        else {
-            return None;
-        };
-        Some(CheckedLiteralRead {
-            type_id,
-            kind: *value_kind,
-            value: literal_value(*value_kind, value)?,
-        })
-    }
-
-    /// Read one model-correspondence member through its shared literal type
-    /// table. `kind` is the literal kind of the type the member's `type_ref`
-    /// names; the returned value borrows the retained canonical JSON payload.
-    /// Returns `None` for another term, an absent member or table entry, or a
-    /// value that is not of `kind`.
-    #[implements("FSpec-FR-322-AC-553")]
-    pub fn model_correspondence_member_read(
-        &self,
-        member_index: usize,
-        kind: LiteralKind,
-    ) -> Option<CheckedLiteralRead<'_>> {
-        let Self::ModelCorrespondence {
-            literal_types,
-            members,
-        } = self
-        else {
-            return None;
-        };
-        let member = members.get(member_index)?;
-        let type_index = usize::try_from(member.type_ref).ok()?;
-        let type_id = literal_types.get(type_index)?;
-        Some(CheckedLiteralRead {
-            type_id,
-            kind,
-            value: literal_value(kind, &member.value)?,
-        })
     }
 
     #[cfg(test)]
@@ -3007,27 +3012,24 @@ pub(in crate::checked_package) enum TermConversionCause {
 
 impl CheckedTerm {
     /// Inspect ordinary typed-term IDs without recursing through nested terms.
-    /// The caller charges each term and edge before following it. Specialized
-    /// bodies are reported instead of silently losing their IDs.
-    #[allow(dead_code)] // The complete selected closure reader will use this visitor.
+    /// Specialized bodies are reported instead of silently losing their IDs.
+    #[cfg(test)]
     pub(super) fn visit_selected_edges<'a, E>(
         &'a self,
         at: &'a CheckedNodeId,
-        mut visit: impl FnMut(SelectedTermVisit<'a>) -> Result<(), E>,
+        visit: impl FnMut(SelectedTermVisit<'a>) -> Result<(), E>,
     ) -> Result<(), E> {
-        self.visit_selected_edges_charged(at, |event| match event {
-            SelectedTermTraversal::Visit(event) => visit(event),
-            SelectedTermTraversal::Step | SelectedTermTraversal::StackStorage(_) => Ok(()),
-        })
+        reference_targets::selected(self, at, visit)
     }
 
-    #[implements("FR-038-AC-667")]
-    pub(super) fn visit_selected_edges_charged<'a, E>(
+    pub(super) fn visit_selected_edges_bounded<'a, E: From<Stop>>(
         &'a self,
         at: &'a CheckedNodeId,
-        traversal: impl FnMut(SelectedTermTraversal<'a>) -> Result<(), E>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+        visit: impl FnMut(SelectedTermVisit<'a>) -> Result<(), E>,
     ) -> Result<(), E> {
-        reference_targets::selected(self, at, traversal)
+        reference_targets::selected_bounded(self, at, bounds, storage, visit)
     }
 
     /// Return nested reference targets in term order, excluding type IDs and
@@ -3046,18 +3048,18 @@ impl CheckedTerm {
         reference_targets::legacy(self, visitor);
     }
 
-    /// Visits borrowed references with each worklist allocation funded by the
+    /// Visits borrowed references with each worklist allocation bounded by the
     /// strict reader before growth, stopping at the original caller's denial.
     #[implements("FR-038-AC-511", "FR-038-AC-667", "FR-358-AC-13")]
     pub(super) fn visit_reference_targets_in<'a, 'b>(
         &'a self,
-        meter: &mut super::WorkMeter<'b>,
+        cx: &mut super::ReadContext<'b>,
         visitor: impl FnMut(
             &'a CheckedNodeId,
-            &mut super::WorkMeter<'b>,
+            &mut super::ReadContext<'b>,
         ) -> Result<(), crate::checked_package::common::ValidationFailure>,
     ) -> Result<(), crate::checked_package::common::ValidationFailure> {
-        reference_targets::read_owned(self, meter, visitor)
+        reference_targets::read_owned(self, cx, visitor)
     }
 
     /// Substitute an exact node identity in this term's typed fields and
@@ -3713,7 +3715,7 @@ impl Encode for CheckedTerm {
             writer.end_object()
         }
 
-        // The worklist is asked of the writer's reservation, so a metered
+        // The worklist is asked of the writer's reservation, so a bounded
         // caller is charged for it.
         let mut actions = Vec::new();
         writer.reserve_list(&mut actions, 1)?;
@@ -4565,18 +4567,22 @@ impl Encode for CheckedAbstractionParameter {
 
 /// The wire shape of a member's decimal-integer slots: a JSON number inside
 /// the safe integer range, the exact decimal string beyond it.
-fn integer_slot(value: &Integer) -> serde_json::Value {
-    match value.to_u64() {
-        Some(small) if small < (1_u64 << 53) => serde_json::Value::from(small),
-        _ => serde_json::Value::String(value.to_string()),
+struct IntegerSlot<'a>(&'a CheckedOperationInteger);
+
+impl Serialize for IntegerSlot<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0.to_u64() {
+            Some(small) if small < (1_u64 << 53) => serializer.serialize_u64(small),
+            _ => serializer.serialize_str(self.0.as_str()),
+        }
     }
 }
 
 impl Serialize for CheckedOperationRational {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(Some(2))?;
-        map.serialize_entry("numerator", &self.numerator.to_string())?;
-        map.serialize_entry("denominator", &self.denominator.to_string())?;
+        map.serialize_entry("numerator", self.numerator.as_str())?;
+        map.serialize_entry("denominator", self.denominator.as_str())?;
         map.end()
     }
 }
@@ -4586,8 +4592,8 @@ impl Serialize for CheckedOperationInterval {
         match self {
             Self::Integer { lower, upper } => {
                 let mut map = serializer.serialize_map(Some(2))?;
-                map.serialize_entry("lower", &lower.to_string())?;
-                map.serialize_entry("upper", &upper.as_ref().map(ToString::to_string))?;
+                map.serialize_entry("lower", lower.as_str())?;
+                map.serialize_entry("upper", &upper.as_ref().map(|upper| upper.as_str()))?;
                 map.end()
             }
             Self::Timed {
@@ -4652,7 +4658,7 @@ impl Serialize for MemberWrite<'_> {
             } => {
                 map.serialize_entry("kind", "position")?;
                 map.serialize_entry("declaration", declaration)?;
-                map.serialize_entry("position", &integer_slot(position))?;
+                map.serialize_entry("position", &IntegerSlot(position))?;
             }
             CheckedOperationMember::Element { declaration } => {
                 map.serialize_entry("kind", "element")?;
@@ -4876,7 +4882,7 @@ mod tests {
                     "value_kind": "bytes",
                     "value": ""
                 }),
-                CheckedLiteralValue::Bytes(Vec::new()),
+                Some(&[][..]),
             ),
             (
                 CheckedTerm::literal_bytes(type_id.clone(), "00ff"),
@@ -4886,7 +4892,7 @@ mod tests {
                     "value_kind": "bytes",
                     "value": "00ff"
                 }),
-                CheckedLiteralValue::Bytes(vec![0x00, 0xff]),
+                Some(&[0x00, 0xff][..]),
             ),
             (
                 CheckedTerm::literal_json_object(type_id.clone(), r#"{"a":1}"#),
@@ -4896,7 +4902,7 @@ mod tests {
                     "value_kind": "json_object",
                     "value": r#"{"a":1}"#
                 }),
-                CheckedLiteralValue::JsonObject(r#"{"a":1}"#),
+                None,
             ),
         ];
 
@@ -4909,16 +4915,31 @@ mod tests {
                     .expect("encode expected wire")
             );
             let decoded: CheckedTerm = serde_json::from_slice(&encoded).expect("decode literal");
-            assert_eq!(
-                decoded.literal_read().expect("typed literal").value,
-                expected_value
-            );
+            let read = decoded
+                .literal_read(
+                    &crate::exact_fixture::bounds(),
+                    &crate::exact_fixture::storage(),
+                )
+                .unwrap()
+                .expect("typed literal")
+                .value;
+            match (read, expected_value) {
+                (CheckedLiteralValue::Bytes(actual), Some(bytes)) => {
+                    assert_eq!(actual.as_ref(), bytes)
+                }
+                (CheckedLiteralValue::JsonObject(actual), None) => assert_eq!(actual, r#"{"a":1}"#),
+                (other, _) => panic!("unexpected literal carrier {other:?}"),
+            }
         }
 
         for malformed in ["0", "0x00", "00 ff", "00FF", "gg"] {
             assert!(
                 CheckedTerm::literal_bytes(type_id.clone(), malformed)
-                    .literal_read()
+                    .literal_read(
+                        &crate::exact_fixture::bounds(),
+                        &crate::exact_fixture::storage()
+                    )
+                    .unwrap()
                     .is_none(),
                 "malformed Bytes payload {malformed:?}"
             );
@@ -4926,7 +4947,11 @@ mod tests {
         for malformed in [r#"{"a": 1}"#, r#"{"b":1,"a":1}"#, "", "{"] {
             assert!(
                 CheckedTerm::literal_json_object(type_id.clone(), malformed)
-                    .literal_read()
+                    .literal_read(
+                        &crate::exact_fixture::bounds(),
+                        &crate::exact_fixture::storage()
+                    )
+                    .unwrap()
                     .is_none(),
                 "malformed JsonObject payload {malformed:?}"
             );
@@ -4979,16 +5004,34 @@ mod tests {
             }],
         };
         let read = term
-            .model_correspondence_member_read(0, LiteralKind::Text)
+            .model_correspondence_member_read(
+                0,
+                LiteralKind::Text,
+                &crate::exact_fixture::bounds(),
+                &crate::exact_fixture::storage(),
+            )
+            .unwrap()
             .expect("read typed correspondence member");
         assert_eq!(read.type_id, &type_id);
         assert_eq!(read.kind, LiteralKind::Text);
         assert_eq!(read.value, CheckedLiteralValue::Text("literal"));
         assert!(term
-            .model_correspondence_member_read(0, LiteralKind::Boolean)
+            .model_correspondence_member_read(
+                0,
+                LiteralKind::Boolean,
+                &crate::exact_fixture::bounds(),
+                &crate::exact_fixture::storage()
+            )
+            .unwrap()
             .is_none());
         assert!(term
-            .model_correspondence_member_read(1, LiteralKind::Text)
+            .model_correspondence_member_read(
+                1,
+                LiteralKind::Text,
+                &crate::exact_fixture::bounds(),
+                &crate::exact_fixture::storage()
+            )
+            .unwrap()
             .is_none());
     }
 
@@ -5019,12 +5062,13 @@ mod tests {
     #[trace("FR-038-AC-644", "FR-038-AC-646")]
     #[test]
     fn typed_member_write_then_strict_read_round_trips_every_kind() {
+        use super::decode_standalone_integer;
         use crate::identity::ExecutionPointName;
         let declaration = form_id("decl");
-        let big: Integer = "18446744073709551616".parse().expect("integer");
+        let big = decode_standalone_integer("18446744073709551616").unwrap();
         let timed = |n: u64| CheckedOperationRational {
-            numerator: Integer::from(n),
-            denominator: Integer::from(2_u64),
+            numerator: decode_standalone_integer(&n.to_string()).unwrap(),
+            denominator: decode_standalone_integer("2").unwrap(),
         };
         let cases: Vec<(CheckedOperationMember, Option<ExecutionPoint>, Value)> = vec![
             (
@@ -5051,7 +5095,7 @@ mod tests {
             (
                 CheckedOperationMember::Position {
                     declaration: declaration.clone(),
-                    position: Integer::from(2_u64),
+                    position: decode_standalone_integer("2").unwrap(),
                 },
                 None,
                 json!({"kind":"position","declaration":declaration,"position":2}),
@@ -5059,7 +5103,7 @@ mod tests {
             (
                 CheckedOperationMember::Position {
                     declaration: declaration.clone(),
-                    position: Integer::from((1_u64 << 53) - 1),
+                    position: decode_standalone_integer("9007199254740991").unwrap(),
                 },
                 None,
                 json!({"kind":"position","declaration":declaration,
@@ -5068,7 +5112,7 @@ mod tests {
             (
                 CheckedOperationMember::Position {
                     declaration: declaration.clone(),
-                    position: Integer::from(1_u64 << 53),
+                    position: decode_standalone_integer("9007199254740992").unwrap(),
                 },
                 None,
                 json!({"kind":"position","declaration":declaration,
@@ -5157,7 +5201,7 @@ mod tests {
             (
                 CheckedOperationMember::TemporalInterval {
                     interval: Some(CheckedOperationInterval::Integer {
-                        lower: Integer::from(1_u64),
+                        lower: decode_standalone_integer("1").unwrap(),
                         upper: None,
                     }),
                 },
@@ -5206,7 +5250,7 @@ mod tests {
             let typed = CheckedOperationMember::from_validated_node(
                 node,
                 &record.member_ids,
-                &mut super::super::WorkMeter::new(u64::MAX),
+                &mut super::super::ReadContext::new(u64::MAX),
             )
             .expect("unmetered read")
             .expect("admitted typed member");
@@ -5298,16 +5342,15 @@ mod tests {
     };
     use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment};
     use filament_canonical::{to_vec, Limits};
-    use filament_exact::Integer;
     use ix_trace_rs::trace;
     use serde_json::Value;
     use serde_json::{error::Category, json};
 
     /// The record and its member keys are decoded from retained views; every
-    /// requested string and vector block is paid for before allocation.
+    /// requested string and vector block is reserved before allocation.
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn operation_document_decode_allocates_only_charged_storage() {
+    fn operation_document_decode_allocates_only_reserved_storage() {
         use super::super::read_charge::Site;
         use super::super::{CheckedJson, NativeJoinBudget, PackageReadStage, TermNode};
         let id = json!({"package":"record-test", "path":["decl", {"operand":0}], "ordinal":0});
@@ -5329,7 +5372,7 @@ mod tests {
             }, "result_type":id, "arguments":[]});
             let json = CheckedJson::from_serializable(&value).expect("canonical application");
             let run = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
                 let mut result = None;
                 let allocated = allocation_counter::measure(|| {
                     result = Some(TermNode::of(&json).decode_in(
@@ -5343,7 +5386,7 @@ mod tests {
                 (
                     result.expect("decode ran"),
                     allocated,
-                    budget.read_storage_consumed(),
+                    budget.read_allocation_mark(),
                 )
             };
             let (result, allocated, charged) = run(u64::MAX);
@@ -5364,7 +5407,7 @@ mod tests {
             assert!(charged > 0);
             assert_eq!(
                 allocated, charged,
-                "{identity}: every owned record field was charged"
+                "{identity}: every owned record field was reserved"
             );
             assert!(matches!(run(charged).0, Ok(Ok(_))));
             assert!(
@@ -6165,15 +6208,14 @@ mod tests {
 
 #[cfg(test)]
 mod selected_edge_budget_tests {
-    use super::{CheckedTerm, SelectedTermTraversal, SelectedTermVisit};
-    use crate::checked_package::v2::native_join_budget::{read_charge, NativeReadDenied};
-    use crate::checked_package::v2::{
-        CheckedNodeId, CheckedNodePathSegment, NativeJoinBudget, NativeJoinChargeKind,
-    };
+    use super::{CheckedTerm, SelectedTermVisit};
+    use crate::checked_package::v2::{CheckedNodeId, CheckedNodePathSegment};
 
+    /// A deeply nested aggregate is walked on an explicit worklist: every
+    /// nested term and the reference at its centre are visited in order.
     #[ix_trace_rs::trace("TC-470", "FR-360-AC-2", "FR-360-AC-3")]
     #[test]
-    fn runtime_term_stack_storage_stops_before_nested_aggregate_growth() {
+    fn selected_edge_walk_visits_every_nested_term_without_recursion() {
         let id = CheckedNodeId {
             package: "test/package".into(),
             path: vec![CheckedNodePathSegment::Name("nested".into())],
@@ -6183,45 +6225,15 @@ mod selected_edge_budget_tests {
         for _ in 0..64 {
             term = CheckedTerm::aggregate(vec![term]);
         }
-        for (storage, expected_terms) in [(0, 0), (3, 1)] {
-            let mut budget = NativeJoinBudget::new(u64::MAX, storage);
-            let mut terms = 0;
-            let result =
-                term.visit_selected_edges_charged(&id, |event| -> Result<(), NativeReadDenied> {
-                    match event {
-                        SelectedTermTraversal::StackStorage(amount) => {
-                            read_charge(&mut budget, NativeJoinChargeKind::Storage, amount)
-                        }
-                        SelectedTermTraversal::Step => {
-                            read_charge(&mut budget, NativeJoinChargeKind::Work, 1)
-                        }
-                        SelectedTermTraversal::Visit(event) => {
-                            read_charge(&mut budget, NativeJoinChargeKind::Work, 1)?;
-                            if matches!(event, SelectedTermVisit::Term) {
-                                terms += 1;
-                            }
-                            Ok(())
-                        }
-                    }
-                });
-            assert_eq!(result, Err(NativeReadDenied));
-            assert_eq!(terms, expected_terms);
-            assert_eq!(budget.consumed().storage, storage);
-            assert_eq!(
-                budget.first_unpaid().unwrap().kind,
-                NativeJoinChargeKind::Storage
-            );
-            assert_eq!(budget.first_unpaid().unwrap().amount, 2);
-        }
-        let mut legacy_terms = 0;
+        let mut terms = 0;
         term.visit_selected_edges(&id, |event| {
             if matches!(event, SelectedTermVisit::Term) {
-                legacy_terms += 1;
+                terms += 1;
             }
             Ok::<_, ()>(())
         })
         .unwrap();
-        assert_eq!(legacy_terms, 65);
+        assert_eq!(terms, 65);
     }
 }
 

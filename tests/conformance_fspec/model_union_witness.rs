@@ -14,20 +14,16 @@
 
 use super::*;
 use filament_contract_model::{
-    with_native_budget_observer, ExactTypeProjectionError, ModelUnionScope, NativeBudgetEvent,
-    NativeBudgetResource, NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocus,
-    NativeJoinLocusSource, SelectedExactDeclarationForm, SelectedExactDeclarationRow,
-    SelectedExactIdentities, SelectedExactIdentity, SelectedModelEnumDeclarationRow,
-    SelectedModelEnumMemberRow, SelectedModelEnumRows, SelectedModelEnumShapeCaseRow,
-    SelectedModelEnumShapeRow, SelectedModelUnionCaseRow, SelectedModelUnionPayload,
-    SelectedModelUnionRow, SelectedSourceTupleRow, SelectedSourceUnionRow,
-    SelectedTupleDeclarationRow, SelectedTuplePositionRow, SelectedUnionMemberRow,
+    ExactTypeProjectionError, ModelUnionScope, NativeJoinBudget, NativeJoinLocusSource,
+    SelectedExactDeclarationForm, SelectedExactDeclarationRow, SelectedExactIdentities,
+    SelectedExactIdentity, SelectedModelEnumDeclarationRow, SelectedModelEnumMemberRow,
+    SelectedModelEnumRows, SelectedModelEnumShapeCaseRow, SelectedModelEnumShapeRow,
+    SelectedModelUnionCaseRow, SelectedModelUnionPayload, SelectedModelUnionRow,
+    SelectedSourceTupleRow, SelectedSourceUnionRow, SelectedTupleDeclarationRow,
+    SelectedTuplePositionRow, SelectedUnionMemberRow,
 };
-use filament_exact::{
-    EffectiveId, NodeKey, OriginalDeclarationKey, PathSegment, UnionMember, UnitId, ValueType,
-};
+use filament_exact::{EffectiveId, NodeKey, PathSegment, UnitId, ValueType};
 use ix_trace_rs::trace;
-use std::cell::RefCell;
 
 #[path = "../it/support/fspec_tuple_inputs.rs"]
 mod inputs;
@@ -43,7 +39,7 @@ fn key(value: &Value) -> NodeKey {
             other => PathSegment::Node(key(other)),
         })
         .collect();
-    NodeKey::new(
+    filament_contract_model::exact_fixture::node_key(
         value["package"].as_str().expect("key package"),
         path,
         value["ordinal"].as_u64().expect("key ordinal"),
@@ -58,9 +54,9 @@ fn node_id(value: &Value) -> CheckedNodeId {
 fn effective(value: &Value) -> EffectiveId {
     let mut id = None;
     for link in value["chain"].as_array().expect("effective chain") {
-        id = Some(EffectiveId::new(
+        id = Some(filament_contract_model::exact_fixture::effective(
             id,
-            OriginalDeclarationKey::new(
+            filament_contract_model::exact_fixture::original(
                 link["package"].as_str().expect("link package"),
                 link["node"].as_str().expect("link node"),
             ),
@@ -86,7 +82,7 @@ fn original_type(value: &Value) -> ValueType {
         )),
         "composite" => ValueType::Composite(key(&value["node"])),
         "quantity" => ValueType::Quantity(match value["unit"]["kind"].as_str() {
-            Some("compound") => UnitId::Compound(
+            Some("compound") => filament_contract_model::exact_fixture::compound(
                 value["unit"]["terms"]
                     .as_array()
                     .expect("compound terms")
@@ -99,12 +95,14 @@ fn original_type(value: &Value) -> ValueType {
                             .expect("integer");
                         (key(&term["node"]), filament_exact::Integer::from(exponent))
                     })
-                    .collect(),
+                    .collect::<Vec<_>>(),
             ),
             _ => UnitId::Declared(key(&value["unit"]["node"])),
         }),
         "reference" => ValueType::Reference(effective(&value["effective"])),
-        "option" => ValueType::Option(std::sync::Arc::new(original_type(&value["element"]))),
+        "option" => {
+            filament_contract_model::exact_fixture::option(original_type(&value["element"]))
+        }
         other => panic!("{other}: outside this test adapter's original-type forms"),
     }
 }
@@ -128,18 +126,18 @@ fn union_row(value: &Value) -> SelectedModelUnionRow {
                 },
                 _ => SelectedModelUnionPayload::Data {
                     node: node_id(&case["payload"]["node"]),
-                    original_type: original_type(&case["payload"]["original_type"]),
+                    original_type: original_type(&case["payload"]["original_type"]).into(),
                 },
             };
             SelectedModelUnionCaseRow {
                 rank: case["rank"].as_u64().expect("rank"),
                 position: case["position"].as_u64().expect("position"),
                 name: name.into(),
-                original_case: OriginalDeclarationKey::new(
+                original_case: filament_contract_model::exact_fixture::original(
                     case["original_case"]["package"].as_str().expect("package"),
                     case["original_case"]["node"].as_str().expect("node"),
                 ),
-                member: UnionMember::from_admitted(
+                member: filament_contract_model::exact_fixture::union_member(
                     key(&case["member"]["declaration"]),
                     case["member"]["identifier"]
                         .as_str()
@@ -294,7 +292,7 @@ fn source_union_row(value: &Value) -> SelectedSourceUnionRow {
         .iter()
         .map(|member| {
             SelectedUnionMemberRow::new(
-                UnionMember::from_admitted(
+                filament_contract_model::exact_fixture::union_member(
                     key(&member["declaration"]),
                     member["identifier"].as_str().expect("identifier"),
                 )
@@ -352,34 +350,12 @@ fn source_tuple_row(value: &Value) -> SelectedSourceTupleRow {
             .map(|position| SelectedTuplePositionRow {
                 ordinal: position["ordinal"].as_u64().expect("ordinal"),
                 type_node: Some(node_id(&position["type_node"])),
-                value_type: Some(original_type(&position["value_type"])),
+                value_type: Some(original_type(&position["value_type"]).into()),
                 member_type: None,
                 collections: Vec::new(),
             })
             .collect(),
     }
-}
-
-// ---------------------------------------------------------------------------
-// The production join, observed.
-// ---------------------------------------------------------------------------
-
-thread_local! {
-    static LOG: RefCell<Vec<NativeBudgetEvent>> = const { RefCell::new(Vec::new()) };
-}
-
-fn record(event: NativeBudgetEvent) {
-    LOG.with(|log| log.borrow_mut().push(event));
-}
-
-/// Run `body` with the production charge observer and return its charge log.
-fn observed<T>(body: impl FnOnce() -> T) -> (T, Vec<NativeBudgetEvent>) {
-    LOG.with(|log| log.borrow_mut().clear());
-    let result = with_native_budget_observer(record, body);
-    (
-        result,
-        LOG.with(|log| std::mem::take(&mut *log.borrow_mut())),
-    )
 }
 
 /// One vector's strict-read package, staged identities and sidecar rows.
@@ -495,23 +471,18 @@ fn prepare_case(
 type JoinResult = Result<SelectedExactIdentities, ExactTypeProjectionError>;
 
 /// The production model join of one prepared vector on the caller's budget.
-fn join(
-    prepared: &Prepared,
-    budget: &mut NativeJoinBudget,
-) -> (JoinResult, Vec<NativeBudgetEvent>) {
+fn join(prepared: &Prepared, budget: &mut NativeJoinBudget) -> JoinResult {
     let scope = match &prepared.request {
         Some(request) => ModelUnionScope::Reached(request),
         None => ModelUnionScope::Full,
     };
-    observed(|| {
-        prepared.identities.with_model_union_rows(
-            &prepared.admitted,
-            &prepared.tuples,
-            &prepared.unions,
-            scope,
-            budget,
-        )
-    })
+    prepared.identities.with_model_union_rows(
+        &prepared.admitted,
+        &prepared.tuples,
+        &prepared.unions,
+        scope,
+        budget,
+    )
 }
 
 fn vectors() -> Value {
@@ -523,38 +494,8 @@ fn ample() -> NativeJoinBudget {
     NativeJoinBudget::new(u64::MAX, u64::MAX)
 }
 
-fn consumed(budget: &NativeJoinBudget) -> (u64, u64) {
-    let used = budget.consumed();
-    (used.work, u64::try_from(used.storage).expect("storage"))
-}
-
 fn unwrap_join(id: &str, result: JoinResult) -> SelectedExactIdentities {
     result.unwrap_or_else(|error| panic!("{id}: expected admission, got {error:?}"))
-}
-
-fn admitted_events(
-    events: &[NativeBudgetEvent],
-    resource: NativeBudgetResource,
-) -> Vec<&NativeBudgetEvent> {
-    events
-        .iter()
-        .filter(|event| event.resource == resource && event.admitted)
-        .collect()
-}
-
-fn total(events: &[NativeBudgetEvent], resource: NativeBudgetResource) -> u64 {
-    admitted_events(events, resource)
-        .iter()
-        .map(|event| u64::try_from(event.amount).expect("amount"))
-        .sum()
-}
-
-fn form_of(event: &NativeBudgetEvent) -> &'static str {
-    event.locus.expect("a join charge has a locus").form
-}
-
-fn source_of(event: &NativeBudgetEvent) -> NativeJoinLocusSource {
-    event.locus.expect("a join charge has a locus").source
 }
 
 fn retained_unions(joined: &SelectedExactIdentities) -> Vec<CheckedNodeId> {
@@ -606,8 +547,9 @@ fn published_positive_vectors_admit_with_exact_retained_sets_and_closure_edges()
         let id = row["id"].as_str().expect("id");
         let prepared = prepare(&vectors, id).unwrap_or_else(|staged| panic!("{id}: {staged:?}"));
         let mut budget = ample();
-        let (result, events) = join(&prepared, &mut budget);
+        let result = join(&prepared, &mut budget);
         let joined = unwrap_join(id, result);
+        let (visits, _) = visits_of(&prepared);
         let (skip_unions, skip_tuples) = out_of_closure(id);
         let want_unions: Vec<_> = prepared
             .unions
@@ -650,13 +592,9 @@ fn published_positive_vectors_admit_with_exact_retained_sets_and_closure_edges()
             );
         }
         if let Some(edges) = row["closure_edges"].as_u64() {
-            let walked = events
+            let walked = visits
                 .iter()
-                .filter(|event| {
-                    event.admitted
-                        && event.resource == NativeBudgetResource::Work
-                        && form_of(event) == "model_union_closure_edge"
-                })
+                .filter(|visit| visit.form == "model_union_closure_edge")
                 .count();
             if walked as u64 != edges {
                 edge_mismatches.push(format!("{id}: walked {walked}, published {edges}"));
@@ -664,21 +602,19 @@ fn published_positive_vectors_admit_with_exact_retained_sets_and_closure_edges()
             assert!(row["scope"]["mode"] == "reached", "{id}");
         } else {
             assert!(
-                events
+                visits
                     .iter()
-                    .all(|event| form_of(event) != "model_union_closure_edge"),
+                    .all(|visit| visit.form != "model_union_closure_edge"),
                 "{id}: a full scope walks no closure"
             );
         }
-        // The charge log is the budget's consumption, charge for charge.
+        // The visit walk is the budget's visits, visit for visit.
         assert_eq!(
-            (
-                total(&events, NativeBudgetResource::Work),
-                total(&events, NativeBudgetResource::LogicalStorage)
-            ),
-            consumed(&budget),
-            "{id}: the observed charges are the consumption"
+            visit_total(&visits),
+            budget.visits(),
+            "{id}: the walked visits are the counted visits"
         );
+        assert_rows_are_leased(&prepared, id);
         ran += 1;
     }
     assert!(edge_mismatches.is_empty(), "{edge_mismatches:#?}");
@@ -696,7 +632,7 @@ fn published_positive_vectors_admit_with_exact_retained_sets_and_closure_edges()
 fn source_rows_stay_beside_model_rows_and_are_never_read_as_model_rows() {
     let vectors = vectors();
     let prepared = prepare(&vectors, "MUW-19-source-union-row-beside-model-rows").unwrap();
-    let (result, _) = join(&prepared, &mut ample());
+    let result = join(&prepared, &mut ample());
     let joined = unwrap_join("MUW-19", result);
     assert_eq!(
         joined.source_union_rows().count(),
@@ -709,7 +645,7 @@ fn source_rows_stay_beside_model_rows_and_are_never_read_as_model_rows() {
         "only the model row of Link is retained"
     );
     let prepared = prepare(&vectors, "MUW-20-source-tuple-row-beside-model-rows").unwrap();
-    let (result, _) = join(&prepared, &mut ample());
+    let result = join(&prepared, &mut ample());
     let joined = unwrap_join("MUW-20", result);
     assert_eq!(
         joined.source_tuple_rows().count(),
@@ -745,12 +681,12 @@ fn published_reader_refusals_keep_their_codes_loci_and_nodes() {
         let want = row["expected"]["locus"].as_str().expect("locus");
         let (code, locus, at) = match prepare(&vectors, id) {
             Err((code, locus)) => (code, locus.unwrap_or_default(), None),
-            Ok(prepared) => match join(&prepared, &mut ample()).0 {
+            Ok(prepared) => match join(&prepared, &mut ample()) {
                 Ok(_) => ("admitted".to_owned(), String::new(), None),
                 Err(error) => (
                     error.code.as_str().to_owned(),
                     error.form.as_deref().unwrap_or_default().to_owned(),
-                    error.at.map(|node| *node),
+                    error.at.map(|node| (*node).clone()),
                 ),
             },
         };
@@ -784,126 +720,125 @@ fn published_reader_refusals_keep_their_codes_loci_and_nodes() {
 }
 
 // ---------------------------------------------------------------------------
-// FR-830 budget cases B-01 to B-08 on the production shared budgets.
+// FR-830 budget cases B-01 to B-08 on the production shared budget.
 // ---------------------------------------------------------------------------
 
-/// A probe run on a fresh join budget with these limits.
+/// One discrete visit of a join, in the order the join makes them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Visit {
+    amount: u64,
+    form: &'static str,
+    source: NativeJoinLocusSource,
+}
+
+/// Every visit of the join of `prepared` in order, and its result. The visit
+/// limit is raised to exactly admit each denied visit, so each step is one
+/// visit the join makes; the walk ends at the join's own result, a refusal
+/// included.
+fn visits_of(prepared: &Prepared) -> (Vec<Visit>, JoinResult) {
+    let mut visits = Vec::new();
+    let mut limit = 0;
+    loop {
+        let mut budget = NativeJoinBudget::new(limit, u64::MAX);
+        let result = join(prepared, &mut budget);
+        match &result {
+            Err(error) if error.code.as_str() == "exhausted_work" => {
+                let denial = budget.visit_denial().expect("a denied visit is reported");
+                let locus = budget.denial_locus().expect("a denied visit has a locus");
+                let amount = u64::try_from(denial.visits).expect("visits");
+                visits.push(Visit {
+                    amount,
+                    form: locus.form,
+                    source: locus.source,
+                });
+                limit = budget.visits() + amount;
+            }
+            _ => {
+                assert_eq!(
+                    budget.visits(),
+                    limit,
+                    "the join's own result ends the walk at its admitted visits"
+                );
+                return (visits, result);
+            }
+        }
+    }
+}
+
+fn visit_total(visits: &[Visit]) -> u64 {
+    visits.iter().map(|visit| visit.amount).sum()
+}
+
+/// A join on a fresh budget of `limit` visits and unbounded storage, with the
+/// budget it ran on.
 struct Probe {
     result: JoinResult,
-    events: Vec<NativeBudgetEvent>,
-    consumed: (u64, u64),
-    denied: Option<(NativeJoinChargeKind, u128)>,
-    locus: Option<NativeJoinLocus>,
+    budget: NativeJoinBudget,
 }
 
-fn probe(prepared: &Prepared, work: u64, storage: u64) -> Probe {
-    let mut budget = NativeJoinBudget::new(work, storage);
-    let (result, events) = join(prepared, &mut budget);
-    Probe {
-        result,
-        events,
-        consumed: consumed(&budget),
-        denied: budget.first_unpaid().map(|d| (d.kind, d.amount)),
-        locus: budget.first_unpaid_locus(),
-    }
+fn probe(prepared: &Prepared, limit: u64) -> Probe {
+    let mut budget = NativeJoinBudget::new(limit, u64::MAX);
+    let result = join(prepared, &mut budget);
+    Probe { result, budget }
 }
 
-fn admitted_work_and_storage(events: &[NativeBudgetEvent], upto: usize) -> (u64, u64) {
-    (
-        cumulative(events, upto, NativeBudgetResource::Work),
-        cumulative(events, upto, NativeBudgetResource::LogicalStorage),
-    )
-}
-
-fn cumulative(events: &[NativeBudgetEvent], upto: usize, resource: NativeBudgetResource) -> u64 {
-    total(&events[..upto], resource)
-}
-
-/// The index of the last admitted charge of `resource` with a positive amount
-/// that satisfies `pick`: only a positive charge can exhaust a limit.
-fn last_positive(
-    events: &[NativeBudgetEvent],
-    resource: NativeBudgetResource,
-    pick: impl Fn(&NativeBudgetEvent) -> bool,
-) -> Option<usize> {
-    events.iter().rposition(|event| {
-        event.admitted && event.resource == resource && event.amount > 0 && pick(event)
-    })
-}
-
-/// The index of the first admitted positive charge of `resource` at or after `from`.
-fn first_positive(
-    events: &[NativeBudgetEvent],
-    resource: NativeBudgetResource,
-    from: usize,
-) -> Option<usize> {
-    (from..events.len())
-        .find(|&at| events[at].admitted && events[at].resource == resource && events[at].amount > 0)
-}
-
-fn kind_of(resource: NativeBudgetResource) -> NativeJoinChargeKind {
-    match resource {
-        NativeBudgetResource::Work => NativeJoinChargeKind::Work,
-        _ => NativeJoinChargeKind::Storage,
-    }
-}
-
-fn limits_for(resource: NativeBudgetResource, value: u64) -> (u64, u64) {
-    match resource {
-        NativeBudgetResource::Work => (value, u64::MAX),
-        _ => (u64::MAX, value),
-    }
-}
-
-/// Assert a probe exhausted at baseline charge `events[at]`: the full
-/// attempted amount and the channel, row index and form of that charge are
-/// reported, every earlier charge stays consumed, the denied one consumed
-/// nothing, and no rows are returned.
-fn assert_denied_at(probe: &Probe, base: &[NativeBudgetEvent], at: usize, what: &str) {
-    let event = base[at];
+/// Assert a probe stopped at `visits[at]`: the visit limit's `exhausted_work`,
+/// the full attempted amount, the channel, index and form of that visit, every
+/// earlier visit still counted, and no rows returned.
+fn assert_denied_at(probe: &Probe, visits: &[Visit], at: usize, what: &str) {
     let error = probe.result.as_ref().expect_err(what);
-    let kind = kind_of(event.resource);
+    assert_eq!(error.code.as_str(), "exhausted_work", "{what}");
+    let denial = probe.budget.visit_denial().expect(what);
     assert_eq!(
-        error.code.as_str(),
-        match kind {
-            NativeJoinChargeKind::Work => "exhausted_work",
-            NativeJoinChargeKind::Storage => "exhausted_storage",
-        },
-        "{what}"
-    );
-    assert_eq!(
-        probe.denied,
-        Some((kind, event.amount)),
+        u64::try_from(denial.visits).unwrap(),
+        visits[at].amount,
         "{what}: the full attempted amount"
     );
+    let locus = probe.budget.denial_locus().expect(what);
     assert_eq!(
-        probe.locus, event.locus,
+        (locus.form, locus.source),
+        (visits[at].form, visits[at].source),
         "{what}: channel, sidecar index and form"
     );
-    // The charge log is the baseline's up to the denied charge, which is not
-    // admitted and consumed nothing: the denied resource's consumption before
-    // it is exactly the earlier charges (a refusal diagnostic is charged after).
-    let before = admitted_work_and_storage(base, at);
     assert_eq!(
-        probe.events[..at],
-        base[..at],
-        "{what}: the earlier charges are the baseline's"
+        probe.budget.visits(),
+        visit_total(&visits[..at]),
+        "{what}: the earlier visits stay counted and the denied one is not"
     );
-    let denied = probe.events[at];
-    assert!(!denied.admitted, "{what}");
-    assert_eq!(
-        (denied.amount, denied.locus),
-        (event.amount, event.locus),
-        "{what}"
+}
+
+/// The index of the last visit satisfying `pick`.
+fn last_visit(visits: &[Visit], pick: impl Fn(&Visit) -> bool) -> Option<usize> {
+    visits.iter().rposition(pick)
+}
+
+/// The index of the first visit at or after `from`.
+fn first_visit(visits: &[Visit], from: usize) -> Option<usize> {
+    (from < visits.len()).then_some(from)
+}
+
+/// The retained rows of an unlimited join are leased until they drop, and a
+/// storage bound below that lease stops the join with a workspace limit and
+/// no rows, leaving nothing live.
+fn assert_rows_are_leased(prepared: &Prepared, what: &str) {
+    use filament_exact::{PhysicalStop, Stop};
+    let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+    let joined = join(prepared, &mut budget).unwrap_or_else(|error| panic!("{what}: {error:?}"));
+    let live = budget.storage().live();
+    assert!(live > 0, "{what}: the retained rows hold a lease");
+    drop(joined);
+    assert_eq!(budget.storage().live(), 0, "{what}: dropping releases it");
+    let mut below = NativeJoinBudget::new(u64::MAX, live - 1);
+    let error = join(prepared, &mut below).expect_err("a bound below the lease stops the join");
+    assert_eq!(error.code.as_str(), "stopped", "{what}");
+    assert!(
+        matches!(
+            error.stop,
+            Some(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
+        ),
+        "{what}: {error:?}"
     );
-    assert_eq!(
-        denied.consumed_before,
-        match event.resource {
-            NativeBudgetResource::Work => before.0,
-            _ => before.1,
-        },
-        "{what}: the denied charge consumed nothing"
-    );
+    assert_eq!(below.storage().live(), 0, "{what}: nothing stays live");
 }
 
 fn budget_case<'a>(vectors: &'a Value, id: &str) -> &'a Value {
@@ -917,91 +852,62 @@ fn budget_case<'a>(vectors: &'a Value, id: &str) -> &'a Value {
 
 #[trace("FR-358-AC-15", "FR-358-AC-18")]
 #[test]
-fn budget_case_b01_full_baseline_denies_the_last_charge_of_each_counter() {
+fn budget_case_b01_full_baseline_denies_the_last_visit() {
     let vectors = vectors();
     let case = budget_case(&vectors, "MUW-B-01-full-baseline");
     let prepared = prepare(&vectors, case["base"].as_str().unwrap()).unwrap();
-    let base = probe(&prepared, u64::MAX, u64::MAX);
-    let baseline = unwrap_join("B-01", base.result.clone());
-    let (w, s) = base.consumed;
-    assert!(w > 0 && s > 0);
-    let again = probe(&prepared, w, s);
-    assert_eq!(
-        again.consumed,
-        (w, s),
-        "the same delta at the baseline limits"
-    );
+    let (visits, result) = visits_of(&prepared);
+    let baseline = unwrap_join("B-01", result);
+    let w = visit_total(&visits);
+    assert!(w > 0);
+    let again = probe(&prepared, w);
+    assert_eq!(again.budget.visits(), w, "the same visits at the limit");
     assert_eq!(
         retained_unions(&unwrap_join("B-01", again.result)),
         retained_unions(&baseline)
     );
-    use NativeBudgetResource::{LogicalStorage, Work};
-    let last_work = last_positive(&base.events, Work, |_| true).unwrap();
-    let last_storage = last_positive(&base.events, LogicalStorage, |_| true).unwrap();
-    assert_denied_at(&probe(&prepared, w - 1, s), &base.events, last_work, "W-1");
+    let last = last_visit(&visits, |_| true).unwrap();
+    assert_denied_at(&probe(&prepared, w - 1), &visits, last, "W-1");
+    let zero = probe(&prepared, 0);
     assert_denied_at(
-        &probe(&prepared, w, s - 1),
-        &base.events,
-        last_storage,
-        "S-1",
+        &zero,
+        &visits,
+        first_visit(&visits, 0).unwrap(),
+        "zero limit",
     );
-    for (resource, at) in [
-        (Work, first_positive(&base.events, Work, 0).unwrap()),
-        (
-            LogicalStorage,
-            first_positive(&base.events, LogicalStorage, 0).unwrap(),
-        ),
-    ] {
-        let (lw, ls) = limits_for(resource, 0);
-        let zero = probe(&prepared, lw, ls);
-        assert_denied_at(&zero, &base.events, at, "zero limit");
-        assert_eq!(
-            zero.result.as_ref().unwrap_err().configured_bound,
-            Some(0),
-            "the configured bound reported is 0"
-        );
-    }
+    assert_rows_are_leased(&prepared, "B-01");
 }
 
 #[trace("FR-358-AC-17", "FR-358-AC-18")]
 #[test]
 fn budget_case_b02_reached_closure_edge_boundary_denies_edge_then_first_row_join() {
-    use NativeBudgetResource::{LogicalStorage, Work};
     let vectors = vectors();
     let case = budget_case(&vectors, "MUW-B-02-reached-baseline");
     let prepared = prepare(&vectors, case["base"].as_str().unwrap()).unwrap();
-    let base = probe(&prepared, u64::MAX, u64::MAX);
-    unwrap_join("B-02", base.result.clone());
-    let (w, _) = base.consumed;
-    let common = |event: &NativeBudgetEvent| {
-        matches!(form_of(event), "model_tuples_row" | "model_unions_row")
-    };
-    let edge = |event: &NativeBudgetEvent| form_of(event) == "model_union_closure_edge";
-    let wp_at = last_positive(&base.events, Work, common).unwrap();
-    let ec_at = last_positive(&base.events, Work, edge).unwrap();
-    let wp = cumulative(&base.events, wp_at + 1, Work);
-    let ec = cumulative(&base.events, ec_at + 1, Work);
+    let (visits, result) = visits_of(&prepared);
+    unwrap_join("B-02", result);
+    let w = visit_total(&visits);
+    let common = |visit: &Visit| matches!(visit.form, "model_tuples_row" | "model_unions_row");
+    let edge = |visit: &Visit| visit.form == "model_union_closure_edge";
+    let wp_at = last_visit(&visits, common).unwrap();
+    let ec_at = last_visit(&visits, edge).unwrap();
+    let wp = visit_total(&visits[..=wp_at]);
+    let ec = visit_total(&visits[..=ec_at]);
     assert!(wp <= ec, "Wp {wp} <= Ec {ec}");
-    let last_work = last_positive(&base.events, Work, |_| true).unwrap();
-    assert_denied_at(
-        &probe(&prepared, w - 1, u64::MAX),
-        &base.events,
-        last_work,
-        "W-1",
-    );
+    let last = last_visit(&visits, |_| true).unwrap();
+    assert_denied_at(&probe(&prepared, w - 1), &visits, last, "W-1");
     // The published document fixes the edges: Shape has two typed cases (Flag:
     // Boolean, Both: Pair; Empty is nullary) and Pair two positions, 4 edges in
-    // all. Each edge charge is located at the graph node it is examined from.
+    // all. Each edge visit is located at the graph node it is examined from.
     let graph = prepared.admitted.resolved_graph();
-    let origin = |event: &NativeBudgetEvent| match source_of(event) {
+    let origin = |visit: &Visit| match visit.source {
         NativeJoinLocusSource::GraphNode(position) => leaf(&graph.nodes[position].node_id),
         other => panic!("a closure edge names its graph node, not {other:?}"),
     };
-    let mut origins: Vec<_> = base
-        .events
+    let mut origins: Vec<_> = visits
         .iter()
-        .filter(|event| edge(event) && event.admitted && event.amount > 0)
-        .map(|event| (origin(event), event.amount))
+        .filter(|visit| edge(visit))
+        .map(|visit| (origin(visit), visit.amount))
         .collect();
     origins.sort();
     assert_eq!(
@@ -1013,95 +919,95 @@ fn budget_case_b02_reached_closure_edge_boundary_denies_edge_then_first_row_join
             ("ix://acme/shapes/Shape".to_owned(), 1),
         ]
     );
-    // Ec-1: the denied charge is the last closure edge, before any row joins.
-    let denied = probe(&prepared, ec - 1, u64::MAX);
-    assert_denied_at(&denied, &base.events, ec_at, "Ec-1");
+    // Ec-1: the denied visit is the last closure edge, before any row joins.
+    let denied = probe(&prepared, ec - 1);
+    assert_denied_at(&denied, &visits, ec_at, "Ec-1");
+    let locus = denied.budget.denial_locus().unwrap();
     assert_eq!(
-        denied.locus.map(|locus| (locus.form, locus.source)),
-        Some(("model_union_closure_edge", source_of(&base.events[ec_at]))),
+        (locus.form, locus.source),
+        ("model_union_closure_edge", visits[ec_at].source),
         "Ec-1: the denial names the edge origin node"
     );
     assert!(
-        matches!(
-            denied.locus.map(|locus| locus.source),
-            Some(NativeJoinLocusSource::GraphNode(_))
-        ),
+        matches!(locus.source, NativeJoinLocusSource::GraphNode(_)),
         "Ec-1: not the package"
     );
     assert!(
-        denied.events.iter().all(|event| !matches!(
-            form_of(event),
+        visits[..ec_at].iter().all(|visit| !matches!(
+            visit.form,
             "model_tuple_row" | "model_union_row" | "model_union_retain"
         )),
         "Ec-1: no row has been joined"
     );
-    // Ec: every edge is paid and stays consumed; the first row-join charge is denied.
-    let next = first_positive(&base.events, Work, ec_at + 1).expect("a row-join charge follows");
-    assert_eq!(form_of(&base.events[next]), "model_tuple_row");
-    let denied = probe(&prepared, ec, u64::MAX);
-    assert_denied_at(&denied, &base.events, next, "Ec");
-    assert_eq!(denied.consumed.0, ec);
-    let NativeJoinLocusSource::ModelTupleRow(row) = source_of(&base.events[next]) else {
-        panic!("the first row-join charge names a model tuple row");
+    // Ec: every edge is admitted and stays counted; the first row-join visit is denied.
+    let next = first_visit(&visits, ec_at + 1).expect("a row-join visit follows");
+    assert_eq!(visits[next].form, "model_tuple_row");
+    let denied = probe(&prepared, ec);
+    assert_denied_at(&denied, &visits, next, "Ec");
+    assert_eq!(denied.budget.visits(), ec);
+    let NativeJoinLocusSource::ModelTupleRow(row) = visits[next].source else {
+        panic!("the first row-join visit names a model tuple row");
     };
     assert_eq!(
         leaf(&prepared.tuples[row].structural_node),
         "ix://acme/shapes/Pair",
         "the denied locus names a row of the closure"
     );
-    let _ = LogicalStorage;
+    assert_rows_are_leased(&prepared, "B-02");
 }
 
 #[trace("FR-358-AC-16", "FR-358-AC-15")]
 #[test]
-fn budget_case_b03_cumulative_consumption_across_two_joins_on_one_budget() {
-    use NativeBudgetResource::Work;
+fn budget_case_b03_visits_accumulate_across_two_joins_on_one_budget() {
     let vectors = vectors();
     let case = budget_case(&vectors, "MUW-B-03-cumulative-shared-budget");
     let first = prepare(&vectors, case["base"].as_str().unwrap()).unwrap();
     let second = prepare(&vectors, case["then"].as_str().unwrap()).unwrap();
-    let one = probe(&first, u64::MAX, u64::MAX).consumed;
-    let two_run = probe(&second, u64::MAX, u64::MAX);
-    let two = two_run.consumed;
+    let (one_visits, _) = visits_of(&first);
+    let (two_visits, _) = visits_of(&second);
+    let (one, two) = (visit_total(&one_visits), visit_total(&two_visits));
     let mut budget = ample();
-    unwrap_join("first", join(&first, &mut budget).0);
-    assert_eq!(consumed(&budget), one);
-    let (result, _) = join(&second, &mut budget);
-    unwrap_join("second", result);
+    unwrap_join("first", join(&first, &mut budget));
+    assert_eq!(budget.visits(), one);
+    unwrap_join("second", join(&second, &mut budget));
     assert_eq!(
-        consumed(&budget),
-        (one.0 + two.0, one.1 + two.1),
-        "the second join's delta is its own baseline and nothing is restored"
+        budget.visits(),
+        one + two,
+        "the second join's visits are its own baseline and nothing is restored"
     );
-    // Prior consumption counts against the same limit: one unit short of the sum.
-    let mut short = NativeJoinBudget::new(one.0 + two.0 - 1, u64::MAX);
-    unwrap_join("first", join(&first, &mut short).0);
-    let (result, events) = join(&second, &mut short);
-    let error = result.expect_err("the second join exhausts the shared work limit");
+    // Prior visits count against the same limit: one unit short of the sum.
+    let mut short = NativeJoinBudget::new(one + two - 1, u64::MAX);
+    unwrap_join("first", join(&first, &mut short));
+    let error = join(&second, &mut short).expect_err("the second join reaches the shared limit");
     assert_eq!(error.code.as_str(), "exhausted_work");
-    let last = last_positive(&two_run.events, Work, |_| true).unwrap();
+    let last = two_visits.len() - 1;
     assert_eq!(
-        short.first_unpaid().map(|d| d.amount),
-        Some(two_run.events[last].amount)
+        short
+            .visit_denial()
+            .map(|d| u64::try_from(d.visits).unwrap()),
+        Some(two_visits[last].amount)
     );
-    assert_eq!(short.first_unpaid_locus(), two_run.events[last].locus);
+    let locus = short.denial_locus().unwrap();
     assert_eq!(
-        consumed(&short).0,
-        one.0 + admitted_work_and_storage(&two_run.events, last).0,
-        "the first join's consumption and the second's admitted charges stay"
+        (locus.form, locus.source),
+        (two_visits[last].form, two_visits[last].source)
     );
-    assert!(events.iter().any(|event| !event.admitted));
+    assert_eq!(
+        short.visits(),
+        one + visit_total(&two_visits[..last]),
+        "the first join's visits and the second's admitted visits stay"
+    );
 }
 
 #[trace("FR-358-AC-18")]
 #[test]
-fn budget_case_b04_union_refusal_keeps_every_admitted_charge() {
+fn budget_case_b04_union_refusal_keeps_every_admitted_visit() {
     let vectors = vectors();
-    refusal_keeps_charges(&vectors, "MUW-B-04-refusal-keeps-charges");
+    refusal_keeps_visits(&vectors, "MUW-B-04-refusal-keeps-charges");
 }
 
 /// B-04 and B-07 share one patched sidecar: the rank of case 0 of union 1.
-fn refusal_keeps_charges(vectors: &Value, id: &str) {
+fn refusal_keeps_visits(vectors: &Value, id: &str) {
     let case = budget_case(vectors, id);
     let mut resolved = resolve(vectors, case["base"].as_str().unwrap());
     patch(&mut resolved.sidecar, &case["patch"]);
@@ -1118,89 +1024,67 @@ fn refusal_keeps_charges(vectors: &Value, id: &str) {
         .iter()
         .map(tuple_row)
         .collect();
-    let baseline = probe(
-        &prepare(vectors, case["base"].as_str().unwrap()).unwrap(),
-        u64::MAX,
-        u64::MAX,
-    );
-    let run = probe(&prepared, u64::MAX, u64::MAX);
-    let error = run.result.as_ref().expect_err("the patched row refuses");
+    let (baseline, _) = visits_of(&prepare(vectors, case["base"].as_str().unwrap()).unwrap());
+    let (run, result) = visits_of(&prepared);
+    let error = result.as_ref().expect_err("the patched row refuses");
     assert_eq!(error.code.as_str(), "mismatched_identity_witness");
     assert_eq!(error.form.as_deref(), Some("/model_unions/1/cases/0/rank"));
+    let mut budget = ample();
+    assert!(join(&prepared, &mut budget).is_err());
     assert_eq!(
-        run.consumed,
-        (
-            total(&run.events, NativeBudgetResource::Work),
-            total(&run.events, NativeBudgetResource::LogicalStorage)
-        ),
-        "{id}: every admitted charge stays consumed"
+        budget.visits(),
+        visit_total(&run),
+        "{id}: every admitted visit stays counted"
     );
     assert!(
-        run.consumed.0 > 0 && run.consumed.0 < baseline.consumed.0,
+        visit_total(&run) > 0 && visit_total(&run) < visit_total(&baseline),
         "{id}: no success delta"
     );
-    // The tuple rows were joined and charged before the union refusal.
+    // The tuple rows were joined and counted before the union refusal.
     assert!(
-        run.events
-            .iter()
-            .any(|event| form_of(event) == "model_tuple_row" && event.admitted),
-        "{id}: the model_tuples charges are kept"
+        run.iter().any(|visit| visit.form == "model_tuple_row"),
+        "{id}: the model_tuples visits are kept"
     );
-    assert!(
-        run.result.is_err(),
-        "{id}: no rows of either channel are returned"
-    );
+    assert_eq!(budget.storage().live(), 0, "{id}: no rows are retained");
 }
 
 #[trace("FR-358-AC-18", "FR-358-AC-19")]
 #[test]
-fn budget_case_b05_the_channel_split_of_work_and_storage_on_one_budget() {
-    use NativeBudgetResource::{LogicalStorage, Work};
+fn budget_case_b05_the_channel_order_of_visits_on_one_budget() {
     let vectors = vectors();
     let case = budget_case(&vectors, "MUW-B-05-two-channels-one-budget");
     let prepared = prepare(&vectors, case["base"].as_str().unwrap()).unwrap();
-    let base = probe(&prepared, u64::MAX, u64::MAX);
-    unwrap_join("B-05", base.result.clone());
-    let tuple_row = |event: &NativeBudgetEvent| {
-        matches!(source_of(event), NativeJoinLocusSource::ModelTupleRow(_))
-    };
-    for resource in [Work, LogicalStorage] {
-        let last_at = last_positive(&base.events, resource, tuple_row).expect("tuple-row charges");
-        let amount_total = cumulative(&base.events, last_at + 1, resource);
-        let (lw, ls) = limits_for(resource, amount_total - 1);
-        let below = probe(&prepared, lw, ls);
-        assert_denied_at(&below, &base.events, last_at, "Wt-1 / St-1");
-        assert!(
-            matches!(
-                below.locus.expect("a locus").source,
-                NativeJoinLocusSource::ModelTupleRow(_)
-            ),
-            "{resource:?}: the denied charge is inside /model_tuples: {:?}",
-            below.locus
-        );
-        let next = first_positive(&base.events, resource, last_at + 1).expect("a union charge");
-        let (lw, ls) = limits_for(resource, amount_total);
-        let at = probe(&prepared, lw, ls);
-        assert_denied_at(&at, &base.events, next, "Wt / St");
-        assert!(
-            matches!(
-                at.locus.expect("a locus").source,
-                NativeJoinLocusSource::ModelUnionRow(_)
-            ),
-            "{resource:?}: the denied charge names /model_unions: {:?}",
-            at.locus
-        );
-        let used = match resource {
-            Work => at.consumed.0,
-            _ => at.consumed.1,
-        };
-        assert_eq!(used, amount_total, "every tuple charge stays consumed");
-    }
+    let (visits, result) = visits_of(&prepared);
+    unwrap_join("B-05", result);
+    let tuple_row = |visit: &Visit| matches!(visit.source, NativeJoinLocusSource::ModelTupleRow(_));
+    let last_at = last_visit(&visits, tuple_row).expect("tuple-row visits");
+    let total = visit_total(&visits[..=last_at]);
+    let below = probe(&prepared, total - 1);
+    assert_denied_at(&below, &visits, last_at, "Wt-1");
+    assert!(
+        matches!(
+            below.budget.denial_locus().expect("a locus").source,
+            NativeJoinLocusSource::ModelTupleRow(_)
+        ),
+        "the denied visit is inside /model_tuples"
+    );
+    let next = first_visit(&visits, last_at + 1).expect("a union visit");
+    let at = probe(&prepared, total);
+    assert_denied_at(&at, &visits, next, "Wt");
+    assert!(
+        matches!(
+            at.budget.denial_locus().expect("a locus").source,
+            NativeJoinLocusSource::ModelUnionRow(_)
+        ),
+        "the denied visit names /model_unions"
+    );
+    assert_eq!(at.budget.visits(), total, "every tuple visit stays counted");
+    assert_rows_are_leased(&prepared, "B-05");
 }
 
 #[trace("FR-358-AC-18", "FR-358-AC-19")]
 #[test]
-fn budget_cases_b06_and_b07_refusals_keep_the_charges_of_both_channels() {
+fn budget_cases_b06_and_b07_refusals_keep_the_visits_of_both_channels() {
     let vectors = vectors();
     let b06 = budget_case(&vectors, "MUW-B-06-tuple-refusal-keeps-charges");
     let base = b06["base"].as_str().unwrap();
@@ -1213,24 +1097,20 @@ fn budget_cases_b06_and_b07_refusals_keep_the_charges_of_both_channels() {
         .iter()
         .map(tuple_row)
         .collect();
-    let run = probe(&prepared, u64::MAX, u64::MAX);
-    let error = run.result.as_ref().expect_err("tuple 3 refuses");
+    let (run, result) = visits_of(&prepared);
+    let error = result.as_ref().expect_err("tuple 3 refuses");
     assert_eq!(error.code.as_str(), "mismatched_identity_witness");
     assert_eq!(
         error.form.as_deref(),
         Some("/model_tuples/3/original_identity")
     );
-    assert_eq!(
-        run.consumed,
-        (
-            total(&run.events, NativeBudgetResource::Work),
-            total(&run.events, NativeBudgetResource::LogicalStorage)
-        )
-    );
-    let forms: Vec<_> = run.events.iter().map(form_of).collect();
+    let mut budget = ample();
+    assert!(join(&prepared, &mut budget).is_err());
+    assert_eq!(budget.visits(), visit_total(&run));
+    let forms: Vec<_> = run.iter().map(|visit| visit.form).collect();
     assert!(
         forms.contains(&"model_union_handle"),
-        "the preflight is charged"
+        "the preflight is counted"
     );
     assert!(
         forms.contains(&"model_tuple_row"),
@@ -1247,23 +1127,22 @@ fn budget_cases_b06_and_b07_refusals_keep_the_charges_of_both_channels() {
     ] {
         assert!(
             !forms.contains(&stage),
-            "no model_unions row is charged: {stage}"
+            "no model_unions row is visited: {stage}"
         );
     }
     assert!(
-        run.events
-            .iter()
-            .filter(|event| form_of(event) == "model_tuple_row")
-            .all(|event| matches!(source_of(event), NativeJoinLocusSource::ModelTupleRow(k) if k <= 3)),
+        run.iter()
+            .filter(|visit| visit.form == "model_tuple_row")
+            .all(|visit| matches!(visit.source, NativeJoinLocusSource::ModelTupleRow(k) if k <= 3)),
         "tuple rows stop at the refused index"
     );
-    // B-07: a union refusal keeps the tuple charges and the union charges before it.
-    refusal_keeps_charges(&vectors, "MUW-B-07-union-refusal-keeps-tuple-charges");
+    // B-07: a union refusal keeps the tuple visits and the union visits before it.
+    refusal_keeps_visits(&vectors, "MUW-B-07-union-refusal-keeps-tuple-charges");
 }
 
 #[trace("FR-358-AC-16", "FR-358-AC-17")]
 #[test]
-fn budget_case_b08_unreached_row_costs_only_common_index_work() {
+fn budget_case_b08_unreached_row_costs_only_common_index_visits() {
     let vectors = vectors();
     let case = budget_case(
         &vectors,
@@ -1271,10 +1150,10 @@ fn budget_case_b08_unreached_row_costs_only_common_index_work() {
     );
     let wide = prepare(&vectors, case["base"].as_str().unwrap()).unwrap();
     let narrow = prepare(&vectors, case["compare"].as_str().unwrap()).unwrap();
-    let wide_run = probe(&wide, u64::MAX, u64::MAX);
-    let narrow_run = probe(&narrow, u64::MAX, u64::MAX);
-    let wide_joined = unwrap_join("MUW-03", wide_run.result.clone());
-    let narrow_joined = unwrap_join("MUW-02", narrow_run.result.clone());
+    let (wide_visits, wide_result) = visits_of(&wide);
+    let (narrow_visits, narrow_result) = visits_of(&narrow);
+    let wide_joined = unwrap_join("MUW-03", wide_result);
+    let narrow_joined = unwrap_join("MUW-02", narrow_result);
     assert_eq!(
         retained_unions(&wide_joined),
         retained_unions(&narrow_joined),
@@ -1290,38 +1169,31 @@ fn budget_case_b08_unreached_row_costs_only_common_index_work() {
         .iter()
         .position(|union| leaf(&union.structural_node) == "ix://acme/shapes/List")
         .expect("List is supplied");
-    let is_list =
-        |event: &NativeBudgetEvent| source_of(event) == NativeJoinLocusSource::ModelUnionRow(list);
-    let (extra, shared): (Vec<NativeBudgetEvent>, Vec<NativeBudgetEvent>) = wide_run
-        .events
+    let is_list = |visit: &Visit| visit.source == NativeJoinLocusSource::ModelUnionRow(list);
+    let (extra, shared): (Vec<Visit>, Vec<Visit>) = wide_visits
         .iter()
         .copied()
-        .partition(|event| is_list(event));
+        .partition(|visit| is_list(visit));
     assert!(!extra.is_empty(), "the unreached row is not free");
-    for event in &extra {
+    for visit in &extra {
         assert!(
-            matches!(form_of(event), "model_union_handle" | "model_unions_row"),
+            matches!(visit.form, "model_union_handle" | "model_unions_row"),
             "an unreached row carries only common forms, not {}",
-            form_of(event)
+            visit.form
         );
     }
     assert!(
-        extra
-            .iter()
-            .any(|event| form_of(event) == "model_unions_row"),
-        "the common pass reads and charges the row"
+        extra.iter().any(|visit| visit.form == "model_unions_row"),
+        "the common pass reads and counts the row"
     );
-    let key =
-        |event: &NativeBudgetEvent| (event.resource, form_of(event), event.amount, event.admitted);
+    let key = |visit: &Visit| (visit.form, visit.amount);
     let shared: Vec<_> = shared.iter().map(key).collect();
-    let narrow_log: Vec<_> = narrow_run.events.iter().map(key).collect();
+    let narrow_log: Vec<_> = narrow_visits.iter().map(key).collect();
     assert_eq!(
         shared, narrow_log,
-        "retention, closure and join charges are MUW-02's"
+        "retention, closure and join visits are MUW-02's"
     );
-    assert!(
-        wide_run.consumed.0 > narrow_run.consumed.0 && wide_run.consumed.1 >= narrow_run.consumed.1
-    );
+    assert!(visit_total(&wide_visits) > visit_total(&narrow_visits));
 }
 
 // ---------------------------------------------------------------------------
@@ -1418,7 +1290,7 @@ fn any_admitted_non_clock_payload_is_joined_and_each_wrong_witness_is_refused() 
     ] {
         let prepared = link_with_payload(&vectors, native, form, original.clone(), form)
             .unwrap_or_else(|staged| panic!("{native}: {staged:?}"));
-        let (result, _) = join(&prepared, &mut ample());
+        let result = join(&prepared, &mut ample());
         let joined = unwrap_join(native, result);
         let row = joined
             .model_union_rows()
@@ -1427,7 +1299,11 @@ fn any_admitted_non_clock_payload_is_joined_and_each_wrong_witness_is_refused() 
         let SelectedModelUnionPayload::Data { original_type, .. } = &row.cases[2].payload else {
             panic!("{native}: the Tick payload is data");
         };
-        assert_eq!(original_type, &self::original_type(&original), "{native}");
+        assert_eq!(
+            &**original_type,
+            &self::original_type(&original),
+            "{native}"
+        );
         // The same payload with another form's Exact type is refused at the payload.
         let wrong = if form == "bytes" {
             "json_object"
@@ -1436,7 +1312,7 @@ fn any_admitted_non_clock_payload_is_joined_and_each_wrong_witness_is_refused() 
         };
         let wrong_original = serde_json::json!({"kind": wrong});
         let prepared = link_with_payload(&vectors, native, form, wrong_original, form).unwrap();
-        let (result, _) = join(&prepared, &mut ample());
+        let result = join(&prepared, &mut ample());
         let error = result.expect_err("a wrong original type refuses");
         assert_eq!(
             error.code.as_str(),
@@ -1462,7 +1338,7 @@ fn any_admitted_non_clock_payload_is_joined_and_each_wrong_witness_is_refused() 
         });
         let prepared = prepare_case(&vectors, "absent-payload-node", case, Some(&ops)).unwrap();
         {
-            let (result, _) = join(&prepared, &mut ample());
+            let result = join(&prepared, &mut ample());
             let error = result.expect_err("an absent payload node refuses");
             assert_eq!(error.code.as_str(), "unknown_node", "{native}");
             assert_eq!(
@@ -1480,7 +1356,7 @@ fn any_admitted_non_clock_payload_is_joined_and_each_wrong_witness_is_refused() 
 // ---------------------------------------------------------------------------
 
 fn color_enum_rows(
-    prepared: &Prepared,
+    _prepared: &Prepared,
 ) -> (
     Vec<SelectedModelEnumDeclarationRow>,
     Vec<SelectedModelEnumMemberRow>,
@@ -1498,9 +1374,20 @@ fn color_enum_rows(
         "ordinal": 0
     }))
     .unwrap();
-    let color_key = NodeKey::new("fsl-enum", vec![PathSegment::Text("Color".into())], 0).unwrap();
-    let red_key = NodeKey::new("fsl-enum", vec![PathSegment::Text("Color.Red".into())], 0).unwrap();
-    let variant = filament_exact::VariantId::new(color_key.clone(), "Red").unwrap();
+    let color_key = filament_contract_model::exact_fixture::node_key(
+        "fsl-enum",
+        vec![PathSegment::Text("Color".into())],
+        0,
+    )
+    .unwrap();
+    let red_key = filament_contract_model::exact_fixture::node_key(
+        "fsl-enum",
+        vec![PathSegment::Text("Color.Red".into())],
+        0,
+    )
+    .unwrap();
+    let variant =
+        filament_contract_model::exact_fixture::variant(color_key.clone(), "Red").unwrap();
     let declaration = SelectedModelEnumDeclarationRow::new(
         color.clone(),
         "acme/shapes",
@@ -1521,7 +1408,7 @@ fn color_enum_rows(
         node_key: color_key,
         selected_document: "acme/shapes".into(),
         original_identity: "ix://acme/shapes/Color".into(),
-        shape: filament_exact::EnumShape::new(false, [variant.clone()]),
+        shape: filament_contract_model::exact_fixture::enum_shape(false, [variant.clone()]),
         cases: vec![SelectedModelEnumShapeCaseRow {
             case: "Red".into(),
             structural_node: red,
@@ -1560,7 +1447,7 @@ fn runtime_selected_types_declare_each_joined_union_by_its_type_handle() {
             &mut ample(),
         )
         .expect("the enum rows admit");
-    let joined = unwrap_join("MUW-01", join(&prepared, &mut ample()).0);
+    let joined = unwrap_join("MUW-01", join(&prepared, &mut ample()));
     let rows: Vec<_> = joined.model_union_rows().collect();
     let declared = prepared
         .admitted
@@ -1672,7 +1559,6 @@ fn stacked_defects_are_refused_at_the_earliest_failing_stage() {
         patch(&mut case.sidecar, &operations);
         let prepared = prepare_case(&vectors, "stacked", case, None).expect("prepares");
         let error = join(&prepared, &mut ample())
-            .0
             .err()
             .unwrap_or_else(|| panic!("{early}+{late} must refuse"));
         let want = &find(&vectors, early)["expected"];
@@ -1708,9 +1594,7 @@ fn a_row_naming_another_packages_node_refuses_foreign_node() {
         ]),
     );
     let prepared = prepare_case(&vectors, "foreign", case, None).expect("prepares");
-    let error = join(&prepared, &mut ample())
-        .0
-        .expect_err("a foreign node refuses");
+    let error = join(&prepared, &mut ample()).expect_err("a foreign node refuses");
     assert_eq!(
         (error.code.as_str(), error.form.as_deref()),
         ("foreign_node", Some("/model_unions/1/structural_node"))
@@ -1749,7 +1633,7 @@ fn case_payload<'a>(
 fn quantity_object_and_composite_payloads_join_with_their_witnesses() {
     let vectors = vectors();
     let prepared = prepare(&vectors, "MUW-11-all-payload-forms").expect("prepares");
-    let joined = unwrap_join("MUW-11", join(&prepared, &mut ample()).0);
+    let joined = unwrap_join("MUW-11", join(&prepared, &mut ample()));
     let key = |path: serde_json::Value| {
         key(&serde_json::json!({
             "package": "acme/shapes", "path": path, "ordinal": 0
@@ -1760,7 +1644,7 @@ fn quantity_object_and_composite_payloads_join_with_their_witnesses() {
         other => panic!("{case}: data expected, found {other:?}"),
     };
     assert_eq!(
-        original("Mix", "Span"),
+        *original("Mix", "Span"),
         ValueType::Quantity(UnitId::Declared(key(serde_json::json!([
             "scalar_type",
             "unit",
@@ -1768,10 +1652,13 @@ fn quantity_object_and_composite_payloads_join_with_their_witnesses() {
         ]))))
     );
     assert_eq!(
-        original("Mix", "Held"),
-        ValueType::Reference(EffectiveId::new(
+        *original("Mix", "Held"),
+        ValueType::Reference(filament_contract_model::exact_fixture::effective(
             None,
-            OriginalDeclarationKey::new("acme/shapes", "ix://acme/shapes/Holder")
+            filament_contract_model::exact_fixture::original(
+                "acme/shapes",
+                "ix://acme/shapes/Holder"
+            )
         ))
     );
     for (case, path) in [
@@ -1786,7 +1673,7 @@ fn quantity_object_and_composite_payloads_join_with_their_witnesses() {
         ("Next", ["model", "variant_type", "ix://acme/shapes/Link"]),
     ] {
         assert_eq!(
-            original("Mix", case),
+            *original("Mix", case),
             ValueType::Composite(key(serde_json::json!(path))),
             "{case}"
         );
@@ -1810,9 +1697,12 @@ fn quantity_object_and_composite_payloads_join_with_their_witnesses() {
         ),
         (
             "Held",
-            ValueType::Reference(EffectiveId::new(
+            ValueType::Reference(filament_contract_model::exact_fixture::effective(
                 None,
-                OriginalDeclarationKey::new("acme/shapes", "ix://acme/shapes/Other"),
+                filament_contract_model::exact_fixture::original(
+                    "acme/shapes",
+                    "ix://acme/shapes/Other",
+                ),
             )),
         ),
         (
@@ -1832,10 +1722,8 @@ fn quantity_object_and_composite_payloads_join_with_their_witnesses() {
         else {
             panic!("{case}: data");
         };
-        *original_type = wrong;
-        let error = join(&tampered, &mut ample())
-            .0
-            .expect_err("a wrong witness refuses");
+        *original_type = wrong.into();
+        let error = join(&tampered, &mut ample()).expect_err("a wrong witness refuses");
         assert_eq!(
             (error.code.as_str(), error.form.as_deref()),
             (
@@ -1892,23 +1780,23 @@ fn an_enum_family_payload_joins_with_its_enum_shape_witness() {
             .expect("Mix.Bool");
         prepared.unions[1].cases[flag].payload = SelectedModelUnionPayload::Data {
             node: node_id(&color),
-            original_type: original.unwrap_or_else(|| shape.clone()),
+            original_type: original
+                .unwrap_or_else(|| filament_contract_model::exact_fixture::copy_value(&shape))
+                .into(),
         };
         (prepared, flag, shape)
     };
     let (prepared, flag, expected) = build(true, None);
-    let joined = unwrap_join("enum-payload", join(&prepared, &mut ample()).0);
+    let joined = unwrap_join("enum-payload", join(&prepared, &mut ample()));
     let SelectedModelUnionPayload::Data { original_type, .. } =
         case_payload(&joined, "Mix", "Bool")
     else {
         panic!("Bool carries data");
     };
-    assert_eq!(original_type, &expected);
+    assert_eq!(&**original_type, &expected);
     // Another Exact type for the same enum node is refused at the payload.
     let (wrong, _, _) = build(true, Some(ValueType::Boolean));
-    let error = join(&wrong, &mut ample())
-        .0
-        .expect_err("a wrong enum witness refuses");
+    let error = join(&wrong, &mut ample()).expect_err("a wrong enum witness refuses");
     assert_eq!(
         (error.code.as_str(), error.form.as_deref()),
         (
@@ -1918,8 +1806,7 @@ fn an_enum_family_payload_joins_with_its_enum_shape_witness() {
     );
     // Without the enum rows the shape is not available.
     let (bare, _, _) = build(false, None);
-    let error = join(&bare, &mut ample())
-        .0
-        .expect_err("the enum shape is unavailable without its rows");
+    let error =
+        join(&bare, &mut ample()).expect_err("the enum shape is unavailable without its rows");
     assert_eq!(error.code.as_str(), "unavailable_identity_witness");
 }

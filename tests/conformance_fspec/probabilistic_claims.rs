@@ -399,7 +399,6 @@ fn published_probabilistic_claim_vectors_join_and_refuse() {
 }
 
 #[test]
-#[cfg(feature = "test-support")]
 #[trace("TC-233", "FR-038-AC-391", "FR-038-AC-617")]
 fn claim_row_coverage_and_exact_work_boundary() {
     let all = vectors();
@@ -410,54 +409,40 @@ fn claim_row_coverage_and_exact_work_boundary() {
         .map(|value| row(value, "test/families"))
         .collect();
     let wire = fixture(rows, &all);
-    use filament_contract_model::{
-        with_native_budget_observer, CheckedPackageV2, NativeBudgetEvent, NativeBudgetResource,
-    };
-    // Observe actual original charges, without allocating in the callback or
-    // inferring the last claim join from unrelated later reader tariffs.
-    thread_local! {
-        static LAST: std::cell::Cell<(u64,u128)> = const { std::cell::Cell::new((0,0)) };
-        static CLAIMS: std::cell::Cell<[Option<(u64,u128)>;2]> = const { std::cell::Cell::new([None;2]) };
-    }
-    fn observe(event: NativeBudgetEvent) {
-        if event.resource != NativeBudgetResource::Work || !event.admitted || event.amount == 0 {
-            return;
-        }
-        LAST.with(|last| last.set((event.consumed_before, event.amount)));
-        if event.allocation_class == Some("probabilistic_claim_row") {
-            CLAIMS.with(|claims| {
-                let mut rows = claims.get();
-                let next = rows
-                    .iter()
-                    .position(Option::is_none)
-                    .expect("fixture has exactly two original row charges");
-                rows[next] = Some((event.consumed_before, event.amount));
-                claims.set(rows);
-            });
-        }
-    }
-    LAST.with(|last| last.set((0, 0)));
-    CLAIMS.with(|claims| claims.set([None; 2]));
+    use filament_contract_model::CheckedPackageV2;
     let bytes = canonical(&wire);
     let evidence = evidence_for(&wire);
-    let full = with_native_budget_observer(observe, || {
-        CheckedPackageV2::read(&bytes, CheckedPackageReadLimits::bounded(), &evidence)
-    });
+    let full = CheckedPackageV2::read(&bytes, CheckedPackageReadLimits::bounded(), &evidence);
     assert!(
         matches!(&full, CheckedPackageV2ReadResult::Admitted(_)),
         "original positive admission: {full:?}"
     );
-    let (prefix, amount) = LAST.with(std::cell::Cell::get);
-    let exact = u64::try_from(u128::from(prefix) + amount).expect("measured finite work");
     let direct = |work| {
         let mut limits = CheckedPackageReadLimits::bounded();
         limits.work = work;
         CheckedPackageV2::read(&bytes, limits, &evidence)
     };
-    assert!(matches!(
-        direct(exact),
-        CheckedPackageV2ReadResult::Admitted(_)
-    ));
+    // Raising the work limit to exactly admit each denied visit walks the
+    // read's discrete visits in order: each step is an incomplete at the
+    // value whose visit was denied, until the read admits.
+    let mut limit = 0;
+    let mut steps = Vec::new();
+    let exact = loop {
+        match direct(limit) {
+            CheckedPackageV2ReadResult::Admitted(_) => break limit,
+            CheckedPackageV2ReadResult::Incomplete(stopped) => {
+                assert_eq!(stopped.limit_kind, CheckedPackageLimit::Work);
+                assert_eq!(stopped.limit, limit);
+                assert!(stopped.consumed > limit, "each step advances the limit");
+                steps.push((
+                    limit,
+                    stopped.path.as_ref().map(|path| path.as_str().to_owned()),
+                ));
+                limit = stopped.consumed;
+            }
+            other => panic!("a work limit of {limit} publishes no package: {other:?}"),
+        }
+    };
     let CheckedPackageV2ReadResult::Incomplete(short) = direct(exact - 1) else {
         panic!("one short publishes no package")
     };
@@ -466,17 +451,23 @@ fn claim_row_coverage_and_exact_work_boundary() {
         short.consumed, exact,
         "the actual denied last amount, not an assumed one-unit fee"
     );
-    for (row, charge) in CLAIMS.with(std::cell::Cell::get).into_iter().enumerate() {
-        let (prefix, amount) = charge.expect("each original claim row is paid");
-        let CheckedPackageV2ReadResult::Incomplete(stopped) = direct(prefix) else {
-            panic!("unpaid claim row publishes no package")
+    let last = steps.last().expect("the read makes visits");
+    let owner = last.1.as_deref().expect("the final visit has a value");
+    assert!(
+        owner.starts_with("/semantic_graph/nodes/") && owner.ends_with("/owner"),
+        "the final visit is the selected model owner: {owner}"
+    );
+    for row in 0..2 {
+        let path = format!("/checked_term_data/probabilistic_claims/{row}");
+        let (prefix, _) = steps
+            .iter()
+            .find(|(_, step)| step.as_deref() == Some(path.as_str()))
+            .expect("each original claim row is visited");
+        let CheckedPackageV2ReadResult::Incomplete(stopped) = direct(*prefix) else {
+            panic!("unvisited claim row publishes no package")
         };
         assert_eq!(stopped.limit_kind, CheckedPackageLimit::Work);
-        assert_eq!(u128::from(stopped.consumed), u128::from(prefix) + amount);
-        assert_eq!(
-            stopped.path.unwrap().as_str(),
-            format!("/checked_term_data/probabilistic_claims/{row}")
-        );
+        assert_eq!(stopped.path.unwrap().as_str(), path);
     }
     let mut missing = wire.clone();
     missing["checked_term_data"]["probabilistic_claims"]

@@ -10,10 +10,16 @@ use crate::support::checked_package::{
 use filament_contract_model::{
     CheckedPackageReadLimits, CheckedPackageRefusalCause as Cause,
     CheckedPackageRefusalCode as Code, CheckedPackageV2, CheckedPackageV2ReadResult,
-    CheckedUseLocationReadError as Error, CheckedUseLocationRoot,
+    CheckedUseLocationLocus as Locus, CheckedUseLocationReadError as Error, CheckedUseLocationRoot,
+    NativeJoinBudget,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
+
+/// A context admitting `visits` discrete visits over ample live storage.
+fn limited(visits: u64) -> NativeJoinBudget {
+    NativeJoinBudget::new(visits, 1 << 24)
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Shape {
@@ -341,7 +347,8 @@ fn own_root_native_authored_shared_and_per_row_cases_keep_every_exact_fact() {
             .unwrap()
         );
         let collect = |root| {
-            let mut cursor = p.use_locations(&root, 100_000).unwrap();
+            let mut budget = limited(100_000);
+            let mut cursor = p.use_locations_with_budget(&root, &mut budget).unwrap();
             let mut selected = Vec::new();
             while let Some(row) = cursor.next_location().unwrap() {
                 selected.push((
@@ -367,12 +374,13 @@ fn own_root_native_authored_shared_and_per_row_cases_keep_every_exact_fact() {
             );
         }
         for ordinal in 0..if shape == Shape::Shared { 3 } else { 2 } {
-            let failure = p
-                .use_locations_with_work(&root(&f.g, ordinal), 100_000)
+            let mut budget = limited(100_000);
+            let error = p
+                .use_locations_with_budget(&root(&f.g, ordinal), &mut budget)
                 .err()
                 .unwrap();
-            assert_eq!(failure.error, Error::MissingRoot);
-            assert!(failure.consumed_work > 0);
+            assert_eq!(error, Error::MissingRoot);
+            assert!(budget.visits() > 0);
         }
         assert_eq!(
             collect(root(&f.a, 0)),
@@ -380,8 +388,9 @@ fn own_root_native_authored_shared_and_per_row_cases_keep_every_exact_fact() {
             "restart retains the original package"
         );
         let cloned = p.clone();
+        let mut budget = limited(100_000);
         assert!(cloned
-            .use_locations(&root(&f.a, 0), 100_000)
+            .use_locations_with_budget(&root(&f.a, 0), &mut budget)
             .unwrap()
             .next_location()
             .unwrap()
@@ -537,24 +546,35 @@ fn own_root_native_empty_roots_distinguish_unavailable_and_non_own_factory_reque
         .is_empty());
     let p = admit(&present);
     for id in [&f.a, &f.b] {
-        let mut cursor = p.use_locations(&root(id, 0), 100_000).unwrap();
-        assert!(cursor.next_location().unwrap().is_none());
-        let exact = cursor.consumed_work();
-        let mut exact_cursor = p.use_locations(&root(id, 0), exact).unwrap();
-        assert!(exact_cursor.next_location().unwrap().is_none());
-        match p.use_locations_with_work(&root(id, 0), 0) {
-            Err(failure) => {
-                assert_eq!(failure.consumed_work, 0);
-                assert!(matches!(
-                    failure.error,
-                    Error::WorkExhausted { consumed: 1, .. }
-                ));
-            }
-            Ok(_) => panic!("zero work cannot inspect the channel"),
+        let mut measured = limited(100_000);
+        {
+            let mut cursor = p
+                .use_locations_with_budget(&root(id, 0), &mut measured)
+                .unwrap();
+            assert!(cursor.next_location().unwrap().is_none());
+        }
+        let exact = measured.visits();
+        let mut at_limit = limited(exact);
+        {
+            let mut exact_cursor = p
+                .use_locations_with_budget(&root(id, 0), &mut at_limit)
+                .unwrap();
+            assert!(exact_cursor.next_location().unwrap().is_none());
+        }
+        assert_eq!(at_limit.visits(), exact);
+        let mut short = limited(exact - 1);
+        let outcome = p
+            .use_locations_with_budget(&root(id, 0), &mut short)
+            .and_then(|mut cursor| cursor.next_location().map(|row| row.is_some()));
+        assert!(matches!(outcome, Err(Error::VisitLimit { .. })));
+        match p.use_locations_with_budget(&root(id, 0), &mut limited(0)) {
+            Err(error) => assert_eq!(error, Error::VisitLimit { locus: Locus::Root }),
+            Ok(_) => panic!("zero visits cannot inspect the channel"),
         }
     }
     assert_eq!(
-        p.use_locations(&root(&f.g, 0), 100_000).err(),
+        p.use_locations_with_budget(&root(&f.g, 0), &mut limited(100_000))
+            .err(),
         Some(Error::MissingRoot)
     );
     present["checked_term_data"]
@@ -563,17 +583,19 @@ fn own_root_native_empty_roots_distinguish_unavailable_and_non_own_factory_reque
         .remove("use_locations");
     let p = admit(&present);
     for id in [&f.a, &f.g] {
-        let failure = p
-            .use_locations_with_work(&root(id, 0), 100_000)
+        let mut budget = limited(100_000);
+        let error = p
+            .use_locations_with_budget(&root(id, 0), &mut budget)
             .err()
             .unwrap();
-        assert_eq!(failure.error, Error::Unavailable);
-        assert_eq!(failure.consumed_work, 1);
+        assert_eq!(error, Error::Unavailable);
+        assert_eq!(budget.visits(), 1);
     }
     present.as_object_mut().unwrap().remove("checked_term_data");
     let p = admit(&present);
     assert_eq!(
-        p.use_locations(&root(&f.a, 0), 100_000).err(),
+        p.use_locations_with_budget(&root(&f.a, 0), &mut limited(100_000))
+            .err(),
         Some(Error::Unavailable)
     );
 }
@@ -591,34 +613,45 @@ fn own_root_factory_uses_the_paid_index_instead_of_initializing_the_padded_graph
         };
     assert!(package.graph().nodes().len() > 512);
     // Initializing another graph-sized node/stamp table would alone exceed
-    // this allowance. Paid borrowed lookup and one exact row fit it.
-    let mut cursor = package
-        .use_locations(&root(&f.a, 0), 4096)
-        .expect("the existing paid index is reused");
-    let row = cursor.next_location().unwrap().unwrap();
-    assert_eq!(
-        (
-            row.row.visit,
-            row.row.occurrence.ordinal,
-            row.row.region.start
-        ),
-        (0, 0, 1010)
-    );
-    assert!(cursor.next_location().unwrap().is_none());
-    let exact = cursor.consumed_work();
+    // this allowance. Reserved borrowed lookup and one exact row fit it.
+    let mut measured = limited(4096);
+    {
+        let mut cursor = package
+            .use_locations_with_budget(&root(&f.a, 0), &mut measured)
+            .expect("the existing paid index is reused");
+        let row = cursor.next_location().unwrap().unwrap();
+        assert_eq!(
+            (
+                row.row.visit,
+                row.row.occurrence.ordinal,
+                row.row.region.start
+            ),
+            (0, 0, 1010)
+        );
+        assert!(cursor.next_location().unwrap().is_none());
+    }
+    let exact = measured.visits();
     assert!(exact < 4096);
-    let mut exact_cursor = package.use_locations(&root(&f.a, 0), exact).unwrap();
-    assert!(exact_cursor.next_location().unwrap().is_some());
-    assert!(exact_cursor.next_location().unwrap().is_none());
-    let mut short = package.use_locations(&root(&f.a, 0), exact - 1).unwrap();
-    assert!(short.next_location().unwrap().is_some());
-    let failure = short.next_location().unwrap_err();
-    assert!(
-        matches!(failure, Error::WorkExhausted{consumed, limit, ..} if consumed == exact && limit == exact - 1)
-    );
-    let paid = short.consumed_work();
-    assert!(short.next_location().unwrap().is_none());
-    assert_eq!(short.consumed_work(), paid);
+    let mut at_limit = limited(exact);
+    {
+        let mut exact_cursor = package
+            .use_locations_with_budget(&root(&f.a, 0), &mut at_limit)
+            .unwrap();
+        assert!(exact_cursor.next_location().unwrap().is_some());
+        assert!(exact_cursor.next_location().unwrap().is_none());
+    }
+    assert_eq!(at_limit.visits(), exact);
+    let mut one_short = limited(exact - 1);
+    {
+        let mut short = package
+            .use_locations_with_budget(&root(&f.a, 0), &mut one_short)
+            .unwrap();
+        assert!(short.next_location().unwrap().is_some());
+        let failure = short.next_location().unwrap_err();
+        assert_eq!(failure, Error::VisitLimit { locus: Locus::Root });
+        assert!(short.next_location().unwrap().is_none());
+    }
+    assert_eq!(one_short.visits(), exact - 1);
 }
 
 #[test]
@@ -684,7 +717,10 @@ fn own_root_order_and_factory_ranges_survive_a_real_graph_permutation() {
             &serde_json::to_value(&row.declaration).unwrap(),
             row.occurrence.ordinal,
         );
-        let mut cursor = changed.use_locations(&selected, 100_000).unwrap();
+        let mut budget = limited(100_000);
+        let mut cursor = changed
+            .use_locations_with_budget(&selected, &mut budget)
+            .unwrap();
         let mut visits = Vec::new();
         while let Some(row) = cursor.next_location().unwrap() {
             visits.push(row.row.visit);

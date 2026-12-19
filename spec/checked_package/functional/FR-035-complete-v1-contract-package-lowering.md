@@ -72,19 +72,19 @@ of each refusal. The reader validates exact source correspondence. A valid sourc
 ## Behavior
 
 FSpec FR-330's "Typed source-selection compatibility" is the sole owner of
-source-selection matching, its charged per-request procedure, refusal precedence
+source-selection matching, its per-request procedure, refusal precedence
 and exact lock preservation. The lowerer SHALL implement that contract using
 its typed `CompleteLoweringProfileV2.required_source_selections` field and
-existing FR-038 per-request work meter. The lowerer SHALL NOT introduce a separately
-normalized requirement representation, replacement budget or reference-derived
+the lowering stage's discrete visit limit (`work_limit`). The lowerer SHALL NOT introduce a separately
+normalized requirement representation, replacement visit limit or reference-derived
 requirement lookup.
 
 The typed adapter SHALL map FR-330's compatibility refusal to the existing
 `CompleteLoweringRecordV2::InvalidInput { node_id }` and its `invalid_input` wire
-projection. A stopped charge maps to the existing `Failed` variant for `Work`,
-retaining the specified requested key, limit and consumed counter; it does not
+projection. A denied visit maps to the existing `Failed` variant for `Work`,
+retaining the specified requested key, limit and visit count; it does not
 convert a work failure into an input refusal. Continued lowering uses that same
-meter. The output adapter retains `profile.reference` as the sole emitted
+visit limit and count. The output adapter retains `profile.reference` as the sole emitted
 lowering-profile value and retains the original checked source provenance under
 FR-330, without adding a requirement member, diagnostic payload or vocabulary.
 
@@ -283,20 +283,20 @@ When an otherwise valid canonical `ContractPackageWireV1` has a first
 `feature_accounting` record naming a requested node other than the first
 `source_map.requested_items` entry, Contract IR SHALL refuse with
 `invalid_package` at `/feature_accounting` and cause `invalid_value`.
-When a caller-selected read limit is exhausted, Contract IR SHALL return
-`Incomplete` with the exhausted limit kind, ceiling, consumed count and the
-pointer of the failed charge where one exists.
+When a caller-selected read limit is reached, Contract IR SHALL return
+`Incomplete` with the reached limit kind, ceiling, count at the refused
+visit and the pointer of the refused value where one exists.
 The V1 reader SHALL apply `CheckedPackageReadLimits.work` once to the total
 semantic-term validation visits across value and reference validation.
-The V1 reader SHALL carry the work counter into reference validation without
-reset and report the cumulative count and failed-charge pointer at a work stop.
-The V1 reader SHALL charge one unit for each source-map occurrence before
-charging one unit for each of its regions in array order, visiting occurrences
+The V1 reader SHALL carry the visit count into reference validation without
+reset and report the count and the pointer of the refused visit at a work stop.
+The V1 reader SHALL count one visit for each source-map occurrence before
+counting one visit for each of its regions in array order, visiting occurrences
 in array order within `nodes`, then `requested_items`, then `refusals`.
-The V1 reader SHALL report the pointer of the occurrence or region whose charge
-crosses the occurrence limit and the count including that failed charge.
+The V1 reader SHALL report the pointer of the occurrence or region whose visit
+crosses the occurrence limit and the count including that refused visit.
 The V1 reader SHALL return `Incomplete` when the combined value and reference
-validation charges exceed `limits.work`, even if each pass fits separately.
+validation visits exceed `limits.work`, even if each pass fits separately.
 The V1 reader SHALL preserve canonical package bytes and admitted package values.
 When the reader returns `Refused` or `Incomplete`, Contract IR SHALL
 admit no `ContractPackageV1`.
@@ -320,18 +320,18 @@ question to the planner; no acceptance criterion states this behaviour.
 | FR-035-AC-6 | For an admitted lowered root, the typed view returns that exact root and each local node reached through `semantic_type`, declared `dependencies` or validated body references once in ascending typed-key order; independently walking those three edge sources yields the same key set, including a shared or cyclic reference, and every returned node retains its exact source correspondence. | Test |
 | FR-035-AC-7 | A selected dependency reference in the view retains its selected dependency package name and target key and cannot be satisfied by an identically keyed local node, an absent package or a differently named selected package; every lowered-root view exposes both bound and claim typed-key subsets, possibly empty, exactly matching Contract IR's existing lowering classification in typed-key order. | Test |
 | FR-035-AC-8 | Querying a non-lowered requested key returns its exact typed disposition, while an unrequested or absent key returns typed absence even when another root reaches the node. Neither fabricates a closure nor changes any of FR-330’s six wire members or canonical bytes. | Test |
-| FR-035-AC-9 | The typed profile exposes `required_source_selections: Vec<CheckedSelection>` and the IR adapter conforms to FSpec FR-330-AC-10 and TC-935: input refusals use `InvalidInput { node_id }`/`invalid_input`, work stops use existing `Failed`/`Work` with unchanged key/limit/consumed counters, and successful checks continue the existing FR-038 meter without reset. The adapter preserves exact source provenance and emits only `profile.reference`, with no duplicated requirement wire field or new refusal payload. | Test |
+| FR-035-AC-9 | The typed profile exposes `required_source_selections: Vec<CheckedSelection>` and the IR adapter conforms to FSpec FR-330-AC-10 and TC-935: input refusals use `InvalidInput { node_id }`/`invalid_input`, work stops use existing `Failed`/`Work` with unchanged key, limit and visit count, and successful checks continue the same visit count without reset. The adapter preserves exact source provenance and emits only `profile.reference`, with no duplicated requirement wire field or new refusal payload. | Test |
 | FR-035-AC-10 | Given an otherwise valid canonical `ContractPackageWireV1` whose string `contract_version` differs from `filament.contract-package/v1`, `ContractPackageWireV1::read` returns `Refused` with code `unknown_contract_version`, path `/contract_version`, and `contract_version` equal to the supplied string; it returns no admitted package. | Test |
-| FR-035-AC-11 | Given otherwise valid canonical package bytes and a caller-selected byte, node, work, edge or source-map occurrence limit exhausted by the reader, `ContractPackageWireV1::read` returns `Incomplete(CheckedPackageIncomplete)` rather than `Admitted`, carrying the exhausted `limit_kind`, selected `limit`, and `consumed` amount at the failed charge. `path` is absent for bytes, `/semantic_graph/nodes` for nodes, `/semantic_graph/nodes/<i>/dependencies` for edges, and the failing source-map value for occurrences. For work it is `/semantic_graph/nodes/<i>/body` when value validation stops, or the failed-charge pointer reported by reference validation, which may name another node member. No `ContractPackageV1` is admitted. The work count and occurrence pointer follow AC-15 and AC-16. | Test |
+| FR-035-AC-11 | Given otherwise valid canonical package bytes and a caller-selected byte, node, work, edge or source-map occurrence limit reached by the reader, `ContractPackageWireV1::read` returns `Incomplete(CheckedPackageIncomplete)` rather than `Admitted`, carrying the reached `limit_kind`, selected `limit`, and the count at the refused visit. `path` is absent for bytes, `/semantic_graph/nodes` for nodes, `/semantic_graph/nodes/<i>/dependencies` for edges, and the failing source-map value for occurrences. For work it is `/semantic_graph/nodes/<i>/body` when value validation stops, or the refused-visit pointer reported by reference validation, which may name another node member. No `ContractPackageV1` is admitted. The work count and occurrence pointer follow AC-15 and AC-16. | Test |
 | FR-035-AC-13 | Given otherwise valid `ContractPackageWireV1` bytes with leading whitespace before the canonical JSON value, `ContractPackageWireV1::read` returns `Refused` with code `noncanonical_wire`, absent path, and absent cause; it returns no admitted package. | Test |
 | FR-035-AC-14 | Given an otherwise valid canonical `ContractPackageWireV1` except that its first `feature_accounting` record has a source-key reference whose rebuilt structural key differs from the first `source_map.requested_items` requested id, `ContractPackageWireV1::read` returns `Refused` with code `invalid_package`, path `/feature_accounting`, and cause `invalid_value`; it returns no admitted package. Equal rebuilt keys admit regardless of source-key table index. | Test |
-| FR-035-AC-15 | For an otherwise valid canonical package on which both value and reference validation charge work, the reader admits when `limits.work` equals the independently counted total visits across both passes and returns `Incomplete` when it is one less, with `limit_kind = Work`, the selected limit, `consumed` equal to the cumulative count at the first failed charge, and `path` naming that charge in either pass. A limit that fits each pass separately but is below their combined count also returns `Incomplete`, never `Admitted`; no second meter restarts at zero. | Test |
-| FR-035-AC-16 | For an otherwise valid canonical package with source-map occurrences and regions, a limit one below the independently counted combined occurrence and region charges returns `Incomplete` with `limit_kind = Occurrences`, the selected limit, `consumed` equal to the count at the first failed charge, and `path` naming the particular occurrence value under `/source_map/nodes/<i>/occurrences/<j>`, `/source_map/requested_items/<i>/occurrences/<j>` or `/source_map/refusals/<i>/occurrences/<j>`, or its `/regions/<k>` member, whose charge crossed the limit. A limit equal to that total admits; a stop does not report only `/source_map`. | Test |
+| FR-035-AC-15 | For an otherwise valid canonical package on which both value and reference validation count visits, the reader admits when `limits.work` equals the independently counted total visits across both passes and returns `Incomplete` when it is one less, with `limit_kind = Work`, the selected limit, the count at the first refused visit, and `path` naming that visit in either pass. A limit that fits each pass separately but is below their combined count also returns `Incomplete`, never `Admitted`; no second count restarts at zero. | Test |
+| FR-035-AC-16 | For an otherwise valid canonical package with source-map occurrences and regions, a limit one below the independently counted combined occurrence and region visits returns `Incomplete` with `limit_kind = Occurrences`, the selected limit, the count at the first refused visit, and `path` naming the particular occurrence value under `/source_map/nodes/<i>/occurrences/<j>`, `/source_map/requested_items/<i>/occurrences/<j>` or `/source_map/refusals/<i>/occurrences/<j>`, or its `/regions/<k>` member, whose visit crossed the limit. A limit equal to that total admits; a stop does not report only `/source_map`. | Test |
 | FR-035-AC-17 | Given an otherwise valid canonical `ContractPackageWireV1` with an `invalid_body.refusal` whose code is `unknown_contract_version` or `unknown_required_capability`, the reader admits that nested record when `cause` is absent and refuses a present `cause` as `invalid_package`/`invalid-value` at the nested `/cause` pointer, including `unsupported-wire` and `unsupported-feature` respectively, as FSpec FR-322-AC-78 and FR-330 require. | Test (TC-047) |
 | FR-035-AC-18 | If two dependency paths select one name but supply unequal complete JSON packages, ContractPackageWireV1::read refuses invalid_package/conflicting-definition before graph references. Its two ordered refusal `loci` name the exact importer-rooted selection paths in declaration order. Equal complete values through a diamond admit. A closure that holds `package.source.identity`, directly or through a library, refuses invalid_package/definition-cycle whatever the content of the package under that name, with one location, the selection path to that entry rooted at `/package/source/lock/dependency_selections`; a direct entry naming it with no package supplied refuses missing_import/missing-selection at that entry. Over the FSpec `own-name-before-diamond` closure vector, where a diamond conflict lies later in depth-first lock order, the reader refuses exactly invalid_package/definition-cycle at `/package/source/lock/dependency_selections/0/lock/dependency_selections/0/lock/dependency_selections/0` (FSpec FR-322-AC-552). | Test (TC-047) |
 | FR-035-AC-19 | For a lowered root whose output nodes are in producer-chosen order, including represented recursion-group members in their admitted relative order, producer admission and strict reading of canonical bytes return the same exact `CheckedNodeKind` for each represented local key, closure root and reached node. Permuting the output nodes and rewriting every affected index segment retains that kind for each key. An absent or unrepresented local key returns no kind, and a selected dependency's kind is never substituted for a local kind. | Test |
 | FR-035-AC-20 | For mixed accounting with an `unsupported` request whose node is absent from the represented graph, producer admission and strict reading return its exact typed `CheckedNodeTag` at its zero-based FR-330 `feature_accounting` index. Querying an out-of-range index or any non-`unsupported` record returns no tag, even when its requested node is represented; interposed consumer context or excluded requests do not shift this accounting index. | Test |
-| FR-035-AC-21 | Retaining kinds and unsupported tags changes none of the six FR-330 wire members or canonical bytes; malformed node kind and unsupported tag preserve their strict reader refusal and exhausted limits return Incomplete without an admitted typed view. | Test |
+| FR-035-AC-21 | Retaining kinds and unsupported tags changes none of the six FR-330 wire members or canonical bytes; malformed node kind and unsupported tag preserve their strict reader refusal and reached limits return Incomplete without an admitted typed view. | Test |
 | FR-035-AC-22 | For every represented local key, the producer and strict reader return the exact node and same optional CheckedTerm admitted from its source body through keyed lookups, independent of graph ordinal. An absent key returns neither; retained lookups change no wire member or canonical byte. | Test (TC-047) |
 | FR-035-AC-23 | PLANNED (IR-1087). For a V2 reader-admitted operation with a populated mode, ordered law definitions and member declaration, the producer's lowered `ContractPackageV1::term` at its exact key has the source term's validated views and returns the same typed values; the source and lowered `CheckedTerm` compare equal as represented typed bodies. Reordering represented graph nodes does not misassociate views, and lowering does not deserialize emitted operation JSON to construct them. | Test (TC-047) |
 | FR-035-AC-24 | PLANNED (IR-1087). For a V2 reader-admitted operation legitimately lacking mode, laws and member declaration, source and lowered terms compare equal and return admitted absence or an empty law view. View retention changes none of the six FR-330 wire members or canonical bytes. | Test (TC-047) |

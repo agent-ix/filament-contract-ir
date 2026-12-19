@@ -6,7 +6,7 @@
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
     CheckedNodeKind, CheckedSemanticNodeV2, CheckedTerm, GraphIndex, LiteralKind, ModelForm,
-    PackageReadStage, RawSemanticNodeV2, ScalarTypeForm, ValueForm, WorkMeter,
+    PackageReadStage, RawSemanticNodeV2, ReadContext, ScalarTypeForm, ValueForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence};
@@ -476,23 +476,23 @@ fn first_unnamed_position(
 /// order, and equal keys share one entry and so one rank. Two ranked keys
 /// therefore compare by their ranks exactly as `CheckedNodeId::cmp` compares
 /// them, in O(1) where that comparison walks a chain of `k` nested
-/// applications in O(k). An unranked graph compares through the meter, which
+/// applications in O(k). An unranked graph compares through the read context, which
 /// charges the frame list a nested comparison asks for.
 fn key_order(
     index: &GraphIndex<'_>,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
     left: usize,
     right: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<std::cmp::Ordering, ValidationFailure> {
     index
         .resolved_at(left, structural_keys)
-        .order(&index.resolved_at(right, structural_keys), meter)
+        .order(&index.resolved_at(right, structural_keys), cx)
 }
 
 /// Sorts `items` by a fallible `compare` with a bottom-up merge sort,
 /// returning the first refusal as soon as `compare` returns it. The scratch
-/// block is charged to the meter before it is made. A comparator that
+/// block is charged to the read context before it is made. A comparator that
 /// refuses never feeds a sort inconsistent answers, so the sort cannot
 /// panic on a non-total order.
 ///
@@ -501,18 +501,18 @@ fn key_order(
 /// this sort's result is the one any other sort by the same order yields.
 fn sort_charged(
     items: &mut Vec<usize>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     mut compare: impl FnMut(
         usize,
         usize,
-        &mut WorkMeter,
+        &mut ReadContext,
     ) -> Result<std::cmp::Ordering, ValidationFailure>,
 ) -> Result<(), ValidationFailure> {
     let len = items.len();
     if len < 2 {
         return Ok(());
     }
-    let mut scratch: Vec<usize> = meter.vec(len)?;
+    let mut scratch: Vec<usize> = cx.vec(len)?;
     scratch.resize(len, 0);
     let mut width = 1;
     while width < len {
@@ -523,7 +523,7 @@ fn sort_charged(
             let (mut left, mut right) = (start, middle);
             for slot in &mut scratch[start..end] {
                 let take_right = right < end
-                    && (left == middle || compare(items[right], items[left], meter)?.is_lt());
+                    && (left == middle || compare(items[right], items[left], cx)?.is_lt());
                 if take_right {
                     *slot = items[right];
                     right += 1;
@@ -555,10 +555,10 @@ fn sort_by_structural_key(
     positions: &mut Vec<usize>,
     index: &GraphIndex<'_>,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    sort_charged(positions, meter, |left, right, meter| {
-        Ok(key_order(index, structural_keys, left, right, meter)?.then(left.cmp(&right)))
+    sort_charged(positions, cx, |left, right, cx| {
+        Ok(key_order(index, structural_keys, left, right, cx)?.then(left.cmp(&right)))
     })
 }
 
@@ -571,11 +571,11 @@ fn named_record_order(
     named_records: &[(usize, usize, impl std::borrow::Borrow<CheckedNodeId>)],
     index: &GraphIndex<'_>,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Vec<usize>, ValidationFailure> {
-    let mut order: Vec<usize> = meter.vec(named_records.len())?;
+    let mut order: Vec<usize> = cx.vec(named_records.len())?;
     order.extend(0..named_records.len());
-    sort_charged(&mut order, meter, |left, right, meter| {
+    sort_charged(&mut order, cx, |left, right, cx| {
         let (left_row, left, left_owner) = &named_records[left];
         let (right_row, right, right_owner) = &named_records[right];
         let left_owner_position = index
@@ -591,13 +591,13 @@ fn named_record_order(
             structural_keys,
             left_owner_position,
             right_owner_position,
-            meter,
+            cx,
         )?
         .then_with(|| left_row.cmp(right_row));
         if order.is_ne() {
             return Ok(order);
         }
-        key_order(index, structural_keys, *left, *right, meter)
+        key_order(index, structural_keys, *left, *right, cx)
     })?;
     Ok(order)
 }
@@ -616,11 +616,11 @@ type RowKey<'a> = (
 fn row_key_order(
     left: &RowKey<'_>,
     right: &RowKey<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<std::cmp::Ordering, ValidationFailure> {
     Ok(left
         .0
-        .order(&right.0, meter)?
+        .order(&right.0, cx)?
         .then_with(|| (left.1, left.2, left.3).cmp(&(right.1, right.2, right.3))))
 }
 
@@ -639,11 +639,11 @@ fn refuse(
     at: Path<'_>,
     cause: Cause,
     node: Option<&CheckedNodeId>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> ValidationFailure {
     let refusal = Refusal::new(Code::InvalidPackage, at).because(cause);
     let refusal = node.map_or(refusal, |node| refusal.at_node(node));
-    stage_storage::refuse(meter, &site(index, at), refusal)
+    stage_storage::refuse(cx, &site(index, at), refusal)
 }
 
 #[allow(clippy::too_many_arguments)] // each argument is a separate admitted table the row checks join
@@ -659,10 +659,10 @@ pub(super) fn validate(
     operand_rows: &[Vec<CheckedOperandEntry>],
     source_map: &[CheckedSourceMapEntry],
     evidence: &super::CheckedPackageEvidence,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    validate_frames(path_condition_frames, nodes, kinds, index, meter)?;
-    let frame_index = path_condition_frame_index(path_condition_frames, index, meter)?;
+    validate_frames(path_condition_frames, nodes, kinds, index, cx)?;
+    let frame_index = path_condition_frame_index(path_condition_frames, index, cx)?;
     let record_positions = || {
         kinds.iter().enumerate().filter_map(|(position, kind)| {
             matches!(
@@ -674,19 +674,19 @@ pub(super) fn validate(
             .then_some(position)
         })
     };
-    let mut records = meter.vec(record_positions().count())?;
+    let mut records = cx.vec(record_positions().count())?;
     records.extend(record_positions());
-    sort_by_structural_key(&mut records, index, structural_keys, meter)?;
+    sort_by_structural_key(&mut records, index, structural_keys, cx)?;
     let operation_positions = || {
         records.iter().copied().filter(|&position| {
             kinds[position] == CheckedNodeKind::Claim(super::ClaimForm::OperationContract)
         })
     };
-    let mut operation_records = meter.vec(operation_positions().count())?;
+    let mut operation_records = cx.vec(operation_positions().count())?;
     operation_records.extend(operation_positions());
     let mut owner_paths: Option<Vec<DerivedPath>> = None;
     let mut used_frames =
-        meter.vec(path_condition_frames.map_or(0, <[PathConditionFrameWire]>::len))?;
+        cx.vec(path_condition_frames.map_or(0, <[PathConditionFrameWire]>::len))?;
     used_frames.resize(
         path_condition_frames.map_or(0, <[PathConditionFrameWire]>::len),
         false,
@@ -701,7 +701,7 @@ pub(super) fn validate(
                 index,
                 operand_rows,
                 evidence,
-                meter,
+                cx,
             )?;
             continue;
         }
@@ -710,7 +710,7 @@ pub(super) fn validate(
             .key("semantic_graph")
             .key("nodes")
             .index(position);
-        stage_storage::work(meter, &site(position, node_at), 1)?;
+        stage_storage::work(cx, &site(position, node_at), 1)?;
         if node.declaration.is_some()
             || node.occurrences.len() != 1
             || node.occurrences[0].role != CheckedOccurrenceRole::Generated
@@ -721,7 +721,7 @@ pub(super) fn validate(
                 at,
                 Cause::InvalidValue,
                 Some(&node.node_id),
-                meter,
+                cx,
             ));
         }
         let valid_body = terms.get(position).is_some_and(record_binding_shape);
@@ -732,7 +732,7 @@ pub(super) fn validate(
                 at,
                 Cause::InvalidValue,
                 Some(&node.node_id),
-                meter,
+                cx,
             ));
         }
         for member in [5, 6, 7] {
@@ -747,7 +747,7 @@ pub(super) fn validate(
                         .key("value")
                         .key("members")
                         .index(entry);
-                    stage_storage::work(meter, &site(position, at), 1)?;
+                    stage_storage::work(cx, &site(position, at), 1)?;
                 }
             } else {
                 let at = node_at
@@ -760,7 +760,7 @@ pub(super) fn validate(
                     at,
                     Cause::InvalidValue,
                     Some(&node.node_id),
-                    meter,
+                    cx,
                 ));
             }
         }
@@ -774,7 +774,7 @@ pub(super) fn validate(
                 at,
                 Cause::InvalidValue,
                 Some(&node.node_id),
-                meter,
+                cx,
             ));
         };
         let owner_at = node_at.key("body").key("members").index(0);
@@ -787,7 +787,7 @@ pub(super) fn validate(
                 owner_at,
                 Cause::InvalidValue,
                 Some(&node.node_id),
-                meter,
+                cx,
             ));
         };
         let application_at = node_at.key("body").key("members").index(1);
@@ -800,7 +800,7 @@ pub(super) fn validate(
                 application_at,
                 Cause::InvalidValue,
                 Some(&node.node_id),
-                meter,
+                cx,
             ));
         };
         let scalar_application = matches!(
@@ -825,7 +825,7 @@ pub(super) fn validate(
                 },
                 Cause::InvalidValue,
                 Some(&node.node_id),
-                meter,
+                cx,
             ));
         }
         if owner_paths.is_none() {
@@ -838,7 +838,7 @@ pub(super) fn validate(
                 source_map,
                 path_condition_frames.unwrap_or_default(),
                 position,
-                meter,
+                cx,
             )?);
         }
         let expected_path = owner_paths.as_ref().and_then(|paths| {
@@ -856,7 +856,7 @@ pub(super) fn validate(
                 node_at.key("body").key("members").index(5),
                 Cause::InvalidValue,
                 nodes.get(position).map(|node| &node.node_id),
-                meter,
+                cx,
             ));
         }
         if expected_path != Some(record.path_condition_frame) {
@@ -865,13 +865,13 @@ pub(super) fn validate(
                 node_at.key("body").key("members").index(5),
                 Cause::InvalidValue,
                 Some(&node.node_id),
-                meter,
+                cx,
             ));
         }
         if !identity_path_terminal_matches(&node.node_id, record.path_condition_frame) {
             let at = node_at.key("node_id");
             return Err(stage_storage::refuse(
-                meter,
+                cx,
                 &site(position, at),
                 Refusal::new(Code::InvalidSemanticGraph, at),
             ));
@@ -897,7 +897,7 @@ pub(super) fn validate(
                 bound_at,
                 Cause::InvalidValue,
                 Some(&node.node_id),
-                meter,
+                cx,
             ));
         }
         if let Some((narrow_id, narrow_occurrence)) = &record.conversion {
@@ -921,7 +921,7 @@ pub(super) fn validate(
                     node_at.key("body").key("members").index(4),
                     Cause::InvalidValue,
                     Some(&node.node_id),
-                    meter,
+                    cx,
                 ));
             }
         }
@@ -949,7 +949,7 @@ pub(super) fn validate(
                         at,
                         Cause::InvalidValue,
                         Some(&node.node_id),
-                        meter,
+                        cx,
                     ));
                 }
                 previous_id = Some(id);
@@ -963,7 +963,7 @@ pub(super) fn validate(
                 node_at.key("body").key("members").index(5),
                 Cause::InvalidValue,
                 Some(&node.node_id),
-                meter,
+                cx,
             ));
         }
         mark_chain(
@@ -980,14 +980,14 @@ pub(super) fn validate(
                 at,
                 Cause::InvalidValue,
                 Some(&nodes[position].node_id),
-                meter,
+                cx,
             ));
         }
-        return refuse_unused_frame(&used_frames, meter);
+        return refuse_unused_frame(&used_frames, cx);
     };
     if rows.is_empty() {
         return Err(stage_storage::refuse(
-            meter,
+            cx,
             &site(0, root()),
             Refusal::new(Code::MalformedWire, root()),
         ));
@@ -997,14 +997,14 @@ pub(super) fn validate(
     let mut named_operation_records = Vec::new();
     for (row_index, row) in rows.iter().enumerate() {
         let at = root().index(row_index);
-        stage_storage::work(meter, &site(row_index, at), 1)?;
+        stage_storage::work(cx, &site(row_index, at), 1)?;
         let Some(&claim_position) = index.get(&row.claim.node) else {
             return Err(refuse(
                 row_index,
                 at.key("claim"),
                 Cause::InvalidValue,
                 Some(&row.claim.node),
-                meter,
+                cx,
             ));
         };
         let constraint = kinds[claim_position]
@@ -1022,13 +1022,13 @@ pub(super) fn validate(
                 at.key("claim"),
                 Cause::InvalidValue,
                 Some(&row.claim.node),
-                meter,
+                cx,
             ));
         }
         if let RequirementExtentWire::Unbounded { domains } = &row.extent {
             if domains.is_empty() {
                 return Err(stage_storage::refuse(
-                    meter,
+                    cx,
                     &site(row_index, at.key("extent")),
                     Refusal::new(Code::MalformedWire, at.key("extent")),
                 ));
@@ -1036,7 +1036,7 @@ pub(super) fn validate(
             let mut prior_domain: Option<&DomainKey> = None;
             for (domain_index, entry) in domains.iter().enumerate() {
                 let domain_at = at.key("extent").key("domains").index(domain_index);
-                stage_storage::work(meter, &site(row_index, domain_at), 1)?;
+                stage_storage::work(cx, &site(row_index, domain_at), 1)?;
                 let target = match &entry.domain {
                     DomainKey::Node { node, .. } => node,
                     DomainKey::Population { member_type, .. } => member_type,
@@ -1049,7 +1049,7 @@ pub(super) fn validate(
                         domain_at,
                         Cause::InvalidValue,
                         Some(target),
-                        meter,
+                        cx,
                     ));
                 }
                 prior_domain = Some(&entry.domain);
@@ -1062,7 +1062,7 @@ pub(super) fn validate(
                     at,
                     Cause::InvalidValue,
                     Some(&row.claim.node),
-                    meter,
+                    cx,
                 ));
             };
             let Some(&record_position) = index.get(record_id) else {
@@ -1071,7 +1071,7 @@ pub(super) fn validate(
                     at.key("record"),
                     Cause::InvalidValue,
                     Some(record_id),
-                    meter,
+                    cx,
                 ));
             };
             if kinds[record_position] != CheckedNodeKind::Claim(super::ClaimForm::ValueValidity) {
@@ -1080,7 +1080,7 @@ pub(super) fn validate(
                     at.key("record"),
                     Cause::InvalidValue,
                     Some(record_id),
-                    meter,
+                    cx,
                 ));
             }
             let Some(record) = terms
@@ -1092,7 +1092,7 @@ pub(super) fn validate(
                     at.key("record"),
                     Cause::InvalidValue,
                     Some(record_id),
-                    meter,
+                    cx,
                 ));
             };
             if record.application != &row.claim.node
@@ -1104,7 +1104,7 @@ pub(super) fn validate(
                     at.key("record"),
                     Cause::InvalidValue,
                     Some(record_id),
-                    meter,
+                    cx,
                 ));
             }
             if let RequirementExtentWire::Unbounded { domains } = &row.extent {
@@ -1118,12 +1118,12 @@ pub(super) fn validate(
                             at.key("extent").key("domains").index(domain_index),
                             Cause::InvalidValue,
                             Some(record_id),
-                            meter,
+                            cx,
                         ));
                     }
                 }
             }
-            meter.push(
+            cx.push(
                 &mut named_records,
                 (row_index, record_position, record.owner),
             )?;
@@ -1134,7 +1134,7 @@ pub(super) fn validate(
                     at,
                     Cause::InvalidValue,
                     Some(&row.claim.node),
-                    meter,
+                    cx,
                 ));
             };
             let Some(&record_position) = index.get(record_id) else {
@@ -1143,7 +1143,7 @@ pub(super) fn validate(
                     at.key("record"),
                     Cause::InvalidValue,
                     Some(record_id),
-                    meter,
+                    cx,
                 ));
             };
             if kinds[record_position] != CheckedNodeKind::Claim(super::ClaimForm::OperationContract)
@@ -1153,7 +1153,7 @@ pub(super) fn validate(
                     at.key("record"),
                     Cause::InvalidValue,
                     Some(record_id),
-                    meter,
+                    cx,
                 ));
             }
             let Some((claim, occurrence)) = terms
@@ -1165,7 +1165,7 @@ pub(super) fn validate(
                     at.key("record"),
                     Cause::InvalidValue,
                     Some(record_id),
-                    meter,
+                    cx,
                 ));
             };
             if claim != &row.claim.node || occurrence != row.claim.occurrence {
@@ -1174,7 +1174,7 @@ pub(super) fn validate(
                     at.key("record"),
                     Cause::InvalidValue,
                     Some(record_id),
-                    meter,
+                    cx,
                 ));
             }
             let Some(identity_matches) = path_check::identity_matches(
@@ -1191,7 +1191,7 @@ pub(super) fn validate(
                     at.key("extent"),
                     Cause::InvalidValue,
                     Some(record_id),
-                    meter,
+                    cx,
                 ));
             };
             if !identity_matches {
@@ -1200,7 +1200,7 @@ pub(super) fn validate(
                     at.key("extent"),
                     Cause::InvalidValue,
                     Some(record_id),
-                    meter,
+                    cx,
                 ));
             }
             let record_occurrence = &nodes[record_position].occurrences[0];
@@ -1228,17 +1228,17 @@ pub(super) fn validate(
                     source_at,
                     Cause::InvalidValue,
                     Some(record_id),
-                    meter,
+                    cx,
                 ));
             }
-            meter.push(&mut named_operation_records, record_position)?;
+            cx.push(&mut named_operation_records, record_position)?;
         } else if row.record.is_some() {
             return Err(refuse(
                 row_index,
                 at.key("record"),
                 Cause::InvalidValue,
                 Some(&row.claim.node),
-                meter,
+                cx,
             ));
         }
         let key: RowKey<'_> = (
@@ -1248,7 +1248,7 @@ pub(super) fn validate(
             capability_wire(row.kind),
         );
         let order = match &previous {
-            Some(prior) => Some(row_key_order(prior, &key, meter)?),
+            Some(prior) => Some(row_key_order(prior, &key, cx)?),
             None => None,
         };
         if let Some(order) = order.filter(|order| order.is_ge()) {
@@ -1257,11 +1257,11 @@ pub(super) fn validate(
             } else {
                 Cause::InvalidSemanticGraph
             };
-            return Err(refuse(row_index, at, cause, Some(&row.claim.node), meter));
+            return Err(refuse(row_index, at, cause, Some(&row.claim.node), cx));
         }
         previous = Some(key);
     }
-    let mut named_record_positions = meter.vec(
+    let mut named_record_positions = cx.vec(
         named_records
             .len()
             .saturating_add(named_operation_records.len()),
@@ -1284,7 +1284,7 @@ pub(super) fn validate(
                 .key("body"),
             Cause::InvalidValue,
             Some(&nodes[position].node_id),
-            meter,
+            cx,
         ));
     }
     for (expected, &record_position) in named_operation_records.iter().enumerate() {
@@ -1300,11 +1300,11 @@ pub(super) fn validate(
                 node_at,
                 Cause::InvalidValue,
                 Some(&nodes[record_position].node_id),
-                meter,
+                cx,
             ));
         }
     }
-    let order = named_record_order(&named_records, index, structural_keys, meter)?;
+    let order = named_record_order(&named_records, index, structural_keys, cx)?;
     let mut previous_owner: Option<&CheckedNodeId> = None;
     let mut owner_ordinal = 0_u64;
     for at in order {
@@ -1325,12 +1325,12 @@ pub(super) fn validate(
                 at,
                 Cause::InvalidValue,
                 Some(&nodes[record_position].node_id),
-                meter,
+                cx,
             ));
         }
         owner_ordinal = owner_ordinal.saturating_add(1);
     }
-    refuse_unused_frame(&used_frames, meter)
+    refuse_unused_frame(&used_frames, cx)
 }
 
 /// Marks the frame `terminal` names and its ancestors as used by a record's
@@ -1357,13 +1357,13 @@ fn mark_chain(
 
 /// Refuses the first frame-table row no record's chain uses, at that row.
 #[implements("FR-825-AC-9", "FR-825-AC-12")]
-fn refuse_unused_frame(used: &[bool], meter: &mut WorkMeter) -> Result<(), ValidationFailure> {
+fn refuse_unused_frame(used: &[bool], cx: &mut ReadContext) -> Result<(), ValidationFailure> {
     let Some(frame_index) = used.iter().position(|used| !used) else {
         return Ok(());
     };
     let at = Path::root().key("path_condition_frames").index(frame_index);
     Err(stage_storage::refuse(
-        meter,
+        cx,
         &Site::new(
             PackageReadStage::Graph,
             frame_index,
@@ -1380,14 +1380,14 @@ fn validate_frames(
     nodes: &[RawSemanticNodeV2],
     kinds: &[CheckedNodeKind],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let Some(frames) = frames else {
         return Ok(());
     };
     if frames.is_empty() {
         return Err(stage_storage::refuse(
-            meter,
+            cx,
             &Site::new(
                 PackageReadStage::Graph,
                 0,
@@ -1405,7 +1405,7 @@ fn validate_frames(
     for (frame_index, frame) in frames.iter().enumerate() {
         let at = Path::root().key("path_condition_frames").index(frame_index);
         stage_storage::work(
-            meter,
+            cx,
             &Site::new(
                 PackageReadStage::Graph,
                 frame_index,
@@ -1419,7 +1419,7 @@ fn validate_frames(
         }) {
             let pointer = at.key("parent");
             return Err(stage_storage::refuse(
-                meter,
+                cx,
                 &Site::new(
                     PackageReadStage::Graph,
                     frame_index,
@@ -1431,7 +1431,7 @@ fn validate_frames(
         }
         if frame.guard.occurrence.role != CheckedOccurrenceRole::Expression {
             return Err(stage_storage::refuse(
-                meter,
+                cx,
                 &Site::new(
                     PackageReadStage::Graph,
                     frame_index,
@@ -1444,7 +1444,7 @@ fn validate_frames(
         let Some(&guard_position) = index.get(&frame.guard.node) else {
             let pointer = at.key("guard");
             return Err(stage_storage::refuse(
-                meter,
+                cx,
                 &Site::new(
                     PackageReadStage::Graph,
                     frame_index,
@@ -1475,7 +1475,7 @@ fn validate_frames(
         {
             let pointer = at.key("guard");
             return Err(stage_storage::refuse(
-                meter,
+                cx,
                 &Site::new(
                     PackageReadStage::Graph,
                     frame_index,
@@ -1493,7 +1493,7 @@ fn validate_frames(
         );
         let Err(insert_at) = seen.binary_search(&key) else {
             return Err(stage_storage::refuse(
-                meter,
+                cx,
                 &Site::new(
                     PackageReadStage::Graph,
                     frame_index,
@@ -1510,7 +1510,7 @@ fn validate_frames(
                 "path_condition_frames",
                 at,
             );
-            seen = stage_storage::vec(meter, &seen_site, frames.len())?;
+            seen = stage_storage::vec(cx, &seen_site, frames.len())?;
         }
         seen.insert(insert_at, key);
     }
@@ -1535,14 +1535,14 @@ fn validate_operation_contract_node(
     index: &GraphIndex<'_>,
     operand_rows: &[Vec<CheckedOperandEntry>],
     evidence: &super::CheckedPackageEvidence,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let node = &nodes[position];
     let node_at = Path::root()
         .key("semantic_graph")
         .key("nodes")
         .index(position);
-    stage_storage::work(meter, &site(position, node_at), 1)?;
+    stage_storage::work(cx, &site(position, node_at), 1)?;
     if node.declaration.is_some()
         || node.occurrences.len() != 1
         || node.occurrences[0].role != CheckedOccurrenceRole::Generated
@@ -1552,7 +1552,7 @@ fn validate_operation_contract_node(
             node_at.key("occurrences"),
             Cause::InvalidValue,
             Some(&node.node_id),
-            meter,
+            cx,
         ));
     }
     if index.get(&node.semantic_type).is_none_or(|&type_position| {
@@ -1563,7 +1563,7 @@ fn validate_operation_contract_node(
             node_at.key("semantic_type"),
             Cause::InvalidValue,
             Some(&node.node_id),
-            meter,
+            cx,
         ));
     }
     let Some(term) = terms.get(position) else {
@@ -1572,7 +1572,7 @@ fn validate_operation_contract_node(
             node_at.key("body"),
             Cause::InvalidValue,
             Some(&node.node_id),
-            meter,
+            cx,
         ));
     };
     if !operation_contract_binding_shape(term) {
@@ -1581,7 +1581,7 @@ fn validate_operation_contract_node(
             node_at.key("body"),
             Cause::InvalidValue,
             Some(&node.node_id),
-            meter,
+            cx,
         ));
     }
     let Some(record) = record_views::operation_record(term) else {
@@ -1590,7 +1590,7 @@ fn validate_operation_contract_node(
             node_at.key("body"),
             Cause::InvalidValue,
             Some(&node.node_id),
-            meter,
+            cx,
         ));
     };
     let Some(path_prefix) = path_check::prefix(
@@ -1608,7 +1608,7 @@ fn validate_operation_contract_node(
             node_at.key("node_id").key("path"),
             Cause::InvalidSemanticGraph,
             Some(&node.node_id),
-            meter,
+            cx,
         ));
     };
     if !path_prefix.matches
@@ -1622,7 +1622,7 @@ fn validate_operation_contract_node(
             node_at.key("node_id").key("path"),
             Cause::InvalidSemanticGraph,
             Some(&node.node_id),
-            meter,
+            cx,
         ));
     }
     let Some((claim, occurrence)) = read_operation_contract_join(term) else {
@@ -1631,7 +1631,7 @@ fn validate_operation_contract_node(
             node_at.key("body").key("members").index(0),
             Cause::InvalidValue,
             Some(&node.node_id),
-            meter,
+            cx,
         ));
     };
     let Some(&claim_position) = index.get(claim) else {
@@ -1640,7 +1640,7 @@ fn validate_operation_contract_node(
             node_at.key("body").key("members").index(0),
             Cause::InvalidValue,
             Some(&node.node_id),
-            meter,
+            cx,
         ));
     };
     if !matches!(
@@ -1656,7 +1656,7 @@ fn validate_operation_contract_node(
             node_at.key("body").key("members").index(0),
             Cause::InvalidValue,
             Some(&node.node_id),
-            meter,
+            cx,
         ));
     }
     if !binding(term, 2).is_some_and(|bound| {
@@ -1673,7 +1673,7 @@ fn validate_operation_contract_node(
             node_at.key("body").key("members").index(2),
             Cause::InvalidValue,
             Some(&node.node_id),
-            meter,
+            cx,
         ));
     }
     if record.operation.is_some()
@@ -1692,7 +1692,7 @@ fn validate_operation_contract_node(
             node_at.key("body").key("members").index(4),
             Cause::InvalidValue,
             Some(&node.node_id),
-            meter,
+            cx,
         ));
     }
     let mut previous_object: Option<&CheckedNodeId> = None;
@@ -1723,7 +1723,7 @@ fn validate_operation_contract_node(
                     .index(object_index),
                 Cause::InvalidValue,
                 Some(&node.node_id),
-                meter,
+                cx,
             ));
         }
         previous_object = Some(object);
@@ -1767,7 +1767,7 @@ fn validate_operation_contract_node(
                     .index(population_index),
                 Cause::InvalidValue,
                 Some(&node.node_id),
-                meter,
+                cx,
             ));
         }
         previous_population = Some(key);
@@ -1894,27 +1894,25 @@ type PathConditionFrameIndexEntry = ((Option<usize>, usize, u64, bool), usize);
 fn path_condition_frame_index(
     frames: Option<&[PathConditionFrameWire]>,
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
 ) -> Result<Vec<PathConditionFrameIndexEntry>, ValidationFailure> {
     let frames = frames.unwrap_or_default();
     let at = Path::root().key("path_condition_frames");
     let site = Site::new(PackageReadStage::Graph, 0, "path_condition_frames", at);
-    let mut entries = stage_storage::vec(meter, &site, frames.len())?;
+    let mut entries = stage_storage::vec(cx, &site, frames.len())?;
     for (frame_id, frame) in frames.iter().enumerate() {
-        let guard_position = index
-            .get_charged(&frame.guard.node, meter)?
-            .ok_or_else(|| {
-                refuse(
-                    frame_id,
-                    Path::root()
-                        .key("path_condition_frames")
-                        .index(frame_id)
-                        .key("guard"),
-                    Cause::InvalidValue,
-                    Some(&frame.guard.node),
-                    meter,
-                )
-            })?;
+        let guard_position = index.get_charged(&frame.guard.node, cx)?.ok_or_else(|| {
+            refuse(
+                frame_id,
+                Path::root()
+                    .key("path_condition_frames")
+                    .index(frame_id)
+                    .key("guard"),
+                Cause::InvalidValue,
+                Some(&frame.guard.node),
+                cx,
+            )
+        })?;
         entries.push((
             (
                 frame.parent.and_then(|parent| usize::try_from(parent).ok()),
@@ -1946,7 +1944,7 @@ const PRUNED_FRAME: PathConditionFrameId = PathConditionFrameId(usize::MAX);
 /// package. Expression occurrences are numbered package-wide (FR-825): the
 /// owners are walked in declaration order, one count of visits per node
 /// carried across them, each owner's body before its measure.
-#[allow(clippy::too_many_arguments)] // the admitted tables the walk joins and the caller's meter
+#[allow(clippy::too_many_arguments)] // the admitted tables the walk joins and the caller's read context
 fn derive_package_path_conditions(
     nodes: &[RawSemanticNodeV2],
     kinds: &[CheckedNodeKind],
@@ -1956,7 +1954,7 @@ fn derive_package_path_conditions(
     source_map: &[CheckedSourceMapEntry],
     frames: &[PathConditionFrameWire],
     record_position: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Vec<DerivedPath>, ValidationFailure> {
     let at = Path::root().key("semantic_graph").key("nodes");
     let owner_count = (0..nodes.len())
@@ -1972,13 +1970,13 @@ fn derive_package_path_conditions(
         at,
     );
     let mut declared = stage_storage::vec::<Option<(&CheckedSourceRef, u64, u64)>>(
-        meter,
+        cx,
         &numbering_site,
         nodes.len(),
     )?;
     declared.resize(nodes.len(), None);
     for entry in source_map {
-        stage_storage::work(meter, &numbering_site, 1)?;
+        stage_storage::work(cx, &numbering_site, 1)?;
         if entry.role != CheckedOccurrenceRole::Declaration {
             continue;
         }
@@ -1992,7 +1990,7 @@ fn derive_package_path_conditions(
         }
     }
     let mut owners = stage_storage::vec::<(Option<(&CheckedSourceRef, u64, u64)>, usize)>(
-        meter,
+        cx,
         &numbering_site,
         owner_count,
     )?;
@@ -2028,22 +2026,22 @@ fn derive_package_path_conditions(
     // These flat tables are sized from admitted input counts before traversal;
     // no path, frame-order, or occurrence index grows with an uncharged map.
     let mut paths =
-        stage_storage::vec::<DerivedPath>(meter, &numbering_site, scalar_occurrence_count)?;
-    let mut visit_counts = stage_storage::vec::<usize>(meter, &numbering_site, nodes.len())?;
+        stage_storage::vec::<DerivedPath>(cx, &numbering_site, scalar_occurrence_count)?;
+    let mut visit_counts = stage_storage::vec::<usize>(cx, &numbering_site, nodes.len())?;
     visit_counts.resize(nodes.len(), 0);
-    let mut charged_owner = stage_storage::vec::<usize>(meter, &numbering_site, nodes.len())?;
+    let mut charged_owner = stage_storage::vec::<usize>(cx, &numbering_site, nodes.len())?;
     charged_owner.resize(nodes.len(), usize::MAX);
     // The nodes whose bodies a walk is inside. A reference back to one is a
     // recursive call, which the walk does not enter again.
-    let mut active = stage_storage::vec::<u8>(meter, &numbering_site, nodes.len())?;
+    let mut active = stage_storage::vec::<u8>(cx, &numbering_site, nodes.len())?;
     active.resize(nodes.len(), 0);
-    let mut frame_seen = stage_storage::vec::<u8>(meter, &numbering_site, frame_index.len())?;
+    let mut frame_seen = stage_storage::vec::<u8>(cx, &numbering_site, frame_index.len())?;
     frame_seen.resize(frame_index.len(), 0);
     let mut owner_frame_order =
-        stage_storage::vec::<usize>(meter, &numbering_site, frame_index.len())?;
+        stage_storage::vec::<usize>(cx, &numbering_site, frame_index.len())?;
     let mut frame_orders =
-        stage_storage::vec::<(usize, usize, usize)>(meter, &numbering_site, frame_index.len())?;
-    let mut pending = stage_storage::vec::<OwnerWalkTask<'_>>(meter, &numbering_site, 1)?;
+        stage_storage::vec::<(usize, usize, usize)>(cx, &numbering_site, frame_index.len())?;
+    let mut pending = stage_storage::vec::<OwnerWalkTask<'_>>(cx, &numbering_site, 1)?;
     for &(_, owner_position) in &owners {
         let Some(root) = terms.get(owner_position).and_then(function_body_root) else {
             continue;
@@ -2069,7 +2067,7 @@ fn derive_package_path_conditions(
             &mut owner_frame_order,
             &mut pending,
             &numbering_site,
-            meter,
+            cx,
         )?;
         if let Some(measure) = function_measure_root(&terms[owner_position]) {
             if let Some(&measure_position) = index.get(measure) {
@@ -2090,7 +2088,7 @@ fn derive_package_path_conditions(
                     &mut owner_frame_order,
                     &mut pending,
                     &numbering_site,
-                    meter,
+                    cx,
                 )?;
             }
         }
@@ -2117,7 +2115,7 @@ fn derive_package_path_conditions(
     if out_of_order || frame_seen.contains(&0) {
         // A row no record's chain uses is the defect and is refused at that
         // row. The table is refused as a whole only when every row is used.
-        let mut used = stage_storage::vec::<bool>(meter, &numbering_site, frames.len())?;
+        let mut used = stage_storage::vec::<bool>(cx, &numbering_site, frames.len())?;
         used.resize(frames.len(), false);
         for (position, kind) in kinds.iter().enumerate() {
             if *kind == CheckedNodeKind::Claim(super::ClaimForm::ValueValidity) {
@@ -2125,13 +2123,13 @@ fn derive_package_path_conditions(
                 mark_chain(frames, terminal, &mut used);
             }
         }
-        refuse_unused_frame(&used, meter)?;
+        refuse_unused_frame(&used, cx)?;
         return Err(refuse(
             record_position,
             Path::root().key("path_condition_frames"),
             Cause::InvalidValue,
             None,
-            meter,
+            cx,
         ));
     }
     paths.sort_unstable_by_key(|path| (path.owner, path.application, path.occurrence));
@@ -2157,12 +2155,12 @@ fn walk_owner_expression<'a>(
     frame_order: &mut Vec<usize>,
     pending: &mut Vec<OwnerWalkTask<'a>>,
     walk_site: &Site<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     // Reuse one charged stack across bodies; charge each capacity increase
     // before asking the allocator for it.
     pending.clear();
-    push_owner_task(pending, OwnerWalkTask::Node(root, None), meter, walk_site)?;
+    push_owner_task(pending, OwnerWalkTask::Node(root, None), cx, walk_site)?;
     while let Some(task) = pending.pop() {
         match task {
             OwnerWalkTask::Leave(position) => {
@@ -2188,7 +2186,7 @@ fn walk_owner_expression<'a>(
                         .key("semantic_graph")
                         .key("nodes")
                         .index(position);
-                    stage_storage::work(meter, &site(position, at), 1)?;
+                    stage_storage::work(cx, &site(position, at), 1)?;
                 }
                 let Some(term) = terms.get(position) else {
                     continue;
@@ -2208,13 +2206,8 @@ fn walk_owner_expression<'a>(
                 if let Some(inside) = active.get_mut(position) {
                     *inside = 1;
                 }
-                push_owner_task(pending, OwnerWalkTask::Leave(position), meter, walk_site)?;
-                push_owner_task(
-                    pending,
-                    OwnerWalkTask::Term(term, terminal),
-                    meter,
-                    walk_site,
-                )?;
+                push_owner_task(pending, OwnerWalkTask::Leave(position), cx, walk_site)?;
+                push_owner_task(pending, OwnerWalkTask::Term(term, terminal), cx, walk_site)?;
             }
             OwnerWalkTask::Term(term, terminal) => match term {
                 CheckedTerm::Reference { target } => {
@@ -2222,7 +2215,7 @@ fn walk_owner_expression<'a>(
                         push_owner_task(
                             pending,
                             OwnerWalkTask::Node(position, terminal),
-                            meter,
+                            cx,
                             walk_site,
                         )?;
                     }
@@ -2252,7 +2245,7 @@ fn walk_owner_expression<'a>(
                                 push_owner_task(
                                     pending,
                                     OwnerWalkTask::Term(argument, terminal),
-                                    meter,
+                                    cx,
                                     walk_site,
                                 )?;
                             }
@@ -2268,7 +2261,7 @@ fn walk_owner_expression<'a>(
                             record_position,
                             frame_seen,
                             frame_order,
-                            meter,
+                            cx,
                         )?;
                         let else_frame = derived_frame_id(
                             terminal,
@@ -2280,24 +2273,24 @@ fn walk_owner_expression<'a>(
                             record_position,
                             frame_seen,
                             frame_order,
-                            meter,
+                            cx,
                         )?;
                         push_owner_task(
                             pending,
                             OwnerWalkTask::Term(&arguments[2], else_frame),
-                            meter,
+                            cx,
                             walk_site,
                         )?;
                         push_owner_task(
                             pending,
                             OwnerWalkTask::Term(&arguments[1], then_frame),
-                            meter,
+                            cx,
                             walk_site,
                         )?;
                         push_owner_task(
                             pending,
                             OwnerWalkTask::Term(&arguments[0], terminal),
-                            meter,
+                            cx,
                             walk_site,
                         )?;
                     } else if derive
@@ -2336,7 +2329,7 @@ fn walk_owner_expression<'a>(
                                 record_position,
                                 frame_seen,
                                 frame_order,
-                                meter,
+                                cx,
                             )?
                         } else {
                             terminal
@@ -2344,13 +2337,13 @@ fn walk_owner_expression<'a>(
                         push_owner_task(
                             pending,
                             OwnerWalkTask::Term(&arguments[1], right_terminal),
-                            meter,
+                            cx,
                             walk_site,
                         )?;
                         push_owner_task(
                             pending,
                             OwnerWalkTask::Term(&arguments[0], terminal),
-                            meter,
+                            cx,
                             walk_site,
                         )?;
                     } else {
@@ -2358,7 +2351,7 @@ fn walk_owner_expression<'a>(
                             push_owner_task(
                                 pending,
                                 OwnerWalkTask::Term(argument, terminal),
-                                meter,
+                                cx,
                                 walk_site,
                             )?;
                         }
@@ -2369,18 +2362,13 @@ fn walk_owner_expression<'a>(
                         push_owner_task(
                             pending,
                             OwnerWalkTask::Term(member, terminal),
-                            meter,
+                            cx,
                             walk_site,
                         )?;
                     }
                 }
                 CheckedTerm::Binding { value, .. } => {
-                    push_owner_task(
-                        pending,
-                        OwnerWalkTask::Term(value, terminal),
-                        meter,
-                        walk_site,
-                    )?;
+                    push_owner_task(pending, OwnerWalkTask::Term(value, terminal), cx, walk_site)?;
                 }
                 _ => {}
             },
@@ -2392,7 +2380,7 @@ fn walk_owner_expression<'a>(
 fn push_owner_task<'a>(
     pending: &mut Vec<OwnerWalkTask<'a>>,
     task: OwnerWalkTask<'a>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     site: &Site<'_>,
 ) -> Result<(), ValidationFailure> {
     if pending.len() == pending.capacity() {
@@ -2401,7 +2389,7 @@ fn push_owner_task<'a>(
             .saturating_add(1)
             .max(pending.capacity().saturating_mul(2))
             .max(4);
-        stage_storage::reserve_items::<OwnerWalkTask<'_>>(meter, site, capacity)?;
+        stage_storage::reserve_items::<OwnerWalkTask<'_>>(cx, site, capacity)?;
         pending
             .try_reserve_exact(capacity.saturating_sub(pending.len()))
             .map_err(|_| {
@@ -2425,19 +2413,19 @@ fn derived_frame_id(
     record_position: usize,
     frame_seen: &mut [u8],
     frame_order: &mut Vec<usize>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<PathConditionFrameId>, ValidationFailure> {
     if parent == Some(PRUNED_FRAME) {
         return Ok(parent);
     }
     let parent_index = parent.map(|parent| parent.0);
-    let guard_position = index.get_charged(guard, meter)?.ok_or_else(|| {
+    let guard_position = index.get_charged(guard, cx)?.ok_or_else(|| {
         refuse(
             record_position,
             Path::root().key("path_condition_frames"),
             Cause::InvalidValue,
             None,
-            meter,
+            cx,
         )
     })?;
     let key = (parent_index, guard_position, occurrence, holds);
@@ -3255,7 +3243,7 @@ mod tests {
         use crate::checked_package::shared::{CheckedOccurrence, CheckedOccurrenceRole};
         use crate::checked_package::v2::{
             CheckedJson, GraphIndex, NativeJoinBudget, PackageReadStage, RawSemanticNodeV2,
-            WorkMeter,
+            ReadContext,
         };
 
         let id = |name: &str| -> CheckedNodeId {
@@ -3311,9 +3299,8 @@ mod tests {
             .enumerate()
             .map(|(position, id)| (id, position))
             .collect();
-        let mut budget =
-            NativeJoinBudget::new(1_000_000, 1_000_000).with_read_storage_limit(1 << 16);
-        let mut meter = WorkMeter::over(&mut budget);
+        let mut budget = NativeJoinBudget::new(1_000_000, 1 << 16);
+        let mut cx = ReadContext::over(&mut budget);
         let at = Path::root();
         let site = Site::new(PackageReadStage::Graph, 0, "requirement_items", at);
         let mut visits = vec![0_usize; 3];
@@ -3340,7 +3327,7 @@ mod tests {
             &mut order,
             &mut pending,
             &site,
-            &mut meter,
+            &mut cx,
         );
         assert!(
             walked.is_ok(),
@@ -3360,7 +3347,7 @@ mod tests {
         use crate::checked_package::shared::{CheckedOccurrence, CheckedOccurrenceRole};
         use crate::checked_package::v2::{
             CheckedJson, GraphIndex, NativeJoinBudget, PackageReadStage, RawSemanticNodeV2,
-            WorkMeter,
+            ReadContext,
         };
 
         let id = |name: &str| -> CheckedNodeId {
@@ -3419,11 +3406,10 @@ mod tests {
             .enumerate()
             .map(|(position, id)| (id, position))
             .collect();
-        let mut budget =
-            NativeJoinBudget::new(1_000_000, 1_000_000).with_read_storage_limit(1 << 16);
+        let mut budget = NativeJoinBudget::new(1_000_000, 1 << 16);
         let mut visits = vec![0_usize; 3];
         {
-            let mut meter = WorkMeter::over(&mut budget);
+            let mut cx = ReadContext::over(&mut budget);
             let at = Path::root();
             let site = Site::new(PackageReadStage::Graph, 0, "requirement_items", at);
             let mut charged = vec![usize::MAX; 3];
@@ -3446,7 +3432,7 @@ mod tests {
                 &mut Vec::new(),
                 &mut pending,
                 &site,
-                &mut meter,
+                &mut cx,
             )
             .expect("the diamond walk ends");
             assert!(
@@ -3460,9 +3446,9 @@ mod tests {
             "the shared node and its leaf are walked twice"
         );
         assert_eq!(
-            budget.consumed().work,
+            budget.visits(),
             3,
-            "one work unit per node for the owner, as before the guard"
+            "one visit per node for the owner, as before the guard"
         );
     }
 

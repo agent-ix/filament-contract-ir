@@ -36,16 +36,14 @@
 //! package-independent.
 
 use super::model_members::{Budget, SortedMap};
-use super::native_join_budget::{NativeJoinChargeKind, PackageReadStage};
+use super::native_join_budget::PackageReadStage;
 use super::read_charge::ReadStorage;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
     CheckedDependencySelection, CheckedNodeKind, CheckedNodeTag, CheckedPackageV2, CheckedTerm,
-    RawSemanticNodeV2 as CheckedSemanticNodeV2, ValueForm, WorkMeter,
+    RawSemanticNodeV2 as CheckedSemanticNodeV2, ReadContext, ValueForm,
 };
-use crate::checked_package::common::{
-    count, node_pointer, Step as PointerStep, Trail, ValidationFailure,
-};
+use crate::checked_package::common::{count, Step as PointerStep, Trail, ValidationFailure};
 use crate::checked_package::evidence::CheckedPackageEvidence;
 use crate::checked_package::shared::{
     CheckedNodeId, CheckedNodePathSegment, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
@@ -164,9 +162,9 @@ impl<'e> StructuralImportIndex<'e> {
 impl<'e> SuppliedDependencies<'e> {
     pub(super) fn packages(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Vec<&'e CheckedPackageV2>, ValidationFailure> {
-        let mut packages = meter.vec(self.packages.len())?;
+        let mut packages = cx.vec(self.packages.len())?;
         packages.extend(self.packages.iter().map(|entry| entry.package));
         Ok(packages)
     }
@@ -199,23 +197,22 @@ impl<'e> SuppliedDependencies<'e> {
     pub(super) fn structural_import_index(
         &self,
         importer_keys: &[std::sync::Arc<CheckedNodeId>],
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<StructuralImportIndex<'e>, ValidationFailure> {
         // One order over the importer and every selected graph, so equal keys
         // of different documents share a token. The tables below are plain
         // integers, so the order itself ends with this call.
-        let mut lists: Vec<&[std::sync::Arc<CheckedNodeId>]> =
-            meter.vec(self.packages.len() + 1)?;
+        let mut lists: Vec<&[std::sync::Arc<CheckedNodeId>]> = cx.vec(self.packages.len() + 1)?;
         lists.push(importer_keys);
         lists.extend(
             self.packages
                 .iter()
                 .map(|package| package.package.structural_keys.as_slice()),
         );
-        let ranks = meter
+        let ranks = cx
             .structural_ranks(&lists)?
             .expect("reader rebuilt each key of every selected graph");
-        let mut importer = meter.vec(importer_keys.len())?;
+        let mut importer = cx.vec(importer_keys.len())?;
         for key in importer_keys {
             importer.push(
                 ranks
@@ -223,13 +220,13 @@ impl<'e> SuppliedDependencies<'e> {
                     .expect("reader rebuilt each importer key"),
             );
         }
-        meter.charge(count(importer.len()), || {
+        cx.charge(count(importer.len()), || {
             JsonPointer::root().key("semantic_graph").key("nodes")
         })?;
-        let mut selected = meter.vec(self.packages.len())?;
+        let mut selected = cx.vec(self.packages.len())?;
         for package in &self.packages {
             let keys = &package.package.structural_keys;
-            let mut positions = meter.vec(keys.len())?;
+            let mut positions = cx.vec(keys.len())?;
             for (position, key) in keys.iter().enumerate() {
                 let token = ranks
                     .rank_index(key)
@@ -237,7 +234,7 @@ impl<'e> SuppliedDependencies<'e> {
                 positions.push((token, position));
             }
             positions.sort_unstable();
-            meter.charge(count(positions.len()), || {
+            cx.charge(count(positions.len()), || {
                 JsonPointer::root().key("lock").key("dependency_selections")
             })?;
             selected.push((package.identity, package.package, positions));
@@ -309,9 +306,9 @@ pub(super) fn check_derived_closure<'a>(
     selections: &'a [CheckedDependencySelection],
     packages: &[&'a CheckedPackageV2],
     root: Path<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    let mut budget = Budget::lock(meter, "dependency_selections");
+    let mut budget = Budget::lock(cx, "dependency_selections");
     if let ([selection], [package]) = (selections, packages) {
         if selection.identity.as_ref() != importer && package.closure_index.get(importer).is_none()
         {
@@ -410,12 +407,12 @@ pub(super) fn check_derived_closure<'a>(
 
 /// Binds every selection entry to the package `evidence` supplies for its
 /// identity. The first entry, in lock order, that is unsupplied or does not
-/// bind refuses. Indexing each bound package's graph is charged to `meter`
+/// bind refuses. Indexing each bound package's graph is charged to `cx`
 /// once, at the entry, one unit per node.
 pub(super) fn admit_dependencies<'e>(
     selections: &'e [CheckedDependencySelection],
     evidence: &'e CheckedPackageEvidence,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<SuppliedDependencies<'e>, ValidationFailure> {
     let at = |index: usize| {
         Path::root()
@@ -423,21 +420,21 @@ pub(super) fn admit_dependencies<'e>(
             .key("dependency_selections")
             .index(index)
     };
-    let mut packages = Budget::lock(meter, "dependency_selections").vec(selections.len(), F)?;
+    let mut packages = Budget::lock(cx, "dependency_selections").vec(selections.len(), F)?;
     for (index, entry) in selections.iter().enumerate() {
         let package = match evidence.dependency_package(&entry.identity) {
             Some(package) if package.name() == entry.identity.as_ref() => package,
             _ => {
                 let path = at(index);
                 return Err(stage_storage::refuse(
-                    meter,
+                    cx,
                     &Site::new(PackageReadStage::Lock, index, F, path),
                     Refusal::new(CheckedPackageRefusalCode::MissingImport, path)
                         .because(CheckedPackageRefusalCause::MissingSelection),
                 ));
             }
         };
-        let mut budget = Budget::lock(meter, "dependency_selections");
+        let mut budget = Budget::lock(cx, "dependency_selections");
         let nodes = &package.resolved_graph().nodes;
         budget.set_index(index);
         budget.charge_at_position(count(nodes.len()), F, at(index))?;
@@ -469,30 +466,25 @@ impl Referrer<'_> {
         form: &'static str,
     ) -> ValidationFailure {
         let (count, _) = at.layout(member);
-        if let Some(reader) = budget.reader_budget(form) {
-            let bytes = count.saturating_mul(std::mem::size_of::<PointerStep<'_>>());
-            if reader
-                .reserve_diagnostic(
-                    bytes as u128,
-                    super::read_charge::Site::new(PackageReadStage::Graph, self.position, form),
-                    super::CheckedPackagePendingOutcome::Refused(code),
-                )
-                .is_err()
-            {
-                return reader.denial();
-            }
+        let reader = budget.reader_budget(form);
+        let bytes = count.saturating_mul(std::mem::size_of::<PointerStep<'_>>());
+        if super::read_charge::ReadStorage::reserve(
+            reader,
+            bytes as u128,
+            super::read_charge::Site::new(PackageReadStage::Graph, self.position, form)
+                .form("diagnostic"),
+        )
+        .is_err()
+        {
+            return reader.denial();
         }
         let steps = at.flat_steps(member, count);
         let path = super::stage_storage::Position::from(Trail::Base(&steps));
-        // `over` only borrows the existing budget; it does not reset caller
-        // work, first-denial records, or either success marker. This meter is
-        // used solely by the diagnostic factory, which makes no work charge.
-        let mut meter = match budget.reader_budget(form) {
-            Some(reader) => WorkMeter::over(reader),
-            None => WorkMeter::new(u64::MAX),
-        };
+        // `over` only borrows the read's context for the diagnostic factory,
+        // which makes no visit.
+        let mut cx = ReadContext::over(budget.reader_budget(form));
         stage_storage::refuse(
-            &mut meter,
+            &mut cx,
             &Site::new(PackageReadStage::Graph, self.position, form, path),
             Refusal::new(code, path)
                 .because(cause)
@@ -518,9 +510,9 @@ impl<'a> DependencyReferences<'a> {
         self,
         referrer: Referrer<'_>,
         root: &CheckedTerm,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<(), ValidationFailure> {
-        walk_body(referrer, root, meter, |term, at, callee, budget, form| {
+        walk_body(referrer, root, cx, |term, at, callee, budget, form| {
             if let CheckedTerm::DependencyReference { package, node } = term {
                 self.check_parts(referrer, package, node, at, callee, budget, form)?;
             }
@@ -532,7 +524,7 @@ impl<'a> DependencyReferences<'a> {
 fn walk_body(
     referrer: Referrer<'_>,
     root: &CheckedTerm,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     mut visit: impl FnMut(
         &CheckedTerm,
         &Place<'_>,
@@ -543,7 +535,7 @@ fn walk_body(
 ) -> Result<(), ValidationFailure> {
     let form =
         CheckedNodeTag::from_wire(&referrer.node.node_tag).map_or("", CheckedNodeTag::as_wire);
-    let mut budget = Budget::node(meter, referrer.position);
+    let mut budget = Budget::node(cx, referrer.position);
     // A term stands at a step of a chain that leads back to the node's
     // body; the pointer is built from it only when a refusal needs it.
     let mut steps: Vec<Step> = budget.vec(1, form)?;
@@ -634,9 +626,9 @@ pub(super) fn walk_slot_uses(
     root: &CheckedTerm,
     operation_accepts_slots: bool,
     mut eligible: impl FnMut(&CheckedNodeId, bool) -> Option<bool>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    walk_body(referrer, root, meter, |term, at, _, budget, form| {
+    walk_body(referrer, root, cx, |term, at, _, budget, form| {
         let CheckedTerm::Reference { target } = term else {
             return Ok(());
         };
@@ -784,7 +776,7 @@ impl Place<'_> {
         (count, bytes)
     }
 
-    /// One exact-capacity scratch block, already paid as part of the pending
+    /// One exact-capacity scratch block, already reserved as part of the pending
     /// diagnostic. Reversing the leaf-first chain needs no second worklist.
     fn flat_steps<'a>(&self, member: Option<&'a str>, count: usize) -> Vec<PointerStep<'a>> {
         let mut steps = Vec::with_capacity(count);
@@ -820,7 +812,7 @@ impl Place<'_> {
         steps
     }
 
-    /// Keep the original native work charge and its first unpaid locus. A
+    /// Keep the original native work charge and its first unreserved locus. A
     /// failed charge pays both actual diagnostic blocks before constructing
     /// its scratch steps and final pointer.
     fn charge(
@@ -829,10 +821,9 @@ impl Place<'_> {
         budget: &mut Budget<'_, '_>,
         form: &'static str,
     ) -> Result<(), ValidationFailure> {
-        let Some(reader) = budget.reader_budget(form) else {
-            return budget.charge_at(work, form, || self.pointer());
-        };
-        if reader.charge(NativeJoinChargeKind::Work, u128::from(work)) {
+        let reader = budget.reader_budget(form);
+        reader.bounds().poll().map_err(ValidationFailure::Stopped)?;
+        if reader.visit(u128::from(work)) {
             return Ok(());
         }
         #[cfg(test)]
@@ -841,39 +832,12 @@ impl Place<'_> {
         let bytes = count
             .saturating_mul(std::mem::size_of::<PointerStep<'_>>())
             .saturating_add(pointer);
-        let path = if reader.prepay_diagnostic(bytes as u128) {
-            let steps = self.flat_steps(None, count);
-            Some(super::stage_storage::Position::from(Trail::Base(&steps)).build())
-        } else {
-            None
-        };
-        Err(ValidationFailure::Budget(super::BudgetStop {
-            resource: super::PackageReadResource::Work,
-            amount: u128::from(work),
-            path,
-        }))
-    }
-
-    /// The pointer of the term, built on demand.
-    fn pointer(&self) -> JsonPointer {
-        let mut chain = Vec::new();
-        let mut cursor = Some(self.step);
-        while let Some(at) = cursor {
-            let Some(step) = self.steps.get(at) else {
-                break;
-            };
-            chain.push(step.segment);
-            cursor = step.parent;
+        if !reader.reserve_read(bytes as u128) {
+            return Err(super::budgeted_read::denial(reader));
         }
-        chain
-            .into_iter()
-            .rev()
-            .fold(node_pointer(self.position), |at, segment| match segment {
-                Segment::Body => at.key("body"),
-                Segment::Arguments(index) => at.key("arguments").index(index),
-                Segment::Members(index) => at.key("members").index(index),
-                Segment::Value => at.key("value"),
-            })
+        let steps = self.flat_steps(None, count);
+        let path = super::stage_storage::Position::from(Trail::Base(&steps)).build();
+        Err(super::read_charge::visit_denial(reader, path))
     }
 }
 
@@ -1044,75 +1008,77 @@ pub(super) fn selected_reference_targets(body: &CheckedTerm) -> Vec<(Box<str>, C
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checked_package::shared::CheckedPackageLimit;
     use crate::checked_package::v2::composite_operands::tests::package;
-    use crate::checked_package::v2::{PackageReadStage, TermBindingName};
-    use crate::{NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource};
+    use crate::checked_package::v2::{smallest_allowance, PackageReadStage, TermBindingName};
+    use crate::{NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, NativeJoinVisitDenial};
+    use filament_exact::{PhysicalStop, Stop};
     use ix_trace_rs::trace;
 
-    /// What one run did under `allowance` bytes of read storage.
-    struct Run {
-        ok: bool,
-        consumed: u64,
-        allocated: u64,
-        locus: Option<NativeJoinLocus>,
+    /// What one run did under `allowance` bytes of live read storage.
+    pub(super) struct Run {
+        pub(super) failure: Option<ValidationFailure>,
+        pub(super) locus: Option<NativeJoinLocus>,
     }
 
-    fn run(
-        allowance: u64,
-        body: impl FnOnce(&mut WorkMeter) -> Result<(), ValidationFailure>,
-    ) -> Run {
-        let mut budget =
-            NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(allowance);
-        let mut ok = false;
-        let measured = allocation_counter::measure(|| {
-            let mut meter = WorkMeter::over(&mut budget);
-            ok = body(&mut meter).is_ok();
-        });
-        Run {
-            ok,
-            consumed: budget.read_storage_consumed(),
-            allocated: measured.bytes_total,
-            locus: budget.first_unpaid_locus(),
+    impl Run {
+        pub(super) fn ok(&self) -> bool {
+            self.failure.is_none()
+        }
+
+        /// The run stopped at the live storage bound.
+        pub(super) fn workspace_limited(&self) -> bool {
+            matches!(
+                self.failure,
+                Some(ValidationFailure::Stopped(Stop::Physical(
+                    PhysicalStop::WorkspaceLimit { .. }
+                )))
+            )
         }
     }
 
-    /// The bytes a refusal pointer takes to build.
-    fn pointer_bytes(pointer: impl FnOnce() -> JsonPointer) -> u64 {
-        allocation_counter::measure(|| drop(pointer())).bytes_total
+    pub(super) fn run(
+        allowance: u64,
+        body: impl FnOnce(&mut ReadContext) -> Result<(), ValidationFailure>,
+    ) -> Run {
+        let mut budget = NativeJoinBudget::new(u64::MAX, allowance);
+        let storage = budget.storage().clone();
+        let failure = {
+            let mut cx = ReadContext::over(&mut budget);
+            body(&mut cx).err()
+        };
+        let locus = budget.denial_locus();
+        drop(budget);
+        assert_eq!(storage.live(), 0, "nothing stays live after the read");
+        Run { failure, locus }
     }
 
-    /// Every byte the run allocates is a byte it requested; the exact
-    /// allowance admits it; one byte short refuses at `locus`; and no
-    /// shorter allowance allocates past what it was granted.
-    fn assert_exact(
+    /// The run succeeds without a limit, succeeds at the smallest allowance
+    /// that admits it, and any smaller allowance stops at the typed storage
+    /// bound at `locus` with nothing left live.
+    fn assert_bounded(
         locus: impl Fn(&NativeJoinLocus) -> bool,
-        denial: u64,
-        body: impl Fn(&mut WorkMeter) -> Result<(), ValidationFailure>,
+        body: impl Fn(&mut ReadContext) -> Result<(), ValidationFailure>,
     ) {
-        let unlimited = run(u64::MAX, &body);
-        assert!(unlimited.ok, "the run succeeds without a limit");
-        assert!(unlimited.consumed > 0, "the run requests storage");
-        assert_eq!(
-            unlimited.allocated, unlimited.consumed,
-            "every byte allocated is a byte requested"
+        assert!(
+            run(u64::MAX, &body).ok(),
+            "the run succeeds without a limit"
         );
-        let exact = run(unlimited.consumed, &body);
-        assert!(exact.ok, "the exact allowance admits the run");
-        assert_eq!(exact.consumed, unlimited.consumed);
-        let short = run(unlimited.consumed - 1, &body);
-        assert!(!short.ok, "one byte short refuses");
+        let needed = smallest_allowance(|allowance| run(allowance, &body).ok());
+        assert!(needed > 0, "the run holds live storage");
+        let short = run(needed - 1, &body);
+        assert!(short.workspace_limited(), "short: {:?}", short.failure);
         assert!(
             short.locus.as_ref().is_some_and(locus),
-            "refused at {:?}",
+            "stopped at {:?}",
             short.locus
         );
-        for allowance in (0..unlimited.consumed).step_by(7) {
-            let refused = run(allowance, &body);
-            assert!(!refused.ok, "allowance {allowance} is short");
+        for allowance in (0..needed).step_by(7) {
+            let stopped = run(allowance, &body);
             assert!(
-                refused.allocated <= allowance + denial,
-                "allowance {allowance}: allocated {}",
-                refused.allocated
+                stopped.workspace_limited(),
+                "allowance {allowance}: {:?}",
+                stopped.failure
             );
         }
     }
@@ -1131,11 +1097,11 @@ mod tests {
         }
     }
 
-    /// The dependency-identity table and the admission list are requested
-    /// before they are made.
+    /// The dependency-identity table and the admission list reserve live
+    /// storage before they are made.
     #[trace("TC-472", "FR-038-AC-502")]
     #[test]
-    fn tc_472_dependency_admission_allocates_exactly_what_it_requests() {
+    fn tc_472_dependency_admission_reserves_live_storage_before_allocating() {
         let dependency = package();
         let name = dependency.name().to_owned();
         let mut evidence = CheckedPackageEvidence::new();
@@ -1143,118 +1109,80 @@ mod tests {
             .insert_dependency_package(name.as_str(), dependency)
             .expect("supplied");
         let selections = [selection(&name)];
-        let denial = pointer_bytes(|| {
-            JsonPointer::root()
-                .key("lock")
-                .key("dependency_selections")
-                .index(0)
-        });
-        assert_exact(lock_locus, denial, |meter| {
-            admit_dependencies(&selections, &evidence, meter).map(drop)
+        assert_bounded(lock_locus, |cx| {
+            admit_dependencies(&selections, &evidence, cx).map(drop)
         });
     }
 
-    /// The derived-closure worklists and the identity table they search are
-    /// requested before they grow.
+    /// The derived-closure worklists and the identity table they search
+    /// reserve live storage before they grow.
     #[trace("TC-472", "FR-038-AC-502")]
     #[test]
-    fn tc_472_derived_closure_allocates_exactly_what_it_requests() {
+    fn tc_472_derived_closure_reserves_live_storage_before_allocating() {
         let dependency = package();
         let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
         let selections: Vec<_> = names.iter().map(|name| selection(name)).collect();
         let packages: Vec<&CheckedPackageV2> = names.iter().map(|_| &dependency).collect();
-        let denial = pointer_bytes(|| {
-            JsonPointer::root()
-                .key("lock")
-                .key("dependency_selections")
-                .index(8)
-        });
-        assert_exact(lock_locus, denial, |meter| {
-            check_derived_closure("importer", &selections, &packages, Path::root(), meter)
+        assert_bounded(lock_locus, |cx| {
+            check_derived_closure("importer", &selections, &packages, Path::root(), cx)
         });
     }
 
-    /// The same fast path retains the contract-package caller's nonempty root.
+    /// The same fast path retains the contract-package caller's nonempty root
+    /// and the first refused visit, whatever the storage bound.
     #[ix_trace_rs::trace("TC-472", "FR-038-AC-511")]
     #[test]
-    fn derived_closure_work_denial_preserves_nonempty_root_and_first_charge() {
-        use crate::PackageReadResource;
+    fn derived_closure_work_denial_preserves_nonempty_root_and_first_visit() {
         let dependency = package();
         let selections = [selection(dependency.name())];
         let packages = [&dependency];
         let root = Path::root().key("package").key("source");
         let observe = |storage| {
-            let mut budget = NativeJoinBudget::new(0, 0).with_read_storage_limit(storage);
-            let mut result = None;
-            let requested = allocation_counter::measure(|| {
-                result = Some(check_derived_closure(
-                    "importer",
-                    &selections,
-                    &packages,
-                    root,
-                    &mut WorkMeter::over(&mut budget),
-                ));
-            })
-            .bytes_total;
-            assert_eq!(requested, budget.read_storage_consumed());
-            (
-                result
-                    .expect("closure probe ran")
-                    .expect_err("first Work is denied"),
-                budget,
-                requested,
+            let mut budget = NativeJoinBudget::new(0, storage);
+            let failure = check_derived_closure(
+                "importer",
+                &selections,
+                &packages,
+                root,
+                &mut ReadContext::over(&mut budget),
             )
+            .expect_err("the first visit is denied");
+            (failure, budget)
         };
-        let (ample, budget, requested) = observe(u64::MAX);
-        let ValidationFailure::Budget(stop) = &ample else {
-            panic!("Work stop: {ample:?}");
+        let (ample, budget) = observe(u64::MAX);
+        let ValidationFailure::Incomplete(incomplete) = &ample else {
+            panic!("visit limit: {ample:?}");
         };
-        assert_eq!((stop.resource, stop.amount), (PackageReadResource::Work, 1));
+        assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
         assert_eq!(
-            stop.path.as_ref().map(JsonPointer::as_str),
+            incomplete.path.as_ref().map(JsonPointer::as_str),
             Some("/package/source/lock/dependency_selections/0")
         );
-        let first = budget.first_unpaid().expect("first Work");
-        assert_eq!((first.kind, first.amount), (NativeJoinChargeKind::Work, 1));
-        let locus = budget.first_unpaid_locus().expect("original lock locus");
+        let first = budget.visit_denial().expect("first visit denial");
+        assert_eq!(first, NativeJoinVisitDenial { visits: 1 });
+        assert_eq!(budget.visits(), 0);
+        let locus = budget.denial_locus().expect("original lock locus");
         assert_eq!(
             locus.source,
             NativeJoinLocusSource::PackageRead(PackageReadStage::Lock, 0)
         );
         assert_eq!(locus.form, F);
-        let (exact, exact_budget, exact_requested) = observe(requested);
-        assert_eq!(exact, ample);
-        assert_eq!(exact_requested, requested);
-        assert_eq!(exact_budget.first_unpaid(), Some(first));
-        assert_eq!(exact_budget.first_unpaid_locus(), Some(locus));
-        assert_eq!(exact_budget.consumed(), budget.consumed());
-        assert_eq!(
-            exact_budget.read_storage_consumed(),
-            budget.read_storage_consumed()
-        );
-        for storage in [0, requested - 1] {
-            let (short, short_budget, short_requested) = observe(storage);
-            let (repeated, repeated_budget, repeated_requested) = observe(storage);
-            assert_eq!(short, repeated);
-            assert_eq!(short_budget, repeated_budget);
-            assert_eq!(short_requested, repeated_requested);
-            assert_eq!(short_requested, 0);
-            assert_eq!(short_budget.first_unpaid(), Some(first));
-            assert_eq!(short_budget.first_unpaid_locus(), Some(locus));
-            assert!(short_budget.first_unpaid_read_storage().is_none());
-            let ValidationFailure::Budget(stop) = short else {
-                panic!("original Work remains first");
-            };
-            assert_eq!((stop.resource, stop.amount), (PackageReadResource::Work, 1));
-            assert!(stop.path.is_none());
+        // The visit limit is discrete: the denial and its pointer do not
+        // depend on the storage bound.
+        for storage in [0, 1, 64] {
+            let (denied, denied_budget) = observe(storage);
+            assert_eq!(denied, ample, "storage {storage}");
+            assert_eq!(denied_budget.visit_denial(), Some(first));
+            assert_eq!(denied_budget.denial_locus(), Some(locus));
+            assert_eq!(denied_budget.read_allocation_mark(), 0);
         }
     }
 
-    /// The signature closure's worklist and flags are requested at the
+    /// The signature closure's worklist and flags reserve live storage at the
     /// referring node, whichever node's closure is walked.
     #[trace("TC-472", "FR-038-AC-502")]
     #[test]
-    fn tc_472_signature_closure_allocates_exactly_what_it_requests() {
+    fn tc_472_signature_closure_reserves_live_storage_before_allocating() {
         let dependency = package();
         let mut evidence = CheckedPackageEvidence::new();
         evidence
@@ -1265,23 +1193,22 @@ mod tests {
         let mut walked = 0;
         for function in 0..nodes {
             let supplied = {
-                let mut meter = WorkMeter::new(u64::MAX);
-                admit_dependencies(&selections, &evidence, &mut meter).expect("admits")
+                let mut cx = ReadContext::new(u64::MAX);
+                admit_dependencies(&selections, &evidence, &mut cx).expect("admits")
             };
             let Some(entry) = supplied.packages.first() else {
                 panic!("one package is supplied");
             };
-            let denial = pointer_bytes(|| node_pointer(function).key("body"));
-            let probe = run(u64::MAX, |meter| {
-                let mut budget = Budget::node(meter, 3);
+            let closure = |cx: &mut ReadContext| {
+                let mut budget = Budget::node(cx, 3);
                 signature_closure(entry, function, &mut budget, "dependency").map(drop)
-            });
-            assert_eq!(probe.allocated, probe.consumed, "node {function}");
-            if probe.consumed == 0 {
+            };
+            assert!(run(u64::MAX, closure).ok(), "node {function}");
+            if smallest_allowance(|allowance| run(allowance, closure).ok()) == 0 {
                 continue;
             }
             walked += 1;
-            assert_exact(
+            assert_bounded(
                 |locus| {
                     locus.form == "dependency"
                         && matches!(
@@ -1289,21 +1216,18 @@ mod tests {
                             NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 3)
                         )
                 },
-                denial,
-                |meter| {
-                    let mut budget = Budget::node(meter, 3);
-                    signature_closure(entry, function, &mut budget, "dependency").map(drop)
-                },
+                closure,
             );
         }
-        assert!(walked > 0, "some closure requests storage");
+        assert!(walked > 0, "some closure holds live storage");
         let _ = TermBindingName::Parameters;
     }
 
-    /// The term walk's step chain and worklist are requested before they grow.
+    /// The term walk's step chain and worklist reserve live storage before
+    /// they grow.
     #[trace("TC-472", "FR-038-AC-502")]
     #[test]
-    fn tc_472_the_term_walk_allocates_exactly_what_it_requests() {
+    fn tc_472_the_term_walk_reserves_live_storage_before_allocating() {
         let dependency = package();
         let node = dependency.resolved_graph().nodes[0].to_raw();
         let target = dependency.resolved_graph().nodes[0].node_id.clone();
@@ -1320,23 +1244,21 @@ mod tests {
             temporal_profile: None,
         };
         let supplied = SuppliedDependencies::default();
-        let denial = pointer_bytes(|| node_pointer(5).key("body"));
-        assert_exact(
+        assert_bounded(
             |locus| {
                 matches!(
                     locus.source,
                     NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 5)
                 )
             },
-            denial,
-            |meter| {
+            |cx| {
                 DependencyReferences::new(&supplied).walk_admitted(
                     Referrer {
                         node: &node,
                         position: 5,
                     },
                     &term,
-                    meter,
+                    cx,
                 )
             },
         );
@@ -1346,48 +1268,41 @@ mod tests {
 #[cfg(test)]
 mod allocation_tests {
     use super::{
-        admit_dependencies, CheckedDependencySelection, CheckedPackageEvidence, WorkMeter,
+        admit_dependencies, CheckedDependencySelection, CheckedPackageEvidence, ReadContext,
     };
     use crate::checked_package::common::ValidationFailure;
     use crate::checked_package::shared::{
-        CheckedPackageRefusalCause, CheckedPackageRefusalCode, JsonPointer,
-    };
-    use crate::checked_package::v2::budgeted_read::{
-        CheckedPackagePendingOutcome, PackageReadResource,
+        CheckedPackageLimit, CheckedPackageRefusalCause, CheckedPackageRefusalCode, JsonPointer,
     };
     use crate::checked_package::v2::native_join_budget::{
-        NativeJoinBudget, NativeJoinLocusSource, PackageReadStage,
+        NativeJoinBudget, NativeJoinLocusSource, NativeJoinVisitDenial, PackageReadStage,
     };
+    use crate::checked_package::v2::{smallest_allowance, workspace_limited};
 
     #[ix_trace_rs::trace("TC-472", "FR-038-AC-511", "FR-038-AC-512")]
     #[test]
-    fn missing_dependency_refusal_is_prepaid_at_exact_and_short_storage_bounds() {
+    fn missing_dependency_refusal_reserves_its_diagnostic_at_the_storage_bound() {
         let selections = [CheckedDependencySelection {
             identity: "test/absent".into(),
         }];
         let evidence = CheckedPackageEvidence::new();
         let observe = |limit| {
-            let mut budget =
-                NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(limit);
-            let mut result = None;
-            let measured = allocation_counter::measure(|| {
-                let mut meter = WorkMeter::over(&mut budget);
-                result = Some(admit_dependencies(&selections, &evidence, &mut meter));
-            });
-            (
-                result
-                    .expect("the lock-stage read ran")
-                    .expect_err("the first dependency is absent"),
-                budget,
-                measured.bytes_total,
-            )
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let failure = {
+                let mut cx = ReadContext::over(&mut budget);
+                admit_dependencies(&selections, &evidence, &mut cx)
+                    .expect_err("the first dependency is absent")
+            };
+            let storage = budget.storage().clone();
+            (failure, budget, storage)
         };
-        let (ample, budget, requested) = observe(u64::MAX);
-        assert_eq!(
-            requested,
-            budget.read_storage_consumed(),
-            "every refusal allocation is admitted before construction"
+        let (ample, budget, storage) = observe(u64::MAX);
+        assert!(
+            budget.read_allocation_mark() > 0,
+            "the refusal is held live"
         );
+        drop(budget);
+        assert_eq!(storage.live(), 0, "the refusal releases its storage");
         let ValidationFailure::Refused(refusal) = &ample else {
             panic!("the ample read retains its semantic refusal: {ample:?}");
         };
@@ -1400,59 +1315,33 @@ mod allocation_tests {
             refusal.loci[0].path.as_ref().map(JsonPointer::as_str),
             Some("/lock/dependency_selections/0")
         );
-        let total = budget.read_storage_consumed();
-        assert!(total > 0);
-        let (exact, exact_budget, exact_requested) = observe(total);
-        assert_eq!(
-            exact, ample,
-            "an exact allowance preserves the complete refusal"
-        );
-        assert_eq!(exact_requested, total);
-        assert_eq!(exact_budget.read_storage_consumed(), total);
-        let (short, mut short_budget, short_requested) = observe(total - 1);
-        let (repeated, repeated_budget, repeated_requested) = observe(total - 1);
+        let needed = smallest_allowance(|limit| observe(limit).0 == ample);
+        assert!(needed > 0);
+        let (exact, _, _) = observe(needed);
+        assert_eq!(exact, ample, "the smallest allowance keeps the refusal");
+        let (short, short_budget, short_storage) = observe(needed - 1);
+        let (repeated, _, _) = observe(needed - 1);
         assert_eq!(short, repeated, "the same refused reservation repeats");
-        assert_eq!(short_budget, repeated_budget);
-        assert_eq!(short_requested, repeated_requested);
-        assert_eq!(
-            short_requested,
-            short_budget.read_storage_consumed(),
-            "a denied diagnostic makes no unpaid request"
-        );
-        let ValidationFailure::Budget(stop) = short else {
-            panic!("one byte short must deny the diagnostic: {short:?}");
-        };
-        assert_eq!(stop.resource, PackageReadResource::ReadStorage);
         assert!(
-            stop.path.is_none(),
-            "the denied diagnostic builds no pointer"
+            workspace_limited(&short),
+            "one byte short stops at the bound: {short:?}"
         );
         let locus = short_budget
-            .first_unpaid_locus()
-            .expect("the denied diagnostic has a locus");
-        assert_eq!(
-            (locus.source, locus.form),
-            (
-                NativeJoinLocusSource::PackageRead(PackageReadStage::Lock, 0),
-                "diagnostic"
-            )
-        );
-        assert_eq!(
-            short_budget.take_pending(),
-            Some(CheckedPackagePendingOutcome::Refused(
-                CheckedPackageRefusalCode::MissingImport
-            ))
-        );
+            .denial_locus()
+            .expect("the denied reservation has a locus");
+        assert!(matches!(
+            locus.source,
+            NativeJoinLocusSource::PackageRead(PackageReadStage::Lock, _)
+        ));
+        drop(short_budget);
+        assert_eq!(short_storage.live(), 0);
     }
 
     #[ix_trace_rs::trace("TC-472", "FR-038-AC-511", "FR-038-AC-512")]
     #[test]
-    fn reference_refusal_prepays_both_diagnostic_blocks_and_preserves_caller_state() {
+    fn reference_refusal_reserves_its_diagnostic_and_preserves_caller_state() {
         use super::{DependencyReferences, Referrer, SuppliedDependencies};
         use crate::checked_package::v2::composite_operands::tests::package;
-        use crate::checked_package::v2::native_join_budget::{
-            NativeJoinChargeKind, NativeJoinLocus,
-        };
         let package = package();
         let node = package.resolved_graph().nodes[0].to_raw();
         let term = super::CheckedTerm::DependencyReference {
@@ -1461,60 +1350,37 @@ mod allocation_tests {
         };
         let supplied = SuppliedDependencies::default();
         let observe = |limit| {
-            let mut budget = NativeJoinBudget::new(100, 100).with_read_storage_limit(limit);
-            let caller = NativeJoinLocus {
-                source: NativeJoinLocusSource::Package,
-                form: "caller",
+            let mut budget = NativeJoinBudget::new(100, limit);
+            assert!(budget.visit(3), "prior visits");
+            let visits = budget.visits();
+            let failure = {
+                let mut cx = ReadContext::over(&mut budget);
+                DependencyReferences::new(&supplied)
+                    .walk_admitted(
+                        Referrer {
+                            node: &node,
+                            position: 5,
+                        },
+                        &term,
+                        &mut cx,
+                    )
+                    .expect_err("the package was not selected")
             };
-            budget
-                .accounted_charge(NativeJoinChargeKind::Storage, 2, caller)
-                .expect("prior logical storage");
-            let before = budget.begin();
-            budget
-                .accounted_charge(NativeJoinChargeKind::Work, 3, caller)
-                .expect("prior work");
-            budget.finish_read(before, 0);
-            let consumed = budget.consumed();
-            let success = budget.last_success_delta();
-            let read_success = budget.last_success_read_storage_delta();
-            let mut result = None;
-            let requested = allocation_counter::measure(|| {
-                let mut meter = WorkMeter::over(&mut budget);
-                result = Some(DependencyReferences::new(&supplied).walk_admitted(
-                    Referrer {
-                        node: &node,
-                        position: 5,
-                    },
-                    &term,
-                    &mut meter,
-                ));
-            })
-            .bytes_total;
             assert_eq!(
-                budget.consumed(),
-                consumed,
-                "the semantic refusal adds no work or logical storage"
+                budget.visits(),
+                visits,
+                "the semantic refusal adds no visits"
             );
-            assert_eq!(
-                budget.last_success_delta(),
-                success,
-                "diagnostic reborrowing preserves the caller success marker"
-            );
-            assert_eq!(budget.last_success_read_storage_delta(), read_success);
-            (
-                result
-                    .expect("reference walk ran")
-                    .expect_err("the package was not selected"),
-                budget,
-                requested,
-            )
+            let storage = budget.storage().clone();
+            (failure, budget, storage)
         };
-        let (ample, budget, requested) = observe(u64::MAX);
-        assert_eq!(
-            requested,
-            budget.read_storage_consumed(),
-            "scratch, pointer, node identity and refusal payload are all prepaid"
+        let (ample, budget, storage) = observe(u64::MAX);
+        assert!(
+            budget.read_allocation_mark() > 0,
+            "the refusal is held live"
         );
+        drop(budget);
+        assert_eq!(storage.live(), 0);
         let ValidationFailure::Refused(refusal) = &ample else {
             panic!("semantic refusal: {ample:?}");
         };
@@ -1528,46 +1394,31 @@ mod allocation_tests {
             Some("/semantic_graph/nodes/5/body/package")
         );
         assert_eq!(refusal.locus.as_ref(), Some(&node.node_id));
-        let total = budget.read_storage_consumed();
-        let (exact, exact_budget, exact_requested) = observe(total);
+        let needed = smallest_allowance(|limit| observe(limit).0 == ample);
+        let (exact, _, _) = observe(needed);
         assert_eq!(exact, ample);
-        assert_eq!(exact_requested, total);
-        assert_eq!(exact_budget.read_storage_consumed(), total);
-        let (short, mut short_budget, short_requested) = observe(total - 1);
-        let (repeat, repeat_budget, repeat_requested) = observe(total - 1);
+        let (short, short_budget, short_storage) = observe(needed - 1);
+        let (repeat, _, _) = observe(needed - 1);
         assert_eq!(short, repeat);
-        assert_eq!(short_budget, repeat_budget);
-        assert_eq!(short_requested, repeat_requested);
-        assert_eq!(short_requested, short_budget.read_storage_consumed());
         assert!(
-            matches!(short, ValidationFailure::Budget(_)),
-            "a short payload cannot produce an unpaid refusal"
+            workspace_limited(&short),
+            "a short payload cannot produce a refusal: {short:?}"
         );
-        assert_eq!(
-            short_budget.take_pending(),
-            Some(CheckedPackagePendingOutcome::Refused(
-                CheckedPackageRefusalCode::MissingDeclaration
-            ))
-        );
+        drop(short_budget);
+        assert_eq!(short_storage.live(), 0);
         let walk_blocks = std::mem::size_of::<super::Step>()
             + std::mem::size_of::<(&super::CheckedTerm, usize, bool)>();
-        let (_, mut scratch_denied, scratch_requested) =
-            observe(u64::try_from(walk_blocks).expect("bounded walk blocks"));
-        assert_eq!(scratch_requested, scratch_denied.read_storage_consumed());
-        assert_eq!(
-            scratch_denied.take_pending(),
-            Some(CheckedPackagePendingOutcome::Refused(
-                CheckedPackageRefusalCode::MissingDeclaration
-            )),
-            "scratch denial retains the same pending semantic outcome"
+        let (scratch_denied, _, _) = observe(u64::try_from(walk_blocks).expect("bounded") - 1);
+        assert!(
+            workspace_limited(&scratch_denied),
+            "a scratch denial is the storage stop: {scratch_denied:?}"
         );
     }
 
     #[ix_trace_rs::trace("TC-472", "FR-038-AC-511", "FR-038-AC-512")]
     #[test]
-    fn reference_work_denial_retains_the_first_charge_and_prepays_its_pointer() {
+    fn reference_visit_denial_keeps_its_first_visit_and_reserves_its_pointer() {
         use super::{Budget, Place, Segment, Step};
-        use crate::checked_package::v2::native_join_budget::NativeJoinChargeKind;
         let steps = [
             Step {
                 parent: None,
@@ -1588,27 +1439,19 @@ mod allocation_tests {
             position: 5,
         };
         let observe = |limit| {
-            let mut budget = NativeJoinBudget::new(0, u64::MAX).with_read_storage_limit(limit);
-            let mut result = None;
-            let requested = allocation_counter::measure(|| {
-                let mut meter = WorkMeter::over(&mut budget);
-                let mut source = Budget::node(&mut meter, 5);
-                result = Some(at.charge(7, &mut source, "expression"));
-            })
-            .bytes_total;
-            (
-                result
-                    .expect("work probe ran")
-                    .expect_err("work is exhausted"),
-                budget,
-                requested,
-            )
+            let mut budget = NativeJoinBudget::new(0, limit);
+            let failure = {
+                let mut cx = ReadContext::over(&mut budget);
+                let mut source = Budget::node(&mut cx, 5);
+                at.charge(7, &mut source, "expression")
+                    .expect_err("the visit limit is exhausted")
+            };
+            (failure, budget)
         };
-        let (ample, budget, requested) = observe(u64::MAX);
-        assert_eq!(requested, budget.read_storage_consumed());
-        let first = budget.first_unpaid().expect("first work charge");
-        assert_eq!((first.kind, first.amount), (NativeJoinChargeKind::Work, 7));
-        let locus = budget.first_unpaid_locus().expect("work locus");
+        let (ample, budget) = observe(u64::MAX);
+        let first = budget.visit_denial().expect("first refused visit");
+        assert_eq!(first, NativeJoinVisitDenial { visits: 7 });
+        let locus = budget.denial_locus().expect("visit locus");
         assert_eq!(
             (locus.source, locus.form),
             (
@@ -1616,34 +1459,26 @@ mod allocation_tests {
                 "expression"
             )
         );
-        let ValidationFailure::Budget(stop) = &ample else {
-            panic!("work stop: {ample:?}");
+        let ValidationFailure::Incomplete(incomplete) = &ample else {
+            panic!("visit limit: {ample:?}");
         };
-        assert_eq!(stop.resource, PackageReadResource::Work);
-        assert_eq!(stop.amount, 7);
+        assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
         assert_eq!(
-            stop.path.as_ref().map(JsonPointer::as_str),
+            incomplete.path.as_ref().map(JsonPointer::as_str),
             Some("/semantic_graph/nodes/5/body/arguments/2/value")
         );
-        let (exact, exact_budget, exact_requested) = observe(requested);
+        let needed = smallest_allowance(|limit| observe(limit).0 == ample);
+        let (exact, exact_budget) = observe(needed);
         assert_eq!(exact, ample);
-        assert_eq!(exact_requested, requested);
-        assert_eq!(exact_budget.first_unpaid(), Some(first));
-        let (short, short_budget, short_requested) = observe(requested - 1);
-        let (repeat, repeat_budget, repeat_requested) = observe(requested - 1);
+        assert_eq!(exact_budget.visit_denial(), Some(first));
+        let (short, short_budget) = observe(needed - 1);
+        let (repeat, _) = observe(needed - 1);
         assert_eq!(short, repeat);
-        assert_eq!(short_budget, repeat_budget);
-        assert_eq!(short_requested, repeat_requested);
-        assert_eq!(short_requested, short_budget.read_storage_consumed());
-        assert_eq!(short_budget.first_unpaid(), Some(first));
-        assert_eq!(short_budget.first_unpaid_locus(), Some(locus));
-        let ValidationFailure::Budget(stop) = short else {
-            panic!("original work stop: {short:?}");
-        };
-        assert_eq!((stop.resource, stop.amount), (PackageReadResource::Work, 7));
         assert!(
-            stop.path.is_none(),
-            "a short diagnostic builds neither block"
+            workspace_limited(&short),
+            "a short pointer is the storage stop: {short:?}"
         );
+        assert_eq!(short_budget.visit_denial(), Some(first));
+        assert_eq!(short_budget.denial_locus(), Some(locus));
     }
 }

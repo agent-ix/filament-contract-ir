@@ -11,7 +11,7 @@ use super::temporal_clause_names::TemporalClauseName;
 use super::{
     identity::is_identifier, structural::typed_admitted_reference, CheckedNodeId, CheckedNodeKind,
     CheckedOccurrence, CheckedOccurrenceRole, CheckedTerm, ClaimForm, CorrespondenceForm,
-    RawSemanticNodeV2, RelationForm, StateForm, TemporalForm, WorkMeter,
+    RawSemanticNodeV2, ReadContext, RelationForm, StateForm, TemporalForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -110,10 +110,10 @@ fn refuse_row(
     at: Path<'_>,
     declaration: &CheckedNodeId,
     index: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> ValidationFailure {
     stage_storage::refuse(
-        meter,
+        cx,
         &site(index, at),
         Refusal::new(code, at).because(cause).at_node(declaration),
     )
@@ -123,7 +123,7 @@ fn invalid(
     at: Path<'_>,
     declaration: &CheckedNodeId,
     index: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> ValidationFailure {
     refuse_row(
         Code::InvalidPackage,
@@ -131,16 +131,12 @@ fn invalid(
         at,
         declaration,
         index,
-        meter,
+        cx,
     )
 }
 
-fn malformed(index: usize, at: Path<'_>, meter: &mut WorkMeter) -> ValidationFailure {
-    stage_storage::refuse(
-        meter,
-        &site(index, at),
-        Refusal::new(Code::MalformedWire, at),
-    )
+fn malformed(index: usize, at: Path<'_>, cx: &mut ReadContext) -> ValidationFailure {
+    stage_storage::refuse(cx, &site(index, at), Refusal::new(Code::MalformedWire, at))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -156,38 +152,38 @@ pub(super) fn validate(
     lock: &super::CheckedPackageLockV2,
     index: &GraphIndex<'_>,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
-    meter: &mut WorkMeter,
-) -> Result<Vec<bool>, ValidationFailure> {
+    cx: &mut ReadContext,
+) -> Result<stage_storage::ScratchVec<bool>, ValidationFailure> {
     let all = rows.unwrap_or_default();
     let capacity = all.len();
-    let mut seen: Vec<(&CheckedNodeId, &CheckedOccurrence)> = Vec::new();
-    let mut names: Vec<(&[Box<str>], usize)> = Vec::new();
+    let mut seen: stage_storage::ScratchVec<(&CheckedNodeId, &CheckedOccurrence)> =
+        stage_storage::ScratchVec::default();
+    let mut names: stage_storage::ScratchVec<(&[Box<str>], usize)> =
+        stage_storage::ScratchVec::default();
     // A declaration is told by its `declaration_region`; `declarations` holds
     // the first row of each one, and `row_declaration` and `row_name` the first
     // row of the declaration and of the qualified name each visited row carries.
-    let mut declarations: Vec<(DeclarationKey<'_>, usize)> = Vec::new();
-    let mut row_declaration: Vec<usize> = Vec::new();
-    let mut row_name: Vec<usize> = Vec::new();
-    let mut row_node: Vec<usize> = Vec::new();
+    let mut declarations: stage_storage::ScratchVec<(DeclarationKey<'_>, usize)> =
+        stage_storage::ScratchVec::default();
+    let mut row_declaration: stage_storage::ScratchVec<usize> =
+        stage_storage::ScratchVec::default();
+    let mut row_name: stage_storage::ScratchVec<usize> = stage_storage::ScratchVec::default();
+    let mut row_node: stage_storage::ScratchVec<usize> = stage_storage::ScratchVec::default();
     let mut previous: Option<(super::graph_storage::ResolvedKey<'_>, &CheckedOccurrence)> = None;
     // The closed schema is checked across every row before the reader visits
     // any row, so a malformed later row wins over a dangling earlier one.
     // Each row costs one validation visit here.
     for (row_index, row) in rows.unwrap_or_default().iter().enumerate() {
         let at = root().index(row_index);
-        stage_storage::work(meter, &site(row_index, at), 1)?;
+        stage_storage::work(cx, &site(row_index, at), 1)?;
         if !is_identifier(&row.name) {
-            return Err(malformed(row_index, at.key("name"), meter));
+            return Err(malformed(row_index, at.key("name"), cx));
         }
         if row.qualified_name.is_empty() || !row.qualified_name.iter().all(|s| is_identifier(s)) {
-            return Err(malformed(row_index, at.key("qualified_name"), meter));
+            return Err(malformed(row_index, at.key("qualified_name"), cx));
         }
         if !is_named_role(&row.occurrence.role) {
-            return Err(malformed(
-                row_index,
-                at.key("occurrence").key("role"),
-                meter,
-            ));
+            return Err(malformed(row_index, at.key("occurrence").key("role"), cx));
         }
     }
     for (row_index, row) in all.iter().enumerate() {
@@ -200,12 +196,12 @@ pub(super) fn validate(
                 at.key("declaration"),
                 &row.declaration,
                 row_index,
-                meter,
+                cx,
             ));
         };
         let mut owned = false;
         for occurrence in &nodes[position].occurrences {
-            stage_storage::work(meter, &site(row_index, at.key("occurrence")), 1)?;
+            stage_storage::work(cx, &site(row_index, at.key("occurrence")), 1)?;
             if occurrence == &row.occurrence {
                 owned = true;
                 break;
@@ -216,7 +212,7 @@ pub(super) fn validate(
                 at.key("occurrence"),
                 &row.declaration,
                 row_index,
-                meter,
+                cx,
             ));
         }
         // FSpec FR-322 "Composition declaration names": a composition is
@@ -232,7 +228,7 @@ pub(super) fn validate(
                 at.key("occurrence"),
                 &row.declaration,
                 row_index,
-                meter,
+                cx,
             ));
         }
         let region_site = site(row_index, at.key("declaration_region"));
@@ -243,7 +239,7 @@ pub(super) fn validate(
                 &row.occurrence.role,
                 row.occurrence.ordinal,
                 &region_site,
-                meter,
+                cx,
             )?
         } else {
             sources.covers(
@@ -252,7 +248,7 @@ pub(super) fn validate(
                 &row.occurrence.role,
                 row.occurrence.ordinal,
                 &region_site,
-                meter,
+                cx,
             )?
         };
         if !region_agrees {
@@ -260,7 +256,7 @@ pub(super) fn validate(
                 at.key("declaration_region"),
                 &row.declaration,
                 row_index,
-                meter,
+                cx,
             ));
         }
         if row.qualified_name.last() != Some(&row.name) {
@@ -268,7 +264,7 @@ pub(super) fn validate(
                 at.key("qualified_name"),
                 &row.declaration,
                 row_index,
-                meter,
+                cx,
             ));
         }
         if composition {
@@ -278,13 +274,13 @@ pub(super) fn validate(
                 .declaration
                 .as_ref()
                 .map(|declaration| declaration.qualified_name.as_slice());
-            stage_storage::work(meter, &site(row_index, at.key("qualified_name")), 1)?;
+            stage_storage::work(cx, &site(row_index, at.key("qualified_name")), 1)?;
             if declared != Some(row.qualified_name.as_slice()) {
                 return Err(invalid(
                     at.key("qualified_name"),
                     &row.declaration,
                     row_index,
-                    meter,
+                    cx,
                 ));
             }
         }
@@ -293,7 +289,7 @@ pub(super) fn validate(
             // step that owns it, not by this row.
             if let Some(CheckedTerm::Refinement { name, .. }) = terms[position].as_ref() {
                 if name != &row.name {
-                    return Err(invalid(at.key("name"), &row.declaration, row_index, meter));
+                    return Err(invalid(at.key("name"), &row.declaration, row_index, cx));
                 }
             }
         }
@@ -306,7 +302,7 @@ pub(super) fn validate(
             (Some(unit), true) => {
                 let mut locked = false;
                 for source in &lock.sources {
-                    stage_storage::work(meter, &site(row_index, at.key("source_unit")), 1)?;
+                    stage_storage::work(cx, &site(row_index, at.key("source_unit")), 1)?;
                     if source == unit {
                         locked = true;
                         break;
@@ -317,7 +313,7 @@ pub(super) fn validate(
                         at.key("source_unit"),
                         &row.declaration,
                         row_index,
-                        meter,
+                        cx,
                     ));
                 }
             }
@@ -329,7 +325,7 @@ pub(super) fn validate(
                     at,
                     &row.declaration,
                     row_index,
-                    meter,
+                    cx,
                 ));
             }
         }
@@ -338,7 +334,7 @@ pub(super) fn validate(
             // first row is the last earlier row of the node.
             let mut first = None;
             for earlier in (0..row_index).rev() {
-                stage_storage::work(meter, &site(row_index, at), 1)?;
+                stage_storage::work(cx, &site(row_index, at), 1)?;
                 if all[earlier].declaration != row.declaration {
                     break;
                 }
@@ -351,7 +347,7 @@ pub(super) fn validate(
                     at,
                     &row.declaration,
                     row_index,
-                    meter,
+                    cx,
                 ));
             }
         }
@@ -364,12 +360,12 @@ pub(super) fn validate(
                     at,
                     &row.declaration,
                     row_index,
-                    meter,
+                    cx,
                 ));
             }
             Err(position) => {
                 if seen.is_empty() {
-                    seen = stage_storage::vec(meter, &site(row_index, at), capacity)?;
+                    seen = stage_storage::scratch_vec(cx, &site(row_index, at), capacity)?;
                 }
                 seen.insert(position, key);
             }
@@ -382,7 +378,7 @@ pub(super) fn validate(
             .as_ref()
             .is_some_and(|previous| previous > &ordered)
         {
-            return Err(invalid(at, &row.declaration, row_index, meter));
+            return Err(invalid(at, &row.declaration, row_index, cx));
         }
         previous = Some(ordered);
         // One declaration has one name: a row of a declaration already seen
@@ -392,16 +388,17 @@ pub(super) fn validate(
             Ok(found) => {
                 let first = declarations[found].1;
                 if all[first].name != row.name || all[first].qualified_name != row.qualified_name {
-                    return Err(invalid(at.key("name"), &row.declaration, row_index, meter));
+                    return Err(invalid(at.key("name"), &row.declaration, row_index, cx));
                 }
                 first
             }
             Err(slot) => {
                 if declarations.is_empty() {
-                    declarations = stage_storage::vec(meter, &site(row_index, at), capacity)?;
-                    row_declaration = stage_storage::vec(meter, &site(row_index, at), capacity)?;
-                    row_name = stage_storage::vec(meter, &site(row_index, at), capacity)?;
-                    row_node = stage_storage::vec(meter, &site(row_index, at), capacity)?;
+                    declarations = stage_storage::scratch_vec(cx, &site(row_index, at), capacity)?;
+                    row_declaration =
+                        stage_storage::scratch_vec(cx, &site(row_index, at), capacity)?;
+                    row_name = stage_storage::scratch_vec(cx, &site(row_index, at), capacity)?;
+                    row_node = stage_storage::scratch_vec(cx, &site(row_index, at), capacity)?;
                 }
                 declarations.insert(slot, (key, row_index));
                 row_index
@@ -416,7 +413,7 @@ pub(super) fn validate(
                     // The refusal names both rows: the later one is its locus
                     // and the earlier one the package-document position.
                     return Err(stage_storage::refuse(
-                        meter,
+                        cx,
                         &site(row_index, at),
                         Refusal::new(Code::AmbiguousDeclaration, at.key("qualified_name"))
                             .because(Cause::AmbiguousName)
@@ -428,7 +425,7 @@ pub(super) fn validate(
             }
             Err(slot) => {
                 if names.is_empty() {
-                    names = stage_storage::vec(meter, &site(row_index, at), capacity)?;
+                    names = stage_storage::scratch_vec(cx, &site(row_index, at), capacity)?;
                 }
                 names.insert(slot, (path, row_index));
                 row_index
@@ -445,20 +442,20 @@ pub(super) fn validate(
             continue;
         }
         for occurrence in &node.occurrences {
-            stage_storage::work(meter, &site(position, root()), 1)?;
+            stage_storage::work(cx, &site(position, root()), 1)?;
             if is_named_role(&occurrence.role)
                 && seen.binary_search(&(&node.node_id, occurrence)).is_err()
             {
                 return Err(stage_storage::refuse(
-                    meter,
+                    cx,
                     &site(position, root()),
                     Refusal::new(Code::InvalidPackage, root()).because(Cause::InvalidValue),
                 ));
             }
         }
     }
-    let own = own_nodes(all, &row_node, &row_declaration, &row_name, meter)?;
-    one_namespace(all, temporal.unwrap_or_default(), meter)?;
+    let own = own_nodes(all, &row_node, &row_declaration, &row_name, cx)?;
+    one_namespace(all, temporal.unwrap_or_default(), cx)?;
     Ok(own)
 }
 
@@ -475,14 +472,15 @@ pub(super) fn body_wrappers(
     kinds: &[CheckedNodeKind],
     terms: &[Option<CheckedTerm>],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter,
-) -> Result<Vec<usize>, ValidationFailure> {
+    cx: &mut ReadContext,
+) -> Result<stage_storage::ScratchVec<usize>, ValidationFailure> {
     let hyper = CheckedNodeKind::Claim(ClaimForm::Hyperproperty);
     let count = kinds.iter().filter(|kind| **kind == hyper).count();
     if count == 0 {
-        return Ok(Vec::new());
+        return Ok(stage_storage::ScratchVec::default());
     }
-    let mut wrappers: Vec<usize> = stage_storage::vec(meter, &site(0, root()), count)?;
+    let mut wrappers: stage_storage::ScratchVec<usize> =
+        stage_storage::scratch_vec(cx, &site(0, root()), count)?;
     for (position, kind) in kinds.iter().enumerate() {
         if *kind != hyper {
             continue;
@@ -526,7 +524,7 @@ fn declaration_key(row: &ClaimNameRow) -> DeclarationKey<'_> {
 /// declaration set (the declaration keys of its rows) is strictly contained in
 /// that of every other node the name's rows name (FR-322 "Rows of one
 /// declaration"). A name without one is ambiguous at its last row, naming its
-/// first and last rows. The rows are paid for once to build the node sets, once
+/// first and last rows. The rows are reserved once to build the node sets, once
 /// to group them by name, and each set element compared is one visit.
 #[implements("FR-038-AC-662")]
 #[implements("FR-371-AC-6")]
@@ -535,28 +533,26 @@ fn own_nodes(
     row_node: &[usize],
     row_declaration: &[usize],
     row_name: &[usize],
-    meter: &mut WorkMeter,
-) -> Result<Vec<bool>, ValidationFailure> {
+    cx: &mut ReadContext,
+) -> Result<stage_storage::ScratchVec<bool>, ValidationFailure> {
     if rows.is_empty() {
-        return Ok(Vec::new());
+        return Ok(stage_storage::ScratchVec::default());
     }
     let count = rows.len();
     // (node, declaration) pairs, sorted: each node's set is a contiguous run.
-    let mut sets: Vec<(usize, usize)> = stage_storage::vec(meter, &site(0, root()), count)?;
+    let mut sets: stage_storage::ScratchVec<(usize, usize)> =
+        stage_storage::scratch_vec(cx, &site(0, root()), count)?;
     for (row_index, (node, declaration)) in row_node.iter().zip(row_declaration).enumerate() {
-        super::observe_allocation_class("claim_own_extract", || {
-            stage_storage::work(meter, &site(row_index, root().index(row_index)), 1)
-        })?;
+        stage_storage::work(cx, &site(row_index, root().index(row_index)), 1)?;
         sets.push((*node, *declaration));
     }
     sets.sort_unstable();
     sets.dedup();
     // Rows by the first row of their name, in row order within a name.
-    let mut grouped: Vec<(usize, usize)> = stage_storage::vec(meter, &site(0, root()), count)?;
+    let mut grouped: stage_storage::ScratchVec<(usize, usize)> =
+        stage_storage::scratch_vec(cx, &site(0, root()), count)?;
     for (row_index, name) in row_name.iter().enumerate() {
-        super::observe_allocation_class("claim_own_extract", || {
-            stage_storage::work(meter, &site(row_index, root().index(row_index)), 1)
-        })?;
+        stage_storage::work(cx, &site(row_index, root().index(row_index)), 1)?;
         grouped.push((*name, row_index));
     }
     grouped.sort_unstable();
@@ -565,11 +561,10 @@ fn own_nodes(
         let end = sets.partition_point(|(held, _)| *held <= node);
         &sets[start..end]
     };
-    let mut nodes: Vec<usize> = stage_storage::vec(meter, &site(0, root()), count)?;
-    let mut own_rows = stage_storage::vec(meter, &site(0, root()), count)?;
-    super::observe_allocation_class("claim_use_eligibility", || {
-        stage_storage::work(meter, &site(0, root()), count as u64)
-    })?;
+    let mut nodes: stage_storage::ScratchVec<usize> =
+        stage_storage::scratch_vec(cx, &site(0, root()), count)?;
+    let mut own_rows = stage_storage::scratch_vec(cx, &site(0, root()), count)?;
+    stage_storage::work(cx, &site(0, root()), count as u64)?;
     own_rows.resize(count, false);
     let mut at = 0;
     while at < grouped.len() {
@@ -597,13 +592,11 @@ fn own_nodes(
                     let mut nested = true;
                     for node in nodes.iter().filter(|node| **node != own) {
                         let outer = set_of(*node);
-                        super::observe_allocation_class("claim_own_subset", || {
-                            stage_storage::work(
-                                meter,
-                                &site(name, root().index(name)),
-                                (inner.len() + outer.len()) as u64,
-                            )
-                        })?;
+                        stage_storage::work(
+                            cx,
+                            &site(name, root().index(name)),
+                            (inner.len() + outer.len()) as u64,
+                        )?;
                         if !inner.iter().all(|(_, key)| {
                             outer.binary_search_by(|(_, held)| held.cmp(key)).is_ok()
                         }) {
@@ -619,7 +612,7 @@ fn own_nodes(
                 let last = grouped[end - 1].1;
                 let at_last = root().index(last);
                 return Err(stage_storage::refuse(
-                    meter,
+                    cx,
                     &site(last, at_last.key("qualified_name")),
                     Refusal::new(Code::AmbiguousDeclaration, at_last.key("qualified_name"))
                         .because(Cause::AmbiguousName)
@@ -629,9 +622,7 @@ fn own_nodes(
             }
         }
         for (_, row) in &grouped[at..end] {
-            super::observe_allocation_class("claim_use_eligibility", || {
-                stage_storage::work(meter, &site(*row, root().index(*row)), 1)
-            })?;
+            stage_storage::work(cx, &site(*row, root().index(*row)), 1)?;
             own_rows[*row] = Some(row_node[*row]) == selected;
         }
         at = end;
@@ -648,9 +639,9 @@ pub(super) fn validate_refinement_names(
     kinds: &[CheckedNodeKind],
     terms: &[Option<CheckedTerm>],
     nodes: &[RawSemanticNodeV2],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    let mut taken: Vec<(&str, usize)> = Vec::new();
+    let mut taken: stage_storage::ScratchVec<(&str, usize)> = stage_storage::ScratchVec::default();
     for (position, kind) in kinds.iter().enumerate() {
         if *kind != CheckedNodeKind::Relation(RelationForm::Refinement) {
             continue;
@@ -677,7 +668,7 @@ pub(super) fn validate_refinement_names(
             Ok(found) => {
                 let earlier = taken[found].1;
                 return Err(stage_storage::refuse(
-                    meter,
+                    cx,
                     &refinement_site(),
                     Refusal::new(Code::AmbiguousDeclaration, at)
                         .because(Cause::AmbiguousName)
@@ -694,7 +685,7 @@ pub(super) fn validate_refinement_names(
             }
             Err(slot) => {
                 if taken.is_empty() {
-                    taken = stage_storage::vec(meter, &refinement_site(), kinds.len())?;
+                    taken = stage_storage::scratch_vec(cx, &refinement_site(), kinds.len())?;
                 }
                 taken.insert(slot, (name, position));
             }
@@ -711,13 +702,13 @@ pub(super) fn validate_refinement_names(
 fn one_namespace(
     rows: &[ClaimNameRow],
     temporal: &[TemporalClauseName],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     if rows.is_empty() || temporal.is_empty() {
         return Ok(());
     }
-    let mut taken: Vec<(&str, usize)> =
-        stage_storage::vec(meter, &site(0, root()), temporal.len())?;
+    let mut taken: stage_storage::ScratchVec<(&str, usize)> =
+        stage_storage::scratch_vec(cx, &site(0, root()), temporal.len())?;
     for (temporal_index, row) in temporal.iter().enumerate() {
         let name: &str = &row.name;
         if let Err(position) = taken.binary_search_by(|(earlier, _)| (*earlier).cmp(name)) {
@@ -726,12 +717,12 @@ fn one_namespace(
     }
     for (row_index, row) in rows.iter().enumerate() {
         let at = root().index(row_index);
-        stage_storage::work(meter, &site(row_index, at.key("name")), 1)?;
+        stage_storage::work(cx, &site(row_index, at.key("name")), 1)?;
         let name: &str = &row.name;
         if let Ok(found) = taken.binary_search_by(|(earlier, _)| (*earlier).cmp(name)) {
             let first = taken[found].1;
             return Err(stage_storage::refuse(
-                meter,
+                cx,
                 &site(row_index, at.key("name")),
                 Refusal::new(Code::AmbiguousDeclaration, at.key("name"))
                     .because(Cause::AmbiguousName)

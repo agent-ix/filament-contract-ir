@@ -234,9 +234,9 @@ fn native_join_budget_public_boundary_is_cycle_free_and_mandatory() {
     .expect("public API syntax");
     for name in [
         "NativeJoinBudget",
-        "NativeJoinCharge",
-        "NativeJoinChargeKind",
-        "NativeJoinDeniedCharge",
+        "NativeJoinLocus",
+        "NativeJoinLocusSource",
+        "NativeJoinVisitDenial",
     ] {
         assert!(
             public_api.items.iter().any(|item| matches!(item,
@@ -723,8 +723,7 @@ fn type_is(ty: &syn::Type, name: &str) -> bool {
 }
 
 /// The budget-plumbing callback shapes, allowed by exact shape: a scoped thunk
-/// `FnOnce() -> R`, a budget observer `fn(NativeBudgetEvent)`, and a position
-/// accessor `Fn(usize) -> &CheckedNodeId`. Every other callback is flagged.
+/// `FnOnce() -> R` and a position accessor `Fn(usize) -> &CheckedNodeId`. Every other callback is flagged.
 /// The thunk's result must be an unbounded generic parameter of the function
 /// itself (`unbounded`).
 fn plumbing_callback(
@@ -739,9 +738,6 @@ fn plumbing_callback(
             && unbounded.contains(&path.path.segments[0].ident.to_string())));
     match (name, inputs) {
         (Some("FnOnce"), []) => generic_result,
-        (None, [event]) => {
-            type_is(event, "NativeBudgetEvent") && matches!(output, syn::ReturnType::Default)
-        }
         (Some("Fn"), [position]) => {
             type_is(position, "usize")
                 && matches!(output, syn::ReturnType::Type(_, ty)

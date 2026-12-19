@@ -737,10 +737,7 @@ fn fspec_hybrid_package_keeps_nonhybrid_open_timed_profile_refusal() {
     };
     assert_eq!(
         (refusal.code, refusal.cause),
-        (
-            Code::InvalidPackage,
-            Some(Cause::OperationMemberMismatch)
-        ),
+        (Code::InvalidPackage, Some(Cause::OperationMemberMismatch)),
         "{refusal:?}"
     );
     assert_locus(&refusal, formula, "/body");

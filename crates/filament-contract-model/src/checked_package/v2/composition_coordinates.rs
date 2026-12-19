@@ -21,7 +21,7 @@
 use super::declaration_region::SourceEntries;
 use super::native_join_budget::PackageReadStage;
 use super::stage_storage::{self, Path, Refusal, Site};
-use super::{CheckedNodeId, CheckedOccurrenceRole, WorkMeter};
+use super::{CheckedNodeId, CheckedOccurrenceRole, ReadContext};
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
     CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedSourceMapEntry, CheckedSourceRef,
@@ -32,9 +32,9 @@ fn site(at: Path<'static>) -> Site<'static> {
     Site::new(PackageReadStage::Graph, 0, "composition_coordinates", at)
 }
 
-fn refuse(at: Path<'static>, id: &CheckedNodeId, meter: &mut WorkMeter) -> ValidationFailure {
+fn refuse(at: Path<'static>, id: &CheckedNodeId, cx: &mut ReadContext) -> ValidationFailure {
     stage_storage::refuse(
-        meter,
+        cx,
         &site(at),
         Refusal::new(CheckedPackageRefusalCode::InvalidPackage, at)
             .because(CheckedPackageRefusalCause::InvalidValue)
@@ -63,9 +63,9 @@ struct Accepted {
 }
 
 impl Accepted {
-    fn new(candidates: usize, meter: &mut WorkMeter) -> Result<Self, ValidationFailure> {
+    fn new(candidates: usize, cx: &mut ReadContext) -> Result<Self, ValidationFailure> {
         let mut tree: Vec<u32> =
-            stage_storage::vec(meter, &site(Path::root().key("source_map")), candidates + 1)?;
+            stage_storage::vec(cx, &site(Path::root().key("source_map")), candidates + 1)?;
         tree.resize(candidates + 1, 0);
         let steps = u64::from(usize::BITS - candidates.leading_zeros()) + 1;
         Ok(Self {
@@ -130,12 +130,12 @@ pub(super) fn validate(
     id: &CheckedNodeId,
     members: usize,
     sources: &SourceEntries<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let root = Path::root().key("source_map");
     let run = sources.of_node(id);
     // The node's entries in `source_map` order.
-    let mut order: Vec<usize> = stage_storage::vec(meter, &site(root), run.len())?;
+    let mut order: Vec<usize> = stage_storage::vec(cx, &site(root), run.len())?;
     order.extend(run.iter().map(|(_, position)| *position));
     order.sort_unstable();
     let declaration = run
@@ -153,7 +153,7 @@ pub(super) fn validate(
             && usize::try_from(entry.ordinal).is_ok_and(|ordinal| ordinal < members)
     };
     // The member entries holding one region, by source then interval.
-    let mut candidates: Vec<Candidate<'_>> = stage_storage::vec(meter, &site(root), run.len())?;
+    let mut candidates: Vec<Candidate<'_>> = stage_storage::vec(cx, &site(root), run.len())?;
     for (_, position) in run {
         let entry = sources.at(*position);
         if let (true, [region]) = (is_member(entry), entry.regions.as_slice()) {
@@ -161,14 +161,14 @@ pub(super) fn validate(
         }
     }
     candidates.sort_unstable();
-    let mut accepted = Accepted::new(candidates.len(), meter)?;
+    let mut accepted = Accepted::new(candidates.len(), cx)?;
     let mut passed = 0_usize;
     for position in order {
         let at = root.index(position);
-        stage_storage::work(meter, &site(at), 1)?;
+        stage_storage::work(cx, &site(at), 1)?;
         let entry = sources.at(position);
         let [region] = entry.regions.as_slice() else {
-            return Err(refuse(at, id, meter));
+            return Err(refuse(at, id, cx));
         };
         match (&entry.role, entry.ordinal) {
             (CheckedOccurrenceRole::Declaration, 0) => {}
@@ -176,11 +176,11 @@ pub(super) fn validate(
                 // Without the declaration region the source and the interval
                 // cannot be judged; the missing declaration is refused below.
                 if declaration.is_some_and(|declaration| !strictly_inside(region, declaration)) {
-                    return Err(refuse(at, id, meter));
+                    return Err(refuse(at, id, cx));
                 }
                 // One search, two prefix sums and two selections, then one
                 // insertion, each walking at most `steps` cells.
-                stage_storage::work(meter, &site(at), 6 * accepted.steps)?;
+                stage_storage::work(cx, &site(at), 6 * accepted.steps)?;
                 let key = (&region.source, region.start, region.end, position);
                 let rank = candidates.binary_search(&key).unwrap_or_else(|slot| slot) + 1;
                 let (below, above) = accepted.neighbours(rank);
@@ -193,18 +193,18 @@ pub(super) fn validate(
                     source == &region.source && start < region.end
                 });
                 if touches_below || touches_above {
-                    return Err(refuse(at, id, meter));
+                    return Err(refuse(at, id, cx));
                 }
                 accepted.insert(rank);
             }
-            _ => return Err(refuse(at, id, meter)),
+            _ => return Err(refuse(at, id, cx)),
         }
         passed += 1;
     }
     // Every entry is one of the declaration and member keys, once each, so a
     // short count is a missing required occurrence.
     if passed != members + 1 || declaration.is_none() {
-        return Err(refuse(root, id, meter));
+        return Err(refuse(root, id, cx));
     }
     Ok(())
 }
@@ -214,9 +214,10 @@ mod tests {
     use super::super::native_join_budget::NativeJoinBudget;
     use super::super::test_support::{id, node_id};
     use super::*;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::shared::CheckedSourceMapEntry;
     use ix_trace_rs::trace;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     const MEMBERS: usize = 64;
 
@@ -249,52 +250,62 @@ mod tests {
         work_limit: u64,
         storage_limit: u64,
     ) -> (Result<(), ValidationFailure>, NativeJoinBudget) {
-        let mut index = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut index = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let table = SourceEntries::build(
             entries,
             true,
             &Site::new(PackageReadStage::Graph, 0, "test", Path::root()),
-            &mut WorkMeter::over(&mut index),
+            &mut ReadContext::over(&mut index),
         )
         .expect("index");
-        let mut budget =
-            NativeJoinBudget::new(work_limit, 0).with_read_storage_limit(storage_limit);
+        let mut budget = NativeJoinBudget::new(work_limit, storage_limit);
         let result = validate(
             &node_id('a'),
             members,
             &table,
-            &mut WorkMeter::over(&mut budget),
+            &mut ReadContext::over(&mut budget),
         );
         (result, budget)
     }
 
-    /// The tables the check holds, from their element sizes: the entry
-    /// positions, the member candidates and the Fenwick tree of ranks.
-    fn expected_storage(entries: usize, candidates: usize) -> u64 {
-        (entries * size_of::<usize>()
-            + entries * size_of::<(&CheckedSourceRef, u64, u64, usize)>()
-            + (candidates + 1) * size_of::<u32>()) as u64
-    }
-
     #[trace("TC-474", "FR-038-AC-611")]
     #[test]
-    fn descending_member_entries_are_charged_exactly_and_refuse_when_one_short() {
+    fn descending_member_entries_reserve_live_storage_and_stop_when_short() {
         let entries = descending(None);
         // 1 declaration + 64 members; every member is a candidate.
-        let storage = expected_storage(entries.len(), MEMBERS);
         // One unit per entry, plus per member one search, two prefix sums, two
         // selections and one insertion of at most `log2(n) + 2` cells each.
         let steps = u64::from(MEMBERS.ilog2()) + 2;
         let work = entries.len() as u64 + MEMBERS as u64 * 6 * steps;
-        let (result, budget) = run(&entries, MEMBERS, u64::MAX, storage);
+        let (result, budget) = run(&entries, MEMBERS, u64::MAX, u64::MAX);
         result.expect("a package whose members descend is valid");
-        assert_eq!(budget.read_storage_consumed(), storage);
-        assert_eq!(budget.consumed().work, work);
-        // One byte of storage short is refused; so is one unit of work.
-        let (short_storage, _) = run(&entries, MEMBERS, u64::MAX, storage - 1);
-        assert!(matches!(short_storage, Err(ValidationFailure::Budget(_))));
-        let (short_work, _) = run(&entries, MEMBERS, work - 1, storage);
-        assert!(matches!(short_work, Err(ValidationFailure::Budget(_))));
+        assert_eq!(budget.visits(), work);
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0, "the check's tables are scratch");
+        let needed = smallest_unstopped(|limit| {
+            run(&entries, MEMBERS, u64::MAX, limit)
+                .0
+                .as_ref()
+                .is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0);
+        run(&entries, MEMBERS, u64::MAX, needed)
+            .0
+            .expect("the smallest sufficient bound admits");
+        // One byte of storage short stops the check; so does one visit.
+        let (short_storage, budget) = run(&entries, MEMBERS, u64::MAX, needed - 1);
+        assert!(
+            short_storage.as_ref().is_err_and(is_storage_failure),
+            "{short_storage:?}"
+        );
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0);
+        let (short_work, budget) = run(&entries, MEMBERS, work - 1, u64::MAX);
+        assert!(matches!(short_work, Err(ValidationFailure::Incomplete(_))));
+        assert!(budget.visit_denial().is_some());
+        assert!(budget.visits() < work);
     }
 
     #[trace("TC-474", "FR-038-AC-611")]

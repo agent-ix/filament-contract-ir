@@ -112,7 +112,7 @@ impl PositionIndex {
     /// before examining the corresponding row. The returned handle is the
     /// first row with an equal identity, making independently built equal
     /// probes intern to one handle. The callback receives the borrowed row ID,
-    /// avoiding a second row lookup and allowing caller-owned funding.
+    /// avoiding a second row lookup and allowing caller-owned bounding.
     #[implements("FR-038-AC-684")]
     pub(in crate::checked_package) fn handle_using<'a, E>(
         &self,
@@ -142,7 +142,7 @@ impl PositionIndex {
         Ok(found)
     }
 
-    /// A fallible lookup over this already-paid immutable position table.
+    /// A fallible lookup over this already-reserved immutable position table.
     /// The caller charges every comparison before inspecting a row key.
     #[implements("FR-038-AC-664")]
     pub(super) fn find_using<E>(
@@ -352,8 +352,8 @@ pub(in crate::checked_package) fn source_index(
 #[cfg(test)]
 mod identity_handle_tests {
     use super::{
-        AtomicOrdering, AtomicU64, HandleNamespaceExhausted, NodeHandle, NodeIdMap, PositionIndex,
-        reserve_handle_range,
+        reserve_handle_range, AtomicOrdering, AtomicU64, HandleNamespaceExhausted, NodeHandle,
+        NodeIdMap, PositionIndex,
     };
     use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment};
     use ix_trace_rs::trace;
@@ -416,11 +416,11 @@ mod identity_handle_tests {
         let independently_built = independent_id(probe);
         let handle = package
             .find_handle_using(|candidate| Ok::<_, Infallible>(candidate.cmp(probe)))
-            .expect("funded comparison succeeds")
+            .expect("admitted comparison succeeds")
             .expect("existing identity returns a handle");
         let equal = package
             .find_handle_using(|candidate| Ok::<_, Infallible>(candidate.cmp(&independently_built)))
-            .expect("funded comparison succeeds")
+            .expect("admitted comparison succeeds")
             .expect("independently built equal identity returns a handle");
         let distinct_probe = package
             .node_ids_ascending()
@@ -428,7 +428,7 @@ mod identity_handle_tests {
             .expect("a distinct fixture identity");
         let distinct = package
             .find_handle_using(|candidate| Ok::<_, Infallible>(candidate.cmp(distinct_probe)))
-            .expect("funded comparison succeeds")
+            .expect("admitted comparison succeeds")
             .expect("distinct identity returns a handle");
         let missing = CheckedNodeId {
             package: Arc::clone(&probe.package),
@@ -437,7 +437,7 @@ mod identity_handle_tests {
         };
         let absent = package
             .find_handle_using(|candidate| Ok::<_, Infallible>(candidate.cmp(&missing)))
-            .expect("funded comparison succeeds");
+            .expect("admitted comparison succeeds");
 
         assert_eq!(
             handle.0,
@@ -448,11 +448,11 @@ mod identity_handle_tests {
         assert_eq!(absent, None);
     }
 
-    /// One successful funded comparison followed by denial proves that a later
+    /// One successful bounded comparison followed by denial proves that a later
     /// denied charge does not invoke the borrowed structural comparator.
     #[trace("TC-498", "FR-038-AC-684")]
     #[test]
-    fn denied_funding_precedes_each_borrowed_comparison() {
+    fn a_denial_precedes_each_borrowed_comparison() {
         let package = crate::checked_package::v2::composite_operands::tests::package();
         let probe = package
             .node_ids_ascending()

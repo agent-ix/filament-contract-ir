@@ -163,7 +163,7 @@ The hyper clause's name rows are the `claim_names` rows of its `hyperproperty`
 node, one per `claim` occurrence, and the one-namespace rule below holds
 whatever the regions of two such rows.
 
-The reader SHALL charge the finite reader budget one validation visit for each
+The reader SHALL count against the finite visit limit one validation visit for each
 row in the closed-schema check, one for each occurrence it compares while
 joining a row to its node, one for each occurrence the coverage walk inspects,
 one for each source-map region the declaration-region check compares, two for
@@ -192,12 +192,12 @@ never a row on a conjunction node that also names the declaration. The
 canonical writer SHALL accept optional borrowed rows, emit them in the supplied order and omit the member for
 `None`. A package read, written and read again SHALL preserve every row.
 
-The own-node tariff is measured at its actual resolver charges: two extraction
+The own-node visit count is two extraction
 visits per row and one visit per compared declaration-set element. Retaining
-per-row consuming-root eligibility is separately paid under FR-038-AC-662;
+per-row consuming-root eligibility is separately counted under FR-038-AC-662;
 subsequent consuming validation and other reader stages are not part of this
-tariff. Passive owner-class observations may verify these charges without
-subtracting whole-reader totals or changing the caller's budget.
+count. Passive owner-class observations may verify these visits without
+subtracting whole-reader totals or changing the caller's context.
 
 ## Acceptance Criteria
 
@@ -208,7 +208,7 @@ subtracting whole-reader totals or changing the caller's budget.
 | FR-371-AC-3 | A row whose `declaration` names no node or a `temporal_clause` node refuses `invalid-value` at `/claim_names/{i}/declaration`; an `occurrence` the node lacks refuses at `/claim_names/{i}/occurrence`; a `qualified_name` whose last segment is not `name` refuses at `/claim_names/{i}/qualified_name`; a refinement row whose `name` differs from the body `name` refuses at `/claim_names/{i}/name`. | Test (TC-477; FSpec FR-322-AC-458) |
 | FR-371-AC-4 | Two rows of distinct declarations (different `declaration_region`) with one `qualified_name` refuse `ambiguous_declaration`/`ambiguous-name` at the later row's `qualified_name` and name the earlier row's `qualified_name` as the document position; a repeated key refuses `conflicting-definition` at the later row; a row out of order refuses `invalid-value` at the later row; the repeated key wins over the equal name within one row pair. | Test (TC-477; FSpec FR-322-AC-458) |
 | FR-371-AC-5 | A claim-bearing node occurrence with no row, and a package holding such a node with no member, each refuse `invalid-value` at `/claim_names`; a row defect wins over missing coverage. | Test (TC-477; FSpec FR-322-AC-458) |
-| FR-371-AC-6 | The reader charges six kinds of work: one validation visit per row for the closed-schema check, one visit per occurrence compared for the row join, one per occurrence inspected for the coverage walk, one per row for the one-namespace check, one per source-map region compared for the declaration-region check, and two per row and one per declaration-set element compared for the own-node check; the smallest work limit that decides a package differs by exactly these counts between packages refused at different rows. | Test (TC-477; FSpec FR-322-AC-458, FR-322-AC-459, FR-322-AC-460) |
+| FR-371-AC-6 | The reader counts six kinds of visit: one validation visit per row for the closed-schema check, one visit per occurrence compared for the row join, one per occurrence inspected for the coverage walk, one per row for the one-namespace check, one per source-map region compared for the declaration-region check, and two per row and one per declaration-set element compared for the own-node check; the smallest work limit that decides a package differs by exactly these counts between packages refused at different rows. | Test (TC-477; FSpec FR-322-AC-458, FR-322-AC-459, FR-322-AC-460) |
 | FR-371-AC-7 | A `claim_names` row renamed to the `name` of a `temporal_clause_names` row, with `qualified_name` `[name]` or `["Scope", name]`, refuses `ambiguous_declaration`/`ambiguous-name` at `/claim_names/{i}/name` and names `/temporal_clause_names/{j}/name`; with distinct names the package admits, the claim name resolves by `claim_name_for_path` and the clause name resolves to its `temporal_clause_names` row. | Test (TC-477; FSpec FR-322-AC-459) |
 | FR-371-AC-8 | A refinement body without `name` refuses as a body-schema error at the body, and a `name` that is not text, is empty, or is not an identifier refuses as a body-schema error at `body/name`; the body `name` survives write and re-read; two refinement nodes of one package with an equal `name` refuse `ambiguous_declaration`/`ambiguous-name` at the later node's `/semantic_graph/nodes/{n}/body/name` and name the earlier node's `body/name`. | Test (TC-477; FSpec FR-322-AC-200) |
 | FR-371-AC-9 | A name row of either table carries `declaration_region`: a region wider than the name token admits, is exposed beside the name, survives write and re-read and moves no node; a row without it refuses `malformed_wire` at the row `/{table}/{i}`, and a row with a region that is not a source region refuses `malformed_wire` at `/{table}/{i}/declaration_region`; a region under another source, or not containing the occurrence's `source_map` region, refuses `invalid-value` at that member after the occurrence join and before the repeated-key check; an occurrence with no `source_map` entry is left to the source-map check. | Test (TC-477; FSpec FR-322-AC-460, FR-322-AC-461) |

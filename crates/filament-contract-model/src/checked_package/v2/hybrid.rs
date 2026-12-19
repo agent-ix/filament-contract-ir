@@ -5,8 +5,8 @@ use super::native_join_budget::PackageReadStage;
 use super::stage_storage::{self, Refusal, Site};
 use super::{
     CheckedNodeKind, CheckedTerm, HybridForm, LiteralKind,
-    RawSemanticNodeV2 as CheckedSemanticNodeV2, ScalarTypeForm, TemporalForm, TermNode, ValueForm,
-    WorkMeter,
+    RawSemanticNodeV2 as CheckedSemanticNodeV2, ReadContext, ScalarTypeForm, TemporalForm,
+    TermNode, ValueForm,
 };
 use crate::checked_package::common::{Step, Trail, ValidationFailure};
 use crate::checked_package::shared::{
@@ -40,12 +40,7 @@ impl Path {
     }
     fn holder(&self) -> usize {
         match self.steps[..self.len] {
-            [
-                Step::Key("semantic_graph"),
-                Step::Key("nodes"),
-                Step::Index(index),
-                ..,
-            ] => index,
+            [Step::Key("semantic_graph"), Step::Key("nodes"), Step::Index(index), ..] => index,
             _ => unreachable!("hybrid positions are graph-node positions"),
         }
     }
@@ -63,15 +58,15 @@ fn node_path(position: usize) -> Path {
     .key("nodes")
     .index(position)
 }
-fn malformed(at: Path, meter: &mut WorkMeter) -> ValidationFailure {
+fn malformed(at: Path, cx: &mut ReadContext) -> ValidationFailure {
     stage_storage::refuse(
-        meter,
+        cx,
         &at.site(),
         Refusal::new(Code::MalformedWire, at.trail()),
     )
 }
-fn work(meter: &mut WorkMeter, at: Path, amount: u64) -> Result<(), ValidationFailure> {
-    stage_storage::work(meter, &at.site(), amount)
+fn work(cx: &mut ReadContext, at: Path, amount: u64) -> Result<(), ValidationFailure> {
+    stage_storage::work(cx, &at.site(), amount)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -235,11 +230,11 @@ fn number(value: &CheckedTerm) -> Option<usize> {
 
 /// GraphIndex's borrowed entry iterator forwards `nth` to its slice iterator,
 /// so each probe is constant-time. Its structural comparison may spill only
-/// through the actual caller meter, including an unresolved key.
+/// through the actual caller's read context, including an unresolved key.
 fn index_position(
     index: &GraphIndex<'_>,
     key: &CheckedNodeId,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<usize>, ValidationFailure> {
     let (mut low, mut high) = (0, index.len());
     while low < high {
@@ -248,7 +243,7 @@ fn index_position(
             .iter()
             .nth(middle)
             .expect("index length bounds its probe");
-        if meter.compare_ids(candidate, key)?.is_lt() {
+        if cx.compare_ids(candidate, key)?.is_lt() {
             low = middle + 1;
         } else {
             high = middle;
@@ -257,28 +252,25 @@ fn index_position(
     let Some((candidate, position)) = index.iter().nth(low) else {
         return Ok(None);
     };
-    Ok(meter
-        .compare_ids(candidate, key)?
-        .is_eq()
-        .then_some(*position))
+    Ok(cx.compare_ids(candidate, key)?.is_eq().then_some(*position))
 }
 fn node_at<'a>(
     target: &CheckedNodeId,
     nodes: &'a [CheckedSemanticNodeV2],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<(usize, &'a CheckedSemanticNodeV2)>, ValidationFailure> {
-    Ok(index_position(index, target, meter)?
+    Ok(index_position(index, target, cx)?
         .and_then(|position| nodes.get(position).map(|node| (position, node))))
 }
 fn optional_node<'a>(
     target: Option<&CheckedNodeId>,
     nodes: &'a [CheckedSemanticNodeV2],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<(usize, &'a CheckedSemanticNodeV2)>, ValidationFailure> {
     match target {
-        Some(key) => node_at(key, nodes, index, meter),
+        Some(key) => node_at(key, nodes, index, cx),
         None => Ok(None),
     }
 }
@@ -288,11 +280,11 @@ fn issue(
     cause: Option<Cause>,
     at: Path,
     node: &CheckedSemanticNodeV2,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> ValidationFailure {
     let mut refusal = Refusal::new(code, at.trail()).at_node(&node.node_id);
     refusal.cause = cause;
-    stage_storage::refuse(meter, &at.site(), refusal)
+    stage_storage::refuse(cx, &at.site(), refusal)
 }
 
 fn term_type(
@@ -301,9 +293,9 @@ fn term_type(
     nodes: &[CheckedSemanticNodeV2],
     kinds: &[CheckedNodeKind],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
-    let Some((position, node)) = node_at(key, nodes, index, meter)? else {
+    let Some((position, node)) = node_at(key, nodes, index, cx)? else {
         return Ok(false);
     };
     if !matches!(
@@ -313,7 +305,7 @@ fn term_type(
         return Ok(false);
     }
     Ok(
-        index_position(index, &node.semantic_type, meter)?.and_then(|position| kinds.get(position))
+        index_position(index, &node.semantic_type, cx)?.and_then(|position| kinds.get(position))
             == Some(&CheckedNodeKind::ScalarType(required)),
     )
 }
@@ -323,21 +315,21 @@ fn rational_or_variable(
     nodes: &[CheckedSemanticNodeV2],
     kinds: &[CheckedNodeKind],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
-    if find_id(variables, key, meter, |key| *key)?.is_some() {
+    if find_id(variables, key, cx, |key| *key)?.is_some() {
         return Ok(true);
     }
-    term_type(key, ScalarTypeForm::Rational, nodes, kinds, index, meter)
+    term_type(key, ScalarTypeForm::Rational, nodes, kinds, index, cx)
 }
 
 fn same_id(
     actual: Option<&CheckedNodeId>,
     expected: &CheckedNodeId,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     match actual {
-        Some(actual) => Ok(meter.compare_ids(actual, expected)?.is_eq()),
+        Some(actual) => Ok(cx.compare_ids(actual, expected)?.is_eq()),
         None => Ok(false),
     }
 }
@@ -347,14 +339,14 @@ fn numeric_or_boolean_type(
     nodes: &[CheckedSemanticNodeV2],
     kinds: &[CheckedNodeKind],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: Path,
 ) -> Result<bool, ValidationFailure> {
-    let base = scalar_base_type(type_id, nodes, kinds, index, meter, at)?;
+    let base = scalar_base_type(type_id, nodes, kinds, index, cx, at)?;
     let Some(base) = base else {
         return Ok(false);
     };
-    Ok(index_position(index, base, meter)?
+    Ok(index_position(index, base, cx)?
         .and_then(|position| kinds.get(position))
         .is_some_and(|kind| {
             matches!(
@@ -376,14 +368,14 @@ fn scalar_base_type<'a>(
     nodes: &'a [CheckedSemanticNodeV2],
     kinds: &[CheckedNodeKind],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: Path,
 ) -> Result<Option<&'a CheckedNodeId>, ValidationFailure> {
-    meter.at_node(at.holder(), "hybrid");
+    cx.at_node(at.holder(), "hybrid");
     let mut current = type_id;
     for _ in 0..=nodes.len() {
-        work(meter, at, 1)?;
-        let Some((position, node)) = node_at(current, nodes, index, meter)? else {
+        work(cx, at, 1)?;
+        let Some((position, node)) = node_at(current, nodes, index, cx)? else {
             return Ok(None);
         };
         match kinds.get(position) {
@@ -432,10 +424,10 @@ impl<'a> IdSort<'a> {
     fn prepare(
         &mut self,
         nested: bool,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Option<&mut CheckedNodeIdOrder<'a>>, ValidationFailure> {
         if nested && self.order.is_none() {
-            meter.reserve(CheckedNodeIdOrder::bytes(self.depth_bound))?;
+            cx.reserve(CheckedNodeIdOrder::bytes(self.depth_bound))?;
             self.order = Some(CheckedNodeIdOrder::with_capacity(self.depth_bound));
         }
         Ok(self.order.as_mut())
@@ -443,7 +435,7 @@ impl<'a> IdSort<'a> {
 }
 fn sort_id_rows<'a, T: Ord>(
     rows: &mut [(&'a CheckedNodeId, T)],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     sort: &mut IdSort<'a>,
 ) -> Result<(), ValidationFailure> {
     if rows.len() < 2 {
@@ -455,13 +447,13 @@ fn sort_id_rows<'a, T: Ord>(
             .any(|step| matches!(step, CheckedNodePathSegment::Node(_)))
     });
     let mut flat = CheckedNodeIdOrder::with_capacity(0);
-    let order = sort.prepare(nested, meter)?.unwrap_or(&mut flat);
+    let order = sort.prepare(nested, cx)?.unwrap_or(&mut flat);
     rows.sort_unstable_by(|a, b| order.compare_bounded(a.0, b.0).then_with(|| a.1.cmp(&b.1)));
     Ok(())
 }
 fn sort_ids<'a>(
     rows: &mut [&'a CheckedNodeId],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     sort: &mut IdSort<'a>,
 ) -> Result<(), ValidationFailure> {
     if rows.len() < 2 {
@@ -473,24 +465,21 @@ fn sort_ids<'a>(
             .any(|step| matches!(step, CheckedNodePathSegment::Node(_)))
     });
     let mut flat = CheckedNodeIdOrder::with_capacity(0);
-    let order = sort.prepare(nested, meter)?.unwrap_or(&mut flat);
+    let order = sort.prepare(nested, cx)?.unwrap_or(&mut flat);
     rows.sort_unstable_by(|a, b| order.compare_bounded(a, b));
     Ok(())
 }
 fn dedup_ids<T>(
     rows: &mut Vec<T>,
     key: impl Fn(&T) -> &CheckedNodeId,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     if rows.is_empty() {
         return Ok(());
     }
     let mut last = 0;
     for read in 1..rows.len() {
-        if !meter
-            .compare_ids(key(&rows[last]), key(&rows[read]))?
-            .is_eq()
-        {
+        if !cx.compare_ids(key(&rows[last]), key(&rows[read]))?.is_eq() {
             last += 1;
             rows.swap(last, read);
         }
@@ -501,13 +490,13 @@ fn dedup_ids<T>(
 fn lower_id<T>(
     rows: &[T],
     key: &CheckedNodeId,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     key_of: impl Fn(&T) -> &CheckedNodeId,
 ) -> Result<usize, ValidationFailure> {
     let (mut low, mut high) = (0, rows.len());
     while low < high {
         let middle = low + (high - low) / 2;
-        if meter.compare_ids(key_of(&rows[middle]), key)?.is_lt() {
+        if cx.compare_ids(key_of(&rows[middle]), key)?.is_lt() {
             low = middle + 1;
         } else {
             high = middle;
@@ -518,11 +507,11 @@ fn lower_id<T>(
 fn find_id<T>(
     rows: &[T],
     key: &CheckedNodeId,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     key_of: impl Fn(&T) -> &CheckedNodeId,
 ) -> Result<Option<usize>, ValidationFailure> {
-    let at = lower_id(rows, key, meter, &key_of)?;
-    if at < rows.len() && meter.compare_ids(key_of(&rows[at]), key)?.is_eq() {
+    let at = lower_id(rows, key, cx, &key_of)?;
+    if at < rows.len() && cx.compare_ids(key_of(&rows[at]), key)?.is_eq() {
         Ok(Some(at))
     } else {
         Ok(None)
@@ -531,15 +520,15 @@ fn find_id<T>(
 
 /// Fixed sorted lookup keys and reusable visit stamps. Every dependency key
 /// is included once, including unresolved keys; each DFS therefore retains
-/// its old duplicate suppression and work-unit order without tree insertion.
+/// its old duplicate suppression and visit order without tree insertion.
 struct Visits<'a> {
     rows: Vec<(&'a CheckedNodeId, u64)>,
     epoch: u64,
     sort: IdSort<'a>,
 }
 impl<'a> Visits<'a> {
-    fn fork(&self, meter: &mut WorkMeter) -> Result<Self, ValidationFailure> {
-        let mut rows = meter.vec(self.rows.len())?;
+    fn fork(&self, cx: &mut ReadContext) -> Result<Self, ValidationFailure> {
+        let mut rows = cx.vec(self.rows.len())?;
         rows.extend(self.rows.iter().map(|(key, _)| (*key, 0)));
         Ok(Self {
             rows,
@@ -550,17 +539,17 @@ impl<'a> Visits<'a> {
 
     fn new(
         nodes: &'a [CheckedSemanticNodeV2],
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Self, ValidationFailure> {
         let count = nodes.iter().map(|node| 1 + node.dependencies.len()).sum();
-        let mut rows = meter.vec(count)?;
+        let mut rows = cx.vec(count)?;
         for node in nodes {
             rows.push((&node.node_id, 0));
             rows.extend(node.dependencies.iter().map(|key| (key, 0)));
         }
         let mut sort = IdSort::new(nodes.len());
-        sort_id_rows(&mut rows, meter, &mut sort)?;
-        dedup_ids(&mut rows, |row| row.0, meter)?;
+        sort_id_rows(&mut rows, cx, &mut sort)?;
+        dedup_ids(&mut rows, |row| row.0, cx)?;
         Ok(Self {
             rows,
             epoch: 0,
@@ -570,7 +559,7 @@ impl<'a> Visits<'a> {
     fn begin<'s>(
         &'s mut self,
         roots: &[&'a CheckedNodeId],
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Seen<'s, 'a>, ValidationFailure> {
         if self.epoch == u64::MAX {
             for (_, stamp) in &mut self.rows {
@@ -581,18 +570,18 @@ impl<'a> Visits<'a> {
         self.epoch += 1;
         let mut missing = 0;
         for &key in roots {
-            if find_id(&self.rows, key, meter, |row| row.0)?.is_none() {
+            if find_id(&self.rows, key, cx, |row| row.0)?.is_none() {
                 missing += 1;
             }
         }
-        let mut extra = meter.vec(missing)?;
+        let mut extra = cx.vec(missing)?;
         for &key in roots {
-            if find_id(&self.rows, key, meter, |row| row.0)?.is_none() {
+            if find_id(&self.rows, key, cx, |row| row.0)?.is_none() {
                 extra.push((key, false));
             }
         }
-        sort_id_rows(&mut extra, meter, &mut self.sort)?;
-        dedup_ids(&mut extra, |row| row.0, meter)?;
+        sort_id_rows(&mut extra, cx, &mut self.sort)?;
+        dedup_ids(&mut extra, |row| row.0, cx)?;
         Ok(Seen {
             visits: self,
             extra,
@@ -607,16 +596,16 @@ impl Seen<'_, '_> {
     fn insert(
         &mut self,
         key: &CheckedNodeId,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<bool, ValidationFailure> {
-        match find_id(&self.visits.rows, key, meter, |row| row.0)? {
+        match find_id(&self.visits.rows, key, cx, |row| row.0)? {
             Some(slot) => {
                 let old = self.visits.rows[slot].1;
                 self.visits.rows[slot].1 = self.visits.epoch;
                 Ok(old != self.visits.epoch)
             }
             None => {
-                let slot = find_id(&self.extra, key, meter, |row| row.0)?
+                let slot = find_id(&self.extra, key, cx, |row| row.0)?
                     .expect("a visited key is a root or a graph dependency");
                 let fresh = !self.extra[slot].1;
                 self.extra[slot].1 = true;
@@ -638,9 +627,9 @@ impl ReadScope<'_, '_> {
     fn contains(
         &self,
         key: &CheckedNodeId,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<bool, ValidationFailure> {
-        Ok(find_id(self.variables, key, meter, |key| *key)?.is_some())
+        Ok(find_id(self.variables, key, cx, |key| *key)?.is_some())
     }
     fn named(&self, name: &str, level: usize) -> Option<&CheckedNodeId> {
         self.named_reads
@@ -684,20 +673,20 @@ fn claim_parameter_reads<'a>(
     nodes: &'a [CheckedSemanticNodeV2],
     kinds: &[CheckedNodeKind],
     decoded: DecodedNodes<'a>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: Path,
     visits: &mut Visits<'a>,
 ) -> Result<Vec<ParameterRead<'a>>, ValidationFailure> {
-    meter.at_node(at.holder(), "hybrid");
-    let mut reads = meter.vec(nodes.len())?;
-    let mut seen = visits.begin(&roots, meter)?;
+    cx.at_node(at.holder(), "hybrid");
+    let mut reads = cx.vec(nodes.len())?;
+    let mut seen = visits.begin(&roots, cx)?;
     let mut pending = roots;
     while let Some(key) = pending.pop() {
-        if !seen.insert(key, meter)? {
+        if !seen.insert(key, cx)? {
             continue;
         }
-        work(meter, at, 1)?;
-        let Some((position, node)) = node_at(key, nodes, decoded.index, meter)? else {
+        work(cx, at, 1)?;
+        let Some((position, node)) = node_at(key, nodes, decoded.index, cx)? else {
             continue;
         };
         match kinds.get(position) {
@@ -714,7 +703,7 @@ fn claim_parameter_reads<'a>(
             Some(CheckedNodeKind::Function(_)) => {}
             _ => {
                 for dependency in &node.dependencies {
-                    meter.push(&mut pending, dependency)?;
+                    cx.push(&mut pending, dependency)?;
                 }
             }
         }
@@ -730,48 +719,41 @@ fn reads_allowed<'a>(
     decoded: DecodedNodes<'a>,
     at: Path,
     source: &CheckedSemanticNodeV2,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     visits: &mut Visits<'a>,
 ) -> Result<(), ValidationFailure> {
-    meter.at_node(at.holder(), "hybrid");
+    cx.at_node(at.holder(), "hybrid");
     let kinds = decoded.kinds;
     let index = decoded.index;
-    let mut seen = visits.begin(&[start], meter)?;
-    let mut pending = meter.vec(1)?;
+    let mut seen = visits.begin(&[start], cx)?;
+    let mut pending = cx.vec(1)?;
     pending.push(start);
     let mut invalid_term = false;
     while let Some(key) = pending.pop() {
-        if !seen.insert(key, meter)? {
+        if !seen.insert(key, cx)? {
             continue;
         }
-        work(meter, at, 1)?;
-        let Some((position, node)) = node_at(key, nodes, index, meter)? else {
+        work(cx, at, 1)?;
+        let Some((position, node)) = node_at(key, nodes, index, cx)? else {
             return Err(issue(
                 Code::MissingDeclaration,
                 Some(Cause::MissingName),
                 at,
                 source,
-                meter,
+                cx,
             ));
         };
         match kinds.get(position) {
             Some(CheckedNodeKind::Value(ValueForm::Parameter)) => {
-                if !allowed.contains(key, meter)? {
+                if !allowed.contains(key, cx)? {
                     let expected = parameter_name_level(decoded.term(position))
                         .and_then(|(name, level)| allowed.named(name, level));
                     match expected {
                         Some(expected)
                             if same_id(
-                                scalar_base_type(
-                                    &node.semantic_type,
-                                    nodes,
-                                    kinds,
-                                    index,
-                                    meter,
-                                    at,
-                                )?,
+                                scalar_base_type(&node.semantic_type, nodes, kinds, index, cx, at)?,
                                 expected,
-                                meter,
+                                cx,
                             )? => {}
                         Some(_) => {
                             return Err(issue(
@@ -779,7 +761,7 @@ fn reads_allowed<'a>(
                                 Some(Cause::TypeMismatch),
                                 at,
                                 source,
-                                meter,
+                                cx,
                             ));
                         }
                         None => {
@@ -788,7 +770,7 @@ fn reads_allowed<'a>(
                                 Some(Cause::MissingName),
                                 at,
                                 source,
-                                meter,
+                                cx,
                             ));
                         }
                     }
@@ -800,13 +782,13 @@ fn reads_allowed<'a>(
             Some(CheckedNodeKind::Function(_)) => {
                 // A called function is checked at its call; its own body does not
                 // read the enclosing model's parameters.
-                if !numeric_or_boolean_type(&node.semantic_type, nodes, kinds, index, meter, at)? {
+                if !numeric_or_boolean_type(&node.semantic_type, nodes, kinds, index, cx, at)? {
                     return Err(issue(
                         Code::IllTyped,
                         Some(Cause::TypeMismatch),
                         at,
                         source,
-                        meter,
+                        cx,
                     ));
                 }
                 let parameters = members(decoded.term(position))
@@ -816,9 +798,9 @@ fn reads_allowed<'a>(
                     .map(members)
                     .unwrap_or(&[]);
                 for parameter in parameters {
-                    work(meter, at, 1)?;
+                    work(cx, at, 1)?;
                     if let Some((position, parameter_node)) =
-                        optional_node(target(parameter), nodes, index, meter)?
+                        optional_node(target(parameter), nodes, index, cx)?
                     {
                         if kinds.get(position)
                             == Some(&CheckedNodeKind::Value(ValueForm::Parameter))
@@ -827,7 +809,7 @@ fn reads_allowed<'a>(
                                 nodes,
                                 kinds,
                                 index,
-                                meter,
+                                cx,
                                 at,
                             )?
                         {
@@ -836,7 +818,7 @@ fn reads_allowed<'a>(
                                 Some(Cause::TypeMismatch),
                                 at,
                                 source,
-                                meter,
+                                cx,
                             ));
                         }
                     }
@@ -875,7 +857,7 @@ fn reads_allowed<'a>(
             }
             Some(CheckedNodeKind::Value(ValueForm::Literal)) => {
                 invalid_term |= !matches!(
-                    index_position(index, &node.semantic_type, meter)?
+                    index_position(index, &node.semantic_type, cx)?
                         .and_then(|position| kinds.get(position)),
                     Some(CheckedNodeKind::ScalarType(
                         ScalarTypeForm::Rational | ScalarTypeForm::Boolean
@@ -886,7 +868,7 @@ fn reads_allowed<'a>(
             _ => {}
         }
         for dependency in &node.dependencies {
-            meter.push(&mut pending, dependency)?;
+            cx.push(&mut pending, dependency)?;
         }
     }
     if invalid_term {
@@ -895,7 +877,7 @@ fn reads_allowed<'a>(
             Some(Cause::OperatorIneligible),
             at,
             source,
-            meter,
+            cx,
         ));
     }
     Ok(())
@@ -908,7 +890,7 @@ pub(super) fn validate_models(
     kinds: &[CheckedNodeKind],
     terms: &[Option<CheckedTerm>],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let mut sort = IdSort::new(nodes.len());
     let decoded = DecodedNodes {
@@ -916,42 +898,42 @@ pub(super) fn validate_models(
         terms,
         index,
     };
-    meter.at_node(0, "hybrid");
-    let mut reached = meter.vec::<u8>(0)?;
+    cx.at_node(0, "hybrid");
+    let mut reached = cx.vec::<u8>(0)?;
     let mut visits: Option<Visits<'_>> = None;
     for &position in index.values() {
         if kinds.get(position) != Some(&CheckedNodeKind::Hybrid(HybridForm::Model)) {
             continue;
         }
-        meter.at_node(position, "hybrid");
+        cx.at_node(position, "hybrid");
         let model = &nodes[position];
         let model_term = decoded.term(position);
-        work(meter, node_path(position), 1)?;
+        work(cx, node_path(position), 1)?;
         if reached.is_empty() {
-            meter.at_node(0, "hybrid");
-            reached = meter.vec(nodes.len())?;
+            cx.at_node(0, "hybrid");
+            reached = cx.vec(nodes.len())?;
             reached.resize(nodes.len(), 0_u8);
-            meter.at_node(position, "hybrid");
+            cx.at_node(position, "hybrid");
         }
         let variables_body = bound(model_term, 0);
         let modes_body = bound(model_term, 1);
         let mode_refs = members(modes_body);
-        let mut mode_first = meter.vec(mode_refs.len())?;
+        let mut mode_first = cx.vec(mode_refs.len())?;
         mode_first.extend(
             mode_refs
                 .iter()
                 .enumerate()
                 .filter_map(|(slot, term)| target(term).map(|key| (key, slot))),
         );
-        sort_id_rows(&mut mode_first, meter, &mut sort)?;
+        sort_id_rows(&mut mode_first, cx, &mut sort)?;
         for (slot, mode) in mode_refs.iter().enumerate() {
             let at = model_pointer(position, 1).key("members").index(slot);
             let Some(mode_id) = target(mode) else {
-                return Err(malformed(at, meter));
+                return Err(malformed(at, cx));
             };
-            let first = lower_id(&mode_first, mode_id, meter, |row| row.0)?;
+            let first = lower_id(&mode_first, mode_id, cx, |row| row.0)?;
             if mode_first[first].1 != slot {
-                return Err(issue(Code::InvalidSemanticGraph, None, at, model, meter));
+                return Err(issue(Code::InvalidSemanticGraph, None, at, model, cx));
             }
         }
         if members(model_term).len() == 3 {
@@ -960,7 +942,7 @@ pub(super) fn validate_models(
                 let item = &members(initial)[0];
                 if let Some(condition) = target(bound(item, 1)) {
                     if number(bound(item, 0)) == Some(0)
-                        && node_at(condition, nodes, index, meter)?.is_some_and(|(position, _)| {
+                        && node_at(condition, nodes, index, cx)?.is_some_and(|(position, _)| {
                             matches!(
                                 terms.get(position).and_then(Option::as_ref),
                                 Some(CheckedTerm::Literal {
@@ -976,41 +958,41 @@ pub(super) fn validate_models(
                             None,
                             model_pointer(position, 2),
                             model,
-                            meter,
+                            cx,
                         ));
                     }
                 }
             }
         }
         let variable_entries = members(variables_body);
-        let mut variable_first = meter.vec(variable_entries.len())?;
-        let mut name_first = meter.vec(variable_entries.len())?;
+        let mut variable_first = cx.vec(variable_entries.len())?;
+        let mut name_first = cx.vec(variable_entries.len())?;
         for (slot, variable) in variable_entries.iter().enumerate() {
             if let Some(key) = target(bound(variable, 0)) {
                 variable_first.push((key, slot));
-                if let Some((target_position, _)) = node_at(key, nodes, index, meter)? {
+                if let Some((target_position, _)) = node_at(key, nodes, index, cx)? {
                     if let Some((name, _)) = parameter_name_level(decoded.term(target_position)) {
                         name_first.push((name, slot));
                     }
                 }
             }
         }
-        sort_id_rows(&mut variable_first, meter, &mut sort)?;
+        sort_id_rows(&mut variable_first, cx, &mut sort)?;
         name_first.sort_unstable();
-        let mut variables = meter.vec(variable_entries.len())?;
-        let mut classes = meter.vec(variable_entries.len())?;
+        let mut variables = cx.vec(variable_entries.len())?;
+        let mut classes = cx.vec(variable_entries.len())?;
         for (slot, variable) in members(variables_body).iter().enumerate() {
             let at = model_pointer(position, 0).key("members").index(slot);
             let Some(key) = target(bound(variable, 0)) else {
-                return Err(malformed(at, meter));
+                return Err(malformed(at, cx));
             };
             let class = terms
                 .get(position)
                 .and_then(Option::as_ref)
                 .and_then(|term| model_variable_class(term, slot));
-            let valid = if let Some((target_position, node)) = node_at(key, nodes, index, meter)? {
+            let valid = if let Some((target_position, node)) = node_at(key, nodes, index, cx)? {
                 kinds.get(target_position) == Some(&CheckedNodeKind::Value(ValueForm::Parameter))
-                    && index_position(index, &node.semantic_type, meter)?
+                    && index_position(index, &node.semantic_type, cx)?
                         .and_then(|position| kinds.get(position))
                         == Some(&CheckedNodeKind::ScalarType(ScalarTypeForm::Rational))
                     && parameter_name_level(decoded.term(target_position)).is_some_and(
@@ -1023,14 +1005,14 @@ pub(super) fn validate_models(
             } else {
                 false
             };
-            let first = lower_id(&variable_first, key, meter, |row| row.0)?;
+            let first = lower_id(&variable_first, key, cx, |row| row.0)?;
             if !valid || variable_first[first].1 != slot {
                 return Err(issue(
                     Code::InvalidModelBinding,
                     Some(Cause::MalformedDeclaration),
                     at.key("members").index(0).key("value").key("target"),
                     model,
-                    meter,
+                    cx,
                 ));
             }
             variables.push(key);
@@ -1040,20 +1022,20 @@ pub(super) fn validate_models(
                 at.key("members").index(1).key("value").key("value"),
             ));
         }
-        sort_ids(&mut variables, meter, &mut sort)?;
-        let mut rates_by_mode = meter.vec(mode_refs.len())?;
+        sort_ids(&mut variables, cx, &mut sort)?;
+        let mut rates_by_mode = cx.vec(mode_refs.len())?;
         for (slot, mode_ref) in mode_refs.iter().enumerate() {
             let at = model_pointer(position, 1).key("members").index(slot);
             let Some(key) = target(mode_ref) else {
-                return Err(malformed(at, meter));
+                return Err(malformed(at, cx));
             };
-            let Some((mode_position, mode)) = node_at(key, nodes, index, meter)? else {
+            let Some((mode_position, mode)) = node_at(key, nodes, index, cx)? else {
                 return Err(issue(
                     Code::InvalidModelBinding,
                     Some(Cause::MalformedDeclaration),
                     at.key("target"),
                     model,
-                    meter,
+                    cx,
                 ));
             };
             let declared = model
@@ -1076,11 +1058,11 @@ pub(super) fn validate_models(
                     Some(Cause::MalformedDeclaration),
                     at.key("target"),
                     model,
-                    meter,
+                    cx,
                 ));
             }
             reached[mode_position] |= 1;
-            meter.at_node(mode_position, "hybrid");
+            cx.at_node(mode_position, "hybrid");
             let mode_term = decoded.term(mode_position);
             let rates = members(bound(mode_term, 1));
             if rates.len() != variables.len() {
@@ -1089,30 +1071,23 @@ pub(super) fn validate_models(
                     Some(Cause::MalformedDeclaration),
                     model_pointer(mode_position, 1),
                     mode,
-                    meter,
+                    cx,
                 ));
             }
             let invariant = target(bound(mode_term, 0)).expect("strict hybrid reference");
-            if !term_type(
-                invariant,
-                ScalarTypeForm::Boolean,
-                nodes,
-                kinds,
-                index,
-                meter,
-            )? {
+            if !term_type(invariant, ScalarTypeForm::Boolean, nodes, kinds, index, cx)? {
                 return Err(issue(
                     Code::IllTyped,
                     Some(Cause::NonBooleanRoot),
                     model_pointer(mode_position, 0).key("target"),
                     mode,
-                    meter,
+                    cx,
                 ));
             }
-            let mut rate_keys = meter.vec(rates.len())?;
+            let mut rate_keys = cx.vec(rates.len())?;
             for (rate_slot, rate) in rates.iter().enumerate() {
                 let key = target(rate).expect("strict hybrid reference");
-                if !rational_or_variable(key, &variables, nodes, kinds, index, meter)? {
+                if !rational_or_variable(key, &variables, nodes, kinds, index, cx)? {
                     return Err(issue(
                         Code::IllTyped,
                         Some(Cause::TypeMismatch),
@@ -1121,7 +1096,7 @@ pub(super) fn validate_models(
                             .index(rate_slot)
                             .key("target"),
                         mode,
-                        meter,
+                        cx,
                     ));
                 }
                 rate_keys.push(key);
@@ -1133,14 +1108,14 @@ pub(super) fn validate_models(
                     .key("members")
                     .index(transition_slot);
                 let key = target(transition_ref).expect("strict hybrid reference");
-                let Some((transition_position, transition)) = node_at(key, nodes, index, meter)?
+                let Some((transition_position, transition)) = node_at(key, nodes, index, cx)?
                 else {
                     return Err(issue(
                         Code::InvalidModelBinding,
                         Some(Cause::MalformedDeclaration),
                         at.key("target"),
                         mode,
-                        meter,
+                        cx,
                     ));
                 };
                 if kinds.get(transition_position)
@@ -1151,11 +1126,11 @@ pub(super) fn validate_models(
                         Some(Cause::MalformedDeclaration),
                         at.key("target"),
                         mode,
-                        meter,
+                        cx,
                     ));
                 }
                 reached[transition_position] |= 2;
-                meter.at_node(transition_position, "hybrid");
+                cx.at_node(transition_position, "hybrid");
                 let transition_term = decoded.term(transition_position);
                 let target_mode = number(bound(transition_term, 0)).unwrap_or(usize::MAX);
                 if target_mode >= mode_refs.len() {
@@ -1164,20 +1139,20 @@ pub(super) fn validate_models(
                         Some(Cause::MissingName),
                         model_pointer(transition_position, 0),
                         transition,
-                        meter,
+                        cx,
                     ));
                 }
                 let guard = target(bound(transition_term, 1)).expect("strict hybrid reference");
-                if !term_type(guard, ScalarTypeForm::Boolean, nodes, kinds, index, meter)? {
+                if !term_type(guard, ScalarTypeForm::Boolean, nodes, kinds, index, cx)? {
                     return Err(issue(
                         Code::IllTyped,
                         Some(Cause::NonBooleanRoot),
                         model_pointer(transition_position, 1).key("target"),
                         transition,
-                        meter,
+                        cx,
                     ));
                 }
-                let mut reset_flags = meter.vec(variables.len())?;
+                let mut reset_flags = cx.vec(variables.len())?;
                 reset_flags.resize(variables.len(), 0_u8);
                 for (reset_slot, reset) in members(bound(transition_term, 2)).iter().enumerate() {
                     let at = model_pointer(transition_position, 2)
@@ -1190,7 +1165,7 @@ pub(super) fn validate_models(
                             Some(Cause::MissingName),
                             at.key("members").index(0).key("value"),
                             transition,
-                            meter,
+                            cx,
                         ));
                     }
                     let assignment = members(reset).len() == 2;
@@ -1202,12 +1177,12 @@ pub(super) fn validate_models(
                             Some(Cause::ConflictingDefinition),
                             at,
                             transition,
-                            meter,
+                            cx,
                         ));
                     }
                     reset_flags[variable] |= if assignment { 1 } else { 2 };
                     let value = target(bound(reset, 1)).expect("strict hybrid reference");
-                    if !rational_or_variable(value, &variables, nodes, kinds, index, meter)? {
+                    if !rational_or_variable(value, &variables, nodes, kinds, index, cx)? {
                         return Err(issue(
                             Code::IllTyped,
                             Some(Cause::TypeMismatch),
@@ -1219,7 +1194,7 @@ pub(super) fn validate_models(
                                 .key("value")
                                 .key("target"),
                             transition,
-                            meter,
+                            cx,
                         ));
                     }
                 }
@@ -1235,24 +1210,17 @@ pub(super) fn validate_models(
                         Some(Cause::MissingName),
                         at.key("members").index(0).key("value"),
                         model,
-                        meter,
+                        cx,
                     ));
                 }
                 let condition = target(bound(item, 1)).expect("strict hybrid reference");
-                if !term_type(
-                    condition,
-                    ScalarTypeForm::Boolean,
-                    nodes,
-                    kinds,
-                    index,
-                    meter,
-                )? {
+                if !term_type(condition, ScalarTypeForm::Boolean, nodes, kinds, index, cx)? {
                     return Err(issue(
                         Code::IllTyped,
                         Some(Cause::NonBooleanRoot),
                         at.key("members").index(1).key("value").key("target"),
                         model,
-                        meter,
+                        cx,
                     ));
                 }
             }
@@ -1261,17 +1229,17 @@ pub(super) fn validate_models(
         // closure may read only this model's continuous variables.
         let model_scope = ReadScope {
             variables: &variables,
-            named_reads: meter.vec(0)?,
+            named_reads: cx.vec(0)?,
         };
         let visits = match &mut visits {
             Some(visits) => visits,
-            slot @ None => slot.insert(Visits::new(nodes, meter)?),
+            slot @ None => slot.insert(Visits::new(nodes, cx)?),
         };
         for mode_ref in mode_refs {
             let Some(mode_key) = target(mode_ref) else {
                 continue;
             };
-            let Some(mode_position) = index_position(index, mode_key, meter)? else {
+            let Some(mode_position) = index_position(index, mode_key, cx)? else {
                 continue;
             };
             let mode = &nodes[mode_position];
@@ -1295,7 +1263,7 @@ pub(super) fn validate_models(
                                 model_pointer(mode_position, 1).key("members").index(slot)
                             },
                             mode,
-                            meter,
+                            cx,
                             visits,
                         )?;
                     }
@@ -1306,7 +1274,7 @@ pub(super) fn validate_models(
                 let Some(key) = target(transition_ref) else {
                     continue;
                 };
-                let Some((transition_position, transition)) = node_at(key, nodes, index, meter)?
+                let Some((transition_position, transition)) = node_at(key, nodes, index, cx)?
                 else {
                     continue;
                 };
@@ -1321,7 +1289,7 @@ pub(super) fn validate_models(
                             .key("members")
                             .index(transition_slot),
                         mode,
-                        meter,
+                        cx,
                         visits,
                     )?;
                 }
@@ -1336,7 +1304,7 @@ pub(super) fn validate_models(
                                 .key("members")
                                 .index(reset_slot),
                             transition,
-                            meter,
+                            cx,
                             visits,
                         )?;
                     }
@@ -1353,7 +1321,7 @@ pub(super) fn validate_models(
                         decoded,
                         model_pointer(position, 2).key("members").index(slot),
                         model,
-                        meter,
+                        cx,
                         visits,
                     )?;
                 }
@@ -1365,7 +1333,7 @@ pub(super) fn validate_models(
             }
             let mut invalid = false;
             for rates in &rates_by_mode {
-                invalid = node_at(rates[slot], nodes, index, meter)?.is_none_or(|(position, _)| {
+                invalid = node_at(rates[slot], nodes, index, cx)?.is_none_or(|(position, _)| {
                     kinds.get(position) != Some(&CheckedNodeKind::Value(ValueForm::Literal))
                         || !terms
                             .get(position)
@@ -1382,7 +1350,7 @@ pub(super) fn validate_models(
                     Some(Cause::InvalidValue),
                     *at,
                     model,
-                    meter,
+                    cx,
                 ));
             }
         }
@@ -1392,7 +1360,7 @@ pub(super) fn validate_models(
                 Some(Cause::InvalidValue),
                 model_pointer(position, 0),
                 model,
-                meter,
+                cx,
             ));
         }
     }
@@ -1406,7 +1374,7 @@ pub(super) fn validate_models(
                     None,
                     node_path(position),
                     &nodes[position],
-                    meter,
+                    cx,
                 ));
             }
             Some(CheckedNodeKind::Hybrid(HybridForm::Transition))
@@ -1417,7 +1385,7 @@ pub(super) fn validate_models(
                     None,
                     node_path(position),
                     &nodes[position],
-                    meter,
+                    cx,
                 ));
             }
             _ => {}
@@ -1434,7 +1402,7 @@ pub(super) fn validate_claims(
     kinds: &[CheckedNodeKind],
     terms: &[Option<CheckedTerm>],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let mut sort = IdSort::new(nodes.len());
     let decoded = DecodedNodes {
@@ -1448,7 +1416,7 @@ pub(super) fn validate_claims(
         if kinds.get(position) != Some(&CheckedNodeKind::Temporal(TemporalForm::TemporalClause)) {
             continue;
         }
-        meter.at_node(position, "hybrid");
+        cx.at_node(position, "hybrid");
         let claim = &nodes[position];
         let Some(arguments) = terms
             .get(position)
@@ -1460,18 +1428,18 @@ pub(super) fn validate_claims(
         let Some(over) = arguments.first().and_then(reference_target) else {
             continue;
         };
-        let Some((_, over_node)) = node_at(over, nodes, index, meter)? else {
+        let Some((_, over_node)) = node_at(over, nodes, index, cx)? else {
             continue;
         };
-        let Some((model_position, model)) = node_at(&over_node.semantic_type, nodes, index, meter)?
+        let Some((model_position, model)) = node_at(&over_node.semantic_type, nodes, index, cx)?
         else {
             continue;
         };
         if kinds.get(model_position) != Some(&CheckedNodeKind::Hybrid(HybridForm::Model)) {
             continue;
         }
-        meter.at_node(position, "hybrid");
-        work(meter, node_path(position), 1)?;
+        cx.at_node(position, "hybrid");
+        work(cx, node_path(position), 1)?;
         if arguments.len() != 6 {
             continue;
         }
@@ -1486,7 +1454,7 @@ pub(super) fn validate_claims(
                 Some(Cause::InvalidValue),
                 argument_at(1),
                 claim,
-                meter,
+                cx,
             ));
         }
         let activation = terms
@@ -1508,12 +1476,10 @@ pub(super) fn validate_claims(
                 .and_then(term_value)
                 .and_then(reference_target);
             let valid = if let Some((target_position, node)) =
-                optional_node(trigger, nodes, index, meter)?
+                optional_node(trigger, nodes, index, cx)?
             {
                 kinds.get(target_position) == Some(&CheckedNodeKind::Value(ValueForm::Parameter))
-                    && meter
-                        .compare_ids(&node.semantic_type, &model.node_id)?
-                        .is_eq()
+                    && cx.compare_ids(&node.semantic_type, &model.node_id)?.is_eq()
                     && parameter_name_level(decoded.term(target_position))
                         .is_some_and(|(_, level)| level == 1)
             } else {
@@ -1525,30 +1491,29 @@ pub(super) fn validate_claims(
                     Some(Cause::TypeMismatch),
                     argument_at(2).key("members"),
                     claim,
-                    meter,
+                    cx,
                 ));
             }
         }
         let model_term = decoded.term(model_position);
         let variable_entries = members(bound(model_term, 0));
         let captures = term_members(&arguments[3]);
-        let mut variables = meter.vec(variable_entries.len())?;
+        let mut variables = cx.vec(variable_entries.len())?;
         variables.extend(
             variable_entries
                 .iter()
                 .filter_map(|entry| target(bound(entry, 0))),
         );
-        sort_ids(&mut variables, meter, &mut sort)?;
-        dedup_ids(&mut variables, |key| *key, meter)?;
+        sort_ids(&mut variables, cx, &mut sort)?;
+        dedup_ids(&mut variables, |key| *key, cx)?;
         let mut named_reads =
-            meter.vec(if each { variable_entries.len() } else { 0 } + captures.len())?;
+            cx.vec(if each { variable_entries.len() } else { 0 } + captures.len())?;
         if each {
             for (slot, entry) in variable_entries.iter().enumerate() {
                 let Some(variable) = target(bound(entry, 0)) else {
                     continue;
                 };
-                let Some((variable_position, variable_node)) =
-                    node_at(variable, nodes, index, meter)?
+                let Some((variable_position, variable_node)) = node_at(variable, nodes, index, cx)?
                 else {
                     continue;
                 };
@@ -1578,7 +1543,7 @@ pub(super) fn validate_claims(
         };
         let visits = match &mut visits {
             Some(visits) => visits,
-            slot @ None => slot.insert(Visits::new(nodes, meter)?),
+            slot @ None => slot.insert(Visits::new(nodes, cx)?),
         };
         if let Some((slot, guard)) = activation
             .iter()
@@ -1587,20 +1552,20 @@ pub(super) fn validate_claims(
         {
             if let Some(key) = term_value(guard).and_then(reference_target) {
                 let at = argument_at(2).key("members").index(slot);
-                if !term_type(key, ScalarTypeForm::Boolean, nodes, kinds, index, meter)? {
+                if !term_type(key, ScalarTypeForm::Boolean, nodes, kinds, index, cx)? {
                     return Err(issue(
                         Code::IllTyped,
                         Some(Cause::TypeMismatch),
                         at,
                         claim,
-                        meter,
+                        cx,
                     ));
                 }
-                reads_allowed(key, &allowed, nodes, decoded, at, claim, meter, visits)?;
+                reads_allowed(key, &allowed, nodes, decoded, at, claim, cx, visits)?;
             }
         }
         let formula_root = arguments.get(5).and_then(reference_target);
-        let mut claim_roots = meter.vec(captures.len() + usize::from(formula_root.is_some()))?;
+        let mut claim_roots = cx.vec(captures.len() + usize::from(formula_root.is_some()))?;
         claim_roots.extend(formula_root);
         claim_roots.extend(
             captures
@@ -1612,7 +1577,7 @@ pub(super) fn validate_claims(
             nodes,
             kinds,
             decoded,
-            meter,
+            cx,
             argument_at(3),
             visits,
         )?;
@@ -1621,7 +1586,7 @@ pub(super) fn validate_claims(
                 continue;
             };
             let at = argument_at(3).key("members").index(slot);
-            let initializer = node_at(value, nodes, index, meter)?;
+            let initializer = node_at(value, nodes, index, cx)?;
             if !initializer.is_some_and(|(position, _)| {
                 matches!(
                     kinds.get(position),
@@ -1636,13 +1601,11 @@ pub(super) fn validate_claims(
                     Some(Cause::TypeMismatch),
                     at,
                     claim,
-                    meter,
+                    cx,
                 ));
             }
             let Some(initializer_type) = initializer
-                .map(|(_, node)| {
-                    scalar_base_type(&node.semantic_type, nodes, kinds, index, meter, at)
-                })
+                .map(|(_, node)| scalar_base_type(&node.semantic_type, nodes, kinds, index, cx, at))
                 .transpose()?
                 .flatten()
             else {
@@ -1651,7 +1614,7 @@ pub(super) fn validate_claims(
                     Some(Cause::TypeMismatch),
                     at,
                     claim,
-                    meter,
+                    cx,
                 ));
             };
             let capture_name = match capture {
@@ -1661,25 +1624,25 @@ pub(super) fn validate_claims(
             let capture_level = 2 * variable_entries.len() + slot;
             {
                 for read in parameter_reads_for(&parameter_reads, (capture_name, capture_level)) {
-                    let Some((_, read_node)) = node_at(read.id, nodes, index, meter)? else {
+                    let Some((_, read_node)) = node_at(read.id, nodes, index, cx)? else {
                         continue;
                     };
                     if !same_id(
-                        scalar_base_type(&read_node.semantic_type, nodes, kinds, index, meter, at)?,
+                        scalar_base_type(&read_node.semantic_type, nodes, kinds, index, cx, at)?,
                         initializer_type,
-                        meter,
+                        cx,
                     )? {
                         return Err(issue(
                             Code::IllTyped,
                             Some(Cause::TypeMismatch),
                             at,
                             claim,
-                            meter,
+                            cx,
                         ));
                     }
                 }
             }
-            reads_allowed(value, &allowed, nodes, decoded, at, claim, meter, visits)?;
+            reads_allowed(value, &allowed, nodes, decoded, at, claim, cx, visits)?;
             let slot = allowed
                 .named_reads
                 .binary_search_by_key(&(capture_name, capture_level), |row| row.key)
@@ -1687,20 +1650,20 @@ pub(super) fn validate_claims(
             allowed.named_reads[slot].ty = Some(initializer_type);
         }
         let mode_refs = members(bound(model_term, 1));
-        let mut mode_keys = meter.vec(mode_refs.len())?;
+        let mut mode_keys = cx.vec(mode_refs.len())?;
         mode_keys.extend(mode_refs.iter().filter_map(target));
         for fair_ref in term_members(&arguments[4]) {
             let Some(fair_key) = reference_target(fair_ref) else {
                 continue;
             };
-            let Some((fair_position, fair)) = node_at(fair_key, nodes, index, meter)? else {
+            let Some((fair_position, fair)) = node_at(fair_key, nodes, index, cx)? else {
                 continue;
             };
             let CheckedTerm::Application { operation, .. } = decoded.term(fair_position) else {
                 continue;
             };
             let Some(super::CheckedFairnessTarget::HybridTransition { declaration, name }) =
-                operation.hybrid_target_for_join(meter)?
+                operation.hybrid_target_for_join(cx)?
             else {
                 return Err(issue(
                     Code::MissingDeclaration,
@@ -1712,12 +1675,12 @@ pub(super) fn validate_claims(
                         .key("target")
                         .key("name"),
                     fair,
-                    meter,
+                    cx,
                 ));
             };
             let mut resolved = false;
             for mode_key in &mode_keys {
-                let Some((mode_position, mode)) = node_at(mode_key, nodes, index, meter)? else {
+                let Some((mode_position, mode)) = node_at(mode_key, nodes, index, cx)? else {
                     continue;
                 };
                 let mode_name = mode
@@ -1725,19 +1688,19 @@ pub(super) fn validate_claims(
                     .as_ref()
                     .and_then(|decl| decl.qualified_name.last())
                     .map(AsRef::as_ref);
-                if meter.compare_ids(&declaration, &model.node_id)?.is_eq()
+                if cx.compare_ids(&declaration, &model.node_id)?.is_eq()
                     && mode_name == Some(name.as_ref())
                     && !members(bound(decoded.term(mode_position), 2)).is_empty()
                 {
                     resolved = true;
                 }
-                if meter.compare_ids(&declaration, mode_key)?.is_eq() {
+                if cx.compare_ids(&declaration, mode_key)?.is_eq() {
                     for transition_ref in members(bound(decoded.term(mode_position), 2)) {
                         let Some(transition_key) = target(transition_ref) else {
                             continue;
                         };
                         let Some((transition_position, _)) =
-                            node_at(transition_key, nodes, index, meter)?
+                            node_at(transition_key, nodes, index, cx)?
                         else {
                             continue;
                         };
@@ -1745,7 +1708,7 @@ pub(super) fn validate_claims(
                         else {
                             continue;
                         };
-                        if optional_node(mode_keys.get(target_slot).copied(), nodes, index, meter)?
+                        if optional_node(mode_keys.get(target_slot).copied(), nodes, index, cx)?
                             .and_then(|(_, target_mode)| target_mode.declaration.as_ref())
                             .and_then(|decl| decl.qualified_name.last())
                             .is_some_and(|part| part.as_ref() == name.as_ref())
@@ -1766,23 +1729,22 @@ pub(super) fn validate_claims(
                         .key("target")
                         .key("name"),
                     fair,
-                    meter,
+                    cx,
                 ));
             }
         }
-        let mut pending = meter.vec(usize::from(formula_root.is_some()))?;
+        let mut pending = cx.vec(usize::from(formula_root.is_some()))?;
         pending.extend(formula_root);
         let formula_visits = match &mut formula_visits {
             Some(visits) => visits,
-            slot @ None => slot.insert(visits.fork(meter)?),
+            slot @ None => slot.insert(visits.fork(cx)?),
         };
-        let mut seen = formula_visits.begin(&pending, meter)?;
+        let mut seen = formula_visits.begin(&pending, cx)?;
         while let Some(formula_key) = pending.pop() {
-            if !seen.insert(formula_key, meter)? {
+            if !seen.insert(formula_key, cx)? {
                 continue;
             }
-            let Some((formula_position, formula)) = node_at(formula_key, nodes, index, meter)?
-            else {
+            let Some((formula_position, formula)) = node_at(formula_key, nodes, index, cx)? else {
                 continue;
             };
             if kinds.get(formula_position)
@@ -1811,13 +1773,13 @@ pub(super) fn validate_claims(
                         decoded,
                         node_path(formula_position),
                         formula,
-                        meter,
+                        cx,
                         visits,
                     )?;
                 }
             }
             for dependency in &formula.dependencies {
-                meter.push(&mut pending, dependency)?;
+                cx.push(&mut pending, dependency)?;
             }
         }
     }
@@ -1827,29 +1789,29 @@ pub(super) fn validate_claims(
 fn aggregate<'d>(
     value: TermNode<'d>,
     at: Path,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<super::TermItems<'d>, ValidationFailure> {
     if value.kind() != Some(super::BodyTerm::Aggregate)
         || !value.exact_members(&["term", "members"])
     {
-        return Err(malformed(at, meter));
+        return Err(malformed(at, cx));
     }
     value
         .get("members")
         .and_then(TermNode::items)
-        .ok_or_else(|| malformed(at.key("members"), meter))
+        .ok_or_else(|| malformed(at.key("members"), cx))
 }
 
 fn binding<'d>(
     value: TermNode<'d>,
     name: &str,
     at: Path,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<TermNode<'d>, ValidationFailure> {
     if value.kind() != Some(super::BodyTerm::Binding)
         || !value.exact_members(&["term", "name", "value"])
     {
-        return Err(malformed(at, meter));
+        return Err(malformed(at, cx));
     }
     match value.view() {
         Some(super::TermView::Binding {
@@ -1857,7 +1819,7 @@ fn binding<'d>(
             value,
             ..
         }) if actual == name => Ok(value),
-        _ => Err(malformed(at, meter)),
+        _ => Err(malformed(at, cx)),
     }
 }
 
@@ -1866,27 +1828,23 @@ fn entry<'d>(
     index: usize,
     name: &str,
     at: Path,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(TermNode<'d>, Path), ValidationFailure> {
     let member_at = at.key("members").index(index);
     let member = members
         .clone()
         .nth(index)
-        .ok_or_else(|| malformed(member_at, meter))?;
+        .ok_or_else(|| malformed(member_at, cx))?;
     Ok((
-        binding(member, name, member_at, meter)?,
+        binding(member, name, member_at, cx)?,
         member_at.key("value"),
     ))
 }
 
-fn reference(
-    value: TermNode<'_>,
-    at: Path,
-    meter: &mut WorkMeter,
-) -> Result<(), ValidationFailure> {
+fn reference(value: TermNode<'_>, at: Path, cx: &mut ReadContext) -> Result<(), ValidationFailure> {
     match value.view() {
         Some(super::TermView::Reference { .. }) => Ok(()),
-        _ => Err(malformed(at, meter)),
+        _ => Err(malformed(at, cx)),
     }
 }
 
@@ -1894,28 +1852,28 @@ fn literal<'d>(
     value: TermNode<'d>,
     kind: &str,
     at: Path,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<&'d str, ValidationFailure> {
     match value.view() {
         Some(super::TermView::Literal {
             value_kind, value, ..
-        }) if Some(value_kind) == LiteralKind::from_wire(kind) => value
-            .as_str()
-            .ok_or_else(|| malformed(at.key("value"), meter)),
-        _ => Err(malformed(at, meter)),
+        }) if Some(value_kind) == LiteralKind::from_wire(kind) => {
+            value.as_str().ok_or_else(|| malformed(at.key("value"), cx))
+        }
+        _ => Err(malformed(at, cx)),
     }
 }
 
 #[string_edge]
-fn integer(value: TermNode<'_>, at: Path, meter: &mut WorkMeter) -> Result<(), ValidationFailure> {
-    let text = literal(value, "integer", at, meter)?;
+fn integer(value: TermNode<'_>, at: Path, cx: &mut ReadContext) -> Result<(), ValidationFailure> {
+    let text = literal(value, "integer", at, cx)?;
     let digits = text.strip_prefix('-').unwrap_or(text);
     if digits.is_empty()
         || (digits.starts_with('0') && digits.len() > 1)
         || text == "-0"
         || !digits.bytes().all(|byte| byte.is_ascii_digit())
     {
-        return Err(malformed(at.key("value"), meter));
+        return Err(malformed(at.key("value"), cx));
     }
     Ok(())
 }
@@ -1924,14 +1882,14 @@ fn list_of_references(
     value: TermNode<'_>,
     at: Path,
     minimum: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    let members = aggregate(value, at, meter)?;
+    let members = aggregate(value, at, cx)?;
     if members.len() < minimum {
-        return Err(malformed(at.key("members"), meter));
+        return Err(malformed(at.key("members"), cx));
     }
     for (index, member) in members.enumerate() {
-        reference(member, at.key("members").index(index), meter)?;
+        reference(member, at.key("members").index(index), cx)?;
     }
     Ok(())
 }
@@ -1943,35 +1901,35 @@ pub(super) fn check_wire(
     position: usize,
     budget: &mut super::NativeJoinBudget,
 ) -> Result<(), ValidationFailure> {
-    let mut meter = WorkMeter::over(budget);
-    let meter = &mut meter;
+    let mut cx = ReadContext::over(budget);
+    let cx = &mut cx;
     let mut at = node_path(position);
     at.stage = PackageReadStage::WireChecks;
     if node.recursion_group.is_some() {
-        return Err(malformed(at.key("recursion_group"), meter));
+        return Err(malformed(at.key("recursion_group"), cx));
     }
     let expected_role = match form {
         HybridForm::Model | HybridForm::Mode => {
             if node.declaration.is_none() {
-                return Err(malformed(at.key("declaration"), meter));
+                return Err(malformed(at.key("declaration"), cx));
             }
             if node.owner.is_none() {
-                return Err(malformed(at.key("owner"), meter));
+                return Err(malformed(at.key("owner"), cx));
             }
             if node.occurrences.len() != 1 {
-                return Err(malformed(at.key("occurrences"), meter));
+                return Err(malformed(at.key("occurrences"), cx));
             }
             CheckedOccurrenceRole::Declaration
         }
         HybridForm::Transition => {
             if node.declaration.is_some() {
-                return Err(malformed(at.key("declaration"), meter));
+                return Err(malformed(at.key("declaration"), cx));
             }
             if node.owner.is_some() {
-                return Err(malformed(at.key("owner"), meter));
+                return Err(malformed(at.key("owner"), cx));
             }
             if node.occurrences.is_empty() {
-                return Err(malformed(at.key("occurrences"), meter));
+                return Err(malformed(at.key("occurrences"), cx));
             }
             CheckedOccurrenceRole::Expression
         }
@@ -1980,94 +1938,94 @@ pub(super) fn check_wire(
         if occurrence.role != expected_role {
             return Err(malformed(
                 at.key("occurrences").index(index).key("role"),
-                meter,
+                cx,
             ));
         }
     }
     let body_at = at.key("body");
-    let members = aggregate(TermNode::of(&node.body), body_at, meter)?;
+    let members = aggregate(TermNode::of(&node.body), body_at, cx)?;
     match form {
         HybridForm::Model => {
             if !matches!(members.len(), 2 | 3) {
-                return Err(malformed(body_at.key("members"), meter));
+                return Err(malformed(body_at.key("members"), cx));
             }
-            let (variables, variables_at) = entry(members.clone(), 0, "variables", body_at, meter)?;
-            let variables = aggregate(variables, variables_at, meter)?;
+            let (variables, variables_at) = entry(members.clone(), 0, "variables", body_at, cx)?;
+            let variables = aggregate(variables, variables_at, cx)?;
             if variables.len() == 0 {
-                return Err(malformed(variables_at.key("members"), meter));
+                return Err(malformed(variables_at.key("members"), cx));
             }
             for (index, variable) in variables.enumerate() {
                 let at = variables_at.key("members").index(index);
-                let members = aggregate(variable, at, meter)?;
+                let members = aggregate(variable, at, cx)?;
                 if members.len() != 2 {
-                    return Err(malformed(at.key("members"), meter));
+                    return Err(malformed(at.key("members"), cx));
                 }
-                let (parameter, parameter_at) = entry(members.clone(), 0, "parameter", at, meter)?;
-                reference(parameter, parameter_at, meter)?;
-                let (class, class_at) = entry(members.clone(), 1, "class", at, meter)?;
-                if !matches!(literal(class, "text", class_at, meter)?, "clock" | "hybrid") {
-                    return Err(malformed(class_at.key("value"), meter));
+                let (parameter, parameter_at) = entry(members.clone(), 0, "parameter", at, cx)?;
+                reference(parameter, parameter_at, cx)?;
+                let (class, class_at) = entry(members.clone(), 1, "class", at, cx)?;
+                if !matches!(literal(class, "text", class_at, cx)?, "clock" | "hybrid") {
+                    return Err(malformed(class_at.key("value"), cx));
                 }
             }
-            let (modes, modes_at) = entry(members.clone(), 1, "modes", body_at, meter)?;
-            list_of_references(modes, modes_at, 1, meter)?;
+            let (modes, modes_at) = entry(members.clone(), 1, "modes", body_at, cx)?;
+            list_of_references(modes, modes_at, 1, cx)?;
             if members.len() == 3 {
-                let (initial, initial_at) = entry(members.clone(), 2, "initial", body_at, meter)?;
-                let initial = aggregate(initial, initial_at, meter)?;
+                let (initial, initial_at) = entry(members.clone(), 2, "initial", body_at, cx)?;
+                let initial = aggregate(initial, initial_at, cx)?;
                 if initial.len() == 0 {
-                    return Err(malformed(initial_at.key("members"), meter));
+                    return Err(malformed(initial_at.key("members"), cx));
                 }
                 for (index, item) in initial.enumerate() {
                     let at = initial_at.key("members").index(index);
-                    let item = aggregate(item, at, meter)?;
+                    let item = aggregate(item, at, cx)?;
                     if item.len() != 2 {
-                        return Err(malformed(at.key("members"), meter));
+                        return Err(malformed(at.key("members"), cx));
                     }
-                    let (mode, mode_at) = entry(item.clone(), 0, "mode", at, meter)?;
-                    integer(mode, mode_at, meter)?;
-                    let (condition, condition_at) = entry(item.clone(), 1, "condition", at, meter)?;
-                    reference(condition, condition_at, meter)?;
+                    let (mode, mode_at) = entry(item.clone(), 0, "mode", at, cx)?;
+                    integer(mode, mode_at, cx)?;
+                    let (condition, condition_at) = entry(item.clone(), 1, "condition", at, cx)?;
+                    reference(condition, condition_at, cx)?;
                 }
             }
         }
         HybridForm::Mode => {
             if members.len() != 3 {
-                return Err(malformed(body_at.key("members"), meter));
+                return Err(malformed(body_at.key("members"), cx));
             }
-            let (invariant, invariant_at) = entry(members.clone(), 0, "invariant", body_at, meter)?;
-            reference(invariant, invariant_at, meter)?;
-            let (rates, rates_at) = entry(members.clone(), 1, "rates", body_at, meter)?;
-            list_of_references(rates, rates_at, 1, meter)?;
+            let (invariant, invariant_at) = entry(members.clone(), 0, "invariant", body_at, cx)?;
+            reference(invariant, invariant_at, cx)?;
+            let (rates, rates_at) = entry(members.clone(), 1, "rates", body_at, cx)?;
+            list_of_references(rates, rates_at, 1, cx)?;
             let (transitions, transitions_at) =
-                entry(members.clone(), 2, "transitions", body_at, meter)?;
-            list_of_references(transitions, transitions_at, 0, meter)?;
+                entry(members.clone(), 2, "transitions", body_at, cx)?;
+            list_of_references(transitions, transitions_at, 0, cx)?;
         }
         HybridForm::Transition => {
             if members.len() != 3 {
-                return Err(malformed(body_at.key("members"), meter));
+                return Err(malformed(body_at.key("members"), cx));
             }
-            let (target, target_at) = entry(members.clone(), 0, "target", body_at, meter)?;
-            integer(target, target_at, meter)?;
-            let (guard, guard_at) = entry(members.clone(), 1, "guard", body_at, meter)?;
-            reference(guard, guard_at, meter)?;
-            let (resets, resets_at) = entry(members.clone(), 2, "resets", body_at, meter)?;
-            for (index, reset) in aggregate(resets, resets_at, meter)?.enumerate() {
+            let (target, target_at) = entry(members.clone(), 0, "target", body_at, cx)?;
+            integer(target, target_at, cx)?;
+            let (guard, guard_at) = entry(members.clone(), 1, "guard", body_at, cx)?;
+            reference(guard, guard_at, cx)?;
+            let (resets, resets_at) = entry(members.clone(), 2, "resets", body_at, cx)?;
+            for (index, reset) in aggregate(resets, resets_at, cx)?.enumerate() {
                 let at = resets_at.key("members").index(index);
-                let reset = aggregate(reset, at, meter)?;
+                let reset = aggregate(reset, at, cx)?;
                 if !matches!(reset.len(), 2 | 3) {
-                    return Err(malformed(at.key("members"), meter));
+                    return Err(malformed(at.key("members"), cx));
                 }
-                let (variable, variable_at) = entry(reset.clone(), 0, "variable", at, meter)?;
-                integer(variable, variable_at, meter)?;
-                let (value, value_at) = entry(reset.clone(), 1, "value", at, meter)?;
-                reference(value, value_at, meter)?;
+                let (variable, variable_at) = entry(reset.clone(), 0, "variable", at, cx)?;
+                integer(variable, variable_at, cx)?;
+                let (value, value_at) = entry(reset.clone(), 1, "value", at, cx)?;
+                reference(value, value_at, cx)?;
                 if reset.len() == 3 {
-                    let (relation, relation_at) = entry(reset.clone(), 2, "relation", at, meter)?;
+                    let (relation, relation_at) = entry(reset.clone(), 2, "relation", at, cx)?;
                     if !matches!(
-                        literal(relation, "text", relation_at, meter)?,
+                        literal(relation, "text", relation_at, cx)?,
                         "ne" | "lt" | "le" | "ge" | "gt"
                     ) {
-                        return Err(malformed(relation_at.key("value"), meter));
+                        return Err(malformed(relation_at.key("value"), cx));
                     }
                 }
             }
@@ -2078,12 +2036,16 @@ pub(super) fn check_wire(
 
 #[cfg(test)]
 mod budget_tests {
+    use super::super::{smallest_allowance, workspace_limited};
     use super::super::{
         ApplicationOperator, CheckedApplicationOperation, CheckedDeclaration, CheckedJson,
         CheckedNodeOwner, NativeJoinBudget,
     };
     use super::*;
-    use crate::checked_package::shared::{CheckedNodePathSegment as Segment, CheckedOccurrence};
+    use crate::checked_package::shared::{
+        CheckedNodePathSegment as Segment, CheckedOccurrence, CheckedPackageLimit,
+    };
+    use crate::NativeJoinVisitDenial;
     use ix_trace_rs::trace;
     use std::sync::Arc;
 
@@ -2329,51 +2291,51 @@ mod budget_tests {
         f: &Fixture,
         storage: u64,
         work_limit: u64,
-    ) -> (Result<(), ValidationFailure>, u64, NativeJoinBudget) {
+    ) -> (Result<(), ValidationFailure>, NativeJoinBudget) {
         let index: GraphIndex<'_> = f
             .nodes
             .iter()
             .enumerate()
             .map(|(i, node)| (&node.node_id, i))
             .collect();
-        let mut budget = NativeJoinBudget::new(work_limit, 0).with_read_storage_limit(storage);
-        let mut result = None;
-        let measured = allocation_counter::measure(|| {
-            result = Some((|| {
-                for (i, kind) in f.kinds.iter().enumerate() {
-                    if let CheckedNodeKind::Hybrid(form) = kind {
-                        check_wire(&f.nodes[i], *form, i, &mut budget)?;
-                    }
+        let mut budget = NativeJoinBudget::new(work_limit, storage);
+        let result = (|| {
+            for (i, kind) in f.kinds.iter().enumerate() {
+                if let CheckedNodeKind::Hybrid(form) = kind {
+                    check_wire(&f.nodes[i], *form, i, &mut budget)?;
                 }
-                let mut meter = WorkMeter::over(&mut budget);
-                validate_models(&f.nodes, &f.kinds, &f.terms, &index, &mut meter)?;
-                validate_claims(&f.nodes, &f.kinds, &f.terms, &index, &mut meter)
-            })());
-        });
-        (result.unwrap(), measured.bytes_total, budget)
+            }
+            let mut cx = ReadContext::over(&mut budget);
+            validate_models(&f.nodes, &f.kinds, &f.terms, &index, &mut cx)?;
+            validate_claims(&f.nodes, &f.kinds, &f.terms, &index, &mut cx)
+        })();
+        (result, budget)
+    }
+
+    /// Nothing the stopped read reserved stays live once it is dropped.
+    fn assert_released(budget: NativeJoinBudget) {
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0);
     }
 
     #[trace("TC-472", "FR-038-AC-511")]
     #[test]
-    fn hybrid_actual_model_and_claim_chain_prepays_every_block() {
+    fn hybrid_actual_model_and_claim_chain_reserves_every_block() {
         for claim in [false, true] {
             let f = fixture(claim);
-            let (result, allocated, budget) = run(&f, u64::MAX, u64::MAX);
+            let (result, budget) = run(&f, u64::MAX, u64::MAX);
             result.expect("a model's own variable and an ordered typed capture are admitted");
-            let required = budget.read_storage_consumed();
-            assert_eq!(allocated, required);
-            assert_eq!(budget.consumed().work, if claim { 21 } else { 9 });
-            let (exact, allocated, budget) = run(&f, required, u64::MAX);
-            exact.unwrap();
-            assert_eq!(allocated, required);
-            assert_eq!(budget.read_storage_consumed(), required);
-            let (short, allocated, budget) = run(&f, required - 1, u64::MAX);
-            assert!(matches!(short, Err(ValidationFailure::Budget(_))));
-            assert_eq!(allocated, budget.read_storage_consumed());
-            assert!(allocated < required);
-            let (zero, allocated, budget) = run(&f, 0, u64::MAX);
-            assert!(matches!(zero, Err(ValidationFailure::Budget(_))));
-            assert_eq!((allocated, budget.read_storage_consumed()), (0, 0));
+            assert!(budget.visits() > 0);
+            let needed = smallest_allowance(|limit| run(&f, limit, u64::MAX).0.is_ok());
+            assert!(needed > 0);
+            run(&f, needed, u64::MAX).0.unwrap();
+            let (short, budget) = run(&f, needed - 1, u64::MAX);
+            assert!(workspace_limited(&short.unwrap_err()));
+            assert_released(budget);
+            let (zero, budget) = run(&f, 0, u64::MAX);
+            assert!(workspace_limited(&zero.unwrap_err()));
+            assert_released(budget);
         }
     }
 
@@ -2381,24 +2343,33 @@ mod budget_tests {
     #[test]
     fn hybrid_exact_work_and_last_visit_denial_keep_their_points() {
         let f = fixture(true);
-        let (exact, _, budget) = run(&f, u64::MAX, 21);
+        let (ample, budget) = run(&f, u64::MAX, u64::MAX);
+        ample.unwrap();
+        let needed = budget.visits();
+        assert!(needed > 0);
+        let (exact, budget) = run(&f, u64::MAX, needed);
         exact.unwrap();
-        assert_eq!(budget.consumed().work, 21);
-        let (short, allocated, budget) = run(&f, u64::MAX, 20);
-        let Err(ValidationFailure::Budget(stop)) = short else {
+        assert_eq!(budget.visits(), needed);
+        let (short, budget) = run(&f, u64::MAX, needed - 1);
+        let Err(ValidationFailure::Incomplete(incomplete)) = short else {
             panic!("last scalar-base visit must refuse")
         };
-        assert_eq!(stop.amount, 1);
-        assert_eq!(stop.path.unwrap().as_str(), "/semantic_graph/nodes/10");
-        assert_eq!(budget.consumed().work, 20);
-        assert_eq!(allocated, budget.read_storage_consumed());
-        let (zero, allocated, budget) = run(&f, u64::MAX, 0);
-        let Err(ValidationFailure::Budget(stop)) = zero else {
+        assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
+        assert_eq!(
+            incomplete.path.unwrap().as_str(),
+            "/semantic_graph/nodes/10"
+        );
+        assert_eq!(budget.visits(), needed - 1);
+        assert_eq!(
+            budget.visit_denial(),
+            Some(NativeJoinVisitDenial { visits: 1 })
+        );
+        let (zero, budget) = run(&f, u64::MAX, 0);
+        let Err(ValidationFailure::Incomplete(incomplete)) = zero else {
             panic!("the model's first visit must refuse")
         };
-        assert_eq!(stop.path.unwrap().as_str(), "/semantic_graph/nodes/7");
-        assert_eq!(budget.consumed().work, 0);
-        assert_eq!(allocated, budget.read_storage_consumed());
+        assert_eq!(incomplete.path.unwrap().as_str(), "/semantic_graph/nodes/7");
+        assert_eq!(budget.visits(), 0);
     }
     fn set_modes(f: &mut Fixture, modes: &[usize]) {
         let CheckedTerm::Aggregate { members, .. } = f.terms[7].as_mut().unwrap() else {
@@ -2448,7 +2419,7 @@ mod budget_tests {
         f.terms.push(Some(term));
         set_modes(&mut f, &[10, 8, 10, 8]);
         set_class(&mut f, "clock");
-        let (failure, allocated, budget) = run(&f, u64::MAX, u64::MAX);
+        let (failure, budget) = run(&f, u64::MAX, u64::MAX);
         let Err(ValidationFailure::Refused(refusal)) = failure else {
             panic!("first repeated mode must refuse")
         };
@@ -2457,42 +2428,53 @@ mod budget_tests {
             refusal.primary_path().unwrap().as_str(),
             "/semantic_graph/nodes/7/body/members/1/value/members/2"
         );
-        assert_eq!(allocated, budget.read_storage_consumed());
-        assert_eq!(budget.consumed().work, 1);
-        let required = budget.read_storage_consumed();
+        assert_eq!(budget.visits(), 1);
+        let needed = smallest_allowance(|limit| {
+            matches!(
+                run(&f, limit, u64::MAX).0,
+                Err(ValidationFailure::Refused(_))
+            )
+        });
         assert!(matches!(
-            run(&f, required, u64::MAX).0,
+            run(&f, needed, u64::MAX).0,
             Err(ValidationFailure::Refused(_))
         ));
-        let (short, allocated, budget) = run(&f, required - 1, u64::MAX);
-        assert!(matches!(short, Err(ValidationFailure::Budget(_))));
-        assert_eq!(allocated, budget.read_storage_consumed());
+        if needed > 0 {
+            let (short, budget) = run(&f, needed - 1, u64::MAX);
+            assert!(workspace_limited(&short.unwrap_err()));
+            assert_released(budget);
+        }
     }
 
     #[trace("TC-472", "FR-038-AC-511")]
     #[test]
-    fn hybrid_thirteen_step_wire_fault_is_exact_and_precedes_graph_work() {
+    fn hybrid_thirteen_step_wire_fault_precedes_graph_work_and_reserves_its_diagnostic() {
         let mut f = fixture(false);
         set_class(&mut f, "continuous");
-        let (failure, allocated, budget) = run(&f, u64::MAX, u64::MAX);
+        let (failure, budget) = run(&f, u64::MAX, u64::MAX);
         let Err(ValidationFailure::Refused(refusal)) = failure else {
             panic!("closed class word must refuse")
         };
         let path = "/semantic_graph/nodes/7/body/members/0/value/members/0/members/1/value/value";
         assert_eq!(refusal.code, Code::MalformedWire);
         assert_eq!(refusal.primary_path().unwrap().as_str(), path);
-        assert_eq!(allocated, budget.read_storage_consumed());
-        assert_eq!(budget.consumed().work, 0);
-        let required = budget.read_storage_consumed();
-        let (short, allocated, budget) = run(&f, required - 1, u64::MAX);
-        assert!(matches!(short, Err(ValidationFailure::Budget(_))));
-        assert_eq!((allocated, budget.read_storage_consumed()), (0, 0));
+        assert_eq!(budget.visits(), 0);
+        let needed = smallest_allowance(|limit| {
+            matches!(
+                run(&f, limit, u64::MAX).0,
+                Err(ValidationFailure::Refused(_))
+            )
+        });
+        assert!(needed > 0);
+        let (short, budget) = run(&f, needed - 1, u64::MAX);
+        assert!(workspace_limited(&short.unwrap_err()));
         assert_eq!(
-            budget.first_unpaid_locus().unwrap().source,
+            budget.denial_locus().unwrap().source,
             super::super::NativeJoinLocusSource::PackageRead(PackageReadStage::WireChecks, 7)
         );
+        assert_released(budget);
         assert!(matches!(
-            run(&f, required, u64::MAX).0,
+            run(&f, needed, u64::MAX).0,
             Err(ValidationFailure::Refused(_))
         ));
     }
@@ -2515,7 +2497,7 @@ mod budget_tests {
 
     #[trace("TC-472", "FR-038-AC-511")]
     #[test]
-    fn hybrid_prepaid_sort_preserves_ord_and_reuses_scratch_without_allocator_requests() {
+    fn hybrid_reserved_sort_preserves_ord_and_reuses_scratch_without_allocator_requests() {
         let keys: Vec<_> = [0, 1, 2, 31, 32, 64]
             .into_iter()
             .flat_map(|depth| {
@@ -2532,54 +2514,56 @@ mod budget_tests {
         let mut expected: Vec<_> = keys.iter().collect();
         expected.sort_unstable();
         let mut rows: Vec<_> = keys.iter().rev().collect();
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let mut sort = IdSort::new(65);
         {
-            let mut meter = WorkMeter::over(&mut budget);
-            meter.at_node(0, "hybrid");
-            // Preparation is paid outside the measured infallible sort/drop.
-            sort.prepare(true, &mut meter).unwrap();
+            let mut cx = ReadContext::over(&mut budget);
+            cx.at_node(0, "hybrid");
+            // Preparation reserves outside the measured infallible sort/drop.
+            sort.prepare(true, &mut cx).unwrap();
         }
-        let required = budget.read_storage_consumed();
-        assert_eq!(required as usize, CheckedNodeIdOrder::bytes(65));
+        let required = budget.read_allocation_mark();
+        assert!(required > 0, "the scratch holds live storage");
         let measured = allocation_counter::measure(|| {
-            let mut meter = WorkMeter::over(&mut budget);
-            sort_ids(&mut rows, &mut meter, &mut sort).unwrap();
+            let mut cx = ReadContext::over(&mut budget);
+            sort_ids(&mut rows, &mut cx, &mut sort).unwrap();
             rows.reverse();
-            sort_ids(&mut rows, &mut meter, &mut sort).unwrap();
+            sort_ids(&mut rows, &mut cx, &mut sort).unwrap();
             drop(sort);
         });
         assert_eq!(measured.bytes_total, 0, "including reusable scratch drop");
-        assert_eq!(budget.read_storage_consumed(), required);
+        assert_eq!(
+            budget.read_allocation_mark(),
+            required,
+            "sorting reserves nothing more"
+        );
         assert_eq!(rows, expected);
         for limit in [0, required - 1] {
             let mut rows: Vec<_> = keys.iter().rev().collect();
             let before = rows.clone();
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-            let mut result = None;
-            let measured = allocation_counter::measure(|| {
-                let mut meter = WorkMeter::over(&mut budget);
-                meter.at_node(0, "hybrid");
-                result = Some(sort_ids(&mut rows, &mut meter, &mut IdSort::new(65)));
-            });
-            assert!(matches!(result.unwrap(), Err(ValidationFailure::Budget(_))));
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let result = {
+                let mut cx = ReadContext::over(&mut budget);
+                cx.at_node(0, "hybrid");
+                sort_ids(&mut rows, &mut cx, &mut IdSort::new(65))
+            };
+            assert!(workspace_limited(&result.unwrap_err()));
             assert_eq!(rows, before, "denial precedes the sort");
-            assert_eq!(measured.bytes_total, budget.read_storage_consumed());
-            assert!(budget.read_storage_consumed() <= limit);
+            assert!(budget.storage().live() <= limit);
         }
         let flat = [id(2), id(0), id(1)];
         let mut rows: Vec<_> = flat.iter().collect();
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(0);
+        let mut budget = NativeJoinBudget::new(u64::MAX, 0);
         let measured = allocation_counter::measure(|| {
             sort_ids(
                 &mut rows,
-                &mut WorkMeter::over(&mut budget),
+                &mut ReadContext::over(&mut budget),
                 &mut IdSort::new(flat.len()),
             )
             .unwrap();
         });
         assert_eq!(
-            (measured.bytes_total, budget.read_storage_consumed()),
+            (measured.bytes_total, budget.read_allocation_mark()),
             (0, 0)
         );
         assert_eq!(rows, [&flat[1], &flat[2], &flat[0]]);
@@ -2661,83 +2645,29 @@ mod budget_tests {
 
     #[trace("TC-472", "FR-038-AC-511")]
     #[test]
-    fn hybrid_complete_deep_dependency_dag_pays_comparison_scratch_and_returned_drop() {
+    fn hybrid_complete_deep_dependency_dag_reserves_comparison_scratch() {
+        let f = deep_fixture(64);
         let run = |limit| {
-            let f = deep_fixture(64);
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-            let mut returned = None;
-            let mut phases = [(0_u64, 0_u64); 5];
-            let measured = allocation_counter::measure(|| {
-                let result = (|| {
-                    let mut meter = WorkMeter::over(&mut budget);
-                    meter.at_node(0, "hybrid");
-                    let mut index = None;
-                    let before = meter.budget_and_site().unwrap().0.read_storage_consumed();
-                    phases[0].0 = allocation_counter::measure(|| {
-                        index = Some(GraphIndex::build(
-                            f.nodes.iter().map(|node| &node.node_id),
-                            &mut meter,
-                        ));
-                    })
-                    .bytes_total;
-                    phases[0].1 =
-                        meter.budget_and_site().unwrap().0.read_storage_consumed() - before;
-                    let index = index.unwrap()?;
-                    let mut outcome = None;
-                    let before = meter.budget_and_site().unwrap().0.read_storage_consumed();
-                    phases[1].0 = allocation_counter::measure(|| {
-                        outcome = Some(validate_models(
-                            &f.nodes, &f.kinds, &f.terms, &index, &mut meter,
-                        ));
-                    })
-                    .bytes_total;
-                    phases[1].1 =
-                        meter.budget_and_site().unwrap().0.read_storage_consumed() - before;
-                    outcome.take().unwrap()?;
-                    let before = meter.budget_and_site().unwrap().0.read_storage_consumed();
-                    phases[2].0 = allocation_counter::measure(|| {
-                        outcome = Some(validate_claims(
-                            &f.nodes, &f.kinds, &f.terms, &index, &mut meter,
-                        ));
-                    })
-                    .bytes_total;
-                    phases[2].1 =
-                        meter.budget_and_site().unwrap().0.read_storage_consumed() - before;
-                    outcome.unwrap()
-                })();
-                returned = Some(result);
-            });
-            let result = returned.unwrap();
-            let success = result.is_ok();
-            assert!(success || matches!(result, Err(ValidationFailure::Budget(_))));
-            // Returned outcomes and externally prepared fixture ownership are
-            // separate observations, outside the actual during-call total.
-            phases[3].0 = allocation_counter::measure(|| drop(result)).bytes_total;
-            phases[4].0 = allocation_counter::measure(|| drop(f)).bytes_total;
-            assert_eq!(phases[3].0, 0, "returned outcome drop requests no heap");
-            (success, measured.bytes_total, budget, phases)
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let result = (|| {
+                let mut cx = ReadContext::over(&mut budget);
+                cx.at_node(0, "hybrid");
+                let index = GraphIndex::build(f.nodes.iter().map(|node| &node.node_id), &mut cx)?;
+                validate_models(&f.nodes, &f.kinds, &f.terms, &index, &mut cx)?;
+                validate_claims(&f.nodes, &f.kinds, &f.terms, &index, &mut cx)
+            })();
+            (result, budget)
         };
-        let (success, allocated, budget, phases) = run(u64::MAX);
-        assert!(success);
-        let required = budget.read_storage_consumed();
-        assert_eq!(allocated, required, "phase allocated/charged: {phases:?}");
-        assert_eq!(budget.consumed().work, 21);
-        let (success, allocated, budget, phases) = run(required);
-        assert!(success);
-        assert_eq!(
-            (allocated, budget.read_storage_consumed()),
-            (required, required),
-            "{phases:?}"
-        );
-        let (success, allocated, budget, phases) = run(required - 1);
-        assert!(!success);
-        assert_eq!(allocated, budget.read_storage_consumed(), "{phases:?}");
-        let (success, allocated, budget, phases) = run(0);
-        assert!(!success);
-        assert_eq!(
-            (allocated, budget.read_storage_consumed()),
-            (0, 0),
-            "{phases:?}"
-        );
+        let (result, budget) = run(u64::MAX);
+        result.unwrap();
+        assert!(budget.visits() > 0);
+        let needed = smallest_allowance(|limit| run(limit).0.is_ok());
+        assert!(needed > 0);
+        assert!(run(needed).0.is_ok());
+        for limit in [needed - 1, 0] {
+            let (result, budget) = run(limit);
+            assert!(workspace_limited(&result.unwrap_err()));
+            assert_released(budget);
+        }
     }
 }

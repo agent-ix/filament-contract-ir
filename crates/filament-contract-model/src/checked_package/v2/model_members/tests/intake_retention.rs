@@ -24,18 +24,18 @@ fn selected(document: Value, work: u64) -> (Result<DomainModel, SelectionFailure
     evidence
         .insert_domain_package_document("acme/orders", bytes)
         .expect("first domain evidence insertion succeeds");
-    let mut meter = WorkMeter::new(work);
+    let mut cx = ReadContext::new(work);
     let result = admit_selection(
         "acme/orders",
         "checked",
         &evidence,
-        &mut Budget::new(&mut meter, 3, BYTES),
+        &mut Budget::new(&mut cx, 3, BYTES),
         &crate::checked_package::v2::model_members::UnitRefs::default(),
     )
     .map(|(model, _)| model);
     // Both this input and intake's own parsed document are gone before assertions.
     filament_canonical::drop_value(document);
-    (result, meter.consumed())
+    (result, cx.consumed())
 }
 
 fn refusal(document: Value) -> SelectionRefusal {
@@ -823,8 +823,8 @@ fn tc_048_intake_retains_actual_nested_declaration_not_owner_or_missing_target()
 #[trace("TC-048", "FR-038-AC-189", "FR-038-AC-190", "FR-038-AC-192")]
 #[test]
 fn tc_048_intake_group_origin_requires_every_valid_equal_candidate() {
-    // Keep document parsing in the same byte-work band. An extra actual
-    // declaration candidate must consume work even when every origin is absent.
+    // An extra actual declaration candidate must consume visits even when
+    // every origin is absent.
     let missing_origins = |count| {
         let mut doc = document(vec![object_type(WIDGET, &[], vec![]); count]);
         doc["constructs"]
@@ -840,12 +840,6 @@ fn tc_048_intake_group_origin_requires_every_valid_equal_candidate() {
         .contains_key(WIDGET));
     let two = missing_origins(2);
     let three = missing_origins(3);
-    for doc in [&two, &three] {
-        assert!(
-            serde_json::to_vec(doc).expect("bytes").len() <= DOCUMENT_BYTES_PER_WORK,
-            "same document parsing charge is required for this oracle"
-        );
-    }
     let (two_result, two_work) = selected(two, u64::MAX);
     let (three_result, three_work) = selected(three, u64::MAX);
     for result in [two_result, three_result] {
@@ -858,7 +852,7 @@ fn tc_048_intake_group_origin_requires_every_valid_equal_candidate() {
     }
     assert!(
         three_work > two_work,
-        "the additional missing-origin candidate must be paid"
+        "the additional missing-origin candidate is visited"
     );
 
     let valid = source("same.md");
@@ -1007,44 +1001,30 @@ fn assert_retention_work_limit(failure: ValidationFailure, limit: u64, consumed:
 #[trace("TC-048", "FR-038-AC-191", "FR-038-AC-192")]
 #[test]
 fn tc_048_intake_metadata_work_and_original_first_refusal_are_exact() {
-    // Independent expected logical charges for fixed authored records, separate
-    // from document parsing and semantic admission. This is not a measurement
-    // reused as an oracle: deleting any identity/origin charge changes equality.
-    // Source: origin+branch+five members, and identity/path UTF8 bytes.
-    // Generated: origin+branch+three members+three input visits and all text bytes.
+    // Independent expected visits for fixed authored records, separate from
+    // document parsing and semantic admission. Deleting any identity or origin
+    // visit changes equality. Text is held storage, not visits.
+    // Source: the record, origin, branch and five members.
+    // Generated: the record, origin, branch, three members and three inputs.
     let source_origin = source("charge.md");
     let generated_origin = json!({"generated":{"generatorIdentity":GADGET,
         "generatorVersion":"1.2.3","inputIdentities":[WIDGET,GADGET,WIDGET]}});
     for (origin, expected_origin_work) in [
-        (
-            source_origin,
-            1 + 1 + 5 + u64::try_from(WIDGET.len() + "charge.md".len()).expect("finite"),
-        ),
-        (
-            generated_origin,
-            1 + 1
-                + 3
-                + 3
-                + u64::try_from(
-                    GADGET.len() + "1.2.3".len() + WIDGET.len() + GADGET.len() + WIDGET.len(),
-                )
-                .expect("finite"),
-        ),
+        (source_origin, 1 + 1 + 5),
+        (generated_origin, 1 + 1 + 3 + 3),
     ] {
         let node = json!({"identity":"ix://acme/orders/bad-id","origin":origin});
-        let expected = 1
-            + u64::try_from("ix://acme/orders/bad-id".len()).expect("finite")
-            + expected_origin_work;
-        let mut meter = WorkMeter::new(expected);
+        let expected = 1 + expected_origin_work;
+        let mut cx = ReadContext::new(expected);
         let retained = SelectionRefusal::located(
             ModelRefusal::malformed(),
             Some(view_of(&node)),
-            &mut Budget::new(&mut meter, 3, BYTES),
+            &mut Budget::new(&mut cx, 3, BYTES),
         )
         .expect("exact independent budget");
-        assert_eq!(meter.consumed(), expected);
+        assert_eq!(cx.consumed(), expected);
         assert!(retained.declaration_origin.is_some());
-        let mut tight = WorkMeter::new(expected - 1);
+        let mut tight = ReadContext::new(expected - 1);
         let Err(failure) = SelectionRefusal::located(
             ModelRefusal::malformed(),
             Some(view_of(&node)),
@@ -1136,12 +1116,12 @@ fn tc_048_intake_predeclaration_failures_have_no_invented_metadata() {
                 )
                 .expect("first domain evidence insertion succeeds");
         }
-        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cx = ReadContext::new(u64::MAX);
         let Err(SelectionFailure::Refused(retained)) = admit_selection(
             identity,
             "checked",
             &evidence,
-            &mut Budget::new(&mut meter, 0, BYTES),
+            &mut Budget::new(&mut cx, 0, BYTES),
             &crate::checked_package::v2::model_members::UnitRefs::default(),
         ) else {
             panic!("refusal");
@@ -1164,12 +1144,12 @@ fn tc_048_intake_predeclaration_failures_have_no_invented_metadata() {
         evidence
             .insert_domain_package_document("acme/orders", bytes.clone())
             .expect("first domain evidence insertion succeeds");
-        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cx = ReadContext::new(u64::MAX);
         match admit_selection(
             "acme/orders",
             "checked",
             &evidence,
-            &mut Budget::new(&mut meter, 0, BYTES),
+            &mut Budget::new(&mut cx, 0, BYTES),
             &crate::checked_package::v2::model_members::UnitRefs::default(),
         ) {
             Err(SelectionFailure::InexactNumber {

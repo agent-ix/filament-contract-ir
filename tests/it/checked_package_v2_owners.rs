@@ -16,9 +16,7 @@ use filament_contract_model::{
     SelectedSourceRecordMemberRow, SelectedSourceRecordRow, SelectedSourceTupleRow,
     SelectedTuplePositionRow,
 };
-use filament_exact::{
-    EffectiveId, NodeKey, OriginalDeclarationKey, PathSegment, Presence, ValueType,
-};
+use filament_exact::{PathSegment, Presence, ValueType};
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 
@@ -152,7 +150,7 @@ fn selected_source_tuple_requires_complete_ordered_position_rows() {
         .node_id()
         .into_owned();
     let source = &package.lock().sources[0];
-    let key = NodeKey::new(
+    let key = filament_contract_model::exact_fixture::node_key(
         "fsl-tuple-stage",
         vec![PathSegment::Text("Point".into())],
         0,
@@ -169,14 +167,14 @@ fn selected_source_tuple_requires_complete_ordered_position_rows() {
                 ordinal: 0,
                 type_node: Some(serde_json::from_value(boolean).unwrap()),
                 // Opaque producer claims are retained, not rederived from IR.
-                value_type: Some(ValueType::Uuid),
+                value_type: Some(ValueType::Uuid.into()),
                 member_type: None,
                 collections: Vec::new(),
             },
             SelectedTuplePositionRow {
                 ordinal: 1,
                 type_node: Some(serde_json::from_value(integer).unwrap()),
-                value_type: Some(ValueType::Integer),
+                value_type: Some(ValueType::Integer.into()),
                 member_type: None,
                 collections: Vec::new(),
             },
@@ -221,20 +219,19 @@ fn selected_source_tuple_requires_complete_ordered_position_rows() {
         ExactTypeProjectionErrorCode::ExhaustedWork
     );
     assert_eq!(identities.source_tuple_rows().next(), Some(&row));
+    let mut projection_budget = filament_contract_model::NativeJoinBudget::new(100, u64::MAX);
     let projected = package
-        .project_exact_type(
-            &structural_node,
-            &identities,
-            &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX),
-        )
+        .project_exact_type(&structural_node, &identities, &mut projection_budget)
         .unwrap();
     assert_eq!(projected.value_type(), &ValueType::Composite(key));
     assert_eq!(projected.source_tuple_view(), Some(&row));
     assert_eq!(
-        projected.source_tuple_view().unwrap().positions[0].value_type,
-        Some(ValueType::Uuid)
+        projected.source_tuple_view().unwrap().positions[0]
+            .value_type
+            .as_deref(),
+        Some(&ValueType::Uuid)
     );
-    let exact = projected.work();
+    let exact = projection_budget.visits();
     assert_eq!(
         package
             .project_exact_type(
@@ -389,7 +386,7 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
         .nodes()
         .any(|node| node.semantic_form().as_ref() == "enum"));
     let source = &package.lock().sources[0];
-    let key = NodeKey::new(
+    let key = filament_contract_model::exact_fixture::node_key(
         "fsl-record-stage",
         vec![PathSegment::Text("Point".into())],
         0,
@@ -418,7 +415,7 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
                 Presence::Required
             },
             type_node: Some(type_node),
-            value_type: Some(value_type),
+            value_type: Some(value_type.into()),
             member_type: None,
             collections: Vec::new(),
         }
@@ -432,26 +429,31 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
         record_key: key.clone(),
         members,
     };
-    let (budgeted, base_charge) =
-        crate::native_join_budget::assert_exact_join(&record, &record, |budget| {
-            SelectedExactIdentities::empty().with_source_record_rows(
-                &package,
-                [row.clone()],
-                budget,
-            )
-        });
+    let (budgeted, _) = crate::native_join_budget::assert_exact_join(&record, &record, |budget| {
+        SelectedExactIdentities::empty().with_source_record_rows(&package, [row.clone()], budget)
+    });
     let mut dynamic = row.clone();
-    dynamic.members[1].value_type = Some(ValueType::Reference(EffectiveId::new(
-        None,
-        OriginalDeclarationKey::new("p".repeat(64), "n".repeat(64)),
-    )));
-    let mut dynamic_budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX);
+    dynamic.members[1].value_type = Some(
+        ValueType::Reference(filament_contract_model::exact_fixture::effective(
+            None,
+            filament_contract_model::exact_fixture::original("p".repeat(64), "n".repeat(64)),
+        ))
+        .into(),
+    );
+    let mut base_budget = filament_contract_model::NativeJoinBudget::unlimited();
+    let retained_base = SelectedExactIdentities::empty()
+        .with_source_record_rows(&package, [row.clone()], &mut base_budget)
+        .expect("complete source row");
+    let mut dynamic_budget = filament_contract_model::NativeJoinBudget::unlimited();
     let retained_dynamic = SelectedExactIdentities::empty()
         .with_source_record_rows(&package, [dynamic.clone()], &mut dynamic_budget)
         .expect("opaque dynamic Exact type remains a producer claim");
     assert_eq!(retained_dynamic.source_record_rows().next(), Some(&dynamic));
-    assert!(dynamic_budget.consumed().storage >= base_charge.storage + 128);
-    assert!(dynamic_budget.consumed().work > base_charge.work);
+    // The retained dynamic row holds its longer owned text as live storage.
+    assert!(dynamic_budget.storage().live() >= base_budget.storage().live() + 128);
+    drop((retained_base, retained_dynamic));
+    assert_eq!(base_budget.storage().live(), 0);
+    assert_eq!(dynamic_budget.storage().live(), 0);
     let identities = SelectedExactIdentities::empty()
         .with_source_record_rows(
             &package,
@@ -480,12 +482,9 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
         )
         .is_err_and(|error| error.code == ExactTypeProjectionErrorCode::ExhaustedWork));
     assert_eq!(identities.source_record_rows().next(), Some(&row));
+    let mut projection_budget = filament_contract_model::NativeJoinBudget::new(100, u64::MAX);
     let projected = package
-        .project_exact_type(
-            &record,
-            &identities,
-            &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX),
-        )
+        .project_exact_type(&record, &identities, &mut projection_budget)
         .expect("record Exact projection");
     assert_eq!(projected.value_type(), &ValueType::Composite(key));
     assert_eq!(projected.source_record_view(), Some(&row));
@@ -494,7 +493,7 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
         Presence::Optional
     );
     assert!(projected.record_view().is_none());
-    let exact = projected.work();
+    let exact = projection_budget.visits();
     assert_eq!(
         package
             .project_exact_type(
@@ -513,11 +512,10 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
         )
         .unwrap_err();
     assert_eq!(denied.code, ExactTypeProjectionErrorCode::ExhaustedWork);
-    assert!(denied.work < exact);
     assert_eq!(denied.at, None);
     assert_eq!(
-        denied.denied.unwrap().kind,
-        filament_contract_model::NativeJoinChargeKind::Work
+        denied.stop, None,
+        "a visit refusal is not an execution stop"
     );
     let cloned = package.clone();
     assert_eq!(
@@ -541,7 +539,7 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
         denied
     );
     let mut opaque = row.clone();
-    opaque.members[0].value_type = Some(ValueType::String);
+    opaque.members[0].value_type = Some(ValueType::String.into());
     let opaque_identities = SelectedExactIdentities::empty()
         .with_source_record_rows(
             &package,
@@ -557,12 +555,16 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
         )
         .expect("structural join does not invent a different Exact field type");
     assert_eq!(
-        opaque_projection.source_record_view().unwrap().members[0].value_type,
-        Some(ValueType::String)
+        opaque_projection.source_record_view().unwrap().members[0]
+            .value_type
+            .as_deref(),
+        Some(&ValueType::String)
     );
     assert_ne!(
-        opaque_projection.source_record_view().unwrap().members[0].value_type,
-        Some(ValueType::Boolean)
+        opaque_projection.source_record_view().unwrap().members[0]
+            .value_type
+            .as_deref(),
+        Some(&ValueType::Boolean)
     );
     let absent = package
         .project_exact_type(
@@ -2598,11 +2600,11 @@ fn native_source_family_fixture_with_authority(
     authority: Option<&str>,
 ) -> CompleteWitnessFixture {
     use filament_contract_model::{
-        NativeJoinBudget, NativeJoinCharge, SelectedEnumDeclarationRow, SelectedEnumMemberRow,
+        NativeJoinBudget, SelectedEnumDeclarationRow, SelectedEnumMemberRow,
         SelectedSourceCollectionRow, SelectedSourceEnumRow, SelectedSourceUnionRow,
         SelectedTuplePositionRow, SelectedUnionMemberRow,
     };
-    use filament_exact::{CollectionKind, CollectionType, EnumShape, UnionMember, VariantId};
+    use filament_exact::{CollectionKind, CollectionType, PhysicalStop, Stop};
 
     let mut members = nominal_fixture_members();
     members[1].0["members"] = json!(["ACTIVE"]);
@@ -2749,7 +2751,7 @@ fn native_source_family_fixture_with_authority(
     let source_authority = selected_source.authority.clone();
     let source_identity = selected_source.identity.clone();
     let key = |name: &str| {
-        NodeKey::new(
+        filament_contract_model::exact_fixture::node_key(
             "native-budget-fixture",
             vec![PathSegment::Text(name.into())],
             0,
@@ -2765,24 +2767,33 @@ fn native_source_family_fixture_with_authority(
         key("union"),
         settled.clone(),
         vec![SelectedUnionMemberRow::new(
-            UnionMember::from_admitted(settled, "One").unwrap(),
+            filament_contract_model::exact_fixture::union_member(settled, "One").unwrap(),
             vec![integer.clone()],
             vec![ValueType::Integer],
         )],
     );
     let mut long_source = union.clone();
     long_source.source_authority = "x".repeat(4096).into();
-    let mut short_text = NativeJoinBudget::new(128, u64::MAX);
+    let mut text_limits = *filament_contract_model::exact_fixture::bounds().limits();
+    text_limits.text_input_bytes = 1024;
+    let text_bounds = filament_exact::Bounds::new(text_limits, filament_exact::Cancel::new());
+    let text_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    let mut short_text = NativeJoinBudget::unlimited().with_execution(&text_bounds, &text_storage);
     let error = SelectedExactIdentities::empty()
         .with_source_union_rows(&package, [long_source], &mut short_text)
-        .expect_err("union source text must be charged before comparison");
-    assert_eq!(error.code, ExactTypeProjectionErrorCode::ExhaustedWork);
-    assert_eq!(error.at.as_deref(), Some(&union_id));
-    assert_eq!(
-        short_text.first_unpaid().unwrap().kind,
-        filament_contract_model::NativeJoinChargeKind::Work
-    );
-    assert!(short_text.first_unpaid().unwrap().amount >= 4096);
+        .expect_err("union source text must be admitted before comparison");
+    assert_eq!(error.code, ExactTypeProjectionErrorCode::Stopped);
+    assert!(matches!(
+        error.stop,
+        Some(Stop::ValueLimit {
+            limit: filament_exact::LimitKind::TextInputBytes,
+            bound: 1024,
+            ..
+        })
+    ));
+    drop(error);
+    assert_eq!(text_storage.live(), 0);
     let record = SelectedSourceRecordRow {
         structural_node: record_id.clone(),
         source_authority: source_authority.clone(),
@@ -2794,7 +2805,7 @@ fn native_source_family_fixture_with_authority(
             admitted_name: "n".into(),
             presence: Presence::Required,
             type_node: Some(integer.clone()),
-            value_type: Some(ValueType::Integer),
+            value_type: Some(ValueType::Integer.into()),
             member_type: None,
             collections: Vec::new(),
         }],
@@ -2808,12 +2819,13 @@ fn native_source_family_fixture_with_authority(
         positions: vec![SelectedTuplePositionRow {
             ordinal: 0,
             type_node: Some(integer.clone()),
-            value_type: Some(ValueType::Integer),
+            value_type: Some(ValueType::Integer.into()),
             member_type: None,
             collections: Vec::new(),
         }],
     };
-    let variant = VariantId::new(key("variant-owner"), "opaque-A").unwrap();
+    let variant =
+        filament_contract_model::exact_fixture::variant(key("variant-owner"), "opaque-A").unwrap();
     let source_enum = SelectedSourceEnumRow {
         declaration: SelectedEnumDeclarationRow {
             structural_node: enum_id.clone(),
@@ -2821,7 +2833,7 @@ fn native_source_family_fixture_with_authority(
             source_identity: source_identity.clone(),
             qualified_declaration: vec!["Example".into(), "Status".into()],
             node_key: key("enum"),
-            shape: EnumShape::new(false, vec![variant.clone()]),
+            shape: filament_contract_model::exact_fixture::enum_shape(false, vec![variant.clone()]),
         },
         members: vec![SelectedEnumMemberRow {
             structural_node: case_id,
@@ -2834,63 +2846,60 @@ fn native_source_family_fixture_with_authority(
             variant,
         }],
     };
-    let case_node = &source_enum.members[0].structural_node;
-    let case_node_storage = 2
-        + case_node.package.len() as u128
-        + case_node
-            .path
-            .iter()
-            .map(|segment| match segment {
-                filament_contract_model::CheckedNodePathSegment::Name(name) => {
-                    1 + name.len() as u128
-                }
-                _ => 1,
-            })
-            .sum::<u128>();
-    let index_key_storage = case_node_storage + 2;
-    let mut storage_limit = 0;
-    let mut denied_lookup = false;
-    for _ in 0..128 {
-        let mut trial = NativeJoinBudget::new(u64::MAX, storage_limit);
+    // A storage bound below the enum join's need stops with the typed
+    // workspace limit and a compact diagnostic, leaving nothing live.
+    let enum_need = crate::native_join_budget::least_admitting_bound(1, |bound| {
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, bound);
+        SelectedExactIdentities::empty()
+            .with_source_enum_rows(
+                &package,
+                [source_enum.clone()],
+                &mut crate::native_join_budget::with_storage(u64::MAX, &storage),
+            )
+            .is_ok()
+    });
+    assert!(enum_need > 0, "the enum source index holds storage");
+    for bound in [0, enum_need / 2, enum_need - 1] {
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, bound);
         let error = SelectedExactIdentities::empty()
-            .with_source_enum_rows(&package, [source_enum.clone()], &mut trial)
+            .with_source_enum_rows(
+                &package,
+                [source_enum.clone()],
+                &mut crate::native_join_budget::with_storage(u64::MAX, &storage),
+            )
             .expect_err("storage bound stops before a complete enum row");
-        let denied = trial.first_unpaid().expect("first denied storage charge");
+        assert_eq!(error.code, ExactTypeProjectionErrorCode::Stopped);
+        assert!(matches!(
+            error.stop,
+            Some(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
+        ));
         assert_eq!(
-            denied.kind,
-            filament_contract_model::NativeJoinChargeKind::Storage
+            error.requested, None,
+            "a storage stop carries a compact diagnostic"
         );
-        if denied.amount == index_key_storage {
-            assert_eq!(
-                error.form, None,
-                "diagnostic floor exceeds remaining storage"
-            );
-            assert_eq!(error.requested, None);
-            assert_eq!(error.at, None);
-            assert!(trial.last_success_delta().is_none());
-            denied_lookup = true;
-            break;
-        }
-        assert_eq!(error.requested, None, "earlier diagnostic is compact");
-        storage_limit = trial.consumed().storage + u64::try_from(denied.amount).unwrap();
+        assert_eq!(error.at, None);
+        assert_eq!(error.form, None);
+        drop(error);
+        assert_eq!(storage.live(), 0);
     }
-    assert!(
-        denied_lookup,
-        "enum source-index key must require a storage charge"
-    );
     let collection = SelectedSourceCollectionRow {
         structural_node: sequence_id.clone(),
         base_node: sequence_id,
         key_node: None,
         element_node: integer,
-        value_type: ValueType::collection(CollectionType::new(
+        value_type: filament_contract_model::exact_fixture::collection(CollectionType::new(
             CollectionKind::Sequence,
             ValueType::Integer,
             None,
-        )),
+        ))
+        .into(),
     };
     let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-    let mut deltas = Vec::new();
+    // Visits and live storage after each join; every intermediate result
+    // stays held, so each later join adds its own retained rows.
+    let mut steps = Vec::new();
     let (declarations, fields, tuples) = if include_model {
         crate::checked_package_v2_model_fields::complete_witness_model_rows(&package)
     } else {
@@ -2931,12 +2940,12 @@ fn native_source_family_fixture_with_authority(
     let stage =
         SelectedExactIdentities::from_stage_rows(&package, declarations, fields, &mut budget)
             .unwrap();
-    deltas.push(budget.last_success_delta().unwrap());
+    steps.push((budget.visits(), budget.storage().live()));
     let stage = if include_model {
         let acquired = stage
             .with_admitted_type_rows(&package, &tuples, &units, &mut budget)
             .unwrap();
-        deltas.push(budget.last_success_delta().unwrap());
+        steps.push((budget.visits(), budget.storage().live()));
         acquired
     } else {
         stage
@@ -2944,40 +2953,39 @@ fn native_source_family_fixture_with_authority(
     let union_selected = stage
         .with_source_union_rows(&package, [union.clone()], &mut budget)
         .unwrap();
-    deltas.push(budget.last_success_delta().unwrap());
+    steps.push((budget.visits(), budget.storage().live()));
     let record_selected = union_selected
         .with_source_record_rows(&package, [record.clone()], &mut budget)
         .unwrap();
-    deltas.push(budget.last_success_delta().unwrap());
+    steps.push((budget.visits(), budget.storage().live()));
     let tuple_selected = record_selected
         .with_source_tuple_rows(&package, [tuple.clone()], &mut budget)
         .unwrap();
-    deltas.push(budget.last_success_delta().unwrap());
+    steps.push((budget.visits(), budget.storage().live()));
     let enum_selected = tuple_selected
         .with_source_enum_rows(&package, [source_enum.clone()], &mut budget)
         .unwrap();
-    deltas.push(budget.last_success_delta().unwrap());
+    steps.push((budget.visits(), budget.storage().live()));
     let complete = enum_selected
         .with_source_collection_rows(&package, [collection.clone()], &mut budget)
         .unwrap();
-    deltas.push(budget.last_success_delta().unwrap());
+    steps.push((budget.visits(), budget.storage().live()));
     assert_eq!(complete.source_union_rows().next(), Some(&union));
     assert_eq!(complete.source_record_rows().next(), Some(&record));
     assert_eq!(complete.source_tuple_rows().next(), Some(&tuple));
     assert_eq!(complete.source_enum_rows().next(), Some(&source_enum));
     assert_eq!(complete.source_collection_rows().next(), Some(&collection));
-    assert!(deltas[0].storage > 0);
-    assert!(deltas[1..]
-        .iter()
-        .all(|delta| delta.work > 0 && delta.storage > 0));
-    let sum = deltas
-        .into_iter()
-        .fold(NativeJoinCharge::default(), |sum, delta| NativeJoinCharge {
-            work: sum.work + delta.work,
-            storage: sum.storage + delta.storage,
-        });
-    assert_eq!(budget.consumed(), sum);
-    assert_eq!(budget.first_unpaid(), None);
+    for pair in steps.windows(2) {
+        let ((before_visits, before_live), (after_visits, after_live)) = (pair[0], pair[1]);
+        assert!(after_visits > before_visits, "each join visits its rows");
+        assert!(after_live > before_live, "each join retains its rows");
+    }
+    assert_eq!(
+        budget.visits(),
+        steps.last().unwrap().0,
+        "visits accumulate across joins"
+    );
+    assert_eq!(budget.visit_denial(), None);
     CompleteWitnessFixture {
         package: *package,
         identities: complete,

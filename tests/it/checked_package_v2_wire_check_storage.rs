@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! The wire-check and node-index stages of the budget-charged strict read
-//! charge their read storage exactly, at the loci FR-038 "Budget-charged
-//! strict read" names (TC-472).
+//! The wire-check and node-index stages of the bounded strict read reserve
+//! their live storage before growth, at the loci FR-038's stage table names
+//! (TC-472).
 
 use crate::support::checked_package::{canonical, evidence_for, v2_all_families};
 use filament_contract_model::{
     CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2BudgetedReadResult,
     NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
 };
+use filament_exact::{Needed, PhysicalStop, Stop};
 use ix_trace_rs::trace;
 
 /// Where a request falls in the read's runtime order, by the stage and form
@@ -37,13 +38,14 @@ const DECODE: u8 = 2;
 struct Outcome {
     /// The read admitted the package.
     admitted: bool,
-    /// The stage and locus of the first unpaid request, when there was one.
-    denial: Option<(NativeJoinLocus, u128)>,
+    /// The locus of the reservation that stopped on the storage bound, and
+    /// the total live bytes it needed.
+    denial: Option<(NativeJoinLocus, u64)>,
 }
 
 fn read_under(limit: u64) -> Outcome {
     let value = v2_all_families();
-    let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+    let mut budget = NativeJoinBudget::new(u64::MAX, limit);
     let result = CheckedPackageV2::read_with_budget(
         &canonical(&value),
         CheckedPackageReadLimits::bounded(),
@@ -52,9 +54,15 @@ fn read_under(limit: u64) -> Outcome {
     );
     Outcome {
         admitted: matches!(result, CheckedPackageV2BudgetedReadResult::Admitted(_)),
-        denial: budget
-            .first_unpaid_locus()
-            .zip(budget.first_unpaid_read_storage()),
+        denial: match result {
+            CheckedPackageV2BudgetedReadResult::Stopped(Stop::Physical(
+                PhysicalStop::WorkspaceLimit {
+                    requested: Needed::Exact(needed),
+                    ..
+                },
+            )) => budget.denial_locus().map(|locus| (locus, needed)),
+            _ => None,
+        },
     }
 }
 
@@ -65,9 +73,10 @@ fn stage_of(locus: NativeJoinLocus) -> Option<PackageReadStage> {
     }
 }
 
-/// The least read-storage limit at which the read is past runtime phase
-/// `done`: it is admitted, or the stage and form of its first unpaid request
-/// fall in a later phase. Phases run in order, so bisection finds it.
+/// The least storage bound at which the read is past runtime phase `done`:
+/// it is admitted, or the reservation that stops it falls in a later phase.
+/// Phases run in order and a larger bound reads at least as far, so
+/// bisection finds it.
 fn limit_past(done: u8) -> u64 {
     let past = |stage: PackageReadStage, form: &str| phase(stage, form) > done;
     let reached = |limit: u64| {
@@ -78,15 +87,7 @@ fn limit_past(done: u8) -> u64 {
                 .and_then(|(locus, _)| stage_of(locus).map(|stage| past(stage, locus.form)))
                 .unwrap_or(false)
     };
-    let mut measure = NativeJoinBudget::unlimited();
-    let value = v2_all_families();
-    let _ = CheckedPackageV2::read_with_budget(
-        &canonical(&value),
-        CheckedPackageReadLimits::bounded(),
-        &evidence_for(&value),
-        &mut measure,
-    );
-    let (mut low, mut high) = (0, measure.read_storage_consumed());
+    let (mut low, mut high) = (0, u64::from(u32::MAX));
     assert!(reached(high), "the whole requirement reaches every stage");
     while low < high {
         let middle = low + (high - low) / 2;
@@ -99,22 +100,15 @@ fn limit_past(done: u8) -> u64 {
     low
 }
 
-fn graph_node_count() -> usize {
-    v2_all_families()["semantic_graph"]["nodes"]
-        .as_array()
-        .expect("nodes")
-        .len()
-}
-
-fn denial_after(limit: u64) -> (NativeJoinLocus, u128) {
+fn denial_after(limit: u64) -> (NativeJoinLocus, u64) {
     read_under(limit)
         .denial
         .expect("a read one request short is denied")
 }
 
 /// The wire checks open with the owner-schema stage's worklist at graph node 0
-/// and `"owner_schema"`; once the owner schema is paid, the next is the decoded
-/// kind table, one entry per graph node, at graph node 0 and `"flat_wire"`.
+/// and `"owner_schema"`; past the owner schema, the next reservation to raise
+/// the live peak is the decoded kind table at graph node 0 and `"flat_wire"`.
 #[trace("TC-472", "FR-038-AC-499")]
 #[test]
 fn the_wire_checks_open_with_the_owner_schema_then_the_kind_table() {
@@ -128,7 +122,7 @@ fn the_wire_checks_open_with_the_owner_schema_then_the_kind_table() {
         }
     );
     let owner_paid = limit_past(OWNER_SCHEMA);
-    let (locus, asked) = denial_after(owner_paid);
+    let (locus, needed) = denial_after(owner_paid);
     assert_eq!(
         locus,
         NativeJoinLocus {
@@ -136,29 +130,31 @@ fn the_wire_checks_open_with_the_owner_schema_then_the_kind_table() {
             form: "flat_wire",
         }
     );
-    let nodes = graph_node_count() as u128;
-    assert!(asked > 0 && asked % nodes == 0, "one entry per node");
-    // Paying the table moves the first unpaid request on within the stage.
-    let after_table = denial_after(owner_paid + u64::try_from(asked).expect("small"));
+    assert!(
+        needed > owner_paid,
+        "the stop names the need past the bound"
+    );
+    // Its exact need gets past the table to a later reservation of the stage.
+    let after_table = denial_after(needed);
     assert_eq!(stage_of(after_table.0), Some(PackageReadStage::WireChecks));
-    assert_ne!(after_table, (locus, asked));
+    assert_ne!(after_table, (locus, needed));
     assert_ne!(after_table.0.form, "owner_schema");
 }
 
-/// The wire checks' last request paid, the node-index stage's first is the
-/// next one denied, at `"node_index"`; the stage's last request is the key
-/// table, one `Arc` per graph node, at graph node 0, and the allowance that
-/// pays it gets past the stage while one byte less is denied exactly there.
+/// Past the wire checks, the node-index stage's first peak-raising
+/// reservation is the next one stopped, at `"node_index"`; its last is at
+/// graph node 0, and its exact need gets past the stage while one byte less
+/// stops exactly there.
 #[trace("TC-472", "FR-038-AC-500", "FR-038-AC-501")]
 #[test]
-fn the_node_index_stage_is_charged_to_the_byte_and_ends_with_the_key_table() {
+fn the_node_index_stage_reserves_before_growth_and_its_need_gets_past_it() {
     let before = limit_past(FLAT_WIRE);
     let (first, _) = denial_after(before);
     assert_eq!(stage_of(first), Some(PackageReadStage::NodeIndex));
     assert_eq!(first.form, "node_index");
 
     let end = limit_past(NODE_INDEX);
-    let (last, asked) = denial_after(end - 1);
+    let (last, needed) = denial_after(end - 1);
     assert_eq!(
         last,
         NativeJoinLocus {
@@ -167,8 +163,8 @@ fn the_node_index_stage_is_charged_to_the_byte_and_ends_with_the_key_table() {
         }
     );
     assert_eq!(
-        asked,
-        (graph_node_count() * std::mem::size_of::<usize>()) as u128
+        needed, end,
+        "one byte less than the stage's need stops at it"
     );
     let past = read_under(end);
     assert!(

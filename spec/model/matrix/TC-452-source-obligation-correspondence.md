@@ -99,7 +99,7 @@ and the cause actually reported by that owner path. For FSL, separately
 exercise type-work exhaustion with dimension, limit, prior, requested charge
 and site, and unfinished admission with its declaration handle. Exercise an
 IR V2 reader limit and compare its `CheckedPackageIncomplete` limit kind,
-limit, consumed count and optional path field by field through the distinct
+limit, visit count and optional path field by field through the distinct
 neutral cause. On an owner path that accepts `filament_exact::Cancel`, trigger
 `Requested` and `Deadline` separately and compare the corresponding neutral
 `SourceInventoryCancelCause` variants; do not attribute this behavior to the
@@ -119,7 +119,7 @@ one node and verify the V2 reader refuses it as `InvalidSourceMap` before an
 adapter can issue `Complete`.
 Remove one emitted occurrence or node row after obtaining the full output and
 adjust the count: the independent comparison must fail. Obtain a V2 reader
-`Incomplete` and compare the outcome's limit kind, limit, consumed count and
+`Incomplete` and compare the outcome's limit kind, limit, visit count and
 optional path with the reader's `CheckedPackageIncomplete`. Obtain a reader
 refusal and verify it cannot produce `Complete`. Verify that an arbitrary row
 vector, count or completion flag cannot reach the adapter's `Complete` branch

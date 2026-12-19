@@ -24,18 +24,18 @@ and normalized structural `EffectiveId`, including its complete type owner
 component. In a crate-local defensive control, perturb retained member data
 after admission to an unresolved, cyclic-alias or wrong-kind type and require
 the accessor's typed whole-call refusal. Clone the
-package and compare the result. Discover the smallest successful work and
-entry allowances and call again one below each; compare typed refusal kind,
-consumed amount, first unpaid locus and absence of a partial result.
+package and compare the result. Discover the smallest successful visit limit and
+storage bound and call again one below each; compare the typed stop or visit
+denial, its first locus and absence of a partial result.
 
 ## Expected Results
 
 Every selected root and source-unused population is present, in identity
 order. Distinct population originals remain distinct even with the same
 normalized member type. The complete original member set is returned in
-identity order; an unresolved member is explicit. The exact allowance returns
-the same borrowed catalog as a larger allowance, one below refuses without
-partial output, and a cloned package produces the same values and charges.
+identity order; an unresolved member is explicit. The exact bounds return
+the same borrowed catalog as larger bounds, one below refuses without
+partial output with its temporaries released, and a cloned package produces the same values and visit counts.
 
 ## Status
 

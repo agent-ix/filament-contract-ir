@@ -2,6 +2,16 @@
 
 use super::*;
 
+/// Construct fixture-owned vector storage through the public bounded owner.
+pub(super) fn retained_vector<T>(items: Vec<T>) -> RetainedVector<T> {
+    let bounds = crate::exact_fixture::bounds();
+    let owner = crate::exact_fixture::storage();
+    let bytes = read_charge::allocation_size::<T>(items.capacity()).unwrap();
+    let lease = owner.reserve(bytes as u64).unwrap();
+    let payload = native_join_storage::Leased::new((items, lease));
+    filament_exact::StorageBox::admitted(payload, &bounds, &owner).unwrap()
+}
+
 /// The node index of a fixture package, charged to no one.
 pub(super) fn retained_node_index(wire: &CheckedPackageWireV2) -> PositionIndex {
     retained_index::node_index(wire, &mut NativeJoinBudget::unlimited()).expect("unlimited budget")

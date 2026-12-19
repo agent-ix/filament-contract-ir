@@ -52,14 +52,14 @@ The authored clause list is checked even for event types whose clauses are
 not retained as model members. A state-machine transition guard is the string id of a clause in the machine (FR-208), so
 the referenced clause SHALL name `filament`. Other spellings are
 not aliases for the checked language. Existing declaration-refusal order
-and cumulative read charging still apply.
+and the read's visit limit still apply.
 
-The reader SHALL fund every row, selected declaration, inheritance edge,
-identity comparison and retained reference before its work or retention through the
-strict read's existing cumulative FR-358 budget. No table creates a new
-allowance. The public funded read SHALL borrow original admitted row and body
+The reader SHALL count one visit for every row, selected declaration, inheritance edge
+and identity comparison against the strict read's visit limit, and reserve live bytes for every retained reference
+before retaining it, under the caller's `Bounds` and `StorageBudget` of FR-358. No table creates a new
+allowance. The public read SHALL borrow original admitted row and body
 data, return `None` for unavailable facts and `Some` for a complete table,
-including an empty one, and preserve original cancellation and first denial.
+including an empty one, and return the original `Stop` unchanged on cancellation or a denied reservation.
 It SHALL NOT require a source graph, copy a second expression graph or grant
 new observation or object-read permissions.
 
@@ -79,9 +79,9 @@ at runtime value paths; those remain the consumers' separate obligations.
 | FR-379-AC-1 | Closed typed encoding/reading distinguishes absent from complete empty and nonempty tables; rejects null, non-array, missing/extra members, empty clause/applicability and malformed references; encoding preserves supplied rows and ordinary node identities. | Test |
 | FR-379-AC-2 | Producer-compatible selected Money/NonNegative and TaxedMoney data admits with the original owner, clause, Boolean body and receiver, and exact inherited applicability; guard, operation-contract and other-language clauses are excluded. No source graph or source files are required. | Test |
 | FR-379-AC-3 | Dangling owner/body/clause, wrong owner/role/receiver, non-Boolean body, missing/extra applicability, duplicate/reversed rows and incomplete coverage refuse in FR-832 order with the prescribed code, cause and pointer. An earlier ordinary defect wins; no partial table is exposed. | Test |
-| FR-379-AC-4 | The original cumulative strict-read budget admits at its measured exact allowances and denies the first unpaid charge one unit below with its paid prefix. Repeated funded accesses advance that same allowance, lend original row/body addresses and preserve cancellation without a new grant. | Test |
+| FR-379-AC-4 | The strict read and subsequent bounded accesses preserve the caller's Bounds and storage owner. Lending access borrows original row and body storage. A typed stop or discrete visit denial propagates without partial view, and temporary leases release on drop. | Test |
 | FR-379-AC-5 | The exact `filament` language admits for a checked invariant and for the clause a state-machine guard id references; an unknown guard clause id refuses `missing_name`, and a guard that is not a string refuses malformed. Old-only and mixed `quire` clause lists, the aliases `fsl`, `Filament`, `QUIRE`, empty/unknown bare languages and malformed namespaced languages refuse `invalid_model_binding`/`malformed-declaration` at the invalid clause's `language` member, including event types and absent or empty invariant tables; a guard-referenced clause using `quire` refuses. `ocl`, `sysml`, `fretish` and valid namespaced languages remain excluded from invariant rows. An earlier ordinary package defect retains precedence. | Test |
-| FR-379-AC-6 | The encoding-only accessor borrows the admitted optional wire slot in O(1), without validation, allocation, budget use or checked semantic meaning. It preserves absent, present-empty and populated slots, original row order and addresses; each populated row is the same row lent by the funded semantic reader on that package. Encoding the borrowed slot preserves the complete admitted canonical bytes and ordinary node identities. | Test and Inspection |
+| FR-379-AC-6 | The encoding-only accessor borrows the admitted optional wire slot in O(1), preserving absent, empty and populated slots, original row order and addresses. Each populated row is the original row lent by the bounded semantic reader. Encoding the borrowed slot preserves admitted canonical bytes and ordinary node identities. | Test and Inspection |
 
 ## Change record
 

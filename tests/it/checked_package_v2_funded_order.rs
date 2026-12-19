@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
-//! Original native order, scoped scalar ranks and original caller denials.
+//! Original native order, scoped scalar ranks and original caller stops.
 
 use filament_contract_model::{
     with_checked_node_order, CheckedNativeTraversalBudget, CheckedNodeComparisonError,
     CheckedNodeId, CheckedNodeOrderRank, CheckedNodePathSegment as Segment, CheckedTraversalBudget,
-    CheckedTraversalCharge, NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource,
+    NativeJoinLocus, NativeJoinLocusSource,
 };
-use filament_exact::{Cancel, CancelCause};
+use filament_exact::{Bounds, CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass};
 use ix_trace_rs::trace;
 use std::{mem::size_of, sync::Arc};
 
@@ -39,57 +39,53 @@ fn deep(depth: usize, leaf: &str) -> CheckedNodeId {
     }
     id
 }
-#[derive(Debug)]
-struct Original;
-static ORIGINAL: Original = Original;
+
+/// The caller's own error type: every stop reaches the caller wrapped in it.
+#[derive(Debug, PartialEq)]
+struct Original(Stop);
+impl From<Stop> for Original {
+    fn from(stop: Stop) -> Self {
+        Self(stop)
+    }
+}
+
+/// A caller budget with its own value bounds, cancellation and storage owner.
 struct Ledger {
-    paid: [u128; 3],
-    limits: [u128; 3],
-    events: Vec<CheckedTraversalCharge>,
-    denied: Option<CheckedTraversalCharge>,
-    deny_event: Option<usize>,
+    bounds: Bounds,
+    storage: StorageBudget,
 }
 impl Ledger {
-    fn new() -> Self {
+    fn bounded(storage_bound: u64) -> Self {
         Self {
-            paid: [0; 3],
-            limits: [u128::MAX; 3],
-            events: vec![],
-            denied: None,
-            deny_event: None,
+            bounds: filament_contract_model::exact_fixture::bounds(),
+            storage: StorageBudget::new(StorageClass::Workspace, storage_bound),
         }
+    }
+    fn unlimited() -> Self {
+        Self::bounded(1 << 30)
     }
 }
 impl CheckedTraversalBudget for Ledger {
-    type Error = &'static Original;
-    fn charge(&mut self, event: CheckedTraversalCharge) -> Result<(), Self::Error> {
-        let units = match event {
-            CheckedTraversalCharge::Work { units, locus } => {
-                assert_eq!(locus, at());
-                [units, 0, 0]
-            }
-            CheckedTraversalCharge::Storage { footprint, locus } => {
-                assert_eq!(locus, at());
-                [0, footprint.logical_units, footprint.owned_bytes]
-            }
-            CheckedTraversalCharge::AllocationReservation { locus, .. } => {
-                assert_eq!(locus, at());
-                [0; 3]
-            }
-        };
-        if self.denied.is_some()
-            || self.deny_event == Some(self.events.len())
-            || (0..3).any(|i| units[i] > self.limits[i] - self.paid[i])
-        {
-            self.denied.get_or_insert(event);
-            return Err(&ORIGINAL);
-        }
-        for (paid, units) in self.paid.iter_mut().zip(units) {
-            *paid += units;
-        }
-        self.events.push(event);
-        Ok(())
+    type Error = Original;
+    fn bounds(&self) -> &Bounds {
+        &self.bounds
     }
+    fn storage(&self) -> &StorageBudget {
+        &self.storage
+    }
+}
+
+fn caller_stop<T: std::fmt::Debug>(
+    result: Result<T, CheckedNodeComparisonError<Original>>,
+) -> Stop {
+    match result {
+        Err(CheckedNodeComparisonError::Budget(Original(stop))) => stop,
+        other => panic!("expected the caller's own stop, got {other:?}"),
+    }
+}
+
+fn workspace_limit(stop: &Stop, bound: u64) -> bool {
+    matches!(stop, Stop::Physical(PhysicalStop::WorkspaceLimit { bound: limit, .. }) if *limit == bound)
 }
 
 #[test]
@@ -115,7 +111,7 @@ fn funded_native_order_is_exact_for_mixed_segments_duplicates_and_input_permutat
     let ids = [
         &names[2], &names[0], &names[1], &names[3], &names[0], &names[4], &names[5],
     ];
-    let mut budget = Ledger::new();
+    let mut budget = Ledger::unlimited();
     with_checked_node_order(&ids, &mut budget, at(), |index, budget| {
         let ranks: Vec<_> = (0..ids.len())
             .map(|position| index.rank_at(position, budget, at()).unwrap().unwrap())
@@ -128,11 +124,12 @@ fn funded_native_order_is_exact_for_mixed_segments_duplicates_and_input_permutat
                 && ranks[6] < ranks[0]
         );
         assert_eq!(ranks[1], ranks[4]);
-        let before = budget.paid;
+        let before = budget.storage.live();
         assert_eq!(ranks[0].cmp(&ranks[1]), std::cmp::Ordering::Greater);
         assert_eq!(
-            budget.paid, before,
-            "rank comparison is scalar and creates no caller events"
+            budget.storage.live(),
+            before,
+            "rank comparison is scalar and takes no storage"
         );
         assert_eq!(size_of::<CheckedNodeOrderRank<'_>>(), size_of::<usize>());
         for (position, id) in ids.iter().enumerate() {
@@ -161,229 +158,174 @@ fn funded_native_order_is_exact_for_mixed_segments_duplicates_and_input_permutat
 
 #[test]
 #[trace("FR-038-AC-666", "FR-038-AC-669")]
-fn original_comparison_funds_frame_lengths_separately_from_growth_reservations() {
+fn deep_original_comparison_ranks_and_releases_its_continuation_storage() {
     let (left, right) = (deep(12, "a"), deep(12, "b"));
     let ids = [&left, &right];
-    let mut budget = Ledger::new();
+    let mut budget = Ledger::unlimited();
     with_checked_node_order(&ids, &mut budget, at(), |index, budget| {
         assert!(
             index.rank_at(0, budget, at())?.unwrap() < index.rank_at(1, budget, at())?.unwrap()
         );
+        assert!(
+            budget.storage.live() > 0,
+            "the index holds its rank storage while the closure runs"
+        );
         Ok(())
     })
     .unwrap();
-    let mut requests = budget
-        .events
-        .iter()
-        .enumerate()
-        .filter_map(|(i, event)| match event {
-            CheckedTraversalCharge::AllocationReservation { bytes, .. }
-                if *bytes > 4 * size_of::<usize>() =>
-            {
-                Some((i, *bytes))
-            }
-            _ => None,
-        });
-    // Two genuine 12-level comparisons: sorting and equality/rank assignment.
-    let (first, bytes) = requests.next().unwrap();
-    let frame_bytes = budget.events[first + 2..]
-        .iter()
-        .find_map(|event| match event {
-            CheckedTraversalCharge::Storage { footprint, .. } => {
-                Some(footprint.owned_bytes as usize)
-            }
-            _ => None,
-        })
-        .unwrap();
     assert_eq!(
-        bytes,
-        4 * frame_bytes,
-        "the reserve owner requests a block, not one frame"
-    );
-    let frames=budget.events.iter().filter(|event|matches!(event,CheckedTraversalCharge::Storage{footprint,..} if footprint.logical_units==1 && footprint.owned_bytes==frame_bytes as u128)).count();
-    assert_eq!(
-        frames, 24,
-        "each actual pushed continuation owns one fixed frame, not reserved capacity"
-    );
-    let rest: Vec<_> = requests.map(|(_, bytes)| bytes).collect();
-    assert_eq!(
-        rest,
-        [
-            8 * frame_bytes,
-            16 * frame_bytes,
-            4 * frame_bytes,
-            8 * frame_bytes,
-            16 * frame_bytes
-        ]
+        budget.storage.live(),
+        0,
+        "no continuation or index storage outlives the factory"
     );
 }
 
 #[test]
 #[trace("FR-038-AC-666", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]
-fn funded_order_exact_short_and_reservation_denials_keep_original_paid_prefix() {
+fn funded_order_stops_on_every_storage_bound_below_the_need_and_on_cancellation() {
     let (left, right) = (deep(8, "a"), deep(8, "b"));
     let ids = [&right, &left];
-    let mut measured = Ledger::new();
-    measured.paid = [5, 7, 11];
-    with_checked_node_order(&ids, &mut measured, at(), |_, _| Ok(())).unwrap();
-    let mut exact = Ledger::new();
-    exact.paid = [5, 7, 11];
-    exact.limits = measured.paid;
-    with_checked_node_order(&ids, &mut exact, at(), |_, _| Ok(())).unwrap();
-    assert_eq!(exact.paid, measured.paid);
-    for resource in 0..3 {
-        let mut short = Ledger::new();
-        short.paid = [5, 7, 11];
-        short.limits = measured.paid;
-        short.limits[resource] -= 1;
+    let mut measured = Ledger::unlimited();
+    let mut expected = Vec::new();
+    with_checked_node_order(&ids, &mut measured, at(), |index, budget| {
+        for position in 0..ids.len() {
+            expected.push(
+                index.rank_at(position, budget, at())?.unwrap()
+                    < index.rank_at(0, budget, at())?.unwrap(),
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+    let mut sufficient = None;
+    for bound in 0..=(1u64 << 16) {
+        let mut ledger = Ledger::bounded(bound);
         let mut published = false;
-        let error = with_checked_node_order(&ids, &mut short, at(), |_, _| {
+        let result = with_checked_node_order(&ids, &mut ledger, at(), |index, budget| {
             published = true;
-            Ok(())
-        })
-        .unwrap_err();
-        assert!(matches!(error,CheckedNodeComparisonError::Budget(e) if std::ptr::eq(e,&ORIGINAL)));
-        assert!(!published);
-        assert!(short.denied.is_some());
-        assert!(short.paid[resource] <= short.limits[resource]);
-        assert_eq!(short.events, &measured.events[..short.events.len()]);
+            let mut seen = Vec::new();
+            for position in 0..ids.len() {
+                seen.push(
+                    index.rank_at(position, budget, at())?.unwrap()
+                        < index.rank_at(0, budget, at())?.unwrap(),
+                );
+            }
+            Ok(seen)
+        });
+        assert_eq!(
+            ledger.storage.live(),
+            0,
+            "nothing stays live after the call"
+        );
+        match result {
+            Ok(seen) => {
+                assert_eq!(seen, expected);
+                sufficient = Some(bound);
+                break;
+            }
+            Err(error) => {
+                assert!(!published, "a stop publishes no partial index");
+                let stop = caller_stop::<()>(Err(error));
+                assert!(workspace_limit(&stop, bound), "{stop:?}");
+            }
+        }
     }
-    let denied=measured.events.iter().position(|event|matches!(event,CheckedTraversalCharge::AllocationReservation{bytes,..} if *bytes>4*size_of::<usize>())).unwrap();
-    let mut budget = Ledger::new();
-    budget.paid = [5, 7, 11];
-    budget.deny_event = Some(denied);
-    assert!(
-        matches!(with_checked_node_order(&ids,&mut budget,at(),|_,_|Ok(())),Err(CheckedNodeComparisonError::Budget(e)) if std::ptr::eq(e,&ORIGINAL))
+    assert!(sufficient.is_some_and(|bound| bound > 0));
+
+    let mut cancelled = Ledger::unlimited();
+    cancelled.bounds.cancel().cancel(CancelCause::Deadline);
+    let mut published = false;
+    let result = with_checked_node_order(&ids, &mut cancelled, at(), |_, _| {
+        published = true;
+        Ok(())
+    });
+    assert_eq!(
+        caller_stop(result),
+        Stop::Cancelled {
+            cause: CancelCause::Deadline
+        }
     );
-    assert_eq!(budget.events, &measured.events[..denied]);
+    assert!(!published);
+    assert_eq!(cancelled.storage.live(), 0);
 }
 
 #[test]
 #[trace("FR-038-AC-666", "FR-038-AC-669")]
 fn empty_order_and_original_native_cancel_do_not_publish_partial_indexes() {
-    let mut budget = Ledger::new();
+    let mut budget = Ledger::unlimited();
     with_checked_node_order(&[], &mut budget, at(), |index, budget| {
         assert!(index.rank_at(0, budget, at())?.is_none());
         Ok(())
     })
     .unwrap();
-    let cancel = Cancel::new();
-    cancel.cancel(CancelCause::Requested);
-    let mut native = NativeJoinBudget::new(100, 100);
-    let mut original = CheckedNativeTraversalBudget::new(&mut native, &cancel);
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage = StorageBudget::new(StorageClass::Workspace, 100);
+    bounds.cancel().cancel(CancelCause::Requested);
+    let mut original = CheckedNativeTraversalBudget::new(&bounds, &storage);
     let mut published = false;
     assert!(matches!(
         with_checked_node_order(&[], &mut original, at(), |_, _| {
             published = true;
             Ok(())
         }),
-        Err(CheckedNodeComparisonError::Budget(
-            filament_contract_model::CheckedTraversalBudgetError::Cancelled {
-                cause: CancelCause::Requested,
-                ..
-            }
-        ))
+        Err(CheckedNodeComparisonError::Budget(Stop::Cancelled {
+            cause: CancelCause::Requested
+        }))
     ));
     assert!(!published);
-    assert_eq!(original.consumed().work, 0);
-    assert_eq!(original.consumed().storage, 0);
+    assert_eq!(storage.live(), 0);
 }
 
 #[test]
 #[trace("FR-038-AC-666", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]
-fn empty_rank_query_observes_post_construction_cancel_and_original_paid_prefix() {
-    let cancel = Cancel::new();
-    let mut native = NativeJoinBudget::new(100, 100);
-    let mut original = CheckedNativeTraversalBudget::new(&mut native, &cancel);
+fn empty_rank_query_observes_post_construction_cancel() {
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage = StorageBudget::new(StorageClass::Workspace, 100);
+    let mut original = CheckedNativeTraversalBudget::new(&bounds, &storage);
     let query = flat("unknown", Segment::Index(0));
     let result: Result<(), _> =
         with_checked_node_order(&[], &mut original, at(), |index, budget| {
             assert!(index.rank_of(&query, budget, at())?.is_none());
-            let before = budget.consumed();
-            cancel.cancel(CancelCause::Requested);
+            bounds.cancel().cancel(CancelCause::Requested);
             let error = index.rank_of(&query, budget, at()).unwrap_err();
             assert!(matches!(
                 &error,
-                CheckedNodeComparisonError::Budget(
-                    filament_contract_model::CheckedTraversalBudgetError::Cancelled {
-                        cause: CancelCause::Requested,
-                        paid,
-                        locus,
-                    }
-                ) if *paid == before && *locus == at()
+                CheckedNodeComparisonError::Budget(Stop::Cancelled {
+                    cause: CancelCause::Requested
+                })
             ));
-            assert_eq!(budget.consumed(), before);
             Err(error)
         });
     assert!(matches!(
         result,
-        Err(CheckedNodeComparisonError::Budget(
-            filament_contract_model::CheckedTraversalBudgetError::Cancelled {
-                cause: CancelCause::Requested,
-                ..
-            }
-        ))
+        Err(CheckedNodeComparisonError::Budget(Stop::Cancelled {
+            cause: CancelCause::Requested
+        }))
     ));
+    assert_eq!(storage.live(), 0);
 }
 
 #[test]
 #[trace("FR-038-AC-666", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]
-fn empty_rank_query_charges_exhaustion_and_retains_an_earlier_original_denial() {
-    use filament_contract_model::{CheckedTraversalBudgetError, NativeJoinChargeKind};
-
-    for prior_denial in [false, true] {
-        let cancel = Cancel::new();
-        let mut native = NativeJoinBudget::new(100, 100);
-        let mut original = CheckedNativeTraversalBudget::new(&mut native, &cancel);
-        let query = flat("unknown", Segment::Index(0));
-        let result: Result<(), _> = with_checked_node_order(
-            &[],
-            &mut original,
-            at(),
-            |index, budget| {
-                let remaining = 100 - budget.consumed().work;
-                budget
-                    .charge(CheckedTraversalCharge::Work {
-                        units: u128::from(remaining),
-                        locus: at(),
-                    })
-                    .unwrap();
-                let paid = budget.consumed();
-                let earlier = prior_denial.then(|| {
-                    budget
-                        .charge(CheckedTraversalCharge::Work {
-                            units: 3,
-                            locus: at(),
-                        })
-                        .unwrap_err()
-                });
-                let error = index.rank_of(&query, budget, at()).unwrap_err();
-                let CheckedNodeComparisonError::Budget(original_error) = &error else {
-                    panic!("the original native denial must survive");
-                };
-                if let Some(earlier) = earlier {
-                    assert_eq!(*original_error, earlier);
-                }
-                assert!(matches!(
-                    original_error,
-                    CheckedTraversalBudgetError::Exhausted {
-                        denied,
-                        bound: 100,
-                        paid: prefix,
-                        locus,
-                    } if denied.kind == NativeJoinChargeKind::Work
-                        && denied.amount == if prior_denial { 3 } else { 1 }
-                        && *prefix == paid && *locus == at()
-                ));
-                assert_eq!(budget.consumed(), paid);
-                let again = index.rank_of(&query, budget, at()).unwrap_err();
-                assert!(
-                    matches!(again, CheckedNodeComparisonError::Budget(cause) if cause == *original_error)
-                );
-                assert_eq!(budget.consumed(), paid);
-                Err(error)
-            },
-        );
-        assert!(matches!(result, Err(CheckedNodeComparisonError::Budget(_))));
-    }
+fn empty_rank_query_stops_on_a_storage_bound_for_nested_keys_and_repeats_the_same_stop() {
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage = StorageBudget::new(StorageClass::Workspace, 0);
+    let mut original = CheckedNativeTraversalBudget::new(&bounds, &storage);
+    let nested_query = deep(1, "unknown");
+    let result: Result<(), _> =
+        with_checked_node_order(&[], &mut original, at(), |index, budget| {
+            let error = index.rank_of(&nested_query, budget, at()).unwrap_err();
+            let CheckedNodeComparisonError::Budget(stop) = &error else {
+                panic!("the original caller stop must survive");
+            };
+            assert!(workspace_limit(stop, 0), "{stop:?}");
+            assert_eq!(storage.live(), 0);
+            let again = index.rank_of(&nested_query, budget, at()).unwrap_err();
+            assert!(
+                matches!(again, CheckedNodeComparisonError::Budget(ref again) if again == stop)
+            );
+            Err(error)
+        });
+    assert!(matches!(result, Err(CheckedNodeComparisonError::Budget(_))));
+    assert_eq!(storage.live(), 0);
 }

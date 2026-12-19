@@ -38,11 +38,11 @@
 //! Implements: FR-038 "Implementation guarantee and component composition bodies".
 
 use super::abstraction::{
-    Defect, Parse, Site, ascending, closed, conflict, defect_failure, entries, failure, identifier,
-    is_object_type, model_refusal, node_key, path, text,
+    ascending, closed, conflict, defect_failure, entries, failure, identifier, is_object_type,
+    model_refusal, node_key, path, text, Defect, Parse, Site,
 };
 use super::dependency_references::SuppliedDependencies;
-use super::frame::{StepGraph, join};
+use super::frame::{join, StepGraph};
 use super::guarantee_terms::{granularity_spelling, kind_spelling};
 use super::model_members::{Budget, MemberKind, ModelOwners, ModelRefusal, Resolved};
 use super::native_join_budget::PackageReadStage;
@@ -55,8 +55,8 @@ use super::{
     CheckedEnvironmentEntry, CheckedEnvironmentSupplies, CheckedFairnessGranularity,
     CheckedFairnessKind, CheckedFairnessSupply, CheckedGuaranteeMeasure, CheckedGuaranteeProgress,
     CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2, CheckedSelection, CheckedSelectionRole,
-    CheckedSemanticNodeV2, CheckedTerm, CorrespondenceForm, FunctionForm, TemporalForm, ValueForm,
-    WorkMeter,
+    CheckedSemanticNodeV2, CheckedTerm, CorrespondenceForm, FunctionForm, ReadContext,
+    TemporalForm, ValueForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -105,8 +105,8 @@ fn environment_targets<'a>(
     }));
 }
 impl GuaranteeBody {
-    fn targets(&self, meter: &mut WorkMeter) -> Result<Vec<&CheckedNodeId>, ValidationFailure> {
-        let mut targets = meter.vec(2 + self.progress.len() + self.environment.len())?;
+    fn targets(&self, cx: &mut ReadContext) -> Result<Vec<&CheckedNodeId>, ValidationFailure> {
+        let mut targets = cx.vec(2 + self.progress.len() + self.environment.len())?;
         targets.extend([&self.clause, &self.relation]);
         targets.extend(self.progress.iter().map(|entry| &entry.context));
         environment_targets(&self.environment, &mut targets);
@@ -116,8 +116,8 @@ impl GuaranteeBody {
     }
 }
 impl CompositionBody {
-    fn targets(&self, meter: &mut WorkMeter) -> Result<Vec<&CheckedNodeId>, ValidationFailure> {
-        let mut targets = meter.vec(
+    fn targets(&self, cx: &mut ReadContext) -> Result<Vec<&CheckedNodeId>, ValidationFailure> {
+        let mut targets = cx.vec(
             self.components.len()
                 + self.guarantees.len()
                 + 2 * (self.relies.len() + self.liveness_dependencies.len())
@@ -427,12 +427,12 @@ fn refuse(
     cause: CheckedPackageRefusalCause,
     at: Path<'static>,
     locus: &CheckedNodeId,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> ValidationFailure {
-    failure(meter, code, at, Some(cause), locus)
+    failure(cx, code, at, Some(cause), locus)
 }
-fn malformed(at: Path<'static>, locus: &CheckedNodeId, meter: &mut WorkMeter) -> ValidationFailure {
-    model_refusal(ModelRefusal::malformed(), at, locus, meter)
+fn malformed(at: Path<'static>, locus: &CheckedNodeId, cx: &mut ReadContext) -> ValidationFailure {
+    model_refusal(ModelRefusal::malformed(), at, locus, cx)
 }
 
 /// The package's `source_map`, as a composition's coordinate check reads it: the
@@ -440,7 +440,7 @@ fn malformed(at: Path<'static>, locus: &CheckedNodeId, meter: &mut WorkMeter) ->
 pub(super) struct CompositionSources<'a, 'g> {
     pub(super) entries: &'a super::declaration_region::SourceEntries<'a>,
     pub(super) profile_selections: &'a [CheckedSelection],
-    pub(super) generic: &'g dyn Fn(&mut WorkMeter) -> Result<(), ValidationFailure>,
+    pub(super) generic: &'g dyn Fn(&mut ReadContext) -> Result<(), ValidationFailure>,
 }
 
 /// The guarantee step. See the module documentation for the order.
@@ -454,7 +454,7 @@ pub(super) fn validate<Body: super::model_members::EmptyAggregateBody>(
     owners: &ModelOwners<'_>,
     dependencies: &SuppliedDependencies<'_>,
     sources: &CompositionSources<'_, '_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let graph = StepGraph {
         nodes,
@@ -466,9 +466,9 @@ pub(super) fn validate<Body: super::model_members::EmptyAggregateBody>(
     for (position, node) in graph.each(CheckedNodeKind::Correspondence(
         CorrespondenceForm::ImplementationGuarantee,
     )) {
-        meter.at_node(position, "correspondence");
+        cx.at_node(position, "correspondence");
         let site = Site { node, position };
-        check_guarantee(&site, &graph, terms, meter)?;
+        check_guarantee(&site, &graph, terms, cx)?;
     }
     // FR-322's generic source-map checks precede every composition
     // coordinate check; the first node to reach one runs them, once.
@@ -476,7 +476,7 @@ pub(super) fn validate<Body: super::model_members::EmptyAggregateBody>(
     for (position, node) in graph.each(CheckedNodeKind::Correspondence(
         CorrespondenceForm::ComponentComposition,
     )) {
-        meter.at_node(position, "correspondence");
+        cx.at_node(position, "correspondence");
         let site = Site { node, position };
         check_composition(
             &site,
@@ -485,7 +485,7 @@ pub(super) fn validate<Body: super::model_members::EmptyAggregateBody>(
             dependencies,
             sources,
             &mut generic_checked,
-            meter,
+            cx,
         )?;
     }
     Ok(())
@@ -496,22 +496,21 @@ pub(super) fn validate<Body: super::model_members::EmptyAggregateBody>(
 fn check_identity<Body: super::model_members::EmptyAggregateBody>(
     site: &Site<'_, Body>,
     targets: Vec<&CheckedNodeId>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let node = site.node;
     if node.semantic_type == node.node_id && node.dependencies.iter().eq(targets) {
         Ok(())
     } else {
-        Err(site.invalid(site.node_at(), meter))
+        Err(site.invalid(site.node_at(), cx))
     }
 }
 
 fn root_application<Body: super::model_members::EmptyAggregateBody>(
     site: &Site<'_, Body>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Option<ValidationFailure> {
-    (meter
-        .body(site.position)
+    (cx.body(site.position)
         .is_some_and(|(body, _)| body.kind() == Some(BodyTerm::Application)))
     .then(|| {
         refuse(
@@ -519,7 +518,7 @@ fn root_application<Body: super::model_members::EmptyAggregateBody>(
             CheckedPackageRefusalCause::OperatorIneligible,
             site.node_at(),
             &site.node.node_id,
-            meter,
+            cx,
         )
     })
 }
@@ -527,41 +526,41 @@ fn root_application<Body: super::model_members::EmptyAggregateBody>(
 fn out_of_order<Body: super::model_members::EmptyAggregateBody>(
     site: &Site<'_, Body>,
     array_name: &'static str,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> ValidationFailure {
-    site.invalid(site.body_at().key(array_name), meter)
+    site.invalid(site.body_at().key(array_name), cx)
 }
 
 fn check_guarantee<Body: super::model_members::EmptyAggregateBody>(
     site: &Site<'_, Body>,
     graph: &StepGraph<'_, '_, Body>,
     terms: &[Option<CheckedTerm>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    if let Some(failure) = root_application(site, meter) {
+    if let Some(failure) = root_application(site, cx) {
         return Err(failure);
     }
-    let (document, row) = meter
+    let (document, row) = cx
         .body(site.position)
-        .ok_or_else(|| site.invalid(site.body_at(), meter))?;
+        .ok_or_else(|| site.invalid(site.body_at(), cx))?;
     let result = {
-        let ctx = Parse::new(meter, row, site.position, &site.node.node_id);
+        let ctx = Parse::new(cx, row, site.position, &site.node.node_id);
         read_guarantee(document, &site.body_at(), &ctx).map_err(|defect| ctx.finish(defect))
     };
-    let body = result.map_err(|defect| defect_failure(defect, site, meter))?;
-    check_identity(site, body.targets(meter)?, meter)?;
+    let body = result.map_err(|defect| defect_failure(defect, site, cx))?;
+    check_identity(site, body.targets(cx)?, cx)?;
     if !ascending(
         body.progress
             .iter()
             .map(|entry| (&entry.context, entry.operation.as_ref())),
     ) {
-        return Err(out_of_order(site, "progress", meter));
+        return Err(out_of_order(site, "progress", cx));
     }
     if !ascending(body.environment.iter().map(|entry| entry.name.as_ref())) {
-        return Err(out_of_order(site, "environment", meter));
+        return Err(out_of_order(site, "environment", cx));
     }
-    check_guarantee_targets(site, &body, graph, terms, meter)?;
-    check_guarantee_members(site, &body, graph, terms, meter)
+    check_guarantee_targets(site, &body, graph, terms, cx)?;
+    check_guarantee_members(site, &body, graph, terms, cx)
 }
 
 /// Whether the clause node's operation selects the infinite-trace temporal
@@ -628,7 +627,7 @@ fn check_guarantee_targets<Body: super::model_members::EmptyAggregateBody>(
     body: &GuaranteeBody,
     graph: &StepGraph<'_, '_, Body>,
     terms: &[Option<CheckedTerm>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let node = site.node;
     let body_at = site.body_at();
@@ -638,13 +637,13 @@ fn check_guarantee_targets<Body: super::model_members::EmptyAggregateBody>(
      -> Result<&CheckedSemanticNodeV2<Body>, ValidationFailure> {
         join(node, id, admits, graph)
             .map(|(target, _)| target)
-            .map_err(|refusal| model_refusal(refusal, at, id, meter))
+            .map_err(|refusal| model_refusal(refusal, at, id, cx))
     };
     let clause = target(body_at.key("clause"), &body.clause, |kind| {
         kind == CheckedNodeKind::Temporal(TemporalForm::TemporalClause)
     })?;
     if !selects_infinite_trace(clause, graph, terms) {
-        return Err(malformed(body_at.key("clause"), &body.clause, meter));
+        return Err(malformed(body_at.key("clause"), &body.clause, cx));
     }
     target(body_at.key("relation"), &body.relation, |kind| {
         kind == CheckedNodeKind::Correspondence(CorrespondenceForm::AbstractionRelation)
@@ -676,12 +675,12 @@ fn check_guarantee_members<Body: super::model_members::EmptyAggregateBody>(
     body: &GuaranteeBody,
     graph: &StepGraph<'_, '_, Body>,
     terms: &[Option<CheckedTerm>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let node = site.node;
     let body_at = site.body_at();
     // 4: each operation a progress or scheduling member names resolves.
-    let mut operations = meter.vec(
+    let mut operations = cx.vec(
         body.progress.len()
             + body
                 .environment
@@ -709,20 +708,15 @@ fn check_guarantee_members<Body: super::model_members::EmptyAggregateBody>(
         // The operation is one of the clause's model subject: its context is
         // an object type of the model the clause ranges over.
         if subject.is_none() || model_identity(context_node) != subject {
-            return Err(model_refusal(
-                ModelRefusal::missing_name(),
-                at,
-                context,
-                meter,
-            ));
+            return Err(model_refusal(ModelRefusal::missing_name(), at, context, cx));
         }
-        if let Err(refusal) = resolve_operation(context_node, kind, operation, graph, meter)? {
-            return Err(model_refusal(refusal, at, context, meter));
+        if let Err(refusal) = resolve_operation(context_node, kind, operation, graph, cx)? {
+            return Err(model_refusal(refusal, at, context, cx));
         }
     }
     // 5: Rust spellings and `bound 0`.
     if !is_rust_path(&body.initial) {
-        return Err(malformed(body_at.key("initial"), &node.node_id, meter));
+        return Err(malformed(body_at.key("initial"), &node.node_id, cx));
     }
     for (index, entry) in body.progress.iter().enumerate() {
         let valid = match &entry.measure {
@@ -731,7 +725,7 @@ fn check_guarantee_members<Body: super::model_members::EmptyAggregateBody>(
         };
         if !valid {
             let at = body_at.key("progress").index(index);
-            return Err(malformed(at, &entry.context, meter));
+            return Err(malformed(at, &entry.context, cx));
         }
     }
     // 6: one progress member per operation, one environment member per name.
@@ -739,16 +733,16 @@ fn check_guarantee_members<Body: super::model_members::EmptyAggregateBody>(
         body.progress
             .iter()
             .map(|entry| (&entry.context, entry.operation.as_ref())),
-        meter,
+        cx,
     )? {
         let entry = &body.progress[index];
         return Err(conflict(
             body_at.key("progress").index(index),
             &entry.context,
-            meter,
+            cx,
         ));
     }
-    check_environment_names(site, &body.environment, meter)?;
+    check_environment_names(site, &body.environment, cx)?;
     Ok(())
 }
 
@@ -759,34 +753,34 @@ fn check_composition<'e, Body: super::model_members::EmptyAggregateBody>(
     dependencies: &SuppliedDependencies<'e>,
     sources: &CompositionSources<'_, '_>,
     generic_checked: &mut bool,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    if let Some(failure) = root_application(site, meter) {
+    if let Some(failure) = root_application(site, cx) {
         return Err(failure);
     }
-    let (document, row) = meter
+    let (document, row) = cx
         .body(site.position)
-        .ok_or_else(|| site.invalid(site.body_at(), meter))?;
+        .ok_or_else(|| site.invalid(site.body_at(), cx))?;
     let result = {
-        let ctx = Parse::new(meter, row, site.position, &site.node.node_id);
+        let ctx = Parse::new(cx, row, site.position, &site.node.node_id);
         read_composition(document, &site.body_at(), &ctx).map_err(|defect| ctx.finish(defect))
     };
-    let (_, body) = result.map_err(|defect| defect_failure(defect, site, meter))?;
-    check_identity(site, body.targets(meter)?, meter)?;
-    check_composition_order(site, &body, meter)?;
+    let (_, body) = result.map_err(|defect| defect_failure(defect, site, cx))?;
+    check_identity(site, body.targets(cx)?, cx)?;
+    check_composition_order(site, &body, cx)?;
     check_composition_profile(
         site,
         body.composition_profile.as_ref(),
         profile_selections,
-        meter,
+        cx,
     )?;
     let places = Places {
         dependencies,
         body: &body,
     };
-    check_composition_targets(site, &body, &places, graph, meter)?;
+    check_composition_targets(site, &body, &places, graph, cx)?;
     if !*generic_checked {
-        (sources.generic)(meter)?;
+        (sources.generic)(cx)?;
         *generic_checked = true;
     }
     let members = body.components.len()
@@ -795,11 +789,11 @@ fn check_composition<'e, Body: super::model_members::EmptyAggregateBody>(
         + body.liveness_dependencies.len()
         + body.supplies.len()
         + body.environment.len();
-    super::composition_coordinates::validate(&site.node.node_id, members, sources.entries, meter)?;
-    check_composition_members(site, &body, meter)?;
-    check_composition_clauses(site, &body, &places, meter)?;
-    check_composition_operations(site, &body, &places, meter)?;
-    check_environment_names(site, &body.environment, meter)
+    super::composition_coordinates::validate(&site.node.node_id, members, sources.entries, cx)?;
+    check_composition_members(site, &body, cx)?;
+    check_composition_clauses(site, &body, &places, cx)?;
+    check_composition_operations(site, &body, &places, cx)?;
+    check_environment_names(site, &body.environment, cx)
 }
 
 #[implements("FR-038-AC-672")]
@@ -807,7 +801,7 @@ fn check_composition_profile<Body>(
     site: &Site<'_, Body>,
     profile: Option<&CheckedArtifactRef>,
     profile_selections: &[CheckedSelection],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let Some(profile) = profile else {
         return Ok(());
@@ -821,7 +815,7 @@ fn check_composition_profile<Body>(
     );
     let mut matches = 0_usize;
     for selection in profile_selections {
-        stage_storage::work(meter, &charge_site, 1)?;
+        stage_storage::work(cx, &charge_site, 1)?;
         if selection.role == CheckedSelectionRole::CompositionProfile
             && selection.definition == *profile
         {
@@ -832,7 +826,7 @@ fn check_composition_profile<Body>(
         Ok(())
     } else {
         Err(failure(
-            meter,
+            cx,
             CheckedPackageRefusalCode::InvalidPackage,
             at,
             Some(CheckedPackageRefusalCause::OperationLawUnselected),
@@ -884,16 +878,16 @@ fn check_composition_targets<Body: super::model_members::EmptyAggregateBody>(
     body: &CompositionBody,
     places: &Places<'_, '_>,
     graph: &StepGraph<'_, '_, Body>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let body_at = site.body_at();
     let mut check = |at: Path<'static>,
                      found: Option<CheckedNodeKind>,
                      id: &CheckedNodeId,
                      admits: fn(CheckedNodeKind) -> bool| match found {
-        None => Err(model_refusal(ModelRefusal::missing_name(), at, id, meter)),
+        None => Err(model_refusal(ModelRefusal::missing_name(), at, id, cx)),
         Some(kind) if admits(kind) => Ok(()),
-        Some(_) => Err(model_refusal(ModelRefusal::malformed(), at, id, meter)),
+        Some(_) => Err(model_refusal(ModelRefusal::malformed(), at, id, cx)),
     };
     let kind_of = |found: Option<Found<'_>>| found.map(|(kind, _, _)| kind);
     let is_clause = |kind| kind == CheckedNodeKind::Temporal(TemporalForm::TemporalClause);
@@ -911,7 +905,7 @@ fn check_composition_targets<Body: super::model_members::EmptyAggregateBody>(
                 ModelRefusal::missing_name(),
                 at,
                 &entry.subject,
-                meter,
+                cx,
             ));
         }
         let found = kind_of(places.find(&entry.package, &entry.subject));
@@ -998,7 +992,7 @@ fn component_clause_model<'a>(
 fn clause_is_liveness(
     package: &CheckedPackageV2,
     clause: &CheckedNodeId,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: &Path<'static>,
 ) -> Result<bool, ValidationFailure> {
     let Some(CheckedTerm::Application {
@@ -1020,15 +1014,15 @@ fn clause_is_liveness(
     let Some(formula) = arguments.get(5) else {
         return Ok(false);
     };
-    let mut pending = meter.vec(1)?;
+    let mut pending = cx.vec(1)?;
     pending.push((formula, false));
     let mut seen = Vec::new();
     while let Some((term, negative)) = pending.pop() {
         stage_storage::work(
-            meter,
+            cx,
             &ChargeSite::new(
                 PackageReadStage::Graph,
-                meter.site.map_or(0, |site| site.index),
+                cx.site.map_or(0, |site| site.index),
                 "correspondence",
                 *at,
             ),
@@ -1039,12 +1033,12 @@ fn clause_is_liveness(
                 if seen.contains(&(target, negative)) {
                     continue;
                 }
-                meter.push(&mut seen, (target, negative))?;
+                cx.push(&mut seen, (target, negative))?;
                 if package.node_kind(target)
                     == Some(CheckedNodeKind::Temporal(TemporalForm::Formula))
                 {
                     if let Some(term) = package.term(target) {
-                        meter.push(&mut pending, (term, negative))?;
+                        cx.push(&mut pending, (term, negative))?;
                     }
                 }
             }
@@ -1084,7 +1078,7 @@ fn clause_is_liveness(
                         FormulaOperator::Implies if index == 0 => !negative,
                         _ => negative,
                     };
-                    meter.push(&mut pending, (argument, negative))?;
+                    cx.push(&mut pending, (argument, negative))?;
                 }
             }
             _ => {}
@@ -1124,10 +1118,10 @@ fn check_composition_clauses<Body: super::model_members::EmptyAggregateBody>(
     site: &Site<'_, Body>,
     body: &CompositionBody,
     places: &Places<'_, '_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let check_subject =
-        |entry: &CheckedComponentClause, at: &Path<'static>, meter: &mut WorkMeter| {
+        |entry: &CheckedComponentClause, at: &Path<'static>, cx: &mut ReadContext| {
             let component = body.components.iter().find(|c| c.name == entry.component);
             let found = component.and_then(|c| {
                 places
@@ -1146,14 +1140,14 @@ fn check_composition_clauses<Body: super::model_members::EmptyAggregateBody>(
                         ModelRefusal::missing_name(),
                         *at,
                         &entry.clause,
-                        meter,
+                        cx,
                     ));
                 }
             }
             Ok(())
         };
     for (index, entry) in body.guarantees.iter().enumerate() {
-        check_subject(entry, &site.body_at().key("guarantees").index(index), meter)?;
+        check_subject(entry, &site.body_at().key("guarantees").index(index), cx)?;
     }
     for (member, premises, liveness) in [
         ("relies", &body.relies, false),
@@ -1162,7 +1156,7 @@ fn check_composition_clauses<Body: super::model_members::EmptyAggregateBody>(
         for (index, premise) in premises.iter().enumerate() {
             let at = site.body_at().key(member).index(index);
             for (side, entry) in [&premise.guarantee, &premise.on].into_iter().enumerate() {
-                check_subject(entry, &at, meter)?;
+                check_subject(entry, &at, cx)?;
                 // A rely constrains only its peer H; a depends constrains G and H.
                 if !liveness && side == 0 {
                     continue;
@@ -1171,8 +1165,8 @@ fn check_composition_clauses<Body: super::model_members::EmptyAggregateBody>(
                     .package_of(&entry.component)
                     .and_then(|name| places.dependencies.selected_package(name))
                 {
-                    if clause_is_liveness(package, &entry.clause, meter, &at)? != liveness {
-                        return Err(malformed(at, &entry.clause, meter));
+                    if clause_is_liveness(package, &entry.clause, cx, &at)? != liveness {
+                        return Err(malformed(at, &entry.clause, cx));
                     }
                 }
             }
@@ -1189,10 +1183,10 @@ fn check_composition_operations<Body: super::model_members::EmptyAggregateBody>(
     site: &Site<'_, Body>,
     body: &CompositionBody,
     places: &Places<'_, '_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let body_at = site.body_at();
-    let mut wanted = meter.vec(
+    let mut wanted = cx.vec(
         body.supplies.len()
             + body
                 .environment
@@ -1234,25 +1228,20 @@ fn check_composition_operations<Body: super::model_members::EmptyAggregateBody>(
                 })
             });
             if !belongs {
-                return Err(model_refusal(
-                    ModelRefusal::missing_name(),
-                    at,
-                    context,
-                    meter,
-                ));
+                return Err(model_refusal(ModelRefusal::missing_name(), at, context, cx));
             }
             let group =
                 if let Some(index) = foreign.iter().position(|(p, _)| p.name() == package.name()) {
                     &mut foreign[index].1
                 } else {
-                    meter.push(&mut foreign, (package, Vec::new()))?;
+                    cx.push(&mut foreign, (package, Vec::new()))?;
                     &mut foreign.last_mut().expect("just inserted package").1
                 };
-            meter.push(group, (at, context, position, operation))?;
+            cx.push(group, (at, context, position, operation))?;
         }
     }
     for (package, operations) in foreign {
-        check_foreign_operations(package, &operations, meter)?;
+        check_foreign_operations(package, &operations, cx)?;
     }
     Ok(())
 }
@@ -1263,11 +1252,11 @@ type ForeignOperations<'a> = (&'a CheckedPackageV2, Vec<ForeignOperation<'a>>);
 fn check_foreign_operations(
     package: &CheckedPackageV2,
     operations: &[ForeignOperation<'_>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let graph = package.resolved_graph();
     let nodes = &graph.nodes;
-    let mut budget = Budget::node(meter, 0);
+    let mut budget = Budget::node(cx, 0);
     let owners = ModelOwners::build(
         package.models.selected_models(),
         nodes,
@@ -1281,7 +1270,7 @@ fn check_foreign_operations(
         let Some(node) = nodes.get(*position) else {
             continue;
         };
-        let resolution = owners.resolve_member(node, MemberKind::Operation, operation, meter)?;
+        let resolution = owners.resolve_member(node, MemberKind::Operation, operation, cx)?;
         let refusal = match resolution {
             Ok((owner, Resolved::Operation(operation))) => {
                 if owner.object_type().is_some_and(|object| {
@@ -1302,7 +1291,7 @@ fn check_foreign_operations(
             Err(refusal) => Some(refusal),
         };
         if let Some(refusal) = refusal {
-            return Err(model_refusal(refusal, *at, context, meter));
+            return Err(model_refusal(refusal, *at, context, cx));
         }
     }
     Ok(())
@@ -1313,16 +1302,15 @@ fn check_foreign_operations(
 fn check_environment_names<Body: super::model_members::EmptyAggregateBody>(
     site: &Site<'_, Body>,
     environment: &[CheckedEnvironmentEntry],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    if let Some(index) = super::graph_storage::first_repeat(
-        environment.iter().map(|entry| entry.name.as_ref()),
-        meter,
-    )? {
+    if let Some(index) =
+        super::graph_storage::first_repeat(environment.iter().map(|entry| entry.name.as_ref()), cx)?
+    {
         return Err(conflict(
             site.body_at().key("environment").index(index),
             &site.node.node_id,
-            meter,
+            cx,
         ));
     }
     Ok(())
@@ -1331,7 +1319,7 @@ fn check_environment_names<Body: super::model_members::EmptyAggregateBody>(
 fn check_composition_order<Body: super::model_members::EmptyAggregateBody>(
     site: &Site<'_, Body>,
     body: &CompositionBody,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     fn clause_key(entry: &CheckedComponentClause) -> (&str, &CheckedNodeId) {
         (&entry.component, &entry.clause)
@@ -1342,16 +1330,16 @@ fn check_composition_order<Body: super::model_members::EmptyAggregateBody>(
         (clause_key(&entry.guarantee), clause_key(&entry.on))
     }
     if !ascending(body.components.iter().map(|entry| entry.name.as_ref())) {
-        return Err(out_of_order(site, "components", meter));
+        return Err(out_of_order(site, "components", cx));
     }
     if !ascending(body.guarantees.iter().map(clause_key)) {
-        return Err(out_of_order(site, "guarantees", meter));
+        return Err(out_of_order(site, "guarantees", cx));
     }
     if !ascending(body.relies.iter().map(premise_key)) {
-        return Err(out_of_order(site, "relies", meter));
+        return Err(out_of_order(site, "relies", cx));
     }
     if !ascending(body.liveness_dependencies.iter().map(premise_key)) {
-        return Err(out_of_order(site, "liveness_dependencies", meter));
+        return Err(out_of_order(site, "liveness_dependencies", cx));
     }
     if !ascending(body.supplies.iter().map(|entry| {
         (
@@ -1361,10 +1349,10 @@ fn check_composition_order<Body: super::model_members::EmptyAggregateBody>(
             granularity_spelling(entry.granularity),
         )
     })) {
-        return Err(out_of_order(site, "supplies", meter));
+        return Err(out_of_order(site, "supplies", cx));
     }
     if !ascending(body.environment.iter().map(|entry| entry.name.as_ref())) {
-        return Err(out_of_order(site, "environment", meter));
+        return Err(out_of_order(site, "environment", cx));
     }
     Ok(())
 }
@@ -1373,49 +1361,45 @@ fn check_composition_order<Body: super::model_members::EmptyAggregateBody>(
 fn check_composition_members<Body: super::model_members::EmptyAggregateBody>(
     site: &Site<'_, Body>,
     body: &CompositionBody,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let body_at = site.body_at();
     let components_at = body_at.key("components");
     let name_repeat = super::graph_storage::first_repeat(
         body.components.iter().map(|entry| entry.name.as_ref()),
-        meter,
+        cx,
     )?;
     let subject_repeat = super::graph_storage::first_repeat(
         body.components
             .iter()
             .map(|entry| (entry.package.as_ref(), &entry.subject)),
-        meter,
+        cx,
     )?;
     if let Some(index) = name_repeat.into_iter().chain(subject_repeat).min() {
         return Err(conflict(
             components_at.index(index),
             &body.components[index].subject,
-            meter,
+            cx,
         ));
     }
-    let mut names = meter.vec(body.components.len())?;
+    let mut names = cx.vec(body.components.len())?;
     names.extend(body.components.iter().map(|entry| entry.name.as_ref()));
     names.sort_unstable();
-    let missing = |at: Path<'static>, entry: &CheckedComponentClause, meter: &mut WorkMeter| {
+    let missing = |at: Path<'static>, entry: &CheckedComponentClause, cx: &mut ReadContext| {
         refuse(
             CheckedPackageRefusalCode::MissingDeclaration,
             CheckedPackageRefusalCause::MissingName,
             at,
             &entry.clause,
-            meter,
+            cx,
         )
     };
     for (index, entry) in body.guarantees.iter().enumerate() {
         if names.binary_search(&entry.component.as_ref()).is_err() {
-            return Err(missing(
-                body_at.key("guarantees").index(index),
-                entry,
-                meter,
-            ));
+            return Err(missing(body_at.key("guarantees").index(index), entry, cx));
         }
     }
-    let mut declared = meter.vec(body.guarantees.len())?;
+    let mut declared = cx.vec(body.guarantees.len())?;
     declared.extend(
         body.guarantees
             .iter()
@@ -1431,7 +1415,7 @@ fn check_composition_members<Body: super::model_members::EmptyAggregateBody>(
             let at = body_at.key(member).index(index);
             for side in [&premise.guarantee, &premise.on] {
                 if names.binary_search(&side.component.as_ref()).is_err() {
-                    return Err(missing(at, side, meter));
+                    return Err(missing(at, side, cx));
                 }
             }
             let guarantee = (
@@ -1441,7 +1425,7 @@ fn check_composition_members<Body: super::model_members::EmptyAggregateBody>(
             if declared.binary_search(&guarantee).is_err()
                 || premise.guarantee.component == premise.on.component
             {
-                return Err(malformed(at, &premise.guarantee.clause, meter));
+                return Err(malformed(at, &premise.guarantee.clause, cx));
             }
         }
     }
@@ -1450,14 +1434,15 @@ fn check_composition_members<Body: super::model_members::EmptyAggregateBody>(
 
 #[cfg(test)]
 mod document_storage_tests {
-    use super::super::{CheckedJson, NativeJoinBudget, test_support::node_id};
+    use super::super::{test_support::node_id, CheckedJson, NativeJoinBudget};
     use super::*;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use ix_trace_rs::trace;
     use serde_json::json;
 
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn flat_correspondence_shapes_keep_nested_first_fault_and_pay_exact_storage() {
+    fn flat_correspondence_shapes_keep_nested_first_fault_and_reserve_live_storage() {
         for guarantee in [false, true] {
             let body = if guarantee {
                 json!({"term":"implementation_guarantee","clause":node_id('b'),"relation":node_id('c'),"initial":["initial"],"progress":[{"context":node_id('d'),"operation":"act","measure":{"bound":"wrong"}}],"environment":[]})
@@ -1481,8 +1466,7 @@ mod document_storage_tests {
             let owners = ModelOwners::default();
             let dependencies = SuppliedDependencies::default();
             // The index of the source map is built by the caller, on its own budget.
-            let mut index_budget =
-                NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+            let mut index_budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
             let entries = super::super::declaration_region::SourceEntries::build(
                 &source_map,
                 true,
@@ -1492,16 +1476,16 @@ mod document_storage_tests {
                     "name_sources",
                     stage_storage::Path::root(),
                 ),
-                &mut WorkMeter::over(&mut index_budget),
+                &mut ReadContext::over(&mut index_budget),
             )
             .unwrap();
             let run = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
                 let mut result = None;
                 let measured = allocation_counter::measure(|| {
-                    let mut meter = WorkMeter::over(&mut budget);
-                    meter.attach_bodies(&handles, &rows);
-                    let generic = |_: &mut WorkMeter| Ok(());
+                    let mut cx = ReadContext::over(&mut budget);
+                    cx.attach_bodies(&handles, &rows);
+                    let generic = |_: &mut ReadContext| Ok(());
                     result = Some(validate(
                         &nodes,
                         &kinds,
@@ -1514,12 +1498,12 @@ mod document_storage_tests {
                             profile_selections: &[],
                             generic: &generic,
                         },
-                        &mut meter,
+                        &mut cx,
                     ));
                 });
                 (result.unwrap(), measured.bytes_total, budget)
             };
-            let (result, allocated, budget) = run(u64::MAX);
+            let (result, _, budget) = run(u64::MAX);
             if guarantee {
                 let Err(ValidationFailure::Refused(refusal)) = result else {
                     panic!("malformed nested measure");
@@ -1535,14 +1519,17 @@ mod document_storage_tests {
             } else {
                 result.unwrap();
             }
-            let required = budget.read_storage_consumed();
-            assert_eq!(allocated, required);
-            assert_eq!(run(required).0.is_ok(), !guarantee);
-            assert!(matches!(
-                run(required - 1).0,
-                Err(ValidationFailure::Budget(_))
-            ));
-            assert_eq!(run(0).1, 0);
+            drop(budget);
+            let needed =
+                smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
+            assert!(needed > 0);
+            assert_eq!(run(needed).0.is_ok(), !guarantee);
+            let (short, _, budget) = run(needed - 1);
+            assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
+            let storage = budget.storage().clone();
+            drop(short);
+            drop(budget);
+            assert_eq!(storage.live(), 0);
         }
     }
 
@@ -1576,8 +1563,7 @@ mod document_storage_tests {
             let rows = vec![vec![]; count];
             let owners = ModelOwners::default();
             let dependencies = SuppliedDependencies::default();
-            let mut index_budget =
-                NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+            let mut index_budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
             let entries = super::super::declaration_region::SourceEntries::build(
                 &source_map,
                 true,
@@ -1587,14 +1573,14 @@ mod document_storage_tests {
                     "name_sources",
                     stage_storage::Path::root(),
                 ),
-                &mut WorkMeter::over(&mut index_budget),
+                &mut ReadContext::over(&mut index_budget),
             )
             .unwrap();
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
-            let mut meter = WorkMeter::over(&mut budget);
-            meter.attach_bodies(&handles, &rows);
+            let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+            let mut cx = ReadContext::over(&mut budget);
+            cx.attach_bodies(&handles, &rows);
             let calls = std::cell::Cell::new(0_u32);
-            let generic = |_: &mut WorkMeter| {
+            let generic = |_: &mut ReadContext| {
                 calls.set(calls.get() + 1);
                 Ok(())
             };
@@ -1610,7 +1596,7 @@ mod document_storage_tests {
                     profile_selections: &[],
                     generic: &generic,
                 },
-                &mut meter,
+                &mut cx,
             )
             .unwrap();
             assert_eq!(

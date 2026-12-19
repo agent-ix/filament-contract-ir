@@ -109,8 +109,7 @@ fn unwrapped_shared_helper_after_trusted_read_must_fail_census() {
 
 fn unwrapped_budgeted_function_item(evidence: &CheckedPackageEvidence) {
     let entry = CheckedPackageV2::read_with_budget;
-    let mut budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, 0)
-        .with_read_storage_limit(u64::MAX);
+    let mut budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX);
     let result = entry(
         b"not json",
         CheckedPackageReadLimits::bounded(),

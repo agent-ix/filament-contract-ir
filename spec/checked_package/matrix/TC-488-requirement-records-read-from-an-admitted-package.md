@@ -35,12 +35,12 @@ Scope: FR-376-AC-1 to FR-376-AC-4.
    written without records.
 3. Build the package with a probabilistic rule-6 defect and a record defect,
    and the package with a record defect and a reversed `probabilistic_claims`
-   row; read FR-825-AC-1's package with exactly its charged count and with a
-   budget one validation visit short; record frame, record and owner-body
+   row; read FR-825-AC-1's package with exactly its visit count and with a
+   visit limit one validation visit short; record frame, record and owner-body
    visits.
 4. Read a package with 1,000 value-validity records and 1,000 shared guard
    frames under a 1,000-deep body; measure retained requirement-record
-   storage and the reader's storage charges.
+   storage and the reader's storage leases.
 5. Read FR-825-AC-3's package containing the operation-contract row; inspect
    the typed `OperationContract` variant and compare its result bound,
    invariant marker, operation anchor, model-object refs and ordered
@@ -64,9 +64,9 @@ Scope: FR-376-AC-1 to FR-376-AC-4.
   and the package with records are admitted, every node of the golden
   present byte-identical.
 - Step 3: the refusal at the probabilistic defect, then at the record defect;
-  admission at exactly the charged count and `incomplete` at the first
-  uncharged item; each owner body is traversed once for its records.
-- Step 4: retained storage and reader charges scale with frame rows plus
+  admission at exactly the visit count and `incomplete` at the first
+  refused item; each owner body is traversed once for its records.
+- Step 4: retained storage and reader leases scale with frame rows plus
   records; no record holds a depth-sized guard vector.
 - Step 5: the typed record equals FR-825's source record, writer output and
   graph-order permutation retain equal rows and identities.

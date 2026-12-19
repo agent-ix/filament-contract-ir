@@ -9,7 +9,7 @@ use super::source_map::ValidatedSources;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
     CheckedNodeKind, CheckedPackageV2, CheckedTerm, PackageReadStage, ProtocolForm,
-    RawCheckedPackageWireV2, TemporalClauseName, TemporalForm, WorkMeter,
+    RawCheckedPackageWireV2, ReadContext, TemporalClauseName, TemporalForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -106,7 +106,7 @@ impl CheckedPackageV2 {
         let names = self.temporal_clause_names().unwrap_or_default();
         Ok(rows
             .iter()
-            .zip(&self.protocol_requirement_joins)
+            .zip(self.protocol_requirement_joins.iter())
             .map(|(row, joined)| CheckedProtocolRequirementOccurrence {
                 row,
                 protocol_source: &self.wire.source_map[joined.protocol_source],
@@ -139,22 +139,22 @@ fn site(position: usize, at: Path<'static>) -> Site<'static> {
 }
 
 fn fail(
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
     site: &Site<'_>,
     at: Path<'_>,
     code: Code,
     cause: Cause,
 ) -> ValidationFailure {
-    stage_storage::refuse(meter, site, Refusal::new(code, at).because(cause))
+    stage_storage::refuse(cx, site, Refusal::new(code, at).because(cause))
 }
 
-fn invalid(meter: &mut WorkMeter<'_>, site: &Site<'_>, at: Path<'_>) -> ValidationFailure {
-    fail(meter, site, at, Code::InvalidPackage, Cause::InvalidValue)
+fn invalid(cx: &mut ReadContext<'_>, site: &Site<'_>, at: Path<'_>) -> ValidationFailure {
+    fail(cx, site, at, Code::InvalidPackage, Cause::InvalidValue)
 }
 
-fn conflict(meter: &mut WorkMeter<'_>, site: &Site<'_>, at: Path<'_>) -> ValidationFailure {
+fn conflict(cx: &mut ReadContext<'_>, site: &Site<'_>, at: Path<'_>) -> ValidationFailure {
     fail(
-        meter,
+        cx,
         site,
         at,
         Code::InvalidPackage,
@@ -163,25 +163,29 @@ fn conflict(meter: &mut WorkMeter<'_>, site: &Site<'_>, at: Path<'_>) -> Validat
 }
 
 fn lookup(
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
     graph: &GraphIndex<'_>,
     site: &Site<'_>,
     key: &CheckedNodeId,
 ) -> Result<Option<usize>, ValidationFailure> {
-    stage_storage::work(meter, site, 1)?;
-    graph.find_using(key, |_, left, right| compare_ids(left, right, site, meter))
+    stage_storage::work(cx, site, 1)?;
+    graph.find_using(key, |_, left, right| compare_ids(left, right, site, cx))
 }
 
 fn compare_ids(
     left: &CheckedNodeId,
     right: &CheckedNodeId,
     site: &Site<'_>,
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
 ) -> Result<Ordering, ValidationFailure> {
-    stage_storage::work(meter, site, 1)?;
-    left.cmp_metered(right, &mut |event| match event {
-        NodeComparisonEvent::Reserve(bytes) => stage_storage::reserve(meter, site, bytes),
-        NodeComparisonEvent::Work(_) | NodeComparisonEvent::Store(_) => Ok(()),
+    stage_storage::work(cx, site, 1)?;
+    left.cmp_bounded(right, &mut |event| match event {
+        NodeComparisonEvent::Reserve(bytes) => stage_storage::reserve(cx, site, bytes),
+        NodeComparisonEvent::Step => cx
+            .budget_mut()
+            .bounds()
+            .poll()
+            .map_err(ValidationFailure::Stopped),
     })
 }
 
@@ -192,12 +196,12 @@ impl Admission<'_, '_> {
         kind: CheckedNodeKind,
         member: &'static str,
         index: usize,
-        meter: &mut WorkMeter<'_>,
+        cx: &mut ReadContext<'_>,
     ) -> Result<usize, ValidationFailure> {
         let at = root().index(index).key(member);
         let site = site(index, at);
-        let Some(position) = lookup(meter, self.graph, &site, key)? else {
-            return Err(invalid(meter, &site, at));
+        let Some(position) = lookup(cx, self.graph, &site, key)? else {
+            return Err(invalid(cx, &site, at));
         };
         if self.wire.semantic_graph.nodes[position]
             .node_id
@@ -205,11 +209,11 @@ impl Admission<'_, '_> {
             .as_ref()
             != self.wire.name.as_ref()
         {
-            return Err(invalid(meter, &site, at));
+            return Err(invalid(cx, &site, at));
         }
         if self.kinds[position] != kind {
             return Err(fail(
-                meter,
+                cx,
                 &site,
                 at,
                 Code::IllTyped,
@@ -234,9 +238,9 @@ impl Admission<'_, '_> {
         occurrence: &CheckedOccurrence,
         role: CheckedOccurrenceRole,
         site: &Site<'_>,
-        meter: &mut WorkMeter<'_>,
+        cx: &mut ReadContext<'_>,
     ) -> Result<Option<usize>, ValidationFailure> {
-        stage_storage::work(meter, site, 1)?;
+        stage_storage::work(cx, site, 1)?;
         if occurrence.role != role {
             return Ok(None);
         }
@@ -244,7 +248,7 @@ impl Admission<'_, '_> {
         // The source-map admission already proved the occurrence census and
         // joined each entry's regions to the locked source set.
         self.sources.find_using(|(id, held_role, ordinal), _| {
-            Ok(compare_ids(id, key, site, meter)?
+            Ok(compare_ids(id, key, site, cx)?
                 .then_with(|| held_role.cmp(&role))
                 .then_with(|| ordinal.cmp(&occurrence.ordinal)))
         })
@@ -254,7 +258,7 @@ impl Admission<'_, '_> {
         &self,
         target: Target,
         site: &Site<'_>,
-        meter: &mut WorkMeter<'_>,
+        cx: &mut ReadContext<'_>,
     ) -> Result<Option<usize>, ValidationFailure> {
         let names = self
             .wire
@@ -265,12 +269,12 @@ impl Admission<'_, '_> {
         let mut high = names.len();
         while low < high {
             let mid = low + (high - low) / 2;
-            stage_storage::work(meter, site, 1)?;
+            stage_storage::work(cx, site, 1)?;
             let name = &names[mid];
-            let position = lookup(meter, self.graph, site, &name.declaration)?
+            let position = lookup(cx, self.graph, site, &name.declaration)?
                 .expect("admitted local temporal name");
             match self
-                .node_order(position, target.0, site, meter)?
+                .node_order(position, target.0, site, cx)?
                 .then(name.occurrence.cmp(&target.1))
             {
                 Ordering::Less => low = mid + 1,
@@ -287,7 +291,7 @@ impl Admission<'_, '_> {
         &self,
         row: &ProtocolRequirementOccurrenceRow,
         index: usize,
-        meter: &mut WorkMeter<'_>,
+        cx: &mut ReadContext<'_>,
     ) -> Result<(Owner, Target, RowJoins), ValidationFailure> {
         let at = root().index(index);
         let owner = self.form(
@@ -295,7 +299,7 @@ impl Admission<'_, '_> {
             CheckedNodeKind::Protocol(ProtocolForm::ProtocolClause),
             "protocol",
             index,
-            meter,
+            cx,
         )?;
         let owner_at = at.key("protocol_occurrence");
         let owner_site = site(index, owner_at);
@@ -304,29 +308,29 @@ impl Admission<'_, '_> {
             &row.protocol_occurrence,
             CheckedOccurrenceRole::Declaration,
             &owner_site,
-            meter,
+            cx,
         )?
         else {
-            return Err(invalid(meter, &owner_site, owner_at));
+            return Err(invalid(cx, &owner_site, owner_at));
         };
         let target = self.form(
             &row.required_temporal,
             CheckedNodeKind::Temporal(TemporalForm::TemporalClause),
             "required_temporal",
             index,
-            meter,
+            cx,
         )?;
         let target_at = at.key("required_temporal");
         let target_site = site(index, target_at);
         let mut member = false;
         for key in self.requirements(owner) {
-            if lookup(meter, self.graph, &target_site, key)? == Some(target) {
+            if lookup(cx, self.graph, &target_site, key)? == Some(target) {
                 member = true;
                 break;
             }
         }
         if !member {
-            return Err(invalid(meter, &target_site, target_at));
+            return Err(invalid(cx, &target_site, target_at));
         }
         let occurrence_at = at.key("temporal_occurrence");
         let occurrence_site = site(index, occurrence_at);
@@ -335,14 +339,14 @@ impl Admission<'_, '_> {
             &row.temporal_occurrence,
             CheckedOccurrenceRole::Claim,
             &occurrence_site,
-            meter,
+            cx,
         )?
         else {
-            return Err(invalid(meter, &occurrence_site, occurrence_at));
+            return Err(invalid(cx, &occurrence_site, occurrence_at));
         };
         let target = (target, row.temporal_occurrence.ordinal);
-        let Some(temporal_name) = self.temporal_name(target, &occurrence_site, meter)? else {
-            return Err(invalid(meter, &occurrence_site, occurrence_at));
+        let Some(temporal_name) = self.temporal_name(target, &occurrence_site, cx)? else {
+            return Err(invalid(cx, &occurrence_site, occurrence_at));
         };
         Ok((
             (owner, row.protocol_occurrence.ordinal),
@@ -360,10 +364,10 @@ impl Admission<'_, '_> {
         left: Owner,
         right: Owner,
         site: &Site<'_>,
-        meter: &mut WorkMeter<'_>,
+        cx: &mut ReadContext<'_>,
     ) -> Result<Ordering, ValidationFailure> {
         Ok(self
-            .node_order(left.0, right.0, site, meter)?
+            .node_order(left.0, right.0, site, cx)?
             .then(left.1.cmp(&right.1)))
     }
 
@@ -372,26 +376,26 @@ impl Admission<'_, '_> {
         left: usize,
         right: usize,
         site: &Site<'_>,
-        meter: &mut WorkMeter<'_>,
+        cx: &mut ReadContext<'_>,
     ) -> Result<Ordering, ValidationFailure> {
         match (self.graph.rank_at(left), self.graph.rank_at(right)) {
             (Some(left), Some(right)) => {
-                stage_storage::work(meter, site, 1)?;
+                stage_storage::work(cx, site, 1)?;
                 Ok(left.cmp(&right))
             }
-            _ => compare_ids(&self.structural[left], &self.structural[right], site, meter),
+            _ => compare_ids(&self.structural[left], &self.structural[right], site, cx),
         }
     }
 
     fn coverage(
         &self,
         covered: &[((Owner, Target), ())],
-        meter: &mut WorkMeter<'_>,
+        cx: &mut ReadContext<'_>,
     ) -> Result<(), ValidationFailure> {
         let storage = site(0, root());
-        let mut owners = stage_storage::vec(meter, &storage, self.kinds.len())?;
+        let mut owners = stage_storage::vec(cx, &storage, self.kinds.len())?;
         for (position, kind) in self.kinds.iter().enumerate() {
-            stage_storage::work(meter, &storage, 1)?;
+            stage_storage::work(cx, &storage, 1)?;
             if *kind == CheckedNodeKind::Protocol(ProtocolForm::ProtocolClause)
                 && self.wire.semantic_graph.nodes[position]
                     .node_id
@@ -403,13 +407,13 @@ impl Admission<'_, '_> {
                 let mut high = owners.len();
                 while low < high {
                     let mid = low + (high - low) / 2;
-                    if self.node_order(owners[mid], position, &storage, meter)? == Ordering::Less {
+                    if self.node_order(owners[mid], position, &storage, cx)? == Ordering::Less {
                         low = mid + 1;
                     } else {
                         high = mid;
                     }
                 }
-                stage_storage::work(meter, &storage, super::count(owners.len() - low))?;
+                stage_storage::work(cx, &storage, super::count(owners.len() - low))?;
                 owners.insert(low, position);
             }
         }
@@ -417,30 +421,30 @@ impl Admission<'_, '_> {
             let site = site(position, root());
             let node = &self.wire.semantic_graph.nodes[position];
             let occurrences = self.sources.at_or_after_using(|(id, role, _), _| {
-                Ok(compare_ids(id, &node.node_id, &site, meter)?
+                Ok(compare_ids(id, &node.node_id, &site, cx)?
                     .then_with(|| role.cmp(&CheckedOccurrenceRole::Declaration)))
             })?;
             for &((id, role, ordinal), _) in occurrences {
-                stage_storage::work(meter, &site, 1)?;
+                stage_storage::work(cx, &site, 1)?;
                 if *role != CheckedOccurrenceRole::Declaration
-                    || compare_ids(id, &node.node_id, &site, meter)? != Ordering::Equal
+                    || compare_ids(id, &node.node_id, &site, cx)? != Ordering::Equal
                 {
                     break;
                 }
                 let owner = (position, ordinal);
                 for target in self.requirements(position) {
                     // Protocol admission proved that every requirement is local.
-                    let target_position = lookup(meter, self.graph, &site, target)?
+                    let target_position = lookup(cx, self.graph, &site, target)?
                         .expect("admitted local protocol requirement");
                     let prefix = (owner, target_position);
-                    stage_storage::work(meter, &site, comparison_work(covered.len()))?;
+                    stage_storage::work(cx, &site, comparison_work(covered.len()))?;
                     let bound =
                         covered.partition_point(|&((held, (node, _)), ())| (held, node) < prefix);
                     if covered
                         .get(bound)
                         .is_none_or(|&((held, (node, _)), ())| (held, node) != prefix)
                     {
-                        return Err(uncovered(meter, position, &node.node_id, ordinal, target));
+                        return Err(uncovered(cx, position, &node.node_id, ordinal, target));
                     }
                 }
             }
@@ -459,9 +463,9 @@ fn find<K: Ord, V>(
     entries: &[(K, V)],
     key: &K,
     site: &Site<'_>,
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
 ) -> Result<Result<usize, usize>, ValidationFailure> {
-    stage_storage::work(meter, site, comparison_work(entries.len()))?;
+    stage_storage::work(cx, site, comparison_work(entries.len()))?;
     Ok(entries.binary_search_by(|(held, _)| held.cmp(key)))
 }
 
@@ -470,9 +474,9 @@ fn insert<K, V>(
     position: usize,
     entry: (K, V),
     site: &Site<'_>,
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
 ) -> Result<(), ValidationFailure> {
-    stage_storage::work(meter, site, super::count(entries.len() - position))?;
+    stage_storage::work(cx, site, super::count(entries.len() - position))?;
     entries.insert(position, entry);
     Ok(())
 }
@@ -486,7 +490,7 @@ pub(super) fn admit(
     graph: &GraphIndex<'_>,
     structural: &[Arc<CheckedNodeId>],
     sources: &ValidatedSources<'_>,
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
 ) -> Result<Vec<RowJoins>, ValidationFailure> {
     let Some(rows) = wire.protocol_requirement_occurrences.as_deref() else {
         return Ok(Vec::new());
@@ -500,65 +504,59 @@ pub(super) fn admit(
         sources,
     };
     let storage = site(0, root());
-    let mut seen_rows = stage_storage::vec(meter, &storage, rows.len())?;
-    let mut seen_targets = stage_storage::vec(meter, &storage, rows.len())?;
-    let mut by_target: Vec<(Target, u64)> = stage_storage::vec(meter, &storage, rows.len())?;
-    let mut by_position: Vec<(u64, Target)> = stage_storage::vec(meter, &storage, rows.len())?;
-    let mut joins = stage_storage::vec(meter, &storage, rows.len())?;
+    let mut seen_rows = stage_storage::vec(cx, &storage, rows.len())?;
+    let mut seen_targets = stage_storage::vec(cx, &storage, rows.len())?;
+    let mut by_target: Vec<(Target, u64)> = stage_storage::vec(cx, &storage, rows.len())?;
+    let mut by_position: Vec<(u64, Target)> = stage_storage::vec(cx, &storage, rows.len())?;
+    let mut joins = stage_storage::vec(cx, &storage, rows.len())?;
     let mut previous: Option<(Owner, u64)> = None;
     for (index, row) in rows.iter().enumerate() {
         let at = root().index(index);
         let row_site = site(index, at);
-        stage_storage::work(meter, &row_site, 1)?;
-        let (owner, target, joined) = admission.join(row, index, meter)?;
+        stage_storage::work(cx, &row_site, 1)?;
+        let (owner, target, joined) = admission.join(row, index, cx)?;
         let key = (owner, row.requirement_position);
         let target_key = (owner, target);
-        let Err(next_row) = find(&seen_rows, &key, &row_site, meter)? else {
-            return Err(conflict(meter, &row_site, at));
+        let Err(next_row) = find(&seen_rows, &key, &row_site, cx)? else {
+            return Err(conflict(cx, &row_site, at));
         };
-        let Err(next_target) = find(&seen_targets, &target_key, &row_site, meter)? else {
-            return Err(conflict(meter, &row_site, at));
+        let Err(next_target) = find(&seen_targets, &target_key, &row_site, cx)? else {
+            return Err(conflict(cx, &row_site, at));
         };
         let position = row.temporal_declaration_position;
         let position_at = at.key("temporal_declaration_position");
         let position_site = site(index, position_at);
-        let target_slot = find(&by_target, &target, &position_site, meter)?;
+        let target_slot = find(&by_target, &target, &position_site, cx)?;
         if let Ok(slot) = target_slot {
             if by_target[slot].1 != position {
-                return Err(conflict(meter, &position_site, position_at));
+                return Err(conflict(cx, &position_site, position_at));
             }
         }
-        let position_slot = find(&by_position, &position, &position_site, meter)?;
+        let position_slot = find(&by_position, &position, &position_site, cx)?;
         if let Ok(slot) = position_slot {
             if by_position[slot].1 != target {
-                return Err(conflict(meter, &position_site, position_at));
+                return Err(conflict(cx, &position_site, position_at));
             }
         }
         if let Some((prior, prior_position)) = previous {
             if admission
-                .owner_order(prior, owner, &row_site, meter)?
+                .owner_order(prior, owner, &row_site, cx)?
                 .then(prior_position.cmp(&key.1))
                 == Ordering::Greater
             {
-                return Err(invalid(meter, &row_site, at));
+                return Err(invalid(cx, &row_site, at));
             }
         }
-        insert(&mut seen_rows, next_row, (key, ()), &row_site, meter)?;
+        insert(&mut seen_rows, next_row, (key, ()), &row_site, cx)?;
         insert(
             &mut seen_targets,
             next_target,
             (target_key, ()),
             &row_site,
-            meter,
+            cx,
         )?;
         if let Err(slot) = target_slot {
-            insert(
-                &mut by_target,
-                slot,
-                (target, position),
-                &position_site,
-                meter,
-            )?;
+            insert(&mut by_target, slot, (target, position), &position_site, cx)?;
         }
         if let Err(slot) = position_slot {
             insert(
@@ -566,18 +564,18 @@ pub(super) fn admit(
                 slot,
                 (position, target),
                 &position_site,
-                meter,
+                cx,
             )?;
         }
         previous = Some(key);
         joins.push(joined);
     }
-    admission.coverage(&seen_targets, meter)?;
+    admission.coverage(&seen_targets, cx)?;
     Ok(joins)
 }
 
 fn uncovered(
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
     position: usize,
     protocol: &CheckedNodeId,
     ordinal: u64,
@@ -587,7 +585,7 @@ fn uncovered(
         .saturating_add(stage_storage::node_id_clone_bytes(protocol))
         .saturating_add(stage_storage::node_id_clone_bytes(target));
     let mut failure = stage_storage::refuse(
-        meter,
+        cx,
         &site(position, root()),
         Refusal::new(Code::InvalidPackage, root())
             .because(Cause::InvalidValue)
@@ -595,7 +593,7 @@ fn uncovered(
             .with_extra(bytes),
     );
     if let ValidationFailure::Refused(ref mut refusal) = failure {
-        refusal.protocol_detail = Some(Box::new(
+        refusal.building_mut().protocol_detail = Some(Box::new(
             CheckedProtocolRefusalDetail::RequirementCoverage {
                 protocol: protocol.clone(),
                 occurrence: CheckedOccurrence {

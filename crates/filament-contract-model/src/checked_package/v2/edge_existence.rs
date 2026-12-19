@@ -16,7 +16,7 @@
 use super::native_join_budget::PackageReadStage;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
-    CheckedNodeKind, CheckedNodeTag, GraphIndex, RawSemanticNodeV2, ScalarTypeForm, WorkMeter,
+    CheckedNodeKind, CheckedNodeTag, GraphIndex, RawSemanticNodeV2, ReadContext, ScalarTypeForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::CheckedPackageRefusalCode;
@@ -53,7 +53,7 @@ pub(super) fn validate(
     nodes: &[RawSemanticNodeV2],
     kinds: &[CheckedNodeKind],
     index: &GraphIndex<'_>,
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
 ) -> Result<(), ValidationFailure> {
     let root = Path::root().key("semantic_graph").key("nodes");
     let site = |position: usize, at: Path<'static>| {
@@ -70,11 +70,11 @@ pub(super) fn validate(
         let exempt = nominal_dependencies(kind);
         let read = if exempt { 0 } else { node.dependencies.len() };
         let work = u64::try_from(read).map_or(u64::MAX, |read| read.saturating_add(1));
-        stage_storage::work(meter, &site(position, at), work)?;
+        stage_storage::work(cx, &site(position, at), work)?;
         if !index.contains_key(&node.semantic_type) {
             let edge = at.key("semantic_type");
             return Err(stage_storage::refuse(
-                meter,
+                cx,
                 &site(position, edge),
                 Refusal::new(code, edge),
             ));
@@ -88,7 +88,7 @@ pub(super) fn validate(
             }
             let edge = at.key("dependencies").index(edge_index);
             return Err(stage_storage::refuse(
-                meter,
+                cx,
                 &site(position, edge),
                 Refusal::new(code, edge),
             ));
@@ -104,7 +104,7 @@ mod tests {
     use super::*;
     use crate::checked_package::shared::CheckedPackageRefusal;
     use ix_trace_rs::trace;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     use super::super::{
         ClaimForm, CompositeTypeForm, CorrespondenceForm, ExpressionForm, ExtensionForm,
@@ -142,8 +142,8 @@ mod tests {
             .enumerate()
             .map(|(position, node)| (&node.node_id, position))
             .collect();
-        let mut budget = NativeJoinBudget::new(work, 0).with_read_storage_limit(u64::MAX);
-        let result = validate(&nodes, &kinds, &index, &mut WorkMeter::over(&mut budget));
+        let mut budget = NativeJoinBudget::new(work, u64::MAX);
+        let result = validate(&nodes, &kinds, &index, &mut ReadContext::over(&mut budget));
         (result, budget)
     }
 
@@ -193,7 +193,7 @@ mod tests {
         ];
         let (result, budget) = run(&graph, u64::MAX);
         assert!(result.is_ok(), "{result:?}");
-        assert_eq!(budget.consumed().work, 1 + 2 + 3 + 4);
+        assert_eq!(budget.visits(), 1 + 2 + 3 + 4);
         // Exactly that work is enough; one unit less is denied.
         assert!(run(&graph, 10).0.is_ok());
         assert!(run(&graph, 9).0.is_err());
@@ -220,7 +220,7 @@ mod tests {
             let graph = [node('a', kind, 'z', &['z'])];
             let (result, budget) = run(&graph, u64::MAX);
             assert!(result.is_ok(), "{kind:?}: {result:?}");
-            assert_eq!(budget.consumed().work, 0, "{kind:?}");
+            assert_eq!(budget.visits(), 0, "{kind:?}");
         }
     }
 
@@ -286,7 +286,7 @@ mod tests {
         // The refusal of the first dangling edge is charged only the work up
         // to it: node 0 only.
         let (_, budget) = run(&graph, u64::MAX);
-        assert_eq!(budget.consumed().work, 2);
+        assert_eq!(budget.visits(), 2);
     }
 
     /// A dimension, unit or dimension equivalence leaves its dependencies to
@@ -303,7 +303,7 @@ mod tests {
             let kind = CheckedNodeKind::ScalarType(form);
             let (result, budget) = run(&[node('a', kind, 'a', &['z', 'y'])], u64::MAX);
             assert!(result.is_ok(), "{form:?}: {result:?}");
-            assert_eq!(budget.consumed().work, 1, "{form:?}");
+            assert_eq!(budget.visits(), 1, "{form:?}");
             let refused = refusal(run(&[node('a', kind, 'z', &[])], u64::MAX).0);
             assert_eq!(at(&refused), "/semantic_graph/nodes/0/semantic_type");
         }

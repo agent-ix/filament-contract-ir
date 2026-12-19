@@ -30,7 +30,6 @@ use filament_contract_model::{
     SelectedOperationIdentity, SelectedOperationMemberErrorCode, SelectedOperationMemberRow,
     SelectedOperationMembers, StateClauseKind,
 };
-use filament_exact::{EffectiveId, OriginalDeclarationKey};
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 use std::sync::LazyLock;
@@ -1285,7 +1284,7 @@ fn state_clause_sequence(index_level: &str) -> Value {
         .push(size_node);
 
     let lt = crate::checked_package_v2_catalogue_differential::simple_fixture(
-        &serde_json::from_str::<Value>(
+        serde_json::from_str::<Value>(
             filament_verification_contracts::operation_catalog::CHECKED_OPERATION_CATALOG_V1,
         )
         .expect("catalogue JSON")["operations"]
@@ -2887,14 +2886,15 @@ fn imported_operation_clauses_have_direct_roots_without_requestable_claim_names(
         .expect("ordinary names remain")
         .iter()
         .all(|row| row.declaration != pre_id));
+    let mut budget = filament_contract_model::NativeJoinBudget::unlimited();
     let mut cursor = admitted
-        .use_locations(
+        .use_locations_with_budget(
             &filament_contract_model::CheckedUseLocationRoot {
                 declaration: pre_id.clone(),
                 occurrence: 0,
                 slot: filament_contract_model::CheckedUseLocationSlot::StateCondition,
             },
-            u64::MAX,
+            &mut budget,
         )
         .expect("direct imported root is eligible without a name row");
     assert!(cursor
@@ -3056,8 +3056,14 @@ fn imported_operation_clauses_round_trip_real_state_condition_visits() {
         CheckedPackageV2ReadResult::Admitted(package) => package,
         other => panic!("the real StateCondition package writer round trip admits: {other:?}"),
     };
-    let mut original_visits = admitted.use_locations(&root, u64::MAX).unwrap();
-    let mut reread_visits = reread.use_locations(&root, u64::MAX).unwrap();
+    let mut original_budget = filament_contract_model::NativeJoinBudget::unlimited();
+    let mut reread_budget = filament_contract_model::NativeJoinBudget::unlimited();
+    let mut original_visits = admitted
+        .use_locations_with_budget(&root, &mut original_budget)
+        .unwrap();
+    let mut reread_visits = reread
+        .use_locations_with_budget(&root, &mut reread_budget)
+        .unwrap();
     for _ in 0..2 {
         let original = original_visits.next_location().unwrap().unwrap();
         let decoded = reread_visits.next_location().unwrap().unwrap();
@@ -3072,27 +3078,54 @@ fn imported_operation_clauses_round_trip_real_state_condition_visits() {
     }
     assert!(original_visits.next_location().unwrap().is_none());
     assert!(reread_visits.next_location().unwrap().is_none());
-    let mut cursor = admitted.use_locations(&root, u64::MAX).unwrap();
-    let setup_work = cursor.consumed_work();
-    let first = cursor.next_location().unwrap().unwrap();
-    assert_eq!(serde_json::to_value(first.row).unwrap(), *row);
-    assert_eq!(first.path.len(), 0);
-    let first_work = cursor.consumed_work();
+    let mut setup_budget = filament_contract_model::NativeJoinBudget::unlimited();
+    drop(
+        admitted
+            .use_locations_with_budget(&root, &mut setup_budget)
+            .unwrap(),
+    );
+    let setup_work = setup_budget.visits();
+    let mut first_budget = filament_contract_model::NativeJoinBudget::unlimited();
+    {
+        let mut first_cursor = admitted
+            .use_locations_with_budget(&root, &mut first_budget)
+            .unwrap();
+        let first = first_cursor.next_location().unwrap().unwrap();
+        assert_eq!(serde_json::to_value(first.row).unwrap(), *row);
+        assert_eq!(first.path.len(), 0);
+    }
+    let first_work = first_budget.visits();
     assert!(
         first_work > setup_work,
         "the imported application visit is nontrivial"
     );
-    let mut exact = admitted.use_locations(&root, first_work).unwrap();
+    let mut exact_budget = filament_contract_model::NativeJoinBudget::new(first_work, u64::MAX);
+    let mut exact = admitted
+        .use_locations_with_budget(&root, &mut exact_budget)
+        .unwrap();
     assert!(exact.next_location().unwrap().is_some());
-    let mut short = admitted.use_locations(&root, first_work - 1).unwrap();
+    drop(exact);
+    let mut short_budget = filament_contract_model::NativeJoinBudget::new(first_work - 1, u64::MAX);
+    let mut short = admitted
+        .use_locations_with_budget(&root, &mut short_budget)
+        .unwrap();
     assert!(
-        short.next_location().is_err(),
-        "one unit short refuses the actual application visit"
+        matches!(
+            short.next_location(),
+            Err(filament_contract_model::CheckedUseLocationReadError::VisitLimit { .. })
+        ),
+        "one visit short refuses the actual application visit"
     );
     assert!(
         short.next_location().unwrap().is_none(),
         "the refused cursor is fused"
     );
+    drop(short);
+    let mut cursor_budget = filament_contract_model::NativeJoinBudget::unlimited();
+    let mut cursor = admitted
+        .use_locations_with_budget(&root, &mut cursor_budget)
+        .unwrap();
+    assert!(cursor.next_location().unwrap().is_some());
     let second = cursor.next_location().unwrap().unwrap();
     assert_eq!(serde_json::to_value(second.path).unwrap(), json!([0]));
     assert!(cursor.next_location().unwrap().is_none());
@@ -3112,7 +3145,10 @@ fn imported_operation_clauses_round_trip_real_state_condition_visits() {
             .clone(),
     )
     .unwrap();
-    let mut only_cursor = only_package.use_locations(&only_root, u64::MAX).unwrap();
+    let mut only_budget = filament_contract_model::NativeJoinBudget::unlimited();
+    let mut only_cursor = only_package
+        .use_locations_with_budget(&only_root, &mut only_budget)
+        .unwrap();
     assert!(only_cursor.next_location().unwrap().is_some());
     assert_eq!(only_cursor.next_location().unwrap().unwrap().path.len(), 1);
     assert!(only_cursor.next_location().unwrap().is_none());
@@ -6560,7 +6596,10 @@ fn selected_operation_member_rows_join_only_admitted_model_anchors() {
         original_model_identity: ORDER_NODE.into(),
         original_operation_identity: format!("{ORDER_NODE}/scaled").into(),
         selected_operation_identity: SelectedOperationIdentity::new(
-            EffectiveId::new(None, OriginalDeclarationKey::new(ORDERS, ORDER_NODE)),
+            filament_contract_model::exact_fixture::effective(
+                None,
+                filament_contract_model::exact_fixture::original(ORDERS, ORDER_NODE),
+            ),
             "scaled",
         ),
     };
@@ -6630,7 +6669,10 @@ fn selected_operation_member_rows_join_only_admitted_model_anchors() {
     let mut wrong_selected_declaring = row.clone();
     wrong_selected_declaring
         .selected_operation_identity
-        .declaring = EffectiveId::new(None, OriginalDeclarationKey::new(ORDERS, SUB_NODE));
+        .declaring = filament_contract_model::exact_fixture::effective(
+        None,
+        filament_contract_model::exact_fixture::original(ORDERS, SUB_NODE),
+    );
     assert_eq!(
         SelectedOperationMembers::from_stage_rows(&admitted, [wrong_selected_declaring], 16)
             .expect_err("wrong selected declaring type")
@@ -6692,7 +6734,10 @@ fn selected_operation_member_rows_join_only_admitted_model_anchors() {
         original_model_identity: ORDER_NODE.into(),
         original_operation_identity: format!("{ORDER_NODE}/scaled").into(),
         selected_operation_identity: SelectedOperationIdentity::new(
-            EffectiveId::new(None, OriginalDeclarationKey::new(ORDERS, ORDER_NODE)),
+            filament_contract_model::exact_fixture::effective(
+                None,
+                filament_contract_model::exact_fixture::original(ORDERS, ORDER_NODE),
+            ),
             "scaled",
         ),
     };
@@ -6813,7 +6858,10 @@ fn model_operation_callable_joins_selected_body_and_frame() {
         original_model_identity: ORDER_NODE.into(),
         original_operation_identity: format!("{ORDER_NODE}/scaled").into(),
         selected_operation_identity: SelectedOperationIdentity::new(
-            EffectiveId::new(None, OriginalDeclarationKey::new(ORDERS, ORDER_NODE)),
+            filament_contract_model::exact_fixture::effective(
+                None,
+                filament_contract_model::exact_fixture::original(ORDERS, ORDER_NODE),
+            ),
             "scaled",
         ),
     };
@@ -6949,41 +6997,25 @@ fn model_operation_callable_joins_selected_body_and_frame() {
 }
 
 /// A step relation that reads whole, and one whose execution alias is not text,
-/// request no unpaid heap beyond the fixed bound at the full requirement and at
-/// part-way read-storage allowances; the refusal is the step's own.
+/// hold only leased storage: every bound below the read's live need stops on
+/// storage with nothing live, and the least bound reads like an ample one; the
+/// refusal is the step's own.
 #[trace("TC-472", "FR-038-AC-511")]
 #[test]
-fn step_relation_reads_and_refusals_stay_within_the_unpaid_bound() {
-    use crate::fspec_read_proof::observation::{measure_at, unpaid, Counter, UNPAID_BOUND};
+fn step_relation_reads_and_refusals_hold_only_leased_storage() {
+    use crate::support::checked_package::read_under_storage_steps;
     use filament_contract_model::CheckedPackageV2BudgetedReadResult as Budgeted;
-    struct Allocations;
-    impl Counter for Allocations {
-        fn measure(read: impl FnOnce()) -> u64 {
-            allocation_counter::measure(read).bytes_total
-        }
-    }
-    let worst_unpaid = |package: &Value, evidence: &CheckedPackageEvidence| {
-        let bytes = canonical(package);
-        let limits = CheckedPackageReadLimits::bounded();
-        let whole = measure_at::<Allocations>(&bytes, evidence, limits, u64::MAX, u64::MAX);
-        let total = whole.budget.read_storage_consumed();
-        let mut worst = unpaid(&whole);
-        for numerator in 1..8 {
-            let part = measure_at::<Allocations>(
-                &bytes,
-                evidence,
-                limits,
-                u64::MAX,
-                total / 8 * numerator,
-            );
-            worst = worst.max(unpaid(&part));
-        }
-        (whole.result, worst)
+    let read = |package: &Value, evidence: &CheckedPackageEvidence| {
+        read_under_storage_steps(
+            &canonical(package),
+            evidence,
+            CheckedPackageReadLimits::bounded(),
+        )
     };
     let package = step_relation_package();
     let relation = position(&package, "claim", "step_relation");
     let evidence = step_relation_evidence(&package);
-    let (result, whole) = worst_unpaid(&package, &evidence);
+    let result = read(&package, &evidence);
     assert!(
         matches!(result, Budgeted::Admitted(_)),
         "the relation admits"
@@ -6994,7 +7026,7 @@ fn step_relation_reads_and_refusals_stay_within_the_unpaid_bound() {
     alias["value_kind"] = json!("boolean");
     alias["value"] = json!(true);
     settle_step_relation(&mut refused);
-    let (result, bad) = worst_unpaid(&refused, &evidence);
+    let result = read(&refused, &evidence);
     let Budgeted::Refused(refusal) = result else {
         panic!("an execution alias that is not text refuses: {result:?}");
     };
@@ -7004,10 +7036,6 @@ fn step_relation_reads_and_refusals_stay_within_the_unpaid_bound() {
             .starts_with(&format!("/semantic_graph/nodes/{relation}/body"))),
         "the refusal is the step relation's own: {:?}",
         refusal.loci
-    );
-    assert!(
-        whole <= UNPAID_BOUND && bad <= UNPAID_BOUND,
-        "unpaid memory stays within the fixed bound: read {whole}, refusal {bad}"
     );
 }
 
@@ -7572,8 +7600,7 @@ fn step_relation_declaration_order_work_is_charged_per_entry() {
     // unknown alias, differ only in how many entries were charged before it.
     let work = |package: &Value| {
         let evidence = step_relation_evidence(package);
-        let mut budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, 0)
-            .with_read_storage_limit(u64::MAX);
+        let mut budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX);
         let result = crate::fspec_read_proof::read_budget_and_account(
             &canonical(package),
             CheckedPackageReadLimits::bounded(),
@@ -7587,7 +7614,7 @@ fn step_relation_declaration_order_work_is_charged_per_entry() {
             ),
             "{result:?}"
         );
-        budget.consumed().work
+        budget.visits()
     };
     let after_one_entry = work(&declaration_order_package(Some(&["Z", "V"])));
     let after_two_entries = work(&declaration_order_package(Some(&["W", "Z"])));

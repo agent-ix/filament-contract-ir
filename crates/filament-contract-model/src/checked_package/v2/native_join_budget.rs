@@ -1,37 +1,88 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Caller-owned accounting shared by native selected-identity joins.
+//! The caller context shared by native selected-identity joins and the strict
+//! read: value bounds with their cancellation handle, one live storage owner,
+//! and a discrete visit limit owned by the join stage.
 
-/// The resource whose next native join charge could not be admitted.
+use filament_exact::{
+    Bounds, Cancel, Needed, PhysicalStop, Stop, StorageBudget, StorageClass, StorageLease,
+    ValueLimits,
+};
+
+/// The read's live allocation group. Growth is reserved before memory is
+/// requested; the group shrinks after a scratch phase, and its remaining lease
+/// moves into the published package or diagnostic.
+#[derive(Debug, Default)]
+struct ReadAllocationGroup(Option<StorageLease>);
+
+impl ReadAllocationGroup {
+    fn bytes(&self) -> u64 {
+        self.0.as_ref().map_or(0, StorageLease::bytes)
+    }
+
+    fn reserve(&mut self, owner: &StorageBudget, bytes: u128) -> Result<(), Stop> {
+        let bytes = u64::try_from(bytes).map_err(|_| {
+            Stop::Physical(PhysicalStop::Capacity {
+                requested: Needed::from_size(bytes),
+            })
+        })?;
+        let lease = owner.reserve(bytes)?;
+        if let Some(current) = &mut self.0 {
+            current
+                .merge(lease)
+                .expect("reader allocation group has one storage owner");
+        } else {
+            self.0 = Some(lease);
+        }
+        Ok(())
+    }
+
+    fn shrink_to(&mut self, bytes: u64) {
+        if let Some(lease) = &mut self.0 {
+            assert!(bytes <= lease.bytes());
+            lease
+                .resize(bytes)
+                .expect("shrinking a live lease cannot fail");
+        }
+    }
+}
+
+/// Value admission and live storage for the original caller's execution.
+#[derive(Clone, Debug)]
+pub(super) struct JoinExecution {
+    pub(super) bounds: Bounds,
+    pub(super) storage: StorageBudget,
+}
+
+impl JoinExecution {
+    pub(super) fn for_reader(limits: super::CheckedPackageReadLimits) -> Self {
+        let values = ValueLimits {
+            integer_bits: limits.bytes.saturating_mul(4),
+            decimal_digits: limits.bytes,
+            scale_expansion: limits.bytes,
+            text_input_bytes: limits.bytes,
+            text_scalars: limits.bytes,
+            normalized_scalars: limits.bytes,
+            unit_edges: limits.edges,
+            value_occurrences: limits.occurrences,
+        };
+        Self {
+            bounds: Bounds::new(values, Cancel::new()),
+            storage: StorageBudget::new(StorageClass::Workspace, limits.storage_bound()),
+        }
+    }
+}
+
+/// The first visit refused by the join's discrete visit limit.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum NativeJoinChargeKind {
-    /// An inspection or validation step.
-    Work,
-    /// Logical retained or temporary owned storage.
-    Storage,
+pub struct NativeJoinVisitDenial {
+    /// The visits the refused step needed.
+    pub visits: u128,
 }
 
-/// Work and storage admitted by a native join operation.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct NativeJoinCharge {
-    /// Admitted work units.
-    pub work: u64,
-    /// Admitted logical storage units.
-    pub storage: u64,
-}
-
-/// The first charge refused by the most recent native join operation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct NativeJoinDeniedCharge {
-    /// Resource that exhausted its finite allowance.
-    pub kind: NativeJoinChargeKind,
-    /// Full attempted amount before an allocation or inspection.
-    pub amount: u128,
-}
-
-/// Stable caller context identifying a native runtime charge without owning a node.
+/// Stable caller context identifying a native runtime step without owning a node.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativeJoinLocusSource {
-    /// Allocation belonging to the package-wide projection itself.
+    /// The package-wide projection itself.
     Package,
     /// Flattened selected monitor seed in the caller plan.
     MonitorSeed(usize),
@@ -53,7 +104,7 @@ pub enum NativeJoinLocusSource {
     SourceUnitRow(usize),
     /// Row `i` of an external adapter's channel being converted into an IR-owned row.
     AdapterRow(usize),
-    /// An external preparer's charges while building the same-emission authority row.
+    /// An external preparer building the same-emission authority row.
     AuthorityRow,
     /// Selection comparison `k`, by position in the external preparer's comparison order.
     PreparationSelection(usize),
@@ -61,7 +112,7 @@ pub enum NativeJoinLocusSource {
     PreparationOutput(usize),
     /// Contract IR's own authority-row inspections before the occurrence is resolved.
     MonitorAuthority,
-    /// A charge of the strict V2 checked-package read: its stage and the index
+    /// A step of the strict V2 checked-package read: its stage and the index
     /// FR-038's stage table names for it.
     PackageRead(PackageReadStage, usize),
 }
@@ -114,42 +165,39 @@ pub enum PackageReadStage {
 pub struct NativeJoinLocus {
     /// Stable input location; no node or key is cloned.
     pub source: NativeJoinLocusSource,
-    /// Static native operation or form whose charge was denied.
+    /// Static native operation or form whose step was refused.
     pub form: &'static str,
 }
 
-/// One finite work and logical-storage allowance shared across native joins.
+/// The caller context of native selected-identity joins.
 ///
-/// Admitted charges are cumulative, including charges made before a refused
-/// operation. A denied charge is recorded but does not increment consumption.
+/// `visit_limit` bounds the join stage's own discrete visits (structural keys,
+/// rows and members inspected). Storage is the caller's live owner: every
+/// retained or temporary allocation holds a lease that is released when the
+/// allocation is dropped. Cancellation is observed through the bounds.
 /// Implements: FR-358.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug)]
 pub struct NativeJoinBudget {
-    work_limit: u64,
-    storage_limit: u64,
-    consumed: NativeJoinCharge,
-    last_success_delta: Option<NativeJoinCharge>,
-    first_unpaid: Option<NativeJoinDeniedCharge>,
-    read_storage_limit: u64,
-    read_storage_consumed: u64,
-    last_read_storage_delta: Option<u64>,
-    first_unpaid_read_storage: Option<u128>,
-    unlimited: bool,
-    exact_diagnostics: bool,
+    execution: JoinExecution,
+    read_allocations: ReadAllocationGroup,
+    read_stop: Option<Stop>,
+    visit_limit: u64,
+    visits: u64,
+    visit_denial: Option<NativeJoinVisitDenial>,
     active_locus: Option<NativeJoinLocus>,
     denied_locus: Option<NativeJoinLocus>,
-    /// Whether the diagnostic of the read's first denial was paid for before
-    /// it was built: `Some(true)` when admitted, `Some(false)` when denied.
-    prepaid_diagnostic: Option<bool>,
-    /// The outcome whose owned diagnostic the read's first denial is.
-    pending_outcome: Option<super::CheckedPackagePendingOutcome>,
-    /// The refusal or `incomplete` outcome whose diagnostic a stage has paid.
-    paid_outcome: Option<super::CheckedPackagePendingOutcome>,
     /// The shared identity texts of the read in progress; empty outside one.
     names: super::name_table::NameTable,
 }
 
 impl NativeJoinBudget {
+    /// Construct the local read context from the caller's raw-input caps.
+    pub(in crate::checked_package) fn for_reader(limits: super::CheckedPackageReadLimits) -> Self {
+        let execution = JoinExecution::for_reader(limits);
+        Self::new(limits.work, execution.storage.bound())
+            .with_execution(&execution.bounds, &execution.storage)
+    }
+
     /// Holds `names` as the read's shared texts, or drops them when empty.
     pub(super) fn set_names(&mut self, names: super::name_table::NameTable) {
         self.names = names;
@@ -160,186 +208,171 @@ impl NativeJoinBudget {
         self.names.find(text)
     }
 
-    /// Exact test-only capture of every caller-budget field, without a
-    /// production Clone contract or reconstructed accounting state.
-    #[cfg(feature = "test-support")]
-    pub fn read_proof_snapshot(&self) -> Self {
+    /// A context with its own cancellation handle, the bounded reader value
+    /// limits, `visit_limit` discrete visits and a live storage owner holding
+    /// at most `storage_bound` bytes at once.
+    pub fn new(visit_limit: u64, storage_bound: u64) -> Self {
+        let mut execution = JoinExecution::for_reader(super::CheckedPackageReadLimits::bounded());
+        execution.storage = StorageBudget::new(StorageClass::Workspace, storage_bound);
         Self {
-            work_limit: self.work_limit,
-            storage_limit: self.storage_limit,
-            consumed: self.consumed,
-            last_success_delta: self.last_success_delta,
-            first_unpaid: self.first_unpaid,
-            read_storage_limit: self.read_storage_limit,
-            read_storage_consumed: self.read_storage_consumed,
-            last_read_storage_delta: self.last_read_storage_delta,
-            first_unpaid_read_storage: self.first_unpaid_read_storage,
-            unlimited: self.unlimited,
-            exact_diagnostics: self.exact_diagnostics,
-            active_locus: self.active_locus,
-            denied_locus: self.denied_locus,
-            prepaid_diagnostic: self.prepaid_diagnostic,
-            pending_outcome: self.pending_outcome,
-            paid_outcome: self.paid_outcome,
-            names: Default::default(),
-        }
-    }
-
-    /// Replays the captured caller state under explicitly selected work and
-    /// read-storage ceilings. Every other field is retained unchanged.
-    #[cfg(feature = "test-support")]
-    pub fn read_proof_rebound(
-        mut self,
-        work_limit: u64,
-        read_storage_limit: u64,
-        unlimited: bool,
-    ) -> Self {
-        self.work_limit = work_limit;
-        self.read_storage_limit = read_storage_limit;
-        self.unlimited = unlimited;
-        self
-    }
-
-    /// Construct a caller-owned finite allowance.
-    pub fn new(work_limit: u64, storage_limit: u64) -> Self {
-        Self {
-            work_limit,
-            storage_limit,
-            consumed: NativeJoinCharge::default(),
-            last_success_delta: None,
-            first_unpaid: None,
-            read_storage_limit: 0,
-            read_storage_consumed: 0,
-            last_read_storage_delta: None,
-            first_unpaid_read_storage: None,
-            unlimited: false,
-            exact_diagnostics: false,
+            execution,
+            read_allocations: ReadAllocationGroup::default(),
+            read_stop: None,
+            visit_limit,
+            visits: 0,
+            visit_denial: None,
             active_locus: None,
             denied_locus: None,
-            prepaid_diagnostic: None,
-            pending_outcome: None,
-            paid_outcome: None,
             names: Default::default(),
         }
     }
 
-    /// Sets the read-storage limit, in bytes of heap requested by the strict
-    /// V2 read, at construction.
+    /// A context with no visits that shares this one's bounds and storage
+    /// owner, holding this one's place while it is lent out. It allocates
+    /// nothing.
+    pub(super) fn stand_in(&self) -> Self {
+        Self {
+            execution: self.execution.clone(),
+            read_allocations: ReadAllocationGroup::default(),
+            read_stop: None,
+            visit_limit: 0,
+            visits: 0,
+            visit_denial: None,
+            active_locus: None,
+            denied_locus: None,
+            names: Default::default(),
+        }
+    }
+
+    /// Bind the context to the original caller's value bounds and live
+    /// storage owner. Cloning either handle shares it.
     #[must_use]
-    pub fn with_read_storage_limit(mut self, bytes: u64) -> Self {
-        self.read_storage_limit = bytes;
+    pub fn with_execution(mut self, bounds: &Bounds, storage: &StorageBudget) -> Self {
+        self.read_allocations = ReadAllocationGroup::default();
+        self.execution = JoinExecution {
+            bounds: bounds.clone(),
+            storage: storage.clone(),
+        };
         self
     }
 
-    /// A budget whose work, logical storage and read-storage allowances are
-    /// unlimited: every charge is admitted and each counter saturates at
-    /// `u64::MAX` instead of denying.
+    /// The original value bounds and cancellation handle.
+    pub fn bounds(&self) -> &Bounds {
+        &self.execution.bounds
+    }
+
+    /// The original owner of live storage.
+    pub fn storage(&self) -> &StorageBudget {
+        &self.execution.storage
+    }
+
+    pub(super) fn execution(&self) -> &JoinExecution {
+        &self.execution
+    }
+
+    pub(super) fn begin_read_storage(&mut self) {
+        self.read_allocations = ReadAllocationGroup::default();
+        self.read_stop = None;
+    }
+
+    /// Live bytes of the read in progress.
+    pub(super) fn read_allocation_mark(&self) -> u64 {
+        self.read_allocations.bytes()
+    }
+
+    pub(super) fn release_read_scratch(&mut self, retained: u64) {
+        self.read_allocations.shrink_to(retained);
+    }
+
+    pub(super) fn release_read_allocation(&mut self, bytes: u64) {
+        let retained = self
+            .read_allocations
+            .bytes()
+            .checked_sub(bytes)
+            .expect("released allocation was reserved by the read");
+        self.read_allocations.shrink_to(retained);
+    }
+
+    /// Move ownership of an admitted retained backing allocation out of the
+    /// reader's temporary collection without another reservation.
+    pub(super) fn take_read_allocation(&mut self, bytes: u64) -> StorageLease {
+        if bytes == 0 {
+            return self
+                .execution
+                .storage
+                .reserve(0)
+                .expect("zero storage is always admitted");
+        }
+        self.read_allocations
+            .0
+            .as_mut()
+            .and_then(|lease| lease.split(bytes))
+            .expect("retained backing allocation was admitted by the reader")
+    }
+
+    pub(super) fn take_read_storage(&mut self) -> Option<StorageLease> {
+        self.read_allocations.0.take()
+    }
+
+    pub(super) fn read_stop(&self) -> Option<&Stop> {
+        self.read_stop.as_ref()
+    }
+
+    /// Record the read's first stop at the active locus.
+    pub(super) fn record_read_stop(&mut self, stop: Stop) {
+        if self.read_stop.is_none() {
+            self.denied_locus = self.denied_locus.or(self.active_locus);
+            self.read_stop = Some(stop);
+        }
+    }
+
+    /// Record a stop raised outside the read's own reservations, such as a
+    /// leased result's, at the active locus.
+    pub(super) fn record_stop(&mut self, stop: &Stop) {
+        self.record_read_stop(stop.clone());
+    }
+
+    pub(super) fn poll_read(&mut self) -> bool {
+        if self.read_stop.is_some() {
+            return false;
+        }
+        match self.execution.bounds.poll() {
+            Ok(()) => true,
+            Err(stop) => {
+                self.record_read_stop(stop);
+                false
+            }
+        }
+    }
+
+    /// A context whose visit limit and storage bound are the largest
+    /// representable values. The caller chooses this explicitly; it is
+    /// never a default.
     #[must_use]
     pub fn unlimited() -> Self {
-        Self {
-            work_limit: u64::MAX,
-            storage_limit: u64::MAX,
-            read_storage_limit: u64::MAX,
-            unlimited: true,
-            ..Self::new(u64::MAX, u64::MAX)
-        }
+        Self::new(u64::MAX, u64::MAX)
     }
 
-    /// Original configured read-storage limit, unchanged by any charge.
+    /// The configured discrete visit limit.
     #[must_use]
-    pub fn read_storage_limit(&self) -> u64 {
-        self.read_storage_limit
+    pub fn visit_limit(&self) -> u64 {
+        self.visit_limit
     }
 
-    /// Cumulative admitted read storage, in bytes, including a refused read's.
+    /// Visits admitted so far by this context's join stage.
     #[must_use]
-    pub fn read_storage_consumed(&self) -> u64 {
-        self.read_storage_consumed
+    pub fn visits(&self) -> u64 {
+        self.visits
     }
 
-    /// The most recent successful operation's read-storage delta, absent after
-    /// a refused or exhausted operation.
-    #[must_use]
-    pub fn last_success_read_storage_delta(&self) -> Option<u64> {
-        self.last_read_storage_delta
+    /// The first visit refused by the most recent operation.
+    pub fn visit_denial(&self) -> Option<NativeJoinVisitDenial> {
+        self.visit_denial
     }
 
-    /// The full attempted amount of the first read-storage charge refused by
-    /// the most recent operation; its locus is `first_unpaid_locus`.
-    #[must_use]
-    pub fn first_unpaid_read_storage(&self) -> Option<u128> {
-        self.first_unpaid_read_storage
-    }
-
-    /// Original configured work limit, unchanged by admitted or denied charges.
-    #[must_use]
-    pub fn work_limit(&self) -> u64 {
-        self.work_limit
-    }
-
-    /// Original configured storage limit, unchanged by admitted or denied charges.
-    #[must_use]
-    pub fn storage_limit(&self) -> u64 {
-        self.storage_limit
-    }
-
-    /// Cumulative admitted work and storage, including a refused call's work.
-    pub fn consumed(&self) -> NativeJoinCharge {
-        self.consumed
-    }
-
-    /// The most recent complete operation's exact work and storage charge.
-    pub fn last_success_delta(&self) -> Option<NativeJoinCharge> {
-        self.last_success_delta
-    }
-
-    /// The first unpaid charge in the most recent refused operation.
-    pub fn first_unpaid(&self) -> Option<NativeJoinDeniedCharge> {
-        self.first_unpaid
-    }
-
-    /// The first unpaid runtime charge's non-owning caller location.
-    pub fn first_unpaid_locus(&self) -> Option<NativeJoinLocus> {
+    /// The first refused step's non-owning caller location.
+    pub fn denial_locus(&self) -> Option<NativeJoinLocus> {
         self.denied_locus
-    }
-
-    /// Start a caller-owned accounting phase on this same finite allowance.
-    ///
-    /// This clears the previous operation's success delta and denial metadata,
-    /// but preserves all admitted charges and the original configured limits.
-    /// Call before charging selection or adapter work, then pass this budget to
-    /// the native read without constructing another allowance.
-    pub fn resume(&mut self) {
-        self.begin();
-        self.active_locus = None;
-    }
-
-    /// Admit caller work or logical storage before performing it or allocating.
-    ///
-    /// The charge shares this budget's finite counters with subsequent native
-    /// reads. On denial, the first unpaid kind, attempted amount, and supplied
-    /// non-owning locus remain inspectable until the next `resume` or native
-    /// operation begins. A denied charge does not consume allowance; later
-    /// caller charges in the same phase return the first denial without work.
-    pub fn accounted_charge(
-        &mut self,
-        kind: NativeJoinChargeKind,
-        amount: u128,
-        locus: NativeJoinLocus,
-    ) -> Result<(), NativeJoinDeniedCharge> {
-        if let Some(first_unpaid) = self.first_unpaid {
-            return Err(first_unpaid);
-        }
-        let previous_locus = self.active_locus.replace(locus);
-        let admitted = self.charge(kind, amount);
-        self.active_locus = previous_locus;
-        if admitted {
-            Ok(())
-        } else {
-            Err(self
-                .first_unpaid
-                .expect("denied charge records first unpaid"))
-        }
     }
 
     pub(super) fn active_locus(&self) -> Option<NativeJoinLocus> {
@@ -359,427 +392,215 @@ impl NativeJoinBudget {
         }
     }
 
-    pub(super) fn remaining_work(&self) -> u64 {
-        self.work_limit - self.consumed.work
-    }
-
-    pub(super) fn exact_diagnostics(&self) -> bool {
-        self.exact_diagnostics
-    }
-
-    pub(super) fn set_exact_diagnostics(&mut self, enabled: bool) {
-        self.exact_diagnostics = enabled;
-    }
-
-    pub(super) fn begin(&mut self) -> NativeJoinCharge {
-        self.last_success_delta = None;
-        self.last_read_storage_delta = None;
-        self.first_unpaid = None;
-        self.first_unpaid_read_storage = None;
+    /// Start an operation: clear the previous operation's denial.
+    pub(super) fn begin(&mut self) {
+        self.read_stop = None;
+        self.visit_denial = None;
         self.denied_locus = None;
-        self.prepaid_diagnostic = None;
-        self.pending_outcome = None;
-        self.paid_outcome = None;
-        self.consumed
     }
 
-    pub(super) fn finish(&mut self, before: NativeJoinCharge) {
-        self.last_success_delta = Some(NativeJoinCharge {
-            work: self.consumed.work - before.work,
-            storage: self.consumed.storage - before.storage,
-        });
-    }
-
-    /// Clear a failed outer operation's delta without erasing its first denial.
-    pub(super) fn abort(&mut self) {
-        self.last_success_delta = None;
-        self.last_read_storage_delta = None;
-    }
-
-    /// Cumulative read storage, the starting point of a read's delta.
-    pub(super) fn read_storage_mark(&self) -> u64 {
-        self.read_storage_consumed
-    }
-
-    /// Records a read's exact work and read-storage deltas, and a logical
-    /// storage delta of zero, from the counters it started at.
-    pub(super) fn finish_read(&mut self, before: NativeJoinCharge, read_storage_before: u64) {
-        self.finish(before);
-        self.last_read_storage_delta = Some(self.read_storage_consumed - read_storage_before);
-    }
-
-    /// Admits `bytes` of heap the strict read is about to request, at the
-    /// active locus. A denial records the first unpaid read-storage charge
-    /// once and increments no counter.
-    pub(super) fn charge_read_storage(&mut self, bytes: u128) -> bool {
-        #[cfg(feature = "test-support")]
-        let before = self.read_storage_consumed;
-        let admitted = self.charge_read_storage_inner(bytes);
-        #[cfg(feature = "test-support")]
-        super::native_budget_observer::emit(super::NativeBudgetEvent {
-            resource: super::NativeBudgetResource::ReadStorage,
-            amount: bytes,
-            consumed_before: before,
-            admitted,
-            locus: self.active_locus,
-            allocation_class: None,
-        });
-        admitted
-    }
-
-    fn charge_read_storage_inner(&mut self, bytes: u128) -> bool {
-        if self.unlimited {
-            let add = u64::try_from(bytes).unwrap_or(u64::MAX);
-            self.read_storage_consumed = self.read_storage_consumed.saturating_add(add);
-            return true;
+    /// Reserve `bytes` of heap the strict read is about to request, at the
+    /// active locus. A refusal records the read's stop once.
+    pub(super) fn reserve_read(&mut self, bytes: u128) -> bool {
+        if self.read_stop.is_some() {
+            return false;
         }
-        let next = u128::from(self.read_storage_consumed).checked_add(bytes);
-        if let Some(next) = next.filter(|next| *next <= u128::from(self.read_storage_limit)) {
-            self.read_storage_consumed =
-                u64::try_from(next).expect("bounded read storage fits u64");
+        let admission = self.execution.bounds.poll().and_then(|()| {
+            self.read_allocations
+                .reserve(&self.execution.storage, bytes)
+        });
+        match admission {
+            Ok(()) => true,
+            Err(stop) => {
+                self.denied_locus = self.denied_locus.or(self.active_locus);
+                self.read_stop = Some(stop);
+                false
+            }
+        }
+    }
+
+    /// Admit `visits` discrete visits before performing them.
+    pub(super) fn visit(&mut self, visits: u128) -> bool {
+        if self.visit_denial.is_some() {
+            return false;
+        }
+        let next = u128::from(self.visits)
+            .checked_add(visits)
+            .filter(|next| *next <= u128::from(self.visit_limit));
+        if let Some(next) = next {
+            self.visits = u64::try_from(next).expect("admitted visits fit the limit");
             true
         } else {
-            if self.first_unpaid_read_storage.is_none() && self.first_unpaid.is_none() {
-                self.denied_locus = self.active_locus;
-                self.first_unpaid_read_storage = Some(bytes);
-            }
-            false
-        }
-    }
-
-    /// Pays, before it is built, for the pointer diagnostic of the first
-    /// denial just recorded, at that denial's locus with form `"diagnostic"`.
-    /// The outcome's own charge then finds it paid.
-    pub(super) fn prepay_diagnostic(&mut self, bytes: u128) -> bool {
-        let previous = self.active_locus;
-        self.active_locus = self.denied_locus.map(|locus| NativeJoinLocus {
-            source: locus.source,
-            form: "diagnostic",
-        });
-        let admitted = self.charge_read_storage(bytes);
-        self.active_locus = previous;
-        self.prepaid_diagnostic = Some(admitted);
-        admitted
-    }
-
-    /// The prepayment of the first denial's diagnostic, taken once.
-    pub(super) fn take_prepaid_diagnostic(&mut self) -> Option<bool> {
-        self.prepaid_diagnostic.take()
-    }
-
-    /// Records the outcome whose diagnostic could not be paid for.
-    pub(super) fn set_pending(&mut self, pending: Option<super::CheckedPackagePendingOutcome>) {
-        self.pending_outcome = pending;
-    }
-
-    /// Records the outcome whose owned diagnostic a stage has paid for.
-    pub(super) fn set_paid(&mut self, paid: super::CheckedPackagePendingOutcome) {
-        self.paid_outcome = Some(paid);
-    }
-
-    /// The outcome recorded by [`Self::set_paid`], taken once.
-    pub(super) fn take_paid(&mut self) -> Option<super::CheckedPackagePendingOutcome> {
-        self.paid_outcome.take()
-    }
-
-    /// The outcome recorded by [`Self::set_pending`], taken once.
-    pub(super) fn take_pending(&mut self) -> Option<super::CheckedPackagePendingOutcome> {
-        self.pending_outcome.take()
-    }
-
-    /// The first unpaid charge of the current read, either resource, with the
-    /// original amount.
-    pub(super) fn first_unpaid_resource(&self) -> Option<(super::PackageReadResource, u128)> {
-        match (self.first_unpaid, self.first_unpaid_read_storage) {
-            (Some(denied), _) => Some((super::PackageReadResource::Work, denied.amount)),
-            (None, Some(amount)) => Some((super::PackageReadResource::ReadStorage, amount)),
-            (None, None) => None,
-        }
-    }
-
-    pub(super) fn charge(&mut self, kind: NativeJoinChargeKind, amount: u128) -> bool {
-        #[cfg(feature = "test-support")]
-        let before = match kind {
-            NativeJoinChargeKind::Work => self.consumed.work,
-            NativeJoinChargeKind::Storage => self.consumed.storage,
-        };
-        let admitted = self.charge_inner(kind, amount);
-        #[cfg(feature = "test-support")]
-        super::native_budget_observer::emit(super::NativeBudgetEvent {
-            resource: match kind {
-                NativeJoinChargeKind::Work => super::NativeBudgetResource::Work,
-                NativeJoinChargeKind::Storage => super::NativeBudgetResource::LogicalStorage,
-            },
-            amount,
-            consumed_before: before,
-            admitted,
-            locus: self.active_locus,
-            allocation_class: None,
-        });
-        admitted
-    }
-
-    fn charge_inner(&mut self, kind: NativeJoinChargeKind, amount: u128) -> bool {
-        let (consumed, limit) = match kind {
-            NativeJoinChargeKind::Work => (&mut self.consumed.work, self.work_limit),
-            NativeJoinChargeKind::Storage => (&mut self.consumed.storage, self.storage_limit),
-        };
-        if self.unlimited {
-            *consumed = consumed.saturating_add(u64::try_from(amount).unwrap_or(u64::MAX));
-            return true;
-        }
-        let next = u128::from(*consumed).checked_add(amount);
-        if let Some(next) = next.filter(|next| *next <= u128::from(limit)) {
-            *consumed = u64::try_from(next).expect("bounded native charge fits u64");
-            true
-        } else {
-            if self.first_unpaid.is_none() {
-                self.denied_locus = self.active_locus;
-            }
-            self.first_unpaid
-                .get_or_insert(NativeJoinDeniedCharge { kind, amount });
+            self.denied_locus = self.denied_locus.or(self.active_locus);
+            self.visit_denial = Some(NativeJoinVisitDenial { visits });
             false
         }
     }
 }
 
-/// Compact private refusal used before any owning runtime diagnostic is payable.
+/// Compact private refusal; the context records its cause.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct NativeReadDenied;
 
-pub(super) fn read_charge(
+/// Poll cancellation and admit `visits` discrete visits.
+pub(super) fn read_visit(
     budget: &mut NativeJoinBudget,
-    kind: NativeJoinChargeKind,
-    amount: u128,
+    visits: u128,
 ) -> Result<(), NativeReadDenied> {
-    if budget.charge(kind, amount) {
+    if budget.poll_read() && budget.visit(visits) {
         Ok(())
     } else {
         Err(NativeReadDenied)
     }
 }
 
-/// Admit the identity walk before computing its shared footprint or using it as a key.
+/// Admit each structural-key visit before using the key in a native join.
 pub(super) fn read_node_work(
     budget: &mut NativeJoinBudget,
     node: &super::CheckedNodeId,
 ) -> Result<(), NativeReadDenied> {
-    read_charge(budget, NativeJoinChargeKind::Work, 1)?;
-    read_charge(
-        budget,
-        NativeJoinChargeKind::Work,
-        node.package.len() as u128,
+    read_visit(budget, 1)?;
+    super::native_join_storage::check_text_bytes(budget.bounds(), node.package.len()).map_err(
+        |stop| {
+            budget.record_read_stop(stop);
+            NativeReadDenied
+        },
     )?;
     for segment in &node.path {
-        read_charge(budget, NativeJoinChargeKind::Work, 1)?;
+        read_visit(budget, 1)?;
         if let super::CheckedNodePathSegment::Name(name) = segment {
-            read_charge(budget, NativeJoinChargeKind::Work, name.len() as u128)?;
+            super::native_join_storage::check_text_bytes(budget.bounds(), name.len()).map_err(
+                |stop| {
+                    budget.record_read_stop(stop);
+                    NativeReadDenied
+                },
+            )?;
         }
     }
     Ok(())
 }
 
-pub(super) fn read_node_storage(
-    budget: &mut NativeJoinBudget,
-    node: &super::CheckedNodeId,
-) -> Result<(), NativeReadDenied> {
-    read_node_work(budget, node)?;
-    read_charge(
-        budget,
-        NativeJoinChargeKind::Storage,
-        super::native_join_storage::node(node),
-    )
-}
-
 #[cfg(test)]
 mod tests {
-    use super::super::native_join_storage;
-    use super::{NativeJoinBudget, NativeJoinCharge, NativeJoinChargeKind, NativeJoinDeniedCharge};
-    use filament_exact::{
-        CarriedQuantityType, DecimalType, Integer, IntegerInterval, NodeKey, PathSegment,
-        QuantityCarrier, RationalDomain, RoundingMode, UnitId, ValueType,
-    };
-    use ix_trace_rs::trace;
-
-    /// Trace: TC-470, FR-360-AC-3.
-    #[trace("TC-470", "FR-360-AC-3")]
-    #[test]
-    fn first_native_denial_retains_its_original_fixed_locus() {
-        use super::{NativeJoinLocus, NativeJoinLocusSource};
-        let first = NativeJoinLocus {
-            source: NativeJoinLocusSource::TupleRow(1),
-            form: "selected_tuple_row",
-        };
-        let mut budget = NativeJoinBudget::new(0, 0);
-        budget.set_active_locus(Some(first));
-        assert!(!budget.charge(NativeJoinChargeKind::Storage, 9));
-        budget.set_active_locus(Some(NativeJoinLocus {
-            source: NativeJoinLocusSource::SourceUnitRow(2),
-            form: "later_row",
-        }));
-        assert!(!budget.charge(NativeJoinChargeKind::Work, 3));
-        budget.abort();
-        assert_eq!(budget.first_unpaid_locus(), Some(first));
-        assert_eq!(
-            budget.first_unpaid(),
-            Some(NativeJoinDeniedCharge {
-                kind: NativeJoinChargeKind::Storage,
-                amount: 9
-            })
-        );
-        assert_eq!(budget.consumed(), NativeJoinCharge::default());
-        budget.begin();
-        assert_eq!(budget.first_unpaid_locus(), None);
-    }
-
-    #[trace("FR-358-AC-2", "FR-358-AC-3")]
-    #[test]
-    fn carried_quantity_storage_charges_unit_and_each_carrier() {
-        let interval = IntegerInterval::new(Integer::from(0_i64), Integer::from(9_i64))
-            .expect("nonempty interval");
-        let denominator = IntegerInterval::new(Integer::from(1_i64), Integer::from(9_i64))
-            .expect("positive denominator interval");
-        let decimal = DecimalType::new(
-            Integer::from(0_i64),
-            Integer::from(9_i64),
-            0,
-            2,
-            RoundingMode::Exact,
-        )
-        .expect("valid decimal carrier");
-        let rational =
-            RationalDomain::new(interval.clone(), denominator).expect("valid rational carrier");
-        for (carrier, expected_storage) in [
-            (QuantityCarrier::Decimal(decimal), 7),
-            (
-                QuantityCarrier::Integer {
-                    domain: interval,
-                    rounding: RoundingMode::Exact,
-                },
-                7,
-            ),
-            (QuantityCarrier::Rational(rational), 11),
-        ] {
-            let value = ValueType::carried_quantity(CarriedQuantityType::new(
-                UnitId::declared(
-                    NodeKey::new("example", vec![PathSegment::Text("unit".into())], 0)
-                        .expect("valid unit key"),
-                ),
-                carrier,
-            ));
-            let charge = native_join_storage::value_type(&value);
-            assert_eq!(charge, expected_storage);
-
-            let mut exact = NativeJoinBudget::new(0, expected_storage as u64);
-            assert!(exact.charge(NativeJoinChargeKind::Storage, charge));
-            assert_eq!(exact.consumed().storage, expected_storage as u64);
-
-            let mut short = NativeJoinBudget::new(0, expected_storage as u64 - 1);
-            assert!(!short.charge(NativeJoinChargeKind::Storage, charge));
-            assert_eq!(short.consumed().storage, 0);
-            assert_eq!(
-                short.first_unpaid(),
-                Some(NativeJoinDeniedCharge {
-                    kind: NativeJoinChargeKind::Storage,
-                    amount: expected_storage,
-                })
-            );
-        }
-    }
-
-    #[trace("FR-358-AC-4")]
-    #[test]
-    fn overflowing_native_charge_does_not_wrap_or_erase_prior_work() {
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let before = budget.begin();
-        assert!(budget.charge(NativeJoinChargeKind::Work, 1));
-        budget.finish(before);
-        assert_eq!(
-            budget.last_success_delta(),
-            Some(NativeJoinCharge {
-                work: 1,
-                storage: 0
-            })
-        );
-
-        budget.begin();
-        assert!(!budget.charge(NativeJoinChargeKind::Work, u128::MAX));
-        assert_eq!(
-            budget.consumed(),
-            NativeJoinCharge {
-                work: 1,
-                storage: 0
-            }
-        );
-        assert_eq!(budget.last_success_delta(), None);
-        assert_eq!(
-            budget.first_unpaid(),
-            Some(NativeJoinDeniedCharge {
-                kind: NativeJoinChargeKind::Work,
-                amount: u128::MAX,
-            })
-        );
-        assert!(!budget.charge(NativeJoinChargeKind::Storage, u128::MAX));
-        assert_eq!(
-            budget.first_unpaid().unwrap().kind,
-            NativeJoinChargeKind::Work
-        );
-    }
-}
-
-#[cfg(all(test, feature = "test-support"))]
-mod proof_snapshot_tests {
     use super::*;
+    use filament_exact::{CancelCause, StorageClass};
     use ix_trace_rs::trace;
+
+    fn owned(bound: u64) -> (Bounds, StorageBudget, NativeJoinBudget) {
+        let bounds =
+            JoinExecution::for_reader(super::super::CheckedPackageReadLimits::bounded()).bounds;
+        let storage = StorageBudget::new(StorageClass::Workspace, bound);
+        let budget = NativeJoinBudget::new(4, u64::MAX).with_execution(&bounds, &storage);
+        (bounds, storage, budget)
+    }
+
     #[test]
-    #[trace("TC-472", "FR-038-AC-511")]
-    fn proof_snapshot_and_rebound_retain_all_prior_caller_state() {
-        let mut original = NativeJoinBudget::new(13, 17).with_read_storage_limit(23);
-        original.consumed = NativeJoinCharge {
-            work: 3,
-            storage: 5,
+    #[trace("FR-358-AC-4", "FR-358-AC-18")]
+    fn discrete_visits_stop_at_the_limit_and_keep_admitted_counts() {
+        let mut budget = NativeJoinBudget::new(4, 0);
+        let locus = NativeJoinLocus {
+            source: NativeJoinLocusSource::GraphNode(7),
+            form: "visit",
         };
-        original.last_success_delta = Some(NativeJoinCharge {
-            work: 1,
-            storage: 2,
-        });
-        original.first_unpaid = Some(NativeJoinDeniedCharge {
-            kind: NativeJoinChargeKind::Work,
-            amount: 29,
-        });
-        original.read_storage_consumed = 7;
-        original.last_read_storage_delta = Some(4);
-        original.first_unpaid_read_storage = Some(31);
-        original.unlimited = true;
-        original.exact_diagnostics = true;
-        original.active_locus = Some(NativeJoinLocus {
-            source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 11),
-            form: "active",
-        });
-        original.denied_locus = Some(NativeJoinLocus {
-            source: NativeJoinLocusSource::PackageRead(PackageReadStage::Lock, 19),
-            form: "denied",
-        });
-        original.prepaid_diagnostic = Some(false);
-        original.pending_outcome = Some(super::super::CheckedPackagePendingOutcome::Incomplete(
-            super::super::CheckedPackageLimit::Work,
-        ));
-        original.paid_outcome = Some(super::super::CheckedPackagePendingOutcome::Refused(
-            super::super::CheckedPackageRefusalCode::MalformedWire,
-        ));
-        assert_eq!(original.read_proof_snapshot(), original);
-        let mut expected = original.read_proof_snapshot();
-        expected.work_limit = 37;
-        expected.read_storage_limit = 41;
-        expected.unlimited = false;
+        budget.set_active_locus(Some(locus));
+        assert!(budget.visit(3));
+        assert!(!budget.visit(2));
+        assert_eq!(budget.visits(), 3);
         assert_eq!(
-            original
-                .read_proof_snapshot()
-                .read_proof_rebound(37, 41, false),
-            expected
+            budget.visit_denial(),
+            Some(NativeJoinVisitDenial { visits: 2 })
         );
-        assert!(original.unlimited);
-        assert_eq!(original.work_limit, 13);
-        assert_eq!(original.read_storage_limit, 23);
+        assert_eq!(budget.denial_locus(), Some(locus));
+        // The first denial is kept until the next operation begins.
+        assert!(!budget.visit(1));
+        budget.begin();
+        assert_eq!(budget.visit_denial(), None);
+        assert!(budget.visit(1));
+        assert_eq!(budget.visits(), 4);
+        assert!(!budget.visit(1));
+    }
+
+    #[test]
+    #[trace("FR-358-AC-12", "FR-358-AC-14")]
+    fn read_storage_is_a_live_lease_released_on_drop_and_transferred_on_publish() {
+        let (_bounds, storage, mut budget) = owned(64);
+        budget.begin_read_storage();
+        assert!(budget.reserve_read(40));
+        assert_eq!(storage.live(), 40);
+        // Scratch shrinks the group back to the retained bytes.
+        budget.release_read_scratch(16);
+        assert_eq!(storage.live(), 16);
+        assert!(budget.reserve_read(48));
+        assert_eq!(storage.live(), 64);
+        budget.release_read_allocation(48);
+        assert_eq!(storage.live(), 16);
+        // A retained allocation moves out with its own lease.
+        let retained = budget.take_read_allocation(10);
+        assert_eq!(retained.bytes(), 10);
+        assert_eq!(budget.read_allocation_mark(), 6);
+        let rest = budget.take_read_storage().expect("the read holds storage");
+        assert_eq!(storage.live(), 16);
+        drop(rest);
+        assert_eq!(storage.live(), 10);
+        drop(retained);
+        assert_eq!(storage.live(), 0);
+    }
+
+    #[test]
+    #[trace("FR-358-AC-8", "FR-358-AC-13", "FR-358-AC-14")]
+    fn a_denied_reservation_is_a_typed_stop_that_adds_no_live_storage() {
+        let (_bounds, storage, mut budget) = owned(32);
+        budget.begin_read_storage();
+        assert!(budget.reserve_read(24));
+        assert!(!budget.reserve_read(9));
+        assert_eq!(storage.live(), 24);
+        assert!(matches!(
+            budget.read_stop(),
+            Some(Stop::Physical(PhysicalStop::WorkspaceLimit {
+                bound: 32,
+                ..
+            }))
+        ));
+        // The first stop is kept; later requests do not replace it.
+        assert!(!budget.reserve_read(1));
+        assert!(matches!(
+            budget.read_stop(),
+            Some(Stop::Physical(PhysicalStop::WorkspaceLimit {
+                bound: 32,
+                ..
+            }))
+        ));
+        drop(budget);
+        assert_eq!(storage.live(), 0);
+    }
+
+    #[test]
+    #[trace("FR-358-AC-2", "FR-358-AC-8")]
+    fn cancellation_stops_the_read_before_any_reservation() {
+        let (bounds, storage, mut budget) = owned(64);
+        budget.begin_read_storage();
+        bounds.cancel().cancel(CancelCause::Deadline);
+        assert!(!budget.reserve_read(8));
+        assert_eq!(storage.live(), 0);
+        assert_eq!(
+            budget.read_stop(),
+            Some(&Stop::Cancelled {
+                cause: CancelCause::Deadline
+            })
+        );
+        assert!(read_visit(&mut budget, 1).is_err());
+        assert_eq!(budget.visits(), 0);
+    }
+
+    #[test]
+    #[trace("FR-358-AC-14")]
+    fn the_context_shares_the_original_bounds_and_storage_owner() {
+        let (bounds, storage, budget) = owned(64);
+        assert_eq!(budget.storage().bound(), 64);
+        let lease = budget.storage().reserve(5).expect("room");
+        assert_eq!(storage.live(), 5);
+        drop(lease);
+        bounds.cancel().cancel(CancelCause::Deadline);
+        assert!(budget.bounds().poll().is_err());
     }
 }

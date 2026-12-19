@@ -1,25 +1,33 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! The graph stage's read-storage charging: each family validator's heap
-//! requests are charged to the caller's budget at `PackageRead(Graph, i)`
-//! before they are made (TC-472).
+//! The graph stage's live storage: each family validator reserves its heap
+//! growth from the caller's storage owner at `PackageRead(Graph, i)` before
+//! it is made (TC-472).
+//!
+//! Reservations are discovered from the read itself. Under a storage bound
+//! the read stops at the first reservation whose live need exceeds the
+//! bound, with that reservation's locus and its total live need; raising
+//! the bound to that need gets past it to the next reservation that raises
+//! the read's live peak.
 
 use crate::support::checked_package::{canonical, evidence_for, v2_all_families};
 use filament_contract_model::{
-    CheckedPackageReadLimits, CheckedPackageV2BudgetedReadResult, NativeJoinBudget,
-    NativeJoinLocusSource, PackageReadStage,
+    CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2BudgetedReadResult,
+    NativeJoinBudget, NativeJoinLocusSource, PackageReadStage,
 };
+use filament_exact::{Needed, PhysicalStop, Stop};
 use ix_trace_rs::trace;
 
-/// One heap request of the read, in the order it was made.
+/// One reservation that raises the read's live peak, in the order it was made.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Request {
     pub stage: PackageReadStage,
     pub index: usize,
     pub form: &'static str,
+    /// Bytes this reservation adds to the read's previous live peak.
     pub amount: u128,
-    /// Read storage admitted before this request.
+    /// The previous live peak: the bound under which this reservation stops.
     pub before: u64,
 }
 
@@ -28,7 +36,7 @@ pub type Reader<'a> = &'a dyn Fn(&mut NativeJoinBudget) -> CheckedPackageV2Budge
 
 fn all_families(budget: &mut NativeJoinBudget) -> CheckedPackageV2BudgetedReadResult {
     let value = v2_all_families();
-    crate::fspec_read_proof::read_budget_and_account(
+    CheckedPackageV2::read_with_budget(
         &canonical(&value),
         CheckedPackageReadLimits::bounded(),
         &evidence_for(&value),
@@ -37,90 +45,84 @@ fn all_families(budget: &mut NativeJoinBudget) -> CheckedPackageV2BudgetedReadRe
 }
 
 fn read_at(read: Reader<'_>, limit: u64) -> (CheckedPackageV2BudgetedReadResult, NativeJoinBudget) {
-    let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let mut budget = NativeJoinBudget::new(u64::MAX, limit).with_execution(&bounds, &storage);
     let result = read(&mut budget);
     (result, budget)
 }
 
-/// The request a read with `limit` bytes of read storage stops at, if any.
-pub fn denial_at(read: Reader<'_>, limit: u64) -> Option<Request> {
+/// The reservation a read under a `limit`-byte storage bound stops at, with
+/// the total live bytes it needed, if the read stops on the bound.
+pub fn denial_at(read: Reader<'_>, limit: u64) -> Option<(Request, u64)> {
     let (result, budget) = read_at(read, limit);
-    if matches!(result, CheckedPackageV2BudgetedReadResult::Admitted(_)) {
+    let CheckedPackageV2BudgetedReadResult::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit {
+        bound,
+        requested: Needed::Exact(needed),
+        ..
+    })) = result
+    else {
         return None;
-    }
-    let locus = budget.first_unpaid_locus().expect("a denial has a locus");
+    };
+    assert_eq!(bound, limit, "the stop names the caller's bound");
+    assert!(
+        needed > limit,
+        "the stop is at a reservation past the bound"
+    );
+    let locus = budget.denial_locus().expect("a storage stop has a locus");
     let NativeJoinLocusSource::PackageRead(stage, index) = locus.source else {
         panic!("a read denial is at a package read locus: {locus:?}");
     };
-    Some(Request {
-        stage,
-        index,
-        form: locus.form,
-        amount: budget
-            .first_unpaid_read_storage()
-            .expect("read storage denial"),
-        before: limit,
-    })
+    Some((
+        Request {
+            stage,
+            index,
+            form: locus.form,
+            amount: u128::from(needed - limit),
+            before: limit,
+        },
+        needed,
+    ))
 }
 
-/// Every request the read makes while it is in `stage`, discovered from
-/// actual first-unpaid prefixes in runtime order. Stage labels may decrease
-/// or reappear: selected-document readers and retained tables interleave them.
-/// Only the supplied caller budget is queried, so fixture preparation using
-/// a different budget cannot contaminate the discovered requests.
+/// Every reservation in `stage` that raises the read's live peak, in runtime
+/// order. Stage labels may decrease or reappear: selected-document readers
+/// and retained tables interleave them.
 pub fn stage_requests(read: Reader<'_>, stage: PackageReadStage) -> Vec<Request> {
-    let total = {
-        let (result, budget) = read_at(read, u64::MAX);
-        assert!(
-            matches!(result, CheckedPackageV2BudgetedReadResult::Admitted(_)),
-            "{result:?}"
-        );
-        budget.read_storage_consumed()
-    };
     let mut limit = 0_u64;
     let mut found = Vec::new();
-    while let Some(mut request) = denial_at(read, limit) {
-        request.before = limit;
-        let next = limit
-            .checked_add(u64::try_from(request.amount).expect("amount fits"))
-            .expect("request boundary fits");
-        assert!(
-            next > limit && next <= total,
-            "request boundary advances within the measured read"
-        );
-        limit = next;
+    while let Some((request, needed)) = denial_at(read, limit) {
+        limit = needed;
         if request.stage == stage {
             found.push(request);
         }
     }
-    assert_eq!(limit, total, "every charged request boundary is visited");
+    let (result, _) = read_at(read, limit);
+    assert!(
+        !matches!(result, CheckedPackageV2BudgetedReadResult::Stopped(_)),
+        "the read completes at its live peak: {result:?}"
+    );
     found
 }
 
-/// Each request of `requests` is charged before it is made: the allowance
-/// exactly covering it gets past it, and one byte short is denied at it with
-/// its locus and amount.
+/// Each reservation of `requests` is made only after its storage is
+/// admitted: one byte short of its live need stops at it with its locus,
+/// and its exact need gets past it.
 pub fn assert_exact_and_one_short(read: Reader<'_>, requests: &[Request]) {
     for (position, request) in requests.iter().enumerate() {
-        let exact = request.before + u64::try_from(request.amount).unwrap();
-        let short = denial_at(read, exact - 1).expect("one byte short is denied");
+        let needed = request.before + u64::try_from(request.amount).unwrap();
+        let (short, _) = denial_at(read, needed - 1).expect("one byte short is denied");
         assert_eq!(
-            (short.stage, short.index, short.form, short.amount),
-            (request.stage, request.index, request.form, request.amount),
+            (short.stage, short.index, short.form),
+            (request.stage, request.index, request.form),
             "request {position}"
         );
-        if let Some(next) = denial_at(read, exact) {
+        if let Some((next, _)) = denial_at(read, needed) {
             assert!(
-                next.stage != request.stage
-                    || requests.get(position + 1).is_some_and(|following| {
-                        (
-                            following.stage,
-                            following.index,
-                            following.form,
-                            following.amount,
-                        ) == (next.stage, next.index, next.form, next.amount)
-                    }),
-                "request {position} got past at its allowance"
+                (next.stage, next.index, next.form, next.before)
+                    != (request.stage, request.index, request.form, request.before),
+                "request {position} got past at its live need"
             );
         }
     }

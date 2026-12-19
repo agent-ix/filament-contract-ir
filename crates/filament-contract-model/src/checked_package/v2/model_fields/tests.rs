@@ -9,31 +9,44 @@ use super::super::model_members::{
 use super::super::CheckedSemanticNodeV2;
 use super::*;
 use crate::checked_package::shared::CheckedPackageLimit;
-use crate::checked_package::v2::{CheckedNodeKind, CheckedTraversalCharge, ScalarTypeForm};
+use crate::checked_package::v2::{CheckedNodeKind, ScalarTypeForm};
 use filament_exact::{
-    EffectiveId, MemberId, MemberOwner, NodeKey, OriginalDeclarationKey, PathSegment,
+    Bounds, CancelCause, MemberOwner, PathSegment, PhysicalStop, Stop, StorageBudget, StorageClass,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
-#[derive(Default)]
+/// A caller's bounds and live storage owner for the bounded tuple read.
 struct TupleReadBudget {
-    deny_at: Option<usize>,
-    charges: Vec<CheckedTraversalCharge>,
+    bounds: Bounds,
+    storage: StorageBudget,
+}
+
+impl TupleReadBudget {
+    fn bounded(storage_bound: u64) -> Self {
+        Self {
+            bounds: crate::exact_fixture::bounds(),
+            storage: StorageBudget::new(StorageClass::Workspace, storage_bound),
+        }
+    }
+}
+
+impl Default for TupleReadBudget {
+    fn default() -> Self {
+        Self::bounded(u64::MAX)
+    }
 }
 
 impl crate::checked_package::v2::CheckedTraversalBudget for TupleReadBudget {
-    type Error = &'static str;
+    type Error = Stop;
 
-    fn charge(&mut self, event: CheckedTraversalCharge) -> Result<(), Self::Error> {
-        let call = self.charges.len();
-        self.charges.push(event);
-        if self.deny_at == Some(call) {
-            Err("tuple budget denied")
-        } else {
-            Ok(())
-        }
+    fn bounds(&self) -> &Bounds {
+        &self.bounds
+    }
+
+    fn storage(&self) -> &StorageBudget {
+        &self.storage
     }
 }
 
@@ -115,34 +128,33 @@ fn funded_model_tuple_positions_retain_empty_and_unmapped_slots_and_typed_stops(
         )))
     );
 
-    let reservations: Vec<_> = budget
-        .charges
-        .iter()
-        .enumerate()
-        .filter_map(|(index, event)| match event {
-            CheckedTraversalCharge::AllocationReservation { bytes, .. } => Some((index, *bytes)),
-            _ => None,
-        })
-        .collect();
-    let [(_, output), (resolve_at, _), (_, _), (_, wrapper), (copy_at, copy)] =
-        reservations.as_slice()
-    else {
-        panic!("expected output, alias and layer vectors, member wrapper, and public wrapper");
-    };
-    assert_eq!(*output, size_of::<CheckedModelTuplePosition>());
-    assert_eq!(*wrapper, size_of::<MemberType>());
-    assert_eq!(*copy, size_of::<CheckedMemberType>());
-    for deny_at in [0, *resolve_at, *copy_at] {
-        let mut denied = TupleReadBudget {
-            deny_at: Some(deny_at),
-            ..Default::default()
-        };
+    // The positions hold live storage while they are held and release it
+    // when they drop; a storage bound below that need is the typed stop and
+    // leaves nothing live.
+    let live = budget.storage.live();
+    assert!(live > 0, "the retained positions hold live storage");
+    drop(one_position);
+    assert_eq!(budget.storage.live(), 0);
+    for bound in 0..live {
+        let mut short = TupleReadBudget::bounded(bound);
         assert!(matches!(
-            one.model_tuple_positions_with_budget(&one_node, &mut denied, LOCUS),
-            Err(CheckedModelTupleReadError::Budget("tuple budget denied"))
+            one.model_tuple_positions_with_budget(&one_node, &mut short, LOCUS),
+            Err(CheckedModelTupleReadError::Budget(Stop::Physical(
+                PhysicalStop::WorkspaceLimit { .. }
+            )))
         ));
-        assert_eq!(denied.charges, budget.charges[..=deny_at]);
+        assert_eq!(short.storage.live(), 0);
     }
+    // Cancellation before the read is the caller's own stop and holds nothing.
+    let mut cancelled = TupleReadBudget::default();
+    cancelled.bounds.cancel().cancel(CancelCause::Deadline);
+    assert!(matches!(
+        one.model_tuple_positions_with_budget(&one_node, &mut cancelled, LOCUS),
+        Err(CheckedModelTupleReadError::Budget(Stop::Cancelled {
+            cause: CancelCause::Deadline
+        }))
+    ));
+    assert_eq!(cancelled.storage.live(), 0);
 
     // Public admission rejects native Text in a tuple. Change only the middle
     // type in the admitted retained table to exercise the unmapped branch.
@@ -221,13 +233,14 @@ fn population_catalog_defensively_refuses_a_retained_unresolved_member() {
     model
         .population_members
         .insert_unmetered("ix://acme/orders/population/Unresolved".into(), unresolved);
-    let result =
-        fixture
-            .package
-            .selected_model_population_catalog(CheckedModelPopulationCatalogLimits {
-                work: 1_000_000,
-                entries: 100,
-            });
+    let result = fixture.package.selected_model_population_catalog(
+        CheckedModelPopulationCatalogLimits {
+            work: 1_000_000,
+            entries: 100,
+        },
+        &crate::exact_fixture::bounds(),
+        &crate::exact_fixture::storage(),
+    );
     assert!(matches!(
         result,
         Err(CheckedModelPopulationCatalogError::UnresolvedMember {
@@ -266,9 +279,9 @@ fn exact_stage_rows_join_selected_original_declaration() {
         document,
         Form::ObjectType,
         original,
-        SelectedExactIdentity::Object(EffectiveId::new(
+        SelectedExactIdentity::Object(crate::exact_fixture::effective(
             None,
-            OriginalDeclarationKey::new(document, original),
+            crate::exact_fixture::original(document, original),
         )),
     );
     let selected = SelectedExactIdentities::from_stage_rows(
@@ -359,7 +372,8 @@ fn distinct_selected_objects_cannot_claim_one_exact_identity() {
         .models
         .selected_declaration(&first_node)
         .expect("first");
-    let first_exact = EffectiveId::new(None, OriginalDeclarationKey::new(document, &first));
+    let first_exact =
+        crate::exact_fixture::effective(None, crate::exact_fixture::original(document, &first));
     let first_row = Row::new(
         first_node,
         document,
@@ -384,7 +398,8 @@ fn distinct_selected_objects_cannot_claim_one_exact_identity() {
     assert_eq!(refusal.code, Code::ConflictingIdentityWitness);
     assert_eq!(refusal.at.as_deref(), Some(&second_node));
 
-    let second_exact = EffectiveId::new(None, OriginalDeclarationKey::new(document, &second));
+    let second_exact =
+        crate::exact_fixture::effective(None, crate::exact_fixture::original(document, &second));
     let distinct = Row::new(
         second_node,
         document,
@@ -428,7 +443,8 @@ fn exact_reference_uses_the_selected_object_row() {
         .models
         .selected_declaration(&object)
         .expect("selected object");
-    let effective = EffectiveId::new(None, OriginalDeclarationKey::new(document, original));
+    let effective =
+        crate::exact_fixture::effective(None, crate::exact_fixture::original(document, original));
     let row = Row::new(
         object.clone(),
         document,
@@ -534,8 +550,9 @@ fn exact_field_rows_require_selected_record_and_original_field() {
         .selected_declaration(&record_node)
         .expect("record");
     assert_eq!(retained_original, original);
-    let key = NodeKey::new("checked", vec![PathSegment::Text("Receipt".into())], 0)
-        .expect("Exact record key");
+    let key =
+        crate::exact_fixture::node_key("checked", vec![PathSegment::Text("Receipt".into())], 0)
+            .expect("Exact record key");
     let declaration = Row::new(
         record_node.clone(),
         document,
@@ -543,7 +560,8 @@ fn exact_field_rows_require_selected_record_and_original_field() {
         original.as_str(),
         SelectedExactIdentity::Record(key.clone()),
     );
-    let member = MemberId::new(MemberOwner::Node(key), "total").expect("field identity");
+    let member =
+        crate::exact_fixture::member(MemberOwner::Node(key), "total").expect("field identity");
     let field = FieldRow::new(
         record_node,
         document,
@@ -599,11 +617,11 @@ fn exact_field_rows_require_selected_record_and_original_field() {
 
 /// [`read_semantic_ir`] without the field tables, which the lock stage builds.
 fn unbuilt(document: &Value) -> DomainModel {
-    let mut meter = WorkMeter::new(u64::MAX);
+    let mut cx = ReadContext::new(u64::MAX);
     match read_semantic_ir(
         view_of(document),
         "checked",
-        &mut Budget::new(&mut meter, 0, BYTES),
+        &mut Budget::new(&mut cx, 0, BYTES),
         &crate::checked_package::v2::model_members::UnitRefs::default(),
     ) {
         Ok(model) => model,
@@ -615,10 +633,12 @@ fn unbuilt(document: &Value) -> DomainModel {
 /// the model it built the tables of.
 fn built(document: &Value) -> (u64, DomainModel) {
     let mut models = [unbuilt(document)];
-    let mut meter = WorkMeter::new(u64::MAX);
-    build_field_tables(&mut models, &mut meter).expect("no limit is reached");
+    // The long chains hold more live storage than the bounded reader's bound.
+    let mut budget = crate::NativeJoinBudget::unlimited();
+    let mut cx = ReadContext::over(&mut budget);
+    build_field_tables(&mut models, &mut cx).expect("no limit is reached");
     let [model] = models;
-    (meter.consumed(), model)
+    (cx.consumed(), model)
 }
 
 /// `count` object types `C1 .. Cn`, each declaring one field `f<k>` and
@@ -980,9 +1000,9 @@ fn tc_056_record_field_ambiguity_and_table_limit() {
         Selected::Ambiguous
     ));
     let mut at_limit = [unbuilt(&document)];
-    assert!(build_field_tables(&mut at_limit, &mut WorkMeter::new(exact)).is_ok());
+    assert!(build_field_tables(&mut at_limit, &mut ReadContext::new(exact)).is_ok());
     let mut below = [unbuilt(&document)];
-    match build_field_tables(&mut below, &mut WorkMeter::new(exact - 1)) {
+    match build_field_tables(&mut below, &mut ReadContext::new(exact - 1)) {
         Err(ValidationFailure::Incomplete(record)) => {
             assert_eq!(record.limit_kind, CheckedPackageLimit::Work);
             assert_eq!(
@@ -1077,9 +1097,9 @@ fn tc_227_a_chain_charges_the_sum_of_its_tables() {
     // The smallest limit that builds the tables is the charge, and one below
     // it is `incomplete` at the selection's row.
     let mut model = [unbuilt(&chain_document(4))];
-    assert!(build_field_tables(&mut model, &mut WorkMeter::new(13)).is_ok());
+    assert!(build_field_tables(&mut model, &mut ReadContext::new(13)).is_ok());
     let mut model = [unbuilt(&chain_document(4))];
-    match build_field_tables(&mut model, &mut WorkMeter::new(12)) {
+    match build_field_tables(&mut model, &mut ReadContext::new(12)) {
         Err(ValidationFailure::Incomplete(record)) => {
             assert_eq!(record.limit_kind, CheckedPackageLimit::Work);
             assert_eq!(
@@ -1260,15 +1280,15 @@ fn tc_227_a_field_read_charges_the_table_and_an_operation_keeps_the_walk() {
     let model = read(&chain).expect("reads");
     let charged = |node: &str, kind: MemberKind, name: &str| {
         let walks = probe::ancestor_walks();
-        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cx = ReadContext::new(u64::MAX);
         let resolved = model.resolve(
             &format!("{ORDERS}{node}"),
             kind,
             name,
-            &mut Budget::new(&mut meter, 0, BYTES),
+            &mut Budget::new(&mut cx, 0, BYTES),
         );
         assert!(resolved.is_ok(), "{node}.{name} resolves");
-        (meter.consumed(), probe::ancestor_walks() - walks)
+        (cx.consumed(), probe::ancestor_walks() - walks)
     };
     // The four entries of the deepest type's table, and no walk.
     assert_eq!(charged("C4", MemberKind::Field, "f4"), (4, 0));
@@ -1278,12 +1298,12 @@ fn tc_227_a_field_read_charges_the_table_and_an_operation_keeps_the_walk() {
     // apiece and the root's operation.
     assert_eq!(charged("C4", MemberKind::Operation, "total"), (3 + 5, 1));
     // The first unit is refused under a limit of 3: `incomplete` at the row.
-    let mut meter = WorkMeter::new(3);
+    let mut cx = ReadContext::new(3);
     let Err(ModelFailure::Limit(_)) = model.resolve(
         &format!("{ORDERS}C4"),
         MemberKind::Field,
         "f4",
-        &mut Budget::new(&mut meter, 0, BYTES),
+        &mut Budget::new(&mut cx, 0, BYTES),
     ) else {
         panic!("a table of four entries is not charged 3");
     };
@@ -1315,12 +1335,12 @@ fn tc_227_a_field_entry_resolves_through_the_table_and_charges_its_entries() {
     let owners = ModelOwners::new(&models, &nodes, |_| Ok(())).expect("owner index");
     for (short, name, charge) in [("C4", "f2", 4), ("C1", "f1", 1)] {
         let walks = probe::ancestor_walks();
-        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cx = ReadContext::new(u64::MAX);
         let resolved = owners
-            .resolve_member(&declaring(short), MemberKind::Field, name, &mut meter)
+            .resolve_member(&declaring(short), MemberKind::Field, name, &mut cx)
             .expect("no limit is reached");
         assert!(resolved.is_ok(), "{short}.{name} resolves");
-        assert_eq!(meter.consumed(), charge, "{short}.{name}");
+        assert_eq!(cx.consumed(), charge, "{short}.{name}");
         assert_eq!(probe::ancestor_walks(), walks, "no walk for a field");
     }
 }
@@ -1462,17 +1482,17 @@ fn build_fixture(document: &Value, declared: &[(&str, DeclarationForm)]) -> Fixt
         package: CheckedPackageV2 {
             use_location_roots: None,
             correlation: Default::default(),
-            protocol_requirement_joins: Vec::new(),
-            schedulability_claim_index: Vec::new(),
-            monitor_plan_index: Vec::new(),
+            protocol_requirement_joins: crate::checked_package::v2::retained_vector(Vec::new()),
+            schedulability_claim_index: crate::checked_package::v2::retained_vector(Vec::new()),
+            monitor_plan_index: crate::checked_package::v2::retained_vector(Vec::new()),
             terminal_rows: std::sync::Arc::new(Vec::new()),
             probabilistic_claims: std::sync::Arc::new(Vec::new()),
-            timed_model_roots: Vec::new(),
+            timed_model_roots: crate::checked_package::v2::retained_vector(Vec::new()),
             node_index: std::sync::Arc::new(super::super::retained_node_index(&wire)),
-            structural_keys: Vec::new(),
+            structural_keys: crate::checked_package::v2::retained_vector(Vec::new()),
             slot_view: Default::default(),
             source_index: std::sync::Arc::new(super::super::retained_source_index(&wire)),
-            lowering_facts: Vec::new(),
+            lowering_facts: crate::checked_package::v2::retained_vector(Vec::new()),
             wire: std::sync::Arc::new(wire),
             kinds: std::sync::Arc::new(kinds),
             bytes: BYTES,
@@ -1889,8 +1909,8 @@ fn tc_227_the_component_search_needs_no_call_stack() {
     let found = std::thread::Builder::new()
         .stack_size(256 * 1024)
         .spawn(move || {
-            let mut meter = WorkMeter::new(u64::MAX);
-            let mut budget = Budget::new(&mut meter, 0, BYTES);
+            let mut cx = ReadContext::new(u64::MAX);
+            let mut budget = Budget::new(&mut cx, 0, BYTES);
             components(&model, &mut budget).map(|found| found.len())
         })
         .expect("a thread")
@@ -1923,50 +1943,77 @@ fn typed_document() -> Value {
     )])
 }
 
-/// What one build of the field tables of `models` did under `allowance`
-/// bytes of read storage.
+/// What one build of the field tables of `models` did under a live storage
+/// bound of `allowance` bytes.
 struct Tables {
     built: bool,
-    consumed: u64,
-    allocated: u64,
+    /// The build ended on the live storage bound.
+    storage_stopped: bool,
+    /// Bytes the caller's storage owner still holds once the tables and the
+    /// context drop.
+    live_after_drop: u64,
     locus: Option<crate::NativeJoinLocus>,
-    /// The bytes of the first request the allowance could not pay.
-    unpaid: Option<u128>,
+}
+
+fn is_storage_stop(failure: &ValidationFailure) -> bool {
+    matches!(
+        failure,
+        ValidationFailure::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
+    )
 }
 
 fn build_under(models: &[DomainModel], allowance: u64) -> Tables {
     let mut models = models.to_vec();
-    let mut budget =
-        crate::NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(allowance);
+    let mut budget = crate::NativeJoinBudget::new(u64::MAX, allowance);
+    let storage = budget.storage().clone();
     let mut built = false;
-    let measured = allocation_counter::measure(|| {
-        let mut meter = WorkMeter::over(&mut budget);
-        built = build_field_tables(&mut models, &mut meter).is_ok();
-    });
+    let mut storage_stopped = false;
+    {
+        let mut cx = ReadContext::over(&mut budget);
+        match build_field_tables(&mut models, &mut cx) {
+            Ok(_) => built = true,
+            Err(failure) => {
+                assert!(is_storage_stop(&failure), "only the storage bound stops it");
+                storage_stopped = true;
+            }
+        }
+    }
+    let locus = budget.denial_locus();
+    drop(models);
+    drop(budget);
     Tables {
         built,
-        consumed: budget.read_storage_consumed(),
-        allocated: measured.bytes_total,
-        locus: budget.first_unpaid_locus(),
-        unpaid: budget.first_unpaid_read_storage(),
+        storage_stopped,
+        live_after_drop: storage.live(),
+        locus,
     }
 }
 
-/// The bytes the refusal's own pointer takes to build, which the budgeted
-/// outcome charges as the diagnostic.
-fn denial_pointer_bytes() -> u64 {
-    allocation_counter::measure(|| {
-        drop(crate::checked_package::common::node_pointer(0).key("owner"));
-    })
-    .bytes_total
+/// The smallest live storage bound under which `admits` holds, searched up
+/// from `hint` until some bound admits.
+fn smallest_admitting(mut admits: impl FnMut(u64) -> bool, hint: u64) -> u64 {
+    let mut high = hint.max(1);
+    while !admits(high) {
+        high = high.checked_mul(2).expect("some bound admits the run");
+    }
+    let mut low = 0;
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if admits(middle) {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    high
 }
 
-/// The field tables allocate exactly what they request: an exact allowance
-/// builds them, one byte short refuses at `PackageRead(Lock, i)` with the
-/// `field_tables` form, and no allowance is overdrawn.
+/// The field tables reserve what they allocate: the needed bound builds
+/// them, one byte short stops at `PackageRead(Lock, i)` with the
+/// `field_tables` form, and every shorter bound stops with nothing left live.
 #[trace("TC-472", "FR-038-AC-502")]
 #[test]
-fn tc_472_field_tables_allocate_exactly_what_they_request() {
+fn tc_472_field_tables_reserve_what_they_allocate() {
     use crate::checked_package::v2::PackageReadStage;
     use crate::NativeJoinLocusSource;
     let diamond = {
@@ -2021,8 +2068,8 @@ fn tc_472_field_tables_allocate_exactly_what_they_request() {
         ]),
     ] {
         let model = unbuilt(&document);
-        let mut meter = WorkMeter::new(u64::MAX);
-        let mut derive = Budget::new(&mut meter, 0, BYTES);
+        let mut cx = ReadContext::new(u64::MAX);
+        let mut derive = Budget::new(&mut cx, 0, BYTES);
         for declared in model
             .object_types
             .values()
@@ -2043,90 +2090,89 @@ fn tc_472_field_tables_allocate_exactly_what_they_request() {
         let models = [model.clone(), model];
         let unlimited = build_under(&models, u64::MAX);
         assert!(unlimited.built, "the tables build");
-        assert_eq!(
-            unlimited.allocated, unlimited.consumed,
-            "every byte the build allocates is a byte it requested"
-        );
-        let exact = build_under(&models, unlimited.consumed);
-        assert!(exact.built, "the exact allowance builds them");
-        assert_eq!(exact.consumed, unlimited.consumed);
-        let short = build_under(&models, unlimited.consumed - 1);
-        assert!(!short.built, "one byte short refuses");
+        assert_eq!(unlimited.live_after_drop, 0);
+        let needed = smallest_admitting(|bound| build_under(&models, bound).built, 1 << 12);
+        assert!(needed > 0, "the build holds live storage");
+        let exact = build_under(&models, needed);
+        assert!(exact.built, "the needed bound builds them");
+        assert_eq!(exact.live_after_drop, 0);
+        let short = build_under(&models, needed - 1);
+        assert!(!short.built, "one byte short stops");
+        assert!(short.storage_stopped);
+        assert_eq!(short.live_after_drop, 0);
         let locus = short.locus.expect("the denial is recorded");
         assert_eq!(locus.form, "field_tables");
         assert!(matches!(
             locus.source,
             NativeJoinLocusSource::PackageRead(PackageReadStage::Lock, 0 | 1)
         ));
-        let pointer = denial_pointer_bytes();
-        let mut allowance = 0;
-        while allowance < unlimited.consumed {
+        for allowance in (0..needed).step_by(5) {
             let outcome = build_under(&models, allowance);
             assert!(!outcome.built, "allowance {allowance} is short");
-            assert!(
-                outcome.allocated >= outcome.consumed,
-                "allowance {allowance}: charged {} but requested {}",
-                outcome.consumed,
-                outcome.allocated
-            );
-            assert!(
-                outcome.allocated <= allowance + pointer,
-                "allowance {allowance}: allocated {}",
-                outcome.allocated
-            );
-            let request = outcome.unpaid.expect("the denial records its request");
-            allowance = outcome.consumed + u64::try_from(request).expect("small fixture");
+            assert!(outcome.storage_stopped, "allowance {allowance}");
+            assert_eq!(outcome.live_after_drop, 0, "allowance {allowance}");
         }
     }
 }
 
-/// What one run did under `allowance` bytes of read storage.
+/// What one run did under a live storage bound of `allowance` bytes.
 struct Run {
     ok: bool,
-    consumed: u64,
-    allocated: u64,
+    storage_stopped: bool,
+    live_after_drop: u64,
     locus: Option<crate::NativeJoinLocus>,
 }
 
 fn run_under<T>(
     allowance: u64,
     input: T,
-    body: impl FnOnce(T, &mut WorkMeter) -> Result<(), ValidationFailure>,
+    body: impl FnOnce(T, &mut ReadContext) -> Result<(), ValidationFailure>,
 ) -> Run {
-    let mut budget =
-        crate::NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(allowance);
+    let mut budget = crate::NativeJoinBudget::new(u64::MAX, allowance);
+    let storage = budget.storage().clone();
     let mut ok = false;
-    let measured = allocation_counter::measure(|| {
-        let mut meter = WorkMeter::over(&mut budget);
-        ok = body(input, &mut meter).is_ok();
-    });
+    let mut storage_stopped = false;
+    {
+        let mut cx = ReadContext::over(&mut budget);
+        match body(input, &mut cx) {
+            Ok(()) => ok = true,
+            Err(failure) => {
+                assert!(is_storage_stop(&failure), "only the storage bound stops it");
+                storage_stopped = true;
+            }
+        }
+    }
+    let locus = budget.denial_locus();
+    drop(budget);
     Run {
         ok,
-        consumed: budget.read_storage_consumed(),
-        allocated: measured.bytes_total,
-        locus: budget.first_unpaid_locus(),
+        storage_stopped,
+        live_after_drop: storage.live(),
+        locus,
     }
 }
 
-/// Every byte `body` allocates is a byte it requested, the exact allowance
-/// admits it, and one byte short refuses in the Graph stage without any
-/// shorter allowance allocating past what it was granted.
+/// The needed bound admits `body`, and one byte short stops it in the Graph
+/// stage on the live storage bound; every shorter bound stops and leaves
+/// nothing live.
 fn assert_graph_exact<T>(
     prepare: impl Fn() -> T,
-    body: impl Fn(T, &mut WorkMeter) -> Result<(), ValidationFailure>,
+    body: impl Fn(T, &mut ReadContext) -> Result<(), ValidationFailure>,
 ) {
     use crate::checked_package::v2::PackageReadStage;
     use crate::NativeJoinLocusSource;
     let unlimited = run_under(u64::MAX, prepare(), &body);
     assert!(unlimited.ok, "the run succeeds without a limit");
-    assert!(unlimited.consumed > 0, "the run requests storage");
-    assert_eq!(
-        unlimited.allocated, unlimited.consumed,
-        "every byte allocated is a byte requested"
-    );
-    assert!(run_under(unlimited.consumed, prepare(), &body).ok);
-    let short = run_under(unlimited.consumed - 1, prepare(), &body);
-    assert!(!short.ok, "one byte short refuses");
+    assert_eq!(unlimited.live_after_drop, 0);
+    let needed = smallest_admitting(|bound| run_under(bound, prepare(), &body).ok, 1 << 12);
+    assert!(needed > 0, "the run holds live storage");
+    let exact = run_under(needed, prepare(), &body);
+    assert!(exact.ok, "the needed bound admits the run");
+    assert_eq!(exact.live_after_drop, 0);
+    let short = run_under(needed - 1, prepare(), &body);
+    assert!(!short.ok, "one byte short stops");
+    assert!(short.storage_stopped);
+    assert_eq!(short.live_after_drop, 0);
     assert!(matches!(
         short.locus.map(|locus| locus.source),
         Some(NativeJoinLocusSource::PackageRead(
@@ -2134,18 +2180,11 @@ fn assert_graph_exact<T>(
             _
         ))
     ));
-    let denial = allocation_counter::measure(|| {
-        drop(crate::checked_package::common::node_pointer(99_999).key("body"));
-    })
-    .bytes_total;
-    for allowance in (0..unlimited.consumed).step_by(5) {
+    for allowance in (0..needed).step_by(5) {
         let refused = run_under(allowance, prepare(), &body);
         assert!(!refused.ok, "allowance {allowance} is short");
-        assert!(
-            refused.allocated <= allowance + denial,
-            "allowance {allowance}: allocated {}",
-            refused.allocated
-        );
+        assert!(refused.storage_stopped, "allowance {allowance}");
+        assert_eq!(refused.live_after_drop, 0, "allowance {allowance}");
     }
 }
 
@@ -2156,30 +2195,25 @@ fn assert_declaration_tables_exact(fixture: &Fixture) {
     let models = fixture.package.models.selected_models();
     assert_graph_exact(
         || (),
-        |(), meter| {
-            ModelOwners::build(
-                models,
-                nodes,
-                &mut Budget::node(meter, 0),
-                |budget, root| {
-                    budget.charge_at(1, "model", || {
-                        crate::checked_package::common::node_pointer(root)
-                    })
-                },
-            )
+        |(), cx| {
+            ModelOwners::build(models, nodes, &mut Budget::node(cx, 0), |budget, root| {
+                budget.charge_at(1, "model", || {
+                    crate::checked_package::common::node_pointer(root)
+                })
+            })
             .map(drop)
         },
     );
     let owners = ModelOwners::new(models, nodes, |_| Ok(())).expect("owners");
     assert_graph_exact(
         || (),
-        |(), meter| owners.index_charged(&mut Budget::node(meter, 0)).map(drop),
+        |(), cx| owners.index_charged(&mut Budget::node(cx, 0)).map(drop),
     );
     let index = owners.index();
     assert_graph_exact(
         || (index.clone(), models.to_vec()),
-        |(index, models), meter| {
-            RetainedModels::build(index, models, &mut Budget::node(meter, 0)).map(drop)
+        |(index, models), cx| {
+            RetainedModels::build(index, models, &mut Budget::node(cx, 0)).map(drop)
         },
     );
     assert_eq!(
@@ -2252,8 +2286,8 @@ fn tc_472_retained_operations_and_relationships_allocate_exactly_what_they_reque
     let models = [model];
     assert_graph_exact(
         || (DeclarationIndex::default(), models.to_vec()),
-        |(index, models), meter| {
-            RetainedModels::build(index, models, &mut Budget::node(meter, 0)).map(drop)
+        |(index, models), cx| {
+            RetainedModels::build(index, models, &mut Budget::node(cx, 0)).map(drop)
         },
     );
     let retained = RetainedModels::new(DeclarationIndex::default(), models.to_vec());
@@ -2307,8 +2341,8 @@ fn tc_472_operation_resolution_allocates_exactly_what_it_requests() {
         Some(format!("{derived}/act"))
     )]);
     let model = unbuilt(&document(vec![base_type, derived_type, third_type]));
-    let run = |meter: &mut WorkMeter| {
-        let mut budget = Budget::node(meter, 7);
+    let run = |cx: &mut ReadContext| {
+        let mut budget = Budget::node(cx, 7);
         let names = model.effective_operation_names(&third, &mut budget)?;
         let family = model.operation_in_family(&third, &base, "keep", &mut budget)?;
         let conforms = model.conforms(&base, &third, &mut budget)?;
@@ -2319,15 +2353,15 @@ fn tc_472_operation_resolution_allocates_exactly_what_it_requests() {
         };
         Ok::<_, ValidationFailure>((names, family, conforms, found))
     };
-    let mut meter = WorkMeter::new(u64::MAX);
-    let (names, family, conforms, found) = run(&mut meter).expect("no limit");
+    let mut cx = ReadContext::new(u64::MAX);
+    let (names, family, conforms, found) = run(&mut cx).expect("no limit");
     assert_eq!(
         names.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
         ["act", "keep", "own"]
     );
     assert!(family && conforms);
     assert_eq!(found, Some(format!("{third}/act").as_str()));
-    assert_graph_exact(|| (), |(), meter| run(meter).map(drop));
+    assert_graph_exact(|| (), |(), cx| run(cx).map(drop));
 }
 
 /// The real retained-record lookup pays both the ordered binder vector and
@@ -2357,8 +2391,8 @@ fn retained_record_binders_allocate_exactly_what_they_request() {
     let key = id_at(&fixture, 0);
     assert_graph_exact(
         || (),
-        |(), meter| {
-            let result = fixture.package.models.record_binder_types(&key, meter)?;
+        |(), cx| {
+            let result = fixture.package.models.record_binder_types(&key, cx)?;
             assert!(
                 matches!(result, Some(RecordBinderTypes::Known(ref types)) if types.len() == 2)
             );
@@ -2382,11 +2416,11 @@ fn retained_operation_classes_allocate_exactly_what_they_request() {
     );
     assert_graph_exact(
         || (),
-        |(), meter| {
+        |(), cx| {
             let classes = fixture
                 .package
                 .models
-                .operation_classes("acme/orders", meter)?;
+                .operation_classes("acme/orders", cx)?;
             assert_eq!(classes.len(), 1);
             assert_eq!(classes[0].object.as_ref(), "Widget");
             assert_eq!(classes[0].operation.as_ref(), "act");

@@ -133,30 +133,30 @@ fn read_package_with_limits(
 
 fn selector(
     package: &CheckedPackageV2,
-    node: &filament_contract_model::CheckedSemanticNodeV2,
+    node: &filament_contract_model::CheckedSemanticNodeView<'_>,
 ) -> Selector {
     let occurrence = node
-        .occurrences
+        .occurrences()
         .iter()
         .find(|occurrence| occurrence.role == CheckedOccurrenceRole::Type)
         .expect("population node has a Type occurrence")
         .clone();
     Selector {
         package_name: package.name().into(),
-        binding: node.node_id.clone(),
+        binding: node.node_id.clone().into_owned(),
         occurrence,
     }
 }
 
 fn population_nodes(
     package: &CheckedPackageV2,
-) -> Vec<&filament_contract_model::CheckedSemanticNodeV2> {
+) -> Vec<filament_contract_model::CheckedSemanticNodeView<'_>> {
     package
         .graph()
         .nodes()
         .filter(|node| {
-            node.node_tag.as_ref() == "bounded_domain"
-                && node.semantic_form.as_ref() == "model_population"
+            node.node_tag().as_ref() == "bounded_domain"
+                && node.semantic_form().as_ref() == "model_population"
         })
         .collect()
 }
@@ -192,7 +192,7 @@ fn selected_population_is_bound_to_the_emitted_node_and_source_occurrence() {
         for node in nodes {
             let selected = match select_population(Source::Admitted {
                 package: &package,
-                selector: selector(&package, node),
+                selector: selector(&package, &node),
             }) {
                 Outcome::Finite(selected) => selected,
                 other => panic!("exact FSL population selection must be finite: {other:?}"),
@@ -207,7 +207,7 @@ fn selected_population_is_bound_to_the_emitted_node_and_source_occurrence() {
                 .position(|candidate| candidate.node_id == node.node_id)
                 .and_then(|position| package.document_held_id(position))
                 .expect("document-held population ID");
-            assert_eq!(selected.binding, node.node_id);
+            assert_eq!(selected.binding, *node.node_id);
             assert_eq!(
                 selected.provenance,
                 package
@@ -265,14 +265,14 @@ fn selected_population_is_bound_to_the_emitted_node_and_source_occurrence() {
     );
     let original_finite = match select_population(Source::Admitted {
         package: &package,
-        selector: selector(&package, population_nodes(&package)[0]),
+        selector: selector(&package, &population_nodes(&package)[0]),
     }) {
         Outcome::Finite(selected) => selected,
         other => panic!("original-limit selection must be finite: {other:?}"),
     };
     let raised_finite = match select_population(Source::Admitted {
         package: &raised,
-        selector: selector(&raised, population_nodes(&raised)[0]),
+        selector: selector(&raised, &population_nodes(&raised)[0]),
     }) {
         Outcome::Finite(selected) => selected,
         other => panic!("raised-limit selection must be finite: {other:?}"),
@@ -283,7 +283,7 @@ fn selected_population_is_bound_to_the_emitted_node_and_source_occurrence() {
     assert_no_extent(select_population(Source::Unavailable), |outcome| {
         matches!(outcome, Outcome::Unavailable)
     });
-    let population = population_nodes(&package)[0];
+    let population = &population_nodes(&package)[0];
     let original = selector(&package, population);
     let mut foreign = original.clone();
     foreign.package_name = "foreign".into();
@@ -323,11 +323,11 @@ fn selected_population_is_bound_to_the_emitted_node_and_source_occurrence() {
         .graph()
         .nodes()
         .find(|node| {
-            node.node_tag.as_ref() != "bounded_domain"
-                && node.occurrences.iter().any(|occurrence| {
+            node.node_tag().as_ref() != "bounded_domain"
+                && node.occurrences().iter().any(|occurrence| {
                     occurrence.role == CheckedOccurrenceRole::Type
                         && package.source_map().iter().any(|entry| {
-                            entry.node_id == node.node_id
+                            entry.node_id == *node.node_id
                                 && entry.role == CheckedOccurrenceRole::Type
                                 && entry.ordinal == occurrence.ordinal
                         })
@@ -337,12 +337,12 @@ fn selected_population_is_bound_to_the_emitted_node_and_source_occurrence() {
     assert_no_extent(
         select_population(Source::Admitted {
             package: &package,
-            selector: selector(&package, non_population),
+            selector: selector(&package, &non_population),
         }),
         |outcome| matches!(outcome, Outcome::NotPopulation(_)),
     );
     let selected_model: Box<str> = "selected-model".into();
-    let population_id = population.node_id.clone();
+    let population_id = population.node_id.clone().into_owned();
     assert_no_extent(
         select_population(Source::Declaration {
             selected_model: selected_model.clone(),
@@ -372,7 +372,7 @@ fn selected_population_is_bound_to_the_emitted_node_and_source_occurrence() {
         open,
         Outcome::UnknownClosureOpenExtent {
             selected_model: "selected-model".into(),
-            population: population_nodes(&package)[0].node_id.clone(),
+            population: population_nodes(&package)[0].node_id.clone().into_owned(),
             source: upstream_source,
             provenance,
         }
@@ -380,7 +380,7 @@ fn selected_population_is_bound_to_the_emitted_node_and_source_occurrence() {
     assert_no_extent(
         select_population(Source::UnknownClosureUnresolvedObjectType {
             selected_model: "other-model".into(),
-            population: population_nodes(&package)[0].node_id.clone(),
+            population: population_nodes(&package)[0].node_id.clone().into_owned(),
             source: CheckedSourceRef {
                 authority: "fsl".into(),
                 identity: "test:unknown-object".into(),
@@ -392,7 +392,7 @@ fn selected_population_is_bound_to_the_emitted_node_and_source_occurrence() {
     assert_no_extent(
         select_population(Source::UnknownClosureUnresolvedSubtypeClosure {
             selected_model: "third-model".into(),
-            population: population_nodes(&package)[0].node_id.clone(),
+            population: population_nodes(&package)[0].node_id.clone().into_owned(),
             source: CheckedSourceRef {
                 authority: "fsl".into(),
                 identity: "test:unknown-subtype".into(),
@@ -435,7 +435,7 @@ fn selected_population_tracks_authoritative_variants_and_retargeted_package() {
             .map(|node| {
                 match select_population(Source::Admitted {
                     package,
-                    selector: selector(package, node),
+                    selector: selector(package, &node),
                 }) {
                     Outcome::Finite(population) => population,
                     other => panic!("FSL-produced population must be finite: {other:?}"),
@@ -501,7 +501,7 @@ fn selected_population_reads_source_for_node_held_operand_spelling() {
     let package = read_package(&dir.join("population-0.json"), &domain);
     let nodes = population_nodes(&package);
     assert_eq!(nodes.len(), 1);
-    let node = nodes[0];
+    let node = &nodes[0];
     let position = package
         .graph()
         .nodes()
@@ -512,7 +512,7 @@ fn selected_population_reads_source_for_node_held_operand_spelling() {
         .expect("document-held population ID")
         .clone();
     assert_ne!(
-        held, node.node_id,
+        held, *node.node_id,
         "graph and source map spell the node differently"
     );
     let entries: Vec<_> = package
@@ -528,10 +528,10 @@ fn selected_population_reads_source_for_node_held_operand_spelling() {
     assert!(package
         .source_map()
         .iter()
-        .all(|entry| entry.node_id != node.node_id));
+        .all(|entry| entry.node_id != *node.node_id));
 
-    for binding in [node.node_id.clone(), held] {
-        let mut selector = selector(&package, node);
+    for binding in [node.node_id.clone().into_owned(), held] {
+        let mut selector = selector(&package, &node);
         selector.binding = binding.clone();
         let selected = match select_population(Source::Admitted {
             package: &package,

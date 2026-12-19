@@ -65,6 +65,8 @@ fn main() {
                     ordinal: occurrence.ordinal,
                 },
                 100_000,
+                &filament_contract_model::exact_fixture::bounds(),
+                &filament_contract_model::exact_fixture::storage(),
             )
             .expect("closed producer-authored narrow record");
         assert_eq!(result.operands.len(), 2);

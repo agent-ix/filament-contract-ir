@@ -110,20 +110,19 @@ fn anonymous_entry_support_keeps_model_and_source_owner_requirements() {
     }
 }
 
-/// The graph helper used by monitor admission pays its denial pointer once;
-/// final outcome conversion must neither reallocate nor charge it again.
+/// A live storage bound below the strict read's need returns the typed
+/// workspace stop with its first denied locus and leaves nothing live; the
+/// smallest admitting bound returns the same package as the ordinary read.
 #[trace("TC-472", "FR-038-AC-510")]
 #[test]
 fn graph_storage_denial_pointer_is_paid_once_through_the_public_reader() {
-    use filament_contract_model::{
-        CheckedPackageV2BudgetedReadResult, NativeJoinBudget, NativeJoinLocusSource,
-        PackageReadResource, PackageReadStage,
-    };
+    use filament_contract_model::{CheckedPackageV2BudgetedReadResult, NativeJoinBudget};
+    use filament_exact::{PhysicalStop, Stop};
     let wire = v2_all_families();
     let bytes = canonical(&wire);
     let evidence = evidence_for(&wire);
-    let read = |limit| {
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+    let read_bounded = |bound| {
+        let mut budget = NativeJoinBudget::new(u64::MAX, bound);
         let result = CheckedPackageV2::read_with_budget(
             &bytes,
             CheckedPackageReadLimits::bounded(),
@@ -132,59 +131,44 @@ fn graph_storage_denial_pointer_is_paid_once_through_the_public_reader() {
         );
         (result, budget)
     };
-    // Stop at the first suitable node-owned request, rather than sweeping
-    // graph or later-stage boundaries. Each jump is one exact request.
-    let mut before = 0_u64;
-    loop {
-        let (outcome, budget) = read(before);
+    let need = crate::native_join_budget::least_admitting_bound(1 << 16, |bound| {
+        matches!(
+            read_bounded(bound).0,
+            CheckedPackageV2BudgetedReadResult::Admitted(_)
+        )
+    });
+    assert!(need > 0);
+
+    let (admitted, budget) = read_bounded(need);
+    let storage = budget.storage().clone();
+    let CheckedPackageV2BudgetedReadResult::Admitted(package) = admitted else {
+        panic!("the measured bound admits: {admitted:?}");
+    };
+    let CheckedPackageV2ReadResult::Admitted(plain) = read(&wire) else {
+        panic!("ordinary supporting package admits")
+    };
+    assert_eq!(package, plain);
+    assert!(storage.live() > 0, "the admitted package holds its storage");
+    drop((package, budget));
+    assert_eq!(storage.live(), 0);
+
+    for bound in [0, need / 2, need - 1] {
+        let (short, budget) = read_bounded(bound);
         assert!(
-            !matches!(outcome, CheckedPackageV2BudgetedReadResult::Admitted(_)),
-            "the supporting graph must make a node-owned request"
+            matches!(
+                short,
+                CheckedPackageV2BudgetedReadResult::Stopped(Stop::Physical(
+                    PhysicalStop::WorkspaceLimit { bound: denied, .. }
+                )) if denied == bound
+            ),
+            "a storage bound below the need is a typed stop: {short:?}"
         );
-        let locus = budget.first_unpaid_locus().expect("a denied request");
-        let amount = budget.first_unpaid_read_storage().expect("storage request");
-        if let NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, position) = locus.source
-        {
-            let expected = format!("/semantic_graph/nodes/{position}");
-            let pointer_bytes = u64::try_from(expected.len()).expect("small pointer");
-            if locus.form == "state" && amount > u128::from(pointer_bytes) {
-                let (fits, paid) = read(before + pointer_bytes);
-                // Typed decoders and libraries can share the node tag while
-                // intentionally carrying no node pointer. Select the actual
-                // graph helper's node-owned pointer, and require one exists.
-                if !matches!(&fits, CheckedPackageV2BudgetedReadResult::BudgetIncomplete(value)
-                    if value.path.as_ref().map(|path| path.as_str()) == Some(expected.as_str()))
-                {
-                    before = before
-                        .checked_add(u64::try_from(amount).expect("fixture request fits"))
-                        .expect("fixture total fits");
-                    continue;
-                }
-                let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(incomplete) = fits else {
-                    panic!("the denial pointer fits without a second charge: {fits:?}");
-                };
-                assert_eq!(incomplete.denied.resource, PackageReadResource::ReadStorage);
-                assert_eq!(incomplete.denied.amount, amount);
-                assert_eq!(
-                    incomplete.path.as_ref().expect("paid pointer").as_str(),
-                    expected
-                );
-                assert_eq!(paid.read_storage_consumed(), before + pointer_bytes);
-                assert_eq!(paid.first_unpaid_locus(), Some(locus));
-                let (short, unpaid) = read(before + pointer_bytes - 1);
-                let CheckedPackageV2BudgetedReadResult::Exhausted(exhausted) = short else {
-                    panic!("an unaffordable pointer exhausts: {short:?}");
-                };
-                assert_eq!(exhausted.denied.resource, PackageReadResource::ReadStorage);
-                assert_eq!(exhausted.denied.amount, amount);
-                assert_eq!(exhausted.locus, locus);
-                assert_eq!(unpaid.first_unpaid_read_storage(), Some(amount));
-                assert_eq!(unpaid.read_storage_consumed(), before);
-                break;
-            }
-        }
-        before = before
-            .checked_add(u64::try_from(amount).expect("fixture request fits"))
-            .expect("fixture total fits");
+        assert!(
+            budget.denial_locus().is_some(),
+            "the denied request keeps its locus"
+        );
+        let storage = budget.storage().clone();
+        drop((short, budget));
+        assert_eq!(storage.live(), 0);
     }
 }

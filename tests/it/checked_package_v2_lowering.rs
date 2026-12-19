@@ -527,7 +527,7 @@ fn tc_052_lowering_outcome_selection_is_a_total_order() {
         }
     );
 
-    // FR-038-AC-8: the per-request work unit is charged before the key is
+    // FR-038-AC-8: the per-request visit is charged before the key is
     // looked up, so a zero work limit returns failed for an *absent* key
     // rather than invalid_input. With any budget the same key is invalid_input.
     let missing = typed_node_id(&"0123456789abcdef".repeat(4));

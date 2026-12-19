@@ -17,6 +17,28 @@ use std::collections::BTreeSet;
 mod inputs;
 use inputs::{bounded_literal, text_bounds_package};
 
+/// The profile length of `retained` (bytes under `binary-utf8`, scalars
+/// otherwise) and whether it is its own normalization under the profile.
+fn retained_length_and_normalization(profile: TextProfile, retained: &str) -> (u64, bool) {
+    let length = match profile {
+        TextProfile::BinaryUtf8 => retained.len(),
+        _ => retained.chars().count(),
+    };
+    let normalized = profile.normalization().is_none() || {
+        let text_type = filament_exact::TextType::new(0, u64::MAX, profile).expect("text bounds");
+        let admitted = filament_exact::text_from_str(
+            retained,
+            &text_type,
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_contract_model::exact_fixture::storage(),
+        )
+        .completed()
+        .expect("a bounded text construction");
+        admitted.retained() == retained
+    };
+    (u64::try_from(length).expect("length"), normalized)
+}
+
 fn read(package: &Value) -> CheckedPackageV2ReadResult {
     crate::read_and_account(
         &fixture_support::canonical(package),
@@ -225,10 +247,7 @@ fn fspec_text_literal_vectors_match_reader() {
         let profile = TextProfile::from_code(ty["text_profile"].as_str().expect("profile"))
             .expect("published Text profile");
         let retained = case["value"].as_str().expect("retained Text payload");
-        let length = profile.length(retained);
-        let normalized = profile
-            .normalization()
-            .is_none_or(|form| retained.chars().eq(form.apply(retained)));
+        let (length, normalized) = retained_length_and_normalization(profile, retained);
         assert_eq!(
             case["length"].as_u64(),
             Some(length),

@@ -4,6 +4,7 @@
 //! Public V2 structural identity and canonical-byte controls over an authored
 //! single-node fixture. The published FSpec readback runs in conformance_fspec.
 
+use filament_canonical::{Error, LimitKind, Limits};
 use filament_contract_model::{
     encode_checked_package_v2, CheckedPackageEvidence, CheckedPackageLimit,
     CheckedPackageReadLimits, CheckedPackageSourceCorrespondenceRef, CheckedPackageV2,
@@ -11,7 +12,6 @@ use filament_contract_model::{
     LoweringProfileRef,
 };
 use ix_trace_rs::trace;
-use filament_canonical::{Error, LimitKind, Limits};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -149,9 +149,7 @@ fn derived_range_binding_name_is_validated_independently_of_its_id() {
         CheckedPackageV2ReadResult::CatalogUnavailable(error) => {
             panic!("the operation catalog is unreadable: {error}")
         }
-        CheckedPackageV2ReadResult::HostAllocationFailed(failure) => {
-            panic!("the host refused an allocation: {failure:?}")
-        }
+        CheckedPackageV2ReadResult::Stopped(stop) => panic!("bounded read stopped: {stop:?}"),
     };
     assert_eq!(
         refusal.code,

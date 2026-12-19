@@ -155,7 +155,7 @@ fn tc_048_a_nested_application_of_a_placed_class_refuses_at_the_nested_applicati
                 "{operator} {name}"
             );
             assert_eq!(
-                serde_json::to_value(refusal.locus).expect("locus"),
+                serde_json::to_value(refusal.locus()).expect("locus"),
                 holder(&package, position),
                 "{operator} {name}: the locus"
             );

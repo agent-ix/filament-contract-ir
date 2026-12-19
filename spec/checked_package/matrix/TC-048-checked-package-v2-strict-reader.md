@@ -232,7 +232,7 @@ FSpec FR-322-AC-31/67's distinct native String, UUID and Timestamp types,
 six comparisons, canonical literal payloads and typed refusals; IR-800's
 tagged reader tests passed.
 FR-038-AC-224 is the planned structural-type forwarding work control for
-operation validation; its private meter probes and public-reader work refusal
+operation validation; its private visit-counter probes and public-reader work refusal
 are not counted as executed evidence until IR-490 adds tagged tests.
 FR-038-AC-225 through FR-038-AC-227 have tagged public-reader controls for
 FSpec FR-322's aggregate-bodied `value`/`union_value` application keys. They
@@ -311,9 +311,9 @@ argument, literal-type or mode-value pointer; require each positive control
 to admit. Keep `compound_unit`, enum aliases and `model_population` out of
 these admission claims until FR-322 defines their family behavior.
 
-Dispatch unknown, empty, absent and malformed `contract_version` values, duplicate members, malformed JSON and noncanonical bytes before version-specific checks. Admit every current in-repo positive V2 fixture. Apply every authored adverse structural mutation and compare exact code, cause, pointer and locus. Separately inject unknown members, unsupported capabilities, dangling references and incomplete source maps. Admit at exact byte, node, edge, occurrence, diagnostic and work limits, and refuse or return incomplete one unit below each exact boundary.
+Dispatch unknown, empty, absent and malformed `contract_version` values, duplicate members, malformed JSON and noncanonical bytes before version-specific checks. Admit every current in-repo positive V2 fixture. Apply every authored adverse structural mutation and compare exact code, cause, pointer and locus. Separately inject unknown members, unsupported capabilities, dangling references and incomplete source maps. Admit at exact byte, node, edge, occurrence, diagnostic and work (visit) limits, and return incomplete one unit below each exact boundary.
 
-For the reserved parse/GCD exception in FR-038-AC-508, verify the operand-size bounds in former 32-bit-limb work units are at least the recorded former totals (including 132 for 18446744073709551617 over 1), without running a shadow parse or GCD. Measure the new exact requirement and check exact/one-below work, the same operand/stage order, semantic first faults and active work locus, and affordable or unaffordable denial pointers. Exercise coprime and noncoprime values above 128 bits through the actual reserved SDK parse and reduction entries, replaying each actual limb request at its exact and one-below storage allowance. Heap charges remain exact, with form `exact_number`; multiplication and unrelated visit work retain their existing units.
+For the reserved arithmetic property of FR-038-AC-508, exercise coprime and noncoprime values above 128 bits through the actual SDK parse and reduction entries: the operand's value limits are checked before any size-dependent construction, every limb block is reserved from the caller's storage owner before it is allocated, and each reservation is replayed at its exact and one-below storage bound, where one below returns `Stop::Physical(WorkspaceLimit)`, releases every temporary lease and publishes nothing. Multiplication and unrelated validation visits retain their discrete counts.
 
 For AC-18, use a self-typed body-root literal and nested or other references to the same structural node id. The body-root exemption applies only where FSpec defines it; all other targets must be declared dependencies and resolve. A valid body edit under a retained id is judged by independent body and graph rules.
 
@@ -837,7 +837,7 @@ reader controls are PLANNED/UNRUN.
 1. Select an object with Clock fields and data fields typed by a reference
    targeting Clock directly, through an alias, and through a value type bound
    to Clock by `target`. Verify `ClockReference` for each data field, the exact
-   `scalar_type`/`clock_reference` identity in both charged and plain derivation,
+   `scalar_type`/`clock_reference` identity in both leased and plain derivation,
    and Option and bounded Sequence wrappers. Verify the Clock field remains a
    clock member.
 2. Replace a field's `typeRef` with `ix://filament/native/ClockReference`.
@@ -1019,7 +1019,7 @@ applications through the public reader, with the same ordered operand children
 and an authentic occurrence in each. Call `composite_application_operands` once
 per application. Assert `operator` is `CheckedCompositeOperator::Eq` for eq and
 `CheckedCompositeOperator::Ne` for ne in the returned operand-bearing result.
-Compare the results' operands, ordinals, children, domains and `consumed_work`
+Compare the results' operands, ordinals, children, domains and visit count
 for equality, while asserting each result retains its own authentic application
 identity and occurrence. In the TC-048 composite-operand fixture, read `operator`
 from the returned result and read no body JSON for the operation identity. Extend
@@ -1100,9 +1100,9 @@ the enclosing ordinal, without fabricating or salvaging a child identity.
 Do not allocate a multi-billion-element graph to test the conversion helper.
 An unanchored forwarding/Option/collection cycle refuses MalformedDomain, not a
 fabricated depth. Pair an early operand defect with a later one to assert order.
-Measure successful consumed_work, then use its exact value, one less and zero.
-Assert the same logical work for equivalent node order and lookup strategies;
-expected charges come from the specified semantic visits, not implementation scans.
+Measure the successful visit count, then use its exact value, one less and zero.
+Assert the same visit count for equivalent node order and lookup strategies;
+expected counts come from the specified semantic visits, not implementation scans.
 
 For AC182, compile an external consumer in the normal workspace test lane. It
 exhaustively matches each named public output/key/descriptor/edge/error type and
@@ -1164,20 +1164,20 @@ from FSL into IR.
    public reader's acceptance/refusal of the unmodified packages before and
    after this accessor-only change. This verifies AC-234.
 4. Count a small fixture's graph resolutions, node and term/member visits,
-   examined range-endpoint bytes and examined literal bytes independently from
+   range-endpoint inspections and literal inspections independently from
    its authored shape. The literal and endpoint bytes are not copied to an output.
-   Call at the exact successful work limit, one less and zero; assert the
-   resulting consumed-work or `WorkLimit { limit, consumed }` values. Arrange
-   an exhausted charge before a malformed wrapper, an out-of-range literal
+   Call at the exact successful visit limit, one less and zero; assert the
+   resulting visit count or `WorkLimit { limit, consumed }` values. Arrange
+   a denied visit before a malformed wrapper, an out-of-range literal
    and a later operand defect, and assert WorkLimit precedence. Reorder the
-   admitted graph and assert equal content and logical work. Inspect the
+   admitted graph and assert equal content and visit count. Inspect the
    public API and source for the unchanged type set and one existing walk/
-   meter owner. At the private seam, use positive canonical 4096-digit min,
+   visit-counter owner. At the private seam, use positive canonical 4096-digit min,
    literal and max spellings beginning with `1`, `5` and `9` respectively,
    with all remaining digits authored and valid. Their first digit decides
-   order, while the meter must charge both complete endpoint byte lengths
-   once per logical visit. Assert that the exact work limit succeeds and one
-   less returns `WorkLimit` at the first attempted charge. This verifies AC-235.
+   order, while each endpoint is inspected once per logical visit. Assert that
+   the exact visit limit succeeds and one less returns `WorkLimit` at the first
+   denied visit. This verifies AC-235.
 
 ## Structural inequality operand extension (FR-038-AC-197 through FR-038-AC-201)
 
@@ -1214,25 +1214,25 @@ not discharge these rows.
    oracle. The former structural.ne refusal was superseded; the retargeted public
    assertion now verifies IneligibleOperator for an admitted non-eq/ne operation.
 
-4. For AC200, measure successful actual logical work, assert exact-budget success
-   and zero/minus-one WorkLimit with exact limit and attempted consumed payload.
-   Independently count the existing logical visits/retained bytes for a small
-   authored fixture to detect extra or unpaid work. Change admitted node order
-   and compare corresponding eq/ne accounting; do not derive the expected visit
+4. For AC200, measure the successful visit count, assert exact-limit success
+   and zero/minus-one WorkLimit with exact limit and count payload.
+   Independently count the existing logical visits for a small
+   authored fixture to detect extra or missing visits. Change admitted node order
+   and compare corresponding eq/ne visit counts; do not derive the expected visit
    count by invoking the implementation twice.
 
 5. For AC201, inspect the actual production eligibility extension and owner seams:
    retained admission index; operations::resolve_family_with;
    operation_catalog().family_fits; structural::reference_target; shared domain
-   walk/meter. Pass only if the existing signature/types and scalar/admission
-   semantics remain and no duplicate derivation, per-call uncharged index,
+   walk/visit counter. Pass only if the existing signature/types and scalar/admission
+   semantics remain and no duplicate derivation, per-call unbounded index,
    depth ceiling, encoder or dependency is added. This is source Inspection,
    not runtime or downstream replay evidence.
 
 Expected results: AC197 returns exact authentic positional outputs; AC198
 retains corresponding authored domains without inequality-specific alteration;
 AC199 preserves typed refusal/first-defect semantics; AC200 preserves exact
-logical charges; AC201 finds the single existing owner path. Each missing or
+visit counts; AC201 finds the single existing owner path. Each missing or
 altered predicate fails its own criterion. No downstream CG/FSL replay,
 new scalar eligibility, harness draw or whole-domain coverage is claimed.
 
@@ -1821,14 +1821,14 @@ read it through the public strict reader. Use FSpec FR-464 and TC-946 R13-R24
 as the external oracle, without embedding their vectors here. For every
 refusal compare the typed code, cause, control key and RFC 6901 locus;
 compare the selected-profile detail for a repeat-progress refusal. For every
-incomplete result compare limit, consumed work and the nested-control locus.
+incomplete result compare limit, visit count and the nested-control locus.
 Keep the enclosing `repeat`'s body free of other
 steps except where the control explicitly calls for one.
 
 | Control | Reader assertion |
 | --- | --- |
 | Nested body is an `attempt`; nested guard is `true`, then a two-visible-atom tautology, each with no maximum and with `maximum: 1` | Admit; the inner `repeat` necessarily steps and supplies the outer body's only step (R13/R14). |
-| Same stepping nested body with `maximum: 0`; test both `true` and a one-atom tautology | Refuse `unsupported_construct`/`declaration-form` at the outer `repeat`; the maximum prevents body entry even though the guard exit is infeasible (R15). Still charge the nested valuation before that refusal. |
+| Same stepping nested body with `maximum: 0`; test both `true` and a one-atom tautology | Refuse `unsupported_construct`/`declaration-form` at the outer `repeat`; the maximum prevents body entry even though the guard exit is infeasible (R15). Still visit the nested valuation before that refusal. |
 | Same nested body with each of `a`, `not a`, `a and not a`, `false`, `a or b`, with `visible` listing the used atoms and both absent and positive maxima | Refuse at the outer `repeat` because each guard has a false valuation; the result shall not depend on the maximum or an `exhausted` step (R16). |
 | Add a stepping `sequence` sibling on either side of the nested control; put the nested control under a `parallel` join or an `await` success branch | Admit with a feasible nested exit, because the sibling, `parallel` or `await` supplies the necessary step (R17). |
 | Put the nested control in one `choice` case and an `attempt` in the other | Admit with an infeasible nested exit; refuse at the outer `repeat` with a feasible exit, since every case must step (R19). |
@@ -1841,40 +1841,40 @@ steps except where the control explicitly calls for one.
 Add work probes that observe the atom order without relying on the final
 admit/refuse verdict alone (FR-038-AC-352; FSpec FR-464-AC-22). First, add
 one eligible but unread `visible` entry to a nested two-atom tautology.
-Its valuation charges SHALL rise from four to eight; omitting unread entries
+Its valuation visits SHALL rise from four to eight; omitting unread entries
 from atom collection would leave the count at four. Next, keep one visible
 atom `a` and use two distinct nonconnective Boolean expression nodes `E1`
 and `E2` in the guard, with every field fact they read individually listed
 and eligible. Neither expression is itself listed. With *m* visible entries,
-the tautology `E1 or not E1 or E2` SHALL charge `2^(m+2)` valuations;
-replacing `E2` with another occurrence of the `E1` node SHALL charge
+the tautology `E1 or not E1 or E2` SHALL visit `2^(m+2)` valuations;
+replacing `E2` with another occurrence of the `E1` node SHALL visit
 `2^(m+1)`. These counts show that both unlisted expressions are maximal
 atoms, their operands are not descended into, and equal node ids collapse
 to one atom. For the order probe, independently derive each atom's
 ordinal from visible-set order followed by a last-operand-first depth-first
 guard walk. Choose a guard false only when atom `a` and `E1` are true and
 `E2` is false, such as `not a or (not E1 or E2)`, and assert that the first
-false valuation is charged at the one-based little-endian index calculated
+false valuation is visited at the one-based little-endian index calculated
 from those ordinals. Reorder the inner disjunction as `E2 or not E1`,
 keeping the same truth function and node identities but changing discovery
-order, and require a different first-false charge count.
+order, and require a different first-false visit count.
 Separately, with two visible entries in canonical set order, use
 `not a or b`: it SHALL stop after two valuations when `a` is the first atom,
 whereas reversing their atom order would take three. At each expected
-first-false boundary, set the work limit to the measured base consumption
-plus that many valuation charges and require the progress refusal; one
+first-false boundary, set the work limit to the measured base visit count
+plus that many valuation visits and require the progress refusal; one
 less SHALL return incomplete at the nested control. This distinguishes
 visible order, the visible-before-unlisted rule, last-operand-first discovery
 and little-endian valuation order.
 
 Measure reader work with a nonbinding limit for the two-atom tautology to get
-*V*, total consumption through its fourth valuation charge, and *T*, total
+*V*, total consumption through its fourth valuation visit, and *T*, total
 package consumption. A limit of *V* minus 1 SHALL return incomplete
 `stage_limit_exceeded`/`work-budget-exceeded` at the inner `repeat`, without
 an outer progress refusal. A limit of *V* SHALL pass that valuation and
-return the incomplete result at the next later package work charge, located
-at that later charged value rather than the inner `repeat`;
-*T* SHALL admit. Independently, `a or b` SHALL charge exactly its all-false
+return the incomplete result at the next later package visit, located
+at that later visited value rather than the inner `repeat`;
+*T* SHALL admit. Independently, `a or b` SHALL visit exactly its all-false
 valuation before the progress refusal. Repeat the maximum-zero control with a
 limit denying its first valuation and require the incomplete result before
 its progress refusal. Compare a standalone `repeat` with 30 listed guard
@@ -1916,7 +1916,7 @@ is located at the object that lacks it. Malformed JSON and non-canonical
 bytes carry no pointer. Every refusal code is unchanged. Each
 `unknown_contract_version` refusal carries the exact string read, including
 the empty one. Each one-over limit other than the byte limit names the value
-whose charge failed, and that pointer resolves; the byte limit names none.
+whose visit was refused, and that pointer resolves; the byte limit names none.
 
 ## Flat wire and no depth limit (FR-038-AC-114 through FR-038-AC-118)
 
@@ -2143,7 +2143,7 @@ results.
    multiplicity on one relationship, then restore the role, and compare
    FR-154's earlier-row refusal. Point at a declaration independently refused
    for identity or kind and confirm its own refusal survives in either node
-   order. Measure the cumulative work threshold through the successful selection
+   order. Measure the visit threshold through the successful selection
    stage, keeping other limits sufficient. One below that threshold returns
    `incomplete` at the selection row with no partial admitted package; the
    threshold pays the stage, not necessarily the later complete read. Separately
@@ -2217,10 +2217,10 @@ results.
    verify receiver wins; then repair successive defects to observe direction,
    multiplicity and result comparison in order. Measure the total work of a
    successful complete relationship-end read; the exact measured total admits
-   and one less returns `incomplete` at the first unpayable charge in the
+   and one less returns `incomplete` at the first refused visit in the
    existing stage order without a partial package. Operation validation is
-   charged before later graph-body reference edges, so a final argument-edge
-   charge may report `/semantic_graph/nodes/<n>/body/arguments/0/target`;
+   visited before later graph-body reference edges, so a final argument-edge
+   visit may report `/semantic_graph/nodes/<n>/body/arguments/0/target`;
    do not force this total-reader oracle to the selection row. Separately
    retain step 4's selection-stage-minus-one selection-row oracle. These are
    acceptance procedures to execute in the code
@@ -2270,7 +2270,7 @@ results.
     `{0,3}` not unique, then `{2,3}`, and read `filament.op.model.reaches` over
     two `Reference<Order>` operands with the source role and then the inverse
     role: every case admits with the same node shape as the single-valued case
-    (Reference operands, Boolean `result_type`, no multiplicity or charge
+    (Reference operands, Boolean `result_type`, no multiplicity or visit
     member). Repeat with a `PriorityOrder` subtype as operand 1: it admits;
     with an unrelated operand 1: `ill_typed`/`operator-ineligible` at
     arguments1. Patch the end to `{0,unbounded}`, then to `{0,3}` ordered:
@@ -2293,7 +2293,7 @@ results.
     compares operand 1 with the receiver endpoint type, not the destination
     type, so a well-formed other-type end still refuses at member.name; a
     single-defect package is unchanged. These are static reader procedures;
-    reachability charges are not asserted here.
+    reachability visits are not asserted here.
 
 Expected: each success and refusal above satisfies FR-038-AC-165 through
 FR-038-AC-173 and FR-038-AC-252 through FR-038-AC-257. Compare typed code, cause and pointer, and the calling graph-node
@@ -2362,12 +2362,12 @@ No public reader/dispatch/driver metadata observation is allocated.
 5. Audit every private `SelectionRefusal` constructor and declaration-to-selection
    conversion. Exercise pre-declaration missing bytes, content mismatch and wrong
    selection identity; require metadata absence and original code/cause/member.
-   Combine declaration defects with earlier table/member-path defects and bounded
-   work exhaustion; assert the same first refusal or distinct Limit/InexactNumber
-   result and no partial package. For the exact-budget clause of AC-192, charge
-   the retained identity and origin independently from fixed authored records
-   (source and generated origins) and require success at exactly that budget and
-   the existing work-limit result, with no partial package, at one less; likewise
+   Combine declaration defects with earlier table/member-path defects and a refused
+   visit limit; assert the same first refusal or distinct Limit/InexactNumber
+   result and no partial package. For the exact-limit clause of AC-192, reserve
+   the retained identity and origin storage independently from fixed authored records
+   (source and generated origins) and require success at exactly that storage bound and
+   `Stop::Physical(WorkspaceLimit)`, with no partial package and every lease released, at one less; likewise
    require a selected document to succeed at its measured work and return the
    work-limit result at one less. For the inexact-number control, author bytes
    with an origin integer above 2^53 and a declaration defect, then supply them
@@ -2469,13 +2469,13 @@ type in the graph, and require the unedited document to admit.
 ## Structural type forwarding work (FR-038-AC-224)
 
 PLANNED/UNRUN (IR-490). Use a private operation-stage probe with an isolated
-meter to resolve a chain containing both `alias` and non-population
+visit counter to resolve a chain containing both `alias` and non-population
 `bounded_domain` nodes. Measure the before/after counter for a chain with N
-distinct forwarding nodes: the first resolution consumes N units, the same
-head and each resolved suffix consume zero more in the same application's
-validation, and a second application consumes N again. The terminal node is
-uncharged. At exactly N units the first resolution succeeds; at N-1 it returns
-the typed Work failure at the forwarding node where the charge fails. Include
+distinct forwarding nodes: the first resolution counts N visits, the same
+head and each resolved suffix count zero more in the same application's
+validation, and a second application counts N again. The terminal node is
+not counted. At exactly N visits the first resolution succeeds; at N-1 it returns
+the typed Work failure at the forwarding node where the visit is refused. Include
 a chain with an absent next node and a forwarding cycle to verify resolution
 failure remains distinct from budget exhaustion. Do not count the separate
 `text_profile` pin or leaf-node visits in this isolated measurement.
@@ -2484,16 +2484,16 @@ At the operation stage, reuse the 300-field/300-alias shared-chain case of
 AC-44. Under a nonbinding limit, measure total work W for the ordinary
 missing-leaf decision. The same decision holds at W; W-1 returns typed Work.
 This missing-leaf case ends after the count pass; measure its structural
-forwarding charges for that pass only. Separately supply every derived leaf
+forwarding visits for that pass only. Separately supply every derived leaf
 with its selected law in an otherwise identical record. Require this lawful-leaf
 case to reach the second leaf pass and admit. Under a nonbinding limit measure
 its total work L and per-pass structural-forwarding counters: the first pass
-charges one unit per distinct forwarding node and the second adds zero for
-already resolved nodes. It still charges each pass's leaf visits and the
+visits each distinct forwarding node once and the second adds zero for
+already resolved nodes. It still counts each pass's leaf visits and the
 existing `text_profile` pin independently. Admission holds at L; L-1 returns
 typed Work. Preserve the pin
-control by verifying that the first lookup of each pin-chain node charges one
-unit and repeated pin lookups in the same walk charge zero; measure its
+control by verifying that the first lookup of each pin-chain node counts one
+visit and repeated pin lookups in the same walk count zero; measure its
 exact/one-less boundary independently of the structural-resolution counter. Build otherwise valid applications
 that reach structural resolution through `union_arms`, `inner:0`,
 `result_inner`, and a leaf edge. Give each its measured exact remaining budget
@@ -2973,8 +2973,8 @@ Exercise the FR-482 positive schedulable/response forms, all ordered body
 checks and the published adverse bodies, including policy-specific task-set
 premises and the EDF equal-priority positive control. Combine defects to prove
 wire/graph/aggregate, carrier declaration, occurrence, duplicate, order,
-coverage and body precedence. Measure the existing validation budget charge;
-the exact positive budget admits, one less refuses at the first uncharged row
+coverage and body precedence. Measure the existing validation visit count;
+the exact positive limit admits, one less refuses at the first unvisited row
 without any admitted or partial claim view. The empty no-claim case omits the
 index and exposes an empty iterator. Confirm that the public read borrows the
 retained graph body and takes no timed-model, release-binding or successor
@@ -3246,7 +3246,7 @@ vectors `TW-29` to `TW-34` of `model-tuple-union-vectors.json` are replayed by
 `published_model_tuple_union_wire_cases_match_reader_refusals`; the repeated
 entry, missing root entry, precedence and relation-node cases are in
 `model_declaration_occurrence_stage_five_orders_and_locates_each_defect`; the
-two-model root table and the exact work and storage charges are unit tests in
+two-model root table and the exact visit and storage-lease checks are unit tests in
 `v2/model_occurrence.rs`. The stage 4 edge existence pass (QSL-2644, `v2/edge_existence.rs`)
 runs before it: `a_dangling_edge_is_refused_before_a_model_declaration_occurrence_defect`
 replays a dangling `semantic_type` beside a stage 5 defect. Stage 4 is also the
@@ -3254,7 +3254,7 @@ stage that refuses a `dependencies` entry that names no node and that a body
 reference lists: the stage 1 comparison does not resolve targets, so with the
 dependency loop disabled the listed absent population, record and set type
 tests (`reaches_population`, `recursive_leaves`) reach the operation stage and
-fail. Its charge (one plus the entries read), the `semantic_type`-before-
+fail. Its visit count (one plus the entries read), the `semantic_type`-before-
 `dependencies` and node order, the tag set and the nominal-scalar exemption are
 unit tests in `v2/edge_existence.rs`. The exemption is per FSpec FR-322 stage 4
 (FSpec PR #772, FR-038-AC-582).

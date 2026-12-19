@@ -9,8 +9,8 @@ use super::native_join_budget::NativeJoinBudget;
 use super::operation_catalog::{CatalogReadError, OperationCatalogEntry};
 use super::{CheckedArtifactRef, LawRole, OperationModeKind};
 use filament_canonical::Node;
-use serde::Deserialize;
 use serde::de::{Deserializer, MapAccess, Visitor};
+use serde::Deserialize;
 use std::borrow::Borrow;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -303,7 +303,7 @@ impl<'d> CatalogDecoder<'_, 'd> {
         }
     }
     fn reserve(&mut self, bytes: usize) -> CatalogResultOf<'d, ()> {
-        if self.budget.charge_read_storage(bytes as u128) {
+        if self.budget.reserve_read(bytes as u128) {
             Ok(())
         } else {
             Err(CatalogDecodeError::Denied)
@@ -654,6 +654,7 @@ pub(super) fn read_catalog_budgeted(
         form: "operation_catalog",
     };
     budget.set_active_locus(Some(locus));
+    let before = budget.read_allocation_mark();
     let document = match filament_canonical::read_with_reservation(
         bytes.as_bytes(),
         u64::MAX,
@@ -663,8 +664,15 @@ pub(super) fn read_catalog_budgeted(
         Err(filament_canonical::ReadError::ReservationDenied { .. }) => {
             return Err(CatalogStop::Budget(budgeted_read::denial(budget)));
         }
+        Err(filament_canonical::ReadError::Allocation { requested }) => {
+            return Err(CatalogStop::Budget(read_charge::allocation_failed(
+                requested,
+            )));
+        }
         Err(error) => return Err(catalog_error(budget, &error)),
     };
+    let document_bytes = filament_exact::length_amount(document.retained_bytes());
+    budget.release_read_scratch(before.saturating_add(document_bytes));
     let (decoded, path) = {
         let mut reader = CatalogDecoder {
             budget,
@@ -686,10 +694,12 @@ pub(super) fn read_catalog_budgeted(
             ));
         }
     };
-    if !budget.charge_read_storage(read_charge::arc_block_bytes::<OperationCatalog>() as u128) {
+    if !budget.reserve_read(read_charge::arc_block_bytes::<OperationCatalog>() as u128) {
         return Err(CatalogStop::Budget(budgeted_read::denial(budget)));
     }
     let catalog = super::operation_catalog::CatalogRef(Arc::new(index_catalog(wire)));
+    drop(document);
+    budget.release_read_allocation(document_bytes);
     budget.set_active_locus(None);
     Ok(catalog)
 }
@@ -715,7 +725,7 @@ fn catalog_error_at(
     let mut path_size = Count(0);
     let _ = write!(message_size, "{error}");
     let _ = write!(path_size, "{path}");
-    if !budget.charge_read_storage(message_size.0.saturating_add(path_size.0) as u128) {
+    if !budget.reserve_read(message_size.0.saturating_add(path_size.0) as u128) {
         return CatalogStop::Budget(super::budgeted_read::denial(budget));
     }
     let mut message = String::with_capacity(message_size.0);
@@ -815,72 +825,84 @@ mod tests {
         assert!(failure.path.contains("constraints"));
     }
 
-    /// Every catalog read owns its tables and reserves all measured storage,
-    /// including the retained shared catalog, before making its requests.
+    /// Every catalog read owns its tables and reserves live storage, including
+    /// the retained shared catalog, before making its requests: the catalog
+    /// holds live storage until its owner drops, a bound below the need stops
+    /// with the typed storage stop, and a denied request allocates nothing.
     #[trace("TC-472", "FR-038-AC-511", "FR-038-AC-515")]
     #[test]
-    fn owned_catalog_allocates_exactly_its_admitted_storage() {
-        fn measure(limit: u64) -> (bool, u64, NativeJoinBudget) {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+    fn owned_catalog_holds_live_storage_and_stops_below_its_need() {
+        use crate::checked_package::common::storage_probe::{
+            is_storage_failure, smallest_unstopped,
+        };
+        fn measure(
+            limit: u64,
+        ) -> (
+            Result<super::super::operation_catalog::CatalogRef, CatalogStop>,
+            u64,
+            NativeJoinBudget,
+        ) {
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let allocations = allocation_counter::measure(|| {
                 result = Some(super::super::operation_catalog::read_catalog_budgeted(
                     &mut budget,
                 ));
             });
-            let admitted = result.expect("catalog was read").is_ok();
-            (admitted, allocations.bytes_total, budget)
+            (
+                result.expect("catalog was read"),
+                allocations.bytes_total,
+                budget,
+            )
         }
-        let (admitted, allocated, unlimited) = measure(u64::MAX);
-        assert!(admitted, "the published catalog is valid");
-        let required = unlimited.read_storage_consumed();
-        assert!(required > 0);
-        assert_eq!(allocated, required, "every catalog allocation is charged");
-        let (admitted, allocated, exact) = measure(required);
-        assert!(admitted, "exact catalog allowance admits");
-        assert_eq!(allocated, exact.read_storage_consumed());
-        let (admitted, allocated, short) = measure(required - 1);
+        let stopped = |limit| {
+            matches!(measure(limit).0, Err(CatalogStop::Budget(ref failure))
+                if is_storage_failure(failure))
+        };
+        let (result, _, unlimited) = measure(u64::MAX);
+        assert!(result.is_ok(), "the published catalog is valid");
         assert!(
-            !admitted,
-            "one below the retained catalog allocation denies"
+            unlimited.storage().live() > 0,
+            "the retained catalog holds live storage"
         );
-        assert_eq!(allocated, short.read_storage_consumed());
+        let storage = unlimited.storage().clone();
+        drop(result);
+        drop(unlimited);
+        assert_eq!(storage.live(), 0, "the catalog's storage is released");
+        let needed = smallest_unstopped(stopped);
+        assert!(needed > 0);
+        let (result, _, _) = measure(needed);
+        assert!(result.is_ok(), "the smallest sufficient bound admits");
+        let (result, _, short) = measure(needed - 1);
+        assert!(
+            matches!(&result, Err(CatalogStop::Budget(failure)) if is_storage_failure(failure)),
+            "one below the catalog's need stops with the storage bound"
+        );
         assert_eq!(
-            short.first_unpaid_locus().map(|locus| locus.form),
+            short.denial_locus().map(|locus| locus.form),
             Some("operation_catalog")
         );
-        let (admitted, allocated, zero) = measure(0);
-        assert!(!admitted);
+        let storage = short.storage().clone();
+        drop(result);
+        drop(short);
+        assert_eq!(storage.live(), 0);
+        let (result, allocated, zero) = measure(0);
+        assert!(matches!(&result, Err(CatalogStop::Budget(_))));
         assert_eq!(allocated, 0, "a denied catalog request allocates nothing");
-        assert_eq!(zero.read_storage_consumed(), 0);
-        // Visit request boundaries rather than rerunning every byte allowance.
-        let mut allowance = 0;
-        while allowance < required {
-            let (admitted, allocated, denied) = measure(allowance);
-            assert!(!admitted);
-            assert_eq!(
-                allocated,
-                denied.read_storage_consumed(),
-                "catalog allowance {allowance}: a denied request allocates nothing"
-            );
-            let asked = u64::try_from(
-                denied
-                    .first_unpaid_read_storage()
-                    .expect("first denied request"),
-            )
-            .expect("bounded catalog request");
-            let next = denied.read_storage_consumed().saturating_add(asked);
-            assert!(next > allowance, "catalog request boundary advances");
-            allowance = next;
+        assert_eq!(zero.storage().live(), 0);
+        // Every bound below the need stops.
+        for limit in (0..needed).step_by(usize::try_from(needed / 64 + 1).unwrap_or(1)) {
+            assert!(stopped(limit), "catalog bound {limit}");
         }
-        assert_eq!(allowance, required);
     }
 
-    /// An unreadable catalog retains its earlier charges and pays for its
-    /// diagnostic without allocating a temporary schema-error message.
+    /// An unreadable catalog reserves its diagnostic from the caller's live
+    /// storage without allocating a temporary schema-error message: the
+    /// diagnostic is returned at the smallest sufficient bound, and one byte
+    /// below stops with the storage bound.
     #[trace("TC-472", "FR-038-AC-511", "FR-038-AC-515")]
     #[test]
-    fn unreadable_catalog_allocations_are_charged_to_the_caller() {
+    fn unreadable_catalog_diagnostics_reserve_the_callers_live_storage() {
         let original: serde_json::Value =
             serde_json::from_str(super::super::operation_catalog::CATALOG_BYTES)
                 .expect("catalog fixture");
@@ -958,52 +980,48 @@ mod tests {
             ));
         }
         for (bytes, expected_path) in cases {
-            let measure = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-                let mut unavailable = None;
-                let allocations = allocation_counter::measure(|| {
-                    if let Err(CatalogStop::Unavailable(error)) =
-                        read_catalog_budgeted(&bytes, &mut budget)
-                    {
-                        unavailable = Some(error);
-                    }
-                });
-                (unavailable, allocations.bytes_total, budget)
+            use crate::checked_package::common::storage_probe::{
+                is_storage_failure, smallest_unstopped,
             };
-            let (unavailable, allocated, unlimited) = measure(u64::MAX);
+            let measure = |limit| {
+                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+                let outcome = read_catalog_budgeted(&bytes, &mut budget);
+                (outcome, budget)
+            };
+            let (outcome, unlimited) = measure(u64::MAX);
+            let Err(CatalogStop::Unavailable(error)) = outcome else {
+                panic!("the corrupted catalog is unavailable");
+            };
+            assert_eq!(error.path(), expected_path.as_str());
             assert!(
-                unavailable.is_some(),
-                "the corrupted catalog is unavailable"
+                unlimited.storage().live() > 0,
+                "earlier requests and the diagnostic hold live storage"
+            );
+            let storage = unlimited.storage().clone();
+            drop(unlimited);
+            assert_eq!(storage.live(), 0);
+            let needed = smallest_unstopped(|limit| {
+                matches!(measure(limit).0, Err(CatalogStop::Budget(ref failure))
+                    if is_storage_failure(failure))
+            });
+            assert!(needed > 0, "the diagnostic reserves storage");
+            let (outcome, _) = measure(needed);
+            assert!(
+                matches!(outcome, Err(CatalogStop::Unavailable(_))),
+                "the smallest sufficient bound returns the catalog error"
+            );
+            let (outcome, short) = measure(needed - 1);
+            assert!(
+                matches!(&outcome, Err(CatalogStop::Budget(failure)) if is_storage_failure(failure)),
+                "one byte below returns the storage stop"
             );
             assert_eq!(
-                unavailable.as_ref().map(|error| error.path()),
-                Some(expected_path.as_str())
-            );
-            let charged = unlimited.read_storage_consumed();
-            assert_eq!(
-                allocated, charged,
-                "every catalog error allocation is charged"
-            );
-            assert!(
-                charged > 0,
-                "earlier requests and diagnostic remain charged"
-            );
-            let (unavailable, allocated, exact) = measure(charged);
-            assert!(
-                unavailable.is_some(),
-                "the exact diagnostic allowance returns the catalog error"
-            );
-            assert_eq!(allocated, exact.read_storage_consumed());
-            let (unavailable, allocated, short) = measure(charged - 1);
-            assert!(
-                unavailable.is_none(),
-                "one byte below the diagnostic allowance returns the budget denial"
-            );
-            assert_eq!(allocated, short.read_storage_consumed());
-            assert_eq!(
-                short.first_unpaid_locus().map(|locus| locus.form),
+                short.denial_locus().map(|locus| locus.form),
                 Some("operation_catalog")
             );
+            let storage = short.storage().clone();
+            drop(short);
+            assert_eq!(storage.live(), 0);
         }
     }
 

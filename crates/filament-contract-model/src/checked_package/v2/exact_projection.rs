@@ -4,25 +4,22 @@
 use super::extension::integer_range_bounds;
 use super::model_members::DeclarationForm;
 use super::model_members::{CollectionKind as CheckedCollectionKind, MemberType};
-use super::native_join_budget::{
-    NativeJoinBudget, NativeJoinCharge, NativeJoinChargeKind, NativeJoinDeniedCharge,
-};
+use super::native_join_budget::NativeJoinBudget;
 use super::native_join_storage as storage;
 use super::structural::{
     reference_type_target_typed, typed_aggregate, typed_binding, typed_reference,
 };
 use super::{
-    BoundedDomainForm, CheckedLiteralValue, CheckedNodeId, CheckedNodeKind, CheckedNodeOwner,
-    CheckedPackageV2, CheckedTerm, CompositeTypeForm, ModelForm, ScalarTypeForm, ValueForm,
+    BoundedDomainForm, CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2,
+    CheckedTerm, CompositeTypeForm, LiteralKind, ModelForm, ScalarTypeForm, ValueForm,
 };
 use filament_exact::{
     CardinalityBound, CarriedQuantityType, CollectionKind, CollectionType, EffectiveId, EnumShape,
     FieldDeclaration, FloatType, IeeeWidth, Integer, IntegerInterval, MapType, MemberId,
-    MemberOwner, NodeKey, Presence, QuantityCarrier, RationalDomain, TextProfile, TextType,
-    UnionMember, UnitId, ValueType, VariantId,
+    MemberOwner, NodeKey, Presence, QuantityCarrier, RationalDomain, StorageBox, TextProfile,
+    TextType, UnionMember, UnitId, ValueType, VariantId,
 };
 use ix_trace_rs::implements;
-use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 mod complete_witness;
@@ -342,7 +339,7 @@ pub struct SelectedUnionMemberRow {
     /// Final-emission IR payload type nodes in declared position order.
     pub payload_nodes: Vec<CheckedNodeId>,
     /// Payload types in declared position order.
-    pub payload: Vec<ValueType>,
+    pub payload: Arc<[ValueType]>,
     /// The clock entries of the payload positions, by ordinal in the declared
     /// payload; `payload_nodes` and `payload` hold the data positions only.
     pub clock_payload: Vec<SelectedUnionClockPayloadRow>,
@@ -372,7 +369,7 @@ impl SelectedUnionMemberRow {
         Self {
             member,
             payload_nodes,
-            payload,
+            payload: payload.into(),
             clock_payload: Vec::new(),
         }
     }
@@ -415,7 +412,7 @@ pub struct SelectedSourceRecordMemberRow {
     pub type_node: Option<CheckedNodeId>,
     /// FSL-issued Exact value type after presence handling; `None` exactly
     /// for a clock entry, which no Exact projection reads.
-    pub value_type: Option<ValueType>,
+    pub value_type: Option<Arc<ValueType>>,
     /// The FSpec FR-789 rendering of a clock entry's type; `None` for a data
     /// entry.
     pub member_type: Option<Box<str>>,
@@ -453,7 +450,7 @@ pub struct SelectedTuplePositionRow {
     pub type_node: Option<CheckedNodeId>,
     /// FSL-issued opaque Exact type of this position; `None` exactly for a
     /// clock position.
-    pub value_type: Option<ValueType>,
+    pub value_type: Option<Arc<ValueType>>,
     /// The FSpec FR-789 rendering of a clock position's type; `None` for a
     /// data position.
     pub member_type: Option<Box<str>>,
@@ -496,7 +493,7 @@ pub struct SelectedSourceCollectionRow {
     /// The base node's element type, or its value type for a map.
     pub element_node: CheckedNodeId,
     /// The checker's complete Exact collection type.
-    pub value_type: ValueType,
+    pub value_type: Arc<ValueType>,
 }
 
 impl SelectedSourceUnionRow {
@@ -522,10 +519,14 @@ impl SelectedSourceUnionRow {
     }
 }
 
-fn source_union_row_matches(package: &CheckedPackageV2, row: &SelectedSourceUnionRow) -> bool {
+fn source_union_row_matches(
+    package: &CheckedPackageV2,
+    row: &SelectedSourceUnionRow,
+    budget: &NativeJoinBudget,
+) -> Result<bool, ExactTypeProjectionError> {
     let id = &row.structural_node;
     let Some(node) = package.node(id) else {
-        return false;
+        return Ok(false);
     };
     let selected_source = package.lock().sources.iter().any(|source| {
         source.authority == row.source_authority && source.identity == row.source_identity
@@ -540,7 +541,12 @@ fn source_union_row_matches(package: &CheckedPackageV2, row: &SelectedSourceUnio
         .as_ref()
         .is_some_and(|declaration| declaration.qualified_name == row.qualified_declaration);
     let admitted_members = package.term(id).and_then(typed_aggregate);
-    package.node_kind(id) == Some(CheckedNodeKind::CompositeType(CompositeTypeForm::Union))
+    for member in &row.members {
+        if !clock_payload_holds(member, budget)? {
+            return Ok(false);
+        }
+    }
+    Ok(package.node_kind(id) == Some(CheckedNodeKind::CompositeType(CompositeTypeForm::Union))
         && selected_source
         && matching_owner
         && matching_declaration
@@ -554,7 +560,6 @@ fn source_union_row_matches(package: &CheckedPackageV2, row: &SelectedSourceUnio
                             return false;
                         };
                     name.as_ref() == supplied.member.identifier()
-                        && clock_payload_holds(supplied)
                         && typed_aggregate(value).is_some_and(|payload| {
                             payload.len() == supplied.payload.len()
                                 && payload.len() == supplied.payload_nodes.len()
@@ -568,7 +573,7 @@ fn source_union_row_matches(package: &CheckedPackageV2, row: &SelectedSourceUnio
                             && supplied.member.variant().owner() == &row.settled_key
                         && supplied.member.variant().case() == name.as_ref()
                     })
-        })
+        }))
 }
 
 // The unmetered matcher is also used by the read-only projection. Its native
@@ -618,29 +623,20 @@ fn charge_source_union_text(
         }
         if let Some(declaration) = &node.declaration {
             for segment in &declaration.qualified_name {
-                charge_native_work(
-                    budget,
-                    id,
-                    id,
-                    "source_union_declaration",
-                    segment.len() as u128,
-                )?;
+                check_native_text(budget, segment)?;
+                charge_native_work(budget, id, id, "source_union_declaration", 1)?;
             }
             for segment in &row.qualified_declaration {
-                charge_native_work(
-                    budget,
-                    id,
-                    id,
-                    "source_union_declaration",
-                    segment.len() as u128,
-                )?;
+                check_native_text(budget, segment)?;
+                charge_native_work(budget, id, id, "source_union_declaration", 1)?;
             }
         }
     }
     if let Some(members) = package.term(id).and_then(typed_aggregate) {
         for member in members {
             if let CheckedTerm::Binding { name, .. } = member {
-                charge_native_work(budget, id, id, "source_union_member", name.len() as u128)?;
+                check_native_text(budget, name)?;
+                charge_native_work(budget, id, id, "source_union_member", 1)?;
             }
         }
         for member in &row.members {
@@ -651,20 +647,8 @@ fn charge_source_union_text(
                 "source_union_payload",
                 member.payload_nodes.len() as u128,
             )?;
-            charge_native_work(
-                budget,
-                id,
-                id,
-                "source_union_member",
-                member.member.identifier().len() as u128,
-            )?;
-            charge_native_work(
-                budget,
-                id,
-                id,
-                "source_union_member",
-                member.member.variant().case().len() as u128,
-            )?;
+            check_native_text(budget, member.member.identifier())?;
+            check_native_text(budget, member.member.variant().case())?;
         }
     }
     Ok(())
@@ -701,19 +685,37 @@ fn clock_entry_terminal(rendering: Option<&str>) -> bool {
 /// The payload ordinals of a union member's clock entries are unique and
 /// within the declared payload, which is its data positions and its clock
 /// positions together (FR-367 "Member entries").
-fn clock_payload_holds(member: &SelectedUnionMemberRow) -> bool {
+fn clock_payload_holds(
+    member: &SelectedUnionMemberRow,
+    budget: &NativeJoinBudget,
+) -> Result<bool, ExactTypeProjectionError> {
     let total = member.payload_nodes.len() + member.clock_payload.len();
-    let mut seen = BTreeSet::new();
-    member.clock_payload.iter().all(|entry| {
-        clock_entry_terminal(Some(&entry.member_type))
-            && usize::try_from(entry.ordinal).is_ok_and(|ordinal| ordinal < total)
-            && seen.insert(entry.ordinal)
-    })
+    let mut seen = storage::LeasedVec::with_capacity(budget.storage(), member.clock_payload.len())
+        .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+    for entry in &member.clock_payload {
+        budget
+            .bounds()
+            .poll()
+            .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+        if !clock_entry_terminal(Some(&entry.member_type))
+            || !usize::try_from(entry.ordinal).is_ok_and(|ordinal| ordinal < total)
+            || !seen
+                .insert_unique(entry.ordinal)
+                .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
-fn source_record_row_matches(package: &CheckedPackageV2, row: &SelectedSourceRecordRow) -> bool {
+fn source_record_row_matches(
+    package: &CheckedPackageV2,
+    row: &SelectedSourceRecordRow,
+    budget: &NativeJoinBudget,
+) -> Result<bool, ExactTypeProjectionError> {
     let Some(node) = package.node(&row.structural_node) else {
-        return false;
+        return Ok(false);
     };
     let selected_source = package.lock().sources.iter().any(|source| {
         source.authority == row.source_authority && source.identity == row.source_identity
@@ -728,10 +730,27 @@ fn source_record_row_matches(package: &CheckedPackageV2, row: &SelectedSourceRec
         .as_ref()
         .is_some_and(|declaration| declaration.qualified_name == row.qualified_declaration);
     let Some(bindings) = package.term(&row.structural_node).and_then(typed_aggregate) else {
-        return false;
+        return Ok(false);
     };
-    let mut original_names = BTreeSet::new();
-    package.node_kind(&row.structural_node)
+    let mut original_names = storage::LeasedVec::with_capacity(budget.storage(), row.members.len())
+        .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+    for member in row
+        .members
+        .iter()
+        .filter(|member| member.type_node.is_some())
+    {
+        budget
+            .bounds()
+            .poll()
+            .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+        if !original_names
+            .insert_unique(member.original_member_identity.as_ref())
+            .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(package.node_kind(&row.structural_node)
         == Some(CheckedNodeKind::CompositeType(CompositeTypeForm::Record))
         && selected_source
         && matching_owner
@@ -772,7 +791,6 @@ fn source_record_row_matches(package: &CheckedPackageV2, row: &SelectedSourceRec
                     return false;
                 };
                 if supplied.original_member_identity.is_empty()
-                    || !original_names.insert(supplied.original_member_identity.as_ref())
                     || name.as_ref() != supplied.admitted_name.as_ref()
                 {
                     return false;
@@ -796,7 +814,7 @@ fn source_record_row_matches(package: &CheckedPackageV2, row: &SelectedSourceRec
                 supplied.type_node.as_ref() == Some(target)
                     && package.node(target).is_some()
                     && optional == (supplied.presence == Presence::Optional)
-            })
+            }))
 }
 
 fn source_tuple_row_matches(package: &CheckedPackageV2, row: &SelectedSourceTupleRow) -> bool {
@@ -911,7 +929,7 @@ fn source_enum_error(
     requested: &CheckedNodeId,
     at: &CheckedNodeId,
     code: ExactTypeProjectionErrorCode,
-    work: &mut impl WorkMeter,
+    work: &mut NativeJoinBudget,
 ) -> ExactTypeProjectionError {
     exact_diagnostic(
         work,
@@ -926,30 +944,23 @@ fn validate_source_enum_row(
     package: &CheckedPackageV2,
     row: &SelectedSourceEnumRow,
     requested: &CheckedNodeId,
-    work: &mut impl WorkMeter,
-    limit: u64,
+    work: &mut NativeJoinBudget,
 ) -> Result<(), ExactTypeProjectionError> {
     let declaration = &row.declaration;
     let id = &declaration.structural_node;
-    charge_work(requested, id, "source_enum_row", work, limit)?;
+    charge_work(requested, id, "source_enum_row", work)?;
     let node = package
         .node(id)
         .ok_or_else(|| selected_declaration_error_budgeted(package, id, requested, work))?;
     let mut selected_source = false;
     for source in &package.lock().sources {
-        charge_work(requested, id, "selected_source", work, limit)?;
+        charge_work(requested, id, "selected_source", work)?;
         selected_source |= source.authority == declaration.source_authority
             && source.identity == declaration.source_identity;
     }
     for segment in &declaration.qualified_declaration {
-        charge_work_amount(
-            requested,
-            id,
-            "enum_declaration",
-            work,
-            limit,
-            u64::try_from(segment.len()).unwrap_or(u64::MAX),
-        )?;
+        check_native_text(work, segment)?;
+        charge_work(requested, id, "enum_declaration", work)?;
     }
     let matching_owner = matches!(&node.owner,
         Some(CheckedNodeOwner::Source { authority, identity })
@@ -986,21 +997,17 @@ fn validate_source_enum_row(
         ));
     }
     let mut variants = declaration.shape.variants();
-    charge_meter_storage(requested, id, "enum_uniqueness_sets", work, 3)?;
-    let mut seen_nodes = BTreeSet::new();
-    let mut seen_keys = BTreeSet::new();
-    let mut seen_variants = BTreeSet::new();
+    let mut seen_nodes = storage::LeasedVec::with_capacity(work.storage(), row.members.len())
+        .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
+    let mut seen_keys = storage::LeasedVec::with_capacity(work.storage(), row.members.len())
+        .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
+    let mut seen_variants = storage::LeasedVec::with_capacity(work.storage(), row.members.len())
+        .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
     for (case, member) in cases.iter().zip(&row.members) {
         let at = &member.structural_node;
-        charge_work(requested, at, "enum_case", work, limit)?;
-        charge_work_amount(
-            requested,
-            at,
-            "enum_case_identity",
-            work,
-            limit,
-            u64::try_from(case.len().saturating_add(member.case.len())).unwrap_or(u64::MAX),
-        )?;
+        charge_work(requested, at, "enum_case", work)?;
+        check_native_text(work, case)?;
+        check_native_text(work, &member.case)?;
         let Some(variant) = variants.next() else {
             return Err(source_enum_error(
                 requested,
@@ -1023,9 +1030,9 @@ fn validate_source_enum_row(
                 work,
             ));
         }
-        if seen_nodes.contains(at)
-            || seen_keys.contains(&member.member_key)
-            || seen_variants.contains(&member.variant)
+        if seen_nodes.contains(&at)
+            || seen_keys.contains(&&member.member_key)
+            || seen_variants.contains(&&member.variant)
             || member.member_key == declaration.node_key
         {
             return Err(source_enum_error(
@@ -1035,20 +1042,27 @@ fn validate_source_enum_row(
                 work,
             ));
         }
-        charge_meter_storage(requested, at, "enum_uniqueness_entries", work, 3)?;
-        seen_nodes.insert(at);
-        seen_keys.insert(&member.member_key);
-        seen_variants.insert(&member.variant);
+        seen_nodes
+            .insert_unique(at)
+            .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
+        seen_keys
+            .insert_unique(&member.member_key)
+            .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
+        seen_variants
+            .insert_unique(&member.variant)
+            .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
         let member_node = package
             .node(at)
             .ok_or_else(|| selected_declaration_error_budgeted(package, at, requested, work))?;
-        let literal = member_node.body.literal_read();
+        let literal_matches = matches!(
+            &member_node.body,
+            CheckedTerm::Literal { type_id, value_kind: LiteralKind::Enum, value }
+                if type_id == id && value.as_str() == Some(case)
+        );
         if package.node_kind(at) != Some(CheckedNodeKind::Value(ValueForm::EnumValue))
             || member_node.semantic_type != *id
             || member_node.occurrences.is_empty()
-            || literal.is_none_or(|literal| {
-                literal.type_id != id || literal.value != CheckedLiteralValue::Enum(case)
-            })
+            || !literal_matches
         {
             return Err(source_enum_error(
                 requested,
@@ -1060,16 +1074,7 @@ fn validate_source_enum_row(
         // Enum-value nodes are owner-free. Admission requires one source-map
         // entry per occurrence; its regions identify the selected raw source.
         for occurrence in &member_node.occurrences {
-            charge_work(requested, at, "enum_case_occurrence", work, limit)?;
-            // The lookup key owns a node-id copy. The role and ordinal are
-            // fixed-shape, but their tuple slots are retained for the lookup.
-            charge_meter_storage(
-                requested,
-                at,
-                "enum_case_source_index_key",
-                work,
-                storage::node(at).saturating_add(2),
-            )?;
+            charge_work(requested, at, "enum_case_occurrence", work)?;
             let source_entry = package
                 .source_position(at, &occurrence.role, occurrence.ordinal)
                 .and_then(|position| package.source_map().get(position));
@@ -1082,7 +1087,7 @@ fn validate_source_enum_row(
                 ));
             };
             for region in &source_entry.regions {
-                charge_work(requested, at, "enum_case_source", work, limit)?;
+                charge_work(requested, at, "enum_case_source", work)?;
                 if region.source.authority != declaration.source_authority
                     || region.source.identity != declaration.source_identity
                 {
@@ -1111,7 +1116,7 @@ fn source_collection_error(
     requested: &CheckedNodeId,
     at: &CheckedNodeId,
     code: ExactTypeProjectionErrorCode,
-    work: &mut impl WorkMeter,
+    work: &mut NativeJoinBudget,
 ) -> ExactTypeProjectionError {
     exact_diagnostic(
         work,
@@ -1144,7 +1149,7 @@ pub(super) fn source_map_key_matches(
     };
     typed_binding(key, "key").and_then(typed_reference) == Some(key_node)
         && typed_binding(value, "value").and_then(typed_reference) == Some(&row.element_node)
-        && matches!(&row.value_type, ValueType::Map(map)
+        && matches!(row.value_type.as_ref(), ValueType::Map(map)
             if map_key_type(package.node_kind(key_node)).as_ref() == Some(map.key()))
 }
 
@@ -1169,20 +1174,13 @@ fn validate_source_collection_row(
     row: &SelectedSourceCollectionRow,
     requested: &CheckedNodeId,
     work: &mut NativeJoinBudget,
-    limit: u64,
 ) -> Result<(), ExactTypeProjectionError> {
     let id = &row.structural_node;
-    charge_work(requested, id, "source_collection_row", work, limit)?;
+    charge_work(requested, id, "source_collection_row", work)?;
     let node = package
         .node(id)
         .ok_or_else(|| selected_declaration_error_budgeted(package, id, requested, work))?;
-    charge_work(
-        requested,
-        &row.base_node,
-        "source_collection_base",
-        work,
-        limit,
-    )?;
+    charge_work(requested, &row.base_node, "source_collection_base", work)?;
     let base = package.node(&row.base_node).ok_or_else(|| {
         selected_declaration_error_budgeted(package, &row.base_node, requested, work)
     })?;
@@ -1238,14 +1236,8 @@ fn validate_source_collection_row(
                     work,
                 )
             })?;
-        charge_work_amount(
-            requested,
-            id,
-            "source_collection_bounds",
-            work,
-            limit,
-            u64::try_from(lower.len().saturating_add(upper.len())).unwrap_or(u64::MAX),
-        )?;
+        check_native_text(work, lower)?;
+        check_native_text(work, upper)?;
         let lower = lower.parse::<u64>().map_err(|_| {
             source_collection_error(
                 requested,
@@ -1307,7 +1299,7 @@ fn validate_source_collection_row(
             work,
         ));
     }
-    let shape_matches = match (&row.value_type, kind, form) {
+    let shape_matches = match (row.value_type.as_ref(), kind, form) {
         (ValueType::Collection(collection), Some(kind), _) => {
             row.key_node.is_none()
                 && reference_type_target_typed(base).as_ref() == Some(&row.element_node)
@@ -1341,17 +1333,45 @@ fn validate_source_collection_row(
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SelectedExactIdentities {
     binding: Option<super::AdmissionBinding>,
-    declarations: Arc<BTreeMap<CheckedNodeId, SelectedExactDeclarationRow>>,
-    fields: Arc<Vec<SelectedExactFieldRow>>,
-    admitted_tuples: Arc<BTreeMap<CheckedNodeId, Arc<SelectedTupleDeclarationRow>>>,
-    admitted_source_units: Arc<BTreeMap<CheckedNodeId, Arc<SelectedSourceUnitRow>>>,
-    source_unions: Arc<BTreeMap<CheckedNodeId, Arc<SelectedSourceUnionRow>>>,
-    source_records: Arc<BTreeMap<CheckedNodeId, Arc<SelectedSourceRecordRow>>>,
-    source_tuples: Arc<BTreeMap<CheckedNodeId, Arc<SelectedSourceTupleRow>>>,
-    source_enums: Arc<BTreeMap<CheckedNodeId, Arc<SelectedSourceEnumRow>>>,
-    source_collections: Arc<BTreeMap<CheckedNodeId, Arc<SelectedSourceCollectionRow>>>,
-    model_enum_shapes: Arc<BTreeMap<CheckedNodeId, super::SelectedModelEnumShapeRow>>,
-    model_unions: Arc<BTreeMap<CheckedNodeId, Arc<model_union::SelectedModelUnionRow>>>,
+    declarations: DeclarationRows,
+    fields: storage::RetainedRows<SelectedExactFieldRow>,
+    admitted_tuples: storage::IdentityRows<SelectedTupleDeclarationRow>,
+    admitted_source_units: storage::IdentityRows<SelectedSourceUnitRow>,
+    source_unions: storage::IdentityRows<SelectedSourceUnionRow>,
+    source_records: storage::IdentityRows<SelectedSourceRecordRow>,
+    source_tuples: storage::IdentityRows<SelectedSourceTupleRow>,
+    source_enums: storage::IdentityRows<SelectedSourceEnumRow>,
+    source_collections: storage::IdentityRows<SelectedSourceCollectionRow>,
+    model_enum_shapes: storage::IdentityRows<super::SelectedModelEnumShapeRow>,
+    model_unions: storage::IdentityRows<model_union::SelectedModelUnionRow>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct DeclarationRows(storage::RetainedRows<SelectedExactDeclarationRow>);
+
+impl DeclarationRows {
+    fn keys(&self) -> impl Iterator<Item = &CheckedNodeId> {
+        self.0.iter().map(|row| &row.structural_node)
+    }
+
+    fn get(&self, node: &CheckedNodeId) -> Option<&SelectedExactDeclarationRow> {
+        self.0
+            .binary_search_by(|row| row.structural_node.cmp(node))
+            .ok()
+            .map(|index| &self.0[index])
+    }
+
+    fn contains_key(&self, node: &CheckedNodeId) -> bool {
+        self.get(node).is_some()
+    }
+
+    fn values(&self) -> impl Iterator<Item = &SelectedExactDeclarationRow> {
+        self.0.iter()
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&CheckedNodeId, &SelectedExactDeclarationRow)> {
+        self.0.iter().map(|row| (&row.structural_node, row))
+    }
 }
 
 impl SelectedExactIdentities {
@@ -1366,7 +1386,7 @@ impl SelectedExactIdentities {
         rows: super::SelectedModelEnumRows<'_>,
         budget: &mut NativeJoinBudget,
     ) -> Result<Self, ExactTypeProjectionError> {
-        let before = budget.begin();
+        budget.begin();
         let previous_locus = budget.active_locus();
         let result = (|| {
             if let Some(first) = package.resolved_graph().nodes.first() {
@@ -1377,14 +1397,13 @@ impl SelectedExactIdentities {
                 super::model_enum_witness::join_shapes_runtime(package, rows, required, budget)
                     .map_err(|error| match error {
                         super::model_enum_witness::RuntimeEnumError::Native(_) => {
-                            let denied = budget
-                                .first_unpaid()
-                                .expect("native enum refusal records its unpaid charge");
-                            ExactTypeProjectionError::compact_native(
-                                budget,
-                                denied.kind,
-                                denied.amount,
-                            )
+                            if let Some(stop) = budget.read_stop() {
+                                return ExactTypeProjectionError::stopped(budget, stop.clone());
+                            }
+                            ExactTypeProjectionError::exhausted_work()
+                        }
+                        super::model_enum_witness::RuntimeEnumError::Stopped(stop) => {
+                            ExactTypeProjectionError::stopped(budget, stop)
                         }
                         super::model_enum_witness::RuntimeEnumError::Semantic(error) => {
                             use super::SelectedModelEnumErrorCode as Code;
@@ -1401,12 +1420,20 @@ impl SelectedExactIdentities {
                                     ExactTypeProjectionErrorCode::ConflictingIdentityWitness
                                 }
                                 Code::WorkLimit => ExactTypeProjectionErrorCode::ExhaustedWork,
+                                Code::Stopped => ExactTypeProjectionErrorCode::Stopped,
                             };
+                            if let Some(stop) = error.stop {
+                                return ExactTypeProjectionError::stopped(budget, stop);
+                            }
+                            let node = error
+                                .node
+                                .as_deref()
+                                .expect("semantic enum refusal has its admitted locus");
                             exact_diagnostic(
                                 budget,
                                 code,
-                                &error.node,
-                                Some(&error.node),
+                                node,
+                                Some(node),
                                 ExactDiagnosticForm::Literal("selected_model_enum"),
                             )
                         }
@@ -1416,10 +1443,6 @@ impl SelectedExactIdentities {
             Ok(selected)
         })();
         budget.set_active_locus(previous_locus);
-        match &result {
-            Ok(_) => budget.finish(before),
-            Err(_) => budget.abort(),
-        }
         result
     }
 
@@ -1429,23 +1452,11 @@ impl SelectedExactIdentities {
         rows: &[super::SelectedModelEnumShapeRow],
         budget: &mut NativeJoinBudget,
     ) -> Result<Self, ExactTypeProjectionError> {
-        if let Some(first) = rows.first() {
-            budget.set_active_locus(Some(super::NativeJoinLocus {
-                source: super::NativeJoinLocusSource::Package,
-                form: "model_enum_shape_index_storage",
-            }));
-            charge_native_storage(
-                budget,
-                &first.structural_node,
-                &first.structural_node,
-                "model_enum_shape_index",
-                2,
-            )?;
-        } else {
+        if rows.is_empty() {
             // The existing empty map already represents an empty enum selection.
             return Ok(self);
         }
-        let mut shapes = BTreeMap::new();
+        let mut shapes = storage::IdentityRows::default().edit(budget)?;
         for (index, row) in rows.iter().enumerate() {
             let node = &row.structural_node;
             budget.set_active_locus(Some(super::NativeJoinLocus {
@@ -1456,22 +1467,10 @@ impl SelectedExactIdentities {
             for segment in &node.path {
                 charge_native_work(budget, node, node, "model_enum_shape_index", 1)?;
                 if let super::CheckedNodePathSegment::Name(name) = segment {
-                    charge_native_work(
-                        budget,
-                        node,
-                        node,
-                        "model_enum_shape_index",
-                        name.len() as u128,
-                    )?;
+                    check_native_text(budget, name)?;
                 }
             }
-            charge_native_work(
-                budget,
-                node,
-                node,
-                "model_enum_shape_index",
-                node.package.len() as u128,
-            )?;
+            check_native_text(budget, &node.package)?;
             storage::preflight_enum_shape(&row.shape, budget, node)?;
             if let Some(previous) = self.model_enum_shapes.get(node) {
                 charge_native_work(budget, node, node, "model_enum_rejoin", 1)?;
@@ -1489,18 +1488,12 @@ impl SelectedExactIdentities {
             for case in &row.cases {
                 self.check_handle(&case.member_key, node, Some(&case.structural_node), budget)?;
             }
-            charge_native_storage(
-                budget,
-                node,
-                node,
-                "model_enum_shape_index",
-                storage::node(node)
-                    .saturating_add(storage::model_enum_shape(row))
-                    .saturating_add(1),
-            )?;
-            shapes.insert(node.clone(), row.clone());
+            let (row, lease) = storage::RowCopy::new(budget.storage())
+                .and_then(|copy| copy.model_enum(row))
+                .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+            shapes.insert_leased(row, lease, budget)?;
         }
-        self.model_enum_shapes = Arc::new(shapes);
+        self.model_enum_shapes = shapes.publish(budget)?;
         Ok(self)
     }
 
@@ -1520,37 +1513,14 @@ impl SelectedExactIdentities {
         package: &CheckedPackageV2,
         budget: &mut NativeJoinBudget,
         first: &CheckedNodeId,
-    ) -> Result<(Self, NativeJoinCharge), ExactTypeProjectionError> {
-        let before = budget.begin();
+    ) -> Result<Self, ExactTypeProjectionError> {
+        budget.begin();
         self.check_binding(package, budget, first)?;
-        charge_native_storage(
-            budget,
-            first,
-            first,
-            "selected_identity_handles",
-            storage::selected_clone(),
-        )?;
         let mut selected = self.clone();
         if selected.binding.is_none() {
             selected.binding = package.admission_binding.clone();
         }
-        Ok((selected, before))
-    }
-
-    fn finish_source_join(
-        result: Result<Self, ExactTypeProjectionError>,
-        budget: &mut NativeJoinBudget,
-        before: NativeJoinCharge,
-    ) -> Result<Self, ExactTypeProjectionError> {
-        if result.is_ok() {
-            budget.finish(before);
-        } else {
-            budget.abort();
-        }
-        result.map_err(|mut error| {
-            error.work = budget.consumed().work;
-            error
-        })
+        Ok(selected)
     }
 
     fn empty_source_join(
@@ -1558,7 +1528,7 @@ impl SelectedExactIdentities {
         package: &CheckedPackageV2,
         budget: &mut NativeJoinBudget,
     ) -> Result<Self, ExactTypeProjectionError> {
-        let before = budget.begin();
+        budget.begin();
         if let Some(first) = package
             .resolved_graph()
             .nodes
@@ -1566,19 +1536,11 @@ impl SelectedExactIdentities {
             .map(|node| &node.node_id)
         {
             self.check_binding(package, budget, first)?;
-            charge_native_storage(
-                budget,
-                first,
-                first,
-                "selected_identity_handles",
-                storage::selected_clone(),
-            )?;
         }
         let mut selected = self.clone();
         if selected.binding.is_none() {
             selected.binding = package.admission_binding.clone();
         }
-        budget.finish(before);
         Ok(selected)
     }
 
@@ -1594,13 +1556,34 @@ impl SelectedExactIdentities {
         fields: impl IntoIterator<Item = SelectedExactFieldRow>,
         budget: &mut NativeJoinBudget,
     ) -> Result<Self, ExactTypeProjectionError> {
-        let before = budget.begin();
+        Self::admit_stage_rows(
+            package,
+            declarations.into_iter().map(|row| (row, None)),
+            fields.into_iter().map(|row| (row, None)),
+            budget,
+        )
+    }
+
+    /// Internal acquisition of rows whose owned storage was admitted during
+    /// copying. Their backing leases move into the published selection.
+    pub(super) fn admit_stage_rows(
+        package: &CheckedPackageV2,
+        declarations: impl IntoIterator<
+            Item = (
+                SelectedExactDeclarationRow,
+                Option<filament_exact::StorageLease>,
+            ),
+        >,
+        fields: impl IntoIterator<Item = (SelectedExactFieldRow, Option<filament_exact::StorageLease>)>,
+        budget: &mut NativeJoinBudget,
+    ) -> Result<Self, ExactTypeProjectionError> {
+        budget.begin();
         let mut declarations = declarations.into_iter().peekable();
         let mut fields = fields.into_iter().peekable();
         let first = declarations
             .peek()
-            .map(|row| &row.structural_node)
-            .or_else(|| fields.peek().map(|row| &row.record_node))
+            .map(|(row, _)| &row.structural_node)
+            .or_else(|| fields.peek().map(|(row, _)| &row.record_node))
             .or_else(|| {
                 package
                     .resolved_graph()
@@ -1610,28 +1593,29 @@ impl SelectedExactIdentities {
             });
         if let Some(first) = first {
             complete_witness::check_package_binding(None, package, budget, first)?;
-            charge_native_storage(
-                budget,
-                first,
-                first,
-                "stage_selection",
-                storage::stage_selection(),
-            )?;
         }
-        let result = (|| {
+        (|| {
             let mut selected = Self::empty();
             selected.binding = package.admission_binding.clone();
-            let mut owners: BTreeSet<(Box<str>, SelectedExactDeclarationForm, Box<str>)> =
-                BTreeSet::new();
-            let mut node_identities = BTreeSet::new();
-            let mut object_identities = BTreeSet::new();
-            for row in declarations {
+            let mut retained_declarations =
+                storage::LeasedVec::<SelectedExactDeclarationRow>::with_capacity(
+                    budget.storage(),
+                    0,
+                )
+                .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+            let mut node_identities =
+                storage::LeasedVec::<NodeKey>::with_capacity(budget.storage(), 0)
+                    .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+            let mut object_identities =
+                storage::LeasedVec::<EffectiveId>::with_capacity(budget.storage(), 0)
+                    .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+            for (row, retained_storage) in declarations {
                 let node = &row.structural_node;
                 charge_native_work(budget, node, node, "stage_declaration", 1)?;
                 let Some((document, original, form)) =
                     admitted_selected_declaration_native(package, node, budget)?
                 else {
-                    return Err(selected_declaration_error(package, node));
+                    return Err(selected_declaration_error(package, node, budget));
                 };
                 charge_native_text_pair(
                     budget,
@@ -1655,45 +1639,49 @@ impl SelectedExactIdentities {
                     return Err(witness_error(
                         node,
                         ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
+                        budget,
                     ));
                 }
                 let unique_exact = match &row.exact_identity {
                     SelectedExactIdentity::Record(key)
                     | SelectedExactIdentity::Union(key)
                     | SelectedExactIdentity::DeclaredUnit(UnitId::Declared(key)) => {
-                        !node_identities.contains(key)
+                        node_identities.binary_search(key).is_err()
                     }
                     SelectedExactIdentity::Object(effective) => {
-                        !object_identities.contains(effective)
+                        object_identities.binary_search(effective).is_err()
                     }
                     SelectedExactIdentity::DeclaredUnit(UnitId::Compound(_)) => false,
                 };
                 charge_native_work(budget, node, node, "stage_uniqueness", 3)?;
                 let mut owner_exists = false;
-                for (document, form, original) in &owners {
+                for prior in &retained_declarations {
                     charge_native_work(budget, node, node, "stage_owner", 1)?;
                     charge_native_text_pair(
                         budget,
                         node,
                         "stage_owner",
-                        document,
+                        &prior.selected_document,
                         &row.selected_document,
                     )?;
                     charge_native_text_pair(
                         budget,
                         node,
                         "stage_owner",
-                        original,
+                        &prior.original_identity,
                         &row.original_identity,
                     )?;
-                    owner_exists |= document.as_ref() == row.selected_document.as_ref()
-                        && *form == row.form
-                        && original.as_ref() == row.original_identity.as_ref();
+                    owner_exists |= prior.selected_document == row.selected_document
+                        && prior.form == row.form
+                        && prior.original_identity == row.original_identity;
                 }
-                if !unique_exact || owner_exists || selected.declarations.contains_key(node) {
+                let position =
+                    retained_declarations.binary_search_by(|prior| prior.structural_node.cmp(node));
+                if !unique_exact || owner_exists || position.is_ok() {
                     return Err(witness_error(
                         node,
                         ExactTypeProjectionErrorCode::ConflictingIdentityWitness,
+                        budget,
                     ));
                 }
                 match &row.exact_identity {
@@ -1705,41 +1693,57 @@ impl SelectedExactIdentities {
                     }
                     SelectedExactIdentity::Record(_) | SelectedExactIdentity::Union(_) => {}
                 }
-                let units = storage::stage_declaration(&row)
-                    .saturating_add(storage::node(node))
-                    .saturating_add(storage::stage_owner_key(&row))
-                    .saturating_add(match &row.exact_identity {
-                        SelectedExactIdentity::Object(id) => storage::effective_identity(id),
-                        _ => 1,
-                    })
-                    .saturating_add(3);
-                charge_native_storage(budget, node, node, "stage_declaration", units)?;
+                let storage_lease = match retained_storage {
+                    Some(lease) => lease,
+                    None => budget
+                        .storage()
+                        .reserve(storage::declaration_owned_bytes(&row))
+                        .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?,
+                };
                 match &row.exact_identity {
                     SelectedExactIdentity::Record(key)
                     | SelectedExactIdentity::Union(key)
                     | SelectedExactIdentity::DeclaredUnit(UnitId::Declared(key)) => {
-                        node_identities.insert(key.clone());
+                        let index = node_identities
+                            .binary_search(key)
+                            .expect_err("checked unique identity");
+                        node_identities
+                            .insert(index, key.clone())
+                            .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
                     }
                     SelectedExactIdentity::Object(effective) => {
-                        object_identities.insert(effective.clone());
+                        let index = object_identities
+                            .binary_search(effective)
+                            .expect_err("checked unique identity");
+                        object_identities
+                            .insert(index, effective.clone())
+                            .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
                     }
                     SelectedExactIdentity::DeclaredUnit(UnitId::Compound(_)) => {}
                 }
-                owners.insert((
-                    row.selected_document.clone(),
-                    row.form,
-                    row.original_identity.clone(),
-                ));
-                Arc::make_mut(&mut selected.declarations).insert(node.clone(), row);
+                retained_declarations
+                    .insert(position.expect_err("checked unique node"), row)
+                    .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+                retained_declarations.retain_payload(storage_lease);
             }
-            let mut seen_fields: BTreeSet<(CheckedNodeId, Box<str>)> = BTreeSet::new();
-            let mut seen_members = BTreeSet::new();
-            for row in fields {
+            drop(node_identities);
+            drop(object_identities);
+            selected.declarations = DeclarationRows(storage::RetainedRows::publish(
+                retained_declarations,
+                budget,
+            )?);
+            let mut retained_fields =
+                storage::LeasedVec::<SelectedExactFieldRow>::with_capacity(budget.storage(), 0)
+                    .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+            let mut seen_members =
+                storage::LeasedVec::<MemberId>::with_capacity(budget.storage(), 0)
+                    .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+            for (row, retained_storage) in fields {
                 let node = &row.record_node;
                 charge_native_work(budget, node, node, "stage_field", 1)?;
                 let Some((document, original, form)) = package.models.selected_declaration(node)
                 else {
-                    return Err(selected_declaration_error(package, node));
+                    return Err(selected_declaration_error(package, node, budget));
                 };
                 charge_native_text_pair(
                     budget,
@@ -1777,64 +1781,74 @@ impl SelectedExactIdentities {
                     return Err(witness_error(
                         node,
                         ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
+                        budget,
                     ));
                 }
                 let Some(declaration) = selected.declarations.get(node) else {
                     return Err(witness_error(
                         node,
                         ExactTypeProjectionErrorCode::UnavailableIdentityWitness,
+                        budget,
                     ));
                 };
                 let SelectedExactIdentity::Record(record_key) = &declaration.exact_identity else {
                     return Err(witness_error(
                         node,
                         ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
+                        budget,
                     ));
                 };
                 if !matches!(row.member_id.owner(), MemberOwner::Node(key) if key == record_key) {
                     return Err(witness_error(
                         node,
                         ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
+                        budget,
                     ));
                 }
                 charge_native_work(budget, node, node, "stage_field_uniqueness", 2)?;
                 let mut field_exists = false;
-                for (prior_node, prior_field) in &seen_fields {
+                for prior in &retained_fields {
                     charge_native_work(budget, node, node, "stage_field_prior", 1)?;
                     charge_native_text_pair(
                         budget,
                         node,
                         "stage_field_prior",
-                        prior_field,
+                        &prior.field_original_identity,
                         &row.field_original_identity,
                     )?;
-                    field_exists |= prior_node == node
-                        && prior_field.as_ref() == row.field_original_identity.as_ref();
+                    field_exists |= prior.record_node == *node
+                        && prior.field_original_identity == row.field_original_identity;
                 }
-                if field_exists || seen_members.contains(&row.member_id) {
+                let member_position = seen_members.binary_search(&row.member_id);
+                if field_exists || member_position.is_ok() {
                     return Err(witness_error(
                         node,
                         ExactTypeProjectionErrorCode::ConflictingIdentityWitness,
+                        budget,
                     ));
                 }
-                let units = storage::stage_field(&row)
-                    .saturating_add(storage::stage_field_key(&row))
-                    .saturating_add(storage::member_identity(&row.member_id))
-                    .saturating_add(3);
-                charge_native_storage(budget, node, node, "stage_field", units)?;
-                seen_fields.insert((node.clone(), row.field_original_identity.clone()));
-                seen_members.insert(row.member_id.clone());
-                Arc::make_mut(&mut selected.fields).push(row);
+                let storage_lease = match retained_storage {
+                    Some(lease) => lease,
+                    None => budget
+                        .storage()
+                        .reserve(storage::field_owned_bytes(&row))
+                        .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?,
+                };
+                seen_members
+                    .insert(
+                        member_position.expect_err("checked unique member"),
+                        row.member_id.clone(),
+                    )
+                    .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+                retained_fields
+                    .push(row)
+                    .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+                retained_fields.retain_payload(storage_lease);
             }
+            drop(seen_members);
+            selected.fields = storage::RetainedRows::publish(retained_fields, budget)?;
             Ok(selected)
-        })();
-        if result.is_ok() {
-            budget.finish(before);
-        }
-        result.map_err(|mut error| {
-            error.work = budget.consumed().work;
-            error
-        })
+        })()
     }
 
     /// The validated declaration rows, keyed by structural node identity.
@@ -1858,23 +1872,34 @@ impl SelectedExactIdentities {
         rows: impl IntoIterator<Item = SelectedSourceUnionRow>,
         budget: &mut NativeJoinBudget,
     ) -> Result<Self, ExactTypeProjectionError> {
+        self.with_source_union_claims(
+            package,
+            rows.into_iter().map(storage::RowClaim::Owned),
+            budget,
+        )
+    }
+
+    pub(super) fn with_source_union_claims<'r>(
+        &self,
+        package: &CheckedPackageV2,
+        rows: impl IntoIterator<Item = storage::RowClaim<'r, SelectedSourceUnionRow>>,
+        budget: &mut NativeJoinBudget,
+    ) -> Result<Self, ExactTypeProjectionError> {
         let mut rows = rows.into_iter().peekable();
         let Some(first) = rows.peek().map(|row| &row.structural_node) else {
             return self.empty_source_join(package, budget);
         };
-        let (mut selected, before) = self.begin_source_join(package, budget, first)?;
-        charge_native_storage(
-            budget,
-            first,
-            first,
-            "source_join_first_node",
-            storage::node(first),
-        )?;
-        let first = first.clone();
-        let result = (|| {
-            charge_native_storage(budget, &first, &first, "union_uniqueness_sets", 2)?;
-            let mut handles = BTreeSet::new();
-            let mut settled_keys = BTreeSet::new();
+        let mut selected = self.begin_source_join(package, budget, first)?;
+        let first = storage::Leased::new(
+            storage::copy_node(first, budget.storage())
+                .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?,
+        );
+        (|| {
+            let mut edited = selected.source_unions.edit(budget)?;
+            let mut handles = storage::LeasedVec::with_capacity(budget.storage(), 0)
+                .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+            let mut settled_keys = storage::LeasedVec::with_capacity(budget.storage(), 0)
+                .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
             for declaration in selected.declarations.values() {
                 charge_native_work(
                     budget,
@@ -1890,17 +1915,12 @@ impl SelectedExactIdentities {
                     _ => None,
                 };
                 if let Some(key) = key.filter(|key| !handles.contains(*key)) {
-                    charge_native_storage(
-                        budget,
-                        &first,
-                        &declaration.structural_node,
-                        "union_prior_handle",
-                        2,
-                    )?;
-                    handles.insert(key.clone());
+                    handles
+                        .insert_unique(key.clone())
+                        .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
                 }
             }
-            for row in selected.source_unions.values() {
+            for row in edited.values() {
                 charge_native_work(
                     budget,
                     &first,
@@ -1909,24 +1929,14 @@ impl SelectedExactIdentities {
                     1,
                 )?;
                 if !settled_keys.contains(&row.settled_key) {
-                    charge_native_storage(
-                        budget,
-                        &first,
-                        &row.structural_node,
-                        "union_prior_settled",
-                        2,
-                    )?;
-                    settled_keys.insert(row.settled_key.clone());
+                    settled_keys
+                        .insert_unique(row.settled_key.clone())
+                        .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
                 }
                 if !handles.contains(&row.type_handle) {
-                    charge_native_storage(
-                        budget,
-                        &first,
-                        &row.structural_node,
-                        "union_prior_handle",
-                        2,
-                    )?;
-                    handles.insert(row.type_handle.clone());
+                    handles
+                        .insert_unique(row.type_handle.clone())
+                        .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
                 }
             }
             for (id, key) in selected
@@ -1948,8 +1958,9 @@ impl SelectedExactIdentities {
             {
                 charge_native_work(budget, &first, id, "union_prior_handle", 1)?;
                 if !handles.contains(key) {
-                    charge_native_storage(budget, &first, id, "union_prior_handle", 2)?;
-                    handles.insert(key.clone());
+                    handles
+                        .insert_unique(key.clone())
+                        .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
                 }
             }
             for row in rows {
@@ -1970,65 +1981,51 @@ impl SelectedExactIdentities {
                     .unwrap_or(u128::MAX),
                 )?;
                 if package.node(id).is_none() {
-                    return Err(selected_declaration_error(package, id));
+                    return Err(selected_declaration_error(package, id, budget));
                 }
                 charge_source_union_text(package, &row, budget)?;
-                if !source_union_row_matches(package, &row) {
+                if !source_union_row_matches(package, &row, budget)? {
                     return Err(witness_error(
                         id,
                         ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
+                        budget,
                     ));
                 }
                 selected.check_admitted_handle(&row.type_handle, id, budget)?;
-                if selected.source_unions.contains_key(id)
+                if edited.contains_key(id)
                     || handles.contains(&row.type_handle)
                     || settled_keys.contains(&row.settled_key)
                 {
                     return Err(witness_error(
                         id,
                         ExactTypeProjectionErrorCode::ConflictingIdentityWitness,
+                        budget,
                     ));
                 }
                 for member in &row.members {
-                    for value_type in &member.payload {
+                    for value_type in member.payload.iter() {
                         storage::preflight_value_type(value_type, budget, id)?;
                     }
                 }
-                let row_units = storage::source_union(&row)
-                    .saturating_add(storage::node(id))
-                    .saturating_add(7);
-                charge_native_storage(budget, id, id, "source_union_row", row_units)?;
-                if Arc::strong_count(&selected.source_unions) > 1 {
-                    charge_native_work(
-                        budget,
-                        id,
-                        id,
-                        "source_union_prior_copy",
-                        u128::try_from(selected.source_unions.len()).unwrap_or(u128::MAX),
-                    )?;
-                    charge_native_storage(
-                        budget,
-                        id,
-                        id,
-                        "source_union_prior_copy",
-                        storage::prior_arc_map(&selected.source_unions),
-                    )?;
-                }
-                handles.insert(row.type_handle.clone());
-                settled_keys.insert(row.settled_key.clone());
-                Arc::make_mut(&mut selected.source_unions).insert(id.clone(), Arc::new(row));
+                handles
+                    .insert_unique(row.type_handle.clone())
+                    .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+                settled_keys
+                    .insert_unique(row.settled_key.clone())
+                    .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+                edited.insert_claim(row, budget)?;
             }
+            selected.source_unions = edited.publish(budget)?;
             Ok(selected)
-        })();
-        Self::finish_source_join(result, budget, before)
+        })()
     }
 
     /// Validated source union rows, keyed by the full admitted structural node.
     pub fn source_union_rows(&self) -> impl Iterator<Item = &SelectedSourceUnionRow> {
-        self.source_unions.values().map(Arc::as_ref)
+        self.source_unions.values()
     }
 
-    /// Join complete source-owned record rows to this package under a finite allowance.
+    /// Join complete source-owned record rows to this package under the caller's visit limit.
     ///
     /// The join checks admitted structural facts. It does not authenticate
     /// caller-created opaque Exact keys or member value types as FSL output.
@@ -2038,66 +2035,51 @@ impl SelectedExactIdentities {
         rows: impl IntoIterator<Item = SelectedSourceRecordRow>,
         budget: &mut NativeJoinBudget,
     ) -> Result<Self, ExactTypeProjectionError> {
+        self.with_source_record_claims(
+            package,
+            rows.into_iter().map(storage::RowClaim::Owned),
+            budget,
+        )
+    }
+
+    pub(super) fn with_source_record_claims<'r>(
+        &self,
+        package: &CheckedPackageV2,
+        rows: impl IntoIterator<Item = storage::RowClaim<'r, SelectedSourceRecordRow>>,
+        budget: &mut NativeJoinBudget,
+    ) -> Result<Self, ExactTypeProjectionError> {
         let mut rows = rows.into_iter().peekable();
         let Some(first) = rows.peek().map(|row| &row.structural_node) else {
             return self.empty_source_join(package, budget);
         };
-        let (mut selected, before) = self.begin_source_join(package, budget, first)?;
-        let result = (|| {
-            let work_limit = u64::MAX;
+        let mut selected = self.begin_source_join(package, budget, first)?;
+        (|| {
+            let mut edited = selected.source_records.edit(budget)?;
             for row in rows {
                 let id = &row.structural_node;
-                charge_work(id, id, "source_record_row", budget, work_limit)?;
+                charge_work(id, id, "source_record_row", budget)?;
                 for _ in &package.lock().sources {
-                    charge_work(id, id, "selected_source", budget, work_limit)?;
+                    charge_work(id, id, "selected_source", budget)?;
                 }
                 for segment in &row.qualified_declaration {
-                    charge_work_amount(
-                        id,
-                        id,
-                        "record_declaration",
-                        budget,
-                        work_limit,
-                        u64::try_from(segment.len()).unwrap_or(u64::MAX),
-                    )?;
+                    check_native_text(budget, segment)?;
+                    charge_work(id, id, "record_declaration", budget)?;
                 }
                 for member in &row.members {
                     let member_node = member.type_node.as_ref().unwrap_or(id);
-                    charge_work(id, member_node, "source_record_member", budget, work_limit)?;
-                    charge_work_amount(
-                        id,
-                        member_node,
-                        "source_record_member_identity",
-                        budget,
-                        work_limit,
-                        u64::try_from(
-                            member
-                                .original_member_identity
-                                .len()
-                                .saturating_add(member.admitted_name.len()),
-                        )
-                        .unwrap_or(u64::MAX),
-                    )?;
+                    charge_work(id, member_node, "source_record_member", budget)?;
+                    check_native_text(budget, &member.original_member_identity)?;
+                    check_native_text(budget, &member.admitted_name)?;
                 }
                 if package.node(id).is_none() {
-                    let mut error = selected_declaration_error(package, id);
-                    error.work = budget.consumed().work;
-                    return Err(error);
+                    return Err(selected_declaration_error(package, id, budget));
                 }
-                charge_native_storage(
-                    budget,
-                    id,
-                    id,
-                    "record_unique_names",
-                    u128::try_from(row.members.len())
-                        .unwrap_or(u128::MAX)
-                        .saturating_add(1),
-                )?;
-                if !source_record_row_matches(package, &row) {
-                    let mut error =
-                        witness_error(id, ExactTypeProjectionErrorCode::MismatchedIdentityWitness);
-                    error.work = budget.consumed().work;
-                    return Err(error);
+                if !source_record_row_matches(package, &row, budget)? {
+                    return Err(witness_error(
+                        id,
+                        ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
+                        budget,
+                    ));
                 }
                 let mut conflicting_handle = false;
                 for declaration in selected.declarations.values() {
@@ -2106,7 +2088,6 @@ impl SelectedExactIdentities {
                         &declaration.structural_node,
                         "record_handle_join",
                         budget,
-                        work_limit,
                     )?;
                     conflicting_handle |= matches!(
                         &declaration.exact_identity,
@@ -2117,33 +2098,15 @@ impl SelectedExactIdentities {
                     );
                 }
                 for union in selected.source_unions.values() {
-                    charge_work(
-                        id,
-                        &union.structural_node,
-                        "record_handle_join",
-                        budget,
-                        work_limit,
-                    )?;
+                    charge_work(id, &union.structural_node, "record_handle_join", budget)?;
                     conflicting_handle |= union.type_handle == row.record_key;
                 }
-                for record in selected.source_records.values() {
-                    charge_work(
-                        id,
-                        &record.structural_node,
-                        "record_handle_join",
-                        budget,
-                        work_limit,
-                    )?;
+                for record in edited.values() {
+                    charge_work(id, &record.structural_node, "record_handle_join", budget)?;
                     conflicting_handle |= record.record_key == row.record_key;
                 }
                 for tuple in selected.source_tuples.values() {
-                    charge_work(
-                        id,
-                        &tuple.structural_node,
-                        "record_handle_join",
-                        budget,
-                        work_limit,
-                    )?;
+                    charge_work(id, &tuple.structural_node, "record_handle_join", budget)?;
                     conflicting_handle |= tuple.type_handle == row.record_key;
                 }
                 for source_enum in selected.source_enums.values() {
@@ -2152,55 +2115,35 @@ impl SelectedExactIdentities {
                         &source_enum.declaration.structural_node,
                         "record_handle_join",
                         budget,
-                        work_limit,
                     )?;
                     conflicting_handle |= source_enum.declaration.node_key == row.record_key;
                 }
                 selected.check_admitted_handle(&row.record_key, id, budget)?;
-                if selected.source_records.contains_key(id) || conflicting_handle {
-                    let mut error =
-                        witness_error(id, ExactTypeProjectionErrorCode::ConflictingIdentityWitness);
-                    error.work = budget.consumed().work;
-                    return Err(error);
+                if edited.contains_key(id) || conflicting_handle {
+                    return Err(witness_error(
+                        id,
+                        ExactTypeProjectionErrorCode::ConflictingIdentityWitness,
+                        budget,
+                    ));
                 }
                 for member in &row.members {
                     if let Some(value_type) = &member.value_type {
                         storage::preflight_value_type(value_type, budget, id)?;
                     }
                 }
-                let row_units = storage::source_record(&row)
-                    .saturating_add(storage::node(id))
-                    .saturating_add(3);
-                charge_native_storage(budget, id, id, "source_record_row", row_units)?;
-                if Arc::strong_count(&selected.source_records) > 1 {
-                    charge_native_work(
-                        budget,
-                        id,
-                        id,
-                        "source_record_prior_copy",
-                        u128::try_from(selected.source_records.len()).unwrap_or(u128::MAX),
-                    )?;
-                    charge_native_storage(
-                        budget,
-                        id,
-                        id,
-                        "source_record_prior_copy",
-                        storage::prior_arc_map(&selected.source_records),
-                    )?;
-                }
-                Arc::make_mut(&mut selected.source_records).insert(id.clone(), Arc::new(row));
+                edited.insert_claim(row, budget)?;
             }
+            selected.source_records = edited.publish(budget)?;
             Ok(selected)
-        })();
-        Self::finish_source_join(result, budget, before)
+        })()
     }
 
     /// Validated source record rows, keyed by the final admitted node.
     pub fn source_record_rows(&self) -> impl Iterator<Item = &SelectedSourceRecordRow> {
-        self.source_records.values().map(Arc::as_ref)
+        self.source_records.values()
     }
 
-    /// Join complete source tuple rows under a finite allowance.
+    /// Join complete source tuple rows under the caller's visit limit.
     ///
     /// This checks structural correspondence; opaque Exact values remain FSL
     /// producer claims and are not authenticated by this join.
@@ -2210,28 +2153,35 @@ impl SelectedExactIdentities {
         rows: impl IntoIterator<Item = SelectedSourceTupleRow>,
         budget: &mut NativeJoinBudget,
     ) -> Result<Self, ExactTypeProjectionError> {
+        self.with_source_tuple_claims(
+            package,
+            rows.into_iter().map(storage::RowClaim::Owned),
+            budget,
+        )
+    }
+
+    pub(super) fn with_source_tuple_claims<'r>(
+        &self,
+        package: &CheckedPackageV2,
+        rows: impl IntoIterator<Item = storage::RowClaim<'r, SelectedSourceTupleRow>>,
+        budget: &mut NativeJoinBudget,
+    ) -> Result<Self, ExactTypeProjectionError> {
         let mut rows = rows.into_iter().peekable();
         let Some(first) = rows.peek().map(|row| &row.structural_node) else {
             return self.empty_source_join(package, budget);
         };
-        let (mut selected, before) = self.begin_source_join(package, budget, first)?;
-        let result = (|| {
-            let work_limit = u64::MAX;
+        let mut selected = self.begin_source_join(package, budget, first)?;
+        (|| {
+            let mut edited = selected.source_tuples.edit(budget)?;
             for row in rows {
                 let id = &row.structural_node;
-                charge_work(id, id, "source_tuple_row", budget, work_limit)?;
+                charge_work(id, id, "source_tuple_row", budget)?;
                 for _ in &package.lock().sources {
-                    charge_work(id, id, "selected_source", budget, work_limit)?;
+                    charge_work(id, id, "selected_source", budget)?;
                 }
                 for segment in &row.qualified_declaration {
-                    charge_work_amount(
-                        id,
-                        id,
-                        "tuple_declaration",
-                        budget,
-                        work_limit,
-                        u64::try_from(segment.len()).unwrap_or(u64::MAX),
-                    )?;
+                    check_native_text(budget, segment)?;
+                    charge_work(id, id, "tuple_declaration", budget)?;
                 }
                 for position in &row.positions {
                     charge_work(
@@ -2239,19 +2189,17 @@ impl SelectedExactIdentities {
                         position.type_node.as_ref().unwrap_or(id),
                         "tuple_position",
                         budget,
-                        work_limit,
                     )?;
                 }
                 if package.node(id).is_none() {
-                    let mut error = selected_declaration_error(package, id);
-                    error.work = budget.consumed().work;
-                    return Err(error);
+                    return Err(selected_declaration_error(package, id, budget));
                 }
                 if !source_tuple_row_matches(package, &row) {
-                    let mut error =
-                        witness_error(id, ExactTypeProjectionErrorCode::MismatchedIdentityWitness);
-                    error.work = budget.consumed().work;
-                    return Err(error);
+                    return Err(witness_error(
+                        id,
+                        ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
+                        budget,
+                    ));
                 }
                 let mut conflicting_handle = false;
                 for declaration in selected.declarations.values() {
@@ -2260,7 +2208,6 @@ impl SelectedExactIdentities {
                         &declaration.structural_node,
                         "tuple_handle_join",
                         budget,
-                        work_limit,
                     )?;
                     conflicting_handle |= matches!(&declaration.exact_identity,
                     SelectedExactIdentity::Record(key)
@@ -2269,33 +2216,15 @@ impl SelectedExactIdentities {
                     if key == &row.type_handle);
                 }
                 for union in selected.source_unions.values() {
-                    charge_work(
-                        id,
-                        &union.structural_node,
-                        "tuple_handle_join",
-                        budget,
-                        work_limit,
-                    )?;
+                    charge_work(id, &union.structural_node, "tuple_handle_join", budget)?;
                     conflicting_handle |= union.type_handle == row.type_handle;
                 }
                 for record in selected.source_records.values() {
-                    charge_work(
-                        id,
-                        &record.structural_node,
-                        "tuple_handle_join",
-                        budget,
-                        work_limit,
-                    )?;
+                    charge_work(id, &record.structural_node, "tuple_handle_join", budget)?;
                     conflicting_handle |= record.record_key == row.type_handle;
                 }
-                for tuple in selected.source_tuples.values() {
-                    charge_work(
-                        id,
-                        &tuple.structural_node,
-                        "tuple_handle_join",
-                        budget,
-                        work_limit,
-                    )?;
+                for tuple in edited.values() {
+                    charge_work(id, &tuple.structural_node, "tuple_handle_join", budget)?;
                     conflicting_handle |= tuple.type_handle == row.type_handle;
                 }
                 for source_enum in selected.source_enums.values() {
@@ -2304,52 +2233,32 @@ impl SelectedExactIdentities {
                         &source_enum.declaration.structural_node,
                         "tuple_handle_join",
                         budget,
-                        work_limit,
                     )?;
                     conflicting_handle |= source_enum.declaration.node_key == row.type_handle;
                 }
                 selected.check_admitted_handle(&row.type_handle, id, budget)?;
-                if selected.source_tuples.contains_key(id) || conflicting_handle {
-                    let mut error =
-                        witness_error(id, ExactTypeProjectionErrorCode::ConflictingIdentityWitness);
-                    error.work = budget.consumed().work;
-                    return Err(error);
+                if edited.contains_key(id) || conflicting_handle {
+                    return Err(witness_error(
+                        id,
+                        ExactTypeProjectionErrorCode::ConflictingIdentityWitness,
+                        budget,
+                    ));
                 }
                 for position in &row.positions {
                     if let Some(value_type) = &position.value_type {
                         storage::preflight_value_type(value_type, budget, id)?;
                     }
                 }
-                let row_units = storage::source_tuple(&row)
-                    .saturating_add(storage::node(id))
-                    .saturating_add(3);
-                charge_native_storage(budget, id, id, "source_tuple_row", row_units)?;
-                if Arc::strong_count(&selected.source_tuples) > 1 {
-                    charge_native_work(
-                        budget,
-                        id,
-                        id,
-                        "source_tuple_prior_copy",
-                        u128::try_from(selected.source_tuples.len()).unwrap_or(u128::MAX),
-                    )?;
-                    charge_native_storage(
-                        budget,
-                        id,
-                        id,
-                        "source_tuple_prior_copy",
-                        storage::prior_arc_map(&selected.source_tuples),
-                    )?;
-                }
-                Arc::make_mut(&mut selected.source_tuples).insert(id.clone(), Arc::new(row));
+                edited.insert_claim(row, budget)?;
             }
+            selected.source_tuples = edited.publish(budget)?;
             Ok(selected)
-        })();
-        Self::finish_source_join(result, budget, before)
+        })()
     }
 
     /// Structurally joined source tuple rows, keyed by final admitted node.
     pub fn source_tuple_rows(&self) -> impl Iterator<Item = &SelectedSourceTupleRow> {
-        self.source_tuples.values().map(Arc::as_ref)
+        self.source_tuples.values()
     }
 
     /// Join complete source enum declarations and canonical case rows.
@@ -2361,26 +2270,33 @@ impl SelectedExactIdentities {
         rows: impl IntoIterator<Item = SelectedSourceEnumRow>,
         budget: &mut NativeJoinBudget,
     ) -> Result<Self, ExactTypeProjectionError> {
+        self.with_source_enum_claims(
+            package,
+            rows.into_iter().map(storage::RowClaim::Owned),
+            budget,
+        )
+    }
+
+    pub(super) fn with_source_enum_claims<'r>(
+        &self,
+        package: &CheckedPackageV2,
+        rows: impl IntoIterator<Item = storage::RowClaim<'r, SelectedSourceEnumRow>>,
+        budget: &mut NativeJoinBudget,
+    ) -> Result<Self, ExactTypeProjectionError> {
         let mut rows = rows.into_iter().peekable();
         let Some(first) = rows.peek().map(|row| &row.declaration.structural_node) else {
             return self.empty_source_join(package, budget);
         };
-        let (mut selected, before) = self.begin_source_join(package, budget, first)?;
-        let result = (|| {
-            let work_limit = u64::MAX;
+        let mut selected = self.begin_source_join(package, budget, first)?;
+        (|| {
+            let mut edited = selected.source_enums.edit(budget)?;
             for row in rows {
                 let id = &row.declaration.structural_node;
-                validate_source_enum_row(package, &row, id, budget, work_limit)?;
+                validate_source_enum_row(package, &row, id, budget)?;
                 selected.check_admitted_handle(&row.declaration.node_key, id, budget)?;
-                let mut conflicting = selected.source_enums.contains_key(id);
+                let mut conflicting = edited.contains_key(id);
                 for declaration in selected.declarations.values() {
-                    charge_work(
-                        id,
-                        &declaration.structural_node,
-                        "enum_handle_join",
-                        budget,
-                        work_limit,
-                    )?;
+                    charge_work(id, &declaration.structural_node, "enum_handle_join", budget)?;
                     conflicting |= matches!(&declaration.exact_identity,
                     SelectedExactIdentity::Record(key)
                     | SelectedExactIdentity::Union(key)
@@ -2388,42 +2304,23 @@ impl SelectedExactIdentities {
                     if key == &row.declaration.node_key);
                 }
                 for union in selected.source_unions.values() {
-                    charge_work(
-                        id,
-                        &union.structural_node,
-                        "enum_handle_join",
-                        budget,
-                        work_limit,
-                    )?;
+                    charge_work(id, &union.structural_node, "enum_handle_join", budget)?;
                     conflicting |= union.type_handle == row.declaration.node_key;
                 }
                 for record in selected.source_records.values() {
-                    charge_work(
-                        id,
-                        &record.structural_node,
-                        "enum_handle_join",
-                        budget,
-                        work_limit,
-                    )?;
+                    charge_work(id, &record.structural_node, "enum_handle_join", budget)?;
                     conflicting |= record.record_key == row.declaration.node_key;
                 }
                 for tuple in selected.source_tuples.values() {
-                    charge_work(
-                        id,
-                        &tuple.structural_node,
-                        "enum_handle_join",
-                        budget,
-                        work_limit,
-                    )?;
+                    charge_work(id, &tuple.structural_node, "enum_handle_join", budget)?;
                     conflicting |= tuple.type_handle == row.declaration.node_key;
                 }
-                for existing in selected.source_enums.values() {
+                for existing in edited.values() {
                     charge_work(
                         id,
                         &existing.declaration.structural_node,
                         "enum_handle_join",
                         budget,
-                        work_limit,
                     )?;
                     conflicting |= existing.declaration.node_key == row.declaration.node_key;
                     for prior in &existing.members {
@@ -2432,7 +2329,6 @@ impl SelectedExactIdentities {
                             &prior.structural_node,
                             "enum_member_handle_join",
                             budget,
-                            work_limit,
                         )?;
                         conflicting |= prior.member_key == row.declaration.node_key;
                     }
@@ -2442,7 +2338,6 @@ impl SelectedExactIdentities {
                             &member.structural_node,
                             "enum_member_handle_join",
                             budget,
-                            work_limit,
                         )?;
                         conflicting |= existing.declaration.node_key == member.member_key;
                         for prior in &existing.members {
@@ -2451,59 +2346,32 @@ impl SelectedExactIdentities {
                                 &prior.structural_node,
                                 "enum_member_handle_join",
                                 budget,
-                                work_limit,
                             )?;
                             conflicting |= prior.member_key == member.member_key;
                         }
                     }
                 }
                 if conflicting {
-                    let mut error =
-                        witness_error(id, ExactTypeProjectionErrorCode::ConflictingIdentityWitness);
-                    error.work = budget.consumed().work;
-                    return Err(error);
+                    return Err(witness_error(
+                        id,
+                        ExactTypeProjectionErrorCode::ConflictingIdentityWitness,
+                        budget,
+                    ));
                 }
                 for variant in row.declaration.shape.variants() {
-                    charge_native_work(
-                        budget,
-                        id,
-                        id,
-                        "native_enum_shape_footprint",
-                        u128::try_from(variant.case().len())
-                            .unwrap_or(u128::MAX)
-                            .saturating_add(2),
-                    )?;
+                    check_native_text(budget, variant.case())?;
+                    charge_native_work(budget, id, id, "native_enum_shape_footprint", 2)?;
                 }
-                let row_units = storage::source_enum(&row)
-                    .saturating_add(storage::node(id))
-                    .saturating_add(3);
-                charge_native_storage(budget, id, id, "source_enum_row", row_units)?;
-                if Arc::strong_count(&selected.source_enums) > 1 {
-                    charge_native_work(
-                        budget,
-                        id,
-                        id,
-                        "source_enum_prior_copy",
-                        u128::try_from(selected.source_enums.len()).unwrap_or(u128::MAX),
-                    )?;
-                    charge_native_storage(
-                        budget,
-                        id,
-                        id,
-                        "source_enum_prior_copy",
-                        storage::prior_arc_map(&selected.source_enums),
-                    )?;
-                }
-                Arc::make_mut(&mut selected.source_enums).insert(id.clone(), Arc::new(row));
+                edited.insert_claim(row, budget)?;
             }
+            selected.source_enums = edited.publish(budget)?;
             Ok(selected)
-        })();
-        Self::finish_source_join(result, budget, before)
+        })()
     }
 
     /// Structurally joined source enum rows, keyed by admitted declaration.
     pub fn source_enum_rows(&self) -> impl Iterator<Item = &SelectedSourceEnumRow> {
-        self.source_enums.values().map(Arc::as_ref)
+        self.source_enums.values()
     }
 
     /// Join anonymous collection rows to their final emitted type nodes.
@@ -2526,6 +2394,20 @@ impl SelectedExactIdentities {
         rows: impl IntoIterator<Item = (usize, SelectedSourceCollectionRow)>,
         budget: &mut NativeJoinBudget,
     ) -> Result<Self, ExactTypeProjectionError> {
+        self.with_indexed_source_collection_claims(
+            package,
+            rows.into_iter()
+                .map(|(index, row)| (index, storage::RowClaim::Owned(row))),
+            budget,
+        )
+    }
+
+    pub(super) fn with_indexed_source_collection_claims<'r>(
+        &self,
+        package: &CheckedPackageV2,
+        rows: impl IntoIterator<Item = (usize, storage::RowClaim<'r, SelectedSourceCollectionRow>)>,
+        budget: &mut NativeJoinBudget,
+    ) -> Result<Self, ExactTypeProjectionError> {
         let mut rows = rows.into_iter().peekable();
         let Some((index, first)) = rows
             .peek()
@@ -2537,27 +2419,17 @@ impl SelectedExactIdentities {
             source: super::NativeJoinLocusSource::ReachedRow(index),
             form: "source_collection_join",
         }));
-        let (mut selected, before) = self.begin_source_join(package, budget, first)?;
-        charge_native_storage(
-            budget,
-            first,
-            first,
-            "source_join_first_node",
-            storage::node(first),
-        )?;
-        let first = first.clone();
-        let result = (|| {
-            let work_limit = u64::MAX;
-            charge_native_storage(budget, &first, &first, "source_collection_pending", 1)?;
-            let mut pending = BTreeMap::new();
+        let mut selected = self.begin_source_join(package, budget, first)?;
+        (|| {
+            let mut edited = selected.source_collections.edit(budget)?;
             for (index, row) in rows {
                 budget.set_active_locus(Some(super::NativeJoinLocus {
                     source: super::NativeJoinLocusSource::ReachedRow(index),
                     form: "source_collection_join",
                 }));
                 let id = &row.structural_node;
-                validate_source_collection_row(package, &row, id, budget, work_limit)?;
-                if self.source_collections.contains_key(id) || pending.contains_key(id) {
+                validate_source_collection_row(package, &row, id, budget)?;
+                if edited.contains_key(id) {
                     return Err(source_collection_error(
                         id,
                         id,
@@ -2566,44 +2438,16 @@ impl SelectedExactIdentities {
                     ));
                 }
                 storage::preflight_value_type(&row.value_type, budget, id)?;
-                charge_native_storage(
-                    budget,
-                    id,
-                    id,
-                    "source_collection_row",
-                    storage::source_collection(&row)
-                        .saturating_add(storage::node(id))
-                        .saturating_add(3),
-                )?;
-                pending.insert(id.clone(), Arc::new(row));
+                edited.insert_claim(row, budget)?;
             }
-            if let Some(first_new) = pending.keys().next() {
-                for id in self.source_collections.keys() {
-                    charge_work(
-                        first_new,
-                        id,
-                        "source_collection_prior_row_copy",
-                        budget,
-                        work_limit,
-                    )?;
-                }
-                charge_native_storage(
-                    budget,
-                    first_new,
-                    first_new,
-                    "source_collection_prior_map_copy",
-                    storage::prior_arc_map(&selected.source_collections),
-                )?;
-                Arc::make_mut(&mut selected.source_collections).append(&mut pending);
-            }
+            selected.source_collections = edited.publish(budget)?;
             Ok(selected)
-        })();
-        Self::finish_source_join(result, budget, before)
+        })()
     }
 
     /// Structurally joined collection rows, keyed by final emitted type node.
     pub fn source_collection_rows(&self) -> impl Iterator<Item = &SelectedSourceCollectionRow> {
-        self.source_collections.values().map(Arc::as_ref)
+        self.source_collections.values()
     }
 
     pub(super) fn declaration_identity(
@@ -2629,10 +2473,10 @@ impl SelectedExactIdentities {
 }
 
 /// One effective field of an admitted selected record.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct SelectedRecordFieldView {
-    ir_identity: Box<str>,
-    name: Box<str>,
+    ir_identity: storage::Leased<Box<str>>,
+    name: storage::Leased<Box<str>>,
     member_id: MemberId,
     value_type: ValueType,
     presence: Presence,
@@ -2669,7 +2513,7 @@ impl SelectedRecordFieldView {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SelectedRecordView {
     record_key: NodeKey,
-    fields: Vec<SelectedRecordFieldView>,
+    fields: StorageBox<storage::LeasedVec<SelectedRecordFieldView>>,
 }
 
 impl SelectedRecordView {
@@ -2684,75 +2528,81 @@ impl SelectedRecordView {
     }
 
     /// Complete Exact field declarations for supplied-record checking.
-    pub fn field_declarations(&self) -> Vec<FieldDeclaration> {
-        self.fields
-            .iter()
-            .map(|field| {
-                FieldDeclaration::new(
-                    field.member_id.clone(),
-                    field.name.as_ref(),
-                    field.value_type.clone(),
-                    field.presence,
-                )
-            })
-            .collect()
+    pub fn field_declarations(
+        &self,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<storage::LeasedVec<FieldDeclaration>, filament_exact::Stop> {
+        let mut declarations = storage::LeasedVec::with_capacity(storage, self.fields.len())?;
+        for field in self.fields.iter() {
+            bounds.poll()?;
+            let (name, _copy_storage) = storage::copy_text(field.name(), storage)?;
+            declarations.push(FieldDeclaration::construct(
+                field.member_id.clone(),
+                name.into(),
+                field.value_type.checked_copy(bounds, storage)?,
+                field.presence,
+                bounds,
+                storage,
+            )?)?;
+        }
+        Ok(declarations)
     }
 }
 
 /// One complete Exact value type read from an admitted package.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExactTypeProjection {
-    node: CheckedNodeId,
-    type_node: CheckedNodeId,
+    data: StorageBox<ExactProjectionData>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct ExactProjectionData {
+    node: storage::Leased<CheckedNodeId>,
+    type_node: storage::Leased<CheckedNodeId>,
     value_type: ValueType,
     record_view: Option<SelectedRecordView>,
-    source_record_view: Option<Arc<SelectedSourceRecordRow>>,
-    source_tuple_view: Option<Arc<SelectedSourceTupleRow>>,
-    source_enum_view: Option<Arc<SelectedSourceEnumRow>>,
-    work: u64,
+    source_record_view: Option<StorageBox<storage::Leased<SelectedSourceRecordRow>>>,
+    source_tuple_view: Option<StorageBox<storage::Leased<SelectedSourceTupleRow>>>,
+    source_enum_view: Option<StorageBox<storage::Leased<SelectedSourceEnumRow>>>,
 }
 
 impl ExactTypeProjection {
     /// The requested structural node.
     pub fn node(&self) -> &CheckedNodeId {
-        &self.node
+        &self.data.node
     }
 
     /// The semantic type node resolved from the admitted graph.
     pub fn type_node(&self) -> &CheckedNodeId {
-        &self.type_node
+        &self.data.type_node
     }
 
     /// The complete Exact type.
     pub fn value_type(&self) -> &ValueType {
-        &self.value_type
+        &self.data.value_type
     }
 
     /// The complete selected record view, when this projection is a record.
     pub fn record_view(&self) -> Option<&SelectedRecordView> {
-        self.record_view.as_ref()
+        self.data.record_view.as_ref()
     }
 
     /// Complete structurally joined source record row, when this type is a source record.
     ///
     /// Its opaque key and member types remain FSL producer claims.
     pub fn source_record_view(&self) -> Option<&SelectedSourceRecordRow> {
-        self.source_record_view.as_deref()
+        self.data.source_record_view.as_ref().map(|row| &***row)
     }
 
     /// Complete structurally joined source tuple row, when this type is a source tuple.
     pub fn source_tuple_view(&self) -> Option<&SelectedSourceTupleRow> {
-        self.source_tuple_view.as_deref()
+        self.data.source_tuple_view.as_ref().map(|row| &***row)
     }
 
     /// Complete structurally joined source enum row, including canonical cases.
     pub fn source_enum_view(&self) -> Option<&SelectedSourceEnumRow> {
-        self.source_enum_view.as_deref()
-    }
-
-    /// Work units charged by this complete projection.
-    pub fn work(&self) -> u64 {
-        self.work
+        self.data.source_enum_view.as_ref().map(|row| &***row)
     }
 }
 
@@ -2775,10 +2625,10 @@ pub enum ExactTypeProjectionErrorCode {
     UnresolvedSelectedDeclaration,
     /// The requested type has no faithful Exact representation yet.
     UnsupportedExactType,
-    /// The caller's finite projection work limit was consumed.
+    /// The join stage's discrete visit limit was reached.
     ExhaustedWork,
-    /// The caller's finite native-join storage limit was consumed.
-    ExhaustedStorage,
+    /// Bounded execution stopped before a complete projection.
+    Stopped,
 }
 
 impl ExactTypeProjectionErrorCode {
@@ -2794,7 +2644,7 @@ impl ExactTypeProjectionErrorCode {
             Self::UnresolvedSelectedDeclaration => "unresolved_selected_declaration",
             Self::UnsupportedExactType => "unsupported_exact_type",
             Self::ExhaustedWork => "exhausted_work",
-            Self::ExhaustedStorage => "exhausted_storage",
+            Self::Stopped => "stopped",
         }
     }
 
@@ -2810,7 +2660,7 @@ impl ExactTypeProjectionErrorCode {
             Self::UnresolvedSelectedDeclaration,
             Self::UnsupportedExactType,
             Self::ExhaustedWork,
-            Self::ExhaustedStorage,
+            Self::Stopped,
         ]
     }
 
@@ -2829,51 +2679,35 @@ impl ExactTypeProjectionErrorCode {
 pub struct ExactTypeProjectionError {
     /// Stable refusal category.
     pub code: ExactTypeProjectionErrorCode,
-    /// The structural node the caller requested, absent in compact exhaustion.
-    pub requested: Option<Box<CheckedNodeId>>,
+    /// The structural node the caller requested, absent when the refusal has no admitted locus.
+    pub requested: Option<storage::DiagnosticNode>,
     /// First type node whose projection failed, if it resolved.
-    pub at: Option<Box<CheckedNodeId>>,
-    /// Admitted form at the failure locus, or `unknown_node`; absent in compact exhaustion.
-    pub form: Option<Box<str>>,
-    /// Work successfully charged before the refusal.
-    pub work: u64,
-    /// The denied resource and full attempted amount for a compact refusal.
-    pub denied: Option<NativeJoinDeniedCharge>,
-    /// Original configured limit for the denied resource, including zero.
-    /// Absent for a semantic refusal that did not exhaust a resource.
-    pub configured_bound: Option<u64>,
+    pub at: Option<storage::DiagnosticNode>,
+    /// Admitted form at the failure locus, or `unknown_node`; absent when the refusal has no admitted locus.
+    pub form: Option<storage::DiagnosticText>,
+    /// Original kernel stop, when bounded execution interrupted the projection.
+    pub stop: Option<filament_exact::Stop>,
 }
 
 impl ExactTypeProjectionError {
-    fn compact_native(budget: &NativeJoinBudget, kind: NativeJoinChargeKind, amount: u128) -> Self {
-        let denied = budget
-            .first_unpaid()
-            .unwrap_or(NativeJoinDeniedCharge { kind, amount });
-        Self::compact(
-            denied.kind,
-            denied.amount,
-            budget.consumed().work,
-            budget.configured_bound(denied.kind),
-        )
-    }
-
-    fn compact(
-        kind: NativeJoinChargeKind,
-        amount: u128,
-        work: u64,
-        configured_bound: Option<u64>,
-    ) -> Self {
+    pub(super) fn stopped(_budget: &NativeJoinBudget, stop: filament_exact::Stop) -> Self {
         Self {
-            code: match kind {
-                NativeJoinChargeKind::Work => ExactTypeProjectionErrorCode::ExhaustedWork,
-                NativeJoinChargeKind::Storage => ExactTypeProjectionErrorCode::ExhaustedStorage,
-            },
+            code: ExactTypeProjectionErrorCode::Stopped,
             requested: None,
             at: None,
             form: None,
-            work,
-            denied: Some(NativeJoinDeniedCharge { kind, amount }),
-            configured_bound,
+            stop: Some(stop),
+        }
+    }
+
+    /// The visit limit refused a step that has no admitted locus to report.
+    pub(super) fn exhausted_work() -> Self {
+        Self {
+            code: ExactTypeProjectionErrorCode::ExhaustedWork,
+            requested: None,
+            at: None,
+            form: None,
+            stop: None,
         }
     }
 }
@@ -2884,89 +2718,68 @@ enum ExactDiagnosticForm<'a> {
 }
 
 impl ExactDiagnosticForm<'_> {
-    fn storage(&self) -> u128 {
-        let bytes = match self {
-            Self::Literal(value) => value.len() as u128,
-            Self::Node(tag, form) => (tag.len() as u128)
-                .saturating_add(form.len() as u128)
-                .saturating_add(1),
-        };
-        bytes.saturating_add(1)
-    }
-
-    fn owned(self) -> Box<str> {
+    fn copy(
+        self,
+        budget: &NativeJoinBudget,
+    ) -> Result<storage::DiagnosticText, filament_exact::Stop> {
         match self {
-            Self::Literal(value) => value.into(),
-            Self::Node(tag, form) => format!("{tag}/{form}").into(),
+            Self::Literal(value) => {
+                storage::DiagnosticText::copy(value, budget.bounds(), budget.storage())
+            }
+            Self::Node(tag, form) => {
+                storage::DiagnosticText::pair(tag, form, budget.bounds(), budget.storage())
+            }
         }
     }
 }
 
 fn exact_diagnostic(
-    work: &mut impl WorkMeter,
+    budget: &mut NativeJoinBudget,
     code: ExactTypeProjectionErrorCode,
     requested: &CheckedNodeId,
     at: Option<&CheckedNodeId>,
     form: ExactDiagnosticForm<'_>,
 ) -> ExactTypeProjectionError {
-    if !work.exact_diagnostics() {
-        return ExactTypeProjectionError {
-            code,
-            requested: Some(Box::new(requested.clone())),
-            at: at.map(|id| Box::new(id.clone())),
-            form: Some(form.owned()),
-            work: work.current(),
-            denied: None,
-            configured_bound: None,
+    let admitted = (|| {
+        let requested =
+            storage::DiagnosticNode::copy(requested, budget.bounds(), budget.storage())?;
+        let at = match at {
+            Some(at) if at == &*requested => Some(requested.clone()),
+            Some(at) => Some(storage::DiagnosticNode::copy(
+                at,
+                budget.bounds(),
+                budget.storage(),
+            )?),
+            None => None,
         };
-    }
-    let amount = storage::node(requested)
-        .saturating_add(at.map_or(0, storage::node))
-        .saturating_add(form.storage())
-        .saturating_add(1);
-    if !work.admit_native_storage(amount) {
-        return ExactTypeProjectionError::compact(
-            NativeJoinChargeKind::Storage,
-            amount,
-            work.current(),
-            work.configured_bound(NativeJoinChargeKind::Storage),
-        );
-    }
-    ExactTypeProjectionError {
-        code,
-        requested: Some(Box::new(requested.clone())),
-        at: at.map(|id| Box::new(id.clone())),
-        form: Some(form.owned()),
-        work: work.current(),
-        denied: None,
-        configured_bound: None,
+        let form = form.copy(budget)?;
+        Ok::<_, filament_exact::Stop>((requested, at, form))
+    })();
+    match admitted {
+        Ok((requested, at, form)) => ExactTypeProjectionError {
+            code,
+            requested: Some(requested),
+            at,
+            form: Some(form),
+            stop: None,
+        },
+        // A locus the storage bound cannot hold is left out: the outcome
+        // keeps its own code rather than becoming the diagnostic's stop.
+        Err(_) => ExactTypeProjectionError {
+            code,
+            requested: None,
+            at: None,
+            form: None,
+            stop: None,
+        },
     }
 }
 
 fn witness_error(
     node: &CheckedNodeId,
     code: ExactTypeProjectionErrorCode,
-) -> ExactTypeProjectionError {
-    ExactTypeProjectionError {
-        code,
-        requested: Some(Box::new(node.clone())),
-        at: Some(Box::new(node.clone())),
-        form: Some("selected_identity".into()),
-        work: 0,
-        denied: None,
-        configured_bound: None,
-    }
-}
-
-fn witness_error_with_budget(
-    node: &CheckedNodeId,
-    code: ExactTypeProjectionErrorCode,
     budget: &mut NativeJoinBudget,
 ) -> ExactTypeProjectionError {
-    if !budget.exact_diagnostics() {
-        return witness_error(node, code);
-    }
-    budget.set_locus_form("selected_identity");
     exact_diagnostic(
         budget,
         code,
@@ -2976,9 +2789,19 @@ fn witness_error_with_budget(
     )
 }
 
+fn witness_error_with_budget(
+    node: &CheckedNodeId,
+    code: ExactTypeProjectionErrorCode,
+    budget: &mut NativeJoinBudget,
+) -> ExactTypeProjectionError {
+    budget.set_locus_form("selected_identity");
+    witness_error(node, code, budget)
+}
+
 fn selected_declaration_error(
     package: &CheckedPackageV2,
     node: &CheckedNodeId,
+    budget: &mut NativeJoinBudget,
 ) -> ExactTypeProjectionError {
     let code = if package.node(node).is_some() {
         ExactTypeProjectionErrorCode::UnresolvedSelectedDeclaration
@@ -2987,14 +2810,14 @@ fn selected_declaration_error(
     } else {
         ExactTypeProjectionErrorCode::ForeignNode
     };
-    witness_error(node, code)
+    witness_error(node, code, budget)
 }
 
 fn selected_declaration_error_budgeted(
     package: &CheckedPackageV2,
     node: &CheckedNodeId,
     requested: &CheckedNodeId,
-    work: &mut impl WorkMeter,
+    work: &mut NativeJoinBudget,
 ) -> ExactTypeProjectionError {
     let code = if node.package.as_ref() == package.wire.name.as_ref() {
         ExactTypeProjectionErrorCode::UnknownNode
@@ -3010,253 +2833,86 @@ fn selected_declaration_error_budgeted(
     )
 }
 
-fn charge_native(
-    budget: &mut NativeJoinBudget,
-    requested: &CheckedNodeId,
-    at: &CheckedNodeId,
-    form: &'static str,
-    kind: NativeJoinChargeKind,
-    amount: u128,
-) -> Result<(), ExactTypeProjectionError> {
-    budget.set_locus_form(form);
-    if budget.charge(kind, amount) {
-        return Ok(());
-    }
-    Err(native_budget_denial(
-        budget, kind, amount, requested, at, form,
-    ))
-}
-
-fn native_budget_denial(
-    budget: &mut NativeJoinBudget,
-    kind: NativeJoinChargeKind,
-    amount: u128,
-    requested: &CheckedNodeId,
-    at: &CheckedNodeId,
-    form: &str,
-) -> ExactTypeProjectionError {
-    let NativeJoinDeniedCharge { kind, amount } = budget
-        .first_unpaid()
-        .unwrap_or(NativeJoinDeniedCharge { kind, amount });
-    if budget.exact_diagnostics() {
-        return ExactTypeProjectionError::compact_native(budget, kind, amount);
-    }
-    let diagnostic_storage = storage::node(requested)
-        .saturating_add(storage::node(at))
-        .saturating_add(form.len() as u128)
-        .saturating_add(2);
-    if !budget.charge(NativeJoinChargeKind::Storage, diagnostic_storage) {
-        return ExactTypeProjectionError::compact_native(budget, kind, amount);
-    }
-    ExactTypeProjectionError {
-        code: match kind {
-            NativeJoinChargeKind::Work => ExactTypeProjectionErrorCode::ExhaustedWork,
-            NativeJoinChargeKind::Storage => ExactTypeProjectionErrorCode::ExhaustedStorage,
-        },
-        requested: Some(Box::new(requested.clone())),
-        at: Some(Box::new(at.clone())),
-        form: Some(form.into()),
-        work: budget.consumed().work,
-        denied: Some(NativeJoinDeniedCharge { kind, amount }),
-        configured_bound: budget.configured_bound(kind),
-    }
-}
-
 pub(super) fn charge_native_work(
     budget: &mut NativeJoinBudget,
     requested: &CheckedNodeId,
     at: &CheckedNodeId,
     form: &'static str,
-    amount: u128,
+    visits: u128,
 ) -> Result<(), ExactTypeProjectionError> {
-    charge_native(
+    budget
+        .bounds()
+        .poll()
+        .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+    budget.set_locus_form(form);
+    if budget.visit(visits) {
+        return Ok(());
+    }
+    Err(visit_denial(budget, requested, at, form))
+}
+
+fn visit_denial(
+    budget: &mut NativeJoinBudget,
+    requested: &CheckedNodeId,
+    at: &CheckedNodeId,
+    form: &str,
+) -> ExactTypeProjectionError {
+    exact_diagnostic(
         budget,
+        ExactTypeProjectionErrorCode::ExhaustedWork,
         requested,
-        at,
-        form,
-        NativeJoinChargeKind::Work,
-        amount,
+        Some(at),
+        ExactDiagnosticForm::Literal(form),
     )
 }
 
 fn charge_native_text_pair(
     budget: &mut NativeJoinBudget,
-    at: &CheckedNodeId,
+    _at: &CheckedNodeId,
     form: &'static str,
     left: &str,
     right: &str,
 ) -> Result<(), ExactTypeProjectionError> {
-    let bytes = (left.len() as u128).saturating_add(right.len() as u128);
-    charge_native_work(budget, at, at, form, bytes)
+    budget.set_locus_form(form);
+    budget
+        .bounds()
+        .poll()
+        .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+    for text in [left, right] {
+        check_native_text(budget, text)?;
+    }
+    Ok(())
 }
 
-fn charge_native_storage(
-    budget: &mut NativeJoinBudget,
-    requested: &CheckedNodeId,
-    at: &CheckedNodeId,
-    form: &'static str,
-    amount: u128,
+fn check_native_text(
+    budget: &NativeJoinBudget,
+    text: &str,
 ) -> Result<(), ExactTypeProjectionError> {
-    charge_native(
-        budget,
-        requested,
-        at,
-        form,
-        NativeJoinChargeKind::Storage,
-        amount,
-    )
-}
-
-trait WorkMeter {
-    fn current(&self) -> u64;
-    fn configured_bound(&self, kind: NativeJoinChargeKind) -> Option<u64>;
-    fn exact_diagnostics(&self) -> bool;
-    fn admit(&mut self, amount: u64, limit: u64) -> bool;
-    fn admit_native_storage(&mut self, amount: u128) -> bool;
-    fn resource_error(
-        &mut self,
-        kind: NativeJoinChargeKind,
-        amount: u128,
-        requested: &CheckedNodeId,
-        at: &CheckedNodeId,
-        form: &str,
-        configured_bound: Option<u64>,
-    ) -> ExactTypeProjectionError;
-}
-
-impl WorkMeter for u64 {
-    fn current(&self) -> u64 {
-        *self
-    }
-
-    fn exact_diagnostics(&self) -> bool {
-        false
-    }
-
-    fn configured_bound(&self, _kind: NativeJoinChargeKind) -> Option<u64> {
-        None
-    }
-
-    fn admit(&mut self, amount: u64, limit: u64) -> bool {
-        if amount > limit.saturating_sub(*self) {
-            return false;
-        }
-        *self += amount;
-        true
-    }
-
-    fn admit_native_storage(&mut self, _amount: u128) -> bool {
-        true
-    }
-
-    fn resource_error(
-        &mut self,
-        kind: NativeJoinChargeKind,
-        amount: u128,
-        requested: &CheckedNodeId,
-        at: &CheckedNodeId,
-        form: &str,
-        configured_bound: Option<u64>,
-    ) -> ExactTypeProjectionError {
-        ExactTypeProjectionError {
-            code: match kind {
-                NativeJoinChargeKind::Work => ExactTypeProjectionErrorCode::ExhaustedWork,
-                NativeJoinChargeKind::Storage => ExactTypeProjectionErrorCode::ExhaustedStorage,
-            },
-            requested: Some(Box::new(requested.clone())),
-            at: Some(Box::new(at.clone())),
-            form: Some(form.into()),
-            work: *self,
-            denied: Some(NativeJoinDeniedCharge { kind, amount }),
-            configured_bound,
-        }
-    }
-}
-
-impl WorkMeter for NativeJoinBudget {
-    fn current(&self) -> u64 {
-        self.consumed().work
-    }
-
-    fn exact_diagnostics(&self) -> bool {
-        self.exact_diagnostics()
-    }
-
-    fn configured_bound(&self, kind: NativeJoinChargeKind) -> Option<u64> {
-        Some(match kind {
-            NativeJoinChargeKind::Work => self.work_limit(),
-            NativeJoinChargeKind::Storage => self.storage_limit(),
-        })
-    }
-
-    fn admit(&mut self, amount: u64, _limit: u64) -> bool {
-        self.charge(NativeJoinChargeKind::Work, u128::from(amount))
-    }
-
-    fn admit_native_storage(&mut self, amount: u128) -> bool {
-        self.charge(NativeJoinChargeKind::Storage, amount)
-    }
-
-    fn resource_error(
-        &mut self,
-        kind: NativeJoinChargeKind,
-        amount: u128,
-        requested: &CheckedNodeId,
-        at: &CheckedNodeId,
-        form: &str,
-        _configured_bound: Option<u64>,
-    ) -> ExactTypeProjectionError {
-        native_budget_denial(self, kind, amount, requested, at, form)
-    }
-}
-
-fn charge_meter_storage(
-    requested: &CheckedNodeId,
-    at: &CheckedNodeId,
-    form: &str,
-    work: &mut impl WorkMeter,
-    amount: u128,
-) -> Result<(), ExactTypeProjectionError> {
-    if work.admit_native_storage(amount) {
-        return Ok(());
-    }
-    Err(work.resource_error(
-        NativeJoinChargeKind::Storage,
-        amount,
-        requested,
-        at,
-        form,
-        None,
-    ))
+    storage::check_text_bytes(budget.bounds(), text.len())
+        .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))
 }
 
 fn charge_work(
     requested: &CheckedNodeId,
     at: &CheckedNodeId,
     form: &str,
-    work: &mut impl WorkMeter,
-    limit: u64,
+    work: &mut NativeJoinBudget,
 ) -> Result<(), ExactTypeProjectionError> {
-    charge_work_amount(requested, at, form, work, limit, 1)
+    charge_work_amount(requested, at, form, work, 1)
 }
 
 fn charge_work_amount(
     requested: &CheckedNodeId,
     at: &CheckedNodeId,
     form: &str,
-    work: &mut impl WorkMeter,
-    limit: u64,
+    work: &mut NativeJoinBudget,
     amount: u64,
 ) -> Result<(), ExactTypeProjectionError> {
-    if !work.admit(amount, limit) {
-        return Err(work.resource_error(
-            NativeJoinChargeKind::Work,
-            u128::from(amount),
-            requested,
-            at,
-            form,
-            Some(limit),
-        ));
+    work.bounds()
+        .poll()
+        .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
+    if !work.visit(u128::from(amount)) {
+        return Err(visit_denial(work, requested, at, form));
     }
     Ok(())
 }
@@ -3264,32 +2920,25 @@ fn charge_work_amount(
 fn exact_integer_interval(
     lower: &str,
     upper: &str,
-) -> Result<IntegerInterval, ExactTypeProjectionErrorCode> {
-    let lower = lower
-        .parse::<Integer>()
-        .map_err(|_| ExactTypeProjectionErrorCode::UnsupportedExactType)?;
-    let upper = upper
-        .parse::<Integer>()
-        .map_err(|_| ExactTypeProjectionErrorCode::UnsupportedExactType)?;
-    IntegerInterval::new(lower, upper)
-        .map_err(|_| ExactTypeProjectionErrorCode::UnsupportedExactType)
+    budget: &NativeJoinBudget,
+) -> Result<IntegerInterval, ExactTypeProjectionError> {
+    let lower = Integer::parse_canonical(lower, budget.bounds(), budget.storage())
+        .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+    let upper = Integer::parse_canonical(upper, budget.bounds(), budget.storage())
+        .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+    IntegerInterval::construct(lower, upper, budget.bounds(), budget.storage())
+        .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))
 }
 
 fn copy_enum_value_type(
     shape: &EnumShape,
-    requested: &CheckedNodeId,
+    _requested: &CheckedNodeId,
     at: &CheckedNodeId,
     form: &'static str,
     budget: &mut NativeJoinBudget,
 ) -> Result<ValueType, ExactTypeProjectionError> {
     storage::preflight_enum_shape(shape, budget, at)?;
-    charge_native_storage(
-        budget,
-        requested,
-        at,
-        form,
-        storage::enum_shape(shape).saturating_add(1),
-    )?;
+    budget.set_locus_form(form);
     Ok(ValueType::Enum(shape.clone()))
 }
 
@@ -3312,21 +2961,20 @@ pub(super) fn project_record_field_type(
             )
         };
     }
-    let (value, storage_units) = match member_type {
-        MemberType::Boolean => (ValueType::Boolean, 1),
-        MemberType::Integer => (ValueType::Integer, 1),
-        MemberType::String => (ValueType::String, 1),
-        MemberType::Uuid => (ValueType::Uuid, 1),
-        MemberType::Timestamp => (ValueType::Timestamp, 1),
+    let value = match member_type {
+        MemberType::Boolean => ValueType::Boolean,
+        MemberType::Integer => ValueType::Integer,
+        MemberType::String => ValueType::String,
+        MemberType::Uuid => ValueType::Uuid,
+        MemberType::Timestamp => ValueType::Timestamp,
         MemberType::IntRange(bounds) => {
-            charge_native_storage(budget, requested, requested, "record_field_integer", 33)?;
-            let interval =
-                IntegerInterval::new(bounds.lower.into(), bounds.upper.into()).map_err(|_| {
-                    refuse!(
-                        ExactTypeProjectionErrorCode::UnsupportedExactType,
-                        Some(requested)
-                    )
-                })?;
+            let interval = IntegerInterval::construct(
+                bounds.lower.into(),
+                bounds.upper.into(),
+                budget.bounds(),
+                budget.storage(),
+            )
+            .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
             return Ok(ValueType::Int(interval));
         }
         MemberType::Reference(target) => {
@@ -3346,13 +2994,7 @@ pub(super) fn project_record_field_type(
                 ));
             };
             storage::preflight_effective(effective, budget, requested)?;
-            charge_native_storage(
-                budget,
-                requested,
-                requested,
-                "record_field_reference",
-                storage::effective_identity(effective).saturating_add(1),
-            )?;
+
             return Ok(ValueType::Reference(effective.clone()));
         }
         MemberType::Record(target) => {
@@ -3372,7 +3014,7 @@ pub(super) fn project_record_field_type(
                     Some(target)
                 ));
             };
-            charge_native_storage(budget, requested, requested, "record_field_record", 1)?;
+
             return Ok(ValueType::Composite(key.clone()));
         }
         MemberType::Quantity(target) => {
@@ -3399,13 +3041,7 @@ pub(super) fn project_record_field_type(
                 unit
             };
             storage::preflight_unit(unit, budget, requested)?;
-            charge_native_storage(
-                budget,
-                requested,
-                requested,
-                "record_field_quantity",
-                storage::unit(unit).saturating_add(1),
-            )?;
+
             return Ok(ValueType::Quantity(unit.clone()));
         }
         MemberType::Tuple(target) => {
@@ -3415,7 +3051,7 @@ pub(super) fn project_record_field_type(
                     Some(target)
                 )
             })?;
-            charge_native_storage(budget, requested, requested, "record_field_tuple", 1)?;
+
             return Ok(ValueType::Composite(row.node_key.clone()));
         }
         MemberType::Variant(target) => {
@@ -3432,7 +3068,7 @@ pub(super) fn project_record_field_type(
                         Some(target)
                     )
                 })?;
-                charge_native_storage(budget, requested, requested, "record_field_union", 2)?;
+
                 return Ok(ValueType::Composite(row.type_handle.clone()));
             }
             let shape = identities.model_enum_shapes.get(target).ok_or_else(|| {
@@ -3449,33 +3085,29 @@ pub(super) fn project_record_field_type(
                 budget,
             );
         }
-        MemberType::ClockReference => (ValueType::ClockReference, 1),
-        MemberType::Float32 => (ValueType::Float(FloatType::exact(IeeeWidth::Binary32)), 3),
-        MemberType::Float64 => (ValueType::Float(FloatType::exact(IeeeWidth::Binary64)), 3),
-        MemberType::Bytes => (ValueType::Bytes, 1),
-        MemberType::JsonObject => (ValueType::JsonObject, 1),
+        MemberType::ClockReference => ValueType::ClockReference,
+        MemberType::Float32 => ValueType::Float(FloatType::exact(IeeeWidth::Binary32)),
+        MemberType::Float64 => ValueType::Float(FloatType::exact(IeeeWidth::Binary64)),
+        MemberType::Bytes => ValueType::Bytes,
+        MemberType::JsonObject => ValueType::JsonObject,
         MemberType::DecimalRange(bounds) => {
-            charge_native_storage(budget, requested, requested, "record_field_decimal", 80)?;
-            let decimal = bounds.exact_type().ok_or_else(|| {
-                refuse!(
-                    ExactTypeProjectionErrorCode::UnsupportedExactType,
-                    Some(requested)
-                )
-            })?;
+            let decimal = bounds
+                .exact_type(budget.bounds(), budget.storage())
+                .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?
+                .ok_or_else(|| {
+                    refuse!(
+                        ExactTypeProjectionErrorCode::UnsupportedExactType,
+                        Some(requested)
+                    )
+                })?;
             return Ok(ValueType::Decimal(decimal));
         }
         MemberType::RationalRange(bounds) => {
-            charge_native_storage(budget, requested, requested, "record_field_rational", 80)?;
-            let domain = rational_domain(bounds).ok_or_else(|| {
-                refuse!(
-                    ExactTypeProjectionErrorCode::UnsupportedExactType,
-                    Some(requested)
-                )
-            })?;
+            let domain = rational_domain(bounds, budget)
+                .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
             return Ok(ValueType::Rational(domain));
         }
         MemberType::TextBounds(bounds) => {
-            charge_native_storage(budget, requested, requested, "record_field_text", 8)?;
             let text =
                 exact_text_type(bounds.lower, bounds.upper, &bounds.profile).ok_or_else(|| {
                     refuse!(
@@ -3499,16 +3131,15 @@ pub(super) fn project_record_field_type(
                     Some(unit)
                 ));
             };
-            charge_native_storage(budget, requested, requested, "record_field_carried", 100)?;
-            let domain = rational_domain(bounds).ok_or_else(|| {
-                refuse!(
-                    ExactTypeProjectionErrorCode::UnsupportedExactType,
-                    Some(requested)
-                )
-            })?;
-            return Ok(ValueType::CarriedQuantity(Arc::new(
+
+            let domain = rational_domain(bounds, budget)
+                .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+            return ValueType::carried_quantity(
                 CarriedQuantityType::new(unit.clone(), QuantityCarrier::Rational(domain)),
-            )));
+                budget.bounds(),
+                budget.storage(),
+            )
+            .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop));
         }
         MemberType::Clock | MemberType::Option(_) | MemberType::Collection { .. } => {
             return Err(refuse!(
@@ -3517,13 +3148,6 @@ pub(super) fn project_record_field_type(
             ));
         }
     };
-    charge_native_storage(
-        budget,
-        requested,
-        requested,
-        "record_field_value",
-        storage_units,
-    )?;
     Ok(value)
 }
 
@@ -3539,16 +3163,18 @@ pub(super) fn project_wrapped_record_field_type(
     record: &CheckedNodeId,
     member_type: &MemberType,
     work: &mut NativeJoinBudget,
-    work_limit: u64,
 ) -> Result<ValueType, ExactTypeProjectionError> {
-    let mut wrappers = Vec::new();
+    let mut wrappers = storage::LeasedVec::with_capacity(work.storage(), 0)
+        .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
     let mut leaf = member_type;
     loop {
         match leaf {
             MemberType::Option(inner) => {
-                charge_work(requested, record, "record_field_option", work, work_limit)?;
-                charge_native_storage(work, requested, record, "record_field_option", 1)?;
-                wrappers.push(FieldWrapper::Option);
+                charge_work(requested, record, "record_field_option", work)?;
+
+                wrappers
+                    .push(FieldWrapper::Option)
+                    .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
                 leaf = inner;
             }
             MemberType::Collection {
@@ -3556,15 +3182,11 @@ pub(super) fn project_wrapped_record_field_type(
                 element,
                 bounds,
             } => {
-                charge_work(
-                    requested,
-                    record,
-                    "record_field_collection",
-                    work,
-                    work_limit,
-                )?;
-                charge_native_storage(work, requested, record, "record_field_collection", 1)?;
-                wrappers.push(FieldWrapper::Collection(*kind, *bounds));
+                charge_work(requested, record, "record_field_collection", work)?;
+
+                wrappers
+                    .push(FieldWrapper::Collection(*kind, *bounds))
+                    .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
                 leaf = element;
             }
             _ => break,
@@ -3576,11 +3198,11 @@ pub(super) fn project_wrapped_record_field_type(
     | MemberType::Tuple(target)
     | MemberType::Variant(target) = leaf
     {
-        charge_work(requested, target, "record_field_target", work, work_limit)?;
+        charge_work(requested, target, "record_field_target", work)?;
     }
     let mut value =
         project_record_field_type(package, identities, leaf, record, work).map_err(|error| {
-            if error.denied.is_some() {
+            if error.code == ExactTypeProjectionErrorCode::ExhaustedWork || error.stop.is_some() {
                 return error;
             }
             let at = error.at.as_deref().unwrap_or(record);
@@ -3594,12 +3216,10 @@ pub(super) fn project_wrapped_record_field_type(
             };
             exact_diagnostic(work, error.code, requested, Some(at), form)
         })?;
-    for wrapper in wrappers.into_iter().rev() {
+    while let Some(wrapper) = wrappers.pop() {
         value = match wrapper {
-            FieldWrapper::Option => {
-                charge_native_storage(work, requested, record, "record_field_option_value", 1)?;
-                ValueType::option(value)
-            }
+            FieldWrapper::Option => ValueType::option(value, work.bounds(), work.storage())
+                .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?,
             FieldWrapper::Collection(kind, bounds) => {
                 let kind = match kind {
                     CheckedCollectionKind::Sequence => CollectionKind::Sequence,
@@ -3619,8 +3239,13 @@ pub(super) fn project_wrapped_record_field_type(
                             ExactDiagnosticForm::Literal("record_field_collection"),
                         )
                     })?;
-                charge_native_storage(work, requested, record, "record_field_collection_value", 1)?;
-                ValueType::collection(CollectionType::new(kind, value, bound))
+
+                ValueType::collection(
+                    CollectionType::new(kind, value, bound),
+                    work.bounds(),
+                    work.storage(),
+                )
+                .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?
             }
         };
     }
@@ -3632,13 +3257,12 @@ fn charge_exact_value(
     at: &CheckedNodeId,
     value: &ValueType,
     work: &mut NativeJoinBudget,
-    limit: u64,
 ) -> Result<(), ExactTypeProjectionError> {
     let mut next = Some(value);
     while let Some(current) = next {
-        charge_work(requested, at, "source_collection_value", work, limit)?;
+        charge_work(requested, at, "source_collection_value", work)?;
         next = match current {
-            ValueType::Option(inner) => Some(inner),
+            ValueType::Option(inner) => Some(inner.payload()),
             ValueType::Collection(collection) => Some(collection.element()),
             ValueType::Map(map) => Some(map.values()),
             _ => None,
@@ -3653,7 +3277,6 @@ fn project_collection_element(
     requested: &CheckedNodeId,
     at: &CheckedNodeId,
     work: &mut NativeJoinBudget,
-    limit: u64,
 ) -> Result<ValueType, ExactTypeProjectionError> {
     let node = package.node(at).ok_or_else(|| {
         source_collection_error(
@@ -3679,17 +3302,9 @@ fn project_collection_element(
                     work,
                 )
             })?;
-        charge_work_amount(
-            requested,
-            at,
-            "source_collection_integer_range",
-            work,
-            limit,
-            u64::try_from(lower.len().saturating_add(upper.len())).unwrap_or(u64::MAX),
-        )?;
-        return exact_integer_interval(lower, upper)
-            .map(ValueType::Int)
-            .map_err(|code| source_collection_error(requested, at, code, work));
+        check_native_text(work, lower)?;
+        check_native_text(work, upper)?;
+        return exact_integer_interval(lower, upper, work).map(ValueType::Int);
     }
     if node.semantic_type != *at {
         return Err(source_collection_error(
@@ -3703,27 +3318,19 @@ fn project_collection_element(
         .project_exact_type_inner(at, identities, work, ProjectionLocusMode::PreserveCaller)
         .map_err(|mut error| {
             if error.requested.is_some() {
-                let amount = storage::node(requested);
-                if !work.charge(NativeJoinChargeKind::Storage, amount) {
-                    return ExactTypeProjectionError::compact_native(
-                        work,
-                        NativeJoinChargeKind::Storage,
-                        amount,
-                    );
-                }
-                error.requested = Some(Box::new(requested.clone()));
+                error.requested =
+                    match storage::DiagnosticNode::copy(requested, work.bounds(), work.storage()) {
+                        Ok(node) => Some(node),
+                        Err(stop) => return ExactTypeProjectionError::stopped(work, stop),
+                    };
             }
             error
         })?;
     storage::preflight_value_type(projection.value_type(), work, at)?;
-    charge_native_storage(
-        work,
-        requested,
-        at,
-        "source_collection_element",
-        storage::value_type(projection.value_type()),
-    )?;
-    Ok(projection.value_type().clone())
+    projection
+        .value_type()
+        .checked_copy(work.bounds(), work.storage())
+        .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))
 }
 
 fn compare_source_collection_value(
@@ -3737,7 +3344,7 @@ fn compare_source_collection_value(
         charge_native_work(budget, requested, at, "source_collection_comparison", 1)?;
         match (expected, actual) {
             (ValueType::Option(left), ValueType::Option(right)) => {
-                (expected, actual) = (left, right);
+                (expected, actual) = (left.payload(), right.payload());
             }
             (ValueType::Collection(left), ValueType::Collection(right)) => {
                 if left.kind() != right.kind() || left.bound() != right.bound() {
@@ -3752,40 +3359,19 @@ fn compare_source_collection_value(
                 (expected, actual) = (left.values(), right.values());
             }
             (ValueType::Int(left), ValueType::Int(right)) => {
-                return compare_source_numeric(
-                    &[left.lower(), left.upper(), right.lower(), right.upper()],
-                    requested,
-                    at,
-                    budget,
-                    |bits, cancel| left.try_eq_bounded(right, bits, cancel),
-                );
+                return left
+                    .try_eq_bounded(right, budget.bounds())
+                    .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop));
             }
             (ValueType::Rational(left), ValueType::Rational(right)) => {
-                return compare_source_numeric(
-                    &[
-                        left.numerator().lower(),
-                        left.numerator().upper(),
-                        left.denominator().lower(),
-                        left.denominator().upper(),
-                        right.numerator().lower(),
-                        right.numerator().upper(),
-                        right.denominator().lower(),
-                        right.denominator().upper(),
-                    ],
-                    requested,
-                    at,
-                    budget,
-                    |bits, cancel| left.try_eq_bounded(right, bits, cancel),
-                );
+                return left
+                    .try_eq_bounded(right, budget.bounds())
+                    .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop));
             }
             (ValueType::Decimal(left), ValueType::Decimal(right)) => {
-                return compare_source_numeric(
-                    &[left.lower(), left.upper(), right.lower(), right.upper()],
-                    requested,
-                    at,
-                    budget,
-                    |bits, cancel| left.try_eq_bounded(right, bits, cancel),
-                );
+                return left
+                    .try_eq_bounded(right, budget.bounds())
+                    .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop));
             }
             (ValueType::BoundedQuantity(_), ValueType::BoundedQuantity(_))
             | (ValueType::CarriedQuantity(_), ValueType::CarriedQuantity(_))
@@ -3807,83 +3393,23 @@ fn compare_source_collection_value(
     }
 }
 
-fn compare_source_numeric(
-    endpoints: &[&Integer],
-    requested: &CheckedNodeId,
-    at: &CheckedNodeId,
-    budget: &mut NativeJoinBudget,
-    compare: impl FnOnce(
-        u64,
-        &filament_exact::Cancel,
-    ) -> Result<bool, filament_exact::NumericTypeEqualityFailure>,
-) -> Result<bool, ExactTypeProjectionError> {
-    charge_native_work(
-        budget,
-        requested,
-        at,
-        "source_collection_numeric_endpoints",
-        endpoints.len() as u128,
-    )?;
-    let mut bits = 128_u64;
-    let mut limbs = 0_u128;
-    for endpoint in endpoints {
-        let count = u64::try_from(endpoint.copy_footprint().limbs)
-            .unwrap_or(u64::MAX)
-            .max(4);
-        bits = bits.max(count.saturating_mul(32));
-        limbs = limbs.saturating_add(u128::from(count));
-    }
-    charge_native_work(
-        budget,
-        requested,
-        at,
-        "source_collection_numeric_compare",
-        limbs.saturating_mul(2),
-    )?;
-    // NativeJoinBudget has no cancellation handle to borrow. The owner's
-    // bounded comparison needs one. FR-358 counts a shared Arc handle as one
-    // logical storage unit, admitted before acquiring that handle.
-    charge_native_storage(
-        budget,
-        requested,
-        at,
-        "source_collection_comparison_handle",
-        1,
-    )?;
-    let cancel = filament_exact::Cancel::new();
-    compare(bits, &cancel).map_err(|_| {
-        source_collection_error(
-            requested,
-            at,
-            ExactTypeProjectionErrorCode::UnsupportedExactType,
-            budget,
-        )
-    })
-}
-
 #[implements("FR-352-AC-48", "FR-352-AC-7", "FR-352-AC-20", "FR-352-AC-21")]
 fn project_source_collection(
     package: &CheckedPackageV2,
     identities: &SelectedExactIdentities,
-    first: &Arc<SelectedSourceCollectionRow>,
+    first: &SelectedSourceCollectionRow,
     requested: &CheckedNodeId,
     work: &mut NativeJoinBudget,
-    limit: u64,
 ) -> Result<ValueType, ExactTypeProjectionError> {
-    let mut row = first.as_ref();
-    let mut seen = BTreeSet::new();
+    let mut row = first;
+    let mut seen = storage::LeasedVec::with_capacity(work.storage(), 0)
+        .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
     loop {
-        validate_source_collection_row(package, row, requested, work, limit)?;
-        if !seen.contains(&row.structural_node) {
-            charge_native_storage(
-                work,
-                requested,
-                &row.structural_node,
-                "source_collection_seen",
-                1,
-            )?;
-        }
-        if !seen.insert(&row.structural_node) {
+        validate_source_collection_row(package, row, requested, work)?;
+        if !seen
+            .insert_unique(&row.structural_node)
+            .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?
+        {
             return Err(source_collection_error(
                 requested,
                 &row.structural_node,
@@ -3891,7 +3417,7 @@ fn project_source_collection(
                 work,
             ));
         }
-        let element_value = match &row.value_type {
+        let element_value = match row.value_type.as_ref() {
             ValueType::Collection(collection) => collection.element(),
             ValueType::Map(map) => map.values(),
             _ => {
@@ -3907,7 +3433,7 @@ fn project_source_collection(
         let mut expected = Some(element_value);
         let mut next_kind = package.node_kind(element);
         while next_kind == Some(CheckedNodeKind::CompositeType(CompositeTypeForm::Option)) {
-            charge_work(requested, element, "source_collection_option", work, limit)?;
+            charge_work(requested, element, "source_collection_option", work)?;
             element = package
                 .term(element)
                 .and_then(typed_aggregate)
@@ -3924,7 +3450,7 @@ fn project_source_collection(
                     )
                 })?;
             expected = expected.and_then(|value| match value {
-                ValueType::Option(inner) => Some(inner.as_ref()),
+                ValueType::Option(inner) => Some(inner.payload()),
                 _ => None,
             });
             next_kind = package.node_kind(element);
@@ -3949,8 +3475,8 @@ fn project_source_collection(
                     work,
                 )
             })?;
-            charge_exact_value(requested, element, element_value, work, limit)?;
-            charge_exact_value(requested, element, &next.value_type, work, limit)?;
+            charge_exact_value(requested, element, element_value, work)?;
+            charge_exact_value(requested, element, &next.value_type, work)?;
             if match expected {
                 Some(expected) => !compare_source_collection_value(
                     expected,
@@ -3970,10 +3496,9 @@ fn project_source_collection(
             }
             row = next;
         } else {
-            let actual =
-                project_collection_element(package, identities, requested, element, work, limit)?;
-            charge_exact_value(requested, element, element_value, work, limit)?;
-            charge_exact_value(requested, element, &actual, work, limit)?;
+            let actual = project_collection_element(package, identities, requested, element, work)?;
+            charge_exact_value(requested, element, element_value, work)?;
+            charge_exact_value(requested, element, &actual, work)?;
             if match expected {
                 Some(expected) => {
                     !compare_source_collection_value(expected, &actual, requested, element, work)?
@@ -3995,17 +3520,12 @@ fn project_source_collection(
         &first.structural_node,
         "source_collection_copy",
         work,
-        limit,
     )?;
     storage::preflight_value_type(&first.value_type, work, &first.structural_node)?;
-    charge_native_storage(
-        work,
-        requested,
-        &first.structural_node,
-        "source_collection_copy",
-        storage::value_type(&first.value_type),
-    )?;
-    Ok(first.value_type.clone())
+    first
+        .value_type
+        .checked_copy(work.bounds(), work.storage())
+        .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))
 }
 
 #[derive(Clone, Copy)]
@@ -4026,7 +3546,7 @@ impl CheckedPackageV2 {
         identities: &SelectedExactIdentities,
         budget: &mut NativeJoinBudget,
     ) -> Result<ExactTypeProjection, ExactTypeProjectionError> {
-        let before = budget.begin();
+        budget.begin();
         let previous_locus = budget.active_locus();
         let locus_mode = match previous_locus {
             None => {
@@ -4038,21 +3558,9 @@ impl CheckedPackageV2 {
             }
             Some(_) => ProjectionLocusMode::PreserveCaller,
         };
-        budget.set_exact_diagnostics(true);
         let result = self.project_exact_type_inner(requested, identities, budget, locus_mode);
-        budget.set_exact_diagnostics(false);
         budget.set_active_locus(previous_locus);
-        match result {
-            Ok(mut projection) => {
-                projection.work = budget.consumed().work - before.work;
-                budget.finish(before);
-                Ok(projection)
-            }
-            Err(mut error) => {
-                error.work = budget.consumed().work - before.work;
-                Err(error)
-            }
-        }
+        result
     }
 
     #[implements("FR-352-AC-47", "FR-352-AC-48", "FR-352-AC-7")]
@@ -4063,9 +3571,8 @@ impl CheckedPackageV2 {
         budget: &mut NativeJoinBudget,
         locus_mode: ProjectionLocusMode,
     ) -> Result<ExactTypeProjection, ExactTypeProjectionError> {
-        let work_limit = u64::MAX;
         let work = budget;
-        charge_work(requested, requested, "node", work, work_limit)?;
+        charge_work(requested, requested, "node", work)?;
         let (position, node) = self.node_with_position(requested).ok_or_else(|| {
             let code = if requested.package.as_ref() == self.wire.name.as_ref() {
                 ExactTypeProjectionErrorCode::UnknownNode
@@ -4088,6 +3595,9 @@ impl CheckedPackageV2 {
         }
         let original_type_id = &node.semantic_type;
         let mut type_id = original_type_id;
+        // A short-lived walk layer: boxing the bounds would allocate outside
+        // the read's storage owner.
+        #[allow(clippy::large_enum_variant)]
         enum MapProjectionLayer {
             Value(ValueType),
             Bounds(CardinalityBound),
@@ -4117,9 +3627,10 @@ impl CheckedPackageV2 {
             };
         }
         let mut option_depth = 0_u64;
-        let mut map_layers = Vec::new();
+        let mut map_layers = storage::LeasedVec::with_capacity(work.storage(), 0)
+            .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
         loop {
-            charge_work(requested, type_id, "semantic_type", work, work_limit)?;
+            charge_work(requested, type_id, "semantic_type", work)?;
             match self.node_kind(type_id) {
                 Some(CheckedNodeKind::CompositeType(CompositeTypeForm::Option)) => {
                     let inner = self
@@ -4130,8 +3641,8 @@ impl CheckedPackageV2 {
                             typed_reference(inner)
                         })
                         .ok_or_else(|| refuse_type!())?;
-                    charge_native_storage(work, requested, type_id, "option_value", 1)?;
-                    // Every layer has already paid one work unit, so the depth cannot
+
+                    // Every layer has already reserved one visit, so the depth cannot
                     // overflow before the finite shared work allowance is exhausted.
                     option_depth += 1;
                     type_id = inner;
@@ -4147,21 +3658,17 @@ impl CheckedPackageV2 {
                         .term(type_id)
                         .and_then(integer_range_bounds)
                         .ok_or_else(|| refuse_type!())?;
-                    charge_work_amount(
-                        requested,
-                        type_id,
-                        "map_bounds",
-                        work,
-                        work_limit,
-                        u64::try_from(lower.len().saturating_add(upper.len())).unwrap_or(u64::MAX),
-                    )?;
+                    check_native_text(work, lower)?;
+                    check_native_text(work, upper)?;
                     let bound = CardinalityBound::new(
                         lower.parse::<u64>().map_err(|_| refuse_type!())?,
                         upper.parse::<u64>().map_err(|_| refuse_type!())?,
                     )
                     .map_err(|_| refuse_type!())?;
-                    charge_native_storage(work, requested, type_id, "map_projection_frame", 1)?;
-                    map_layers.push((option_depth, type_id, MapProjectionLayer::Bounds(bound)));
+
+                    map_layers
+                        .push((option_depth, type_id, MapProjectionLayer::Bounds(bound)))
+                        .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
                     option_depth = 0;
                     type_id = &self
                         .node(type_id)
@@ -4184,11 +3691,12 @@ impl CheckedPackageV2 {
                     let value = typed_binding(value, "value")
                         .and_then(typed_reference)
                         .ok_or_else(|| refuse_type!())?;
-                    charge_work(requested, key, "map_key", work, work_limit)?;
+                    charge_work(requested, key, "map_key", work)?;
                     let key = map_key_type(self.node_kind(key)).ok_or_else(|| refuse_type!())?;
-                    charge_native_storage(work, requested, type_id, "map_result", 2)?;
-                    charge_native_storage(work, requested, type_id, "map_projection_frame", 1)?;
-                    map_layers.push((option_depth, type_id, MapProjectionLayer::Value(key)));
+
+                    map_layers
+                        .push((option_depth, type_id, MapProjectionLayer::Value(key)))
+                        .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
                     option_depth = 0;
                     type_id = value;
                 }
@@ -4218,15 +3726,8 @@ impl CheckedPackageV2 {
         .then(|| self.term(type_id).and_then(integer_range_bounds))
         .flatten();
         if let Some((lower, upper)) = range_bounds {
-            let bytes = lower.len().saturating_add(upper.len());
-            charge_work_amount(
-                requested,
-                type_id,
-                "bounded_domain/integer_range",
-                work,
-                work_limit,
-                u64::try_from(bytes).unwrap_or(u64::MAX),
-            )?;
+            check_native_text(work, lower)?;
+            check_native_text(work, upper)?;
         }
         macro_rules! refuse {
             ($code:expr) => {
@@ -4253,7 +3754,7 @@ impl CheckedPackageV2 {
                 let row = identities.source_enums.get(type_id).ok_or_else(|| {
                     refuse!(ExactTypeProjectionErrorCode::UnavailableIdentityWitness)
                 })?;
-                validate_source_enum_row(self, row, requested, work, work_limit)?;
+                validate_source_enum_row(self, row, requested, work)?;
                 let value = copy_enum_value_type(
                     &row.declaration.shape,
                     requested,
@@ -4261,23 +3762,14 @@ impl CheckedPackageV2 {
                     "source_enum_projection",
                     work,
                 )?;
-                source_enum_view = Some(Arc::clone(row));
+                source_enum_view = identities.source_enums.shared(type_id).cloned();
                 value
             }
             CheckedNodeKind::BoundedDomain(BoundedDomainForm::IntegerRange) => {
                 let (lower, upper) = range_bounds
                     .ok_or_else(|| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
-                charge_native_storage(
-                    work,
-                    requested,
-                    type_id,
-                    "integer_interval",
-                    (lower.len() as u128)
-                        .saturating_add(upper.len() as u128)
-                        .saturating_add(1),
-                )?;
-                let interval =
-                    exact_integer_interval(lower, upper).map_err(|code| refuse!(code))?;
+
+                let interval = exact_integer_interval(lower, upper, work)?;
                 ValueType::Int(interval)
             }
             CheckedNodeKind::BoundedDomain(BoundedDomainForm::TextBounds) => {
@@ -4285,27 +3777,16 @@ impl CheckedPackageV2 {
                     .term(type_id)
                     .and_then(super::equality_projection::text_bounds)
                     .ok_or_else(|| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
-                charge_work_amount(
-                    requested,
-                    type_id,
-                    "bounded_domain/text_bounds",
-                    work,
-                    work_limit,
-                    u64::try_from(
-                        lower
-                            .len()
-                            .saturating_add(upper.len())
-                            .saturating_add(profile.len()),
-                    )
-                    .unwrap_or(u64::MAX),
-                )?;
+                for text in [lower, upper, profile] {
+                    check_native_text(work, text)?;
+                }
                 let lower = lower
                     .parse::<u64>()
                     .map_err(|_| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
                 let upper = upper
                     .parse::<u64>()
                     .map_err(|_| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
-                charge_native_storage(work, requested, type_id, "text_bounds", 8)?;
+
                 let text = exact_text_type(lower, upper, profile)
                     .ok_or_else(|| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
                 ValueType::Text(text)
@@ -4321,7 +3802,7 @@ impl CheckedPackageV2 {
                 let row = collection_row(type_id).ok_or_else(|| {
                     refuse!(ExactTypeProjectionErrorCode::UnavailableIdentityWitness)
                 })?;
-                project_source_collection(self, identities, row, requested, work, work_limit)?
+                project_source_collection(self, identities, row, requested, work)?
             }
             CheckedNodeKind::CompositeType(CompositeTypeForm::Reference) => {
                 let CheckedTerm::Aggregate { members, .. } = &type_node.body else {
@@ -4334,7 +3815,7 @@ impl CheckedPackageV2 {
                         ExactTypeProjectionErrorCode::UnresolvedSelectedDeclaration
                     ));
                 };
-                charge_work(requested, target, "reference_target", work, work_limit)?;
+                charge_work(requested, target, "reference_target", work)?;
                 macro_rules! refuse_target {
                     ($code:expr) => {
                         exact_diagnostic(
@@ -4362,13 +3843,7 @@ impl CheckedPackageV2 {
                 {
                     SelectedExactIdentity::Object(effective) => {
                         storage::preflight_effective(effective, work, type_id)?;
-                        charge_native_storage(
-                            work,
-                            requested,
-                            type_id,
-                            "reference_identity",
-                            storage::effective_identity(effective).saturating_add(1),
-                        )?;
+
                         ValueType::Reference(effective.clone())
                     }
                     _ => {
@@ -4385,7 +3860,7 @@ impl CheckedPackageV2 {
                 let row = identities.model_unions.get(type_id).ok_or_else(|| {
                     refuse!(ExactTypeProjectionErrorCode::UnavailableIdentityWitness)
                 })?;
-                charge_native_storage(work, requested, type_id, "model_union_projection", 2)?;
+
                 ValueType::Composite(row.type_handle.clone())
             }
             CheckedNodeKind::Model(ModelForm::VariantType) => {
@@ -4417,26 +3892,32 @@ impl CheckedPackageV2 {
                 if ambiguous.is_some() {
                     return Err(refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType));
                 }
-                let mut member_rows = BTreeMap::new();
+                let mut member_rows =
+                    storage::LeasedVec::<(&str, &MemberId)>::with_capacity(work.storage(), 0)
+                        .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
                 for row in identities.fields.iter() {
-                    charge_work(requested, type_id, "record_field_witness", work, work_limit)?;
+                    charge_work(requested, type_id, "record_field_witness", work)?;
                     if row.record_node == *type_id {
-                        charge_native_storage(
-                            work,
-                            requested,
-                            type_id,
-                            "record_field_witness_index",
-                            1,
-                        )?;
-                        member_rows.insert(row.field_original_identity.as_ref(), &row.member_id);
+                        let entry = (row.field_original_identity.as_ref(), &row.member_id);
+                        match member_rows.binary_search_by(|(name, _)| name.cmp(&entry.0)) {
+                            Ok(index) => member_rows.replace(index, entry),
+                            Err(index) => member_rows
+                                .insert(index, entry)
+                                .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?,
+                        }
                     }
                 }
-                let mut projected_fields = Vec::new();
+                let mut projected_fields = storage::LeasedVec::with_capacity(work.storage(), 0)
+                    .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
                 for field in fields {
-                    charge_work(requested, type_id, "record_field", work, work_limit)?;
-                    let member_id = member_rows.get(field.identity).ok_or_else(|| {
-                        refuse!(ExactTypeProjectionErrorCode::UnavailableIdentityWitness)
-                    })?;
+                    charge_work(requested, type_id, "record_field", work)?;
+                    let member_id = member_rows
+                        .binary_search_by(|(name, _)| name.cmp(&field.identity))
+                        .ok()
+                        .map(|index| member_rows[index].1)
+                        .ok_or_else(|| {
+                            refuse!(ExactTypeProjectionErrorCode::UnavailableIdentityWitness)
+                        })?;
                     let member_type = field.member_type.ok_or_else(|| {
                         refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType)
                     })?;
@@ -4459,97 +3940,66 @@ impl CheckedPackageV2 {
                         type_id,
                         member_type,
                         work,
-                        work_limit,
                     )?;
                     if let MemberOwner::Effective(effective) = member_id.owner() {
                         storage::preflight_effective(effective, work, type_id)?;
                     }
-                    charge_native_storage(
-                        work,
-                        requested,
-                        type_id,
-                        "record_field_result",
-                        (field.identity.len() as u128)
-                            .saturating_add(field.name.len() as u128)
-                            .saturating_add(storage::member_identity(member_id))
-                            .saturating_add(3),
-                    )?;
-                    projected_fields.push(SelectedRecordFieldView {
-                        ir_identity: field.identity.into(),
-                        name: field.name.into(),
-                        member_id: (*member_id).clone(),
-                        value_type,
-                        presence: if field.optional {
-                            Presence::Optional
-                        } else {
-                            Presence::Required
-                        },
-                    });
+                    let ir_identity = storage::Leased::new(
+                        storage::copy_text(field.identity, work.storage())
+                            .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?,
+                    );
+                    let name = storage::Leased::new(
+                        storage::copy_text(field.name, work.storage())
+                            .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?,
+                    );
+                    projected_fields
+                        .push(SelectedRecordFieldView {
+                            ir_identity,
+                            name,
+                            member_id: member_id.clone(),
+                            value_type,
+                            presence: if field.optional {
+                                Presence::Optional
+                            } else {
+                                Presence::Required
+                            },
+                        })
+                        .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
                 }
-                charge_native_storage(work, requested, type_id, "record_view_key", 1)?;
                 record_view = Some(SelectedRecordView {
                     record_key: record_key.clone(),
-                    fields: projected_fields,
+                    fields: StorageBox::admitted(projected_fields, work.bounds(), work.storage())
+                        .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?,
                 });
-                charge_native_storage(work, requested, type_id, "record_type_key", 1)?;
+
                 ValueType::Composite(record_key.clone())
             }
             CheckedNodeKind::CompositeType(CompositeTypeForm::Record) => {
                 let row = identities.source_records.get(type_id).ok_or_else(|| {
                     refuse!(ExactTypeProjectionErrorCode::UnavailableIdentityWitness)
                 })?;
-                charge_work(requested, type_id, "source_record", work, work_limit)?;
+                charge_work(requested, type_id, "source_record", work)?;
                 for _ in &self.lock().sources {
-                    charge_work(requested, type_id, "selected_source", work, work_limit)?;
+                    charge_work(requested, type_id, "selected_source", work)?;
                 }
                 for segment in &row.qualified_declaration {
-                    charge_work_amount(
-                        requested,
-                        type_id,
-                        "record_declaration",
-                        work,
-                        work_limit,
-                        u64::try_from(segment.len()).unwrap_or(u64::MAX),
-                    )?;
+                    check_native_text(work, segment)?;
+                    charge_work(requested, type_id, "record_declaration", work)?;
                 }
                 for member in &row.members {
                     let member_node = member.type_node.as_ref().unwrap_or(requested);
-                    charge_work(
-                        requested,
-                        member_node,
-                        "source_record_member",
-                        work,
-                        work_limit,
-                    )?;
-                    charge_work_amount(
-                        requested,
-                        member_node,
-                        "source_record_member_identity",
-                        work,
-                        work_limit,
-                        u64::try_from(
-                            member
-                                .original_member_identity
-                                .len()
-                                .saturating_add(member.admitted_name.len()),
-                        )
-                        .unwrap_or(u64::MAX),
-                    )?;
+                    charge_work(requested, member_node, "source_record_member", work)?;
+                    check_native_text(work, &member.original_member_identity)?;
+                    check_native_text(work, &member.admitted_name)?;
                 }
-                charge_native_storage(
-                    work,
-                    requested,
-                    type_id,
-                    "source_record_name_scratch",
-                    row.members.len() as u128,
-                )?;
-                if !source_record_row_matches(self, row) {
+
+                if !source_record_row_matches(self, row, work)? {
                     return Err(refuse!(
                         ExactTypeProjectionErrorCode::MismatchedIdentityWitness
                     ));
                 }
-                charge_native_storage(work, requested, type_id, "source_record_projection", 2)?;
-                source_record_view = Some(Arc::clone(row));
+
+                source_record_view = identities.source_records.shared(type_id).cloned();
                 ValueType::Composite(row.record_key.clone())
             }
             CheckedNodeKind::CompositeType(CompositeTypeForm::Union) => {
@@ -4557,36 +4007,30 @@ impl CheckedPackageV2 {
                     refuse!(ExactTypeProjectionErrorCode::UnavailableIdentityWitness)
                 })?;
                 for member in &row.members {
-                    charge_work(requested, type_id, "union_member", work, work_limit)?;
+                    charge_work(requested, type_id, "union_member", work)?;
                     for _ in &member.payload_nodes {
-                        charge_work(requested, type_id, "union_payload", work, work_limit)?;
+                        charge_work(requested, type_id, "union_payload", work)?;
                     }
                 }
-                if !source_union_row_matches(self, row) {
+                if !source_union_row_matches(self, row, work)? {
                     return Err(refuse!(
                         ExactTypeProjectionErrorCode::MismatchedIdentityWitness
                     ));
                 }
-                charge_native_storage(work, requested, type_id, "source_union_type", 1)?;
+
                 ValueType::Composite(row.type_handle.clone())
             }
             CheckedNodeKind::CompositeType(CompositeTypeForm::Tuple) => {
                 let row = identities.source_tuples.get(type_id).ok_or_else(|| {
                     refuse!(ExactTypeProjectionErrorCode::UnavailableIdentityWitness)
                 })?;
-                charge_work(requested, type_id, "source_tuple", work, work_limit)?;
+                charge_work(requested, type_id, "source_tuple", work)?;
                 for _ in &self.lock().sources {
-                    charge_work(requested, type_id, "selected_source", work, work_limit)?;
+                    charge_work(requested, type_id, "selected_source", work)?;
                 }
                 for segment in &row.qualified_declaration {
-                    charge_work_amount(
-                        requested,
-                        type_id,
-                        "tuple_declaration",
-                        work,
-                        work_limit,
-                        u64::try_from(segment.len()).unwrap_or(u64::MAX),
-                    )?;
+                    check_native_text(work, segment)?;
+                    charge_work(requested, type_id, "tuple_declaration", work)?;
                 }
                 for position in &row.positions {
                     charge_work(
@@ -4594,7 +4038,6 @@ impl CheckedPackageV2 {
                         position.type_node.as_ref().unwrap_or(requested),
                         "tuple_position",
                         work,
-                        work_limit,
                     )?;
                 }
                 if !source_tuple_row_matches(self, row) {
@@ -4602,8 +4045,8 @@ impl CheckedPackageV2 {
                         ExactTypeProjectionErrorCode::MismatchedIdentityWitness
                     ));
                 }
-                charge_native_storage(work, requested, type_id, "source_tuple_projection", 2)?;
-                source_tuple_view = Some(Arc::clone(row));
+
+                source_tuple_view = identities.source_tuples.shared(type_id).cloned();
                 ValueType::Composite(row.type_handle.clone())
             }
             CheckedNodeKind::ScalarType(ScalarTypeForm::Unit) => {
@@ -4613,13 +4056,7 @@ impl CheckedPackageV2 {
                 {
                     SelectedExactIdentity::DeclaredUnit(unit @ UnitId::Declared(_)) => {
                         storage::preflight_unit(unit, work, type_id)?;
-                        charge_native_storage(
-                            work,
-                            requested,
-                            type_id,
-                            "declared_unit_type",
-                            storage::unit(unit).saturating_add(1),
-                        )?;
+
                         ValueType::Quantity(unit.clone())
                     }
                     _ => {
@@ -4631,25 +4068,21 @@ impl CheckedPackageV2 {
             }
             _ => return Err(refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType)),
         };
-        charge_native_storage(
-            work,
-            requested,
-            original_type_id,
-            "exact_projection_result",
-            storage::node(requested)
-                .saturating_add(storage::node(original_type_id))
-                .saturating_add(1),
-        )?;
+
         let has_wrappers = option_depth != 0 || !map_layers.is_empty();
         let mut value_type = value_type;
         for _ in 0..option_depth {
-            value_type = ValueType::option(value_type);
+            value_type = ValueType::option(value_type, work.bounds(), work.storage())
+                .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
         }
         while let Some((options, at, layer)) = map_layers.pop() {
             value_type = match layer {
                 MapProjectionLayer::Value(key) => ValueType::map(
                     MapType::new(key, value_type, None).expect("a scalar map key is a leaf"),
-                ),
+                    work.bounds(),
+                    work.storage(),
+                )
+                .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?,
                 MapProjectionLayer::Bounds(bound) => {
                     let ValueType::Map(map) = &value_type else {
                         return Err(exact_diagnostic(
@@ -4661,18 +4094,15 @@ impl CheckedPackageV2 {
                         ));
                     };
                     storage::preflight_value_type(&value_type, work, at)?;
-                    charge_native_storage(
-                        work,
-                        requested,
-                        at,
-                        "map_bounds_result",
-                        storage::value_type(&value_type).saturating_add(2),
-                    )?;
-                    ValueType::map(bounded_map_type(map, bound))
+
+                    let map = bounded_map_type(map, bound, work)?;
+                    ValueType::map(map, work.bounds(), work.storage())
+                        .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?
                 }
             };
             for _ in 0..options {
-                value_type = ValueType::option(value_type);
+                value_type = ValueType::option(value_type, work.bounds(), work.storage())
+                    .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
             }
         }
         if has_wrappers {
@@ -4681,27 +4111,51 @@ impl CheckedPackageV2 {
             source_tuple_view = None;
             source_enum_view = None;
         }
+        let node = storage::Leased::new(
+            storage::copy_node(requested, work.storage())
+                .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?,
+        );
+        let type_node = storage::Leased::new(
+            storage::copy_node(original_type_id, work.storage())
+                .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?,
+        );
         Ok(ExactTypeProjection {
-            node: requested.clone(),
-            type_node: original_type_id.clone(),
-            value_type,
-            record_view,
-            source_record_view,
-            source_tuple_view,
-            source_enum_view,
-            work: work.current(),
+            data: StorageBox::admitted(
+                ExactProjectionData {
+                    node,
+                    type_node,
+                    value_type,
+                    record_view,
+                    source_record_view,
+                    source_tuple_view,
+                    source_enum_view,
+                },
+                work.bounds(),
+                work.storage(),
+            )
+            .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?,
         })
     }
 }
 
 /// `projected` with `bound` declared; its key and values carry over unchanged.
-fn bounded_map_type(projected: &MapType, bound: CardinalityBound) -> MapType {
-    MapType::new(
-        projected.key().clone(),
-        projected.values().clone(),
+fn bounded_map_type(
+    projected: &MapType,
+    bound: CardinalityBound,
+    budget: &NativeJoinBudget,
+) -> Result<MapType, ExactTypeProjectionError> {
+    Ok(MapType::new(
+        projected
+            .key()
+            .checked_copy(budget.bounds(), budget.storage())
+            .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?,
+        projected
+            .values()
+            .checked_copy(budget.bounds(), budget.storage())
+            .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?,
         Some(bound),
     )
-    .expect("a projected map key is a leaf")
+    .expect("a projected map key is a leaf"))
 }
 
 #[implements("FR-352-AC-43", "FR-352-AC-47")]
@@ -4711,18 +4165,23 @@ fn exact_text_type(lower: u64, upper: u64, profile: &str) -> Option<TextType> {
 
 /// The Exact rational domain a bounded rational member type names, when its
 /// numerator and denominator intervals are valid.
-fn rational_domain(bounds: &super::model_members::RationalBounds) -> Option<RationalDomain> {
-    let numerator = IntegerInterval::new(
+fn rational_domain(
+    bounds: &super::model_members::RationalBounds,
+    budget: &NativeJoinBudget,
+) -> Result<RationalDomain, filament_exact::Stop> {
+    let numerator = IntegerInterval::construct(
         Integer::from(bounds.numerator_min),
         Integer::from(bounds.numerator_max),
-    )
-    .ok()?;
-    let denominator = IntegerInterval::new(
+        budget.bounds(),
+        budget.storage(),
+    )?;
+    let denominator = IntegerInterval::construct(
         Integer::from(bounds.denominator_min),
         Integer::from(bounds.denominator_max),
-    )
-    .ok()?;
-    RationalDomain::new(numerator, denominator).ok()
+        budget.bounds(),
+        budget.storage(),
+    )?;
+    RationalDomain::construct(numerator, denominator, budget.bounds(), budget.storage())
 }
 
 #[cfg(test)]
@@ -4739,8 +4198,14 @@ mod tests {
     fn bounded_map_rebuild_forwards_the_key_values_and_bound() {
         let bound = CardinalityBound::new(1, 3).unwrap();
         for key in [ValueType::String, ValueType::Integer, ValueType::Boolean] {
-            let projected = MapType::new(key.clone(), ValueType::Boolean, None).unwrap();
-            let rebuilt = bounded_map_type(&projected, bound);
+            let projected = MapType::new(
+                crate::exact_fixture::copy_value(&key),
+                ValueType::Boolean,
+                None,
+            )
+            .unwrap();
+            let rebuilt =
+                bounded_map_type(&projected, bound, &NativeJoinBudget::unlimited()).unwrap();
             assert_eq!(rebuilt.key(), &key);
             assert_eq!(rebuilt.values(), &ValueType::Boolean);
             assert_eq!(rebuilt.bound(), Some(bound));
@@ -4773,7 +4238,7 @@ mod tests {
             budget.set_active_locus(caller);
             let error = package
                 .project_exact_type(&requested, &SelectedExactIdentities::empty(), &mut budget)
-                .expect_err("lookup is paid but the following type inspection is not");
+                .expect_err("lookup is admitted but the following type inspection is not");
             let expected = match caller {
                 Some(locus) => locus,
                 None => NativeJoinLocus {
@@ -4781,131 +4246,123 @@ mod tests {
                     form: "exact_projection_type",
                 },
             };
-            assert_eq!(budget.first_unpaid_locus(), Some(expected));
+            assert_eq!(budget.denial_locus(), Some(expected));
             assert_eq!(
                 budget.active_locus(),
                 caller,
                 "restore the caller context after refusal"
             );
-            assert_eq!(error.configured_bound, Some(1));
-            let denied = NativeJoinDeniedCharge {
-                kind: NativeJoinChargeKind::Work,
-                amount: 1,
-            };
-            assert_eq!(error.denied, Some(denied));
-            assert_eq!(
-                budget.accounted_charge(
-                    NativeJoinChargeKind::Storage,
-                    99,
-                    NativeJoinLocus {
-                        source: NativeJoinLocusSource::Package,
-                        form: "later"
-                    }
-                ),
-                Err(denied)
-            );
-            assert_eq!(budget.first_unpaid_locus(), Some(expected));
-            assert_eq!(budget.last_success_delta(), None);
+            let denied = super::super::NativeJoinVisitDenial { visits: 1 };
+            assert_eq!(budget.visit_denial(), Some(denied));
+            assert_eq!(budget.visits(), 1);
+            // A zero storage bound cannot hold the owned diagnostic, so the
+            // visit refusal keeps its code and stays compact.
+            assert_eq!(error.code, ExactTypeProjectionErrorCode::ExhaustedWork);
+            assert!(error.requested.is_none() && error.at.is_none() && error.form.is_none());
+            assert_eq!(error.stop, None);
+            drop(error);
+            assert_eq!(budget.storage().live(), 0);
+            // A later refused step keeps the first denial and its locus.
+            budget.set_active_locus(Some(NativeJoinLocus {
+                source: NativeJoinLocusSource::Package,
+                form: "later",
+            }));
+            assert!(!budget.visit(99));
+            assert_eq!(budget.visit_denial(), Some(denied));
+            assert_eq!(budget.denial_locus(), Some(expected));
         }
-        let mut unpaid = NativeJoinBudget::new(0, 0);
+        let mut denied = NativeJoinBudget::new(0, 0);
         package
-            .project_exact_type(&requested, &SelectedExactIdentities::empty(), &mut unpaid)
+            .project_exact_type(&requested, &SelectedExactIdentities::empty(), &mut denied)
             .unwrap_err();
         let package_locus = NativeJoinLocus {
             source: NativeJoinLocusSource::Package,
             form: "exact_projection_node",
         };
-        assert_eq!(unpaid.first_unpaid_locus(), Some(package_locus));
-        assert_eq!(unpaid.consumed().work, 0);
-        assert_eq!(unpaid.active_locus(), None);
+        assert_eq!(denied.denial_locus(), Some(package_locus));
+        assert_eq!(denied.visits(), 0);
+        assert_eq!(denied.active_locus(), None);
         let missing: CheckedNodeId = serde_json::from_value(id("missing")).unwrap();
         let mut unavailable = NativeJoinBudget::new(1, 0);
-        package
+        let error = package
             .project_exact_type(
                 &missing,
                 &SelectedExactIdentities::empty(),
                 &mut unavailable,
             )
             .unwrap_err();
-        assert_eq!(
-            unavailable.first_unpaid_locus(),
-            Some(package_locus),
-            "an unavailable lookup has no graph position"
-        );
+        // The lookup's own refusal stays compact when its diagnostic does not
+        // fit, and no visit or storage denial is recorded.
+        assert_ne!(error.code, ExactTypeProjectionErrorCode::Stopped);
+        assert!(error.requested.is_none() && error.at.is_none());
+        assert_eq!(unavailable.denial_locus(), None);
         assert_eq!(unavailable.active_locus(), None);
     }
 
     #[trace("TC-473", "FR-357-AC-20")]
     #[test]
-    fn numeric_map_comparison_handle_is_charged_before_its_single_allocation() {
-        let low: Integer = "170141183460469231731687303715884105728".parse().unwrap();
-        let high: Integer = "680564733841876926926749214863536422913".parse().unwrap();
-        let interval =
-            IntegerInterval::new(low.try_clone().unwrap(), high.try_clone().unwrap()).unwrap();
-        let expected = interval.clone();
-        let actual = interval.clone();
+    fn numeric_map_comparison_uses_original_bounds_and_direct_stops() {
+        let low = crate::exact_fixture::integer("170141183460469231731687303715884105728");
+        let high = crate::exact_fixture::integer("680564733841876926926749214863536422913");
+        let interval = crate::exact_fixture::interval(low, high).unwrap();
+        let actual = ValueType::Int(crate::exact_fixture::copy_interval(&interval));
+        let expected = ValueType::Int(interval);
         let requested: CheckedNodeId = serde_json::from_value(serde_json::json!({
             "package":"exact-test", "path":["map"], "ordinal":0,
         }))
         .expect("node");
-        let locus = super::super::NativeJoinLocus {
-            source: super::super::NativeJoinLocusSource::ReachedRow(3),
-            form: "source_collection_comparison_handle",
-        };
-        let compare = |budget: &mut NativeJoinBudget| {
-            compare_source_numeric(
-                &[
-                    expected.lower(),
-                    expected.upper(),
-                    actual.lower(),
-                    actual.upper(),
-                ],
-                &requested,
-                &requested,
-                budget,
-                |bits, cancel| expected.try_eq_bounded(&actual, bits, cancel),
-            )
-        };
-        let mut zero = NativeJoinBudget::new(1_000_000, 0);
-        zero.set_active_locus(Some(locus));
-        let mut result = None;
-        let allocations = allocation_counter::measure(|| result = Some(compare(&mut zero)));
-        let error = result
-            .unwrap()
-            .expect_err("comparison handle storage unpaid");
-        assert_eq!(allocations.count_total, 0);
+        let scope = crate::exact_fixture::bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
+        let mut budget = NativeJoinBudget::unlimited().with_execution(&scope, &storage);
         assert_eq!(
-            error.denied,
-            Some(NativeJoinDeniedCharge {
-                kind: NativeJoinChargeKind::Storage,
-                amount: 1,
+            compare_source_collection_value(
+                &expected,
+                &actual,
+                &requested,
+                &requested,
+                &mut budget
+            ),
+            Ok(true)
+        );
+        assert_eq!(storage.live(), 0);
+        let mut limits = *scope.limits();
+        limits.integer_bits = 128;
+        let short = filament_exact::Bounds::new(limits, filament_exact::Cancel::new());
+        let mut budget = NativeJoinBudget::unlimited().with_execution(&short, &storage);
+        let error = compare_source_collection_value(
+            &expected,
+            &actual,
+            &requested,
+            &requested,
+            &mut budget,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error.stop,
+            Some(filament_exact::Stop::ValueLimit {
+                limit: filament_exact::LimitKind::IntegerBits,
+                bound: 128,
+                ..
+            })
+        ));
+        short
+            .cancel()
+            .cancel(filament_exact::CancelCause::Requested);
+        let error = compare_source_collection_value(
+            &expected,
+            &actual,
+            &requested,
+            &requested,
+            &mut budget,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.stop,
+            Some(filament_exact::Stop::Cancelled {
+                cause: filament_exact::CancelCause::Requested
             })
         );
-        assert_eq!(error.configured_bound, Some(0));
-        assert_eq!(zero.first_unpaid_locus(), Some(locus));
-        let required_work = zero.consumed().work;
-        let mut short = NativeJoinBudget::new(required_work - 1, 1);
-        short.set_active_locus(Some(locus));
-        let mut result = None;
-        let allocations = allocation_counter::measure(|| result = Some(compare(&mut short)));
-        assert_eq!(
-            allocations.count_total, 0,
-            "comparison work is admitted before handle acquisition"
-        );
-        assert_eq!(
-            result.unwrap().unwrap_err().denied.unwrap().kind,
-            NativeJoinChargeKind::Work
-        );
-        assert_eq!(short.consumed().storage, 0);
-        let mut paid = NativeJoinBudget::new(required_work, 1);
-        let mut result = None;
-        let allocations = allocation_counter::measure(|| result = Some(compare(&mut paid)));
-        assert_eq!(result.unwrap(), Ok(true));
-        assert_eq!(
-            allocations.count_total, 1,
-            "one admitted Arc handle, no cold integer cache allocation"
-        );
-        assert_eq!(paid.consumed().storage, 1);
     }
 
     fn id(path: &str) -> Value {
@@ -4974,17 +4431,17 @@ mod tests {
         CheckedPackageV2 {
             use_location_roots: None,
             correlation: Default::default(),
-            protocol_requirement_joins: Vec::new(),
-            schedulability_claim_index: Vec::new(),
-            monitor_plan_index: Vec::new(),
+            protocol_requirement_joins: crate::checked_package::v2::retained_vector(Vec::new()),
+            schedulability_claim_index: crate::checked_package::v2::retained_vector(Vec::new()),
+            monitor_plan_index: crate::checked_package::v2::retained_vector(Vec::new()),
             terminal_rows: std::sync::Arc::new(Vec::new()),
             probabilistic_claims: std::sync::Arc::new(Vec::new()),
-            timed_model_roots: Vec::new(),
+            timed_model_roots: crate::checked_package::v2::retained_vector(Vec::new()),
             node_index: std::sync::Arc::new(super::super::retained_node_index(&wire)),
-            structural_keys: Vec::new(),
+            structural_keys: crate::checked_package::v2::retained_vector(Vec::new()),
             slot_view: Default::default(),
             source_index: std::sync::Arc::new(super::super::retained_source_index(&wire)),
-            lowering_facts: Vec::new(),
+            lowering_facts: crate::checked_package::v2::retained_vector(Vec::new()),
             wire: std::sync::Arc::new(wire),
             kinds: std::sync::Arc::new(kinds),
             bytes: 1 << 20,
@@ -5004,89 +4461,71 @@ mod tests {
 
     #[trace("FR-358-AC-2", "FR-358-AC-3")]
     #[test]
-    fn source_join_denial_charges_complete_first_locus_or_returns_compact() {
+    fn source_join_visit_denial_owns_its_first_locus_or_stays_compact() {
         let requested = checked_id("receipt");
         let at = checked_id("range9");
-        // requested: 20, at: 19, form: 11 bytes plus one owned unit,
-        // and one envelope unit.
-        let diagnostic_floor = 52;
-        for storage_limit in [0, diagnostic_floor - 1, diagnostic_floor] {
-            let mut budget = NativeJoinBudget::new(0, storage_limit);
-            let denied = charge_native_work(&mut budget, &requested, &at, "native_test", 1)
-                .expect_err("zero work denies first native step");
-            assert_eq!(denied.code, ExactTypeProjectionErrorCode::ExhaustedWork);
-            assert_eq!(
-                denied.denied,
-                Some(NativeJoinDeniedCharge {
-                    kind: NativeJoinChargeKind::Work,
-                    amount: 1,
-                })
-            );
-            assert_eq!(denied.denied, budget.first_unpaid());
-            assert_eq!(budget.consumed().work, 0);
-            if storage_limit < diagnostic_floor {
-                assert_eq!(budget.consumed().storage, 0);
-                assert_eq!(denied.requested, None);
-                assert_eq!(denied.at, None);
-                assert_eq!(denied.form, None);
-            } else {
-                assert_eq!(budget.consumed().storage, diagnostic_floor);
-                assert_eq!(denied.requested.as_deref(), Some(&requested));
-                assert_eq!(denied.at.as_deref(), Some(&at));
-                assert_eq!(denied.form.as_deref(), Some("native_test"));
-            }
-        }
+        let first = super::super::NativeJoinVisitDenial { visits: 1 };
+        // A zero storage bound cannot hold the owned locus: the denial keeps
+        // its code and leaves the locus out.
+        let mut budget = NativeJoinBudget::new(0, 0);
+        let compact = charge_native_work(&mut budget, &requested, &at, "native_test", 1)
+            .expect_err("zero visits deny the first native step");
+        assert_eq!(compact, ExactTypeProjectionError::exhausted_work());
+        assert_eq!(budget.visit_denial(), Some(first));
+        assert_eq!(budget.visits(), 0);
+        assert_eq!(budget.storage().live(), 0);
+
+        // With room the refusal owns its complete first locus while it is held.
+        let mut budget = NativeJoinBudget::new(0, u64::MAX);
+        let denied = charge_native_work(&mut budget, &requested, &at, "native_test", 1)
+            .expect_err("zero visits deny the first native step");
+        assert_eq!(denied.code, ExactTypeProjectionErrorCode::ExhaustedWork);
+        assert_eq!(denied.stop, None);
+        assert_eq!(denied.requested.as_deref(), Some(&requested));
+        assert_eq!(denied.at.as_deref(), Some(&at));
+        assert_eq!(denied.form.as_deref(), Some("native_test"));
+        assert_eq!(budget.visit_denial(), Some(first));
+        assert_eq!(budget.visits(), 0);
+        assert!(budget.storage().live() > 0);
+        drop(denied);
+        assert_eq!(budget.storage().live(), 0);
     }
 
     #[trace("TC-467", "FR-358-AC-8")]
     #[test]
-    fn owned_and_compact_denials_keep_the_original_resource_bound() {
+    fn owned_and_compact_denials_keep_the_original_configured_bounds() {
         let requested = checked_id("receipt");
         let at = checked_id("range9");
-        for (kind, storage, owns_locus) in [
-            (NativeJoinChargeKind::Work, 100, true),
-            (NativeJoinChargeKind::Work, 8, false),
-            (NativeJoinChargeKind::Storage, 100, true),
-            (NativeJoinChargeKind::Storage, 8, false),
-        ] {
+        for (storage, owns_locus) in [(1_u64 << 20, true), (8, false)] {
             let mut budget = NativeJoinBudget::new(9, storage);
-            assert!(budget.charge(NativeJoinChargeKind::Work, 5));
-            assert!(budget.charge(NativeJoinChargeKind::Storage, 7));
-            let amount = match kind {
-                NativeJoinChargeKind::Work => 10,
-                NativeJoinChargeKind::Storage => 200,
-            };
-            let error = charge_native(&mut budget, &requested, &at, "native_test", kind, amount)
-                .expect_err("next charge exceeds the original resource limit");
+            assert!(budget.visit(5));
+            let held = budget
+                .storage()
+                .reserve(7)
+                .expect("room for the held lease");
+            let error = charge_native_work(&mut budget, &requested, &at, "native_test", 10)
+                .expect_err("the next step exceeds the original visit limit");
             assert_eq!(
-                error.configured_bound,
-                Some(match kind {
-                    NativeJoinChargeKind::Work => 9,
-                    NativeJoinChargeKind::Storage => storage,
-                })
+                budget.visit_denial(),
+                Some(super::super::NativeJoinVisitDenial { visits: 10 })
             );
-            assert_eq!(error.denied, budget.first_unpaid());
-            assert_eq!(error.denied.expect("first denial").kind, kind);
-            assert_eq!(error.requested.is_some(), owns_locus);
-            assert_eq!((budget.work_limit(), budget.storage_limit()), (9, storage));
-            assert_eq!(budget.consumed().work, 5);
+            if owns_locus {
+                assert_eq!(error.code, ExactTypeProjectionErrorCode::ExhaustedWork);
+                assert_eq!(error.stop, None);
+                assert!(error.requested.is_some());
+            } else {
+                assert_eq!(error, ExactTypeProjectionError::exhausted_work());
+            }
+            assert_eq!(
+                (budget.visit_limit(), budget.storage().bound()),
+                (9, storage)
+            );
+            assert_eq!(budget.visits(), 5);
+            drop(error);
+            assert_eq!(budget.storage().live(), 7);
+            drop(held);
+            assert_eq!(budget.storage().live(), 0);
         }
-
-        let mut budget = NativeJoinBudget::new(9, 60);
-        assert!(budget.charge(NativeJoinChargeKind::Work, 5));
-        assert!(budget.charge(NativeJoinChargeKind::Storage, 7));
-        let owned = charge_native_work(&mut budget, &requested, &at, "native_test", 10)
-            .expect_err("original work denial has an affordable owned diagnostic");
-        assert!(owned.requested.is_some());
-        assert_eq!(budget.consumed().storage, 59);
-        assert!(!budget.charge(NativeJoinChargeKind::Storage, 2));
-        let retargeted =
-            ExactTypeProjectionError::compact_native(&budget, NativeJoinChargeKind::Storage, 2);
-        assert_eq!(retargeted.code, ExactTypeProjectionErrorCode::ExhaustedWork);
-        assert_eq!(retargeted.configured_bound, Some(9));
-        assert_eq!(retargeted.denied, owned.denied);
-        assert_eq!(retargeted.work, 5);
-        assert_eq!(retargeted.requested, None);
     }
 
     #[test]
@@ -5118,7 +4557,8 @@ mod tests {
                 )
                 .expect("range");
             let expected = ValueType::Int(
-                IntegerInterval::new(Integer::from(0_i64), Integer::from(upper)).expect("ordered"),
+                crate::exact_fixture::interval(Integer::from(0_i64), Integer::from(upper))
+                    .expect("ordered"),
             );
             assert_eq!(projected.value_type(), &expected, "{path}");
         }
@@ -5166,12 +4606,16 @@ mod tests {
             .project_exact_type(&checked_id("total"), &identities, &mut exhausted_budget)
             .expect_err("bounded work refuses");
         assert_eq!(exhausted.code, ExactTypeProjectionErrorCode::ExhaustedWork);
-        assert_eq!(exhausted.work, 1);
-        assert_eq!(exhausted.requested, None);
-        assert_eq!(exhausted.at, None);
-        assert_eq!(exhausted.form, None);
-        assert_eq!(exhausted.denied, exhausted_budget.first_unpaid());
-        assert_eq!(exhausted.denied.unwrap().kind, NativeJoinChargeKind::Work);
+        assert_eq!(exhausted.stop, None);
+        assert_eq!(exhausted_budget.visits(), 1);
+        assert_eq!(
+            exhausted_budget.visit_denial(),
+            Some(super::super::NativeJoinVisitDenial { visits: 1 })
+        );
+        // The lookup was admitted; the refused semantic-type step owns its locus.
+        assert_eq!(exhausted.requested.as_deref(), Some(&checked_id("total")));
+        assert_eq!(exhausted.at.as_deref(), Some(&checked_id("range1000")));
+        assert_eq!(exhausted.form.as_deref(), Some("semantic_type"));
         assert_eq!(
             package.project_exact_type(
                 &checked_id("total"),

@@ -7,7 +7,7 @@ use super::node_lookup::NodeLookup;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
     BoundedDomainForm, CheckedNodeKind, CheckedPackageWireV2, CheckedSemanticNodeV2, CheckedTerm,
-    ModelForm, ScalarTypeForm, WorkMeter,
+    ModelForm, ReadContext, ScalarTypeForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::evidence::CheckedPackageEvidence;
@@ -20,7 +20,7 @@ use std::mem::size_of;
 pub(super) fn validate_source_regions<Body>(
     wire: &CheckedPackageWireV2<Body>,
     kinds: &[CheckedNodeKind],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let is_extension = |kind: &CheckedNodeKind| matches!(kind, CheckedNodeKind::Extension(_));
     let count = kinds.iter().filter(|kind| is_extension(kind)).count();
@@ -33,7 +33,7 @@ pub(super) fn validate_source_regions<Body>(
     let source_map = Path::root().key("source_map");
     // The extension nodes, ascending by identity, with their graph positions.
     let mut extensions: Vec<(&CheckedNodeId, usize)> =
-        stage_storage::vec(meter, &site(0, source_map), count)?;
+        stage_storage::vec(cx, &site(0, source_map), count)?;
     extensions.extend(
         wire.semantic_graph
             .nodes
@@ -51,7 +51,7 @@ pub(super) fn validate_source_regions<Body>(
         if entry.regions.len() != 1 {
             let regions = source_map.index(entry_index).key("regions");
             return Err(stage_storage::refuse(
-                meter,
+                cx,
                 &site(extensions[found].1, regions),
                 Refusal::new(Code::InvalidSourceMap, regions).at_node(&entry.node_id),
             ));
@@ -71,14 +71,14 @@ fn located<'a, Body>(
 }
 
 /// The refusal, its owned diagnostic charged at the extension node first.
-fn fail(meter: &mut WorkMeter, position: usize, refusal: Refusal<'_>) -> ValidationFailure {
+fn fail(cx: &mut ReadContext, position: usize, refusal: Refusal<'_>) -> ValidationFailure {
     let site = Site::new(
         PackageReadStage::Extension,
         position,
         "extension",
         refusal.path,
     );
-    stage_storage::refuse(meter, &site, refusal)
+    stage_storage::refuse(cx, &site, refusal)
 }
 
 /// The heap the clause detail of a refusal owns, which the refusal's charge
@@ -105,7 +105,7 @@ fn with_detail(
     actual_semantic_type: Option<&CheckedNodeId>,
 ) -> ValidationFailure {
     if let ValidationFailure::Refused(ref mut refusal) = failure {
-        refusal.extension_detail = Some(Box::new(CheckedExtensionRefusalDetail {
+        refusal.building_mut().extension_detail = Some(Box::new(CheckedExtensionRefusalDetail {
             member: member.into(),
             expected_type: expected.map(Into::into),
             actual_type: actual.map(Actual::into_box),
@@ -123,7 +123,7 @@ pub(super) fn validate<Body: EmptyAggregateBody>(
     index: &dyn NodeLookup,
     evidence: &CheckedPackageEvidence,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let nodes = &wire.semantic_graph.nodes;
     let is_extension = |kind: &CheckedNodeKind| matches!(kind, CheckedNodeKind::Extension(_));
@@ -138,7 +138,7 @@ pub(super) fn validate<Body: EmptyAggregateBody>(
     // The extension nodes in ascending identity order, which is the order the
     // join refuses them in.
     let mut order: Vec<(&CheckedNodeId, usize)> =
-        stage_storage::vec(meter, &site(0, nodes_at), count)?;
+        stage_storage::vec(cx, &site(0, nodes_at), count)?;
     order.extend(
         nodes
             .iter()
@@ -157,23 +157,23 @@ pub(super) fn validate<Body: EmptyAggregateBody>(
             clauses,
         }) = terms.get(position).and_then(Option::as_ref)
         else {
-            return Err(fail(meter, position, Refusal::new(Code::MalformedWire, at)));
+            return Err(fail(cx, position, Refusal::new(Code::MalformedWire, at)));
         };
         let mut bindings: Vec<(&str, &CheckedNodeId)> =
-            stage_storage::vec(meter, &site(position, at), clauses.len())?;
+            stage_storage::vec(cx, &site(position, at), clauses.len())?;
         for clause in clauses {
             let CheckedTerm::Binding { name, value, .. } = clause else {
-                return Err(fail(meter, position, Refusal::new(Code::MalformedWire, at)));
+                return Err(fail(cx, position, Refusal::new(Code::MalformedWire, at)));
             };
             let CheckedTerm::Reference { target } = value.as_ref() else {
-                return Err(fail(meter, position, Refusal::new(Code::MalformedWire, at)));
+                return Err(fail(cx, position, Refusal::new(Code::MalformedWire, at)));
             };
             bindings.push((name.as_ref(), target));
         }
         let def_at = at.key("definition");
         if !wire.lock.definition_selections.contains(definition) {
             return Err(fail(
-                meter,
+                cx,
                 position,
                 located(
                     Code::MissingDeclaration,
@@ -185,7 +185,7 @@ pub(super) fn validate<Body: EmptyAggregateBody>(
         }
         let Some(definition) = evidence.extension_definition(definition) else {
             return Err(fail(
-                meter,
+                cx,
                 position,
                 Refusal::unheld_definition(def_at, &node.node_id),
             ));
@@ -197,7 +197,7 @@ pub(super) fn validate<Body: EmptyAggregateBody>(
             .find(|entry| entry.node_kind.as_ref() == node_kind.as_ref())
         else {
             return Err(fail(
-                meter,
+                cx,
                 position,
                 located(
                     Code::MissingDeclaration,
@@ -210,7 +210,7 @@ pub(super) fn validate<Body: EmptyAggregateBody>(
         for (ordinal, ((name, _), expected)) in bindings.iter().zip(&schema.clauses).enumerate() {
             if *name != expected.name.as_ref() {
                 return Err(fail(
-                    meter,
+                    cx,
                     position,
                     located(
                         Code::InvalidPackage,
@@ -223,7 +223,7 @@ pub(super) fn validate<Body: EmptyAggregateBody>(
         }
         if bindings.len() > schema.clauses.len() {
             return Err(fail(
-                meter,
+                cx,
                 position,
                 located(
                     Code::InvalidPackage,
@@ -243,7 +243,7 @@ pub(super) fn validate<Body: EmptyAggregateBody>(
             )
             .with_extra(detail_bytes(member, None, None, None));
             return Err(with_detail(
-                fail(meter, position, refusal),
+                fail(cx, position, refusal),
                 member,
                 None,
                 None,
@@ -256,7 +256,7 @@ pub(super) fn validate<Body: EmptyAggregateBody>(
             let pointer = at.key("clauses").index(ordinal).key("value");
             let Some(&target_position) = index.position(target_id) else {
                 return Err(fail(
-                    meter,
+                    cx,
                     position,
                     located(Code::MissingDeclaration, Cause::MissingName, pointer, node),
                 ));
@@ -270,10 +270,10 @@ pub(super) fn validate<Body: EmptyAggregateBody>(
                 target_position,
                 index,
                 owners,
-                meter,
+                cx,
             )? {
                 let actual = actual_type(
-                    meter,
+                    cx,
                     position,
                     target,
                     nodes,
@@ -291,7 +291,7 @@ pub(super) fn validate<Body: EmptyAggregateBody>(
                         Some(semantic),
                     ));
                 return Err(with_detail(
-                    fail(meter, position, refusal),
+                    fail(cx, position, refusal),
                     name,
                     Some(&expected.type_ref),
                     Some(actual),
@@ -365,7 +365,7 @@ fn type_matches<Body: EmptyAggregateBody>(
     target_position: usize,
     index: &dyn NodeLookup,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     let Some((target, &kind)) = nodes.get(target_position).zip(kinds.get(target_position)) else {
         return Ok(false);
@@ -410,7 +410,7 @@ fn type_matches<Body: EmptyAggregateBody>(
                 if actual.form == DeclarationForm::RecordValueType
                     && actual.package.record_types.contains_key(expected)
                 {
-                    let mut budget = Budget::new(meter, actual.package.root, actual.package.bytes);
+                    let mut budget = Budget::new(cx, actual.package.root, actual.package.bytes);
                     return actual
                         .package
                         .conforms_to(actual.node, expected, &mut budget);
@@ -488,7 +488,7 @@ impl Actual<'_> {
 /// The canonical text of `id`, counted in a first pass and built in a block of
 /// exactly that length in a second, the writer's own heap charged in both.
 fn structural_text(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     position: usize,
     id: &CheckedNodeId,
 ) -> Result<Actual<'static>, ValidationFailure> {
@@ -499,17 +499,19 @@ fn structural_text(
     let site = Site::new(PackageReadStage::Extension, position, "extension", at);
     let limits = filament_canonical::Limits::new(u64::MAX);
     let mut counted = stage_storage::CountingSink::default();
-    let mut charges = stage_storage::WriterCharges::new(meter, site);
-    let counting = filament_canonical::encode_with_reservation(&mut counted, id, limits, &mut charges);
+    let mut charges = stage_storage::WriterCharges::new(cx, site);
+    let counting =
+        filament_canonical::encode_with_reservation(&mut counted, id, limits, &mut charges);
     if let Some(failure) = charges.failure.take() {
         return Err(failure);
     }
     if counting.is_err() {
         return Ok(Actual::Text("unknown structural type"));
     }
-    let mut bytes: Vec<u8> = stage_storage::vec(meter, &site, counted.0)?;
-    let mut charges = stage_storage::WriterCharges::new(meter, site);
-    let encoding = filament_canonical::encode_with_reservation(&mut bytes, id, limits, &mut charges);
+    let mut bytes: Vec<u8> = stage_storage::vec(cx, &site, counted.0)?;
+    let mut charges = stage_storage::WriterCharges::new(cx, site);
+    let encoding =
+        filament_canonical::encode_with_reservation(&mut bytes, id, limits, &mut charges);
     if let Some(failure) = charges.failure.take() {
         return Err(failure);
     }
@@ -520,7 +522,7 @@ fn structural_text(
 }
 
 fn actual_type<'a, Body>(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     position: usize,
     target: &'a CheckedSemanticNodeV2<Body>,
     nodes: &'a [CheckedSemanticNodeV2<Body>],
@@ -536,11 +538,11 @@ fn actual_type<'a, Body>(
         });
     }
     let Some(&type_position) = index.position(&target.semantic_type) else {
-        return structural_text(meter, position, &target.semantic_type);
+        return structural_text(cx, position, &target.semantic_type);
     };
     let Some((type_node, type_kind)) = nodes.get(type_position).zip(kinds.get(type_position))
     else {
-        return structural_text(meter, position, &target.semantic_type);
+        return structural_text(cx, position, &target.semantic_type);
     };
     if *type_kind == CheckedNodeKind::BoundedDomain(BoundedDomainForm::IntegerRange) {
         if let Some((lo, hi)) = terms
@@ -574,11 +576,11 @@ fn actual_type<'a, Body>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::evidence::CheckedExtensionDefinition;
-    use crate::checked_package::v2::budgeted_read::CheckedPackagePendingOutcome;
     use crate::checked_package::v2::native_join_budget::{NativeJoinBudget, NativeJoinLocusSource};
     use crate::checked_package::v2::{
-        BoundedDomainForm, ExtensionForm, ModelForm, ValueForm, test_support::node_id,
+        test_support::node_id, BoundedDomainForm, ExtensionForm, ModelForm, ValueForm,
     };
     use ix_trace_rs::trace;
     use serde_json::json;
@@ -690,7 +692,7 @@ mod tests {
                 .map(|(position, node)| (&node.node_id, position))
                 .collect();
             index.sort_unstable_by_key(|(left, _)| *left);
-            let mut meter = WorkMeter::new(100_000);
+            let mut cx = ReadContext::new(100_000);
             let result = validate(
                 &self.wire,
                 &self.kinds,
@@ -698,9 +700,9 @@ mod tests {
                 &index,
                 &self.evidence,
                 owners,
-                &mut meter,
+                &mut cx,
             );
-            (result, meter.consumed())
+            (result, cx.consumed())
         }
 
         /// The join over a caller budget whose read storage is `limit`.
@@ -716,7 +718,7 @@ mod tests {
                 .map(|(position, node)| (&node.node_id, position))
                 .collect();
             index.sort_unstable_by_key(|(left, _)| *left);
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let result = validate(
                 &self.wire,
                 &self.kinds,
@@ -724,7 +726,7 @@ mod tests {
                 &index,
                 &self.evidence,
                 &owners,
-                &mut WorkMeter::over(&mut budget),
+                &mut ReadContext::over(&mut budget),
             );
             (result, budget)
         }
@@ -759,7 +761,7 @@ mod tests {
                 "/semantic_graph/nodes/2/body/clauses/0/value"
             );
             assert_eq!(refusal.locus, Some(node_id('2')));
-            let detail = refusal.extension_detail.expect("detail");
+            let detail = refusal.extension_detail().expect("detail");
             assert_eq!(detail.member.as_ref(), "subject");
             assert_eq!(detail.expected_type.as_deref(), Some(expected));
             assert_eq!(detail.actual_type.as_deref(), Some(actual));
@@ -774,16 +776,17 @@ mod tests {
         }
     }
 
-    /// The join charges its order table and the owned diagnostic of its
-    /// refusal, detail included, at the extension node: the measured
-    /// requirement refuses, and one byte short exhausts the budget with the
-    /// refusal pending (FR-038-AC-506, AC-510).
+    /// The join reserves its order table and the owned diagnostic of its
+    /// refusal, detail included, at the extension node: the refusal holds live
+    /// storage until dropped, the smallest sufficient bound still refuses,
+    /// and one byte short stops with the storage bound and no refusal
+    /// (FR-038-AC-506, AC-510).
     #[trace("TC-472", "FR-038-AC-506")]
     #[test]
-    fn extension_join_charges_its_tables_and_refusal_diagnostic() {
+    fn extension_join_reserves_its_tables_and_refusal_diagnostic() {
         let mut join = Join::new("Boolean", CheckedNodeKind::ScalarType(ScalarTypeForm::Text));
         join.wire.semantic_graph.nodes[0].semantic_form = "integer".into();
-        let (result, measured) = join.run_budgeted(u64::MAX);
+        let (result, budget) = join.run_budgeted(u64::MAX);
         assert!(matches!(
             result,
             Err(ValidationFailure::Refused(ref refusal))
@@ -791,20 +794,26 @@ mod tests {
                     && refusal.extension_detail.as_ref().is_some_and(|detail|
                         detail.actual_type.as_deref() == Some("Text"))
         ));
-        let required = measured.read_storage_consumed();
-        assert!(required > 0);
-        let (exact, _) = join.run_budgeted(required);
-        assert!(matches!(exact, Err(ValidationFailure::Refused(_))));
-        let (short, mut budget) = join.run_budgeted(required - 1);
         assert!(
-            matches!(short, Err(ValidationFailure::Budget(_))),
-            "{short:?}"
+            budget.storage().live() > 0,
+            "the diagnostic holds live storage"
         );
-        assert_eq!(
-            budget.take_pending(),
-            Some(CheckedPackagePendingOutcome::Refused(Code::IllTyped))
-        );
-        let locus = budget.first_unpaid_locus().expect("a denial has a locus");
+        let storage = budget.storage().clone();
+        drop(result);
+        drop(budget);
+        assert_eq!(storage.live(), 0);
+        let needed = smallest_unstopped(|limit| {
+            join.run_budgeted(limit)
+                .0
+                .as_ref()
+                .is_err_and(is_storage_failure)
+        });
+        assert!(needed > 0);
+        let (exact, _) = join.run_budgeted(needed);
+        assert!(matches!(exact, Err(ValidationFailure::Refused(_))));
+        let (short, budget) = join.run_budgeted(needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
+        let locus = budget.denial_locus().expect("a denial has a locus");
         assert_eq!(
             (locus.source, locus.form),
             (
@@ -812,13 +821,17 @@ mod tests {
                 "diagnostic"
             )
         );
+        let storage = budget.storage().clone();
+        drop(short);
+        drop(budget);
+        assert_eq!(storage.live(), 0);
     }
 
     /// Native typed metadata enters the same extension join without a raw
-    /// body copy. Observe its real temporary tables, including their drop.
+    /// body copy. Its temporary tables reserve live storage and release it.
     #[trace("TC-472", "FR-038-AC-506")]
     #[test]
-    fn typed_metadata_extension_join_reserves_its_actual_allocations() {
+    fn typed_metadata_extension_join_reserves_its_temporary_tables() {
         let join = Join::new(
             "Boolean",
             CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean),
@@ -834,31 +847,34 @@ mod tests {
             .map(|(position, node)| (&node.node_id, position))
             .collect();
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-            let mut result = None;
-            let observed = allocation_counter::measure(|| {
-                result = Some(validate(
-                    &join.wire,
-                    &join.kinds,
-                    &join.terms,
-                    &index,
-                    &join.evidence,
-                    &owners,
-                    &mut WorkMeter::over(&mut budget),
-                ));
-            });
-            (result.expect("the join ran"), observed.bytes_total, budget)
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let result = validate(
+                &join.wire,
+                &join.kinds,
+                &join.terms,
+                &index,
+                &join.evidence,
+                &owners,
+                &mut ReadContext::over(&mut budget),
+            );
+            (result, budget)
         };
-        let (result, allocated, budget) = run(u64::MAX);
+        let (result, budget) = run(u64::MAX);
         assert!(result.is_ok(), "the Boolean target conforms: {result:?}");
-        let required = budget.read_storage_consumed();
-        assert!(required > 0, "the join owns its index and binding tables");
-        assert_eq!(allocated, required, "every actual allocation is prepaid");
-        assert!(run(required).0.is_ok(), "the exact allowance admits");
-        let (short, _, budget) = run(required - 1);
-        assert!(matches!(short, Err(ValidationFailure::Budget(_))));
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0, "the temporary tables are released");
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
+        assert!(needed > 0, "the join owns its index and binding tables");
+        assert!(
+            run(needed).0.is_ok(),
+            "the smallest sufficient bound admits"
+        );
+        let (short, budget) = run(needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
         assert!(matches!(
-            budget.first_unpaid_locus().map(|locus| locus.source),
+            budget.denial_locus().map(|locus| locus.source),
             Some(NativeJoinLocusSource::PackageRead(
                 PackageReadStage::Extension,
                 2

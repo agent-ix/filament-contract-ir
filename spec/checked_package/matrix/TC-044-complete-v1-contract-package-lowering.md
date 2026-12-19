@@ -71,7 +71,7 @@ its exact two-member wire record; for every work-boundary case, assert existing
 `Failed`/`Work`, unchanged requested key, exact limit/consumed fields and their
 canonical decimal-string wire projection. The matching one-under control must
 fail through the real continued node/body/edge walk, proving no replacement
-meter was allocated by the IR adapter. Compare the adapter's full source lock
+counter was allocated by the IR adapter. Compare the adapter's full source lock
 and package name with the retained originating values and its emitted profile
 reference with the actual typed `profile.reference`, including refused results.
 No requirement field or new failure payload is serialized. These adapter

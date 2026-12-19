@@ -34,8 +34,8 @@ fn read(package: &Value, evidence: &CheckedPackageEvidence) -> CheckedPackageV2R
         CheckedPackageV2ReadResult::CatalogUnavailable(error) => {
             CheckedPackageDispatchResult::CatalogUnavailable(error.clone())
         }
-        CheckedPackageV2ReadResult::HostAllocationFailed(failure) => {
-            CheckedPackageDispatchResult::HostAllocationFailed(*failure)
+        CheckedPackageV2ReadResult::Stopped(stop) => {
+            CheckedPackageDispatchResult::Stopped(stop.clone())
         }
     };
     assert_eq!(dispatched, expected);

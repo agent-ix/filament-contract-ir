@@ -21,7 +21,7 @@ use filament_contract_model::{
     SelectedExactIdentities, SelectedSourceRecordMemberRow, SelectedSourceRecordRow,
     SelectedSourceUnionRow, SelectedUnionMemberRow,
 };
-use filament_exact::{NodeKey, PathSegment, Presence, UnionMember, ValueType};
+use filament_exact::{PathSegment, Presence, ValueType};
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -206,7 +206,7 @@ fn source_record_and_union_reject_one_opaque_type_handle_in_either_order() {
             admitted_name: "n".into(),
             presence: Presence::Required,
             type_node: Some(typed_node_id(INTEGER_KEY)),
-            value_type: Some(ValueType::Integer),
+            value_type: Some(ValueType::Integer.into()),
             member_type: None,
             collections: Vec::new(),
         }],
@@ -516,7 +516,12 @@ fn union_witness(
     let authority = source["authority"].as_str().expect("source authority");
     let identity = source["identity"].as_str().expect("source identity");
     let key = |name: &str| {
-        NodeKey::new("fsl-union-stage", vec![PathSegment::Text(name.into())], 0).expect("stage key")
+        filament_contract_model::exact_fixture::node_key(
+            "fsl-union-stage",
+            vec![PathSegment::Text(name.into())],
+            0,
+        )
+        .expect("stage key")
     };
     let handle = key("shape-type-handle");
     let settled = key("shape-settled");
@@ -524,9 +529,10 @@ fn union_witness(
         .into_iter()
         .map(|(name, arity)| {
             SelectedUnionMemberRow::new(
-                UnionMember::from_admitted(settled.clone(), name).expect("sealed member"),
+                filament_contract_model::exact_fixture::union_member(settled.clone(), name)
+                    .expect("sealed member"),
                 vec![typed_node_id(INTEGER_KEY); arity],
-                vec![ValueType::Integer; arity],
+                (0..arity).map(|_| ValueType::Integer).collect(),
             )
         })
         .collect();
@@ -561,35 +567,31 @@ fn selected_source_union_projects_only_with_complete_member_witness() {
     let retained = identities.source_union_rows().next().expect("union row");
     assert_eq!(retained.settled_key, row.settled_key);
     assert_eq!(retained.members, row.members);
+    let mut measured = filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX);
     let complete = admitted
-        .project_exact_type(
-            &id,
-            &identities,
-            &mut filament_contract_model::NativeJoinBudget::new(8, u64::MAX),
-        )
+        .project_exact_type(&id, &identities, &mut measured)
         .expect("projection");
     assert_eq!(
         complete.value_type(),
         &ValueType::Composite(row.type_handle)
     );
-    assert_eq!(complete.work(), 8);
+    let needed = measured.visits();
+    assert!(needed > 0);
+    let mut exact = filament_contract_model::NativeJoinBudget::new(needed, u64::MAX);
     assert_eq!(
-        admitted.clone().project_exact_type(
-            &id,
-            &identities,
-            &mut filament_contract_model::NativeJoinBudget::new(8, u64::MAX)
-        ),
+        admitted
+            .clone()
+            .project_exact_type(&id, &identities, &mut exact),
         Ok(complete)
     );
+    assert_eq!(exact.visits(), needed);
+    let mut short = filament_contract_model::NativeJoinBudget::new(needed - 1, u64::MAX);
     let exhausted = admitted
-        .project_exact_type(
-            &id,
-            &identities,
-            &mut filament_contract_model::NativeJoinBudget::new(7, u64::MAX),
-        )
+        .project_exact_type(&id, &identities, &mut short)
         .unwrap_err();
     assert_eq!(exhausted.code, ExactTypeProjectionErrorCode::ExhaustedWork);
-    assert_eq!(exhausted.work, 7);
+    assert!(short.visits() <= short.visit_limit());
+    assert!(short.visit_denial().is_some());
 }
 
 #[trace("FR-352-AC-17")]
@@ -646,7 +648,7 @@ fn selected_source_union_refuses_missing_and_mismatched_rows() {
         },
         {
             let mut row = row.clone();
-            row.members[0].payload.clear();
+            row.members[0].payload = Vec::new().into();
             row
         },
         {
@@ -666,8 +668,14 @@ fn selected_source_union_refuses_missing_and_mismatched_rows() {
         },
         {
             let mut row = row.clone();
-            let other = NodeKey::new("other", vec![PathSegment::Text("union".into())], 0).unwrap();
-            row.members[0].member = UnionMember::from_admitted(other, "Circle").unwrap();
+            let other = filament_contract_model::exact_fixture::node_key(
+                "other",
+                vec![PathSegment::Text("union".into())],
+                0,
+            )
+            .unwrap();
+            row.members[0].member =
+                filament_contract_model::exact_fixture::union_member(other, "Circle").unwrap();
             row
         },
     ];
@@ -1524,7 +1532,7 @@ fn tc_048_a_details_reference_to_a_union_node_admits_and_to_a_case_node_refuses(
                 refusal.code,
                 refusal.cause,
                 refusal.loci[0].path.as_ref().map(|path| path.as_str()),
-                refusal.locus
+                refusal.locus()
             ),
             (
                 Code::IllTyped,

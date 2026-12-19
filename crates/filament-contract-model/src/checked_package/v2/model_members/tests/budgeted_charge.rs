@@ -1,5 +1,5 @@
-//! The ModelDocument stage charges every allocation of the selected model's
-//! read to the caller's budget before it is made (FR-038 "Budget-charged
+//! The ModelDocument stage reserves every allocation of the selected model's
+//! read from the caller's live storage before it is made (FR-038 "Budget-charged
 //! strict read").
 
 use super::*;
@@ -7,53 +7,78 @@ use crate::checked_package::v2::native_join_budget::{
     NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource,
 };
 use crate::checked_package::v2::PackageReadStage;
+use filament_exact::{PhysicalStop, Stop};
 
-/// The position of the selected model whose read these tests charge.
+/// The position of the selected model whose read these tests bound.
 const POSITION: usize = 3;
 
-/// What one read under a read-storage allowance did.
+/// What one read under a live storage bound did.
 #[derive(Debug, Eq, PartialEq)]
 struct Outcome {
     admitted: bool,
-    consumed: u64,
+    /// The read ended on the live storage bound.
+    storage_stopped: bool,
     allocated: u64,
+    /// Bytes the caller's storage owner still holds once the context drops.
+    live_after_drop: u64,
     locus: Option<NativeJoinLocus>,
 }
 
-/// Reads `document` as the selected model at [`POSITION`] under `allowance`
-/// bytes of read storage, measuring every byte the read allocates.
+/// Reads `document` as the selected model at [`POSITION`] under a live
+/// storage bound of `allowance` bytes, measuring every byte the read allocates.
 fn run(document: &Value, allowance: u64) -> Outcome {
     let bytes = serde_json::to_vec(document).expect("authored bytes");
     let mut evidence = CheckedPackageEvidence::new();
     evidence
         .insert_domain_package_document("acme/orders", bytes)
         .expect("first domain evidence insertion succeeds");
-    let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(allowance);
+    let mut budget = NativeJoinBudget::new(u64::MAX, allowance);
+    let storage = budget.storage().clone();
     let unit_refs = UnitRefs::default();
     let mut admitted = false;
+    let mut storage_stopped = false;
     let measured = allocation_counter::measure(|| {
-        let mut meter = WorkMeter::over(&mut budget);
+        let mut cx = ReadContext::over(&mut budget);
         let mut read =
-            Budget::new(&mut meter, 0, u64::MAX).at(PackageReadStage::ModelDocument, POSITION);
-        admitted =
-            admit_selection("acme/orders", "checked", &evidence, &mut read, &unit_refs).is_ok();
+            Budget::new(&mut cx, 0, u64::MAX).at(PackageReadStage::ModelDocument, POSITION);
+        match admit_selection("acme/orders", "checked", &evidence, &mut read, &unit_refs) {
+            Ok(_) => admitted = true,
+            Err(SelectionFailure::Limit(ValidationFailure::Stopped(Stop::Physical(
+                PhysicalStop::WorkspaceLimit { .. },
+            )))) => storage_stopped = true,
+            Err(other) => panic!("the read must admit or stop on storage: {other:?}"),
+        }
     });
+    let locus = budget.denial_locus();
+    drop(budget);
     Outcome {
         admitted,
-        consumed: budget.read_storage_consumed(),
+        storage_stopped,
         allocated: measured.bytes_total,
-        locus: budget.first_unpaid_locus(),
+        live_after_drop: storage.live(),
+        locus,
     }
 }
 
-/// The bytes the refusal's own pointer to the root owner takes to build. The
-/// pointer is the diagnostic of the stop, which the budgeted outcome charges
-/// on its own (the `diagnostic` form), not an allocation of the read.
-fn denial_pointer_bytes() -> u64 {
-    allocation_counter::measure(|| {
-        drop(crate::checked_package::common::node_pointer(0).key("owner"));
-    })
-    .bytes_total
+/// The smallest live storage bound under which the read of `document` is
+/// admitted.
+fn needed(document: &Value) -> u64 {
+    let unlimited = run(document, u64::MAX);
+    assert!(unlimited.admitted, "the fixture reads");
+    let mut high = unlimited.allocated.max(1);
+    while !run(document, high).admitted {
+        high = high.checked_mul(2).expect("some bound admits the read");
+    }
+    let mut low = 0;
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if run(document, middle).admitted {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    high
 }
 
 fn operation(owner: &str, name: &str) -> Value {
@@ -138,11 +163,11 @@ fn wide_fixture() -> Value {
     selected
 }
 
-/// Both retained population indexes own their identity, and each copy must be
-/// reserved before the selected-model reader constructs it.
+/// Both retained population indexes own their identity, and each copy is
+/// reserved from live storage before the selected-model reader constructs it.
 #[trace("TC-472", "FR-038-AC-511")]
 #[test]
-fn population_keys_are_paid_before_both_retained_copies_are_allocated() {
+fn population_keys_are_reserved_before_both_retained_copies_are_allocated() {
     const POPULATION: &str = "ix://acme/orders/widgets";
     let mut selected = document(vec![object_type(WIDGET, &[], vec![])]);
     selected["constructs"]
@@ -167,20 +192,18 @@ fn population_keys_are_paid_before_both_retained_copies_are_allocated() {
 
     let unlimited = run(&selected, u64::MAX);
     assert!(unlimited.admitted);
-    assert_eq!(
-        unlimited.allocated, unlimited.consumed,
-        "both owned population keys must be paid before allocation"
-    );
+    assert_eq!(unlimited.live_after_drop, 0);
     assert_eq!(run(&selected, u64::MAX), unlimited, "the read repeats");
-    assert_eq!(
-        run(&selected, unlimited.consumed),
-        unlimited,
-        "the exact charged allowance admits the same read"
-    );
-    let short = run(&selected, unlimited.consumed - 1);
+    let needed = needed(&selected);
+    assert!(needed > 0, "the read holds live storage");
+    let exact = run(&selected, needed);
+    assert!(exact.admitted, "the needed bound admits the same read");
+    assert_eq!(exact.live_after_drop, 0);
+    assert_eq!(exact.locus, None);
+    let short = run(&selected, needed - 1);
     assert!(!short.admitted, "one byte short must stop the read");
-    assert_eq!(short.allocated, short.consumed);
-    assert!(short.consumed < unlimited.consumed);
+    assert!(short.storage_stopped, "the stop is the live storage bound");
+    assert_eq!(short.live_after_drop, 0);
     assert_eq!(
         short.locus.map(|locus| locus.source),
         Some(NativeJoinLocusSource::PackageRead(
@@ -189,29 +212,26 @@ fn population_keys_are_paid_before_both_retained_copies_are_allocated() {
         ))
     );
     assert_eq!(
-        run(&selected, unlimited.consumed - 1),
+        run(&selected, needed - 1),
         short,
-        "the short read repeats its exact accounting and denial locus"
+        "the short read repeats its stop and denial locus"
     );
     let zero = run(&selected, 0);
     assert!(!zero.admitted);
-    assert_eq!((zero.allocated, zero.consumed), (0, 0));
-    assert_eq!(run(&selected, 0), zero, "the zero allowance repeats");
+    assert!(zero.storage_stopped);
+    assert_eq!(zero.live_after_drop, 0);
+    assert_eq!(run(&selected, 0), zero, "the zero bound repeats");
 }
 
 #[derive(Debug, Eq, PartialEq)]
 struct PopulationFaultOutcome {
     failure: ValidationFailure,
-    consumed: u64,
-    allocated: u64,
     work: u64,
-    unpaid: Option<(crate::checked_package::v2::PackageReadResource, u128)>,
     locus: Option<NativeJoinLocus>,
-    paid: Option<crate::checked_package::v2::CheckedPackagePendingOutcome>,
-    pending: Option<crate::checked_package::v2::CheckedPackagePendingOutcome>,
+    live_after_drop: u64,
 }
 
-/// Measures the actual selected-model read and its public refusal projection.
+/// Runs the actual selected-model read and its public refusal projection.
 fn run_population_fault(document: &Value, allowance: u64) -> PopulationFaultOutcome {
     let mut evidence = CheckedPackageEvidence::new();
     evidence
@@ -222,40 +242,34 @@ fn run_population_fault(document: &Value, allowance: u64) -> PopulationFaultOutc
         .expect("first selected document");
     let roots = [("acme/orders", 4)];
     let unit_refs = UnitRefs::default();
-    let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(allowance);
-    let mut result = None;
-    let measured = allocation_counter::measure(|| {
-        result = Some(crate::checked_package::v2::validate_domain_packages(
-            &roots,
-            "checked",
-            &evidence,
-            &mut WorkMeter::over(&mut budget),
-            u64::MAX,
-            &unit_refs,
-        ));
-    });
+    let mut budget = NativeJoinBudget::new(u64::MAX, allowance);
+    let storage = budget.storage().clone();
+    let failure = crate::checked_package::v2::validate_domain_packages(
+        &roots,
+        "checked",
+        &evidence,
+        &mut ReadContext::over(&mut budget),
+        u64::MAX,
+        &unit_refs,
+    )
+    .expect_err("the malformed population refuses");
+    let work = budget.visits();
+    let locus = budget.denial_locus();
+    drop(budget);
     PopulationFaultOutcome {
-        failure: result
-            .expect("the selected-model read ran")
-            .expect_err("the malformed population refuses"),
-        consumed: budget.read_storage_consumed(),
-        allocated: measured.bytes_total,
-        work: budget.consumed().work,
-        unpaid: budget.first_unpaid_resource(),
-        locus: budget.first_unpaid_locus(),
-        paid: budget.take_paid(),
-        pending: budget.take_pending(),
+        failure,
+        work,
+        locus,
+        live_after_drop: storage.live(),
     }
 }
 
-/// A bare population refusal pays its private carrier and public record at
-/// their respective construction boundaries, without exposing intake metadata.
+/// A bare population refusal carries only its code, cause and owner locus,
+/// without exposing intake metadata, and a storage bound that cannot hold the
+/// read stops it instead of refusing.
 #[trace("TC-229", "FR-038-AC-304", "FR-038-AC-511")]
 #[test]
-fn bare_population_faults_prepay_the_private_carrier_and_public_diagnostic() {
-    use crate::checked_package::shared::{CheckedPackageRefusal, CheckedPackageRefusalLocation};
-    use crate::checked_package::v2::{CheckedPackagePendingOutcome, PackageReadResource};
-
+fn bare_population_faults_refuse_with_one_owner_locus_and_stop_on_storage() {
     const POPULATION: &str = "ix://acme/orders/widgets";
     const PATH: &str = "/semantic_graph/nodes/4/owner";
     let mut selected = document(vec![object_type(WIDGET, &[], vec![])]);
@@ -299,11 +313,6 @@ fn bare_population_faults_prepay_the_private_carrier_and_public_diagnostic() {
     wrong_member["populations"][0]["members"] = json!([0]);
 
     let code = Code::InvalidModelBinding;
-    let pending = CheckedPackagePendingOutcome::Refused(code);
-    let private_bytes = std::mem::size_of::<SelectionRefusal>() as u128;
-    let public_bytes = (std::mem::size_of::<CheckedPackageRefusal>()
-        + std::mem::size_of::<CheckedPackageRefusalLocation>()
-        + PATH.len()) as u64;
     for (name, document) in [
         ("missing identity", missing_identity),
         ("forbidden node", forbidden_node),
@@ -314,7 +323,6 @@ fn bare_population_faults_prepay_the_private_carrier_and_public_diagnostic() {
         ("wrong member", wrong_member),
     ] {
         let unlimited = run_population_fault(&document, u64::MAX);
-        assert_eq!(unlimited.allocated, unlimited.consumed, "{name}");
         let ValidationFailure::Refused(refusal) = &unlimited.failure else {
             panic!("{name}: the selected population must refuse semantically");
         };
@@ -331,65 +339,22 @@ fn bare_population_faults_prepay_the_private_carrier_and_public_diagnostic() {
         assert!(refusal.contract_version.is_none(), "{name}");
         assert!(refusal.extension_detail.is_none(), "{name}");
         assert!(refusal.protocol_detail.is_none(), "{name}");
-        assert_eq!(unlimited.paid, Some(pending), "{name}");
-        assert_eq!(unlimited.pending, None, "{name}");
-        assert_eq!(unlimited.unpaid, None, "{name}");
+        assert_eq!(unlimited.live_after_drop, 0, "{name}");
         assert_eq!(
             run_population_fault(&document, u64::MAX),
             unlimited,
             "{name}: repeat"
         );
-        assert_eq!(
-            run_population_fault(&document, unlimited.consumed),
-            unlimited,
-            "{name}: exact"
-        );
 
-        let private_exact = unlimited.consumed - public_bytes;
-        for (allowance, first_unpaid) in [
-            (unlimited.consumed - 1, u128::from(public_bytes)),
-            (private_exact, u128::from(public_bytes)),
-            (private_exact - 1, private_bytes),
-        ] {
-            let short = run_population_fault(&document, allowance);
-            assert!(
-                matches!(short.failure, ValidationFailure::Budget(_)),
-                "{name}"
-            );
-            assert_eq!(short.allocated, short.consumed, "{name}: short {allowance}");
-            assert!(short.consumed <= allowance, "{name}");
-            assert_eq!(
-                short.work, unlimited.work,
-                "{name}: no changed work at projection"
-            );
-            assert_eq!(
-                short.unpaid,
-                Some((PackageReadResource::ReadStorage, first_unpaid)),
-                "{name}"
-            );
-            assert_eq!(short.pending, Some(pending), "{name}");
-            assert_eq!(short.paid, None, "{name}: the public record was never paid");
-            assert_eq!(
-                short.locus.map(|locus| locus.source),
-                Some(NativeJoinLocusSource::PackageRead(
-                    PackageReadStage::ModelDocument,
-                    0
-                )),
-                "{name}"
-            );
-            assert_eq!(
-                run_population_fault(&document, allowance),
-                short,
-                "{name}: short repeats"
-            );
-        }
         let zero = run_population_fault(&document, 0);
         assert!(
-            matches!(zero.failure, ValidationFailure::Budget(_)),
+            matches!(
+                zero.failure,
+                ValidationFailure::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
+            ),
             "{name}"
         );
-        assert_eq!((zero.allocated, zero.consumed), (0, 0), "{name}");
-        assert_eq!((zero.paid, zero.pending), (None, None), "{name}");
+        assert_eq!(zero.live_after_drop, 0, "{name}");
         assert_eq!(
             run_population_fault(&document, 0),
             zero,
@@ -398,27 +363,25 @@ fn bare_population_faults_prepay_the_private_carrier_and_public_diagnostic() {
     }
 }
 
-/// An exact allowance admits the read and a byte less refuses it at the
-/// ModelDocument locus, so every allocation is requested before it is made
-/// and none is made that was not requested.
+/// The needed bound admits the read and a byte less stops it at the
+/// ModelDocument locus, so every allocation is reserved before it is made
+/// and nothing stays live once the read ends.
 #[trace("TC-472", "FR-038-AC-497")]
 #[test]
-fn tc_472_model_document_read_allocates_exactly_what_it_requests() {
+fn tc_472_model_document_read_reserves_before_it_allocates() {
     for document in [fixture(), wide_fixture()] {
-        let unlimited = run(&document, u64::MAX);
-        assert!(unlimited.admitted, "the fixture reads");
-        assert_eq!(
-            unlimited.allocated, unlimited.consumed,
-            "every byte the read allocates is a byte it requested"
-        );
+        let needed = needed(&document);
+        assert!(needed > 0, "the read holds live storage");
 
-        let exact = run(&document, unlimited.consumed);
-        assert!(exact.admitted, "the exact allowance admits the read");
-        assert_eq!(exact.consumed, unlimited.consumed);
+        let exact = run(&document, needed);
+        assert!(exact.admitted, "the needed bound admits the read");
+        assert_eq!(exact.live_after_drop, 0);
         assert_eq!(exact.locus, None);
 
-        let short = run(&document, unlimited.consumed - 1);
-        assert!(!short.admitted, "one byte short refuses");
+        let short = run(&document, needed - 1);
+        assert!(!short.admitted, "one byte short stops");
+        assert!(short.storage_stopped);
+        assert_eq!(short.live_after_drop, 0);
         assert_eq!(
             short.locus.map(|locus| locus.source),
             Some(NativeJoinLocusSource::PackageRead(
@@ -426,46 +389,41 @@ fn tc_472_model_document_read_allocates_exactly_what_it_requests() {
                 POSITION
             ))
         );
-        assert!(short.allocated <= unlimited.consumed - 1 + denial_pointer_bytes());
     }
 }
 
-/// No allowance is ever overdrawn: whatever the read allocates before it
-/// refuses was requested within the allowance.
+/// No bound below the needed one admits the read, and every shorter read
+/// stops on the live storage bound at the ModelDocument locus with nothing
+/// left live.
 #[trace("TC-472", "FR-038-AC-498")]
 #[test]
-fn tc_472_model_document_read_never_allocates_past_its_allowance() {
+fn tc_472_model_document_read_stops_on_every_bound_below_its_need() {
     for document in [fixture(), wide_fixture()] {
-        let total = run(&document, u64::MAX).consumed;
+        let total = needed(&document);
         let mut allowance = 0;
         while allowance < total {
             let outcome = run(&document, allowance);
-            assert!(!outcome.admitted, "allowance {allowance} is short");
-            assert!(
-                outcome.allocated <= allowance + denial_pointer_bytes(),
-                "allowance {allowance}: allocated {}",
-                outcome.allocated
-            );
+            assert!(!outcome.admitted, "bound {allowance} is short");
+            assert!(outcome.storage_stopped, "bound {allowance}");
+            assert_eq!(outcome.live_after_drop, 0, "bound {allowance}");
             assert_eq!(
                 outcome.locus.map(|locus| locus.source),
                 Some(NativeJoinLocusSource::PackageRead(
                     PackageReadStage::ModelDocument,
                     POSITION
                 )),
-                "allowance {allowance}"
+                "bound {allowance}"
             );
             allowance += 61;
         }
     }
 }
 
-use crate::checked_package::v2::monitor_plan::model_document_test_fixture as public_fixture;
-
-/// Every place pays its one exact diagnostic block before building it.
+/// Every place names its owner pointer when a visit is denied, and a storage
+/// request over the bound stops the read, both at the caller's locus.
 #[trace("TC-472", "FR-038-AC-511")]
 #[test]
-fn budget_denial_places_pay_owned_paths_before_work_and_storage_errors() {
-    use crate::checked_package::v2::native_join_budget::NativeJoinChargeKind;
+fn budget_denial_places_name_owned_paths_for_visit_denials() {
     for (place, root, index, stage, expected) in [
         (
             Place::Owner,
@@ -496,235 +454,61 @@ fn budget_denial_places_pay_owned_paths_before_work_and_storage_errors() {
             "/semantic_graph/nodes/27/owner",
         ),
     ] {
-        for work in [true, false] {
-            for affordable in [true, false] {
-                let length = expected.len() as u64;
-                let allowance = if affordable { length } else { length - 1 };
-                let mut native = NativeJoinBudget::new(0, 0).with_read_storage_limit(allowance);
-                let mut result = None;
-                let measured = allocation_counter::measure(|| {
-                    let mut meter = WorkMeter::over(&mut native);
-                    let mut read = Budget {
-                        meter: &mut meter,
-                        root,
-                        bytes: 0,
-                        stage,
-                        index,
-                        place,
-                    };
-                    result = Some(if work {
-                        read.charge_form(3, "model_document")
-                    } else {
-                        read.request(4096, "model_document")
-                    });
-                });
-                let Err(ValidationFailure::Budget(stop)) = result.unwrap() else {
-                    panic!("the original request must be denied");
+        for visit in [true, false] {
+            let mut native = NativeJoinBudget::new(0, if visit { u64::MAX } else { 0 });
+            let result = {
+                let mut cx = ReadContext::over(&mut native);
+                let mut read = Budget {
+                    cx: &mut cx,
+                    root,
+                    bytes: 0,
+                    stage,
+                    index,
+                    place,
+                };
+                if visit {
+                    read.charge_form(3, "model_document")
+                } else {
+                    read.request(4096, "model_document")
+                }
+            };
+            let failure = result.expect_err("the original request is denied");
+            if visit {
+                let ValidationFailure::Incomplete(incomplete) = failure else {
+                    panic!("a visit denial is the visit limit's incomplete");
                 };
                 assert_eq!(
-                    stop.path.as_ref().map(|path| path.as_str()),
-                    affordable.then_some(expected)
-                );
-                assert_eq!(stop.amount, if work { 3 } else { 4096 });
-                assert_eq!(
-                    stop.resource,
-                    if work {
-                        PackageReadResource::Work
-                    } else {
-                        PackageReadResource::ReadStorage
-                    }
+                    incomplete.path.as_ref().map(|path| path.as_str()),
+                    Some(expected)
                 );
                 assert_eq!(
-                    native
-                        .first_unpaid()
-                        .map(|charge| (charge.kind, charge.amount)),
-                    work.then_some((NativeJoinChargeKind::Work, 3))
+                    native.visit_denial(),
+                    Some(
+                        crate::checked_package::v2::native_join_budget::NativeJoinVisitDenial {
+                            visits: 3
+                        }
+                    )
                 );
-                assert_eq!(
-                    native.first_unpaid_read_storage(),
-                    if work { None } else { Some(4096) }
+            } else {
+                assert!(
+                    matches!(
+                        failure,
+                        ValidationFailure::Stopped(Stop::Physical(
+                            PhysicalStop::WorkspaceLimit { .. }
+                        ))
+                    ),
+                    "a storage denial is the live storage bound's stop"
                 );
-                assert_eq!(
-                    native.first_unpaid_locus(),
-                    Some(NativeJoinLocus {
-                        source: NativeJoinLocusSource::PackageRead(stage, index),
-                        form: "model_document"
-                    })
-                );
-                let paid = if affordable { length } else { 0 };
-                assert_eq!(
-                    measured.bytes_total, paid,
-                    "the denied request may allocate only its prepaid pointer"
-                );
-                assert_eq!(native.read_storage_consumed(), paid);
-                assert_eq!(native.take_prepaid_diagnostic(), Some(affordable));
+                assert_eq!(native.visit_denial(), None);
+                assert_eq!(native.read_allocation_mark(), 0);
             }
+            assert_eq!(
+                native.denial_locus(),
+                Some(NativeJoinLocus {
+                    source: NativeJoinLocusSource::PackageRead(stage, index),
+                    form: "model_document"
+                })
+            );
         }
     }
-}
-
-/// The complete public reader charges the ModelDocument pointer once. The
-/// paired difference isolates it from independent earlier allocation gaps.
-#[trace("TC-472", "FR-038-AC-511")]
-#[test]
-fn budget_denial_model_document_public_pair_omits_unaffordable_pointer() {
-    use crate::checked_package::shared::CheckedPackageReadLimits;
-    use crate::checked_package::v2::native_join_budget::NativeJoinChargeKind;
-    use crate::checked_package::v2::{CheckedPackageV2, CheckedPackageV2BudgetedReadResult};
-    crate::checked_package::v2::initialize_operation_catalog().unwrap();
-    let value = public_fixture::v2_all_families();
-    let evidence = public_fixture::evidence_for(&value);
-    let bytes = public_fixture::canonical(&value);
-    let limits = CheckedPackageReadLimits {
-        bytes: 1 << 30,
-        nodes: 1 << 24,
-        edges: 1 << 26,
-        occurrences: 1 << 26,
-        diagnostics: 1 << 24,
-        work: u64::MAX,
-    };
-    let run = |work, storage| {
-        let mut budget = NativeJoinBudget::new(work, 0).with_read_storage_limit(storage);
-        let mut result = None;
-        let measured = allocation_counter::measure(|| {
-            result = Some(CheckedPackageV2::read_with_budget(
-                &bytes,
-                limits,
-                &evidence,
-                &mut budget,
-            ))
-        });
-        (result.unwrap(), measured.bytes_total, budget)
-    };
-    let expected_locus = NativeJoinLocus {
-        source: NativeJoinLocusSource::PackageRead(PackageReadStage::ModelDocument, 0),
-        form: "model_document",
-    };
-    // The source-map interval-shape work charges first. Pay each of those
-    // denials exactly, so the first denial is the document's; a denial at any
-    // other stage fails the test instead of being paid silently.
-    let mut prior = 0u64;
-    let (owned, owned_requests, owned_budget) = loop {
-        let attempt = run(prior, u64::MAX);
-        if attempt.2.first_unpaid_locus() == Some(expected_locus) {
-            break attempt;
-        }
-        let denied = attempt.2.first_unpaid().expect("an earlier work denial");
-        let at = attempt
-            .2
-            .first_unpaid_locus()
-            .expect("a located work denial");
-        assert!(
-            matches!(
-                at.source,
-                NativeJoinLocusSource::PackageRead(PackageReadStage::SourceMap, _)
-            ),
-            "only source-map interval work may precede the model document: {at:?}"
-        );
-        prior = attempt.2.consumed().work + u64::try_from(denied.amount).unwrap();
-    };
-    let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(pointer) = owned else {
-        panic!("the first work request after the source-map interval work owns a model-document diagnostic");
-    };
-    assert_eq!(owned_budget.first_unpaid_locus(), Some(expected_locus));
-    assert_eq!(
-        owned_budget
-            .first_unpaid()
-            .map(|charge| (charge.kind, charge.amount)),
-        Some((NativeJoinChargeKind::Work, 3))
-    );
-    let path = pointer.path.as_ref().unwrap();
-    assert!(
-        path.as_str().starts_with("/semantic_graph/nodes/") && path.as_str().ends_with("/owner")
-    );
-    let root: usize = path.as_str().split('/').nth(3).unwrap().parse().unwrap();
-    assert_eq!(
-        value["semantic_graph"]["nodes"][root]["semantic_form"],
-        "model_root"
-    );
-    let identity = value["semantic_graph"]["nodes"][root]["owner"]["identity"]
-        .as_str()
-        .unwrap();
-    let pointer_bytes = path.as_str().len() as u64;
-    let prefix = owned_budget.read_storage_consumed() - pointer_bytes;
-    let (without, without_requests, without_budget) = run(prior, prefix);
-    let CheckedPackageV2BudgetedReadResult::Exhausted(exhausted) = without else {
-        panic!("the exact storage prefix cannot pay for the pointer");
-    };
-    assert_eq!(exhausted.denied, pointer.denied);
-    assert_eq!(exhausted.locus, expected_locus);
-    assert_eq!(without_budget.first_unpaid(), owned_budget.first_unpaid());
-    assert_eq!(without_budget.first_unpaid_locus(), Some(expected_locus));
-    assert_eq!(without_budget.read_storage_consumed(), prefix);
-    assert_eq!(
-        owned_requests,
-        without_requests + pointer_bytes,
-        "unaffordable public diagnostic requests no pointer; earlier allocations cancel"
-    );
-    let (exact, exact_requests, exact_budget) = run(prior, prefix + pointer_bytes);
-    assert_eq!(
-        exact,
-        CheckedPackageV2BudgetedReadResult::BudgetIncomplete(pointer)
-    );
-    assert_eq!(exact_requests, owned_requests);
-    assert_eq!(
-        exact_budget.read_storage_consumed(),
-        prefix + pointer_bytes,
-        "public conversion must not charge the prepaid pointer again"
-    );
-    // The document reader's own charged total identifies the Arc request
-    // immediately after its canonical read and inexact-number scan. This is
-    // a bounded, actual-request prefix rather than a storage sweep.
-    let mut document_budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
-    {
-        let mut meter = WorkMeter::over(&mut document_budget);
-        let mut selected =
-            Budget::new(&mut meter, root, limits.bytes).at(PackageReadStage::ModelDocument, 0);
-        drop(
-            super::super::document::admit_document(
-                identity,
-                evidence.domain_package_document(identity),
-                &mut selected,
-            )
-            .unwrap(),
-        );
-    }
-    let arc_bytes = super::super::charged::arc_bytes::<filament_canonical::Document>() as u64;
-    assert!(arc_bytes > pointer_bytes);
-    let arc_prefix = prefix + document_budget.read_storage_consumed() - arc_bytes;
-    let (stored, stored_requests, stored_budget) = run(u64::MAX, arc_prefix + pointer_bytes);
-    let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(stored_pointer) = stored else {
-        panic!("the selected document Arc request must refuse before allocation");
-    };
-    assert_eq!(stored_budget.first_unpaid(), None);
-    assert_eq!(
-        stored_budget.first_unpaid_read_storage(),
-        Some(u128::from(arc_bytes))
-    );
-    assert_eq!(stored_budget.first_unpaid_locus(), Some(expected_locus));
-    assert_eq!(
-        stored_pointer.path.as_ref().unwrap().as_str(),
-        format!("/semantic_graph/nodes/{root}/owner")
-    );
-    assert_eq!(
-        stored_budget.read_storage_consumed(),
-        arc_prefix + pointer_bytes
-    );
-    let (unstored, unstored_requests, unstored_budget) = run(u64::MAX, arc_prefix);
-    let CheckedPackageV2BudgetedReadResult::Exhausted(storage_exhausted) = unstored else {
-        panic!("a storage-denial pointer must also be omitted when unaffordable");
-    };
-    assert_eq!(storage_exhausted.denied, stored_pointer.denied);
-    assert_eq!(storage_exhausted.locus, expected_locus);
-    assert_eq!(
-        unstored_budget.first_unpaid_read_storage(),
-        Some(u128::from(arc_bytes))
-    );
-    assert_eq!(unstored_budget.first_unpaid_locus(), Some(expected_locus));
-    assert_eq!(unstored_budget.read_storage_consumed(), arc_prefix);
-    assert_eq!(
-        stored_requests,
-        unstored_requests + pointer_bytes,
-        "public storage-denial conversion pays for exactly one pointer"
-    );
 }

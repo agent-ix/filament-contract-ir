@@ -8,7 +8,7 @@ use super::stage_storage::{self, Path};
 use super::{
     BoundedDomainForm, CheckedNodeId, CheckedNodeKind, CheckedNodePathSegment,
     CheckedOccurrenceRole, CheckedPackageRefusalCode, CheckedPackageV2, CheckedTerm, FunctionForm,
-    RawSemanticNodeV2, RelationForm, ScalarTypeForm, ValueForm, WorkMeter,
+    RawSemanticNodeV2, ReadContext, RelationForm, ScalarTypeForm, ValueForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use ix_trace_rs::implements;
@@ -121,12 +121,12 @@ impl CheckedPackageV2 {
 
 #[implements("FR-038-AC-683")]
 fn failure(
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
     owner: &RawSemanticNodeV2,
     position: usize,
 ) -> ValidationFailure {
     stage_storage::refuse_at(
-        meter,
+        cx,
         CheckedPackageRefusalCode::InvalidSemanticGraph,
         None,
         Path::root()
@@ -155,7 +155,7 @@ fn signature(
     owner_position: usize,
     function: usize,
     arity: usize,
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
 ) -> Result<[Option<usize>; 2], ValidationFailure> {
     let SignatureGraph {
         nodes,
@@ -173,25 +173,25 @@ fn signature(
         temporal_profile: None,
     }) = terms.get(function).and_then(Option::as_ref)
     else {
-        return Err(failure(meter, owner, owner_position));
+        return Err(failure(cx, owner, owner_position));
     };
     let mut domains = [None; 2];
     let mut found = false;
     for member in members {
-        stage_storage::charge_at(meter, at)?;
+        stage_storage::charge_at(cx, at)?;
         let CheckedTerm::Binding {
             name,
             binder: None,
             value,
         } = member
         else {
-            return Err(failure(meter, owner, owner_position));
+            return Err(failure(cx, owner, owner_position));
         };
         if name.as_ref() != "parameters" {
             continue;
         }
         if found {
-            return Err(failure(meter, owner, owner_position));
+            return Err(failure(cx, owner, owner_position));
         }
         found = true;
         let CheckedTerm::Aggregate {
@@ -199,35 +199,35 @@ fn signature(
             temporal_profile: None,
         } = value.as_ref()
         else {
-            return Err(failure(meter, owner, owner_position));
+            return Err(failure(cx, owner, owner_position));
         };
         if members.len() != arity {
-            return Err(failure(meter, owner, owner_position));
+            return Err(failure(cx, owner, owner_position));
         }
         let mut first_parameter = None;
         for (parameter, domain) in members.iter().zip(&mut domains) {
-            stage_storage::charge_at(meter, at)?;
+            stage_storage::charge_at(cx, at)?;
             let CheckedTerm::Reference { target } = parameter else {
-                return Err(failure(meter, owner, owner_position));
+                return Err(failure(cx, owner, owner_position));
             };
-            let Some(position) = index.get_charged(target, meter)? else {
-                return Err(failure(meter, owner, owner_position));
+            let Some(position) = index.get_charged(target, cx)? else {
+                return Err(failure(cx, owner, owner_position));
             };
             if first_parameter == Some(position) {
-                return Err(failure(meter, owner, owner_position));
+                return Err(failure(cx, owner, owner_position));
             }
             first_parameter.get_or_insert(position);
             if kinds.get(position) != Some(&CheckedNodeKind::Value(ValueForm::Parameter)) {
-                return Err(failure(meter, owner, owner_position));
+                return Err(failure(cx, owner, owner_position));
             }
-            *domain = index.get_charged(&nodes[position].semantic_type, meter)?;
+            *domain = index.get_charged(&nodes[position].semantic_type, cx)?;
             if domain.is_none() {
-                return Err(failure(meter, owner, owner_position));
+                return Err(failure(cx, owner, owner_position));
             }
         }
     }
     if !found {
-        return Err(failure(meter, owner, owner_position));
+        return Err(failure(cx, owner, owner_position));
     }
     Ok(domains)
 }
@@ -239,7 +239,7 @@ pub(super) fn validate(
     terms: &[Option<CheckedTerm>],
     index: &GraphIndex<'_>,
     keys: &[Arc<CheckedNodeId>],
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
 ) -> Result<(), ValidationFailure> {
     let signatures = SignatureGraph {
         nodes,
@@ -251,32 +251,32 @@ pub(super) fn validate(
         if kinds.get(position) != Some(&CheckedNodeKind::Relation(RelationForm::Induction)) {
             continue;
         }
-        meter.at_node(position, "relation");
+        cx.at_node(position, "relation");
         let at = Path::root()
             .key("semantic_graph")
             .key("nodes")
             .index(position)
             .key("body");
-        stage_storage::charge_at(meter, at)?;
+        stage_storage::charge_at(cx, at)?;
         let Some(body) = terms
             .get(position)
             .and_then(Option::as_ref)
             .and_then(CheckedTerm::induction_body)
         else {
-            return Err(failure(meter, owner, position));
+            return Err(failure(cx, owner, position));
         };
         let Some(key) = keys.get(position) else {
-            return Err(failure(meter, owner, position));
+            return Err(failure(cx, owner, position));
         };
         let [CheckedNodePathSegment::Name(family), CheckedNodePathSegment::Name(form), CheckedNodePathSegment::Name(name), CheckedNodePathSegment::Node(property), CheckedNodePathSegment::Node(base), CheckedNodePathSegment::Node(step), CheckedNodePathSegment::Node(order)] =
             key.path.as_slice()
         else {
-            return Err(failure(meter, owner, position));
+            return Err(failure(cx, owner, position));
         };
         if family.as_ref() != "relation"
             || form.as_ref() != "induction"
             || key.ordinal != 0
-            || index.get_charged(&owner.semantic_type, meter)? != Some(position)
+            || index.get_charged(&owner.semantic_type, cx)? != Some(position)
             || !owner.declaration.as_ref().is_some_and(|declaration| {
                 declaration.qualified_name.len() == 1
                     && declaration.qualified_name[0].as_ref() == name.as_ref()
@@ -285,7 +285,7 @@ pub(super) fn validate(
             || owner.occurrences[0].role != CheckedOccurrenceRole::Declaration
             || owner.occurrences[0].ordinal != 0
         {
-            return Err(failure(meter, owner, position));
+            return Err(failure(cx, owner, position));
         }
         let mut domain = None;
         let mut referenced = [0; 4];
@@ -295,16 +295,16 @@ pub(super) fn validate(
             .zip([property, base, step, order])
             .enumerate()
         {
-            stage_storage::charge_at(meter, at)?;
-            let Some(function) = index.get_charged(target, meter)? else {
-                return Err(failure(meter, owner, position));
+            stage_storage::charge_at(cx, at)?;
+            let Some(function) = index.get_charged(target, cx)? else {
+                return Err(failure(cx, owner, position));
             };
             referenced[role] = function;
             let Some(target_key) = keys.get(function) else {
-                return Err(failure(meter, owner, position));
+                return Err(failure(cx, owner, position));
             };
-            if !meter.compare_ids(identity, target_key)?.is_eq() {
-                return Err(failure(meter, owner, position));
+            if !cx.compare_ids(identity, target_key)?.is_eq() {
+                return Err(failure(cx, owner, position));
             }
             let valid_kind = if role == 3 {
                 matches!(
@@ -316,9 +316,8 @@ pub(super) fn validate(
             } else {
                 kinds.get(function) == Some(&CheckedNodeKind::Function(FunctionForm::Predicate))
             };
-            let Some(result_type) = index.get_charged(&nodes[function].semantic_type, meter)?
-            else {
-                return Err(failure(meter, owner, position));
+            let Some(result_type) = index.get_charged(&nodes[function].semantic_type, cx)? else {
+                return Err(failure(cx, owner, position));
             };
             let valid_result = if role == 3 {
                 matches!(
@@ -333,7 +332,7 @@ pub(super) fn validate(
                     == Some(&CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean))
             };
             if !valid_kind || !valid_result {
-                return Err(failure(meter, owner, position));
+                return Err(failure(cx, owner, position));
             }
             let parameters = signature(
                 signatures,
@@ -341,21 +340,21 @@ pub(super) fn validate(
                 position,
                 function,
                 if role == 2 { 2 } else { 1 },
-                meter,
+                cx,
             )?;
             if role == 0 {
                 domain = parameters[0];
             }
             if parameters[0] != domain || (role == 2 && parameters[1] != domain) {
-                return Err(failure(meter, owner, position));
+                return Err(failure(cx, owner, position));
             }
         }
         // Four fixed slots keep sorting and deduplication inside the original
-        // meter without allocating an input-sized dependency table.
+        // read context without allocating an input-sized dependency table.
         for right in 1..referenced.len() {
             let mut cursor = right;
             while cursor > 0
-                && meter
+                && cx
                     .compare_ids(&keys[referenced[cursor - 1]], &keys[referenced[cursor]])?
                     .is_gt()
             {
@@ -371,11 +370,11 @@ pub(super) fn validate(
             }
         }
         if owner.dependencies.len() != distinct {
-            return Err(failure(meter, owner, position));
+            return Err(failure(cx, owner, position));
         }
         for (dependency, expected) in owner.dependencies.iter().zip(&referenced[..distinct]) {
-            if index.get_charged(dependency, meter)? != Some(*expected) {
-                return Err(failure(meter, owner, position));
+            if index.get_charged(dependency, cx)? != Some(*expected) {
+                return Err(failure(cx, owner, position));
             }
         }
     }
@@ -539,16 +538,16 @@ mod tests {
                 .enumerate()
                 .map(|(position, node)| (&node.node_id, position))
                 .collect();
-            let mut meter = WorkMeter::new(allowance);
+            let mut cx = ReadContext::new(allowance);
             let result = validate(
                 &self.nodes,
                 &self.kinds,
                 &self.terms,
                 &index,
                 &self.keys,
-                &mut meter,
+                &mut cx,
             );
-            (result, meter.consumed())
+            (result, cx.consumed())
         }
     }
 
@@ -582,7 +581,7 @@ mod tests {
         result.expect("matching predicates and integer order admit");
         fixture.check(used).0.expect("exact allowance admits");
         let Err(ValidationFailure::Incomplete(record)) = fixture.check(used - 1).0 else {
-            panic!("one unpaid step must preserve the original incomplete outcome");
+            panic!("one denied step must preserve the original incomplete outcome");
         };
         assert_eq!(record.limit_kind, super::super::CheckedPackageLimit::Work);
         assert!(record

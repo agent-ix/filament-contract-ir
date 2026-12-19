@@ -3,27 +3,31 @@
 
 //! The runtime layout context of a selected monitor closure (FR-361).
 //!
-//! Every owned value is measured by a counting pass, paid as one container
-//! plus one storage unit per encoded byte, and only then allocated and
-//! written. The canonical writer's own scratch growth is paid through the
-//! same budget by its reservation hook.
+//! Every owned value is measured by a counting pass, its encoded bytes are
+//! leased from the caller's storage owner, and only then allocated and
+//! written. The canonical writer's own scratch growth is leased through the
+//! same owner by its reservation hook.
 
 use super::authority::{refusal, SelectedMonitorAuthorityErrorCode};
 use super::selected_type_closure::{
-    native_error, SelectedMonitorClosureRows, SelectedMonitorTypeClosureError,
+    native_error, stopped, SelectedMonitorClosureRows, SelectedMonitorTypeClosureError,
 };
 use super::{CheckedMonitorClock, CheckedMonitorClockRead, CheckedMonitorPlanRef};
 use crate::checked_package::shared::CheckedSelection;
-use crate::checked_package::v2::native_join_budget::read_charge;
+use crate::checked_package::v2::native_join_budget::read_visit;
+use crate::checked_package::v2::native_join_storage::LeasedVec;
 use crate::checked_package::v2::timed_model::{
     admitted_time_source, anchor_operation_text, tick_source_references, AdmittedTimeSource,
 };
 use crate::checked_package::v2::{
-    CheckedNodeId, CheckedNodeOwner, CheckedSelectionRole, NativeJoinBudget, NativeJoinChargeKind,
-    NativeJoinLocus, NativeJoinLocusSource, SelectedExactIdentity,
+    CheckedNodeId, CheckedNodeOwner, CheckedSelectionRole, NativeJoinBudget, NativeJoinLocus,
+    NativeJoinLocusSource, SelectedExactIdentity,
 };
 use filament_canonical::{Encode, Error, Reservation, ReservationDenied, Sink, Writer};
-use filament_exact::{EffectiveId, UnitId};
+use filament_exact::{
+    Bounds, EffectiveId, IdentityText, LimitKind, Needed, NodeKey, PhysicalStop, Stop, StorageBox,
+    StorageLease, UnitId,
+};
 
 const FORM: &str = "selected_layout_context";
 const CLOCK_FORM: &str = "selected_clock_binding";
@@ -42,11 +46,16 @@ pub struct SelectedMonitorLayoutContext<'a> {
     root_key: &'a CheckedNodeId,
     entry_keys: [&'a CheckedNodeId; 4],
     clause_key: &'a CheckedNodeId,
-    package_lock: Vec<u8>,
-    occurrence: Vec<u8>,
-    profile: String,
-    subject: String,
-    clock_binding: Vec<u8>,
+    values: StorageBox<LayoutValues>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct LayoutValues {
+    package_lock: LeasedVec<u8>,
+    occurrence: LeasedVec<u8>,
+    profile: LeasedVec<u8>,
+    subject: SubjectText,
+    clock_binding: LeasedVec<u8>,
 }
 
 impl<'a> SelectedMonitorLayoutContext<'a> {
@@ -64,24 +73,55 @@ impl<'a> SelectedMonitorLayoutContext<'a> {
     }
     /// The RFC 8785 encoding of the admitted package lock.
     pub fn package_lock(&self) -> &[u8] {
-        &self.package_lock
+        &self.values.package_lock
     }
     /// The RFC 8785 encoding of the selected claim occurrence's source-map entry.
     pub fn occurrence(&self) -> &[u8] {
-        &self.occurrence
+        &self.values.occurrence
     }
     /// The RFC 8785 text of the selected clause profile identity and role.
     pub fn profile(&self) -> &str {
-        &self.profile
+        as_text(&self.values.profile)
     }
     /// The canonical Exact identity text of the clause's model subject.
     pub fn subject(&self) -> &str {
-        &self.subject
+        self.values.subject.as_str()
     }
     /// The canonical `model-time` clock-binding value: UTF-8 RFC 8785 JSON text.
     pub fn clock_binding(&self) -> &[u8] {
-        &self.clock_binding
+        &self.values.clock_binding
     }
+}
+
+#[derive(Debug)]
+enum SubjectText {
+    Record(IdentityText),
+    Object(LeasedVec<u8>),
+}
+
+impl SubjectText {
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Record(text) => text.as_str(),
+            Self::Object(text) => as_text(text),
+        }
+    }
+}
+
+impl PartialEq for SubjectText {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for SubjectText {}
+
+pub(super) fn node_identity_text(
+    key: &NodeKey,
+    budget: &NativeJoinBudget,
+) -> Result<IdentityText, SelectedMonitorTypeClosureError> {
+    key.to_identity_text(budget.bounds(), budget.storage())
+        .map_err(|stop| stopped(budget, stop))
 }
 
 struct Count(u64);
@@ -93,15 +133,28 @@ impl Sink for Count {
     }
 }
 
-struct Pay<'b>(&'b mut NativeJoinBudget);
+struct Pay<'b> {
+    bounds: &'b Bounds,
+    scratch: StorageLease,
+    stop: Option<Stop>,
+}
 
 impl Reservation for Pay<'_> {
     fn reserve(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
-        if self.0.charge(NativeJoinChargeKind::Storage, bytes as u128) {
-            Ok(())
-        } else {
-            Err(ReservationDenied)
-        }
+        let result = self.bounds.poll().and_then(|()| {
+            let needed = self
+                .scratch
+                .bytes()
+                .checked_add(bytes as u64)
+                .ok_or(Stop::Physical(PhysicalStop::Capacity {
+                    requested: Needed::Unrepresentable,
+                }))?;
+            self.scratch.resize(needed)
+        });
+        result.map_err(|stop| {
+            self.stop = Some(stop);
+            ReservationDenied
+        })
     }
 }
 
@@ -203,93 +256,127 @@ fn work(
     budget: &mut NativeJoinBudget,
     amount: u128,
 ) -> Result<(), SelectedMonitorTypeClosureError> {
-    read_charge(budget, NativeJoinChargeKind::Work, amount).map_err(|_| native_error(budget))
+    read_visit(budget, amount).map_err(|_| native_error(budget))
 }
 
-/// Pay one container plus one unit per byte, then allocate it.
 fn owned_bytes(
-    budget: &mut NativeJoinBudget,
+    budget: &NativeJoinBudget,
     length: u64,
-) -> Result<Vec<u8>, SelectedMonitorTypeClosureError> {
-    read_charge(
-        budget,
-        NativeJoinChargeKind::Storage,
-        u128::from(length).saturating_add(1),
-    )
-    .map_err(|_| native_error(budget))?;
-    Ok(Vec::with_capacity(
-        usize::try_from(length).unwrap_or(usize::MAX),
-    ))
+) -> Result<LeasedVec<u8>, SelectedMonitorTypeClosureError> {
+    let capacity = usize::try_from(length).map_err(|_| {
+        stopped(
+            budget,
+            Stop::Physical(PhysicalStop::Capacity {
+                requested: Needed::Exact(length),
+            }),
+        )
+    })?;
+    LeasedVec::with_capacity(budget.storage(), capacity).map_err(|stop| stopped(budget, stop))
 }
 
-/// The canonical encoding of `value`, measured, paid, allocated and written.
+fn write_bounded<S: Sink + ?Sized, T: Encode + ?Sized>(
+    sink: &mut S,
+    value: &T,
+    budget: &NativeJoinBudget,
+) -> Result<(), SelectedMonitorTypeClosureError> {
+    budget
+        .bounds()
+        .poll()
+        .map_err(|stop| stopped(budget, stop))?;
+    let mut reservation = Pay {
+        bounds: budget.bounds(),
+        scratch: budget
+            .storage()
+            .reserve(0)
+            .map_err(|stop| stopped(budget, stop))?,
+        stop: None,
+    };
+    let limits = filament_canonical::Limits::new(budget.bounds().limits().text_input_bytes);
+    let result = filament_canonical::encode_with_reservation(sink, value, limits, &mut reservation);
+    if let Some(stop) = reservation.stop.take() {
+        return Err(stopped(budget, stop));
+    }
+    match result {
+        Ok(_) => budget.bounds().poll().map_err(|stop| stopped(budget, stop)),
+        Err(Error::Allocation { requested }) => Err(stopped(
+            budget,
+            Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: requested,
+            }),
+        )),
+        Err(Error::Limit(limit)) => Err(stopped(
+            budget,
+            Stop::ValueLimit {
+                limit: LimitKind::TextInputBytes,
+                bound: limit.bound,
+                needed: Needed::Exact(limit.required),
+            },
+        )),
+        Err(_) => Err(super::selected_type_closure::semantic_error(
+            super::SelectedMonitorTypeClosureErrorCode::Authority(
+                SelectedMonitorAuthorityErrorCode::LayoutIdentityUnavailable,
+            ),
+            None,
+            budget,
+        )),
+    }
+}
+
+struct Output<'b> {
+    bytes: &'b mut LeasedVec<u8>,
+    stop: Option<Stop>,
+}
+
+impl Sink for Output<'_> {
+    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        self.bytes.append_bytes(bytes).map_err(|stop| {
+            self.stop = Some(stop);
+            Error::ReservationDenied {
+                requested: bytes.len(),
+            }
+        })
+    }
+}
+
+/// The canonical encoding of `value`, with temporary writer storage released
+/// after each pass and the output lease retained with the bytes.
 fn encoded<T: Encode + ?Sized>(
     value: &T,
     budget: &mut NativeJoinBudget,
-) -> Result<Vec<u8>, SelectedMonitorTypeClosureError> {
-    let limits = filament_canonical::Limits::new(u64::MAX);
+) -> Result<LeasedVec<u8>, SelectedMonitorTypeClosureError> {
     let mut count = Count(0);
-    filament_canonical::encode_with_reservation(&mut count, value, limits, &mut Pay(budget))
-        .map_err(|_| native_error(budget))?;
+    write_bounded(&mut count, value, budget)?;
     let mut bytes = owned_bytes(budget, count.0)?;
-    filament_canonical::encode_with_reservation(&mut bytes, value, limits, &mut Pay(budget))
-        .map_err(|_| native_error(budget))?;
+    let mut output = Output {
+        bytes: &mut bytes,
+        stop: None,
+    };
+    let result = write_bounded(&mut output, value, budget);
+    if let Some(stop) = output.stop {
+        return Err(stopped(budget, stop));
+    }
+    result?;
     Ok(bytes)
 }
 
-fn text(bytes: Vec<u8>) -> String {
+fn as_text(bytes: &[u8]) -> &str {
     // The canonical writer emits only escaped `&str` content, so it is UTF-8.
-    String::from_utf8(bytes).expect("canonical JSON is UTF-8")
+    std::str::from_utf8(bytes).expect("canonical JSON is UTF-8")
 }
 
-/// Counts the bytes a `Display` produces without storing them.
-struct Measure(u64);
-
-impl std::fmt::Write for Measure {
-    fn write_str(&mut self, text: &str) -> std::fmt::Result {
-        self.0 = self.0.saturating_add(text.len() as u64);
-        Ok(())
-    }
+#[derive(Debug)]
+pub(super) enum DeclaredName<'a> {
+    Borrowed(&'a str),
+    Owned(LeasedVec<u8>),
 }
 
-/// Writes into a pre-paid `String` and refuses to grow it past its payment.
-struct Prepaid<'s>(&'s mut String);
-
-impl std::fmt::Write for Prepaid<'_> {
-    fn write_str(&mut self, text: &str) -> std::fmt::Result {
-        if self.0.len() + text.len() > self.0.capacity() {
-            return Err(std::fmt::Error);
+impl AsRef<str> for DeclaredName<'_> {
+    fn as_ref(&self) -> &str {
+        match self {
+            Self::Borrowed(text) => text,
+            Self::Owned(bytes) => as_text(bytes),
         }
-        self.0.push_str(text);
-        Ok(())
     }
-}
-
-/// An identity's `Display` text: its length is measured, exactly that is paid,
-/// and only then is it built. No fixed length is assumed.
-pub(super) fn hex_text(
-    identity: &impl std::fmt::Display,
-    at: &CheckedNodeId,
-    budget: &mut NativeJoinBudget,
-) -> Result<String, SelectedMonitorTypeClosureError> {
-    use std::fmt::Write as _;
-    let mut measure = Measure(0);
-    let unavailable = |budget: &mut NativeJoinBudget| {
-        refusal(
-            SelectedMonitorAuthorityErrorCode::LayoutIdentityUnavailable,
-            at,
-            None,
-            budget,
-        )
-    };
-    if write!(measure, "{identity}").is_err() {
-        return Err(unavailable(budget));
-    }
-    let mut out = text(owned_bytes(budget, measure.0)?);
-    if write!(Prepaid(&mut out), "{identity}").is_err() || out.len() as u64 != measure.0 {
-        return Err(unavailable(budget));
-    }
-    Ok(out)
 }
 
 /// A model or operation node's name: its declaration path joined by '.', or
@@ -298,7 +385,7 @@ pub(super) fn declared_name<'p>(
     package: &'p crate::CheckedPackageV2,
     node: &CheckedNodeId,
     budget: &mut NativeJoinBudget,
-) -> Result<std::borrow::Cow<'p, str>, SelectedMonitorTypeClosureError> {
+) -> Result<DeclaredName<'p>, SelectedMonitorTypeClosureError> {
     work(budget, 1)?;
     let Some(admitted) = package.node(node) else {
         return Err(refusal(
@@ -312,24 +399,35 @@ pub(super) fn declared_name<'p>(
         let mut length = declaration.qualified_name.len().saturating_sub(1);
         for segment in &declaration.qualified_name {
             work(budget, 1)?;
-            length += segment.len();
+            length = length.checked_add(segment.len()).ok_or_else(|| {
+                stopped(
+                    budget,
+                    Stop::Physical(PhysicalStop::Capacity {
+                        requested: Needed::Unrepresentable,
+                    }),
+                )
+            })?;
         }
+        super::super::native_join_storage::check_text_bytes(budget.bounds(), length)
+            .map_err(|stop| stopped(budget, stop))?;
         let mut joined = owned_bytes(budget, length as u64)?;
         for (index, segment) in declaration.qualified_name.iter().enumerate() {
             if index > 0 {
-                joined.push(b'.');
+                joined.push(b'.').map_err(|stop| stopped(budget, stop))?;
             }
-            joined.extend_from_slice(segment.as_bytes());
+            joined
+                .append_bytes(segment.as_bytes())
+                .map_err(|stop| stopped(budget, stop))?;
         }
-        return Ok(std::borrow::Cow::Owned(text(joined)));
+        return Ok(DeclaredName::Owned(joined));
     }
     if let Some(CheckedNodeOwner::Model { node, .. }) = &admitted.owner {
-        return Ok(std::borrow::Cow::Borrowed(node));
+        return Ok(DeclaredName::Borrowed(node));
     }
     // An `operation_anchor` has no declaration: its own `operation` text names it.
     work(budget, 1)?;
     if let Some(name) = anchor_operation_text(package, node) {
-        return Ok(std::borrow::Cow::Borrowed(name));
+        return Ok(DeclaredName::Borrowed(name));
     }
     Err(refusal(
         SelectedMonitorAuthorityErrorCode::LayoutIdentityUnavailable,
@@ -419,7 +517,7 @@ impl<'a> CheckedMonitorPlanRef<'a> {
         let Some(selection) = selection else {
             return Err(unavailable(self.clause(), budget));
         };
-        let profile = text(encoded(&Profile(selection), budget)?);
+        let profile = encoded(&Profile(selection), budget)?;
         // The subject: one declaration row of the clause's model.
         let mut found = None;
         let mut count = 0_u64;
@@ -431,9 +529,11 @@ impl<'a> CheckedMonitorPlanRef<'a> {
             }
         }
         let subject = match (count, found) {
-            (1, Some(SelectedExactIdentity::Record(key))) => hex_text(key, model, budget)?,
+            (1, Some(SelectedExactIdentity::Record(key))) => {
+                SubjectText::Record(node_identity_text(key, budget)?)
+            }
             (1, Some(SelectedExactIdentity::Object(effective))) => {
-                text(encoded(&Effective(effective), budget)?)
+                SubjectText::Object(encoded(&Effective(effective), budget)?)
             }
             _ => return Err(unavailable(model, budget)),
         };
@@ -462,7 +562,7 @@ impl<'a> CheckedMonitorPlanRef<'a> {
             (1, Some(UnitId::Declared(key))) => key,
             _ => return Err(unavailable(unit, budget)),
         };
-        let unit_text = hex_text(unit_bytes, unit, budget)?;
+        let unit_text = node_identity_text(unit_bytes, budget)?;
         let unit_text = unit_text.as_str();
         // The clock-binding value.
         budget.set_locus_form(CLOCK_FORM);
@@ -487,7 +587,7 @@ impl<'a> CheckedMonitorPlanRef<'a> {
         let clock_binding = encoded(
             &Binding {
                 profile: selection,
-                model: &model_name,
+                model: model_name.as_ref(),
                 tick: tick.as_ref().map(|(operation, numerator, denominator)| {
                     (operation.as_ref(), *numerator, *denominator)
                 }),
@@ -505,11 +605,18 @@ impl<'a> CheckedMonitorPlanRef<'a> {
             root_key: self.structural_key(),
             entry_keys,
             clause_key,
-            package_lock,
-            occurrence,
-            profile,
-            subject,
-            clock_binding,
+            values: StorageBox::admitted(
+                LayoutValues {
+                    package_lock,
+                    occurrence,
+                    profile,
+                    subject,
+                    clock_binding,
+                },
+                budget.bounds(),
+                budget.storage(),
+            )
+            .map_err(|stop| stopped(budget, stop))?,
         })
     }
 }
@@ -629,13 +736,16 @@ mod tests {
         let (model, operation) = tick_source_references(&package, &source).unwrap();
         let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         assert_eq!(
-            declared_name(&package, model, &mut budget).unwrap(),
+            declared_name(&package, model, &mut budget)
+                .unwrap()
+                .as_ref(),
             "ix://example/config-version/ConfigVersion"
         );
         let operation = declared_name(&package, operation, &mut budget).unwrap();
         assert!(
-            operation == "attemptUpdate",
-            "the operation's own identity: {operation}"
+            operation.as_ref() == "attemptUpdate",
+            "the operation's own identity: {}",
+            operation.as_ref(),
         );
     }
 }
