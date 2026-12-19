@@ -618,7 +618,7 @@ fn own_root_factory_uses_the_paid_index_instead_of_initializing_the_padded_graph
     {
         let mut cursor = package
             .use_locations_with_budget(&root(&f.a, 0), &mut measured)
-            .expect("the existing paid index is reused");
+            .expect("the existing admitted index is reused");
         let row = cursor.next_location().unwrap().unwrap();
         assert_eq!(
             (

@@ -683,7 +683,7 @@ fn equality_source_unit_row_joins_before_missing_dimension_key() {
     );
     assert_eq!(missing.witness, Some(EqualityWitnessKind::SourceUnit));
     assert_eq!(
-        missing.at.as_deref().expect("paid diagnostic").clone(),
+        missing.at.as_deref().expect("admitted diagnostic").clone(),
         metre.node_id
     );
 
@@ -706,7 +706,7 @@ fn equality_source_unit_row_joins_before_missing_dimension_key() {
         Some(EqualityWitnessKind::DimensionDeclaration)
     );
     assert_eq!(
-        missing.at.as_deref().expect("paid diagnostic").clone(),
+        missing.at.as_deref().expect("admitted diagnostic").clone(),
         serde_json::from_value(dimension).expect("dimension node")
     );
 }
@@ -1621,7 +1621,7 @@ fn dimension_sibling_term_denial_restores_the_paid_parent_coordinate() {
             .sum::<u64>()
     }
     let time = &node(&package, "dimension", "Time").node_id;
-    // The parent's own pass reads its identity, then for each term pays one
+    // The parent's own pass reads its identity, then for each term admits one
     // visit at the parent and reads the child's identity. Every one of those
     // visits must resolve to the parent: after the first child lookup the
     // second term restores the parent coordinate.

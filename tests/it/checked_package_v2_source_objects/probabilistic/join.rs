@@ -877,17 +877,17 @@ fn the_pointer_of_a_refusal_owns_storage_until_its_last_clone_drops() {
     let mut full = NativeJoinBudget::unlimited();
     let error = joined(&broken, poke_rows(), &mut full).expect_err("refused");
     assert_eq!(error.code, RowError::InvalidValue);
-    let paid = full.storage().live();
-    assert!(paid >= locus_of(&error).len() as u64);
+    let held = full.storage().live();
+    assert!(held >= locus_of(&error).len() as u64);
     let clone = error.clone();
     drop(error);
-    assert_eq!(full.storage().live(), paid);
+    assert_eq!(full.storage().live(), held);
     drop(clone);
     assert_eq!(full.storage().live(), 0);
-    let mut exact = NativeJoinBudget::new(u64::MAX, paid);
+    let mut exact = NativeJoinBudget::new(u64::MAX, held);
     let error = joined(&broken, poke_rows(), &mut exact).expect_err("refused");
     assert_eq!(error.code, RowError::InvalidValue);
-    let mut short = NativeJoinBudget::new(u64::MAX, paid - 1);
+    let mut short = NativeJoinBudget::new(u64::MAX, held - 1);
     let error = joined(&broken, poke_rows(), &mut short).expect_err("stopped");
     assert_eq!(error.code, RowError::Stopped);
     assert!(matches!(

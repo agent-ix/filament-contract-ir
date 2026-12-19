@@ -227,7 +227,17 @@ impl<'b> ReadContext<'b> {
         &mut self,
         lists: &[&'k [std::sync::Arc<CheckedNodeId>]],
     ) -> Result<Option<filament_exact::NodeRankTable<'k, CheckedNodeId>>, ValidationFailure> {
-        super::node_index::structural_ranks(lists, &self.execution.bounds, &self.execution.storage)
+        let ranks = super::node_index::structural_ranks(
+            lists,
+            &self.execution.bounds,
+            &self.execution.storage,
+        );
+        let (budget, site) = self.budget_and_site();
+        budget.set_active_locus(Some(site.locus()));
+        if let Err(ValidationFailure::Stopped(stop)) = &ranks {
+            budget.record_stop(stop);
+        }
+        ranks
     }
 
     /// The rank in `ranks` of the identity equal to `id`, ranking the nodes of
@@ -239,9 +249,13 @@ impl<'b> ReadContext<'b> {
         ranks: &filament_exact::NodeRankTable<'_, CheckedNodeId>,
         id: &CheckedNodeId,
     ) -> Result<Option<usize>, ValidationFailure> {
-        ranks
-            .rank_probe_bounded(id, &self.execution.bounds, &self.execution.storage)
-            .map_err(ValidationFailure::Stopped)
+        let probe = ranks.rank_probe_bounded(id, &self.execution.bounds, &self.execution.storage);
+        let (budget, site) = self.budget_and_site();
+        budget.set_active_locus(Some(site.locus()));
+        probe.map_err(|stop| {
+            budget.record_stop(&stop);
+            ValidationFailure::Stopped(stop)
+        })
     }
 
     /// The read's context and the site now reserved, for a library that

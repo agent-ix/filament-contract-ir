@@ -275,17 +275,17 @@ fn encoding_borrows_original_optional_rows_and_preserves_admitted_bytes() {
             _ => panic!("the {slot} invariant slot changed presence"),
         }
 
-        let funded = package
+        let bounded = package
             .type_invariant_forms_with_budget(&mut CheckedNativeTraversalBudget::new(
                 ledger.bounds(),
                 ledger.storage(),
             ))
             .unwrap();
-        match (rows, funded) {
+        match (rows, bounded) {
             (None, None) => {}
-            (Some(rows), Some(funded)) => {
-                assert_eq!(rows.len(), funded.len());
-                for (row, view) in rows.iter().zip(funded.iter()) {
+            (Some(rows), Some(bounded)) => {
+                assert_eq!(rows.len(), bounded.len());
+                for (row, view) in rows.iter().zip(bounded.iter()) {
                     assert!(std::ptr::eq(row, view.row));
                 }
                 assert_eq!(

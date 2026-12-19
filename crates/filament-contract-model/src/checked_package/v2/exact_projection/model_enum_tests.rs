@@ -942,8 +942,8 @@ fn model_enum_runtime_field_copies_pay_for_every_variant_and_case_byte() {
             })
             .collect::<Result<Vec<_>, _>>()
     };
-    // Each copy visits every variant of the shape once; three fields pay
-    // this three times.
+    // Each copy visits every variant of the shape once; three fields make
+    // these visits three times.
     let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
     let values = read(&mut ample).unwrap();
     assert_eq!(

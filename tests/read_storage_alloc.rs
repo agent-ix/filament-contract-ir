@@ -677,10 +677,12 @@ fn assert_work_denial(
 #[trace("TC-472", "FR-038-AC-496", "FR-358-AC-18")]
 #[test]
 fn nominal_validation_work_denial_holds_its_original_body_pointer() {
-    // The work limit that lands the denial on the nominal body pointer. Join
-    // stage 4 (edge existence) pays 1 + dependencies per in-stage node of
-    // this four-node fixture (2 + 1 + 1 + 1 = 5) before the nominal join.
-    const WORK: u64 = 13 + 5;
+    // The work limit that lands the denial on the nominal body pointer. The
+    // read admits 20 visits before join stage 4 (edge existence), which
+    // admits 1 + dependencies per in-stage node of this four-node fixture
+    // (2 + 1 + 1 + 1 = 5); the nominal join's first visit is node 3's body
+    // and its second node 2's body.
+    const WORK: u64 = 20 + 5 + 1;
     let wire = v2_nominal();
     assert_work_denial(
         "nominal body",

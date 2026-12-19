@@ -283,7 +283,7 @@ fn scoped_order_visit_denial_uses_the_actual_nested_member() {
         let (exact, budget) = read_with_visits(&wire, &document, needed);
         assert!(
             matches!(&exact, Result::Admitted(_)),
-            "the exact visits fund the whole read"
+            "the exact visits admit the whole read"
         );
         assert_eq!(budget.visits(), needed);
         let charge = steps

@@ -2069,13 +2069,13 @@ mod governing_control_tests {
         let term = body(named);
         let mut ample = ReadContext::new(u64::MAX);
         let expected = control_profile(7, Some(&term), &lock, &id, &mut ample).unwrap();
-        let paid = ample.consumed();
-        assert!(paid > 2);
+        let needed = ample.consumed();
+        assert!(needed > 2);
         assert_eq!(
-            control_profile(7, Some(&term), &lock, &id, &mut ReadContext::new(paid)).unwrap(),
+            control_profile(7, Some(&term), &lock, &id, &mut ReadContext::new(needed)).unwrap(),
             expected
         );
-        let mut short = NativeJoinBudget::new(paid - 1, u64::MAX);
+        let mut short = NativeJoinBudget::new(needed - 1, u64::MAX);
         let mut cx = ReadContext::over(&mut short);
         cx.at_node(7, "compensation");
         let Err(ValidationFailure::Incomplete(incomplete)) =

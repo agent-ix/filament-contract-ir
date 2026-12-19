@@ -1094,9 +1094,9 @@ fn tc495_interval_lends_original_pair_outside_identity_with_exact_and_one_short_
         assert!(view.path.is_empty());
         pair
     };
-    let paid = measured.visits();
-    assert!(paid > setup, "the pair's join admits visits of its own");
-    let mut at_limit = limited(paid);
+    let needed = measured.visits();
+    assert!(needed > setup, "the pair's join admits visits of its own");
+    let mut at_limit = limited(needed);
     assert_eq!(
         package
             .use_locations_with_budget(&root, &mut at_limit)
@@ -1109,7 +1109,7 @@ fn tc495_interval_lends_original_pair_outside_identity_with_exact_and_one_short_
             .source_ordinal,
         pair.source_ordinal
     );
-    let mut one_short = limited(paid - 1);
+    let mut one_short = limited(needed - 1);
     {
         let mut short = package
             .use_locations_with_budget(&root, &mut one_short)
@@ -1122,7 +1122,7 @@ fn tc495_interval_lends_original_pair_outside_identity_with_exact_and_one_short_
     }
     assert!(one_short.visits() >= setup);
     assert!(one_short.visits() <= one_short.visit_limit());
-    let mut retry = limited(paid);
+    let mut retry = limited(needed);
     assert_eq!(
         package
             .use_locations_with_budget(&root, &mut retry)

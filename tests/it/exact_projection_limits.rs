@@ -250,20 +250,22 @@ fn original_zero_and_diagnostic_bounds_are_present_but_semantic_refusals_have_no
         ),
     ]);
     let package = admitted(&wire);
-    for (work, storage) in [(0, 10_000), (0, 1), (10_000, 0)] {
+    for (work, storage) in [(0, 10_000), (0, 1), (0, 0)] {
         let mut budget = NativeJoinBudget::new(work, storage);
         let error = SelectedExactIdentities::from_stage_rows(&package, [], [], &mut budget)
-            .expect_err("stage cannot exceed its original configured bound");
-        if storage == 0 || storage == 1 {
+            .expect_err("stage cannot exceed its original visit limit");
+        if storage < 2 {
+            // The visit-limit diagnostic cannot be held under the storage
+            // bound, so the storage stop that prevented it is returned.
             assert_eq!(error.code, ExactTypeProjectionErrorCode::Stopped);
             assert!(workspace_limited(&error.stop));
             assert_eq!(error.requested, None);
         } else {
             assert_eq!(error.code, ExactTypeProjectionErrorCode::ExhaustedWork);
             assert_eq!(error.stop, None);
-            assert!(budget.visit_denial().is_some());
-            assert_eq!(budget.visits(), 0);
         }
+        assert!(budget.visit_denial().is_some());
+        assert_eq!(budget.visits(), 0);
         assert_eq!(
             (budget.visit_limit(), budget.storage().bound()),
             (work, storage)
@@ -271,6 +273,14 @@ fn original_zero_and_diagnostic_bounds_are_present_but_semantic_refusals_have_no
         drop(error);
         assert_eq!(budget.storage().live(), 0);
     }
+    // An empty stage selection retains no rows, so it holds no live storage
+    // and a zero storage bound admits it.
+    let mut zero_storage = NativeJoinBudget::new(10_000, 0);
+    let empty = SelectedExactIdentities::from_stage_rows(&package, [], [], &mut zero_storage)
+        .expect("an empty selection needs no storage");
+    assert_eq!(zero_storage.storage().live(), 0);
+    assert_eq!(zero_storage.storage().bound(), 0);
+    drop(empty);
     let text: CheckedNodeId = serde_json::from_value(node_id("text")).unwrap();
     let identities = SelectedExactIdentities::empty();
     let mut ample = NativeJoinBudget::new(10_000, 20_000);
@@ -1091,12 +1101,15 @@ fn native_options_and_unwitnessed_maps_keep_cycles_and_bounded_depth_on_the_shar
         let cyclic=read_graph(vec![integer(),map,option]);
         let requested=cyclic.resolved_graph().nodes.iter().find(|node|node.semantic_form.as_ref()=="map").unwrap().node_id.clone();
         let identities=SelectedExactIdentities::empty();
-        let mut bounded=NativeJoinBudget::new(10_000,1_000_000);
+        // Each admitted wrapper of the cycle holds its backing storage, so the
+        // storage bound is set past what 10_000 visits can build: the visit
+        // limit is what stops the cycle.
+        let mut bounded=NativeJoinBudget::new(10_000,100_000_000);
         let error=cyclic.project_exact_type(&requested,&identities,&mut bounded).unwrap_err();
         assert_eq!(error.code,ExactTypeProjectionErrorCode::ExhaustedWork);
         assert!(bounded.visit_denial().is_some());
         assert_eq!(bounded.visits(),10_000);
-        let mut repeated=NativeJoinBudget::new(10_000,1_000_000);
+        let mut repeated=NativeJoinBudget::new(10_000,100_000_000);
         assert_eq!(cyclic.clone().project_exact_type(&requested,&identities,&mut repeated),Err(error));
         assert_eq!((repeated.visits(),repeated.visit_denial()),(bounded.visits(),bounded.visit_denial()));
 
