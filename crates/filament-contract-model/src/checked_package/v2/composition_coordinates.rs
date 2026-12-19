@@ -125,7 +125,7 @@ impl Accepted {
 ///
 /// Disjointness is judged against the accepted earlier entries through the
 /// candidates' sorted ranks and a charged Fenwick tree, so a package whose
-/// entries list the members in any order pays `O(n log n)` work and one
+/// entries list the members in any order takes `O(n log n)` visits and one
 /// charged table per structure; no step moves a shifted tail.
 pub(super) fn validate(
     id: &CheckedNodeId,

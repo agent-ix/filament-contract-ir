@@ -989,7 +989,7 @@ pub(super) enum MemberType {
 /// The allocation hooks of the one structural-id derivation of a member type
 /// ([`MemberType::node_id_in`]): every owned path, shared text, wrapper and shared-node
 /// block is requested through these before it is allocated, so the reader's
-/// read context and the model-union join's [`NativeJoinBudget`] pay for the same
+/// read context and the model-union join's [`NativeJoinBudget`] admit the same
 /// derivation instead of two copies of it.
 pub(super) trait NodeAlloc {
     type Error;
@@ -1614,7 +1614,7 @@ enum Place {
 
 impl Place {
     /// The same diagnostic position as borrowed typed steps. A denied
-    /// request must pay for the pointer before these steps are materialized.
+    /// request must reserve the pointer before these steps are materialized.
     fn path(self, root: usize, index: usize) -> super::stage_storage::Path<'static> {
         use super::stage_storage::Path;
         let node = |position| {

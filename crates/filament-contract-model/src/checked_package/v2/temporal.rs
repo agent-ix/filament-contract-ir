@@ -3346,7 +3346,7 @@ fn check_hyper_fairness(
 /// The interval of every interval operator of the formula tree under `root`,
 /// in pre-order, each with its formula node's position: the `temporal`/`formula`
 /// nodes reachable from the clause's formula argument by operand references,
-/// each visited once and charged one unit of work. A node that is no formula
+/// each visited once and admitted as one visit. A node that is no formula
 /// node ends its branch.
 struct FormulaReach {
     intervals: Vec<(usize, Interval)>,

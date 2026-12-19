@@ -577,7 +577,7 @@ fn source_union_row_matches(
 }
 
 // The unmetered matcher is also used by the read-only projection. Its native
-// caller pays for every string it may inspect before entering that matcher.
+// caller admits every string it may inspect before entering that matcher.
 fn charge_source_union_text(
     package: &CheckedPackageV2,
     row: &SelectedSourceUnionRow,
@@ -4457,7 +4457,7 @@ mod tests {
         serde_json::from_value(id(path)).expect("fixture identity")
     }
 
-    #[trace("FR-358-AC-2", "FR-358-AC-3")]
+    #[trace("TC-468", "FR-358-AC-2", "FR-358-AC-3", "FR-359-AC-3", "FR-038-AC-517")]
     #[test]
     fn source_join_visit_denial_owns_its_first_locus_or_returns_the_storage_stop() {
         let requested = checked_id("receipt");
@@ -4491,9 +4491,44 @@ mod tests {
         assert_eq!(denied.form.as_deref(), Some("native_test"));
         assert_eq!(budget.visit_denial(), Some(first));
         assert_eq!(budget.visits(), 0);
-        assert!(budget.storage().live() > 0);
+        let needed = budget.storage().live();
+        assert!(needed > 0);
         drop(denied);
         assert_eq!(budget.storage().live(), 0);
+
+        // One byte short of the diagnostic is the storage stop at that bound.
+        let mut budget = NativeJoinBudget::new(0, needed - 1);
+        let stopped = charge_native_work(&mut budget, &requested, &at, "native_test", 1)
+            .expect_err("zero visits deny the first native step");
+        assert_eq!(stopped.code, ExactTypeProjectionErrorCode::Stopped);
+        assert!(matches!(
+            stopped.stop,
+            Some(filament_exact::Stop::Physical(
+                filament_exact::PhysicalStop::WorkspaceLimit { bound, .. }
+            )) if bound == needed - 1
+        ));
+        assert_eq!(budget.storage().live(), 0);
+
+        // Cancellation observed while the diagnostic is copied is that stop,
+        // not the visit refusal.
+        let bounds = super::super::native_join_budget::JoinExecution::for_reader(
+            super::super::CheckedPackageReadLimits::bounded(),
+        )
+        .bounds;
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let mut budget = NativeJoinBudget::new(0, u64::MAX).with_execution(&bounds, &storage);
+        bounds
+            .cancel()
+            .cancel(filament_exact::CancelCause::Deadline);
+        let cancelled = visit_denial(&mut budget, &requested, &at, "native_test");
+        assert_eq!(cancelled.code, ExactTypeProjectionErrorCode::Stopped);
+        assert!(matches!(
+            cancelled.stop,
+            Some(filament_exact::Stop::Cancelled { .. })
+        ));
+        assert!(cancelled.requested.is_none());
+        assert_eq!(storage.live(), 0);
     }
 
     #[trace("TC-467", "FR-358-AC-8")]

@@ -5461,7 +5461,7 @@ fn validate_graph<'w>(
         cx,
     )?;
     // The package-wide source-map check is a pure function of the graph and
-    // the map: the first phase that needs it pays for it and the later phases
+    // the map: the first phase that needs it reserves it and the later phases
     // (and the final package stage) read this recorded success.
     let source_map_index = std::cell::RefCell::new(None);
     let generic_source_map = |cx: &mut ReadContext| {

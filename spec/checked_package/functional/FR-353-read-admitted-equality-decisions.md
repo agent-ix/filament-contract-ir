@@ -228,8 +228,8 @@ distinct typed refusal. The reader SHALL count every inspected application,
 operand and retained decision entry as a visit against the
 finite shared visit limit before inspection. IR-owned decision and row material
 and typed refusal payloads SHALL reserve live storage before allocation.
-When full materialization-cause storage is unavailable, a bounded typed code
-and original FSV locus SHALL remain available without owning the cause.
+A refusal whose locus or materialization cause cannot be built SHALL return
+the stop that prevented it, with no partial locus, witness or cause.
 A visit-limit refusal SHALL return the attempted visits and first failing
 locus as fixed-size metadata; a storage denial SHALL return the original
 `Stop::Physical(WorkspaceLimit)` and an allocator failure the original

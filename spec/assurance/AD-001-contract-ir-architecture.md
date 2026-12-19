@@ -202,7 +202,9 @@ the authored-contract interchange.
   package, index and diagnostic data carry their lease until the last handle
   drops. The budgeted entry `read_with_budget` is the one implementation; the
   existing `read` and `read_checked_package` keep their signatures and call it
-  with a context of their own, so no existing caller changes. A storage,
+  with a context of their own. Their results replace the host-allocation
+  outcome with `Stopped(Stop)`, so a caller that matched the old outcome
+  matches `Stopped` instead. A storage,
   value or cancellation stop is returned as the typed `Stop` and is never a
   verdict. There is no second read implementation. Structural read limits
   stay validation caps, checked while decoding.

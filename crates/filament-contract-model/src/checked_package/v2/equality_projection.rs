@@ -200,7 +200,7 @@ pub(super) fn validate<Body>(
     let nodes = &wire.semantic_graph.nodes;
     let data_at = Path::root().key("checked_term_data");
     // The graph's node ids and the source map's occurrences, ascending, each
-    // charged one unit of work per member as it is entered.
+    // admitted as one visit per member as it is entered.
     let mut index: stage_storage::ScratchVec<(&CheckedNodeId, usize)> =
         stage_storage::scratch_vec(cx, &data_site(0, data_at), nodes.len())?;
     for (position, node) in nodes.iter().enumerate() {
@@ -2221,7 +2221,7 @@ impl CheckedPackageV2 {
     /// Types requiring further FSL-stage identities refuse with their missing
     /// structural witness. The read never projects a type from an unrelated
     /// declaration row, reconstructs an Exact key, or selects a schedule.
-    /// All work and logical storage charges use the caller's shared budget.
+    /// Visits and live storage use the caller's shared context.
     pub fn admitted_equality(
         &self,
         application: &CheckedNodeId,
@@ -2622,6 +2622,59 @@ mod tests {
     use super::*;
     use filament_exact::{CancelCause, LimitKind, Needed, PhysicalStop, StorageClass};
     use ix_trace_rs::trace;
+
+    /// A witness refusal owns its loci while they fit the storage bound. A
+    /// bound one byte short of them, or cancellation observed while copying
+    /// them, returns that original stop with no partial refusal: no locus,
+    /// witness kind or descriptor, and no live storage.
+    #[test]
+    #[trace("TC-467", "FR-353-AC-7", "FR-038-AC-517", "FR-358-AC-8")]
+    fn a_witness_refusal_that_cannot_hold_its_loci_returns_the_original_stop() {
+        let application = super::super::test_support::node_id('a');
+        let at = super::super::test_support::node_id('b');
+        let refuse = |budget: &mut NativeJoinBudget| {
+            missing_witness(&application, &at, EqualityWitnessKind::TextType, budget)
+        };
+
+        let mut ample = NativeJoinBudget::new(8, u64::MAX);
+        let refused = refuse(&mut ample);
+        assert_eq!(
+            refused.code,
+            AdmittedEqualityReadErrorCode::UnavailableEqualityWitness
+        );
+        assert_eq!(refused.witness, Some(EqualityWitnessKind::TextType));
+        assert!(refused.application.is_some() && refused.at.is_some());
+        assert_eq!(refused.stop, None);
+        let needed = ample.storage().live();
+        assert!(needed > 0, "the refusal owns its loci");
+        drop(refused);
+        assert_eq!(ample.storage().live(), 0);
+
+        let mut short = NativeJoinBudget::new(8, needed - 1);
+        let stopped = refuse(&mut short);
+        assert_eq!(stopped.code, AdmittedEqualityReadErrorCode::Stopped);
+        assert!(matches!(
+            stopped.stop,
+            Some(Stop::Physical(PhysicalStop::WorkspaceLimit { bound, .. })) if bound == needed - 1
+        ));
+        assert!(stopped.application.is_none() && stopped.at.is_none());
+        assert_eq!(stopped.witness, None);
+        assert!(stopped.materialization.is_none());
+        assert_eq!(short.storage().live(), 0);
+
+        let bounds = super::super::native_join_budget::JoinExecution::for_reader(
+            super::super::CheckedPackageReadLimits::bounded(),
+        )
+        .bounds;
+        bounds.cancel().cancel(CancelCause::Deadline);
+        let storage = filament_exact::StorageBudget::new(StorageClass::Workspace, u64::MAX);
+        let mut cancelled = NativeJoinBudget::new(8, u64::MAX).with_execution(&bounds, &storage);
+        let stopped = refuse(&mut cancelled);
+        assert_eq!(stopped.code, AdmittedEqualityReadErrorCode::Stopped);
+        assert!(matches!(stopped.stop, Some(Stop::Cancelled { .. })));
+        assert_eq!(stopped.witness, None);
+        assert_eq!(storage.live(), 0);
+    }
 
     #[test]
     #[trace("FR-353-AC-4", "FR-358-AC-7")]

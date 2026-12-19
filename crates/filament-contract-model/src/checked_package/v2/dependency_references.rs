@@ -815,7 +815,7 @@ impl Place<'_> {
     }
 
     /// Keep the original native work charge and its first unreserved locus. A
-    /// failed charge pays both actual diagnostic blocks before constructing
+    /// failed reservation reserves both actual diagnostic blocks before constructing
     /// its scratch steps and final pointer.
     fn charge(
         &self,

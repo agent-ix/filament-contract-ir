@@ -62,7 +62,7 @@ reports the visit denial at the independently expected row/key/value locus;
 either publishes no partial result and releases its temporaries. No fresh
 context hides the denial. Zero-storage denial
 allocates nothing, including owned diagnostic material, and returns the
-existing compact typed refusal. The later reached row retains its original
+original storage stop. The later reached row retains its original
 channel index rather than a compacted selected-row index.
 
 ## Package map key type and bound

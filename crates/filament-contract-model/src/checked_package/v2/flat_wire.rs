@@ -816,7 +816,7 @@ where
 /// each an object member or array element, in document pre-order, outermost
 /// first, on `filament-walk`'s heap stack, and refuses the first application: a
 /// `case` one `ill_typed`/`operator-ineligible` at its `operator`, any other
-/// `malformed_wire` at the application. Charges one unit of work per value
+/// `malformed_wire` at the application. Admits one visit per value
 /// entered, the work the abstraction relation step's body read is charged. A
 /// pointer is built only for the application that refuses.
 pub(super) fn scan_members<'a, V: TermSource<'a>>(

@@ -531,6 +531,43 @@ mod tests {
         assert!(!budget.visit(1));
     }
 
+    /// An external adapter's or preparer's refused step keeps its original
+    /// coordinate as the denial locus, and resolving it allocates nothing: the
+    /// storage bound is zero and no storage is live.
+    #[test]
+    #[trace("TC-471", "FR-358-AC-10")]
+    fn external_loci_keep_their_original_coordinate_without_allocating() {
+        let sources = [
+            NativeJoinLocusSource::AdapterRow(4),
+            NativeJoinLocusSource::AuthorityRow,
+            NativeJoinLocusSource::PreparationSelection(7),
+            NativeJoinLocusSource::PreparationOutput(9),
+            NativeJoinLocusSource::MonitorAuthority,
+        ];
+        for source in sources {
+            let locus = NativeJoinLocus {
+                source,
+                form: "external form",
+            };
+            let mut exact = NativeJoinBudget::new(2 + 5, 0);
+            exact.set_active_locus(Some(locus));
+            assert!(exact.visit(2) && exact.visit(5));
+            assert_eq!((exact.visit_denial(), exact.denial_locus()), (None, None));
+
+            let mut short = NativeJoinBudget::new(2 + 5 - 1, 0);
+            short.set_active_locus(Some(locus));
+            assert!(short.visit(2));
+            assert!(!short.visit(5));
+            assert_eq!(short.visits(), 2);
+            assert_eq!(
+                short.visit_denial(),
+                Some(NativeJoinVisitDenial { visits: 5 })
+            );
+            assert_eq!(short.denial_locus(), Some(locus));
+            assert_eq!(short.storage().live(), 0);
+        }
+    }
+
     #[test]
     #[trace("FR-358-AC-12", "FR-358-AC-14")]
     fn read_storage_is_a_live_lease_released_on_drop_and_transferred_on_publish() {

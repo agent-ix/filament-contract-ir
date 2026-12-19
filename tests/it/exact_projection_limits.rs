@@ -1139,5 +1139,5 @@ fn native_options_and_unwitnessed_maps_keep_cycles_and_bounded_depth_on_the_shar
         let error=package.project_exact_type(&requested,&identities,&mut short).unwrap_err();
         assert!(workspace_limited(&error.stop));
         assert_eq!(short.storage().live(),0);
-    }).unwrap().join().expect("generic maps and options remain iterative with finite funding and original bounds");
+    }).unwrap().join().expect("generic maps and options remain iterative under finite visit and storage bounds");
 }

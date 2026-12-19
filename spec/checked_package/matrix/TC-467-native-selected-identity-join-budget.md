@@ -69,9 +69,10 @@ retain their existing causes and first loci. The crate exports one mandatory
 `NativeJoinBudget` acquisition path and its locus metadata without an FSL or
 runtime dependency.
 The equality read returns the same opaque decision at both exact limits, and
-its decision lease is released when the last handle drops. At the exact
-diagnostic allowance the original FSV cause is retained; one byte below it the
-compact typed code and first FSV locus remain while no owned cause is returned.
+its decision lease is released when the last handle drops. At the least
+storage bound that holds a refusal's loci the original FSV cause and loci are
+retained; one byte below it, or with cancellation observed while they are
+copied, the read returns that original stop with no locus, witness or cause.
 
 The `visit_limit()` getter and the configured bounds remain equal to the
 caller's original values, independently of denial. A storage stop retains the

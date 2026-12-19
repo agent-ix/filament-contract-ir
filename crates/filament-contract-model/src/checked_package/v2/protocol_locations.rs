@@ -125,7 +125,7 @@ fn malformed(cx: &mut ReadContext, row: usize, path: Path<'static>) -> Validatio
     )
 }
 
-/// One unit of work for the value at `path` in row `row`.
+/// One visit for the value at `path` in row `row`.
 fn work(
     cx: &mut ReadContext,
     row: usize,

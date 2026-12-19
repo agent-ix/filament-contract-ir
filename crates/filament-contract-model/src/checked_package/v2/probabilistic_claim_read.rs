@@ -293,8 +293,8 @@ fn spelled(term: &CheckedTerm) -> &str {
 }
 
 impl Reader<'_, '_, '_> {
-    /// Pays `bytes` of heap about to be requested.
-    fn pay(&mut self, bytes: usize) -> Read<()> {
+    /// Reserves `bytes` of heap about to be requested.
+    fn reserve_bytes(&mut self, bytes: usize) -> Read<()> {
         use super::read_charge::ReadStorage;
         ReadStorage::reserve(&mut *self.cx, bytes as u128, self.site)
             .map_err(|_| ReadStorage::denial(&*self.cx))
@@ -302,7 +302,7 @@ impl Reader<'_, '_, '_> {
 
     /// An owned rational, its two boxed spellings reserved first.
     fn rational(&mut self, spelling: &str) -> Read<CheckedRational> {
-        self.pay(spelling.len().saturating_add(1))?;
+        self.reserve_bytes(spelling.len().saturating_add(1))?;
         let (numerator, denominator) = spelling.split_once('/').unwrap_or((spelling, "1"));
         Ok(CheckedRational {
             numerator: numerator.into(),
@@ -341,7 +341,7 @@ impl Reader<'_, '_, '_> {
                 // The digits parse into at most one byte of limb per digit,
                 // and the parse holds one transient copy: two bytes a digit
                 // bounds both.
-                self.pay(spelling.len().saturating_mul(2).saturating_add(32))?;
+                self.reserve_bytes(spelling.len().saturating_mul(2).saturating_add(32))?;
                 ProbabilisticExact::Integer(spelling.parse().expect("canonical integer"))
             }
             super::LiteralKind::Quantity => {
@@ -483,7 +483,7 @@ impl Reader<'_, '_, '_> {
                 let mut every = self.cx.vec(members(set).len())?;
                 for member in members(set) {
                     let operation = text(value(member, 3)).expect("admitted operation");
-                    self.pay(operation.len())?;
+                    self.reserve_bytes(operation.len())?;
                     every.push(FairnessMember {
                         kind: match text(value(member, 0)) {
                             Some("weak") => CheckedFairnessKind::Weak,
@@ -508,7 +508,7 @@ impl Reader<'_, '_, '_> {
                 temporal_profile: Some(profile),
                 ..
             } => {
-                self.pay(
+                self.reserve_bytes(
                     profile
                         .authority
                         .len()

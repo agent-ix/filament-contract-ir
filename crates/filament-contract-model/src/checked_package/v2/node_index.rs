@@ -1622,7 +1622,7 @@ pub(super) fn slot_node(
 /// segment of a node-held id as the slot the node's row names it by.
 pub(super) fn restore_slots(id: &mut super::CheckedNodeId, row: &[CheckedOperandEntry]) {
     for segment in &mut id.path {
-        let slot = crate::checked_package::shared::restored_segment_slot(segment, row, |_| {
+        let slot = crate::checked_package::shared::restored_segment_slot(segment, row, || {
             Ok::<(), std::convert::Infallible>(())
         })
         .unwrap_or_else(|never| match never {});

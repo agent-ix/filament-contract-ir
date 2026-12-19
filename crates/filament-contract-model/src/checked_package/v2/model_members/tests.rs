@@ -1996,6 +1996,7 @@ fn runtime_member_helpers_precharge_each_owned_layer_and_unit_handle() {
         let result = read(&mut ample).unwrap();
         assert_eq!(result.as_deref(), Some(&expected));
         let live = ample.storage().live();
+        assert!(live > 0, "the held runtime view leases storage");
         drop(result);
         assert_eq!(ample.storage().live(), 0);
         let visits = ample.visits();

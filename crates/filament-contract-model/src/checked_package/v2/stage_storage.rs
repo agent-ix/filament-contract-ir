@@ -794,12 +794,12 @@ pub(super) fn refuse_unlocated<'a>(
     refuse(cx, &site, Refusal::new(code, at))
 }
 
-/// Charges one unit of work at `at`; a denial pays for its pointer first.
+/// Admits one visit at `at`; a denial reserves its pointer first.
 pub(super) fn charge_at(cx: &mut ReadContext<'_>, at: Path<'_>) -> Result<(), ValidationFailure> {
     charge_amount_at(cx, at, 1)
 }
 
-/// Charges `amount` units of work at `at`; a denial pays for its pointer first.
+/// Admits `amount` visits at `at`; a denial reserves its pointer first.
 pub(super) fn charge_amount_at(
     cx: &mut ReadContext<'_>,
     at: Path<'_>,

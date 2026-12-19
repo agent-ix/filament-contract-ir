@@ -639,6 +639,58 @@ fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
         )
     ));
 
+    // A stop raised by the structural retry itself ends the read: under a
+    // bound that holds the strict refusal but not the retry's own peak, the
+    // strict read alone refuses while the dispatched read stops.
+    let strict_refuses = |bound: u64| {
+        let mut budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, bound);
+        matches!(
+            filament_contract_model::read_checked_package_with_budget(
+                &lock_only_bytes,
+                limits,
+                &lock_only_evidence,
+                &mut budget,
+            ),
+            filament_contract_model::CheckedPackageBudgetedDispatchResult::Refused(refusal)
+                if refusal.cause == Some(CheckedPackageRefusalCause::OperationLawUnselected)
+        )
+    };
+    let dispatched = |bound: u64| {
+        let mut budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, bound);
+        filament_contract_model::read_checked_package_with_catalog_and_budget(
+            &lock_only_bytes,
+            limits,
+            &lock_only_evidence,
+            &catalog,
+            &mut budget,
+        )
+    };
+    let strict_need = crate::support::checked_package::least_storage_bound(1 << 32, strict_refuses);
+    let dispatch_need = crate::support::checked_package::least_storage_bound(1 << 32, |bound| {
+        matches!(
+            dispatched(bound),
+            filament_contract_model::CheckedPackageBudgetedDispatchResult::Refused(_)
+        )
+    });
+    assert!(
+        dispatch_need > strict_need,
+        "the retry needs storage beyond the held strict refusal: {strict_need} vs {dispatch_need}"
+    );
+    let retry_bound = dispatch_need - 1;
+    assert!(
+        strict_refuses(retry_bound),
+        "the strict read refuses under the retry's bound"
+    );
+    assert!(
+        matches!(
+            dispatched(retry_bound),
+            filament_contract_model::CheckedPackageBudgetedDispatchResult::Stopped(
+                filament_exact::Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. })
+            )
+        ),
+        "a storage stop in the retry replaces the strict refusal"
+    );
+
     let mut wrong_role = wire;
     let profile = json!({
         "authority": "agent-ix",

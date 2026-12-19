@@ -1384,6 +1384,69 @@ mod chain_walk_tests {
         );
         assert!(partial.len() < 5, "the short run did not complete");
     }
+
+    /// Row-local scratch returns its lease when it is dropped, so the least
+    /// storage bound a read of many rows needs is one row's peak, not the
+    /// sum over the rows. A block the read keeps holds its lease until the
+    /// read's retained storage is released.
+    #[trace("TC-472", "FR-038-AC-496", "FR-038-AC-679")]
+    #[test]
+    fn row_scratch_is_released_on_drop_so_the_bound_is_the_peak_not_the_sum() {
+        use super::super::ReadContext;
+        use crate::checked_package::common::storage_probe::{
+            is_storage_failure, smallest_unstopped,
+        };
+        use crate::NativeJoinBudget;
+        const ITEMS: u64 = 40;
+        let rows = |count: usize, limit: u64| {
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let storage = budget.storage().clone();
+            let mut cx = ReadContext::over(&mut budget);
+            for _ in 0..count {
+                let mut row = cx.vec::<u64>(0)?;
+                for item in 0..ITEMS {
+                    cx.push(&mut row, item)?;
+                }
+                assert!(storage.live() > 0, "the row's block is leased while held");
+                drop(row);
+                assert_eq!(storage.live(), 0, "a dropped row returns its lease");
+            }
+            Ok::<_, crate::checked_package::common::ValidationFailure>(())
+        };
+        let least = |count: usize| {
+            smallest_unstopped(|limit| {
+                rows(count, limit).is_err_and(|failure| is_storage_failure(&failure))
+            })
+        };
+        let one = least(1);
+        assert!(one > 0);
+        assert_eq!(least(64), one, "sixty-four rows need one row's peak");
+        assert!(rows(64, one - 1).is_err_and(|failure| is_storage_failure(&failure)));
+
+        // A kept block joins the read's retained storage and stays leased.
+        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let storage = budget.storage().clone();
+        let mut cx = ReadContext::over(&mut budget);
+        let mut row = cx.vec::<u64>(0).expect("room");
+        cx.push(&mut row, 7).expect("room");
+        let held = storage.live();
+        let kept = cx.retained(row);
+        assert_eq!(
+            storage.live(),
+            held,
+            "retaining moves the lease without a second reservation"
+        );
+        assert_eq!(kept, [7]);
+        drop(kept);
+        assert_eq!(
+            storage.live(),
+            held,
+            "the retained lease outlives the vector it covered"
+        );
+        drop(cx);
+        drop(budget);
+        assert_eq!(storage.live(), 0);
+    }
 }
 
 #[cfg(test)]
@@ -1680,7 +1743,7 @@ mod denial_pointer_tests {
 }
 
 #[cfg(test)]
-mod comparison_funding_tests {
+mod comparison_bound_tests {
     use super::super::stage_storage::Path;
     use super::super::NativeJoinBudget;
     use super::*;

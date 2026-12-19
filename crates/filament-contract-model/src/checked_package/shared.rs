@@ -2081,10 +2081,10 @@ pub(crate) enum NodeComparisonProjection<'a> {
 pub(crate) fn restored_segment_slot<E>(
     segment: &CheckedNodePathSegment,
     row: &[CheckedOperandEntry],
-    mut work: impl FnMut(u128) -> Result<(), E>,
+    mut step: impl FnMut() -> Result<(), E>,
 ) -> Result<Option<u64>, E> {
     for (slot, entry) in row.iter().enumerate() {
-        work(1)?;
+        step()?;
         let matches = match (segment, entry) {
             (CheckedNodePathSegment::Index(index), CheckedOperandEntry::Node(held)) => {
                 index == held
@@ -2093,7 +2093,7 @@ pub(crate) fn restored_segment_slot<E>(
                 CheckedNodePathSegment::Dependency { package, node },
                 CheckedOperandEntry::Dependency(held),
             ) => {
-                work(package.len() as u128 + held.package.len() as u128 + 1)?;
+                step()?;
                 package == &held.package && node == &held.node
             }
             _ => false,
@@ -2114,7 +2114,7 @@ fn projected_segment<E>(
     Ok(match projection {
         NodeComparisonProjection::Direct => None,
         NodeComparisonProjection::Slots(row) => {
-            restored_segment_slot(segment, row, |_| step(NodeComparisonEvent::Step))?
+            restored_segment_slot(segment, row, || step(NodeComparisonEvent::Step))?
                 .map(CheckedNodePathSegment::Operand)
         }
         NodeComparisonProjection::Foreign(foreign) => match segment {

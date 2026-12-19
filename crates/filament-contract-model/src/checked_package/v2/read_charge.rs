@@ -2,8 +2,6 @@
 //! Charging helpers of the strict V2 read's wire-check stages: every heap
 //! block is charged to the caller's budget, at the stage locus, before it is
 //! requested.
-//!
-//! Implements: FR-038 "Budget-charged strict read".
 
 use super::budgeted_read::denial;
 use super::native_join_budget::{

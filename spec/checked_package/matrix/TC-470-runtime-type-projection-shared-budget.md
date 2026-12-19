@@ -26,7 +26,8 @@ exactly the measured storage bound and visit limit, then with each reduced by
 one in turn, and with a cancelled handle. Include runtime-reachable member
 types that exercise `element_type` and `slot_type`, including a unit-bearing
 member that requires unit-string formatting. Exercise a refusal that has no
-remaining storage for an owned diagnostic locus. Inspect these entry-point
+remaining storage for an owned diagnostic locus and expect the original
+storage stop. Inspect these entry-point
 signatures and the call graph: their helper variants must reserve from the
 caller's storage owner directly, without routing storage through
 `model_members::Budget` or a private meter. Confirm that `model_fields`,
@@ -42,7 +43,8 @@ semantic result as the ample-limit operation. A one-below storage bound returns
 `Stop::Physical(WorkspaceLimit)` before the allocation, a cancelled handle
 returns `Stop::Cancelled`, and a one-below visit limit reports the visit
 denial; none exposes a partial view and each leaves the owner at its prior live
-bytes. A zero-storage diagnostic refusal does not allocate an owned locus.
+bytes. A refusal whose diagnostic locus does not fit returns the original
+storage stop and allocates no owned locus.
 Tests demonstrate that every member-type helper allocation and formatting
 operation reachable from runtime projection or monitor closure reserves from
 the same caller-owned storage owner, that temporaries release on drop, and that

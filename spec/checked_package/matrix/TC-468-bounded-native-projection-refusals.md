@@ -32,8 +32,9 @@ Exact limits preserve complete success and semantic errors whose diagnostics
 fit. A one-below storage bound returns `Stop::Physical(WorkspaceLimit)` before
 the allocation, and a one-below visit limit reports the visit denial; neither
 publishes a partial value. When an owned diagnostic cannot be reserved, the
-compact typed form is returned without allocating it. Zero storage returns the
-compact form without allocating a diagnostic. Leases of temporaries release on
+original storage stop is returned without a partial diagnostic, and
+cancellation observed while a diagnostic is copied returns the cancellation
+stop. Zero storage allocates no diagnostic. Leases of temporaries release on
 drop and the diagnostic's lease releases with its last clone; repeated inputs
 agree. The public clock and Exact reads use the shared context without numeric
 entry points.

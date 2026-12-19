@@ -8245,7 +8245,7 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
 
     /// Finds the strongly connected components of the type graph below
     /// `root`, and for each whether a `text` type is reachable from it, one
-    /// unit of work per node. The walks need both: an open composite that
+    /// visit per node. The walks need both: an open composite that
     /// is reachable from a node shares the node's component (it is an
     /// ancestor on the path), and a reentry derives a recursion leaf only
     /// where text is reachable. Iterative (Tarjan), on a heap stack.
@@ -8392,7 +8392,7 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
 
     /// One edge entered while counting: its own contribution, or the frame
     /// of its edges still to sum. Every entry, a reentry included, is one
-    /// unit of work.
+    /// visit.
     fn enter(&mut self, edge: &LeafChild) -> Result<LeafEntry, LeafWalkEnd> {
         self.charge()?;
         // A text leaf whose type chain pins no profile cannot be decided
@@ -8599,7 +8599,7 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
     /// a text leaf or a reentry that derives a recursion leaf is compared
     /// with the next supplied entry; a node that derives nothing is skipped
     /// when its memoised count says so; any other is descended into. Every
-    /// edge is one unit of work.
+    /// edge is one visit.
     fn visit(
         &mut self,
         edge: &LeafChild,
@@ -12601,7 +12601,7 @@ mod tests {
         assert_eq!(
             walk.structural.resolved.len(),
             300,
-            "placement reuses paid suffixes"
+            "placement reuses admitted suffixes"
         );
         assert_eq!(walk.pins.len(), 300, "pin lookup has its own memo");
     }
@@ -12706,7 +12706,7 @@ mod tests {
         );
         assert!(
             lawful_work > count_work,
-            "placement and law charges remain paid"
+            "placement and law visits remain admitted"
         );
         assert_eq!(run(lawful.clone(), lawful_work).0, Ok(None));
         let (short, consumed, _) = run(lawful, lawful_work - 1);
@@ -12743,7 +12743,7 @@ mod tests {
         } else {
             (2, kinds[2])
         };
-        let paid = if population { 1 } else { 2 };
+        let needed = if population { 1 } else { 2 };
         let expected_cache = if population {
             vec![(0, found)]
         } else {
@@ -12770,7 +12770,7 @@ mod tests {
                 structural.resolve(&node_id('a'), &graph, &mut cx, &at),
                 Ok(Some(found))
             );
-            assert_eq!(cx.consumed(), paid);
+            assert_eq!(cx.consumed(), needed);
             assert_eq!(structural.resolved, expected_cache);
             for head in ['a', 'b', 'a'] {
                 assert_eq!(
@@ -12779,22 +12779,22 @@ mod tests {
                 );
                 assert_eq!(
                     cx.consumed(),
-                    paid,
+                    needed,
                     "a cached suffix or population stop is free"
                 );
                 assert_eq!(structural.resolved, expected_cache);
             }
             let mut short = StructuralTypes::default();
-            let mut cx = ReadContext::new(paid - 1);
+            let mut cx = ReadContext::new(needed - 1);
             let result = short.resolve(&node_id('a'), &graph, &mut cx, &at);
             let Err(ValidationFailure::Incomplete(incomplete)) = result else {
                 panic!("the exact forwarding prefix must exhaust its work budget");
             };
             assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-            assert_eq!(incomplete.limit, paid - 1);
-            assert_eq!(incomplete.consumed, paid);
+            assert_eq!(incomplete.limit, needed - 1);
+            assert_eq!(incomplete.consumed, needed);
             assert_eq!(incomplete.path, Some(at));
-            assert!(short.resolved.is_empty(), "an unpaid prefix is not cached");
+            assert!(short.resolved.is_empty(), "a denied prefix is not cached");
         }
     }
 
@@ -12834,8 +12834,8 @@ mod tests {
         }
         .into();
         let expected = (!population).then(|| Box::<str>::from("nfc"));
-        let paid = if population { 2 } else { 3 };
-        let expected_pins = (0..paid as usize)
+        let needed = if population { 2 } else { 3 };
+        let expected_pins = (0..needed as usize)
             .map(|i| (i, expected.clone()))
             .collect::<BTreeMap<_, _>>();
         for nodes in [&nodes, &damaged] {
@@ -12863,10 +12863,10 @@ mod tests {
                 pointer("/semantic_graph/nodes/0/body/operation"),
             );
             let Ok(actual) = super::text_profile_pin(&node_id('a'), &mut walk) else {
-                panic!("exact paid pin traversal must complete");
+                panic!("exact needed pin traversal must complete");
             };
             assert_eq!(actual, expected);
-            assert_eq!(walk.cx.consumed(), paid);
+            assert_eq!(walk.cx.consumed(), needed);
             assert_eq!(
                 walk.pins.iter().cloned().collect::<BTreeMap<_, _>>(),
                 expected_pins
@@ -12876,7 +12876,7 @@ mod tests {
                     panic!("cached pin result must be free");
                 };
                 assert_eq!(actual, expected);
-                assert_eq!(walk.cx.consumed(), paid);
+                assert_eq!(walk.cx.consumed(), needed);
                 assert_eq!(
                     walk.pins.iter().cloned().collect::<BTreeMap<_, _>>(),
                     expected_pins
@@ -12886,7 +12886,7 @@ mod tests {
                 walk.structural.resolved.is_empty(),
                 "pin and forwarding caches are independent"
             );
-            let mut short_cx = ReadContext::new(paid - 1);
+            let mut short_cx = ReadContext::new(needed - 1);
             let mut short_structural = StructuralTypes::default();
             let mut short = super::LeafWalk::new(
                 graph,
@@ -12901,8 +12901,8 @@ mod tests {
                 panic!("one fewer pin unit must exhaust the same prefix");
             };
             assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-            assert_eq!(incomplete.limit, paid - 1);
-            assert_eq!(incomplete.consumed, paid);
+            assert_eq!(incomplete.limit, needed - 1);
+            assert_eq!(incomplete.consumed, needed);
             assert_eq!(incomplete.path, Some(at));
             assert!(
                 short.pins.is_empty(),
@@ -14578,7 +14578,7 @@ mod tests {
         cx.consumed()
     }
 
-    /// Every edge entered is one unit of work, a reentry edge included: a
+    /// Every edge entered is one visit, a reentry edge included: a
     /// record that holds one more optional field of itself costs the edge
     /// into the option and the edge from it back to the record, once in the
     /// count and once in the pass, and the budget is what bounds a cycle.

@@ -433,7 +433,7 @@ impl<'a> Bounded<'a> {
 
 /// The exact-number parses a membership check asks of its read context: the strict
 /// read parses through its read-storage reservation, the identity-row join
-/// pays the logical storage of each parse ahead of it.
+/// reserves the live storage of each parse ahead of it.
 pub(super) trait ExactParse {
     /// What a refused charge returns.
     type Error;
@@ -449,7 +449,7 @@ pub(super) trait ExactParse {
     ) -> Result<Option<(filament_exact::Integer, filament_exact::Integer)>, Self::Error>;
 
     /// Admits `bytes` of digits copied for a parse, ahead of the copy: the
-    /// strict read reserves them from its read storage, the join pays them as
+    /// strict read reserves them from its read storage, the join reserves them as
     /// logical storage, one unit for the copy and one for each byte.
     fn charge_copy(&mut self, bytes: usize) -> Result<filament_exact::StorageLease, Self::Error>;
 
