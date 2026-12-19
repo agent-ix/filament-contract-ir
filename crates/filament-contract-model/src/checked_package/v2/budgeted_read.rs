@@ -194,8 +194,14 @@ impl CheckedPackageV2 {
                 .map(|()| CheckedPackageV2BudgetedReadResult::Incomplete(incomplete)),
             _ => Ok(outcome),
         };
+        let outcome = retained.unwrap_or_else(|stop| {
+            // The outcome's own retention is the read's last reservation.
+            at_stage(budget, PackageReadStage::Retained, "diagnostic");
+            budget.record_stop(&stop);
+            CheckedPackageV2BudgetedReadResult::Stopped(stop)
+        });
         budget.begin_read_storage();
-        retained.unwrap_or_else(CheckedPackageV2BudgetedReadResult::Stopped)
+        outcome
     }
 
     fn retain_pointer(

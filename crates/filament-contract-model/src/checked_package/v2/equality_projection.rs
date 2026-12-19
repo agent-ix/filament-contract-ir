@@ -692,16 +692,15 @@ fn read_error(
         };
         Ok::<_, Stop>((application, at))
     })();
-    // A locus the storage bound cannot hold is left out: the refusal keeps
-    // its own code rather than becoming the diagnostic's stop.
+    // A diagnostic that cannot be built returns the stop that prevented it.
     let (application, at) = match owned {
-        Ok((application, at)) => (Some(application), Some(at)),
-        Err(_) => (None, None),
+        Ok(owned) => owned,
+        Err(stop) => return AdmittedEqualityReadError::stopped(budget, stop),
     };
     AdmittedEqualityReadError {
         code,
-        application,
-        at,
+        application: Some(application),
+        at: Some(at),
         witness: None,
         consumed_work: budget.visits(),
         attempted_work,
@@ -1263,7 +1262,9 @@ fn materialization_refusal(
     );
     error.materialization_code = Some(materialization_code);
     error.materialization_locus = Some(materialization_locus);
-    error.materialization = Some(cause);
+    if error.stop.is_none() {
+        error.materialization = Some(cause);
+    }
     error
 }
 

@@ -114,11 +114,12 @@ impl CheckedPackageReadLimits {
         }
     }
 
-    /// The live storage bound a plain read holds itself to: 64 times
-    /// `bytes`, which covers the retained document, its decoded tables and
-    /// the scratch of the largest validation phase.
+    /// The live storage bound a plain read holds itself to: one MiB for the
+    /// operation catalog and the read's fixed tables, plus 64 times `bytes`
+    /// for the retained document, its decoded tables and the scratch of the
+    /// largest validation phase.
     pub const fn storage_bound(&self) -> u64 {
-        self.bytes.saturating_mul(64)
+        self.bytes.saturating_mul(64).saturating_add(1 << 20)
     }
 }
 

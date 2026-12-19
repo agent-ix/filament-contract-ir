@@ -2763,15 +2763,8 @@ fn exact_diagnostic(
             form: Some(form),
             stop: None,
         },
-        // A locus the storage bound cannot hold is left out: the outcome
-        // keeps its own code rather than becoming the diagnostic's stop.
-        Err(_) => ExactTypeProjectionError {
-            code,
-            requested: None,
-            at: None,
-            form: None,
-            stop: None,
-        },
+        // A diagnostic that cannot be built returns the stop that prevented it.
+        Err(stop) => ExactTypeProjectionError::stopped(budget, stop),
     }
 }
 
@@ -4256,10 +4249,15 @@ mod tests {
             assert_eq!(budget.visit_denial(), Some(denied));
             assert_eq!(budget.visits(), 1);
             // A zero storage bound cannot hold the owned diagnostic, so the
-            // visit refusal keeps its code and stays compact.
-            assert_eq!(error.code, ExactTypeProjectionErrorCode::ExhaustedWork);
+            // outcome is the storage stop that prevented it.
+            assert_eq!(error.code, ExactTypeProjectionErrorCode::Stopped);
+            assert!(matches!(
+                error.stop,
+                Some(filament_exact::Stop::Physical(
+                    filament_exact::PhysicalStop::WorkspaceLimit { bound: 0, .. }
+                ))
+            ));
             assert!(error.requested.is_none() && error.at.is_none() && error.form.is_none());
-            assert_eq!(error.stop, None);
             drop(error);
             assert_eq!(budget.storage().live(), 0);
             // A later refused step keeps the first denial and its locus.
@@ -4291,11 +4289,11 @@ mod tests {
                 &mut unavailable,
             )
             .unwrap_err();
-        // The lookup's own refusal stays compact when its diagnostic does not
-        // fit, and no visit or storage denial is recorded.
-        assert_ne!(error.code, ExactTypeProjectionErrorCode::Stopped);
+        // The lookup's diagnostic does not fit: the outcome is the storage
+        // stop, and no visit denial is recorded.
+        assert_eq!(error.code, ExactTypeProjectionErrorCode::Stopped);
         assert!(error.requested.is_none() && error.at.is_none());
-        assert_eq!(unavailable.denial_locus(), None);
+        assert_eq!(unavailable.visit_denial(), None);
         assert_eq!(unavailable.active_locus(), None);
     }
 
@@ -4461,16 +4459,23 @@ mod tests {
 
     #[trace("FR-358-AC-2", "FR-358-AC-3")]
     #[test]
-    fn source_join_visit_denial_owns_its_first_locus_or_stays_compact() {
+    fn source_join_visit_denial_owns_its_first_locus_or_returns_the_storage_stop() {
         let requested = checked_id("receipt");
         let at = checked_id("range9");
         let first = super::super::NativeJoinVisitDenial { visits: 1 };
-        // A zero storage bound cannot hold the owned locus: the denial keeps
-        // its code and leaves the locus out.
+        // A zero storage bound cannot hold the owned locus: the outcome is the
+        // storage stop that prevented it.
         let mut budget = NativeJoinBudget::new(0, 0);
-        let compact = charge_native_work(&mut budget, &requested, &at, "native_test", 1)
+        let stopped = charge_native_work(&mut budget, &requested, &at, "native_test", 1)
             .expect_err("zero visits deny the first native step");
-        assert_eq!(compact, ExactTypeProjectionError::exhausted_work());
+        assert_eq!(stopped.code, ExactTypeProjectionErrorCode::Stopped);
+        assert!(matches!(
+            stopped.stop,
+            Some(filament_exact::Stop::Physical(
+                filament_exact::PhysicalStop::WorkspaceLimit { bound: 0, .. }
+            ))
+        ));
+        assert!(stopped.requested.is_none() && stopped.at.is_none() && stopped.form.is_none());
         assert_eq!(budget.visit_denial(), Some(first));
         assert_eq!(budget.visits(), 0);
         assert_eq!(budget.storage().live(), 0);
@@ -4493,7 +4498,7 @@ mod tests {
 
     #[trace("TC-467", "FR-358-AC-8")]
     #[test]
-    fn owned_and_compact_denials_keep_the_original_configured_bounds() {
+    fn owned_denials_and_storage_stops_keep_the_original_configured_bounds() {
         let requested = checked_id("receipt");
         let at = checked_id("range9");
         for (storage, owns_locus) in [(1_u64 << 20, true), (8, false)] {
@@ -4514,7 +4519,13 @@ mod tests {
                 assert_eq!(error.stop, None);
                 assert!(error.requested.is_some());
             } else {
-                assert_eq!(error, ExactTypeProjectionError::exhausted_work());
+                assert_eq!(error.code, ExactTypeProjectionErrorCode::Stopped);
+                assert!(matches!(
+                    error.stop,
+                    Some(filament_exact::Stop::Physical(
+                        filament_exact::PhysicalStop::WorkspaceLimit { bound: 8, .. }
+                    ))
+                ));
             }
             assert_eq!(
                 (budget.visit_limit(), budget.storage().bound()),

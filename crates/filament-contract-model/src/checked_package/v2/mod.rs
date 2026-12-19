@@ -3527,17 +3527,19 @@ fn validate_domain_packages(
     Ok((models, documents))
 }
 
-/// [`validate_node_id_charged`] under a budget that charges nothing, for the
-/// graph validators whose stage has not yet threaded the read's budget here.
+/// [`validate_node_id_charged`] under the read's own context, at the graph
+/// node `position`.
 fn validate_node_id(
     id: &CheckedNodeId,
     at: impl FnOnce() -> JsonPointer,
+    position: usize,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     validate_node_id_charged(
         id,
         at,
-        &mut NativeJoinBudget::unlimited(),
-        read_charge::Site::new(PackageReadStage::Graph, 0, "node_id"),
+        cx.budget_mut(),
+        read_charge::Site::new(PackageReadStage::Graph, position, "node_id"),
     )
 }
 
@@ -3583,7 +3585,8 @@ fn validate_node_id_charged(
         return Ok(());
     }
     const MAX_ORDINAL: u64 = 9_007_199_254_740_991;
-    let mut pending = vec![(id, at())];
+    let mut pending = read_charge::with_capacity(budget, site, 1)?;
+    pending.push((id, at()));
     while let Some((candidate, pointer)) = pending.pop() {
         if !is_nonempty(&candidate.package) {
             return Err(refuse(
@@ -3605,7 +3608,12 @@ fn validate_node_id_charged(
         }
         for (index, segment) in candidate.path.iter().enumerate().rev() {
             if let CheckedNodePathSegment::Node(child) = segment {
-                pending.push((child.as_ref(), pointer.clone().key("path").index(index)));
+                read_charge::push(
+                    budget,
+                    site,
+                    &mut pending,
+                    (child.as_ref(), pointer.clone().key("path").index(index)),
+                )?;
             }
         }
     }
@@ -4875,7 +4883,7 @@ fn validate_graph<'w>(
     for (position, node) in graph.nodes.iter().enumerate() {
         let at = |member: &str| node_pointer(position).key(member);
         cx.at_node(position, graph_storage::node_form(&node.node_tag));
-        validate_node_id(&node.node_id, || at("node_id"))?;
+        validate_node_id(&node.node_id, || at("node_id"), position, cx)?;
         let expected_package = match node.owner.as_ref() {
             Some(
                 CheckedNodeOwner::ModelRoot { identity } | CheckedNodeOwner::Model { identity, .. },
@@ -5021,7 +5029,7 @@ fn validate_graph<'w>(
             node.declaration.as_ref(),
             position,
         )?;
-        validate_node_id(&node.semantic_type, || at("semantic_type"))?;
+        validate_node_id(&node.semantic_type, || at("semantic_type"), position, cx)?;
         if kind == CheckedNodeKind::Value(ValueForm::Literal) && !node.dependencies.is_empty() {
             return Err(refuse(
                 CheckedPackageRefusalCode::InvalidSemanticGraph,
@@ -5029,7 +5037,12 @@ fn validate_graph<'w>(
             ));
         }
         for (dependency_index, dependency) in node.dependencies.iter().enumerate() {
-            validate_node_id(dependency, || at("dependencies").index(dependency_index))?;
+            validate_node_id(
+                dependency,
+                || at("dependencies").index(dependency_index),
+                position,
+                cx,
+            )?;
         }
         if node.recursion_group.as_deref().is_some_and(str::is_empty) {
             return Err(refuse(
