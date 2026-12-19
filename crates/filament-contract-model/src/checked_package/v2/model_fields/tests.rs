@@ -633,7 +633,9 @@ fn unbuilt(document: &Value) -> DomainModel {
 /// the model it built the tables of.
 fn built(document: &Value) -> (u64, DomainModel) {
     let mut models = [unbuilt(document)];
-    let mut cx = ReadContext::new(u64::MAX);
+    // The long chains hold more live storage than the bounded reader's bound.
+    let mut budget = crate::NativeJoinBudget::unlimited();
+    let mut cx = ReadContext::over(&mut budget);
     build_field_tables(&mut models, &mut cx).expect("no limit is reached");
     let [model] = models;
     (cx.consumed(), model)

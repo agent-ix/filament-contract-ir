@@ -2778,10 +2778,9 @@ mod tests {
         let mut unlimited = NativeJoinBudget::unlimited();
         assert!(run(&mut unlimited).expect("valid map path"));
         let work = unlimited.visits();
-        assert!(
-            work > 7,
-            "target index and nested key comparisons are charged"
-        );
+        // The body, the key, and per target its segment, lookup and expected
+        // key; the key comparisons poll the bounds and are not visits.
+        assert_eq!(work, 1 + 3 + 3);
         let mut exact = NativeJoinBudget::new(work, u64::MAX);
         assert!(run(&mut exact).expect("exact work admits"));
         assert_eq!(exact.visits(), work);
@@ -3373,7 +3372,9 @@ mod tests {
             "{:?}",
             short.as_ref().err()
         );
-        assert_eq!(budget.storage().live(), 0);
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0, "a stopped read leaves nothing live");
     }
 
     /// An expected dependency outside the graph matches the listed one equal

@@ -2347,30 +2347,42 @@ fn selected_type_bounds_allocate_only_reserved_storage() {
         panic!("integer operand");
     };
     keys.push(std::sync::Arc::clone(integer));
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     let run = |limit| {
         let mut native = NativeJoinBudget::new(u64::MAX, limit);
         let mut result = None;
         let measured = allocation_counter::measure(|| {
             let mut cx = ReadContext::over(&mut native);
-            result = Some(super::super::structural::validate_selected_type_bounds(
-                std::slice::from_ref(&model),
-                &terms,
-                &keys,
-                &mut cx,
-            ));
+            result = Some(cx.with_validation_scratch(|cx| {
+                super::super::structural::validate_selected_type_bounds(
+                    std::slice::from_ref(&model),
+                    &terms,
+                    &keys,
+                    cx,
+                )
+            }));
         });
-        (
-            result.expect("ran"),
-            measured.bytes_total,
-            native.read_allocation_mark(),
-        )
+        (result.expect("ran"), measured.bytes_max, native)
     };
-    let (actual, allocated, charged) = run(u64::MAX);
+    let (actual, peak, native) = run(u64::MAX);
     actual.expect("valid selected bounds");
-    assert!(charged > 0);
-    assert_eq!(allocated, charged);
-    run(charged).0.expect("exact limit");
-    assert!(run(charged - 1).0.is_err(), "one short");
+    assert_eq!(native.storage().live(), 0, "validation scratch is released");
+    let needed = smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
+    assert!(needed > 0);
+    assert!(
+        peak <= needed,
+        "the live heap stays within the reserved peak: {peak} > {needed}"
+    );
+    run(needed).0.expect("exact limit");
+    let (short, _, native) = run(needed - 1);
+    assert!(
+        short.as_ref().is_err_and(is_storage_failure),
+        "one short: {short:?}"
+    );
+    drop(short);
+    let storage = native.storage().clone();
+    drop(native);
+    assert_eq!(storage.live(), 0, "a stopped read leaves nothing live");
 }
 
 #[trace("TC-472", "FR-038-AC-504")]

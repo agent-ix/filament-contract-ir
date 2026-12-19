@@ -302,9 +302,11 @@ mod tests {
             "{:?}",
             short.as_ref().err()
         );
+        // Each entry's region scratch is released before the next, so the
+        // live peak is first reached at entry 0.
         assert_eq!(
             budget.denial_locus().unwrap().source,
-            NativeJoinLocusSource::PackageRead(PackageReadStage::SourceMap, 2)
+            NativeJoinLocusSource::PackageRead(PackageReadStage::SourceMap, 0)
         );
         assert_eq!(budget.visits(), 0);
         let storage = budget.storage().clone();

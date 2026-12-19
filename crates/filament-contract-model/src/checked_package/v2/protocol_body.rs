@@ -7605,11 +7605,13 @@ mod tests {
             let run = |budget: &mut super::super::NativeJoinBudget| {
                 let mut cx = ReadContext::over(budget);
                 cx.at_node(position, "protocol");
-                if slot_checks {
-                    check_clause_slots(&check, arguments, &validated, &mut cx)
-                } else {
-                    check_clause(&check, arguments, &validated, &mut cx)
-                }
+                cx.with_validation_scratch(|cx| {
+                    if slot_checks {
+                        check_clause_slots(&check, arguments, &validated, cx)
+                    } else {
+                        check_clause(&check, arguments, &validated, cx)
+                    }
+                })
             };
             let mut ample = super::super::NativeJoinBudget::new(u64::MAX, u64::MAX);
             let ample_result = run(&mut ample);
@@ -7638,7 +7640,10 @@ mod tests {
                     result.as_ref().is_err_and(is_storage_failure),
                     "scratch reservation must be denied: {result:?}"
                 );
-                assert_eq!(denied.storage().live(), 0);
+                drop(result);
+                let storage = denied.storage().clone();
+                drop(denied);
+                assert_eq!(storage.live(), 0, "a stopped read leaves nothing live");
             }
             let mut repeated = super::super::NativeJoinBudget::new(u64::MAX, needed);
             assert!(run(&mut repeated).is_ok());

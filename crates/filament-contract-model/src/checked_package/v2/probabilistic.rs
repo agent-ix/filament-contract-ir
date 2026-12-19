@@ -1099,8 +1099,9 @@ mod tests {
                 .unwrap_or_else(|_| panic!("a valid weight"));
             budget.visits()
         };
+        // Exact arithmetic is held to the value limits, not visits.
         let w = weight_work("1");
-        assert!(w > 0);
+        assert_eq!(w, 0);
         let workload_rows = |rows: usize| {
             let mut body = workload("1");
             let row = body["members"][2]["value"]["members"][0].clone();

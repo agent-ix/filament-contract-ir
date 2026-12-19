@@ -210,13 +210,10 @@ mod tests {
             .map(|(position, node)| (&node.node_id, position))
             .collect();
         let mut budget = NativeJoinBudget::new(work, u64::MAX);
-        let result = validate(
-            nodes,
-            kinds,
-            entries,
-            &index,
-            &mut ReadContext::over(&mut budget),
-        );
+        // The read runs the stage as a validation phase, which releases the
+        // phase's tables when it succeeds.
+        let result = ReadContext::over(&mut budget)
+            .with_validation_scratch(|cx| validate(nodes, kinds, entries, &index, cx));
         (result, budget)
     }
 

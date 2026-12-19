@@ -176,17 +176,11 @@ fn charge_origin(value: View<'_>, budget: &mut Budget<'_, '_>) -> Result<(), Val
         let Some(members) = branch.as_object() else {
             continue;
         };
+        // A text member is one visit; its bytes are held storage, not visits.
         for value in members.values() {
             budget.charge(1)?;
-            if let Some(text) = value.as_str() {
-                budget.charge(units(text.len()))?;
-            } else if let Some(inputs) = value.as_array() {
-                for input in inputs {
-                    budget.charge(1)?;
-                    if let Some(text) = input.as_str() {
-                        budget.charge(units(text.len()))?;
-                    }
-                }
+            if let Some(inputs) = value.as_array() {
+                budget.charge(units(inputs.len()))?;
             }
         }
     }

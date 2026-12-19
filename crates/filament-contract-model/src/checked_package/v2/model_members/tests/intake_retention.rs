@@ -1001,34 +1001,20 @@ fn assert_retention_work_limit(failure: ValidationFailure, limit: u64, consumed:
 #[trace("TC-048", "FR-038-AC-191", "FR-038-AC-192")]
 #[test]
 fn tc_048_intake_metadata_work_and_original_first_refusal_are_exact() {
-    // Independent expected logical charges for fixed authored records, separate
-    // from document parsing and semantic admission. This is not a measurement
-    // reused as an oracle: deleting any identity/origin charge changes equality.
-    // Source: origin+branch+five members, and identity/path UTF8 bytes.
-    // Generated: origin+branch+three members+three input visits and all text bytes.
+    // Independent expected visits for fixed authored records, separate from
+    // document parsing and semantic admission. Deleting any identity or origin
+    // visit changes equality. Text is held storage, not visits.
+    // Source: the record, origin, branch and five members.
+    // Generated: the record, origin, branch, three members and three inputs.
     let source_origin = source("charge.md");
     let generated_origin = json!({"generated":{"generatorIdentity":GADGET,
         "generatorVersion":"1.2.3","inputIdentities":[WIDGET,GADGET,WIDGET]}});
     for (origin, expected_origin_work) in [
-        (
-            source_origin,
-            1 + 1 + 5 + u64::try_from(WIDGET.len() + "charge.md".len()).expect("finite"),
-        ),
-        (
-            generated_origin,
-            1 + 1
-                + 3
-                + 3
-                + u64::try_from(
-                    GADGET.len() + "1.2.3".len() + WIDGET.len() + GADGET.len() + WIDGET.len(),
-                )
-                .expect("finite"),
-        ),
+        (source_origin, 1 + 1 + 5),
+        (generated_origin, 1 + 1 + 3 + 3),
     ] {
         let node = json!({"identity":"ix://acme/orders/bad-id","origin":origin});
-        let expected = 1
-            + u64::try_from("ix://acme/orders/bad-id".len()).expect("finite")
-            + expected_origin_work;
+        let expected = 1 + expected_origin_work;
         let mut cx = ReadContext::new(expected);
         let retained = SelectionRefusal::located(
             ModelRefusal::malformed(),

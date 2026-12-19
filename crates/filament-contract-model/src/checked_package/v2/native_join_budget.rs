@@ -227,6 +227,23 @@ impl NativeJoinBudget {
         }
     }
 
+    /// A context with no visits that shares this one's bounds and storage
+    /// owner, holding this one's place while it is lent out. It allocates
+    /// nothing.
+    pub(super) fn stand_in(&self) -> Self {
+        Self {
+            execution: self.execution.clone(),
+            read_allocations: ReadAllocationGroup::default(),
+            read_stop: None,
+            visit_limit: 0,
+            visits: 0,
+            visit_denial: None,
+            active_locus: None,
+            denied_locus: None,
+            names: Default::default(),
+        }
+    }
+
     /// Bind the context to the original caller's value bounds and live
     /// storage owner. Cloning either handle shares it.
     #[must_use]

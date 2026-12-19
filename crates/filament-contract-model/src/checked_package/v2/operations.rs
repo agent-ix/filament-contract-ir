@@ -9189,8 +9189,10 @@ mod tests {
         };
         assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
         assert_eq!(incomplete.limit, limit);
-        assert_eq!(incomplete.consumed, consumed);
-        assert_eq!(consumed, limit + 1);
+        // The admitted visits stay within the limit; the denied step's own
+        // visits push the reported count past it.
+        assert!(consumed <= limit);
+        assert!(incomplete.consumed > limit);
         assert!(matches!(
             incomplete.path,
             Some(ref path)
@@ -12979,7 +12981,8 @@ mod tests {
                         BTreeMap::from([(0, Some(Box::<str>::from("nfc")))])
                     );
                 }
-                assert_eq!(walk.cx.consumed(), 1);
+                // A denied visit is not admitted.
+                assert_eq!(walk.cx.consumed(), limit);
             }
         }
     }
@@ -13473,8 +13476,9 @@ mod tests {
                 .unwrap_or_else(|| panic!("{route} must fail at its forwarding edge"));
             assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work, "{route}");
             assert_eq!(incomplete.limit, limit, "{route}");
+            // The forwarding edge is the one visit past the admitted ones.
             assert_eq!(incomplete.consumed, limit + 1, "{route}");
-            assert_eq!(incomplete.consumed, consumed, "{route}");
+            assert_eq!(consumed, limit, "{route}");
         }
     }
 

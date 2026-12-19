@@ -1720,7 +1720,9 @@ mod comparison_funding_tests {
                 assert!(!budget.visit(2));
             }
             let mut cx = ReadContext::over(&mut budget);
-            ReadStorage::charge_work(&mut cx, 1, site, &mut || Path::root().build()).unwrap();
+            // An earlier denial is sticky: no later visit is admitted.
+            let first = ReadStorage::charge_work(&mut cx, 1, site, &mut || Path::root().build());
+            assert_eq!(first.is_err(), earlier);
             let failure = ReadStorage::charge_work(&mut cx, 1, site, &mut || {
                 Path::root().key("actual").index(3).build()
             })
@@ -1728,7 +1730,7 @@ mod comparison_funding_tests {
             assert!(matches!(failure, ValidationFailure::Incomplete(
                     crate::checked_package::shared::CheckedPackageIncomplete { path: Some(ref path), .. })
                 if path.as_str() == "/actual/3"));
-            assert_eq!(budget.visits(), 1);
+            assert_eq!(budget.visits(), if earlier { 0 } else { 1 });
             assert_eq!(budget.active_locus(), Some(previous));
             assert_eq!(
                 budget.denial_locus(),

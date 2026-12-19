@@ -331,7 +331,10 @@ impl<'d> DecodeContext<'d> {
     ) -> Self {
         Self {
             document,
-            budget: RefCell::new(std::mem::replace(budget, NativeJoinBudget::new(0, 0))),
+            budget: RefCell::new({
+                let stand_in = budget.stand_in();
+                std::mem::replace(budget, stand_in)
+            }),
             denied: Cell::new(false),
             schema_at: RefCell::new(None),
             schema_error: Cell::new(None),
@@ -1613,7 +1616,10 @@ pub(super) mod tests {
         drop(budget);
         let needed =
             smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
-        assert!(needed > 128, "the leaf's text block is reserved: {needed}");
+        assert_eq!(
+            needed, 128,
+            "only the leaf's text block is held; the escaped path is never built"
+        );
         assert!(run(needed).0.is_ok());
         let (short, budget) = run(needed - 1);
         assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");

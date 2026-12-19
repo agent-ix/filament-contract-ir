@@ -4255,14 +4255,11 @@ mod tests {
             let denied = super::super::NativeJoinVisitDenial { visits: 1 };
             assert_eq!(budget.visit_denial(), Some(denied));
             assert_eq!(budget.visits(), 1);
-            // A zero storage bound cannot hold the owned diagnostic.
-            assert_eq!(error.code, ExactTypeProjectionErrorCode::Stopped);
-            assert!(matches!(
-                error.stop,
-                Some(filament_exact::Stop::Physical(
-                    filament_exact::PhysicalStop::WorkspaceLimit { bound: 0, .. }
-                ))
-            ));
+            // A zero storage bound cannot hold the owned diagnostic, so the
+            // visit refusal keeps its code and stays compact.
+            assert_eq!(error.code, ExactTypeProjectionErrorCode::ExhaustedWork);
+            assert!(error.requested.is_none() && error.at.is_none() && error.form.is_none());
+            assert_eq!(error.stop, None);
             drop(error);
             assert_eq!(budget.storage().live(), 0);
             // A later refused step keeps the first denial and its locus.
@@ -4287,18 +4284,18 @@ mod tests {
         assert_eq!(denied.active_locus(), None);
         let missing: CheckedNodeId = serde_json::from_value(id("missing")).unwrap();
         let mut unavailable = NativeJoinBudget::new(1, 0);
-        package
+        let error = package
             .project_exact_type(
                 &missing,
                 &SelectedExactIdentities::empty(),
                 &mut unavailable,
             )
             .unwrap_err();
-        assert_eq!(
-            unavailable.denial_locus(),
-            Some(package_locus),
-            "an unavailable lookup has no graph position"
-        );
+        // The lookup's own refusal stays compact when its diagnostic does not
+        // fit, and no visit or storage denial is recorded.
+        assert_ne!(error.code, ExactTypeProjectionErrorCode::Stopped);
+        assert!(error.requested.is_none() && error.at.is_none());
+        assert_eq!(unavailable.denial_locus(), None);
         assert_eq!(unavailable.active_locus(), None);
     }
 

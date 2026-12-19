@@ -1044,7 +1044,9 @@ mod tests {
                 "diagnostic"
             )
         );
-        assert_eq!(short.storage().live(), 0);
+        let storage = short.storage().clone();
+        drop(short);
+        assert_eq!(storage.live(), 0, "a stopped read leaves nothing live");
     }
 
     #[trace("TC-472", "FR-038-AC-510")]
@@ -1144,12 +1146,15 @@ mod tests {
         let (stop, short) = run(needed - 1);
         assert!(stop.as_ref().is_err_and(is_storage_failure), "{stop:?}");
         let locus = short.denial_locus().expect("locus");
+        // The diagnostic is reserved at the extension node's own position.
         assert_eq!(
             locus.source,
-            NativeJoinLocusSource::PackageRead(PackageReadStage::Extension, 0)
+            NativeJoinLocusSource::PackageRead(PackageReadStage::Extension, 1)
         );
         assert!(matches!(locus.form, "extension" | "diagnostic"));
-        assert_eq!(short.storage().live(), 0);
+        let storage = short.storage().clone();
+        drop(short);
+        assert_eq!(storage.live(), 0, "a stopped read leaves nothing live");
     }
 
     /// The stages that order node ids reserve a table sized to the entries and

@@ -1100,25 +1100,29 @@ mod document_storage_tests {
         let storage = budget.storage().clone();
         drop(budget);
         assert_eq!(storage.live(), 0, "the scope tables are released");
-        let needed = smallest_unstopped(|limit| {
-            bounded_semantics(&nodes, &kinds, &bodies, limit)
-                .0
-                .as_ref()
-                .is_err_and(is_storage_failure)
-        });
-        assert!(needed > 0);
-        assert!(bounded_semantics(&nodes, &kinds, &bodies, needed).0.is_ok());
-        let (result, budget) = bounded_semantics(&nodes, &kinds, &bodies, needed - 1);
-        assert!(result.as_ref().is_err_and(is_storage_failure), "{result:?}");
-        let locus = budget.denial_locus().unwrap();
-        assert_eq!(
-            locus.source,
-            super::super::NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 71)
-        );
-        assert_eq!(locus.form, "state");
-        let storage = budget.storage().clone();
-        drop(budget);
-        assert_eq!(storage.live(), 0);
+        // The larger frame at node 15 sets the live peak; alone, the frame at
+        // node 71 is denied at its own node.
+        for (frames, node) in [(&bodies[..], 15), (&bodies[1..], 71)] {
+            let needed = smallest_unstopped(|limit| {
+                bounded_semantics(&nodes, &kinds, frames, limit)
+                    .0
+                    .as_ref()
+                    .is_err_and(is_storage_failure)
+            });
+            assert!(needed > 0);
+            assert!(bounded_semantics(&nodes, &kinds, frames, needed).0.is_ok());
+            let (result, budget) = bounded_semantics(&nodes, &kinds, frames, needed - 1);
+            assert!(result.as_ref().is_err_and(is_storage_failure), "{result:?}");
+            let locus = budget.denial_locus().unwrap();
+            assert_eq!(
+                locus.source,
+                super::super::NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, node)
+            );
+            assert_eq!(locus.form, "state");
+            let storage = budget.storage().clone();
+            drop(budget);
+            assert_eq!(storage.live(), 0);
+        }
         assert!(bounded_semantics(&nodes, &kinds, &bodies, 0)
             .0
             .as_ref()

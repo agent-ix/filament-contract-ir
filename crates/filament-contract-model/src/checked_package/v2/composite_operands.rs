@@ -2818,7 +2818,16 @@ pub(in crate::checked_package::v2) mod tests {
             super::super::SelectedFactsErrorCode::Equality
         );
         assert_eq!(selected_error.at.as_deref(), missing.at.as_deref());
-        assert_eq!(selected_error.equality.as_deref(), Some(&missing));
+        // The selected-fact read visits its own rows first, so only the
+        // caller-relative visit count differs from the direct read.
+        let mut nested = selected_error
+            .equality
+            .as_deref()
+            .expect("equality refusal")
+            .clone();
+        assert!(nested.consumed_work > missing.consumed_work);
+        nested.consumed_work = missing.consumed_work;
+        assert_eq!(nested, missing);
     }
 
     /// Trace: FR-353-AC-1, FR-353-AC-7, FR-357-AC-5, FR-357-AC-6, FR-357-AC-7.

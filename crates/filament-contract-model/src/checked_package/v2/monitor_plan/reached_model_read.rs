@@ -2910,10 +2910,9 @@ mod tests {
         let closure = read(&long_applications, &mut ample).expect("long key closure");
         let needed = ample.visits();
         assert_eq!(closure[0].decision.application(), &long_key);
-        assert!(
-            ample.storage().live() > short_retained,
-            "the long key's equality holds more live storage"
-        );
+        // The decision shares the caller's key rather than copying it, so the
+        // key's width holds no reader storage.
+        assert_eq!(ample.storage().live(), short_retained);
         drop(short);
         assert_eq!(short_budget.storage().live(), 0);
         let mut exact = NativeJoinBudget::new(needed, u64::MAX);
@@ -2922,10 +2921,17 @@ mod tests {
         let refusal = read(&long_applications, &mut one_fewer).expect_err("one visit fewer");
         assert!(is_visit_limit(refusal.code), "{refusal:?}");
 
-        // The short read's live bytes cannot hold the long key's equality.
-        let mut probe = NativeJoinBudget::new(u64::MAX, short_retained);
+        // The long key's read needs exactly the short key's live peak.
+        let peak = |apps: &[crate::SelectedEqualityApplicationRow]| {
+            least_storage_bound(|bound| {
+                read(apps, &mut NativeJoinBudget::new(u64::MAX, bound)).is_ok()
+            })
+        };
+        let needed_storage = peak(&applications);
+        assert_eq!(peak(&long_applications), needed_storage);
+        let mut probe = NativeJoinBudget::new(u64::MAX, needed_storage - 1);
         let refusal =
-            read(&long_applications, &mut probe).expect_err("long key exceeds short storage");
+            read(&long_applications, &mut probe).expect_err("one byte below the live need");
         assert!(is_workspace_limit(&refusal), "{refusal:?}");
         assert_eq!(refusal.at, None);
         drop(refusal);
