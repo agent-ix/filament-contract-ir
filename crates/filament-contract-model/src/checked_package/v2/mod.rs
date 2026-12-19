@@ -4844,16 +4844,6 @@ fn structural_key<'a>(
         .map_or(id, std::sync::Arc::as_ref)
 }
 
-// `bodies` is the node-view table: `TermNode::of(&bodies[position])` is the
-// body of graph node `position`, read from the retained document with the
-// node's operand slots resolved through `wire.semantic_graph.operand_rows`
-// (`TermNode::node_id_in`, `TermNode::decode_in`). Imported bodies borrow the
-// selected package's original views and its own operand row.
-#[allow(unused_variables)]
-#[allow(clippy::too_many_arguments)] // the catalog and the node bodies are two inputs of one graph check
-#[implements("FR-038-AC-612", "FR-038-AC-663")]
-#[implements("FR-038-AC-683")]
-#[implements("FR-038-AC-321")]
 /// Moves the bytes `sink` came to hold since `before` for a node's reference
 /// lists into `storage`, the lists' own lease: they are not retained by the
 /// package.
@@ -4877,6 +4867,16 @@ fn hold_reference_bytes(
     }
 }
 
+// `bodies` is the node-view table: `TermNode::of(&bodies[position])` is the
+// body of graph node `position`, read from the retained document with the
+// node's operand slots resolved through `wire.semantic_graph.operand_rows`
+// (`TermNode::node_id_in`, `TermNode::decode_in`). Imported bodies borrow the
+// selected package's original views and its own operand row.
+#[allow(unused_variables)]
+#[allow(clippy::too_many_arguments)] // the catalog and the node bodies are two inputs of one graph check
+#[implements("FR-038-AC-612", "FR-038-AC-663")]
+#[implements("FR-038-AC-683")]
+#[implements("FR-038-AC-321")]
 fn validate_graph<'w>(
     catalog: &operation_catalog::OperationCatalog,
     wire: &'w RawCheckedPackageWireV2,
