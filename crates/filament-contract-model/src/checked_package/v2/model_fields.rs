@@ -1877,13 +1877,13 @@ impl CheckedMemberType {
             cost.detail_work(1)?;
             match member {
                 MemberType::Option(element) => {
-                    if layers.len() == layers.capacity() { cost.grow(&mut layers, layers.capacity().saturating_mul(2).max(4))?; }
+                    if layers.len() == layers.capacity() { let capacity = layers.capacity().saturating_mul(2).max(4); cost.grow(&mut layers, capacity)?; }
                     layers.push(Layer::Option);
                     member = *element;
                     cost.release(size_of::<MemberType>());
                 }
                 MemberType::Collection { kind, element, bounds } => {
-                    if layers.len() == layers.capacity() { cost.grow(&mut layers, layers.capacity().saturating_mul(2).max(4))?; }
+                    if layers.len() == layers.capacity() { let capacity = layers.capacity().saturating_mul(2).max(4); cost.grow(&mut layers, capacity)?; }
                     layers.push(Layer::Collection(kind, bounds));
                     member = *element;
                     cost.release(size_of::<MemberType>());
@@ -2897,6 +2897,8 @@ impl<E> CheckedModelFieldReadError<E> {
 struct FieldReadCost<'a, B: CheckedTraversalBudget + ?Sized> {
     budget: &'a mut B,
     locus: NativeJoinLocus,
+    /// Operation workspace; released when the read returns.
+    storage: StorageLease,
 }
 impl<B: CheckedTraversalBudget + ?Sized> FieldReadCost<'_, B> {
     #[implements("FR-038-AC-669", "FR-038-AC-670")]
@@ -2915,8 +2917,10 @@ impl<B: CheckedTraversalBudget + ?Sized> FieldReadCost<'_, B> {
     }
     #[implements("FR-038-AC-669", "FR-038-AC-670")]
     fn reserve(&mut self, bytes: usize) -> Result<(), CheckedModelFieldReadError<B::Error>> {
-        traversal_budget::reserve(self.budget, bytes, self.locus)
-            .map_err(CheckedModelFieldReadError::Budget)
+        let lease = traversal_budget::reserve(self.budget, bytes, self.locus)
+            .map_err(CheckedModelFieldReadError::Budget)?;
+        self.storage.merge(lease).expect("field read workspace uses one owner");
+        Ok(())
     }
     #[implements("FR-038-AC-669", "FR-038-AC-670")]
     fn compare_ids(
@@ -3100,7 +3104,8 @@ impl CheckedPackageV2 {
         budget: &mut B,
         locus: NativeJoinLocus,
     ) -> Result<CheckedBorrowedModelObjectFields<'_>, CheckedModelFieldReadError<B::Error>> {
-        let mut cost = FieldReadCost { budget, locus };
+        let storage = budget.storage().reserve(0).map_err(|stop| CheckedModelFieldReadError::Budget(stop.into()))?;
+        let mut cost = FieldReadCost { budget, locus, storage };
         let (table, selection) = self.funded_field_table(node, false, &mut cost)?;
         let mut fields = cost.rows(table.ordered_exposed.len())?;
         for slot in &table.ordered_exposed {
@@ -3149,7 +3154,8 @@ impl CheckedPackageV2 {
         budget: &mut B,
         locus: NativeJoinLocus,
     ) -> Result<CheckedBorrowedModelRecordFields<'_>, CheckedModelFieldReadError<B::Error>> {
-        let mut cost = FieldReadCost { budget, locus };
+        let storage = budget.storage().reserve(0).map_err(|stop| CheckedModelFieldReadError::Budget(stop.into()))?;
+        let mut cost = FieldReadCost { budget, locus, storage };
         let (table, _) = self.funded_field_table(node, true, &mut cost)?;
         let mut fields = cost.rows(table.ordered_exposed.len())?;
         for slot in &table.ordered_exposed {
