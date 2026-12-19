@@ -779,21 +779,28 @@ impl Clone for CheckedPackageRefusal {
     fn clone(&self) -> Self {
         match &self.0 {
             RefusalBacking::Admitted(value) => Self(RefusalBacking::Admitted(value.clone())),
-            RefusalBacking::Building(data) => {
-                Self(RefusalBacking::Building(CheckedPackageRefusalData {
-                    code: data.code,
-                    loci: data.loci.clone(),
-                    cause: data.cause,
-                    locus: data.locus.clone(),
-                    contract_version: data.contract_version.clone(),
-                    document_pointer: data.document_pointer.clone(),
-                    extension_detail: data.extension_detail.clone(),
-                    protocol_detail: data.protocol_detail.clone(),
-                    type_argument_detail: data.type_argument_detail.clone(),
-                    selected_function_name: data.selected_function_name.clone(),
-                    clause_occurrence: data.clause_occurrence.clone(),
-                }))
-            }
+            RefusalBacking::Building(data) => Self(RefusalBacking::Building(
+                data.cloned_with_loci(data.loci.clone()),
+            )),
+        }
+    }
+}
+
+impl CheckedPackageRefusalData {
+    /// A copy of every field but the locations, which are the ones given.
+    fn cloned_with_loci(&self, loci: Vec<CheckedPackageRefusalLocation>) -> Self {
+        Self {
+            code: self.code,
+            loci,
+            cause: self.cause,
+            locus: self.locus.clone(),
+            contract_version: self.contract_version.clone(),
+            document_pointer: self.document_pointer.clone(),
+            extension_detail: self.extension_detail.clone(),
+            protocol_detail: self.protocol_detail.clone(),
+            type_argument_detail: self.type_argument_detail.clone(),
+            selected_function_name: self.selected_function_name.clone(),
+            clause_occurrence: self.clause_occurrence.clone(),
         }
     }
 }
@@ -868,6 +875,49 @@ impl CheckedPackageRefusal {
             selected_function_name: None,
             clause_occurrence: None,
         }))
+    }
+
+    /// Admit caller-built refusal data under the caller's bounds and storage
+    /// owner. The retained bytes of `data`, the keys and texts it shares and
+    /// the shared allocation are leased from `storage` and follow the last
+    /// clone. `data.loci` should be nonempty; its first location is primary.
+    ///
+    /// # Errors
+    /// Returns the cancellation, storage-limit or allocation stop that denied
+    /// the admission. A denied admission retains nothing: `storage` holds the
+    /// bytes it held before the call.
+    pub fn from_data(
+        data: CheckedPackageRefusalData,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<Self, filament_exact::Stop> {
+        bounds.poll()?;
+        let building = Self(RefusalBacking::Building(data));
+        let shared = building.shared_bytes(bounds, storage)?;
+        let lease = storage.reserve(building.owned_bytes().saturating_add(shared))?;
+        building.retain_storage(lease, bounds, storage)
+    }
+
+    /// Rebuild this refusal with `loci` in place of its locations, leaving
+    /// every other field as it was.
+    ///
+    /// The admitted data may be shared by clones, so it cannot move out; the
+    /// other fields are copied into the new refusal, whose bytes are leased
+    /// like those of [`Self::from_data`]. The copy is bounded by the bytes
+    /// this refusal still holds leased until it drops on return. The old
+    /// lease is released when its last clone drops.
+    ///
+    /// # Errors
+    /// Returns the stop that denied the admission, as [`Self::from_data`] does;
+    /// nothing is retained and `self` drops.
+    pub fn with_loci(
+        self,
+        loci: Vec<CheckedPackageRefusalLocation>,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<Self, filament_exact::Stop> {
+        bounds.poll()?;
+        Self::from_data(self.cloned_with_loci(loci), bounds, storage)
     }
 
     /// Stable typed refusal code.
