@@ -16,7 +16,7 @@ use super::dispatch_projection::{
     conflicting, data_site, fail, invalid, node_positions, position_of,
 };
 use super::protocol_locations::{refuse_missing_predecessor, validate_rows};
-use super::stage_storage::{self, Path};
+use super::stage_storage::{self, Path, ScratchVec};
 use super::{
     CheckedBindingNameKind, CheckedNodeKind, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
     CheckedPackageWireV2, CheckedTerm, ExpressionForm, ReadContext,
@@ -43,9 +43,9 @@ fn selected_names<'w, Body>(
     kinds: &[CheckedNodeKind],
     terms: &[CheckedTerm],
     cx: &mut ReadContext,
-) -> Result<Vec<Option<&'w str>>, ValidationFailure> {
+) -> Result<ScratchVec<Option<&'w str>>, ValidationFailure> {
     let Some(data) = &wire.checked_term_data else {
-        return Ok(Vec::new());
+        return Ok(ScratchVec::default());
     };
     let at = Path::root().key("checked_term_data").key(NAMES);
     let mut eligible = storage_vec(cx, 0, at, 0)?;
@@ -132,9 +132,8 @@ fn storage_vec<T>(
     row: usize,
     at: Path<'static>,
     capacity: usize,
-) -> Result<Vec<T>, ValidationFailure> {
-    let items = stage_storage::vec(cx, &data_site(row, at), capacity)?;
-    Ok(cx.retained(items))
+) -> Result<ScratchVec<T>, ValidationFailure> {
+    stage_storage::vec(cx, &data_site(row, at), capacity)
 }
 
 #[implements("FR-038-AC-511", "FR-358-AC-12")]
@@ -142,19 +141,24 @@ fn storage_push<T>(
     cx: &mut ReadContext,
     row: usize,
     at: Path<'static>,
-    items: &mut Vec<T>,
+    items: &mut ScratchVec<T>,
     item: T,
 ) -> Result<(), ValidationFailure> {
-    if items.len() == items.capacity() {
-        let capacity = items
+    let (list, lease) = items.parts_mut();
+    if list.len() == list.capacity() {
+        let capacity = list
             .len()
             .saturating_add(1)
-            .max(items.capacity().saturating_mul(2))
+            .max(list.capacity().saturating_mul(2))
             .max(4);
+        let bytes = super::read_charge::allocation_size::<T>(capacity)?;
         stage_storage::reserve_items::<T>(cx, &data_site(row, at), capacity)?;
-        items.reserve_exact(capacity - items.len());
+        // The new block's lease replaces the old block's, released with it.
+        let grown = cx.budget_mut().take_read_allocation(bytes as u64);
+        list.reserve_exact(capacity - list.len());
+        *lease = Some(grown);
     }
-    items.push(item);
+    list.push(item);
     Ok(())
 }
 
@@ -162,8 +166,8 @@ fn storage_push<T>(
 /// and how many terms the walk has at each application position.
 #[derive(Default)]
 struct Walk {
-    order: Vec<usize>,
-    counts: Vec<(usize, u64)>,
+    order: ScratchVec<usize>,
+    counts: ScratchVec<(usize, u64)>,
 }
 
 /// The `body` binding of a function node: `Some(target)` when the aggregate
@@ -215,7 +219,7 @@ impl<Body> Graph<'_, '_, Body> {
         owner: &str,
         row: usize,
         cx: &mut ReadContext,
-    ) -> Result<Vec<usize>, ValidationFailure> {
+    ) -> Result<ScratchVec<usize>, ValidationFailure> {
         let mut found = storage_vec(cx, row, array_path(), 0)?;
         let mut stack = storage_vec(cx, row, array_path(), 1)?;
         storage_push(cx, row, array_path(), &mut stack, term)?;
@@ -380,16 +384,16 @@ pub(super) fn validate<Body>(
         terms,
         index: &index,
     };
-    let mut names: Vec<(usize, &str, u64, usize)> = storage_vec(cx, 0, array_path(), 0)?;
-    let mut owners: Vec<(u64, usize, usize)> = storage_vec(cx, 0, array_path(), 0)?;
-    let mut count_keys: Vec<(usize, usize)> = storage_vec(cx, 0, array_path(), 0)?;
-    let mut walks: Vec<Option<Walk>> = storage_vec(cx, 0, array_path(), terms.len())?;
+    let mut names: ScratchVec<(usize, &str, u64, usize)> = storage_vec(cx, 0, array_path(), 0)?;
+    let mut owners: ScratchVec<(u64, usize, usize)> = storage_vec(cx, 0, array_path(), 0)?;
+    let mut count_keys: ScratchVec<(usize, usize)> = storage_vec(cx, 0, array_path(), 0)?;
+    let mut walks: ScratchVec<Option<Walk>> = storage_vec(cx, 0, array_path(), terms.len())?;
     walks.resize_with(terms.len(), || None);
     // The rows of each function and application, in array order, which is rank
     // order: rows are stored in (`application`, `occurrence`, `term_ordinal`)
     // order. Ordinals themselves are shared across functions for each
     // (`application`, `occurrence`) key.
-    let mut slots: Vec<((usize, usize), usize)> = storage_vec(cx, 0, array_path(), 0)?;
+    let mut slots: ScratchVec<((usize, usize), usize)> = storage_vec(cx, 0, array_path(), 0)?;
     for (row_index, row) in rows.iter().enumerate() {
         let here = array_path().index(row_index);
         let origin = here.key("location").key("origin");
@@ -582,7 +586,7 @@ pub(super) fn validate<Body>(
         let Some(walk) = walks.get(position).and_then(Option::as_ref) else {
             continue;
         };
-        let mut previous: Vec<CheckedKeyOrdinal> = storage_vec(cx, 0, array_path(), 0)?;
+        let mut previous: ScratchVec<CheckedKeyOrdinal> = storage_vec(cx, 0, array_path(), 0)?;
         let mut ranked = storage_vec(cx, 0, array_path(), walk.order.len())?;
         for (walk_index, application) in walk.order.iter().enumerate() {
             storage_push(cx, 0, array_path(), &mut ranked, (*application, walk_index))?;

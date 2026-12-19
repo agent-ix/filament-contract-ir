@@ -469,9 +469,9 @@ fn resolve_unlisted_dependency(
 /// listed dependency ID absent from the graph, with the address of each listed
 /// ID beside its position among the keys.
 struct DependencyKeys {
-    keys: Vec<std::sync::Arc<CheckedNodeId>>,
+    keys: ScratchVec<std::sync::Arc<CheckedNodeId>>,
     /// `(address of the listed ID, position of its key in keys)`, by address.
-    absent: Vec<(*const CheckedNodeId, usize)>,
+    absent: ScratchVec<(*const CheckedNodeId, usize)>,
 }
 
 impl DependencyKeys {
@@ -484,10 +484,7 @@ impl DependencyKeys {
         let mut keys = cx.vec(structural_keys.len())?;
         let mut absent: ScratchVec<(*const CheckedNodeId, usize)> = ScratchVec::default();
         if structural_keys.is_empty() {
-            return Ok(Self {
-                keys: cx.retained(keys),
-                absent: cx.retained(absent),
-            });
+            return Ok(Self { keys, absent });
         }
         keys.extend(structural_keys.iter().cloned());
         for listed in dependencies {
@@ -502,10 +499,7 @@ impl DependencyKeys {
             }
         }
         absent.sort_unstable_by_key(|(address, _)| *address);
-        Ok(Self {
-            keys: cx.retained(keys),
-            absent: cx.retained(absent),
-        })
+        Ok(Self { keys, absent })
     }
 
     /// The key of a listed dependency ID: the graph's for a node it holds,

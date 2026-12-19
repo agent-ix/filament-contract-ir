@@ -772,23 +772,22 @@ fn check_term_with_empty_leaf<'a, V: TermSource<'a>>(
     reservation: &mut WalkReservation<'_>,
 ) -> Result<(), ValidationFailure> {
     let (cx, site) = (reservation.cx, reservation.check);
-    let charge = move |bytes: usize| cx.charge(site, bytes as u128);
+    let release = |bytes| cx.release(bytes);
+    let steps = read_charge::WalkScratch::new(&release);
+    let charge = |bytes: usize| steps.charged(bytes, || cx.charge(site, bytes as u128));
     let cursor = Cursor::charged(at, &charge)?;
     let node = cursor.root(root, place);
-    match read_charge::walk(
-        &mut Flat {
-            cursor,
-            charge: &charge,
-            cx,
-            site,
-            locus,
-            _terms: std::marker::PhantomData,
-            details,
-            empty_leaf,
-        },
-        node,
-        reservation,
-    )? {
+    let mut flat = Flat {
+        cursor,
+        charge: &charge,
+        cx,
+        site,
+        locus,
+        _terms: std::marker::PhantomData,
+        details,
+        empty_leaf,
+    };
+    match read_charge::walk(&mut flat, node, reservation)? {
         ControlFlow::Continue(()) => Ok(()),
         ControlFlow::Break(failure) => Err(failure),
     }
@@ -835,7 +834,9 @@ fn scan_members_at_node<'a, V: TermSource<'a>>(
     reservation: &mut WalkReservation<'_>,
 ) -> Result<u64, ValidationFailure> {
     let (cx, site) = (reservation.cx, reservation.check);
-    let charge = move |bytes: usize| cx.charge(site, bytes as u128);
+    let release = |bytes| cx.release(bytes);
+    let steps = read_charge::WalkScratch::new(&release);
+    let charge = |bytes: usize| steps.charged(bytes, || cx.charge(site, bytes as u128));
     let cursor = Cursor::charged(at, &charge)?;
     let root = cursor.root(body, true);
     let mut scan = Scan {

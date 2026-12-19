@@ -542,6 +542,44 @@ impl Drop for WalkReservation<'_> {
     }
 }
 
+/// The scratch of one bounded walk over one body: its cursor's steps and its
+/// walker's stack. Each charge admitted through it is counted, and every
+/// counted byte is released when it drops, on success, refusal or stop alike,
+/// so a walk run once per node holds one walk's scratch at a time and leaves
+/// none of it in the read's storage.
+pub(in crate::checked_package) struct WalkScratch<'r> {
+    release: &'r dyn Fn(u64),
+    bytes: std::cell::Cell<u64>,
+}
+
+impl<'r> WalkScratch<'r> {
+    /// Scratch whose bytes `release` returns to the read's storage.
+    pub(in crate::checked_package) fn new(release: &'r dyn Fn(u64)) -> Self {
+        Self {
+            release,
+            bytes: std::cell::Cell::new(0),
+        }
+    }
+
+    /// Runs the charge `admit` of `bytes` and counts them when it admits.
+    pub(in crate::checked_package) fn charged<E>(
+        &self,
+        bytes: usize,
+        admit: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), E> {
+        admit()?;
+        self.bytes
+            .set(self.bytes.get().saturating_add(bytes as u64));
+        Ok(())
+    }
+}
+
+impl Drop for WalkScratch<'_> {
+    fn drop(&mut self) {
+        (self.release)(self.bytes.take());
+    }
+}
+
 /// Runs `walker` over `root` on a heap stack whose every growth is charged
 /// through `reservation`, and returns the denial the budget recorded when a
 /// growth is refused.

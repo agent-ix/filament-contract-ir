@@ -537,6 +537,9 @@ fn walk_body(
 ) -> Result<(), ValidationFailure> {
     let form =
         CheckedNodeTag::from_wire(&referrer.node.node_tag).map_or("", CheckedNodeTag::as_wire);
+    // The walk keeps nothing: its step chain and worklist, and every block
+    // they grew through, are scratch released when the walk ends.
+    let scratch = cx.budget_mut().read_allocation_mark();
     let mut budget = Budget::node(cx, referrer.position);
     // A term stands at a step of a chain that leads back to the node's
     // body; the pointer is built from it only when a refusal needs it.
@@ -618,6 +621,7 @@ fn walk_body(
             | CheckedTerm::NominalBody(_) => {}
         }
     }
+    cx.budget_mut().release_read_scratch(scratch);
     Ok(())
 }
 

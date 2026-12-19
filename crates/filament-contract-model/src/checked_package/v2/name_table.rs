@@ -12,9 +12,15 @@ use filament_canonical::{Document, Node, NodeRef};
 use ix_trace_rs::implements;
 use std::sync::Arc;
 
-/// The shared texts of one read, sorted, one block each.
-#[derive(Debug, Default, Eq, PartialEq)]
-pub(in crate::checked_package) struct NameTable(Box<[Arc<str>]>);
+/// The shared texts of one read, sorted, one block each, and the lease of the
+/// table's own block, released when the table drops at the end of the read.
+/// Each text's storage stays with the read: a text is shared by the retained
+/// node IDs that name it.
+#[derive(Debug, Default)]
+pub(in crate::checked_package) struct NameTable {
+    names: Box<[Arc<str>]>,
+    _lease: Option<filament_exact::StorageLease>,
+}
 
 impl NameTable {
     /// The table of `document`'s identity texts. The walk stack, the sort
@@ -43,13 +49,20 @@ impl NameTable {
             read_charge::charge(budget, site, arc_str_bytes(text.len()) as u128)?;
             names.push(Arc::<str>::from(text));
         }
-        Ok(Self(read_charge::keep(budget, names).into_boxed_slice()))
+        let (names, lease) = names.into_parts();
+        Ok(Self {
+            names: names.into_boxed_slice(),
+            _lease: lease,
+        })
     }
 
     /// The shared block holding `text`, when the table has one.
     pub(super) fn find(&self, text: &str) -> Option<Arc<str>> {
-        let found = self.0.binary_search_by(|name| (**name).cmp(text)).ok()?;
-        self.0.get(found).map(Arc::clone)
+        let found = self
+            .names
+            .binary_search_by(|name| (**name).cmp(text))
+            .ok()?;
+        self.names.get(found).map(Arc::clone)
     }
 }
 
@@ -170,14 +183,25 @@ mod tests {
                     let table = table.expect("table");
                     let held = budget.read_allocation_mark();
                     assert!(held > 0);
-                    assert_eq!(budget.storage().live(), held);
+                    let block = table
+                        ._lease
+                        .as_ref()
+                        .map_or(0, filament_exact::StorageLease::bytes);
+                    assert!(block > 0);
+                    assert_eq!(budget.storage().live(), held + block);
                     assert_eq!(budget.visits(), 0);
-                    let texts: Vec<&str> = table.0.iter().map(|name| &**name).collect();
+                    let texts: Vec<&str> = table.names.iter().map(|name| &**name).collect();
                     assert_eq!(texts, ["a", "p", "q", "value"]);
                     let first = table.find("a").expect("held");
                     assert!(Arc::ptr_eq(&first, &table.find("a").expect("held")));
                     assert_eq!(table.find("ignored"), None);
                     let storage = budget.storage().clone();
+                    drop(table);
+                    assert_eq!(
+                        storage.live(),
+                        held,
+                        "the table's block is released with it"
+                    );
                     drop(budget);
                     assert_eq!(storage.live(), 0);
 

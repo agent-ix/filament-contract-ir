@@ -3725,7 +3725,7 @@ fn collect_protocol_membership(
     validated: &[Option<(&str, &[CheckedTerm])>],
     index: &GraphIndex<'_>,
     cx: &mut ReadContext,
-) -> Result<(Vec<Option<usize>>, Vec<bool>), ValidationFailure> {
+) -> Result<(ScratchVec<Option<usize>>, ScratchVec<bool>), ValidationFailure> {
     cx.at_node(0, "protocol");
     let mut owners = cx.filled(nodes.len(), None)?;
     let mut repeated = cx.filled(nodes.len(), false)?;
@@ -3797,7 +3797,7 @@ fn collect_protocol_membership(
         }
     }
 
-    Ok((cx.retained(owners), cx.retained(repeated)))
+    Ok((owners, repeated))
 }
 
 /// Resolve a protocol fairness target at its temporal reader-order position.

@@ -919,9 +919,10 @@ fn protocol_location_refusals_hold_their_diagnostic_lease() {
 }
 
 /// The bytes an admitted read leases beyond the heap it holds after the read,
-/// per node a reference chain adds: the lease covers what the package
-/// retains, not the graph stage's reference lists or the consumed raw node
-/// table, which are freed during the read.
+/// per node a reference chain adds. The package's lease covers what it
+/// retains; every scratch block of the read (walk cursors and stacks, decoded
+/// tables the typed tables consume, per-check lists) is released when it is
+/// freed, so a node adds to the lease only what the package keeps of it.
 #[trace("TC-472", "FR-038-AC-496", "FR-038-AC-679")]
 #[test]
 fn an_admitted_chain_leases_no_freed_read_storage_per_node() {
@@ -935,12 +936,20 @@ fn an_admitted_chain_leases_no_freed_read_storage_per_node() {
     };
     let (small, large) = (unheld(500), unheld(1500));
     let per_node = (large - small) / 1000;
-    // Measured at 2411 bytes per node of reserved sizes the heap does not
-    // show. Leasing the reference lists to the graph stage and releasing the
-    // raw node table remove 669 bytes per node between them, each of them
-    // well over the margin here; either one returning fails this bound.
+    // A chain node's lease may exceed the heap the package holds for it only
+    // by UNHELD_PER_NODE_BOUND. One placement walk's cursor and stack left
+    // leased (640 bytes per node), the consumed term table (328), the decoded
+    // node table (344), the reference lists (325), a dependency-reference
+    // walk's lists (56) or a reference target's path (32) each fail it.
     assert!(
-        per_node <= 2_500,
+        per_node <= UNHELD_PER_NODE_BOUND,
         "a chain node adds {per_node} leased bytes the admitted package does not hold"
     );
 }
+
+/// The lease a chain node may hold beyond its retained heap: rounding only.
+/// Measured at 2 bytes per node, the per-node share of the fixed-size blocks
+/// whose sizes differ between the two chains. 16 bytes, one pointer pair, is
+/// well below the smallest per-node scratch block this read releases (32
+/// bytes, a reference target's path).
+const UNHELD_PER_NODE_BOUND: i64 = 16;

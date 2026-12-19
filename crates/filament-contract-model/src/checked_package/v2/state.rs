@@ -34,6 +34,7 @@ use super::graph_storage::{first_repeat, GraphIndex};
 use super::model_members::{
     MemberKind, MemberType, ModelOwners, ModelRefusal, OperationDecl, Owner, Resolved,
 };
+use super::read_charge::{ReadStorage as _, WalkScratch};
 use super::stage_storage::{node_path, refuse_at, Path, Position};
 use super::structural::{
     reference_type_target_ref, typed_anchor_body, typed_clause_body, typed_parameter_binding,
@@ -548,7 +549,11 @@ fn validate_placement(
             ];
             let (body, _) = cx.body(position).expect("graph bodies are attached");
             let cx = std::cell::RefCell::new(&mut *cx);
-            let charge = |bytes| cx.borrow_mut().reserve_as(bytes as u128, None);
+            let release = |bytes| cx.borrow_mut().release(bytes);
+            let scratch = WalkScratch::new(&release);
+            let charge = |bytes: usize| {
+                scratch.charged(bytes, || cx.borrow_mut().reserve_as(bytes as u128, None))
+            };
             let cursor = Cursor::charged(&Trail::Base(&steps), &charge)?;
             let root = cursor.root(body, true);
             let mut placement = StateApplicationPlacement {
@@ -567,6 +572,7 @@ fn validate_placement(
             };
             let mut reservation = PlacementReservation {
                 cx: &cx,
+                scratch: &scratch,
                 failure: None,
             };
             let flow = filament_walk::walk_reserved(&mut placement, root, &mut reservation)
@@ -598,27 +604,30 @@ fn validate_placement(
 /// whether it is the body root. A state clause application nested in a body is
 /// refused `malformed_wire` ahead of this step (`flat_wire`); the check here is
 /// the body root's.
-struct StateApplicationPlacement<'a, 'c, 'b> {
+struct StateApplicationPlacement<'a, 'c, 'b, 'f> {
     node: &'a CheckedSemanticNodeV2,
     position: usize,
     root_admitted: bool,
     transition: bool,
     cursor: Cursor<'a>,
-    charge: &'c dyn Fn(usize) -> Result<(), ValidationFailure>,
+    charge: &'f dyn Fn(usize) -> Result<(), ValidationFailure>,
     cx: &'c std::cell::RefCell<&'c mut ReadContext<'b>>,
 }
 
 /// Shares the node's read context with its cursor while reserving walker growth.
-struct PlacementReservation<'m, 'b> {
+struct PlacementReservation<'m, 'b, 's> {
     cx: &'m std::cell::RefCell<&'m mut ReadContext<'b>>,
+    scratch: &'s WalkScratch<'s>,
     failure: Option<ValidationFailure>,
 }
 
-impl filament_walk::Reservation for PlacementReservation<'_, '_> {
+impl filament_walk::Reservation for PlacementReservation<'_, '_, '_> {
     fn reserve(&mut self, bytes: usize) -> Result<(), filament_walk::Denied> {
-        self.cx
-            .borrow_mut()
-            .reserve_as(bytes as u128, Some("walk"))
+        let cx = self.cx;
+        self.scratch
+            .charged(bytes, || {
+                cx.borrow_mut().reserve_as(bytes as u128, Some("walk"))
+            })
             .map_err(|failure| {
                 self.failure = Some(failure);
                 filament_walk::Denied
@@ -626,7 +635,7 @@ impl filament_walk::Reservation for PlacementReservation<'_, '_> {
     }
 }
 
-impl<'a> Walk for StateApplicationPlacement<'a, '_, '_> {
+impl<'a> Walk for StateApplicationPlacement<'a, '_, '_, '_> {
     type Node = At<'a, bool, TermNode<'a>>;
     type Frame = ();
     type Stop = ValidationFailure;
@@ -1466,8 +1475,12 @@ mod placement_budget_tests {
                 let mut cx = ReadContext::over(&mut budget);
                 cx.at_node(3, "value");
                 let cx = std::cell::RefCell::new(&mut cx);
-                let charge = |bytes| cx.borrow_mut().reserve_as(bytes as u128, None);
-                (|| {
+                let release = |bytes| cx.borrow_mut().release(bytes);
+                let scratch = WalkScratch::new(&release);
+                let charge = |bytes: usize| {
+                    scratch.charged(bytes, || cx.borrow_mut().reserve_as(bytes as u128, None))
+                };
+                let walked = (|| {
                     let steps = [
                         Step::Key("semantic_graph"),
                         Step::Key("nodes"),
@@ -1487,6 +1500,7 @@ mod placement_budget_tests {
                     };
                     let mut reservation = PlacementReservation {
                         cx: &cx,
+                        scratch: &scratch,
                         failure: None,
                     };
                     match filament_walk::walk_reserved(&mut placement, root, &mut reservation) {
@@ -1494,20 +1508,25 @@ mod placement_budget_tests {
                         Ok(ControlFlow::Break(failure)) => Err(failure),
                         Err(_) => Err(reservation.failure.expect("storage denial")),
                     }
-                })()
+                })();
+                walked
             };
+            // The walk's scratch is released when the walk ends, not when the
+            // read's storage is dropped.
+            let held = budget.read_allocation_mark();
             let storage = budget.storage().clone();
             drop(budget);
-            (outcome, storage.live())
+            (outcome, storage.live(), held)
         };
-        let (outcome, live_after) = run(u64::MAX);
+        let (outcome, live_after, held) = run(u64::MAX);
         outcome.expect("placement admitted");
+        assert_eq!(held, 0, "the walk holds no storage once it ends");
         assert_eq!(live_after, 0, "the cursor's storage is released");
         let needed =
             smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
         assert!(run(needed).0.is_ok());
-        let (short, live_after) = run(needed - 1);
+        let (short, live_after, _) = run(needed - 1);
         assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
         assert_eq!(live_after, 0);
     }

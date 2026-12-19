@@ -700,6 +700,25 @@ pub(super) fn equivalent_values(
     right_row: &[CheckedOperandEntry],
     cx: &mut super::ReadContext,
 ) -> Result<bool, ValidationFailure> {
+    // A comparison keeps nothing: its worklist and the IDs it reads are
+    // scratch, released when it answers. A refusal keeps its diagnostic.
+    let scratch = cx.budget_mut().read_allocation_mark();
+    let equivalent = compare_values(left, right, left_keys, right_keys, left_row, right_row, cx);
+    if equivalent.is_ok() {
+        cx.budget_mut().release_read_scratch(scratch);
+    }
+    equivalent
+}
+
+fn compare_values(
+    left: super::TermNode<'_>,
+    right: super::TermNode<'_>,
+    left_keys: &[Arc<super::CheckedNodeId>],
+    right_keys: &[Arc<super::CheckedNodeId>],
+    left_row: &[CheckedOperandEntry],
+    right_row: &[CheckedOperandEntry],
+    cx: &mut super::ReadContext,
+) -> Result<bool, ValidationFailure> {
     use filament_canonical::Node;
     let site = super::read_charge::Site::new(super::PackageReadStage::Graph, 0, "import_body");
     // The worklist grows at the import-body site through the read's own

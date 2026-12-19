@@ -2498,6 +2498,13 @@ impl CheckedPackageV2 {
                 .capacity()
                 .saturating_mul(std::mem::size_of::<RawSemanticNodeV2>()),
         );
+        // The term table is consumed the same way: each term moves into its
+        // typed node.
+        let term_table_bytes = filament_exact::length_amount(
+            terms
+                .capacity()
+                .saturating_mul(std::mem::size_of::<CheckedTerm>()),
+        );
         nodes.extend(
             semantic_graph
                 .nodes
@@ -2506,6 +2513,7 @@ impl CheckedPackageV2 {
                 .map(|(node, term)| node.into_typed(term)),
         );
         budget.release_read_allocation(raw_table_bytes);
+        budget.release_read_allocation(term_table_bytes);
         let semantic_graph = CheckedSemanticGraphV2 {
             graph_version: semantic_graph.graph_version,
             nodes: read_charge::keep(budget, nodes),
@@ -5179,7 +5187,11 @@ fn validate_graph<'w>(
                 TermNode::of(&bodies[position]),
                 &Trail::Base(&body_steps),
                 &mut |target, reference_site, target_at, sink, charge_site| {
-                    let before = sink.held();
+                    // The target's path block, charged when the walk read
+                    // the ID, moves into the reference lists with it.
+                    let before = sink
+                        .held()
+                        .saturating_sub(stage_storage::node_id_clone_bytes(&target) as u64);
                     let position = stage_storage::Position::Trail(*target_at);
                     sink.reserve(position.pointer_len() as u128, charge_site)
                         .map_err(|_| sink.denial())?;
@@ -5217,7 +5229,11 @@ fn validate_graph<'w>(
                 TermNode::of(&bodies[position]),
                 &Trail::Base(&body_steps),
                 &mut |target, reference_site, target_at, sink, charge_site| {
-                    let before = sink.held();
+                    // The target's path block, charged when the walk read
+                    // the ID, moves into the reference lists with it.
+                    let before = sink
+                        .held()
+                        .saturating_sub(stage_storage::node_id_clone_bytes(&target) as u64);
                     let position = stage_storage::Position::Trail(*target_at);
                     sink.reserve(position.pointer_len() as u128, charge_site)
                         .map_err(|_| sink.denial())?;

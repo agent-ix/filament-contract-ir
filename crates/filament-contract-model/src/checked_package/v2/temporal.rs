@@ -3349,9 +3349,9 @@ fn check_hyper_fairness(
 /// each visited once and admitted as one visit. A node that is no formula
 /// node ends its branch.
 struct FormulaReach {
-    intervals: Vec<(usize, Interval)>,
+    intervals: ScratchVec<(usize, Interval)>,
     /// The positions reached, ascending.
-    reached: Vec<usize>,
+    reached: ScratchVec<usize>,
 }
 
 fn formula_intervals(
@@ -3408,10 +3408,8 @@ fn formula_intervals(
         pending[first..].reverse();
     }
     reached.sort_unstable();
-    Ok(FormulaReach {
-        intervals: cx.retained(intervals),
-        reached: cx.retained(reached),
-    })
+    // Scratch of the clause's check: released when the check drops them.
+    Ok(FormulaReach { intervals, reached })
 }
 
 #[cfg(test)]

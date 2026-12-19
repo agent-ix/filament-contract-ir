@@ -54,7 +54,7 @@ struct Summary {
 pub(super) struct BinderReads<'g> {
     terms: ScratchVec<Term<'g>>,
     roots: ScratchVec<Option<usize>>,
-    keys: Vec<Option<usize>>,
+    keys: ScratchVec<Option<usize>>,
     key_count: usize,
     summaries: ScratchVec<Summary>,
     stray: ScratchVec<Option<usize>>,
@@ -98,7 +98,7 @@ impl<'g> BinderReads<'g> {
         let mut index = Self {
             terms: ScratchVec::default(),
             roots: cx.vec(graph.nodes.len())?,
-            keys: cx.retained(keys),
+            keys,
             key_count,
             summaries: cx.vec(1)?,
             stray: cx.vec(graph.nodes.len())?,

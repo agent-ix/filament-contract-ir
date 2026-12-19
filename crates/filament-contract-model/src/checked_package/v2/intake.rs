@@ -238,6 +238,12 @@ struct BorrowedDiagnostic {
     loci: Vec<CheckedSourceRegion>,
 }
 
+/// The storage the decode reserved for `items`' block: exactly one item per
+/// element of the decoded array (`document_de::exact_vec`).
+fn decoded_block_bytes<T>(items: &[T]) -> u64 {
+    filament_exact::length_amount(items.len().saturating_mul(std::mem::size_of::<T>()))
+}
+
 #[ix_trace_rs::string_edge]
 pub(super) fn decode_borrowed_wire(
     document: &Arc<Document>,
@@ -279,6 +285,10 @@ pub(super) fn decode_borrowed_wire(
         ),
         graph.nodes.len(),
     )?;
+    // The decoded node list, each node's decoded dependency list and the
+    // decoded diagnostic list are consumed below: each block is freed once its
+    // items move out, and the storage the decode reserved for it is released.
+    let decoded_nodes = decoded_block_bytes(&graph.nodes);
     for (position, node) in graph.nodes.into_iter().enumerate() {
         if node.node_tag.as_ref() == "scalar_type"
             && node.semantic_form.as_ref() == "dimension_equivalence"
@@ -306,7 +316,9 @@ pub(super) fn decode_borrowed_wire(
             ),
             node.dependencies.len(),
         )?;
+        let decoded_dependencies = decoded_block_bytes(&node.dependencies);
         dependencies.extend(node.dependencies.into_iter().map(|id| id.0));
+        budget.release_read_allocation(decoded_dependencies);
         nodes.push(RawSemanticNodeV2 {
             node_id: node.node_id.0,
             schema_version: node.schema_version,
@@ -323,6 +335,7 @@ pub(super) fn decode_borrowed_wire(
             body,
         });
     }
+    budget.release_read_allocation(decoded_nodes);
     let mut diagnostic_entries = super::read_charge::with_capacity(
         budget,
         super::read_charge::Site::new(
@@ -332,6 +345,7 @@ pub(super) fn decode_borrowed_wire(
         ),
         diagnostics.entries.len(),
     )?;
+    let decoded_entries = decoded_block_bytes(&diagnostics.entries);
     for entry in diagnostics.entries {
         diagnostic_entries.push(CheckedDiagnosticV2 {
             stage: entry.stage,
@@ -341,6 +355,7 @@ pub(super) fn decode_borrowed_wire(
             loci: entry.loci,
         });
     }
+    budget.release_read_allocation(decoded_entries);
     let nodes = super::read_charge::keep(budget, nodes);
     let bodies = super::read_charge::keep(budget, bodies);
     let diagnostic_entries = super::read_charge::keep(budget, diagnostic_entries);

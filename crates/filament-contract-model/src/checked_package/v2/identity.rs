@@ -1974,7 +1974,7 @@ pub(super) fn validate_nominal_nodes<B>(
     let mut owners = cx.vec(nodes.len())?;
     owners.extend(nodes.iter().map(|node| node.owner.as_ref()));
     let graph = NominalGraph {
-        owners: cx.retained(owners),
+        owners,
         kinds,
         index,
         records: &records,
@@ -2377,7 +2377,7 @@ impl ExactRatio {
 pub(super) fn duration_terms<B>(
     nodes: &[CheckedSemanticNodeV2<B>],
     cx: &mut ReadContext,
-) -> Result<Vec<Option<super::CheckedTerm>>, ValidationFailure> {
+) -> Result<ScratchVec<Option<super::CheckedTerm>>, ValidationFailure> {
     let mut terms = cx.vec(nodes.len())?;
     for (position, node) in nodes.iter().enumerate() {
         let body = if node.node_tag.as_ref() == "scalar_type"
@@ -2387,14 +2387,25 @@ pub(super) fn duration_terms<B>(
         } else {
             None
         };
-        terms.push(if let Some(body) = body {
-            cx.reserve(std::mem::size_of::<NominalBody>())?;
+        let term = if let Some(body) = body {
+            let bytes = std::mem::size_of::<NominalBody>();
+            cx.reserve(bytes)?;
+            // The box lives exactly as long as the list, which never grows:
+            // its storage joins the list's lease and is released with it.
+            let boxed = cx.budget_mut().take_read_allocation(bytes as u64);
+            match terms.parts_mut().1 {
+                Some(lease) => lease
+                    .merge(boxed)
+                    .expect("the list and its boxes share the read's storage owner"),
+                none => *none = Some(boxed),
+            }
             Some(super::CheckedTerm::NominalBody(Box::new(body)))
         } else {
             None
-        });
+        };
+        terms.push(term);
     }
-    Ok(cx.retained(terms))
+    Ok(terms)
 }
 
 fn nominal_term(terms: &[Option<super::CheckedTerm>], position: usize) -> Option<&NominalBody> {
@@ -3064,7 +3075,7 @@ pub(super) fn validate_equivalence_occurrences(
 }
 
 struct NominalGraph<'a> {
-    owners: Vec<Option<&'a super::CheckedNodeOwner>>,
+    owners: ScratchVec<Option<&'a super::CheckedNodeOwner>>,
     kinds: &'a [CheckedNodeKind],
     index: &'a GraphIndex<'a>,
     records: &'a [Option<NominalRecord>],

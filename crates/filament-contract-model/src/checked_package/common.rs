@@ -12,7 +12,7 @@ use super::shared::{
     CheckedPackageRefusalCode, CheckedSourceRef, JsonPointer, RefusalFields,
 };
 use super::terms::{At, Cursor, TermSource};
-use super::v2::read_charge::{ReadStorage, Site};
+use super::v2::read_charge::{ReadStorage, Site, WalkScratch};
 use super::v2::{
     ApplicationOperator, BodyTerm, LiteralKind, NodeIdRead, StepIdentityField, StepIdentityKind,
 };
@@ -805,9 +805,13 @@ pub(super) fn validate_term<'a, V: TermSource<'a>>(
 ) -> Result<u64, ValidationFailure> {
     let Ids { sink, site, row } = ids;
     let shared = RefCell::new(sink);
+    let release = |bytes| shared.borrow_mut().release(bytes);
+    let scratch = WalkScratch::new(&release);
     let charge = |bytes: usize| -> Result<(), ValidationFailure> {
-        let mut sink = shared.borrow_mut();
-        sink.reserve(bytes as u128, site).map_err(|_| sink.denial())
+        scratch.charged(bytes, || {
+            let mut sink = shared.borrow_mut();
+            sink.reserve(bytes as u128, site).map_err(|_| sink.denial())
+        })
     };
     let cursor = Cursor::charged(at, &charge)?;
     let root = cursor.root(value, is_body_root);
@@ -824,9 +828,11 @@ pub(super) fn validate_term<'a, V: TermSource<'a>>(
     };
     let mut reservation = SharedReservation {
         sink: &shared,
+        scratch: &scratch,
         site: site.form("walk"),
     };
-    match filament_walk::walk_reserved(&mut terms, root, &mut reservation) {
+    let flow = filament_walk::walk_reserved(&mut terms, root, &mut reservation);
+    match flow {
         Ok(ControlFlow::Continue(())) => Ok(terms.work),
         Ok(ControlFlow::Break(failure)) => Err(failure),
         Err(_) => Err(shared.borrow().denial()),
@@ -875,16 +881,17 @@ pub(super) fn with_unmetered_ids_row<R>(
 }
 
 /// The walker's growth requests, charged through the shared sink.
-struct SharedReservation<'r, 's> {
+struct SharedReservation<'r, 's, 'c> {
     sink: &'r RefCell<&'s mut dyn ReadStorage>,
+    scratch: &'c WalkScratch<'c>,
     site: Site,
 }
 
-impl filament_walk::Reservation for SharedReservation<'_, '_> {
+impl filament_walk::Reservation for SharedReservation<'_, '_, '_> {
     fn reserve(&mut self, bytes: usize) -> Result<(), filament_walk::Denied> {
-        self.sink
-            .borrow_mut()
-            .reserve(bytes as u128, self.site)
+        let (sink, site) = (self.sink, self.site);
+        self.scratch
+            .charged(bytes, || sink.borrow_mut().reserve(bytes as u128, site))
             .map_err(|_| filament_walk::Denied)
     }
 }
