@@ -443,9 +443,9 @@ fn genuine_fsl_authority_binds_dense_and_tick_emissions() {
             .expect("a clone retains the same admission capability");
         assert_eq!(clone_closure.authority(), receipt, "{label}: clone receipt");
         assert_eq!(
-            clone_budget.consumed(),
-            budget.consumed(),
-            "{label}: clone charges"
+            clone_budget.visits(),
+            budget.visits(),
+            "{label}: clone visits"
         );
         assert!(
             matches!(
@@ -461,10 +461,12 @@ fn genuine_fsl_authority_binds_dense_and_tick_emissions() {
             period
         );
 
-        // The exact measured work and storage allowance succeeds; one unit
-        // below either refuses at a charge, with no closure.
-        let spent = budget.consumed();
-        let exact = &mut NativeJoinBudget::new(spent.work, spent.storage);
+        // The exact measured visits succeed; one visit below refuses at a
+        // visit; a storage bound below the closure's lease stops the read.
+        let work = budget.visits();
+        let live = budget.storage().live();
+        assert!(live > 0, "{label}: the closure holds a lease");
+        let exact = &mut NativeJoinBudget::new(work, u64::MAX);
         assert!(
             project(authority, package, &row, exact).is_ok(),
             "{label}: exact allowance"
@@ -473,9 +475,9 @@ fn genuine_fsl_authority_binds_dense_and_tick_emissions() {
             authority,
             package,
             &row,
-            &mut NativeJoinBudget::new(spent.work - 1, spent.storage),
+            &mut NativeJoinBudget::new(work - 1, u64::MAX),
         )
-        .expect_err("one unit of work below the allowance");
+        .expect_err("one visit below the allowance");
         assert_eq!(
             below.code,
             SelectedMonitorTypeClosureErrorCode::WorkLimit,
@@ -485,13 +487,22 @@ fn genuine_fsl_authority_binds_dense_and_tick_emissions() {
             authority,
             package,
             &row,
-            &mut NativeJoinBudget::new(spent.work, spent.storage - 1),
+            &mut NativeJoinBudget::new(u64::MAX, live - 1),
         )
-        .expect_err("one unit of storage below the allowance");
+        .expect_err("one byte of storage below the lease");
         assert_eq!(
             below.code,
-            SelectedMonitorTypeClosureErrorCode::StorageLimit,
+            SelectedMonitorTypeClosureErrorCode::Stopped,
             "{label}"
+        );
+        assert!(
+            matches!(
+                below.stop,
+                Some(filament_exact::Stop::Physical(
+                    filament_exact::PhysicalStop::WorkspaceLimit { .. }
+                ))
+            ),
+            "{label}: {below:?}"
         );
     }
 }
@@ -553,7 +564,8 @@ fn mismatched_emissions_refuse_with_typed_authority_errors() {
         CheckedPackageDispatchResult::AdmittedV2(package) => package,
         other => panic!("independent strict read: {other:?}"),
     };
-    let error = project(authority, &independent, &genuine, &mut big())
+    let mut foreign_budget = big();
+    let error = project(authority, &independent, &genuine, &mut foreign_budget)
         .expect_err("equal bytes of another admission are foreign");
     assert_eq!(
         code(&error),
@@ -563,7 +575,7 @@ fn mismatched_emissions_refuse_with_typed_authority_errors() {
         error.at.as_deref(),
         Some(independent.monitor_plans().next().unwrap().node_id())
     );
-    assert!(error.work > 0);
+    assert!(foreign_budget.visits() > 0);
 
     let other_clause = with(plan.state().clone(), claim.clone(), tick("2", "1"));
     let error = project(authority, package, &other_clause, &mut big()).expect_err("clause");
@@ -664,7 +676,7 @@ fn mismatched_emissions_refuse_with_typed_authority_errors() {
 
 #[trace("TC-471", "FR-361-AC-4")]
 #[test]
-fn genuine_authority_prepays_a_large_clause_and_its_refusal_diagnostic() {
+fn genuine_authority_leases_a_large_clause_and_its_refusal_diagnostic() {
     let emitted = emit(
         fsl_dir().as_path(),
         "time M tick M::ConfigVersion::attemptUpdate period 2 ms unit ms;",
@@ -702,15 +714,17 @@ fn genuine_authority_prepays_a_large_clause_and_its_refusal_diagnostic() {
     );
     assert_eq!(full.at.as_deref(), Some(plan.node_id()));
     assert!(
-        full.work > prefix.len() as u64,
-        "the caller's entire clause width is charged"
+        measured.visits() > prefix.len() as u64,
+        "the caller's entire clause width is visited"
     );
-    let spent = measured.consumed();
+    // The refusal holds its diagnostic lease until it drops.
+    let live = measured.storage().live();
+    assert!(live > 0);
     let exact = project(
         authority,
         package,
         &row,
-        &mut NativeJoinBudget::new(spent.work, spent.storage),
+        &mut NativeJoinBudget::new(measured.visits(), live),
     )
     .unwrap_err();
     assert_eq!(exact, full);
@@ -718,38 +732,16 @@ fn genuine_authority_prepays_a_large_clause_and_its_refusal_diagnostic() {
         authority,
         package,
         &row,
-        &mut NativeJoinBudget::new(spent.work, spent.storage - 1),
+        &mut NativeJoinBudget::new(measured.visits(), live - 1),
     )
     .unwrap_err();
-    assert_eq!(
-        compact.code,
-        SelectedMonitorTypeClosureErrorCode::StorageLimit
-    );
+    assert_eq!(compact.code, SelectedMonitorTypeClosureErrorCode::Stopped);
     assert_eq!(compact.at, None);
     assert_eq!(compact.occurrence, None);
-    assert_eq!(compact.work, full.work);
-    assert_eq!(
-        compact.denied_locus,
-        Some(NativeJoinLocus {
-            source: NativeJoinLocusSource::MonitorAuthority,
-            form: "selected_authority",
-        })
-    );
-    let diagnostic = compact.denied.unwrap();
-    assert_eq!(
-        diagnostic.kind,
-        filament_contract_model::NativeJoinChargeKind::Storage
-    );
-    let before_diagnostic = spent.storage - u64::try_from(diagnostic.amount).unwrap();
-    let empty = project(
-        authority,
-        package,
-        &row,
-        &mut NativeJoinBudget::new(spent.work, before_diagnostic),
-    )
-    .unwrap_err();
-    assert_eq!(
-        empty, compact,
-        "zero remaining diagnostic storage keeps the same compact refusal"
-    );
+    assert!(matches!(
+        compact.stop,
+        Some(filament_exact::Stop::Physical(
+            filament_exact::PhysicalStop::WorkspaceLimit { .. }
+        ))
+    ));
 }

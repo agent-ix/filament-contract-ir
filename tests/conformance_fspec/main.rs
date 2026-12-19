@@ -277,6 +277,18 @@ fn read_package_with_document_override(
     Ok(crate::read_and_account(&bytes, limits, &evidence))
 }
 
+/// The canonical decimal spelling of an exact integer.
+fn integer_text(value: &filament_exact::Integer) -> String {
+    value
+        .to_decimal_text(
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_contract_model::exact_fixture::storage(),
+        )
+        .expect("a bounded integer spelling")
+        .as_str()
+        .to_owned()
+}
+
 /// What the production reader makes of `package`: `admitted`, `incomplete`, or
 /// `refused:<code>` with `/<cause>` where the reader gives one.
 fn reading_of(package: &Value) -> Result<String, String> {
@@ -285,9 +297,6 @@ fn reading_of(package: &Value) -> Result<String, String> {
         CheckedPackageV2ReadResult::Incomplete(_) => "incomplete".to_owned(),
         CheckedPackageV2ReadResult::Stopped(stop) => {
             return Err(format!("bounded read stopped: {stop:?}"))
-        }
-        CheckedPackageV2ReadResult::HostAllocationFailed(failure) => {
-            return Err(format!("the host refused an allocation: {failure:?}"));
         }
         CheckedPackageV2ReadResult::CatalogUnavailable(error) => {
             return Err(format!(
@@ -704,7 +713,7 @@ fn assert_fspec_literal_read(term: &CheckedTerm, wire: &Value) {
                 .as_str()
                 .map(str::to_owned)
                 .unwrap_or_else(|| value.as_number().expect("integer wire").to_string());
-            assert_eq!(actual.to_string(), expected);
+            assert_eq!(integer_text(&actual), expected);
         }
         CheckedLiteralValue::Rational {
             numerator,
@@ -713,8 +722,8 @@ fn assert_fspec_literal_read(term: &CheckedTerm, wire: &Value) {
             let wire = value.as_str().expect("rational wire");
             let (expected_numerator, expected_denominator) =
                 wire.split_once('/').unwrap_or((wire, "1"));
-            assert_eq!(numerator.to_string(), expected_numerator);
-            assert_eq!(denominator.to_string(), expected_denominator);
+            assert_eq!(integer_text(&numerator), expected_numerator);
+            assert_eq!(integer_text(&denominator), expected_denominator);
         }
         CheckedLiteralValue::Decimal { coefficient, scale } => {
             let wire = value.as_str().expect("decimal wire");
@@ -730,7 +739,7 @@ fn assert_fspec_literal_read(term: &CheckedTerm, wire: &Value) {
             } else {
                 magnitude.to_owned()
             };
-            assert_eq!(coefficient.to_string(), expected);
+            assert_eq!(integer_text(&coefficient), expected);
         }
         CheckedLiteralValue::Float32Bits(actual) => {
             assert_eq!(format!("{actual:08x}"), value.as_str().unwrap())
@@ -1021,16 +1030,16 @@ fn fspec_admitted_values_members_and_catalog_constraints_are_exact() {
             match literal.value {
                 CheckedLiteralValue::Decimal { coefficient, scale } => {
                     assert_eq!(wire_node["body"]["value"], "1.25");
-                    assert_eq!(coefficient.to_string(), "125");
+                    assert_eq!(integer_text(&coefficient), "125");
                     assert_eq!(scale, 2);
                     saw_decimal = true;
                 }
                 CheckedLiteralValue::Integer(value) => {
                     assert_eq!(
-                        value.to_string(),
+                        integer_text(&value),
                         wire_node["body"]["value"].as_str().expect("integer")
                     );
-                    integers.push(value.to_string());
+                    integers.push(integer_text(&value));
                 }
                 _ => {}
             }

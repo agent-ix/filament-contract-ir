@@ -966,7 +966,7 @@ pub(super) fn preflight_value_type(
     loop {
         charge_native_work(budget, at, at, "native_type_footprint", 1)?;
         match current {
-            ValueType::Option(payload) => current = payload,
+            ValueType::Option(payload) => current = payload.payload(),
             ValueType::Collection(collection) => current = collection.element(),
             ValueType::Map(map) => current = map.values(),
             ValueType::Enum(shape) => {

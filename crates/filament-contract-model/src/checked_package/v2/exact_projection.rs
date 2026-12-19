@@ -3176,7 +3176,7 @@ fn charge_exact_value(
     while let Some(current) = next {
         charge_work(requested, at, "source_collection_value", work)?;
         next = match current {
-            ValueType::Option(inner) => Some(inner),
+            ValueType::Option(inner) => Some(inner.payload()),
             ValueType::Collection(collection) => Some(collection.element()),
             ValueType::Map(map) => Some(map.values()),
             _ => None,
@@ -3257,7 +3257,7 @@ fn compare_source_collection_value(
         charge_native_work(budget, requested, at, "source_collection_comparison", 1)?;
         match (expected, actual) {
             (ValueType::Option(left), ValueType::Option(right)) => {
-                (expected, actual) = (left, right);
+                (expected, actual) = (left.payload(), right.payload());
             }
             (ValueType::Collection(left), ValueType::Collection(right)) => {
                 if left.kind() != right.kind() || left.bound() != right.bound() {
@@ -3359,7 +3359,7 @@ fn project_source_collection(
                     )
                 })?;
             expected = expected.and_then(|value| match value {
-                ValueType::Option(inner) => Some(inner.as_ref()),
+                ValueType::Option(inner) => Some(inner.payload()),
                 _ => None,
             });
             next_kind = package.node_kind(element);

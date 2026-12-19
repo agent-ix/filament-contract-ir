@@ -80,9 +80,6 @@ fn assert_manifest_refusal(id: &str, expected_locus: &str, node_index: usize) {
             panic!("{id}: reader incomplete ({incomplete:?}); FSpec FR-464 requires refusal")
         }
         CheckedPackageV2ReadResult::Stopped(stop) => panic!("{id}: bounded read stopped: {stop:?}"),
-        CheckedPackageV2ReadResult::HostAllocationFailed(failure) => {
-            panic!("{id}: the host refused an allocation: {failure:?}")
-        }
         CheckedPackageV2ReadResult::CatalogUnavailable(error) => {
             panic!("{id}: production operation catalog unavailable: {error:?}")
         }
@@ -218,7 +215,7 @@ fn current_fspec_protocol_reader_refusals_preserve_published_provenance() {
             let target = &edited["semantic_graph"]["nodes"][82]["body"]["arguments"][4]["value"]
                 ["members"][0]["target"];
             assert_eq!(
-                serde_json::to_value(refusal.locus).expect("retained graph target"),
+                serde_json::to_value(refusal.locus.clone()).expect("retained graph target"),
                 *target,
                 "{id}: retained offending role target"
             );
@@ -308,7 +305,7 @@ fn assert_paired_reader_refusal(first: &str, second: &str) {
     let mut resolved = edited.clone();
     fixture_support::resolve_operands(&mut resolved);
     assert_eq!(
-        serde_json::to_value(refusal.locus).expect("locus"),
+        serde_json::to_value(refusal.locus.clone()).expect("locus"),
         resolved["semantic_graph"]["nodes"][first_node]["node_id"],
     );
 }

@@ -257,7 +257,7 @@ fn tc_459_unheld_extension_refuses_at_its_definition() {
         format!("/semantic_graph/nodes/{position}/body/definition")
     );
     assert_eq!(
-        serde_json::to_value(refusal.locus.expect("extension node locus")).expect("node id"),
+        serde_json::to_value(refusal.locus.clone().expect("extension node locus")).expect("node id"),
         node["node_id"]
     );
 }
@@ -542,6 +542,7 @@ fn tc_459_extension_clause_names_follow_held_schema_order() {
     assert_eq!(
         missing
             .extension_detail
+            .clone()
             .expect("missing clause")
             .member
             .as_ref(),
@@ -578,7 +579,7 @@ fn tc_459_extension_clause_targets_are_typed_and_present() {
         Some(Cause::TypeMismatch),
         format!("/semantic_graph/nodes/{position}/body/clauses/1/value"),
     );
-    let detail = mismatch.extension_detail.expect("clause type detail");
+    let detail = mismatch.extension_detail.clone().expect("clause type detail");
     assert_eq!(detail.member.as_ref(), "days");
     assert_eq!(detail.expected_type.as_deref(), Some("Int[1, 3650]"));
     assert_eq!(detail.actual_type.as_deref(), Some("Text"));
@@ -835,7 +836,7 @@ fn tc_459_extension_kind_clause_requires_the_named_kind() {
         Some(Cause::TypeMismatch),
         format!("/semantic_graph/nodes/{policy}/body/clauses/0/value"),
     );
-    let detail = mismatch.extension_detail.expect("extension type detail");
+    let detail = mismatch.extension_detail.clone().expect("extension type detail");
     assert_eq!(detail.member.as_ref(), "retain");
     assert_eq!(detail.expected_type.as_deref(), Some("retention"));
     assert_eq!(detail.actual_type.as_deref(), Some("quota"));

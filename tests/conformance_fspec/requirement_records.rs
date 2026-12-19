@@ -62,7 +62,7 @@ fn read_large_with_work_bound(
     (
         result,
         budget.visits(),
-        budget.read_storage_consumed(),
+        budget.storage().live(),
         started.elapsed(),
     )
 }
@@ -957,7 +957,7 @@ fn tc_488_a_thousand_requirement_records_share_a_thousand_guard_frames_with_line
     let linear_bound = half_storage.saturating_mul(2).saturating_add(4_096);
     assert!(
         full_storage <= linear_bound,
-        "1,000 record/frame storage charge {full_storage} exceeded linear bound {linear_bound} from 500 entries"
+        "1,000 record/frame live lease {full_storage} exceeded linear bound {linear_bound} from 500 entries"
     );
 }
 
@@ -1695,7 +1695,7 @@ fn public_reader_admits_at_the_exact_work_budget_and_reports_the_last_row_one_sh
 
     let requirement_step = before_rows + 2;
     let (step_exact, step_consumed) = run(&package, requirement_step);
-    let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(step_incomplete) = step_exact else {
+    let CheckedPackageV2BudgetedReadResult::Incomplete(step_incomplete) = step_exact else {
         panic!("the exact requirement-step budget stops in a later read stage")
     };
     assert_eq!(step_consumed, requirement_step);
@@ -1705,7 +1705,7 @@ fn public_reader_admits_at_the_exact_work_budget_and_reports_the_last_row_one_sh
     );
 
     let (short, short_consumed) = run(&package, requirement_step - 1);
-    let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(incomplete) = short else {
+    let CheckedPackageV2BudgetedReadResult::Incomplete(incomplete) = short else {
         panic!("one work visit short of the requirement step returns incomplete")
     };
     assert!(short_consumed < requirement_step);

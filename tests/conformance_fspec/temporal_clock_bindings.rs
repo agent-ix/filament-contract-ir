@@ -570,7 +570,10 @@ fn second_clause_retains_the_captured_holds_fact_at_its_own_formula_visit() {
     }
     let admitted = admitted(&package, &published["multi_clause_positive"], 2);
     let root = serde_json::from_value(copied["root"].clone()).expect("own root");
-    let mut cursor = admitted.use_locations(&root, 100_000).expect("own factory");
+    let mut budget = filament_contract_model::NativeJoinBudget::unlimited();
+    let mut cursor = admitted
+        .use_locations_with_budget(&root, &mut budget)
+        .expect("own factory");
     let selected = cursor.next_location().unwrap().expect("single Holds visit");
     assert_eq!(serde_json::to_value(selected.row).unwrap(), *copied);
     assert_eq!(

@@ -14,7 +14,7 @@ use super::native_join_budget::{NativeJoinBudget, NativeJoinLocus, NativeJoinLoc
 use super::PackageReadStage;
 use crate::checked_package::shared::CheckedNodeId;
 use crate::checked_package::shared::CheckedOperandEntry;
-use crate::checked_package::shared::{push_index, push_key, JsonPointer};
+use crate::checked_package::shared::JsonPointer;
 use filament_canonical::{Document, Items, Members, Node, NodeRef};
 use ix_trace_rs::implements;
 use serde::de::{

@@ -776,9 +776,6 @@ fn dependency_outcome(
         CheckedPackageV2ReadResult::Stopped(stop) => {
             return Err(format!("{id}: bounded read stopped: {stop:?}"))
         }
-        CheckedPackageV2ReadResult::HostAllocationFailed(failure) => {
-            return Err(format!("{id}: the host refused an allocation: {failure:?}"));
-        }
         CheckedPackageV2ReadResult::CatalogUnavailable(error) => {
             return Err(format!(
                 "{id}: production operation catalog unavailable: {error:?}"

@@ -35,6 +35,7 @@ fn governing_control_authored_reads_obey_exact_and_one_short_caller_budgets() {
     use filament_contract_model::{
         CheckedPackageV2BudgetedReadResult as Budgeted, NativeJoinBudget,
     };
+    use filament_exact::{PhysicalStop, Stop};
     let (root, manifest) = vectors();
     for id in [
         "same-kind-authorities-forward",
@@ -67,9 +68,9 @@ fn governing_control_authored_reads_obey_exact_and_one_short_caller_budgets() {
             "{id}: {result:#?}"
         );
         let work = ample.visits();
-        let storage = ample.read_storage_consumed();
-        assert!(storage > 0, "{id}: work={work}, storage={storage}");
-        let mut exact = NativeJoinBudget::new(work, storage);
+        let live = ample.storage().live();
+        assert!(live > 0, "{id}: work={work}, live={live}");
+        let mut exact = NativeJoinBudget::new(work, u64::MAX);
         let exact_result = read(&mut exact);
         match (&exact_result, &result) {
             (Budgeted::Admitted(exact), Budgeted::Admitted(generous)) => {
@@ -89,35 +90,34 @@ fn governing_control_authored_reads_obey_exact_and_one_short_caller_budgets() {
             _ => panic!("{id}: exact allowance changed the original outcome"),
         }
         assert_eq!(
-            exact.consumed(),
-            ample.consumed(),
-            "{id}: original caller accounting retained"
+            exact.visits(),
+            work,
+            "{id}: original caller visits retained"
         );
-        assert_eq!(
-            exact.read_storage_consumed(),
-            storage,
-            "{id}: original storage accounting retained"
+        // A storage bound below the result's lease is a workspace stop.
+        let mut short_storage = NativeJoinBudget::new(u64::MAX, live - 1);
+        let stopped = read(&mut short_storage);
+        assert!(
+            matches!(
+                stopped,
+                Budgeted::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
+            ),
+            "{id}: no partial admission or refusal after a storage denial: {stopped:#?}"
         );
-        let mut short_limits =
-            vec![NativeJoinBudget::new(u64::MAX, storage - 1)];
+        drop(stopped);
+        assert_eq!(short_storage.storage().live(), 0, "{id}: nothing stays live");
         if work > 0 {
-            short_limits
-                .push(NativeJoinBudget::new(work - 1, u64::MAX));
-        }
-        for mut short in short_limits {
+            let mut short = NativeJoinBudget::new(work - 1, u64::MAX);
             let result = read(&mut short);
             assert!(
-                matches!(
-                    result,
-                    Budgeted::BudgetIncomplete(_) | Budgeted::Exhausted(_)
-                ),
-                "{id}: no partial admission or refusal after caller denial: {result:#?}"
+                matches!(result, Budgeted::Incomplete(_)),
+                "{id}: no partial admission or refusal after a visit denial: {result:#?}"
             );
             assert!(
                 short.denial_locus().is_some(),
                 "{id}: original caller locus retained"
             );
-            if let Budgeted::BudgetIncomplete(ref incomplete) = result {
+            if let Budgeted::Incomplete(ref incomplete) = result {
                 if let Some(path) = &incomplete.path {
                     assert!(
                         original.pointer(path.as_str()).is_some(),

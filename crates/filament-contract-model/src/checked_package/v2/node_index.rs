@@ -1665,10 +1665,6 @@ mod tests {
         keys
     }
 
-    fn node_index_site() -> Site {
-        Site::new(PackageReadStage::NodeIndex, 0, "node_index")
-    }
-
     /// The ranks order keys as `CheckedNodeId::cmp` does, give equal keys of
     /// two documents one rank, and rank an independently built ID as a probe.
     #[test]

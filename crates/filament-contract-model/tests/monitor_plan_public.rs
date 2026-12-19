@@ -79,10 +79,14 @@ fn plan<'a>(package: &CheckedPackageV2, plan: CheckedMonitorPlanRef<'a>) {
     };
     let result: Result<SelectedMonitorTypeClosure<'_>, SelectedMonitorTypeClosureError> =
         plan.project_selected_type_closure(rows, &mut NativeJoinBudget::new(0, 0));
-    assert_eq!(
-        result.expect_err("zero native storage refuses").code,
-        SelectedMonitorTypeClosureErrorCode::StorageLimit
-    );
+    let refused = result.expect_err("zero native storage refuses");
+    assert_eq!(refused.code, SelectedMonitorTypeClosureErrorCode::Stopped);
+    assert!(matches!(
+        refused.stop,
+        Some(filament_exact::Stop::Physical(
+            filament_exact::PhysicalStop::WorkspaceLimit { .. }
+        ))
+    ));
 }
 fn package(package: &CheckedPackageV2) {
     fn plans<'a>(_: impl ExactSizeIterator<Item = CheckedMonitorPlanRef<'a>>) {}

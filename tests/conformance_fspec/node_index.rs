@@ -1419,9 +1419,6 @@ fn permutation_rebuilds_the_same_structural_keys_and_stale_operands_do_not() {
             panic!("stale index is not a resource limit: {incomplete:?}")
         }
         CheckedPackageV2ReadResult::Stopped(stop) => panic!("bounded read stopped: {stop:?}"),
-        CheckedPackageV2ReadResult::HostAllocationFailed(failure) => {
-            panic!("the host refused an allocation: {failure:?}")
-        }
         CheckedPackageV2ReadResult::CatalogUnavailable(error) => {
             panic!("production operation catalog unavailable: {error:?}")
         }
