@@ -3,6 +3,8 @@ id: TC-048
 title: "CheckedPackage V2 strict reader validates structural identities"
 type: TC
 relationships:
+  - target: ix://agent-ix/filament-contract-ir/FR-038-AC-686
+    type: verifies
   - target: ix://agent-ix/filament-contract-ir/FR-038-AC-685
     type: verifies
   - target: ix://agent-ix/filament-contract-ir/FR-038-AC-591
@@ -3358,3 +3360,13 @@ occurrence has none. Strict-read three independent mutations: remove the
 first authored bounds group, remove the contributor's own group, and add
 a group for the contributing occurrence. Compare each typed refusal and its
 whereabouts with FR-038-AC-685.
+
+### Public bounded refusal construction and take-back (FR-038-AC-686)
+
+Through the public API only, build a refusal from caller data and compare every
+accessor with the data. Attach new locations with `with_loci` and assert the
+new locations and the unchanged other fields. Admit under a budget one byte
+short of the exact fit and assert the original storage stop with the budget's
+live bytes back at their baseline; admit at the exact fit; drop the value and
+its clones and assert the live bytes return to baseline; cancel before
+admission and assert the cancelled stop with nothing retained.
