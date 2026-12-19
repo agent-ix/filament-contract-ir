@@ -5405,6 +5405,8 @@ mod tests {
                     at,
                     &mut super::super::ReadContext::over(&mut budget),
                 );
+                // The classes hold their block's lease while they are alive.
+                let result = result.map(|classes| classes.into_parts().0);
                 let storage = budget.storage().clone();
                 drop(budget);
                 (result, storage.live())
