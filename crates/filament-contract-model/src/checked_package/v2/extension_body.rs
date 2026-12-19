@@ -31,11 +31,7 @@ pub(super) fn read_body<'a, V: TermSource<'a>>(
         let bytes = size_of::<CheckedPackageRefusal>()
             + size_of::<CheckedPackageRefusalLocation>()
             + at.pointer_len();
-        match sink.reserve_diagnostic(
-            bytes as u128,
-            site,
-            super::CheckedPackagePendingOutcome::Refused(Code::MalformedWire),
-        ) {
+        match sink.reserve(bytes as u128, site.form("diagnostic")) {
             Ok(()) => ValidationFailure::refused(Code::MalformedWire, at.build()),
             Err(_) => sink.denial(),
         }
@@ -121,7 +117,7 @@ mod storage_tests {
             .index(4)
             .key("body");
         let run = |body: &CheckedJson, limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let allocated = allocation_counter::measure(|| {
                 result = Some(read_body(

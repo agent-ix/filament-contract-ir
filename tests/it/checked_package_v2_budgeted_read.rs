@@ -137,7 +137,7 @@ fn one_below_the_work_requirement_is_a_work_budget_incomplete_matching_the_plain
         panic!("one below the requirement is incomplete");
     };
     assert_eq!(plain.limit_kind, CheckedPackageLimit::Work);
-    let mut budget = NativeJoinBudget::new(work - 1, 0).with_read_storage_limit(u64::MAX);
+    let mut budget = NativeJoinBudget::new(work - 1, u64::MAX);
     let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(denied) = read_with(&mut budget)
     else {
         panic!("one below the requirement is a budget denial");
@@ -162,23 +162,23 @@ fn read_storage_one_below_the_requirement_is_denied_at_the_last_request() {
         CheckedPackageV2BudgetedReadResult::Admitted(_)
     ));
     let required = measure.read_storage_consumed();
-    let mut exact = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required);
+    let mut exact = NativeJoinBudget::new(u64::MAX, required);
     assert!(matches!(
         read_with(&mut exact),
         CheckedPackageV2BudgetedReadResult::Admitted(_)
     ));
     assert_eq!(exact.read_storage_consumed(), required);
 
-    let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required - 1);
+    let mut short = NativeJoinBudget::new(u64::MAX, required - 1);
     let result = read_with(&mut short);
     let asked = short
         .first_unpaid_read_storage()
         .expect("a denial is recorded");
     assert!(asked > 0);
-    assert_eq!(short.first_unpaid(), None);
+    assert_eq!(short.visit_denial(), None);
     // The result `Box` is the last request the read makes.
     assert_eq!(
-        short.first_unpaid_locus(),
+        short.denial_locus(),
         Some(envelope_locus(PackageReadStage::Retained, "result"))
     );
     assert_eq!(short.read_storage_limit(), required - 1);
@@ -210,7 +210,7 @@ fn zero_read_storage_is_denied_at_the_first_request_and_bytes_precede_it() {
     assert_eq!(denied.limit, 0);
     assert_eq!(denied.path, None);
     assert_eq!(
-        zero.first_unpaid_locus(),
+        zero.denial_locus(),
         Some(envelope_locus(
             PackageReadStage::Envelope,
             "operation_catalog"
@@ -253,11 +253,11 @@ fn read_storage_counter_api_and_dispatch() {
             .accounted_charge(NativeJoinChargeKind::Work, u128::from(u64::MAX), locus)
             .is_ok());
     }
-    assert_eq!(unlimited.consumed().work, u64::MAX);
-    assert_eq!(unlimited.first_unpaid(), None);
+    assert_eq!(unlimited.visits(), u64::MAX);
+    assert_eq!(unlimited.visit_denial(), None);
 
     let value = v2_all_families();
-    let mut budget = NativeJoinBudget::new(u64::MAX, 7).with_read_storage_limit(u64::MAX);
+    let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
     let CheckedPackageBudgetedDispatchResult::AdmittedV2(_) = read_checked_package_with_budget(
         &canonical(&value),
         CheckedPackageReadLimits::bounded(),
@@ -281,7 +281,7 @@ fn composed_reads_stop_the_second_at_its_first_unpaid_charge() {
         CheckedPackageV2BudgetedReadResult::Admitted(_)
     ));
     let one = measure.read_storage_consumed();
-    let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(one + one / 2);
+    let mut budget = NativeJoinBudget::new(u64::MAX, one + one / 2);
     assert!(matches!(
         read_with(&mut budget),
         CheckedPackageV2BudgetedReadResult::Admitted(_)
@@ -322,7 +322,7 @@ fn read_bytes(bytes: &[u8], budget: &mut NativeJoinBudget) -> CheckedPackageV2Bu
 }
 
 fn storage_budget(limit: u64) -> NativeJoinBudget {
-    NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit)
+    NativeJoinBudget::new(u64::MAX, limit)
 }
 
 /// Every reservation of the envelope and the canonical comparison is exact:
@@ -379,7 +379,7 @@ fn each_envelope_and_canonical_request_is_denied_exactly_one_byte_below() {
             consumed <= limit && consumed + asked > limit,
             "limit {limit}"
         );
-        let stage = match budget.first_unpaid_locus().expect("denial locus").source {
+        let stage = match budget.denial_locus().expect("denial locus").source {
             NativeJoinLocusSource::PackageRead(stage, _) => stage,
             other => panic!("limit {limit}: {other:?}"),
         };
@@ -407,7 +407,7 @@ fn each_envelope_and_canonical_request_is_denied_exactly_one_byte_below() {
     let mut budget = storage_budget(envelope_end - 1);
     let _ = read_bytes(&bytes, &mut budget);
     assert_eq!(
-        budget.first_unpaid_locus(),
+        budget.denial_locus(),
         Some(envelope_locus(PackageReadStage::Envelope, "package_bytes"))
     );
     assert_eq!(
@@ -486,7 +486,7 @@ fn every_read_charges_its_owned_catalog_independently() {
         CheckedPackageV2BudgetedReadResult::BudgetIncomplete(_)
     ));
     assert_eq!(
-        denied.first_unpaid_locus(),
+        denied.denial_locus(),
         Some(envelope_locus(
             PackageReadStage::Envelope,
             "operation_catalog"
@@ -564,7 +564,7 @@ fn an_unaffordable_refusal_diagnostic_is_exhausted_with_the_pending_refusal() {
 #[test]
 fn an_unaffordable_work_denial_diagnostic_is_exhausted_at_its_package_read_locus() {
     let work = all_families_read_work();
-    let mut measure = NativeJoinBudget::new(work - 1, 0).with_read_storage_limit(u64::MAX);
+    let mut measure = NativeJoinBudget::new(work - 1, u64::MAX);
     let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(denied) = read_with(&mut measure)
     else {
         panic!("one below the work requirement is a budget denial");
@@ -572,7 +572,7 @@ fn an_unaffordable_work_denial_diagnostic_is_exhausted_at_its_package_read_locus
     let pointer = denied.path.as_ref().expect("a pointer").as_str().len() as u64;
     assert!(pointer > 0);
     let before_diagnostic = measure.read_storage_consumed() - pointer;
-    let mut starved = NativeJoinBudget::new(work - 1, 0).with_read_storage_limit(before_diagnostic);
+    let mut starved = NativeJoinBudget::new(work - 1, before_diagnostic);
     let CheckedPackageV2BudgetedReadResult::Exhausted(exhausted) = read_with(&mut starved) else {
         panic!("an unaffordable work-denial diagnostic is exhausted");
     };

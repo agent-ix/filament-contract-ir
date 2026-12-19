@@ -404,7 +404,7 @@ mod tests {
 
     fn run(body: &CheckedJson, limit: u64) -> (Result<u64, ValidationFailure>, u64, Requests) {
         let mut requests = Requests {
-            budget: NativeJoinBudget::new(1_048_576, 0).with_read_storage_limit(limit),
+            budget: NativeJoinBudget::new(1_048_576, limit),
             blocks: [None; 256],
             count: 0,
         };
@@ -444,7 +444,7 @@ mod tests {
             assert_eq!(stop.resource, PackageReadResource::ReadStorage);
             assert_eq!(stop.amount, *bytes);
             assert_eq!(denied.budget.first_unpaid_read_storage(), Some(*bytes));
-            assert_eq!(denied.budget.first_unpaid_locus(), Some(*locus));
+            assert_eq!(denied.budget.denial_locus(), Some(*locus));
             assert_eq!(
                 u128::from(allocated),
                 admitted,
@@ -546,7 +546,7 @@ mod tests {
         }))
         .unwrap();
         let expected = filament_canonical::to_vec(&id, Limits::new(1_048_576)).unwrap();
-        let mut budget = NativeJoinBudget::new(1_048_576, 0).with_read_storage_limit(1_048_576);
+        let mut budget = NativeJoinBudget::new(1_048_576, 1_048_576);
         let encoded = encode_node_ref(
             &id,
             &mut budget,

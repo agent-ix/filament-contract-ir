@@ -1917,10 +1917,10 @@ mod tests {
             let required = budget.read_storage_consumed();
             if required > 0 {
                 let mut exact =
-                    NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required);
+                    NativeJoinBudget::new(u64::MAX, required);
                 assert!(TermNode::of(&json).node_id(&mut exact, site).is_ok());
                 let mut short =
-                    NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required - 1);
+                    NativeJoinBudget::new(u64::MAX, required - 1);
                 assert!(TermNode::of(&json).node_id(&mut short, site).is_err());
             }
         }
@@ -1945,12 +1945,12 @@ mod tests {
             let required = budget.read_storage_consumed();
             if decoded.is_ok() && required > 0 {
                 let mut exact =
-                    NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required);
+                    NativeJoinBudget::new(u64::MAX, required);
                 assert!(TermNode::of(&json)
                     .decode(json.document(), &mut exact, site)
                     .is_ok_and(|decoded| decoded.is_ok()));
                 let mut short =
-                    NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required - 1);
+                    NativeJoinBudget::new(u64::MAX, required - 1);
                 assert!(TermNode::of(&json)
                     .decode(json.document(), &mut short, site)
                     .is_err());
@@ -2014,7 +2014,7 @@ mod tests {
         assert_eq!(anchor.execution_point, None);
 
         let required = budget.read_storage_consumed();
-        let mut exact = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required);
+        let mut exact = NativeJoinBudget::new(u64::MAX, required);
         assert!(TermNode::of(&handle)
             .decode_anchor_in(handle.document(), &mut exact, site, &[])
             .is_ok_and(|result| result.is_ok()));
@@ -2105,7 +2105,7 @@ mod flat_document_allocation_tests {
             "initial":["start"],"progress":[{"context":{"package":"p","path":["c"],"ordinal":0},"operation":"act","measure":{"decreases":["rank","step"]}}],"environment":[]});
         let body = CheckedJson::from_value(&wire).expect("document");
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut accepted = false;
             let measured = allocation_counter::measure(|| {
                 let context = DecodeContext::at_locus(
@@ -2163,7 +2163,7 @@ mod flat_document_allocation_tests {
             "deletes_scoped":[]});
         let body = CheckedJson::from_value(&wire).expect("document");
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut accepted = false;
             let measured = allocation_counter::measure(|| {
                 let context = DecodeContext::at_locus(
@@ -2244,7 +2244,7 @@ mod flat_document_allocation_tests {
         .expect("existing refinement semantics");
         let body = CheckedJson::from_value(&wire).expect("document");
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut accepted = false;
             let measured = allocation_counter::measure(|| {
                 let context = DecodeContext::at_locus(
@@ -2325,7 +2325,7 @@ mod flat_document_allocation_tests {
             )
             .is_err());
             let body = CheckedJson::from_value(&wire).expect("document");
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+            let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
             let measured = allocation_counter::measure(|| {
                 let context = DecodeContext::at_locus(
                     body.document(),
@@ -2359,7 +2359,7 @@ mod flat_document_allocation_tests {
         nested["progress"][0]["measure"] = json!({"decreases":[12]});
         for wire in [missing, extra, unknown, nested] {
             let body = CheckedJson::from_value(&wire).expect("document");
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(0);
+            let mut budget = NativeJoinBudget::new(u64::MAX, 0);
             let measured = allocation_counter::measure(|| {
                 let context = DecodeContext::at_locus(
                     body.document(),
@@ -2386,7 +2386,7 @@ mod binding_box_storage_tests {
         let healthy = super::super::CheckedJson::from_value(&serde_json::json!({"term":"binding","name":"outer","value":{"term":"binding","name":"inner","value":{"term":"reference","target":{"package":"p","path":["x"],"ordinal":0}}}})).expect("document");
         let malformed = super::super::CheckedJson::from_value(&serde_json::json!({"term":"binding","name":"outer","value":{"term":"binding","name":false,"value":{"term":"aggregate","members":[]}}})).expect("document");
         let run = |body: &super::super::CheckedJson, limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
                 result = Some(TermNode::of(body).decode_in(

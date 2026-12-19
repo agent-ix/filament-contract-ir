@@ -565,15 +565,20 @@ fn validate_placement(
             let flow = filament_walk::walk_reserved(&mut placement, root, &mut reservation)
                 .map_err(|refusal| {
                     reservation.failure.unwrap_or_else(|| {
-                        let requested = match refusal {
-                            filament_walk::Refusal::Denied { requested }
-                            | filament_walk::Refusal::Allocation { requested } => requested,
-                        };
-                        ValidationFailure::Budget(super::budgeted_read::BudgetStop {
-                            resource: super::budgeted_read::PackageReadResource::ReadStorage,
-                            amount: requested as u128,
-                            path: None,
-                        })
+                        ValidationFailure::Stopped(filament_exact::Stop::Physical(match refusal {
+                            filament_walk::Refusal::Denied { requested } => {
+                                filament_exact::PhysicalStop::Capacity {
+                                    requested: filament_exact::Needed::from_size(
+                                        requested as u128,
+                                    ),
+                                }
+                            }
+                            filament_walk::Refusal::Allocation { requested } => {
+                                filament_exact::PhysicalStop::Allocation {
+                                    requested_bytes: requested,
+                                }
+                            }
+                        }))
                     })
                 })?;
             if let ControlFlow::Break(failure) = flow {
@@ -606,15 +611,13 @@ struct PlacementReservation<'m, 'b> {
 
 impl filament_walk::Reservation for PlacementReservation<'_, '_> {
     fn reserve(&mut self, bytes: usize) -> Result<(), filament_walk::Denied> {
-        super::observe_allocation_class("walker_growth", || {
-            self.meter
-                .borrow_mut()
-                .reserve_as(bytes as u128, Some("walk"))
-                .map_err(|failure| {
-                    self.failure = Some(failure);
-                    filament_walk::Denied
-                })
-        })
+        self.meter
+            .borrow_mut()
+            .reserve_as(bytes as u128, Some("walk"))
+            .map_err(|failure| {
+                self.failure = Some(failure);
+                filament_walk::Denied
+            })
     }
 }
 
@@ -1463,7 +1466,7 @@ mod placement_budget_tests {
             body: body.clone(),
         };
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut outcome = None;
             let allocated = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);
@@ -1552,8 +1555,8 @@ mod frame_work_storage_tests {
             };
             let mut admitted = NativeJoinBudget::new(amount, 0);
             assert_eq!(run(&mut admitted), (Ok(()), 0));
-            assert_eq!(admitted.consumed().work, amount);
-            let mut ample = NativeJoinBudget::new(amount - 1, 0).with_read_storage_limit(u64::MAX);
+            assert_eq!(admitted.visits(), amount);
+            let mut ample = NativeJoinBudget::new(amount - 1, u64::MAX);
             let (expected, allocated) = run(&mut ample);
             let Err(ValidationFailure::Budget(stop)) = &expected else {
                 panic!("Work denial")
@@ -1564,11 +1567,11 @@ mod frame_work_storage_tests {
             let required = ample.read_storage_consumed();
             assert_eq!(required, expected_path.as_str().len() as u64);
             assert_eq!(allocated, required);
-            assert_eq!(ample.first_unpaid_locus(), Some(locus));
-            let mut exact = NativeJoinBudget::new(amount - 1, 0).with_read_storage_limit(required);
+            assert_eq!(ample.denial_locus(), Some(locus));
+            let mut exact = NativeJoinBudget::new(amount - 1, required);
             assert_eq!(run(&mut exact), (expected.clone(), required));
             for limit in [0, required - 1] {
-                let mut short = NativeJoinBudget::new(amount - 1, 0).with_read_storage_limit(limit);
+                let mut short = NativeJoinBudget::new(amount - 1, limit);
                 let (result, allocated) = run(&mut short);
                 let Err(ValidationFailure::Budget(stop)) = result else {
                     panic!("Work denial")
@@ -1576,15 +1579,15 @@ mod frame_work_storage_tests {
                 assert_eq!(stop.path, None);
                 assert_eq!(allocated, 0);
                 assert_eq!(short.read_storage_consumed(), 0);
-                assert_eq!(short.first_unpaid_locus(), Some(locus));
+                assert_eq!(short.denial_locus(), Some(locus));
                 assert_eq!(short.consumed(), ample.consumed());
             }
             let mut repeated =
-                NativeJoinBudget::new(amount - 1, 0).with_read_storage_limit(2 * required);
+                NativeJoinBudget::new(amount - 1, 2 * required);
             assert_eq!(run(&mut repeated), (expected.clone(), required));
             assert_eq!(run(&mut repeated), (expected, required));
             assert_eq!(repeated.read_storage_consumed(), 2 * required);
-            assert_eq!(repeated.first_unpaid_locus(), Some(locus));
+            assert_eq!(repeated.denial_locus(), Some(locus));
             assert_eq!(repeated.consumed(), ample.consumed());
         }
     }

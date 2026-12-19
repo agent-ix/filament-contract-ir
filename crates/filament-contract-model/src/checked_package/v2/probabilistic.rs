@@ -1054,9 +1054,9 @@ mod tests {
     #[trace("TC-476", "FR-369-AC-5")]
     #[test]
     fn one_visit_is_charged_per_node_and_per_member() {
-        let ample = || NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(u64::MAX);
+        let ample = || NativeJoinBudget::new(u64::MAX, u64::MAX);
         let limited =
-            |work| NativeJoinBudget::new(work, u64::MAX).with_read_storage_limit(u64::MAX);
+            |work| NativeJoinBudget::new(work, u64::MAX);
         let wire_of = |form: &str, body: Value| {
             let wire: RawCheckedPackageWireV2 =
                 serde_json::from_value(wire(vec![node(form, body)])).expect("wire");
@@ -1074,7 +1074,7 @@ mod tests {
         let work = |form: &str, body: Value| {
             let mut budget = ample();
             run(&mut budget, form, body).expect("admits");
-            budget.consumed().work
+            budget.visits()
         };
         // The work one exact weight costs, measured on its own.
         let weight_work = |spelling: &str| {
@@ -1103,7 +1103,7 @@ mod tests {
             let mut budget = ample();
             super::weight(&mut budget, (weight_term, super::node_path(0)), false)
                 .unwrap_or_else(|_| panic!("a valid weight"));
-            budget.consumed().work
+            budget.visits()
         };
         let w = weight_work("1");
         assert!(w > 0);
@@ -1153,11 +1153,11 @@ mod tests {
             matches!(failure, ValidationFailure::Budget(_)),
             "{failure:?}"
         );
-        assert_eq!(budget.consumed().work, 1);
-        assert!(budget.first_unpaid().is_some());
+        assert_eq!(budget.visits(), 1);
+        assert!(budget.visit_denial().is_some());
         let mut none = limited(0);
         run(&mut none, "reward", reward()).expect_err("no allowance for the node");
-        assert_eq!(none.consumed().work, 0);
+        assert_eq!(none.visits(), 0);
         // A budget one unit short of the total is denied at the last charge.
         for (form, body) in [
             ("workload", workload_rows(2)),
@@ -1171,8 +1171,8 @@ mod tests {
                 matches!(failure, ValidationFailure::Budget(_)),
                 "{form}: {failure:?}"
             );
-            assert!(short.consumed().work < total, "{form}");
-            assert!(short.first_unpaid().is_some(), "{form}");
+            assert!(short.visits() < total, "{form}");
+            assert!(short.visit_denial().is_some(), "{form}");
         }
     }
 }

@@ -157,12 +157,7 @@ fn malformed_at(
     let bytes = (std::mem::size_of::<CheckedPackageRefusal>() as u128)
         .saturating_add(std::mem::size_of::<CheckedPackageRefusalLocation>() as u128)
         .saturating_add(length as u128);
-    if budget
-        .reserve_diagnostic(
-            bytes,
-            site(index),
-            super::CheckedPackagePendingOutcome::Refused(CheckedPackageRefusalCode::MalformedWire),
-        )
+    if super::read_charge::ReadStorage::reserve(budget, bytes, site(index).form("diagnostic"))
         .is_err()
     {
         return budget.denial();
@@ -1868,7 +1863,7 @@ mod tests {
         let mut pending = vec![document.root()];
         while let Some(value) = pending.pop() {
             let run = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
                 let mut result = None;
                 let actual = allocation_counter::measure(|| {
                     result = Some(malformed_at(&document, value, &mut budget));
@@ -1901,7 +1896,7 @@ mod tests {
                 assert_eq!(budget.read_storage_consumed(), 0);
                 assert_eq!(budget.first_unpaid_read_storage(), Some(required as u128));
                 assert_eq!(
-                    budget.first_unpaid_locus(),
+                    budget.denial_locus(),
                     Some(NativeJoinLocus {
                         source: NativeJoinLocusSource::PackageRead(PackageReadStage::NodeIndex, 0),
                         form: "diagnostic",
@@ -1930,12 +1925,12 @@ mod tests {
             panic!("array fixture")
         };
         let target = items.next().unwrap();
-        let mut measured = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut measured = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let _ = malformed_at(&document, target, &mut measured);
         let required = measured.read_storage_consumed();
-        let mut caller = NativeJoinBudget::new(100, 100).with_read_storage_limit(7 + 2 * required);
+        let mut caller = NativeJoinBudget::new(100, 7 + 2 * required);
         let before = caller.begin();
-        assert!(caller.charge(NativeJoinChargeKind::Work, 3));
+        assert!(caller.visit(3));
         assert!(caller.charge(NativeJoinChargeKind::Storage, 2));
         super::read_charge::charge(&mut caller, super::site(9), 7).unwrap();
         caller.finish_read(before, 0);
@@ -2003,7 +1998,7 @@ mod tests {
                 })
                 .collect();
             let run = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
                 let mut result = None;
                 let actual = allocation_counter::measure(|| {
                     result = Some(super::rebuild_keys_with_failure(
@@ -2045,7 +2040,7 @@ mod tests {
             let (result, actual, budget) = run(actual - 1);
             assert!(matches!(result, Err(super::ValidationFailure::Budget(_))));
             assert_eq!(actual, budget.read_storage_consumed());
-            assert_eq!(budget.first_unpaid_locus().unwrap().form, "diagnostic");
+            assert_eq!(budget.denial_locus().unwrap().form, "diagnostic");
         }
     }
 
@@ -2058,7 +2053,7 @@ mod tests {
         let mut found = Vec::new();
         let mut pending = vec![document.root()];
         while let Some(value) = pending.pop() {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+            let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
             let super::ValidationFailure::Refused(refusal) =
                 malformed_at(&document, value, &mut budget)
             else {
@@ -2126,7 +2121,7 @@ mod imported_body_storage_tests {
         let right_keys = make_keys();
         assert!(!Arc::ptr_eq(&left_keys[0], &right_keys[0]));
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let allocated = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);

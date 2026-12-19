@@ -347,7 +347,7 @@ pub(crate) fn measure_seeded(
             .checked_sub(before)
             .expect("monotone caller consumption"),
         "seeded checked public read pays every actual allocation request; result_class={} returned(denied,bound,consumed,pointer,locus,pending)={reported:?}; first_work={:?} first_read_storage={:?} first_locus={:?}; final_budget={budget:?}",
-        budgeted_kind(actual_result), budget.first_unpaid(), budget.first_unpaid_read_storage(), budget.first_unpaid_locus()
+        budgeted_kind(actual_result), budget.visit_denial(), budget.first_unpaid_read_storage(), budget.denial_locus()
     );
     Observation {
         result: result.expect("seeded read ran"),
@@ -357,7 +357,7 @@ pub(crate) fn measure_seeded(
 }
 
 fn same_observation(left: &Observation, right: &Observation, views: ReadViewScope) {
-    if left.budget.work_limit() == right.budget.work_limit()
+    if left.budget.visit_limit() == right.budget.visit_limit()
         && left.budget.read_storage_limit() == right.budget.read_storage_limit()
     {
         assert_eq!(
@@ -368,7 +368,7 @@ fn same_observation(left: &Observation, right: &Observation, views: ReadViewScop
         #[cfg(feature = "test-support")]
         assert_eq!(
             left.budget.read_proof_snapshot().read_proof_rebound(
-                right.budget.work_limit(),
+                right.budget.visit_limit(),
                 right.budget.read_storage_limit(),
                 false
             ),
@@ -394,14 +394,14 @@ fn same_observation(left: &Observation, right: &Observation, views: ReadViewScop
         left.budget.read_storage_consumed(),
         right.budget.read_storage_consumed()
     );
-    assert_eq!(left.budget.first_unpaid(), right.budget.first_unpaid());
+    assert_eq!(left.budget.visit_denial(), right.budget.visit_denial());
     assert_eq!(
         left.budget.first_unpaid_read_storage(),
         right.budget.first_unpaid_read_storage()
     );
     assert_eq!(
-        left.budget.first_unpaid_locus(),
-        right.budget.first_unpaid_locus()
+        left.budget.denial_locus(),
+        right.budget.denial_locus()
     );
 }
 
@@ -458,7 +458,7 @@ fn full_storage_boundaries(
             .expect("next actual reservation");
         let locus = stopped
             .budget
-            .first_unpaid_locus()
+            .denial_locus()
             .expect("first unpaid locus");
         assert_eq!(
             stopped.requested, before,
@@ -480,7 +480,7 @@ fn full_storage_boundaries(
             ReadViewScope::Full,
         );
         assert_eq!(short.budget.first_unpaid_read_storage(), Some(asked));
-        assert_eq!(short.budget.first_unpaid_locus(), Some(locus));
+        assert_eq!(short.budget.denial_locus(), Some(locus));
         let repeated = observe(
             bytes,
             limits,
@@ -506,7 +506,7 @@ fn full_work_boundaries(
     evidence: &CheckedPackageEvidence,
     reference: &Observation,
 ) -> usize {
-    let total = reference.budget.consumed().work;
+    let total = reference.budget.visits();
     let mut before = 0_u64;
     let mut boundaries = 0;
     while before < total {
@@ -520,13 +520,13 @@ fn full_work_boundaries(
         );
         let denied = stopped
             .budget
-            .first_unpaid()
+            .visit_denial()
             .expect("next actual work charge");
         assert_eq!(
             denied.kind,
             filament_contract_model::NativeJoinChargeKind::Work
         );
-        assert_eq!(stopped.budget.consumed().work, before);
+        assert_eq!(stopped.budget.visits(), before);
         let next = before
             .checked_add(u64::try_from(denied.amount).expect("bounded work charge"))
             .expect("bounded work total");
@@ -539,10 +539,10 @@ fn full_work_boundaries(
             u64::MAX,
             ReadViewScope::Full,
         );
-        assert_eq!(short.budget.first_unpaid(), Some(denied));
+        assert_eq!(short.budget.visit_denial(), Some(denied));
         assert_eq!(
-            short.budget.first_unpaid_locus(),
-            stopped.budget.first_unpaid_locus()
+            short.budget.denial_locus(),
+            stopped.budget.denial_locus()
         );
         let repeated = observe(
             bytes,
@@ -608,7 +608,7 @@ pub(crate) fn assert_native_denial(
         Resource::Work => {
             let unpaid = observation
                 .budget
-                .first_unpaid()
+                .visit_denial()
                 .expect("first unpaid work");
             assert_eq!(
                 unpaid.kind,
@@ -623,12 +623,12 @@ pub(crate) fn assert_native_denial(
                 observation.budget.first_unpaid_read_storage(),
                 Some(event.amount)
             );
-            assert!(observation.budget.first_unpaid().is_none());
+            assert!(observation.budget.visit_denial().is_none());
             PackageReadResource::ReadStorage
         }
         Resource::LogicalStorage => panic!("reader consumed logical storage"),
     };
-    assert_eq!(observation.budget.first_unpaid_locus(), event.locus);
+    assert_eq!(observation.budget.denial_locus(), event.locus);
     let outcome = match &observation.result {
         Budgeted::BudgetIncomplete(value) => {
             assert_eq!(value.denied.resource, resource);
@@ -644,7 +644,7 @@ pub(crate) fn assert_native_denial(
             assert!(diagnostic.admitted);
             assert_eq!(diagnostic.locus.map(|locus| locus.form), Some("diagnostic"));
             let consumed = match event.resource {
-                Resource::Work => observation.budget.consumed().work,
+                Resource::Work => observation.budget.visits(),
                 Resource::ReadStorage => diagnostic.consumed_before,
                 Resource::LogicalStorage => unreachable!(),
             };
@@ -689,7 +689,7 @@ pub(crate) fn full_native_reference(
                 .read_proof_rebound(u64::MAX, u64::MAX, true)
         },
     );
-    let prior_work = unlimited_seed.consumed().work;
+    let prior_work = unlimited_seed.visits();
     let prior_read = unlimited_seed.read_storage_consumed();
     let (complete, events) = native_budget_trace::checked_seeded_with_scope(
         bytes,
@@ -699,7 +699,7 @@ pub(crate) fn full_native_reference(
         ReadViewScope::Full,
     );
     assert!(
-        complete.budget.first_unpaid().is_none()
+        complete.budget.visit_denial().is_none()
             && complete.budget.first_unpaid_read_storage().is_none(),
         "unlimited native reference has no native denial"
     );
@@ -710,7 +710,7 @@ pub(crate) fn full_native_reference(
         ),
         "full reference must complete beyond original native limits"
     );
-    if reference.budget.first_unpaid().is_none()
+    if reference.budget.visit_denial().is_none()
         && reference.budget.first_unpaid_read_storage().is_none()
         && !matches!(
             &reference.result,
@@ -740,7 +740,7 @@ pub(crate) fn full_native_reference(
         "complete unlimited event stream repeats"
     );
     drop_without_request::<DriverCounter>(repeated);
-    let work = complete.budget.consumed().work;
+    let work = complete.budget.visits();
     let storage = complete.budget.read_storage_consumed();
     let exact_seed = unlimited_seed
         .read_proof_snapshot()
@@ -817,7 +817,7 @@ pub(crate) fn full_native_reference(
         "above_work_limit":above_work,"above_read_storage_limit":above_storage,"above_outcome_equal":true,"above_counts_equal":true,
         "above_budget_equal":true,"refusal_code":refusal_code,
         "original_context_outcome":budgeted_kind(&reference.result),
-        "original_context_work_limit":reference.budget.work_limit(),
+        "original_context_work_limit":reference.budget.visit_limit(),
         "original_context_read_storage_limit":reference.budget.read_storage_limit()});
     drop_without_request::<DriverCounter>(complete);
     (unlimited_seed, events, complete_reference)
@@ -1075,10 +1075,10 @@ fn finish_proof(
     let views = ReadViewScope::from_proof_mode(&mode);
     same_public_result(plain, &reference, limits, views);
     let storage = reference.budget.read_storage_consumed();
-    let work = if reference.budget.first_unpaid().is_some() {
+    let work = if reference.budget.visit_denial().is_some() {
         limits.work
     } else {
-        reference.budget.consumed().work
+        reference.budget.visits()
     };
     for (work, storage) in [
         (limits.work, u64::MAX),
@@ -1091,7 +1091,7 @@ fn finish_proof(
     }
     if storage > 0 {
         let short = observe(bytes, limits, evidence, limits.work, storage - 1, views);
-        if reference.budget.first_unpaid().is_none() {
+        if reference.budget.visit_denial().is_none() {
             assert!(
                 short.budget.first_unpaid_read_storage().is_some(),
                 "without an earlier work stop, one below storage denies a reservation"
@@ -1099,12 +1099,12 @@ fn finish_proof(
         } else {
             assert!(
                 short.budget.first_unpaid_read_storage().is_some()
-                    || short.budget.first_unpaid().is_some(),
+                    || short.budget.visit_denial().is_some(),
                 "the original finite work cap or the smaller storage cap stops the read"
             );
         }
         assert!(
-            short.budget.first_unpaid_locus().is_some(),
+            short.budget.denial_locus().is_some(),
             "the actual first unpaid charge retains its locus"
         );
         assert!(!matches!(short.result, Budgeted::Admitted(_)));
@@ -1116,7 +1116,7 @@ fn finish_proof(
     if work > 0 {
         let short = observe(bytes, limits, evidence, work - 1, u64::MAX, views);
         assert!(
-            short.budget.first_unpaid().is_some(),
+            short.budget.visit_denial().is_some(),
             "one below the read's work requirement stops"
         );
         let repeated = observe(bytes, limits, evidence, work - 1, u64::MAX, views);
@@ -1178,7 +1178,7 @@ fn finish_proof(
         "test":test_name,"sequence":sequence,"mode":mode,"public_view_equivalence":views.label(),"outcome":kind,
         "qualification":if mode == "sample" { "NOT_QUALIFIED" } else { "FULL_CORPUS_REQUIRED" },
         "ac_512_credit":false,
-        "input_bytes":bytes.len(),"work_limit":limits.work,"work":reference.budget.consumed().work,
+        "input_bytes":bytes.len(),"work_limit":limits.work,"work":reference.budget.visits(),
         "read_storage":storage,"storage_boundaries":storage_boundaries,"work_boundaries":work_boundaries});
     let row = if let Some(provider) = provider {
         let mut row = row;
@@ -1374,7 +1374,7 @@ pub(crate) fn read_budget_and_account(
             });
         let row = serde_json::json!({"driver":location.file(),"line":location.line(),"column":location.column(),
             "test":std::env::var("IR1404_ORIGINAL_TEST_NAME").unwrap_or_else(|_| std::thread::current().name().unwrap_or("unnamed").to_owned()),"entry":"caller-budget",
-            "input_bytes":bytes.len(),"work_limit":budget.work_limit(),
+            "input_bytes":bytes.len(),"work_limit":budget.visit_limit(),
             "storage_limit":budget.read_storage_limit(),"requested":requested,
             "mode":mode,"public_view_equivalence":views.label(),
             "qualification":if mode == "sample" { "NOT_QUALIFIED" } else { "FULL_CORPUS_REQUIRED" },
@@ -1464,7 +1464,7 @@ mod caller_budget_tests {
     #[ix_trace_rs::trace("TC-472", "FR-038-AC-511")]
     #[test]
     fn full_reference_rebounds_finite_caller_limits_and_checks_typed_denials() {
-        let mut seed = NativeJoinBudget::new(3, 2).with_read_storage_limit(0);
+        let mut seed = NativeJoinBudget::new(3, 0);
         let locus = filament_contract_model::NativeJoinLocus {
             source: filament_contract_model::NativeJoinLocusSource::Package,
             form: "prior_caller_charge",
@@ -1494,7 +1494,7 @@ mod caller_budget_tests {
             .iter()
             .all(|row| row["denial"]["entire_repeat_budget_equal"] == true));
         assert_eq!(
-            seed.consumed().work,
+            seed.visits(),
             3,
             "the actual caller snapshot remains unchanged"
         );
@@ -1507,7 +1507,7 @@ mod caller_budget_tests {
     fn caller_budget_observation_preserves_prior_charges_and_outer_capture() {
         let seeded = || {
             let mut budget =
-                NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(u64::MAX);
+                NativeJoinBudget::new(u64::MAX, u64::MAX);
             let locus = filament_contract_model::NativeJoinLocus {
                 source: filament_contract_model::NativeJoinLocusSource::Package,
                 form: "prior_caller_charge",

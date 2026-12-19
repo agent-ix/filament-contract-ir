@@ -1456,7 +1456,7 @@ mod tests {
                     }).bytes_total;
                     (result.unwrap(), allocated)
                 };
-                let budget = |limit| NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                let budget = |limit| NativeJoinBudget::new(u64::MAX, limit);
                 let mut ample = budget(u64::MAX);
                 let (expected, allocated) = run(&mut ample);
                 let Err(ValidationFailure::Refused(refusal)) = &expected else { panic!("a grammar refusal") };
@@ -1476,7 +1476,7 @@ mod tests {
                     assert_eq!(allocated, short.read_storage_consumed());
                     assert!(short.first_unpaid_read_storage().is_some());
                     if limit != 0 {
-                        assert_eq!(short.first_unpaid_locus().unwrap().form, "diagnostic");
+                        assert_eq!(short.denial_locus().unwrap().form, "diagnostic");
                         assert_eq!(short.take_pending(), Some(CheckedPackagePendingOutcome::Refused(code)));
                     }
                 }

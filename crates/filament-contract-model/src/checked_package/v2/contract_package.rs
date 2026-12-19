@@ -714,11 +714,9 @@ pub enum ContractRootViewV1<'a> {
     Absent,
 }
 
-/// A body walk's defensive failure or a host allocation failure.
+/// A body walk's defensive failure or a bounded-execution stop.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ContractRootViewError {
-    /// The host could not provide an admitted validation allocation.
-    HostAllocationFailed(super::CheckedPackageHostAllocationFailed),
     /// Bounded execution stopped before the source query was decided.
     Stopped(filament_exact::Stop),
     /// The shared body validator refused a reached node.
@@ -802,8 +800,6 @@ impl From<ValidationFailure> for ContractRootViewError {
         match failure {
             ValidationFailure::Refused(refusal) => Self::Refused(refusal),
             ValidationFailure::Incomplete(incomplete) => Self::Incomplete(incomplete),
-            ValidationFailure::Budget(stop) => Self::Incomplete(stop.without_budget()),
-            ValidationFailure::HostAllocation(failure) => Self::HostAllocationFailed(failure),
             ValidationFailure::Stopped(stop) => Self::Stopped(stop),
         }
     }
@@ -1077,8 +1073,6 @@ impl ContractPackageV1 {
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ContractPackageReadResult {
-    /// The host could not provide an admitted validation allocation.
-    HostAllocationFailed(super::CheckedPackageHostAllocationFailed),
     /// Bounded execution stopped before an admission verdict.
     Stopped(filament_exact::Stop),
     /// Fully admitted package.
@@ -1756,12 +1750,6 @@ impl ContractPackageWireV1 {
             }
             Err(ValidationFailure::Incomplete(incomplete)) => {
                 ContractPackageReadResult::Incomplete(incomplete)
-            }
-            Err(ValidationFailure::Budget(stop)) => {
-                ContractPackageReadResult::Incomplete(stop.without_budget())
-            }
-            Err(ValidationFailure::HostAllocation(failure)) => {
-                ContractPackageReadResult::HostAllocationFailed(failure)
             }
             Err(ValidationFailure::Stopped(stop)) => ContractPackageReadResult::Stopped(stop),
         }

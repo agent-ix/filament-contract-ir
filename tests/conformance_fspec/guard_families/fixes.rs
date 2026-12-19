@@ -179,7 +179,7 @@ fn review_domain_index_charges_actual_graph_and_consumer_visits_once() {
             assert!(event.admitted);
             work += u64::try_from(event.amount).unwrap();
         }
-        assert_eq!(work, observed.budget.consumed().work);
+        assert_eq!(work, observed.budget.visits());
         let charged = |form| {
             events
                 .iter()
@@ -218,7 +218,7 @@ fn review_domain_index_charges_actual_graph_and_consumer_visits_once() {
             bound,
             &denial_events,
         );
-        assert_eq!(denied.budget.consumed().work, first_scan.consumed_before);
+        assert_eq!(denied.budget.visits(), first_scan.consumed_before);
         let Result::BudgetIncomplete(incomplete) = &denied.result else {
             panic!("{subject}: first index visit must deny without partial admission");
         };
@@ -229,7 +229,7 @@ fn review_domain_index_charges_actual_graph_and_consumer_visits_once() {
         assert!(wire.pointer("/semantic_graph/nodes/0").is_some());
         eprintln!(
             "guard-index {subject}: nodes={nodes} registrations={uses} work={} first-scan-prefix={} attempted={}",
-            observed.budget.consumed().work,
+            observed.budget.visits(),
             first_scan.consumed_before,
             first_scan.amount
         );
@@ -279,13 +279,13 @@ fn scoped_order_work_denial_uses_the_actual_nested_member() {
         let (wire, document) = authored(subject);
         let (reference, events) = funded(&wire, &document, u64::MAX, u64::MAX);
         assert!(matches!(&reference.result, Result::Admitted(_)));
-        let needed = reference.budget.consumed().work;
+        let needed = reference.budget.visits();
         let (exact, _) = funded(&wire, &document, needed, u64::MAX);
         assert!(
             matches!(&exact.result, Result::Admitted(_)),
             "the exact original work funds the whole read"
         );
-        assert_eq!(exact.budget.consumed().work, needed);
+        assert_eq!(exact.budget.visits(), needed);
         let charge = *events
             .iter()
             .find(|event| {
@@ -301,7 +301,7 @@ fn scoped_order_work_denial_uses_the_actual_nested_member() {
         let _ =
             crate::fspec_read_proof::assert_native_denial(&denied, charge, bound, &denial_events);
         assert_eq!(
-            denied.budget.consumed().work,
+            denied.budget.visits(),
             charge.consumed_before,
             "the original paid prefix is retained"
         );

@@ -238,7 +238,7 @@ fn measure(
     drop(base);
     let (bytes, _) = v2_reference_chain(length);
     let limits = generous_limits(nodes, bytes.len());
-    let mut budget = NativeJoinBudget::new(limits.work, u64::MAX).with_read_storage_limit(u64::MAX);
+    let mut budget = NativeJoinBudget::new(limits.work, u64::MAX);
     let baseline = live();
     STAGE_PEAK.store(baseline, Ordering::Relaxed);
     PEAK.store(baseline, Ordering::Relaxed);
@@ -503,7 +503,7 @@ mod by_stage {
                 };
                 arm();
                 let mut budget =
-                    NativeJoinBudget::new(limits.work, u64::MAX).with_read_storage_limit(u64::MAX);
+                    NativeJoinBudget::new(limits.work, u64::MAX);
                 let budgeted = with_native_budget_observer(fail_at_charge, || {
                     CheckedPackageV2::read_with_budget(&bytes, limits, &evidence, &mut budget)
                 });

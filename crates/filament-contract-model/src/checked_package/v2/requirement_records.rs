@@ -3312,7 +3312,7 @@ mod tests {
             .map(|(position, id)| (id, position))
             .collect();
         let mut budget =
-            NativeJoinBudget::new(1_000_000, 1_000_000).with_read_storage_limit(1 << 16);
+            NativeJoinBudget::new(1_000_000, 1 << 16);
         let mut meter = WorkMeter::over(&mut budget);
         let at = Path::root();
         let site = Site::new(PackageReadStage::Graph, 0, "requirement_items", at);
@@ -3420,7 +3420,7 @@ mod tests {
             .map(|(position, id)| (id, position))
             .collect();
         let mut budget =
-            NativeJoinBudget::new(1_000_000, 1_000_000).with_read_storage_limit(1 << 16);
+            NativeJoinBudget::new(1_000_000, 1 << 16);
         let mut visits = vec![0_usize; 3];
         {
             let mut meter = WorkMeter::over(&mut budget);
@@ -3460,7 +3460,7 @@ mod tests {
             "the shared node and its leaf are walked twice"
         );
         assert_eq!(
-            budget.consumed().work,
+            budget.visits(),
             3,
             "one work unit per node for the owner, as before the guard"
         );

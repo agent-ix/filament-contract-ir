@@ -180,7 +180,7 @@ fn call(
     limit: Option<u64>,
 ) -> (CheckedPackageV2BudgetedReadResult, NativeJoinBudget, u64) {
     let mut budget = limit.map_or_else(NativeJoinBudget::unlimited, |limit| {
-        NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit)
+        NativeJoinBudget::new(u64::MAX, limit)
     });
     let evidence = CheckedPackageEvidence::new();
     let mut result = None;
@@ -313,7 +313,7 @@ fn whole(name: &str, phase: &str) {
         );
         if phase == "deny" {
             assert_eq!(budget.first_unpaid_read_storage(), Some(observed.amount));
-            assert_eq!(budget.first_unpaid_locus(), observed.locus);
+            assert_eq!(budget.denial_locus(), observed.locus);
             let bound = limit.expect("finite denial control");
             match &result {
                 CheckedPackageV2BudgetedReadResult::BudgetIncomplete(stop) => {

@@ -642,16 +642,9 @@ impl CheckedPackageV2 {
                         incomplete: incomplete.clone(),
                     };
                 }
-                Err(ValidationFailure::Budget(stop)) => {
-                    return CompleteLoweringRecordV2::BodyIncomplete {
-                        node_id: request.clone(),
-                        body_node_id: node.node_id.clone(),
-                        incomplete: stop.clone().without_budget(),
-                    };
-                }
                 // Production facts retain only successful admission's term
                 // counts. Failed body facts are internal test fixtures.
-                Err(ValidationFailure::HostAllocation(_) | ValidationFailure::Stopped(_)) => {
+                Err(ValidationFailure::Stopped(_)) => {
                     unreachable!("a stopped read cannot be an admitted lowering fact")
                 }
             };

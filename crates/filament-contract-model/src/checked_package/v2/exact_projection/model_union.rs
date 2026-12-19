@@ -320,7 +320,7 @@ impl SelectedExactIdentities {
             return ExactTypeProjectionError::stopped(budget, stop.clone());
         }
         let denied = budget
-            .first_unpaid()
+            .visit_denial()
             .expect("a denied runtime type read records its unpaid charge");
         ExactTypeProjectionError::compact_native(budget, denied.kind, denied.amount)
     }
@@ -708,7 +708,7 @@ impl SelectedExactIdentities {
             Err(_) => budget.abort(),
         }
         result.map_err(|mut error| {
-            error.work = budget.consumed().work;
+            error.work = budget.visits();
             error
         })
     }
@@ -1669,7 +1669,7 @@ mod tests {
             // The denied charge consumed nothing of its own resource (a refusal
             // diagnostic is prepaid afterwards, on the other counter).
             let used = if work == 0 {
-                budget.consumed().work
+                budget.visits()
             } else {
                 budget.consumed().storage
             };

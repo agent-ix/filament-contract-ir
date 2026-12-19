@@ -189,7 +189,7 @@ fn original_inherited_invariant_is_lent_without_source_or_a_second_graph() {
         .type_invariant_forms_with_budget(&mut budget)
         .unwrap()
         .unwrap();
-    assert!(budget.consumed().work > paid.work);
+    assert!(budget.visits() > paid.work);
     assert!(budget.consumed().storage > paid.storage);
     assert!(std::ptr::eq(first[0].row, second[0].row));
     assert!(std::ptr::eq(first[0].body, second[0].body));
@@ -535,21 +535,21 @@ fn exact_native_read_and_one_short_keep_the_original_paid_prefix() {
     ));
     let used = measured.consumed();
     let storage = measured.read_storage_consumed();
-    let mut exact = NativeJoinBudget::new(used.work, used.storage).with_read_storage_limit(storage);
+    let mut exact = NativeJoinBudget::new(used.work, storage);
     assert!(matches!(
         CheckedPackageV2::read_with_budget(&bytes, limits, &evidence, &mut exact),
         CheckedPackageV2BudgetedReadResult::Admitted(_)
     ));
     assert_eq!(exact.consumed(), used);
     for (work, storage) in [(used.work - 1, storage), (used.work, storage - 1)] {
-        let mut short = NativeJoinBudget::new(work, used.storage).with_read_storage_limit(storage);
+        let mut short = NativeJoinBudget::new(work, storage);
         assert!(matches!(
             CheckedPackageV2::read_with_budget(&bytes, limits, &evidence, &mut short),
             CheckedPackageV2BudgetedReadResult::BudgetIncomplete(_)
         ));
-        assert!(short.consumed().work <= work);
+        assert!(short.visits() <= work);
         assert!(short.read_storage_consumed() <= storage);
-        assert!(short.first_unpaid().is_some() || short.first_unpaid_read_storage().is_some());
+        assert!(short.visit_denial().is_some() || short.first_unpaid_read_storage().is_some());
     }
 }
 
@@ -1290,9 +1290,9 @@ fn projection_exact_and_one_short_preserve_the_original_native_denial() {
             else {
                 panic!("original native exhaustion");
             };
-            assert_eq!(ledger.first_unpaid(), Some(denied));
+            assert_eq!(ledger.visit_denial(), Some(denied));
             assert_eq!(ledger.consumed(), paid);
-            assert_eq!(ledger.first_unpaid_locus(), Some(locus));
+            assert_eq!(ledger.denial_locus(), Some(locus));
             assert_eq!(bound, if work < used.work { work } else { storage });
         }
     }

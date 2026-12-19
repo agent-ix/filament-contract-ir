@@ -2300,9 +2300,9 @@ fn longrun_selected_profiles_keep_exact_caller_work_and_storage_limits() {
     let CheckedPackageV2BudgetedReadResult::Admitted(expected) = read(&mut measured) else {
         panic!("selected claims admit with sufficient budget");
     };
-    let work = measured.consumed().work;
+    let work = measured.visits();
     let storage = measured.read_storage_consumed();
-    let mut exact = NativeJoinBudget::new(work, 0).with_read_storage_limit(storage);
+    let mut exact = NativeJoinBudget::new(work, storage);
     let CheckedPackageV2BudgetedReadResult::Admitted(actual) = read(&mut exact) else {
         panic!("exact selected-profile work/storage must admit");
     };
@@ -2310,10 +2310,10 @@ fn longrun_selected_profiles_keep_exact_caller_work_and_storage_limits() {
         actual.probabilistic_claims(),
         expected.probabilistic_claims()
     );
-    assert_eq!(exact.consumed().work, work);
+    assert_eq!(exact.visits(), work);
     assert_eq!(exact.read_storage_consumed(), storage);
     for (work, storage) in [(work - 1, storage), (work, storage - 1)] {
-        let mut short = NativeJoinBudget::new(work, 0).with_read_storage_limit(storage);
+        let mut short = NativeJoinBudget::new(work, storage);
         let result = read(&mut short);
         assert!(
             matches!(

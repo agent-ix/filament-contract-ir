@@ -56,12 +56,12 @@ fn read_large_with_work_bound(
         diagnostics: 1,
         work: work_limit,
     };
-    let mut budget = NativeJoinBudget::new(work_limit, u64::MAX).with_read_storage_limit(u64::MAX);
+    let mut budget = NativeJoinBudget::new(work_limit, u64::MAX);
     let started = std::time::Instant::now();
     let result = CheckedPackageV2::read_with_budget(&bytes, limits, &evidence, &mut budget);
     (
         result,
-        budget.consumed().work,
+        budget.visits(),
         budget.read_storage_consumed(),
         started.elapsed(),
     )
@@ -1653,14 +1653,14 @@ fn public_reader_admits_at_the_exact_work_budget_and_reports_the_last_row_one_sh
         index_fixture_node_ids(&mut wire);
         let bytes = canonical(&wire);
         let evidence = evidence_for(&wire);
-        let mut budget = NativeJoinBudget::new(limit, u64::MAX).with_read_storage_limit(u64::MAX);
+        let mut budget = NativeJoinBudget::new(limit, u64::MAX);
         let result = CheckedPackageV2::read_with_budget(
             &bytes,
             CheckedPackageReadLimits::bounded(),
             &evidence,
             &mut budget,
         );
-        (result, budget.consumed().work)
+        (result, budget.visits())
     };
 
     // Measure the complete read's accepted work and the prefix before the

@@ -285,7 +285,7 @@ fn collection_bounds_remain_a_separate_node() {
     assert_eq!(refusal.code, ExactTypeProjectionErrorCode::ExhaustedStorage);
     assert_eq!(refusal.at, None);
     assert_eq!(
-        short.first_unpaid().unwrap().kind,
+        short.visit_denial().unwrap().kind,
         filament_contract_model::NativeJoinChargeKind::Storage
     );
     assert_eq!(
@@ -580,7 +580,7 @@ fn source_map_rows_preserve_key_and_non_collection_refusals() {
             ExactTypeProjectionErrorCode::MismatchedIdentityWitness
         );
         assert_eq!(refusal.at.as_deref(), Some(&original.structural_node));
-        assert!(budget.consumed().work > 0);
+        assert!(budget.visits() > 0);
         assert_eq!(budget.last_success_delta(), None);
     }
 }
@@ -618,7 +618,7 @@ fn source_map_rows_compose_at_exact_budget_and_preserve_first_denial() {
         .accounted_charge(NativeJoinChargeKind::Storage, 2, caller_locus)
         .unwrap();
     assert_eq!(run(&mut prefixed).unwrap(), expected);
-    assert_eq!(prefixed.consumed().work, used.work + 3);
+    assert_eq!(prefixed.visits(), used.work + 3);
     assert_eq!(prefixed.consumed().storage, used.storage + 2);
     let mut caller_short = NativeJoinBudget::new(used.work + 3, 0);
     caller_short.resume();
@@ -635,8 +635,8 @@ fn source_map_rows_compose_at_exact_budget_and_preserve_first_denial() {
             amount: 2,
         }
     );
-    assert_eq!(caller_short.first_unpaid_locus(), Some(caller_locus));
-    assert_eq!(caller_short.consumed().work, 3);
+    assert_eq!(caller_short.denial_locus(), Some(caller_locus));
+    assert_eq!(caller_short.visits(), 3);
     assert_eq!(caller_short.consumed().storage, 0);
     assert_eq!(caller_short.last_success_delta(), None);
     assert_eq!(caller_short.storage_limit(), 0);
@@ -647,7 +647,7 @@ fn source_map_rows_compose_at_exact_budget_and_preserve_first_denial() {
         };
         let mut short = NativeJoinBudget::new(limits.0, limits.1);
         let error = run(&mut short).expect_err("one under refuses the first unpaid operation");
-        let denied = short.first_unpaid().expect("native first charge");
+        let denied = short.visit_denial().expect("native first charge");
         assert_eq!(denied.kind, kind);
         assert!(denied.amount > 0);
         assert_eq!(error.denied, Some(denied));
@@ -658,10 +658,10 @@ fn source_map_rows_compose_at_exact_budget_and_preserve_first_denial() {
                 NativeJoinChargeKind::Storage => limits.1,
             })
         );
-        assert_eq!(short.work_limit(), limits.0);
+        assert_eq!(short.visit_limit(), limits.0);
         assert_eq!(short.storage_limit(), limits.1);
         assert_eq!(short.last_success_delta(), None);
-        let locus = short.first_unpaid_locus().expect("native locus");
+        let locus = short.denial_locus().expect("native locus");
         let consumed = short.consumed();
         assert!(
             consumed.work > 0 && consumed.storage > 0,
@@ -671,7 +671,7 @@ fn source_map_rows_compose_at_exact_budget_and_preserve_first_denial() {
             .accounted_charge(kind, 99, locus)
             .expect_err("first denial sticks");
         assert_eq!(later, denied);
-        assert_eq!(short.first_unpaid_locus(), Some(locus));
+        assert_eq!(short.denial_locus(), Some(locus));
         assert_eq!(short.consumed(), consumed);
     }
 }
@@ -694,7 +694,7 @@ fn source_map_zero_storage_refuses_without_allocating_rows_or_diagnostics() {
         "no allocation before the first storage admission"
     );
     assert_eq!(refusal.code, ExactTypeProjectionErrorCode::ExhaustedStorage);
-    assert_eq!(refusal.denied, budget.first_unpaid());
+    assert_eq!(refusal.denied, budget.visit_denial());
     assert_eq!(
         refusal.denied.expect("storage charge").kind,
         NativeJoinChargeKind::Storage
@@ -779,7 +779,7 @@ fn nested_and_bounded_source_maps_preserve_all_value_rows_and_bounds() {
             &mut budget,
         )
         .expect("nested rows join");
-    let join_work = budget.consumed().work;
+    let join_work = budget.visits();
     for (form, at) in [
         ("source_map_key", outer.key_node.as_ref().unwrap()),
         ("source_map_value", &outer.element_node),
@@ -798,7 +798,7 @@ fn nested_and_bounded_source_maps_preserve_all_value_rows_and_bounds() {
                     &mut short,
                 )
                 .expect_err("work below complete native acquisition");
-            if short.first_unpaid_locus() != Some(expected_locus) {
+            if short.denial_locus() != Some(expected_locus) {
                 continue;
             }
             let expected_charge = filament_contract_model::NativeJoinDeniedCharge {
@@ -808,7 +808,7 @@ fn nested_and_bounded_source_maps_preserve_all_value_rows_and_bounds() {
             assert_eq!(error.denied, Some(expected_charge));
             assert_eq!(error.configured_bound, Some(allowance));
             assert_eq!(error.at.as_deref(), Some(at));
-            assert_eq!(short.consumed().work, allowance);
+            assert_eq!(short.visits(), allowance);
             assert!(
                 short.consumed().storage > 0,
                 "the preceding authentic map row remains paid"
@@ -823,7 +823,7 @@ fn nested_and_bounded_source_maps_preserve_all_value_rows_and_bounds() {
                 )
                 .unwrap_err();
             assert_eq!(later, expected_charge);
-            assert_eq!(short.first_unpaid_locus(), Some(expected_locus));
+            assert_eq!(short.denial_locus(), Some(expected_locus));
             assert_eq!(short.consumed(), spent);
             observed = true;
             break;
@@ -846,12 +846,12 @@ fn nested_and_bounded_source_maps_preserve_all_value_rows_and_bounds() {
             form,
         };
         let mut observed = false;
-        for allowance in 0..projection_budget.consumed().work {
+        for allowance in 0..projection_budget.visits() {
             let mut short = NativeJoinBudget::new(allowance, 1_000_000);
             let error = package
                 .project_exact_type(&inner.structural_node, &joined, &mut short)
                 .expect_err("below complete projection work");
-            if short.first_unpaid_locus() != Some(expected_locus) {
+            if short.denial_locus() != Some(expected_locus) {
                 continue;
             }
             assert_eq!(
@@ -926,14 +926,14 @@ fn source_map_copy_allocation_follows_its_storage_charge_after_a_paid_prefix() {
         let mut budget = NativeJoinBudget::new(1_000_000, *limit);
         acquire(&mut budget).is_err()
             && budget
-                .first_unpaid_locus()
+                .denial_locus()
                 .is_some_and(|locus| locus.form == "source_collection_row")
     };
     let prefix_storage = (0..ample.consumed().storage).find(at_row).unwrap();
     let copy_boundary = (0..ample.consumed().storage).rfind(at_row).unwrap();
     let mut short = NativeJoinBudget::new(1_000_000, copy_boundary);
     let refusal = acquire(&mut short).expect_err("one below complete row acquisition");
-    let denied = short.first_unpaid().unwrap();
+    let denied = short.visit_denial().unwrap();
     assert_eq!(denied.kind, NativeJoinChargeKind::Storage);
     assert_eq!(refusal.denied, Some(denied));
     assert_eq!(refusal.configured_bound, Some(copy_boundary));
@@ -941,7 +941,7 @@ fn source_map_copy_allocation_follows_its_storage_charge_after_a_paid_prefix() {
         source: NativeJoinLocusSource::ReachedRow(0),
         form: "source_collection_row",
     };
-    assert_eq!(short.first_unpaid_locus(), Some(expected_locus));
+    assert_eq!(short.denial_locus(), Some(expected_locus));
     assert!(short.consumed().storage >= prefix_storage);
     assert_eq!(short.last_success_delta(), None);
     // One-under may pay for an owned error after the row refusal. Measure the
@@ -955,7 +955,7 @@ fn source_map_copy_allocation_follows_its_storage_charge_after_a_paid_prefix() {
     });
     let error = result.unwrap().expect_err("no row storage remains");
     assert_eq!(error.denied, Some(denied));
-    assert_eq!(unpaid.first_unpaid_locus(), Some(expected_locus));
+    assert_eq!(unpaid.denial_locus(), Some(expected_locus));
     assert_eq!(error.requested, None);
     assert_eq!(error.at, None);
     assert_eq!(error.form, None);
@@ -974,7 +974,7 @@ fn source_map_copy_allocation_follows_its_storage_charge_after_a_paid_prefix() {
         .unwrap()
         .expect_err("later owner map copy remains unpaid");
     assert_eq!(
-        paid.first_unpaid_locus().unwrap().form,
+        paid.denial_locus().unwrap().form,
         "source_collection_prior_map_copy"
     );
     assert_eq!(error.requested, None);
@@ -1076,7 +1076,7 @@ fn cold_integer_map_rows_inspect_and_compare_before_only_admitted_allocations() 
                 .with_source_collection_rows(&package, [row()], &mut budget)
                 .is_err()
                 && budget
-                    .first_unpaid_locus()
+                    .denial_locus()
                     .is_some_and(|locus| locus.form == "source_collection_row")
         })
         .expect("native row retention boundary");
@@ -1118,17 +1118,17 @@ fn cold_integer_map_rows_inspect_and_compare_before_only_admitted_allocations() 
                 "a fresh cold copied domain adds no cache allocation to the identical native prefix");
             assert_eq!(allocations.bytes_total, ordinary.bytes_total);
         }
-        assert_eq!(error.denied, budget.first_unpaid());
+        assert_eq!(error.denied, budget.visit_denial());
         assert_eq!(error.configured_bound, Some(limit));
         assert_eq!(budget.last_success_delta(), None);
         if limit != 0 {
             assert!(budget.consumed().storage > 0);
             assert_eq!(
-                budget.first_unpaid_locus().unwrap().source,
+                budget.denial_locus().unwrap().source,
                 NativeJoinLocusSource::ReachedRow(0)
             );
             assert_eq!(
-                budget.first_unpaid_locus().unwrap().form,
+                budget.denial_locus().unwrap().form,
                 "source_collection_row"
             );
         }
@@ -1153,7 +1153,7 @@ fn cold_integer_map_rows_inspect_and_compare_before_only_admitted_allocations() 
                 .project_exact_type(&id, &joined, &mut budget)
                 .is_err()
                 && budget
-                    .first_unpaid_locus()
+                    .denial_locus()
                     .is_some_and(|locus| locus.form == "source_collection_comparison_handle")
         })
         .expect("bounded numeric comparison handle charge");
@@ -1172,7 +1172,7 @@ fn cold_integer_map_rows_inspect_and_compare_before_only_admitted_allocations() 
     let error = result
         .unwrap()
         .expect_err("logical comparison handle is unpaid");
-    let denied = short.first_unpaid().unwrap();
+    let denied = short.visit_denial().unwrap();
     assert_eq!(denied.kind, NativeJoinChargeKind::Storage);
     assert_eq!(
         denied.amount, 1,
@@ -1181,14 +1181,14 @@ fn cold_integer_map_rows_inspect_and_compare_before_only_admitted_allocations() 
     assert_eq!(error.denied, Some(denied));
     assert_eq!(error.configured_bound, Some(handle_boundary));
     assert_eq!(
-        short.first_unpaid_locus(),
+        short.denial_locus(),
         Some(filament_contract_model::NativeJoinLocus {
             source: NativeJoinLocusSource::GraphNode(map_position),
             form: "source_collection_comparison_handle",
         })
     );
     assert_eq!(
-        short.first_unpaid_locus().unwrap().form,
+        short.denial_locus().unwrap().form,
         "source_collection_comparison_handle"
     );
     let fresh_joined = initial
@@ -1486,15 +1486,15 @@ fn unsupported_nested_bounded_quantities_refuse_without_comparing_cold_payloads(
             cold_allocations.bytes_total,
             ordinary_allocations.bytes_total
         );
-        assert_eq!(cold_budget.first_unpaid(), ordinary_budget.first_unpaid());
+        assert_eq!(cold_budget.visit_denial(), ordinary_budget.visit_denial());
         assert_eq!(
-            cold_budget.first_unpaid_locus(),
-            ordinary_budget.first_unpaid_locus()
+            cold_budget.denial_locus(),
+            ordinary_budget.denial_locus()
         );
-        if let Some(denied) = cold_budget.first_unpaid() {
+        if let Some(denied) = cold_budget.visit_denial() {
             assert_eq!(error.denied, Some(denied));
             assert_eq!(error.configured_bound, Some(limit));
-            let locus = cold_budget.first_unpaid_locus().unwrap();
+            let locus = cold_budget.denial_locus().unwrap();
             assert_eq!(
                 locus.source,
                 NativeJoinLocusSource::GraphNode(
@@ -1674,16 +1674,16 @@ fn unsupported_nested_compound_quantities_refuse_without_comparing_cold_exponent
             cold_allocations.bytes_total,
             ordinary_allocations.bytes_total
         );
-        assert_eq!(short.first_unpaid(), ordinary_budget.first_unpaid());
+        assert_eq!(short.visit_denial(), ordinary_budget.visit_denial());
         assert_eq!(
-            short.first_unpaid_locus(),
-            ordinary_budget.first_unpaid_locus()
+            short.denial_locus(),
+            ordinary_budget.denial_locus()
         );
-        if let Some(denied) = short.first_unpaid() {
+        if let Some(denied) = short.visit_denial() {
             assert_eq!(error.denied, Some(denied));
             assert_eq!(error.configured_bound, Some(limit));
             assert_eq!(
-                short.first_unpaid_locus().unwrap().source,
+                short.denial_locus().unwrap().source,
                 NativeJoinLocusSource::GraphNode(outer_position)
             );
         }

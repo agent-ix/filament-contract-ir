@@ -168,7 +168,7 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
     assert_eq!(storage_error.at, None);
     assert_eq!(storage_error.occurrence, None);
     assert_eq!(storage_short.last_success_delta(), None);
-    assert_eq!(storage_short.first_unpaid().unwrap().amount, 1);
+    assert_eq!(storage_short.visit_denial().unwrap().amount, 1);
     let exact = read1.work();
     assert_eq!(
         plan.clock_for_claim(
@@ -203,7 +203,7 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
     assert_eq!(compact.denied.unwrap().kind, NativeJoinChargeKind::Work);
     assert_eq!(zero_storage_work.consumed().storage, 0);
     assert_eq!(
-        zero_storage_work.first_unpaid().unwrap().kind,
+        zero_storage_work.visit_denial().unwrap().kind,
         NativeJoinChargeKind::Work
     );
     let cloned = package.clone();

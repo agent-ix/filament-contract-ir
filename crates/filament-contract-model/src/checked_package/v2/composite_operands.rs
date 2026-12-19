@@ -2328,7 +2328,7 @@ pub(in crate::checked_package::v2) mod tests {
         ));
         assert_eq!(admitted.left().source(), &expected_type);
         assert_eq!(admitted.right().source(), &expected_type);
-        let measured = ample.consumed().work;
+        let measured = ample.visits();
         assert!(measured > 0);
         let mut exact_budget = super::super::NativeJoinBudget::new(measured, u64::MAX);
         assert_eq!(
@@ -2342,7 +2342,7 @@ pub(in crate::checked_package::v2) mod tests {
             ),
             Ok(admitted)
         );
-        assert_eq!(exact_budget.consumed().work, measured);
+        assert_eq!(exact_budget.visits(), measured);
         let mut one_less = super::super::NativeJoinBudget::new(measured - 1, u64::MAX);
         let refused = package
             .admitted_equality(
@@ -3749,7 +3749,7 @@ pub(in crate::checked_package::v2) mod tests {
             super::super::AdmittedEqualityReadErrorCode::StorageLimit
         );
         assert_eq!(
-            short.first_unpaid().expect("storage denial").kind,
+            short.visit_denial().expect("storage denial").kind,
             super::super::NativeJoinChargeKind::Storage
         );
         let super::super::EqualityFactWitness::EnumMember { case, .. } = &mut facts[2].fact else {
@@ -4004,11 +4004,11 @@ pub(in crate::checked_package::v2) mod tests {
         );
         assert_eq!(shared.last_success_delta(), None);
         assert_eq!(
-            shared.first_unpaid().expect("second read stops").kind,
+            shared.visit_denial().expect("second read stops").kind,
             super::super::NativeJoinChargeKind::Work
         );
-        assert!(shared.first_unpaid().expect("second read stops").amount > 0);
-        assert!(shared.consumed().work >= measured.work);
+        assert!(shared.visit_denial().expect("second read stops").amount > 0);
+        assert!(shared.visits() >= measured.work);
         let mut storage_short = super::super::NativeJoinBudget::new(u64::MAX, measured.storage - 1);
         let storage_error = package
             .admitted_equality(
@@ -4026,14 +4026,14 @@ pub(in crate::checked_package::v2) mod tests {
         );
         assert_eq!(
             storage_short
-                .first_unpaid()
+                .visit_denial()
                 .expect("first denied charge")
                 .kind,
             super::super::NativeJoinChargeKind::Storage
         );
         assert!(
             storage_short
-                .first_unpaid()
+                .visit_denial()
                 .expect("first denied charge")
                 .amount
                 > 0

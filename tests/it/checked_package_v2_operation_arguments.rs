@@ -2751,7 +2751,7 @@ fn model_correspondence_winning_refusal_keeps_its_diagnostic_payment() {
     assert_eq!(short.requested, last.consumed_before + pointer_bytes as u64);
     assert_eq!(short.budget.read_storage_consumed(), short.requested);
     assert_eq!(short.budget.first_unpaid_read_storage(), Some(last.amount));
-    assert_eq!(short.budget.first_unpaid_locus(), last.locus);
+    assert_eq!(short.budget.denial_locus(), last.locus);
 }
 
 /// A let returns a container with one integer parameter read. The counterfeit
@@ -3047,14 +3047,14 @@ fn tc_492_linked_let_read_storage_is_accounted_at_exact_and_one_short() {
             allocated <= required + 4096,
             "{label}: {allocated} requested, {required} charged"
         );
-        let mut exact = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required);
+        let mut exact = NativeJoinBudget::new(u64::MAX, required);
         let exact_result = read(&mut exact);
         assert_eq!(
             exact_result, reference,
             "{label}: exact storage changes outcome"
         );
         assert_eq!(exact.read_storage_consumed(), required);
-        let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required - 1);
+        let mut short = NativeJoinBudget::new(u64::MAX, required - 1);
         let mut denied = None;
         let allocated = allocation_counter::measure(|| {
             denied = Some(read(&mut short));

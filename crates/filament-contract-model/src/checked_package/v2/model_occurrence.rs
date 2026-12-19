@@ -207,7 +207,7 @@ mod tests {
             .enumerate()
             .map(|(position, node)| (&node.node_id, position))
             .collect();
-        let mut budget = NativeJoinBudget::new(work, 0).with_read_storage_limit(u64::MAX);
+        let mut budget = NativeJoinBudget::new(work, u64::MAX);
         let result = validate(
             nodes,
             kinds,
@@ -235,7 +235,7 @@ mod tests {
         assert!(result.is_ok(), "{result:?}");
         // The repeat is neither charged nor tabled: 2 root entries, 2
         // declaration entries, 2 declaration nodes; one row per model root.
-        assert_eq!(budget.consumed().work, 6);
+        assert_eq!(budget.visits(), 6);
         assert_eq!(
             budget.read_storage_consumed(),
             (2 * std::mem::size_of::<Root<'_>>() + nodes.len()) as u64
@@ -307,7 +307,7 @@ mod tests {
         let (result, budget) = run(&nodes, &kinds, &entries, u64::MAX);
         assert!(result.is_ok(), "{result:?}");
         // 2 root entries, 2 declaration entries, 2 declaration nodes.
-        assert_eq!(budget.consumed().work, 6);
+        assert_eq!(budget.visits(), 6);
         assert_eq!(
             budget.read_storage_consumed(),
             (2 * std::mem::size_of::<Root<'_>>() + nodes.len()) as u64
@@ -321,7 +321,7 @@ mod tests {
         let (none, none_kinds) = (&nodes[..2], &kinds[..2]);
         let (result, budget) = run(none, none_kinds, &entries[..2], u64::MAX);
         assert!(result.is_ok());
-        assert_eq!(budget.consumed().work, 0);
+        assert_eq!(budget.visits(), 0);
         assert_eq!(budget.read_storage_consumed(), 0);
     }
 }

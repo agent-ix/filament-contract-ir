@@ -789,20 +789,20 @@ fn a_budget_one_visit_short_stops_the_join_as_incomplete() {
     let total = ac25_work(&package);
     let mut budget = work_only(total);
     joined(&package, poke_rows(), &mut budget).expect("the full count admits");
-    assert_eq!(budget.consumed().work, total);
+    assert_eq!(budget.visits(), total);
     let mut stops = Vec::new();
     for limit in 0..total {
         let mut budget = work_only(limit);
         let error = joined(&package, poke_rows(), &mut budget).expect_err("short");
         assert_eq!(error.code, RowError::Incomplete, "limit {limit}");
-        let denied = budget.first_unpaid().expect("first unpaid");
+        let denied = budget.visit_denial().expect("first unpaid");
         assert_eq!(denied.kind, NativeJoinChargeKind::Work);
-        assert!(budget.consumed().work <= limit, "limit {limit}");
+        assert!(budget.visits() <= limit, "limit {limit}");
         assert!(
-            u128::from(budget.consumed().work) + denied.amount > u128::from(limit),
+            u128::from(budget.visits()) + denied.amount > u128::from(limit),
             "limit {limit}: the denied charge would have fit"
         );
-        assert!(budget.first_unpaid_locus().is_some());
+        assert!(budget.denial_locus().is_some());
         assert_eq!(budget.last_success_delta(), None, "limit {limit}");
         stops.push(locus_of(&error).to_owned());
     }
@@ -842,8 +842,8 @@ fn a_joined_package_records_its_charges_as_the_success_delta() {
     let delta = budget.last_success_delta().expect("a success delta");
     assert_eq!(delta.work, ac25_work(&package));
     assert_eq!(budget.storage().live(), 0);
-    assert_eq!(budget.consumed().work, 7 + delta.work);
-    assert!(budget.first_unpaid().is_none());
+    assert_eq!(budget.visits(), 7 + delta.work);
+    assert!(budget.visit_denial().is_none());
 }
 
 /// FR-358: the lists the join keeps are logical storage of the caller's
@@ -939,8 +939,8 @@ fn the_join_resumes_a_budget_that_an_earlier_operation_denied() {
         .accounted_charge(NativeJoinChargeKind::Work, 6, locus)
         .expect_err("denied");
     joined(&package(), poke_rows(), &mut budget).expect_err("short");
-    assert!(budget.consumed().work <= 5);
-    assert_ne!(budget.first_unpaid().map(|denied| denied.amount), Some(6));
+    assert!(budget.visits() <= 5);
+    assert_ne!(budget.visit_denial().map(|denied| denied.amount), Some(6));
 }
 
 /// A package that holds no probabilistic node joins at one work unit for each
@@ -954,7 +954,7 @@ fn a_package_without_a_probabilistic_node_joins_at_one_unit_a_node() {
     let met = nodes(&package).len() as u64;
     let mut budget = work_only(met);
     joined(&package, poke_rows(), &mut budget).expect("nothing to join");
-    assert_eq!(budget.consumed().work, met);
+    assert_eq!(budget.visits(), met);
     let error = joined(&package, poke_rows(), &mut work_only(met - 1)).expect_err("one short");
     assert_eq!(error.code, RowError::Incomplete);
 }
@@ -1415,12 +1415,12 @@ fn support_values_are_checked_against_the_entry_type_node() {
     assert_eq!(error.code, RowError::Stopped);
     assert!(matches!(error.stop, Some(filament_exact::Stop::Physical(_))));
     assert_eq!(short.storage().live(), 0);
-    let mut short = work_only(full.consumed().work - 1);
+    let mut short = work_only(full.visits() - 1);
     let error = joined(&package, entry_rows(&decimal_node), &mut short).expect_err("short");
     assert_eq!(error.code, RowError::Incomplete);
     assert_eq!(locus_of(&error), at);
     assert_eq!(
-        short.first_unpaid().expect("first unpaid").kind,
+        short.visit_denial().expect("first unpaid").kind,
         NativeJoinChargeKind::Work
     );
 }
@@ -1694,7 +1694,7 @@ fn a_selected_models_probabilistic_node_is_left_to_the_strict_read() {
     joined(&package, poke_rows(), &mut budget).expect("selected nodes are not joined");
     // The selected node is met (one unit) and not joined: the count is the
     // AC-25 one of the nodes of this package.
-    assert_eq!(budget.consumed().work, ac25_work(&package));
+    assert_eq!(budget.visits(), ac25_work(&package));
 }
 
 /// The workload of a model with supertypes charges one visit for each
@@ -1744,7 +1744,7 @@ fn a_workloads_supertype_edges_are_charged() {
         let total = ac25_work(&package) + edges + rest;
         let mut budget = work_only(total);
         joined(&package, rows(), &mut budget).expect("the full count admits");
-        assert_eq!(budget.consumed().work, total);
+        assert_eq!(budget.visits(), total);
         assert_eq!(budget.storage().live(), 0);
         let mut budget = work_only(total - 1);
         let error = joined(&package, rows(), &mut budget).expect_err("one short");

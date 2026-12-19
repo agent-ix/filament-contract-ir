@@ -1746,7 +1746,7 @@ impl MemberTypeTraversalCost for NativeMemberTypeCost<'_> {
             if let Err(stop) = budget.bounds().poll() {
                 return Err(self.stopped(stop));
             }
-            if !budget.charge(NativeJoinChargeKind::Work, units) {
+            if !budget.visit(units) {
                 return Err(RuntimeTypeBudgetDenied::Visits);
             }
         }
@@ -8053,7 +8053,7 @@ mod structural_member_type_tests {
         for member in cases {
             let expected = member.node_id("checked");
             let run = |limit| {
-                let mut native = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                let mut native = NativeJoinBudget::new(u64::MAX, limit);
                 let mut result = None;
                 let measured = allocation_counter::measure(|| {
                     let mut meter = WorkMeter::over(&mut native);
@@ -8447,7 +8447,7 @@ mod model_work_position_tests {
             .key("owner");
         let length = "/semantic_graph/nodes/4/owner".len() as u64;
         let run = |work, storage| {
-            let mut caller = NativeJoinBudget::new(work, 0).with_read_storage_limit(storage);
+            let mut caller = NativeJoinBudget::new(work, storage);
             let mut stop = None;
             let allocated = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut caller);
@@ -8458,7 +8458,7 @@ mod model_work_position_tests {
         let (result, caller, allocated) = run(1, 0);
         assert!(result.is_ok());
         assert_eq!(allocated, 0);
-        assert_eq!(caller.consumed().work, 1);
+        assert_eq!(caller.visits(), 1);
         let (result, mut caller, allocated) = run(0, length);
         let Err(ValidationFailure::Budget(stop)) = result else {
             panic!("work denial");
@@ -8472,7 +8472,7 @@ mod model_work_position_tests {
         assert_eq!(allocated, length);
         assert_eq!(caller.read_storage_consumed(), length);
         assert_eq!(
-            caller.first_unpaid_locus(),
+            caller.denial_locus(),
             Some(NativeJoinLocus {
                 source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 4),
                 form: "model"

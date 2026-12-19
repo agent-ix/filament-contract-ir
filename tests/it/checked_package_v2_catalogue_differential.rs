@@ -358,7 +358,7 @@ fn read_with_evidence(
 
 /// TC-3217 / FR-110-AC-16: the catalog-free strict entry retains a paired
 /// opaque value-law row, while the catalog-bound entry keeps FR-038-AC-56.
-#[trace("TC-3217", "FR-110-AC-16", "FR-038-AC-56", "FR-038-AC-495")]
+#[trace("TC-3217", "FR-110-AC-16", "FR-038-AC-56", "FR-038-AC-495", "FR-038-AC-669")]
 #[test]
 fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
     let mut f = fixture();
@@ -540,26 +540,80 @@ fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
                     path.as_str() == format!("/lock/definition_selections/{law_row}")
                 })
     ));
-    let required = catalog_budget.consumed().work;
-    assert!(required > 0, "the catalog-bound read charges caller work");
-    let mut exhausted = filament_contract_model::NativeJoinBudget::new(required - 1, u64::MAX)
-        .with_read_storage_limit(u64::MAX);
+    let required = catalog_budget.visits();
+    assert!(required > 0, "the catalog-bound read counts its visits");
+    let mut strict_budget = filament_contract_model::NativeJoinBudget::unlimited();
+    assert!(matches!(
+        filament_contract_model::read_checked_package_with_budget(
+            &lock_only_bytes,
+            limits,
+            &lock_only_evidence,
+            &mut strict_budget,
+        ),
+        filament_contract_model::CheckedPackageBudgetedDispatchResult::Refused(refusal)
+            if refusal.cause == Some(CheckedPackageRefusalCause::OperationLawUnselected)
+    ));
+    let strict_visits = strict_budget.visits();
+    assert!(strict_visits < required, "the structural fallback visits the package again");
+    // A visit cap the strict read fits under but its structural fallback does
+    // not leaves the strict refusal as the verdict: the fallback only
+    // classifies it, and its cap does not mask it.
+    let mut fallback_capped =
+        filament_contract_model::NativeJoinBudget::new(strict_visits, u64::MAX);
+    let capped = filament_contract_model::read_checked_package_with_catalog_and_budget(
+        &lock_only_bytes,
+        limits,
+        &lock_only_evidence,
+        &catalog,
+        &mut fallback_capped,
+    );
+    assert!(
+        matches!(
+            &capped,
+            filament_contract_model::CheckedPackageBudgetedDispatchResult::Refused(refusal)
+                if refusal.cause == Some(CheckedPackageRefusalCause::OperationLawUnselected)
+        ),
+        "a capped fallback masked the strict refusal: {capped:?}"
+    );
+    // A cap the strict read itself reaches is reported as that cap.
+    let mut strict_capped =
+        filament_contract_model::NativeJoinBudget::new(strict_visits - 1, u64::MAX);
     assert!(matches!(
         filament_contract_model::read_checked_package_with_catalog_and_budget(
             &lock_only_bytes,
             limits,
             &lock_only_evidence,
             &catalog,
-            &mut exhausted,
+            &mut strict_capped,
         ),
-        filament_contract_model::CheckedPackageBudgetedDispatchResult::BudgetIncomplete(_)
-            | filament_contract_model::CheckedPackageBudgetedDispatchResult::Exhausted(_)
+        filament_contract_model::CheckedPackageBudgetedDispatchResult::Incomplete(_)
     ));
+    // Cancellation observed by either read is a direct stop, never a refusal.
+    let cancelled_bounds = filament_contract_model::exact_fixture::bounds();
+    let cancelled_owner =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28);
+    cancelled_bounds
+        .cancel()
+        .cancel(filament_exact::CancelCause::Deadline);
+    let mut cancelled = filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX)
+        .with_execution(&cancelled_bounds, &cancelled_owner);
+    assert!(matches!(
+        filament_contract_model::read_checked_package_with_catalog_and_budget(
+            &lock_only_bytes,
+            limits,
+            &lock_only_evidence,
+            &catalog,
+            &mut cancelled,
+        ),
+        filament_contract_model::CheckedPackageBudgetedDispatchResult::Stopped(
+            filament_exact::Stop::Cancelled { .. }
+        )
+    ));
+    assert_eq!(cancelled_owner.live(), 0);
     // A storage stop is direct. Cumulative request bytes do not measure
     // the live storage requirement of either read, since the first read's
     // scratch is dropped before the structural retry begins.
-    let mut short_storage = filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX)
-        .with_read_storage_limit(0);
+    let mut short_storage = filament_contract_model::NativeJoinBudget::new(u64::MAX, 0);
     assert!(matches!(
         filament_contract_model::read_checked_package_with_catalog_and_budget(
             &lock_only_bytes,

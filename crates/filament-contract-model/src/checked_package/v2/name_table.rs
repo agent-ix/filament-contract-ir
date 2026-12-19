@@ -161,7 +161,7 @@ mod tests {
                 .spawn_scoped(scope, || {
                     let run = |limit| {
                         let mut budget =
-                            NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                            NativeJoinBudget::new(u64::MAX, limit);
                         let mut table = None;
                         let allocated = allocation_counter::measure(|| {
                             table = Some(NameTable::build(&document, &mut budget, site()));
@@ -172,7 +172,7 @@ mod tests {
                     let table = table.expect("table");
                     let required = budget.read_storage_consumed();
                     assert_eq!(allocated, required);
-                    assert_eq!(budget.consumed().work, 0);
+                    assert_eq!(budget.visits(), 0);
                     let texts: Vec<&str> = table.0.iter().map(|name| &**name).collect();
                     assert_eq!(texts, ["a", "p", "q", "value"]);
                     let first = table.find("a").expect("held");
@@ -181,7 +181,7 @@ mod tests {
 
                     let (table, budget, _) = run(required - 1);
                     assert!(matches!(table, Err(ValidationFailure::Budget(_))));
-                    assert_eq!(budget.first_unpaid_locus(), Some(site().locus()));
+                    assert_eq!(budget.denial_locus(), Some(site().locus()));
                 })
                 .expect("small-stack thread")
                 .join()

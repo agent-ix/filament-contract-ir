@@ -56,7 +56,7 @@ fn complete_witness_public_default_feature_consumer_uses_the_shared_budget() {
     let before = budget.consumed();
     let rebound = selected.validate_and_rebind(&package, &mut budget).unwrap();
     assert_eq!(rebound, selected);
-    assert!(budget.consumed().work > before.work && budget.consumed().storage > before.storage);
+    assert!(budget.visits() > before.work && budget.consumed().storage > before.storage);
     assert_eq!(
         selected.validate_and_rebind(&package.clone(), &mut budget),
         Ok(selected.clone())

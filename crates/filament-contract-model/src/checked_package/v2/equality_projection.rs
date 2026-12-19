@@ -10,13 +10,13 @@ use super::stage_storage::{self, Path};
 use super::{
     ApplicationOperator, BoundedDomainForm, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2,
     CheckedPackageWireV2, CheckedResolvedEqualityUnitForm, CheckedTerm, ExpressionForm, ModelForm,
-    NativeJoinBudget, NativeJoinChargeKind, ScalarTypeForm, ValueForm, WorkMeter,
+    NativeJoinBudget, ScalarTypeForm, ValueForm, WorkMeter,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence, CheckedSourceMapEntry};
 use filament_exact::{
     FloatType, IeeeWidth, Integer, IntegerInterval, Location, NodeKey, Rational, RoundingMode,
-    Stop, StorageLease, TextProfile, TextType, UnitId, ValueType,
+    Stop, StorageBox, StorageLease, TextProfile, TextType, UnitId, ValueType,
 };
 use filament_semantic_value::declaration::{
     AdmittedEqualityDecision, EqualityDecisionDescriptor, EqualityEnumDeclarationDescriptor,
@@ -628,7 +628,7 @@ impl AdmittedEqualityReadError {
             application: None,
             at: None,
             witness: None,
-            consumed_work: budget.consumed().work,
+            consumed_work: budget.visits(),
             attempted_work: 0,
             materialization_code: None,
             materialization_locus: None,
@@ -656,7 +656,7 @@ fn charge_work_amount(
         .bounds()
         .poll()
         .map_err(|stop| AdmittedEqualityReadError::stopped(budget, stop))?;
-    if budget.charge(NativeJoinChargeKind::Work, u128::from(amount)) {
+    if budget.visit(u128::from(amount)) {
         Ok(())
     } else {
         Err(read_error(
@@ -700,7 +700,7 @@ fn read_error(
         application,
         at,
         witness: None,
-        consumed_work: budget.consumed().work,
+        consumed_work: budget.visits(),
         attempted_work,
         materialization_code: None,
         materialization_locus: None,
@@ -2126,6 +2126,41 @@ fn enum_descriptors(
     Ok((output, members))
 }
 
+
+/// An admitted equality decision held together with the storage leases of
+/// the unit, enum-declaration and enum-member buffers it retains.
+///
+/// The decision is shared: clones refer to one allocation, and the leases are
+/// released when the last handle drops.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LeasedEqualityDecision(StorageBox<RetainedDecision>);
+
+#[derive(Debug)]
+struct RetainedDecision {
+    decision: AdmittedEqualityDecision,
+    _storage: StorageLease,
+}
+
+impl PartialEq for RetainedDecision {
+    fn eq(&self, other: &Self) -> bool {
+        self.decision == other.decision
+    }
+}
+impl Eq for RetainedDecision {}
+
+impl std::ops::Deref for LeasedEqualityDecision {
+    type Target = AdmittedEqualityDecision;
+    fn deref(&self) -> &AdmittedEqualityDecision {
+        &self.0.decision
+    }
+}
+
+impl AsRef<AdmittedEqualityDecision> for LeasedEqualityDecision {
+    fn as_ref(&self) -> &AdmittedEqualityDecision {
+        &self.0.decision
+    }
+}
+
 impl CheckedPackageV2 {
     /// Read a complete retained equality using the producer's original application row.
     ///
@@ -2141,7 +2176,7 @@ impl CheckedPackageV2 {
         fact_rows: &[SelectedEqualityFactRow],
         source_unit_rows: &[SelectedSourceUnitRow],
         budget: &mut NativeJoinBudget,
-    ) -> Result<AdmittedEqualityDecision, AdmittedEqualityReadError> {
+    ) -> Result<LeasedEqualityDecision, AdmittedEqualityReadError> {
         self.admitted_equality_metered(
             application,
             occurrence,
@@ -2161,8 +2196,8 @@ impl CheckedPackageV2 {
         fact_rows: EqualityRows<'_, SelectedEqualityFactRow>,
         source_unit_rows: EqualityRows<'_, SelectedSourceUnitRow>,
         work: &mut NativeJoinBudget,
-    ) -> Result<AdmittedEqualityDecision, AdmittedEqualityReadError> {
-        let before = work.begin();
+    ) -> Result<LeasedEqualityDecision, AdmittedEqualityReadError> {
+        work.begin();
         charge_work(work, application, application)?;
         if application.package.as_ref() != self.wire.name.as_ref() {
             return Err(read_error(
@@ -2479,7 +2514,8 @@ impl CheckedPackageV2 {
         let (units, mut retained_storage) = units.into_parts();
         let (enum_members, member_storage) = enum_members.into_parts();
         retained_storage.merge(member_storage).expect("equality descriptor uses one owner");
-        let (enum_declarations, scratch_storage) = enum_declarations.into_parts();
+        let (enum_declarations, declaration_storage) = enum_declarations.into_parts();
+        retained_storage.merge(declaration_storage).expect("equality descriptor uses one owner");
         let descriptor = EqualityDecisionDescriptor {
             location: row.location.clone(),
             operator: match decision.operator {
@@ -2494,14 +2530,14 @@ impl CheckedPackageV2 {
             enum_members,
         };
 
-        // IR-1756 will transfer these two allocation groups at the FSV mint.
-        // The descriptor buffers are already admitted here and remain live through the call.
-        let result = mint_admitted_equality_decision(ReaderSeal, descriptor, work.bounds(), work.storage());
-        drop(scratch_storage);
-        drop(retained_storage);
-        let decision = result.map_err(|cause| materialization_refusal(work, application, cause))?;
-        work.finish(before);
-        Ok(decision)
+        // The minted decision keeps the descriptor's buffers, so their leases
+        // move into the result with it; a refused mint releases them here.
+        let decision = mint_admitted_equality_decision(ReaderSeal, descriptor, work.bounds(), work.storage())
+            .map_err(|cause| materialization_refusal(work, application, cause))?;
+        let retained = RetainedDecision { decision, _storage: retained_storage };
+        StorageBox::admitted(retained, work.bounds(), work.storage())
+            .map(LeasedEqualityDecision)
+            .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))
     }
 }
 
@@ -2533,7 +2569,7 @@ mod tests {
             Stop::Physical(PhysicalStop::Allocation { requested_bytes: 9 }),
         ] {
             let mut budget = NativeJoinBudget::new(8, 0);
-            assert!(budget.charge(NativeJoinChargeKind::Work, 8));
+            assert!(budget.visit(8));
             let refused = materialization_refusal(
                 &mut budget,
                 &application,
@@ -2552,7 +2588,7 @@ mod tests {
             assert_eq!(refused.consumed_work, 8);
             assert_eq!(refused.attempted_work, 0);
             assert!(refused.application.is_none());
-            assert!(budget.first_unpaid().is_none());
+            assert!(budget.visit_denial().is_none());
         }
     }
 }

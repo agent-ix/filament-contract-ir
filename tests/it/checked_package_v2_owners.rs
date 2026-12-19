@@ -456,7 +456,7 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
         .expect("opaque dynamic Exact type remains a producer claim");
     assert_eq!(retained_dynamic.source_record_rows().next(), Some(&dynamic));
     assert!(dynamic_budget.consumed().storage >= base_charge.storage + 128);
-    assert!(dynamic_budget.consumed().work > base_charge.work);
+    assert!(dynamic_budget.visits() > base_charge.work);
     let identities = SelectedExactIdentities::empty()
         .with_source_record_rows(
             &package,
@@ -2788,10 +2788,10 @@ fn native_source_family_fixture_with_authority(
     assert_eq!(error.code, ExactTypeProjectionErrorCode::ExhaustedWork);
     assert_eq!(error.at.as_deref(), Some(&union_id));
     assert_eq!(
-        short_text.first_unpaid().unwrap().kind,
+        short_text.visit_denial().unwrap().kind,
         filament_contract_model::NativeJoinChargeKind::Work
     );
-    assert!(short_text.first_unpaid().unwrap().amount >= 4096);
+    assert!(short_text.visit_denial().unwrap().amount >= 4096);
     let record = SelectedSourceRecordRow {
         structural_node: record_id.clone(),
         source_authority: source_authority.clone(),
@@ -2865,7 +2865,7 @@ fn native_source_family_fixture_with_authority(
         let error = SelectedExactIdentities::empty()
             .with_source_enum_rows(&package, [source_enum.clone()], &mut trial)
             .expect_err("storage bound stops before a complete enum row");
-        let denied = trial.first_unpaid().expect("first denied storage charge");
+        let denied = trial.visit_denial().expect("first denied storage charge");
         assert_eq!(
             denied.kind,
             filament_contract_model::NativeJoinChargeKind::Storage
@@ -2988,7 +2988,7 @@ fn native_source_family_fixture_with_authority(
             storage: sum.storage + delta.storage,
         });
     assert_eq!(budget.consumed(), sum);
-    assert_eq!(budget.first_unpaid(), None);
+    assert_eq!(budget.visit_denial(), None);
     CompleteWitnessFixture {
         package: *package,
         identities: complete,

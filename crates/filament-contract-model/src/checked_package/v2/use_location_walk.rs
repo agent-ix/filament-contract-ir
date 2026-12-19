@@ -1103,20 +1103,20 @@ mod tests {
             NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocusSource, PackageReadStage,
         };
         for limit in [measured.paid, measured.paid - 1] {
-            let mut budget = NativeJoinBudget::new(limit, 31).with_read_storage_limit(1 << 20);
-            assert!(budget.charge(NativeJoinChargeKind::Work, 7));
+            let mut budget = NativeJoinBudget::new(limit, 1 << 20);
+            assert!(budget.visit(7));
             let result = {
                 let mut meter = WorkMeter::over(&mut budget);
                 let mut admission = super::super::use_locations::Admission { meter: &mut meter };
                 cmp_ids(&left, &right, at, &mut admission)
             };
-            assert_eq!(budget.work_limit(), limit);
+            assert_eq!(budget.visit_limit(), limit);
             assert_eq!(budget.storage_limit(), 31);
             assert_eq!(budget.consumed().storage, 0);
             if limit == measured.paid {
                 assert_eq!(result.unwrap(), Ordering::Equal);
-                assert_eq!(budget.consumed().work, measured.paid);
-                assert_eq!(budget.first_unpaid(), None);
+                assert_eq!(budget.visits(), measured.paid);
+                assert_eq!(budget.visit_denial(), None);
             } else {
                 let crate::checked_package::common::ValidationFailure::Budget(stop) =
                     result.unwrap_err()
@@ -1126,11 +1126,11 @@ mod tests {
                 assert_eq!(stop.resource, super::super::PackageReadResource::Work);
                 assert_eq!(stop.amount, u128::from(amount));
                 assert_eq!(stop.path.unwrap().as_str(), "/semantic_graph/nodes/19");
-                assert_eq!(budget.consumed().work, short.paid);
-                let unpaid = budget.first_unpaid().unwrap();
+                assert_eq!(budget.visits(), short.paid);
+                let unpaid = budget.visit_denial().unwrap();
                 assert_eq!(unpaid.kind, NativeJoinChargeKind::Work);
                 assert_eq!(unpaid.amount, u128::from(amount));
-                let unpaid_at = budget.first_unpaid_locus().unwrap();
+                let unpaid_at = budget.denial_locus().unwrap();
                 assert_eq!(
                     unpaid_at.source,
                     NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 19)
@@ -1260,7 +1260,7 @@ mod tests {
             target: ids[0].clone(),
         };
         let mut budget =
-            super::super::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+            super::super::NativeJoinBudget::new(u64::MAX, u64::MAX);
         let mut meter = WorkMeter::over(&mut budget);
         let index = super::super::graph_storage::GraphIndex::build(ids.iter(), &mut meter).unwrap();
         let mut cost = super::super::use_locations::Admission { meter: &mut meter };

@@ -229,7 +229,7 @@ fn emit(fsl: &std::path::Path, time_source: &str) -> Emitted {
             },
             Some(progress),
             caps(),
-            &mut NativeJoinBudget::new(100_000_000, 100_000_000).with_read_storage_limit(1 << 28),
+            &mut NativeJoinBudget::new(100_000_000, 1 << 28),
             NativeJoinLocus {
                 source: NativeJoinLocusSource::ReachedRow(0),
                 form: "fsl_authority_selection",

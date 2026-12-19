@@ -28,7 +28,7 @@ fn run(document: &Value, allowance: u64) -> Outcome {
     evidence
         .insert_domain_package_document("acme/orders", bytes)
         .expect("first domain evidence insertion succeeds");
-    let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(allowance);
+    let mut budget = NativeJoinBudget::new(u64::MAX, allowance);
     let unit_refs = UnitRefs::default();
     let mut admitted = false;
     let measured = allocation_counter::measure(|| {
@@ -42,7 +42,7 @@ fn run(document: &Value, allowance: u64) -> Outcome {
         admitted,
         consumed: budget.read_storage_consumed(),
         allocated: measured.bytes_total,
-        locus: budget.first_unpaid_locus(),
+        locus: budget.denial_locus(),
     }
 }
 
@@ -222,7 +222,7 @@ fn run_population_fault(document: &Value, allowance: u64) -> PopulationFaultOutc
         .expect("first selected document");
     let roots = [("acme/orders", 4)];
     let unit_refs = UnitRefs::default();
-    let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(allowance);
+    let mut budget = NativeJoinBudget::new(u64::MAX, allowance);
     let mut result = None;
     let measured = allocation_counter::measure(|| {
         result = Some(crate::checked_package::v2::validate_domain_packages(
@@ -240,9 +240,9 @@ fn run_population_fault(document: &Value, allowance: u64) -> PopulationFaultOutc
             .expect_err("the malformed population refuses"),
         consumed: budget.read_storage_consumed(),
         allocated: measured.bytes_total,
-        work: budget.consumed().work,
+        work: budget.visits(),
         unpaid: budget.first_unpaid_resource(),
-        locus: budget.first_unpaid_locus(),
+        locus: budget.denial_locus(),
         paid: budget.take_paid(),
         pending: budget.take_pending(),
     }
@@ -500,7 +500,7 @@ fn budget_denial_places_pay_owned_paths_before_work_and_storage_errors() {
             for affordable in [true, false] {
                 let length = expected.len() as u64;
                 let allowance = if affordable { length } else { length - 1 };
-                let mut native = NativeJoinBudget::new(0, 0).with_read_storage_limit(allowance);
+                let mut native = NativeJoinBudget::new(0, allowance);
                 let mut result = None;
                 let measured = allocation_counter::measure(|| {
                     let mut meter = WorkMeter::over(&mut native);
@@ -536,7 +536,7 @@ fn budget_denial_places_pay_owned_paths_before_work_and_storage_errors() {
                 );
                 assert_eq!(
                     native
-                        .first_unpaid()
+                        .visit_denial()
                         .map(|charge| (charge.kind, charge.amount)),
                     work.then_some((NativeJoinChargeKind::Work, 3))
                 );
@@ -545,7 +545,7 @@ fn budget_denial_places_pay_owned_paths_before_work_and_storage_errors() {
                     if work { None } else { Some(4096) }
                 );
                 assert_eq!(
-                    native.first_unpaid_locus(),
+                    native.denial_locus(),
                     Some(NativeJoinLocus {
                         source: NativeJoinLocusSource::PackageRead(stage, index),
                         form: "model_document"
@@ -584,7 +584,7 @@ fn budget_denial_model_document_public_pair_omits_unaffordable_pointer() {
         work: u64::MAX,
     };
     let run = |work, storage| {
-        let mut budget = NativeJoinBudget::new(work, 0).with_read_storage_limit(storage);
+        let mut budget = NativeJoinBudget::new(work, storage);
         let mut result = None;
         let measured = allocation_counter::measure(|| {
             result = Some(CheckedPackageV2::read_with_budget(
@@ -606,13 +606,13 @@ fn budget_denial_model_document_public_pair_omits_unaffordable_pointer() {
     let mut prior = 0u64;
     let (owned, owned_requests, owned_budget) = loop {
         let attempt = run(prior, u64::MAX);
-        if attempt.2.first_unpaid_locus() == Some(expected_locus) {
+        if attempt.2.denial_locus() == Some(expected_locus) {
             break attempt;
         }
-        let denied = attempt.2.first_unpaid().expect("an earlier work denial");
+        let denied = attempt.2.visit_denial().expect("an earlier work denial");
         let at = attempt
             .2
-            .first_unpaid_locus()
+            .denial_locus()
             .expect("a located work denial");
         assert!(
             matches!(
@@ -621,15 +621,15 @@ fn budget_denial_model_document_public_pair_omits_unaffordable_pointer() {
             ),
             "only source-map interval work may precede the model document: {at:?}"
         );
-        prior = attempt.2.consumed().work + u64::try_from(denied.amount).unwrap();
+        prior = attempt.2.visits() + u64::try_from(denied.amount).unwrap();
     };
     let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(pointer) = owned else {
         panic!("the first work request after the source-map interval work owns a model-document diagnostic");
     };
-    assert_eq!(owned_budget.first_unpaid_locus(), Some(expected_locus));
+    assert_eq!(owned_budget.denial_locus(), Some(expected_locus));
     assert_eq!(
         owned_budget
-            .first_unpaid()
+            .visit_denial()
             .map(|charge| (charge.kind, charge.amount)),
         Some((NativeJoinChargeKind::Work, 3))
     );
@@ -653,8 +653,8 @@ fn budget_denial_model_document_public_pair_omits_unaffordable_pointer() {
     };
     assert_eq!(exhausted.denied, pointer.denied);
     assert_eq!(exhausted.locus, expected_locus);
-    assert_eq!(without_budget.first_unpaid(), owned_budget.first_unpaid());
-    assert_eq!(without_budget.first_unpaid_locus(), Some(expected_locus));
+    assert_eq!(without_budget.visit_denial(), owned_budget.visit_denial());
+    assert_eq!(without_budget.denial_locus(), Some(expected_locus));
     assert_eq!(without_budget.read_storage_consumed(), prefix);
     assert_eq!(
         owned_requests,
@@ -675,7 +675,7 @@ fn budget_denial_model_document_public_pair_omits_unaffordable_pointer() {
     // The document reader's own charged total identifies the Arc request
     // immediately after its canonical read and inexact-number scan. This is
     // a bounded, actual-request prefix rather than a storage sweep.
-    let mut document_budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+    let mut document_budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
     {
         let mut meter = WorkMeter::over(&mut document_budget);
         let mut selected =
@@ -696,12 +696,12 @@ fn budget_denial_model_document_public_pair_omits_unaffordable_pointer() {
     let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(stored_pointer) = stored else {
         panic!("the selected document Arc request must refuse before allocation");
     };
-    assert_eq!(stored_budget.first_unpaid(), None);
+    assert_eq!(stored_budget.visit_denial(), None);
     assert_eq!(
         stored_budget.first_unpaid_read_storage(),
         Some(u128::from(arc_bytes))
     );
-    assert_eq!(stored_budget.first_unpaid_locus(), Some(expected_locus));
+    assert_eq!(stored_budget.denial_locus(), Some(expected_locus));
     assert_eq!(
         stored_pointer.path.as_ref().unwrap().as_str(),
         format!("/semantic_graph/nodes/{root}/owner")
@@ -720,7 +720,7 @@ fn budget_denial_model_document_public_pair_omits_unaffordable_pointer() {
         unstored_budget.first_unpaid_read_storage(),
         Some(u128::from(arc_bytes))
     );
-    assert_eq!(unstored_budget.first_unpaid_locus(), Some(expected_locus));
+    assert_eq!(unstored_budget.denial_locus(), Some(expected_locus));
     assert_eq!(unstored_budget.read_storage_consumed(), arc_prefix);
     assert_eq!(
         stored_requests,

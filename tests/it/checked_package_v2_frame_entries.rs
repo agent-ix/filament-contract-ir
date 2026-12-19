@@ -7584,8 +7584,7 @@ fn step_relation_declaration_order_work_is_charged_per_entry() {
     // unknown alias, differ only in how many entries were charged before it.
     let work = |package: &Value| {
         let evidence = step_relation_evidence(package);
-        let mut budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, 0)
-            .with_read_storage_limit(u64::MAX);
+        let mut budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX);
         let result = crate::fspec_read_proof::read_budget_and_account(
             &canonical(package),
             CheckedPackageReadLimits::bounded(),
@@ -7599,7 +7598,7 @@ fn step_relation_declaration_order_work_is_charged_per_entry() {
             ),
             "{result:?}"
         );
-        budget.consumed().work
+        budget.visits()
     };
     let after_one_entry = work(&declaration_order_package(Some(&["Z", "V"])));
     let after_two_entries = work(&declaration_order_package(Some(&["W", "Z"])));

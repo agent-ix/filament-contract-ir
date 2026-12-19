@@ -518,7 +518,7 @@ fn budgeted(
     storage: u64,
     prior_work: u64,
 ) -> (CheckedPackageV2BudgetedReadResult, Option<NativeJoinLocus>) {
-    let mut budget = NativeJoinBudget::new(work, u64::MAX).with_read_storage_limit(storage);
+    let mut budget = NativeJoinBudget::new(work, storage);
     if prior_work > 0 {
         budget
             .accounted_charge(
@@ -532,7 +532,7 @@ fn budgeted(
             .expect("the earlier join is admitted");
     }
     let result = read_case(vectors, package, &mut budget);
-    (result, budget.first_unpaid_locus())
+    (result, budget.denial_locus())
 }
 
 /// The first denied charge of a budgeted read: what the reader names whether or

@@ -1,26 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Charged heap requests of the stages that follow the graph: source map,
+//! Leased heap requests of the stages that follow the graph: source map,
 //! equivalence, extension, capabilities, diagnostics, operation effects and
 //! checked-term data, and the owned diagnostics those stages build.
 //!
-//! Implements: FR-038 "Budget-charged strict read" (stages `SourceMap` to
+//! Implements: FR-038 strict read storage (stages `SourceMap` to
 //! `CheckedTermData`), FR-358.
 //!
-//! Every request is charged to the caller budget's read-storage counter at
+//! Every request reserves live storage from the read's allocation group at
 //! `PackageRead(stage, index)` before it is made, with the size of the whole
-//! block requested. A meter that holds its own limit (lowering, unit tests)
-//! makes the same requests uncharged.
+//! block requested. Scratch releases its lease when it drops; retained data
+//! moves its lease to the published package.
 //!
-//! A pointer is never built before it is paid for: a site names its position
-//! as borrowed [`Step`]s, the exact byte length of the pointer is counted from
-//! them, charged, and only then is a block of exactly that length requested.
+//! A pointer is never built before its storage is reserved: a site names its
+//! position as borrowed [`Step`]s, the exact byte length of the pointer is
+//! counted from them and reserved, and only then is a block of exactly that
+//! length requested.
 
-use super::budgeted_read::{BudgetStop, CheckedPackagePendingOutcome, PackageReadResource};
 use super::native_join_budget::{
-    NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
+    NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource,
     PackageReadStage,
 };
-use super::{WorkMeter, WorkSource};
+use super::WorkMeter;
 use crate::checked_package::common::{Step, Trail, ValidationFailure};
 use crate::checked_package::shared::{
     CheckedNodeId, CheckedNodePathSegment, CheckedPackageIncomplete, CheckedPackageLimit,
@@ -314,40 +314,16 @@ impl<'a> Site<'a> {
     }
 }
 
-/// The caller's budget behind a meter, when the meter has one.
-fn budget<'m>(meter: &'m mut WorkMeter<'_>) -> Option<&'m mut NativeJoinBudget> {
-    match &mut meter.source {
-        WorkSource::Budget(budget) => Some(&mut **budget),
-        WorkSource::Own { .. } | WorkSource::Caller { .. } => None,
-    }
-}
-
-/// The failure a denied charge of `amount` of `resource` at `site` becomes. Its
-/// pointer is the diagnostic the budgeted outcome owns: paid for here, before
-/// the block is requested, so the outcome's own charge is already admitted.
-fn denied(
-    budget: &mut NativeJoinBudget,
-    site: &Site<'_>,
-    resource: PackageReadResource,
-    amount: u128,
-) -> ValidationFailure {
-    let length = site.at.pointer_len();
-    let paid = budget.prepay_diagnostic(length as u128);
-    let path = (paid && length > 0).then(|| site.at.build());
-    ValidationFailure::Budget(BudgetStop {
-        resource,
-        amount,
-        path,
-    })
+/// The context behind a meter.
+fn budget<'m>(meter: &'m mut WorkMeter<'_>) -> &'m mut NativeJoinBudget {
+    meter.budget_mut()
 }
 
 /// The failure of a request of `bytes` that the allocator could not provide.
 pub(super) fn unavailable(bytes: usize) -> ValidationFailure {
-    ValidationFailure::Budget(BudgetStop {
-        resource: PackageReadResource::ReadStorage,
-        amount: bytes as u128,
-        path: None,
-    })
+    ValidationFailure::Stopped(Stop::Physical(PhysicalStop::Allocation {
+        requested_bytes: bytes,
+    }))
 }
 
 /// Admits `bytes` of heap at `site` before it is requested.
@@ -359,22 +335,15 @@ pub(super) fn reserve(
     if bytes == 0 {
         return Ok(());
     }
-    let Some(budget) = budget(meter) else {
-        return Ok(());
-    };
+    let budget = budget(meter);
     let previous = budget.active_locus();
     budget.set_active_locus(Some(site.locus(site.form)));
-    let admitted = budget.charge_read_storage(bytes as u128);
+    let admitted = budget.reserve_read(bytes as u128);
     budget.set_active_locus(previous);
     if admitted {
         Ok(())
     } else {
-        Err(denied(
-            budget,
-            site,
-            PackageReadResource::ReadStorage,
-            bytes as u128,
-        ))
+        Err(super::budgeted_read::denial(budget))
     }
 }
 
@@ -487,10 +456,7 @@ pub(super) fn scratch_vec<T>(
             requested: Needed::from_size((capacity as u128).saturating_mul(size_of::<T>() as u128)),
         })))?.size();
     reserve(meter, site, bytes)?;
-    let lease = match budget(meter) {
-        Some(budget) => Some(budget.take_read_allocation(bytes as u64)),
-        None => None,
-    };
+    let lease = Some(budget(meter).take_read_allocation(bytes as u64));
     let mut items = Vec::new();
     items.try_reserve_exact(capacity).map_err(|_| ValidationFailure::Stopped(Stop::Physical(PhysicalStop::Allocation {
         requested_bytes: bytes,
@@ -515,58 +481,37 @@ pub(super) fn first_repeat<K: Ord>(
         .min())
 }
 
-/// Charges `work` units to the budget's work counter for the value at `site`.
-/// A denial reports the pointer, built after it is paid for.
+/// Admits `work` discrete visits for the value at `site`. A denial is the
+/// visit limit's `incomplete` at the site's pointer.
 pub(super) fn work(
     meter: &mut WorkMeter<'_>,
     site: &Site<'_>,
     work: u64,
 ) -> Result<(), ValidationFailure> {
-    let Some(budget) = budget(meter) else {
-        return meter.charge(work, || site.at.build());
-    };
-    let previous = budget.active_locus();
-    budget.set_active_locus(Some(site.locus(site.form)));
-    let admitted = budget.charge(NativeJoinChargeKind::Work, u128::from(work));
-    budget.set_active_locus(previous);
-    if admitted {
-        Ok(())
-    } else {
-        Err(denied(
-            budget,
-            site,
-            PackageReadResource::Work,
-            u128::from(work),
-        ))
-    }
+    let context = budget(meter);
+    let previous = context.active_locus();
+    context.set_active_locus(Some(site.locus(site.form)));
+    let charged = meter.charge(work, || site.at.build());
+    budget(meter).set_active_locus(previous);
+    charged
 }
 
-/// Admits the owned diagnostic of an outcome: `bytes` at `site`, form
-/// `"diagnostic"`. A denial is the read's `exhausted` outcome, with `pending`
-/// the outcome being built.
+/// Reserves the owned diagnostic of an outcome: `bytes` at `site`, form
+/// `"diagnostic"`. A refusal is the read's stop.
 fn diagnostic(
     meter: &mut WorkMeter<'_>,
     site: &Site<'_>,
     bytes: usize,
-    pending: CheckedPackagePendingOutcome,
 ) -> Result<(), ValidationFailure> {
-    let Some(budget) = budget(meter) else {
-        return Ok(());
-    };
+    let budget = budget(meter);
     let previous = budget.active_locus();
     budget.set_active_locus(Some(site.locus(DIAGNOSTIC_FORM)));
-    let admitted = budget.charge_read_storage(bytes as u128);
+    let admitted = budget.reserve_read(bytes as u128);
     budget.set_active_locus(previous);
     if admitted {
-        budget.set_paid(pending);
         Ok(())
     } else {
-        budget.set_pending(Some(pending));
-        Err(ValidationFailure::Budget(BudgetStop {
-            resource: PackageReadResource::ReadStorage,
-            amount: bytes as u128,
-            path: None,
-        }))
+        Err(super::budgeted_read::denial(budget))
     }
 }
 
@@ -735,7 +680,6 @@ pub(super) fn refuse(
         meter,
         site,
         refusal.bytes(),
-        CheckedPackagePendingOutcome::Refused(refusal.code),
     ) {
         return stop;
     }
@@ -750,11 +694,7 @@ pub(super) fn refuse_charged(
     refusal: Refusal<'_>,
 ) -> ValidationFailure {
     if meter
-        .reserve_diagnostic(
-            site,
-            refusal.bytes() as u128,
-            CheckedPackagePendingOutcome::Refused(refusal.code),
-        )
+        .charge(site.form(DIAGNOSTIC_FORM), refusal.bytes() as u128)
         .is_err()
     {
         return meter.denial();
@@ -833,7 +773,6 @@ pub(super) fn refuse_held_pointer(
         meter,
         site,
         bytes,
-        CheckedPackagePendingOutcome::Refused(code),
     ) {
         return stop;
     }
@@ -853,7 +792,6 @@ pub(super) fn incomplete(
         meter,
         site,
         path.pointer_len(),
-        CheckedPackagePendingOutcome::Incomplete(limit_kind),
     ) {
         return stop;
     }
@@ -875,7 +813,6 @@ pub(super) fn refuse_bytes(
         meter,
         site,
         size_of::<CheckedPackageRefusal>() + size_of::<CheckedPackageRefusalLocation>(),
-        CheckedPackagePendingOutcome::Refused(code),
     ) {
         return stop;
     }
@@ -913,7 +850,7 @@ mod tests {
     }
 
     fn budget(limit: u64) -> NativeJoinBudget {
-        NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit)
+        NativeJoinBudget::new(u64::MAX, limit)
     }
 
     #[trace("TC-472", "FR-038-AC-510")]
@@ -1047,7 +984,7 @@ mod tests {
         };
         assert_eq!(stop.resource, PackageReadResource::ReadStorage);
         assert_eq!(stop.amount, u128::from(table));
-        let locus = short.first_unpaid_locus().expect("locus");
+        let locus = short.denial_locus().expect("locus");
         assert_eq!(
             (locus.source, locus.form),
             (
@@ -1105,7 +1042,7 @@ mod tests {
             super::super::validate_capabilities(&wire, &CheckedPackageEvidence::new(), &mut meter)
                 .expect_err("the diagnostic is denied");
         assert!(matches!(stop, ValidationFailure::Budget(_)), "{stop:?}");
-        let locus = short.first_unpaid_locus().expect("locus");
+        let locus = short.denial_locus().expect("locus");
         assert_eq!(
             (locus.source, locus.form),
             (
@@ -1133,7 +1070,7 @@ mod tests {
         );
         let pointer = "/operation_effects/0".len() as u64;
         let deny = |storage: u64| {
-            let mut budget = NativeJoinBudget::new(0, 0).with_read_storage_limit(storage);
+            let mut budget = NativeJoinBudget::new(0, storage);
             let mut stop = None;
             let measured = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);
@@ -1201,7 +1138,7 @@ mod tests {
         let stop = super::super::extension::validate_source_regions(&wire, &kinds, &mut meter)
             .expect_err("one byte short is denied");
         assert!(matches!(stop, ValidationFailure::Budget(_)), "{stop:?}");
-        let locus = short.first_unpaid_locus().expect("locus");
+        let locus = short.denial_locus().expect("locus");
         assert_eq!(
             (locus.source, locus.form),
             (

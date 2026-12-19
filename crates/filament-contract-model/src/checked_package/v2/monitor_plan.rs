@@ -11,8 +11,7 @@ use super::stage_storage::{self, Path, Refusal, Site as StorageSite};
 use super::{
     CheckedNodeId, CheckedNodeKind, CheckedOccurrence, CheckedOccurrenceRole, CheckedPackageV2,
     CheckedRational, CheckedSemanticNodeV2, CheckedTerm, ClockConfiguration, CompositeTypeForm,
-    FunctionForm, LiteralKind, NativeJoinBudget, NativeJoinChargeKind, NativeJoinDeniedCharge,
-    ScalarTypeForm, TemporalForm, TemporalProfile, ValueForm, WorkMeter,
+    FunctionForm, LiteralKind, NativeJoinBudget, ScalarTypeForm, TemporalForm, TemporalProfile, ValueForm, WorkMeter,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -197,7 +196,6 @@ pub struct CheckedMonitorClockRead<'a> {
     clock: CheckedMonitorClock<'a>,
     clock_name: &'a str,
     claim_name: &'a str,
-    work: u64,
 }
 
 impl<'a> CheckedMonitorClockRead<'a> {
@@ -225,10 +223,6 @@ impl<'a> CheckedMonitorClockRead<'a> {
     pub fn claim_name(&self) -> &'a str {
         self.claim_name
     }
-    /// Work charged by this read.
-    pub fn work(&self) -> u64 {
-        self.work
-    }
 }
 
 /// Stable cause of a selected monitor clock refusal.
@@ -242,11 +236,10 @@ pub enum CheckedMonitorClockReadErrorCode {
     UnknownOccurrence,
     /// The admitted claim has no clock binding.
     MissingClock,
-    /// The next inspection exceeds the caller's allowance.
+    /// The next inspection exceeds the join stage's visit limit.
     WorkLimit,
-    /// The next owned payload exceeds the caller's storage allowance.
-    StorageLimit,
-    /// The original cancellation, value or physical stop.
+    /// The original cancellation, value or physical stop, including the
+    /// storage owner's refusal.
     Stopped,
 }
 
@@ -256,16 +249,10 @@ pub enum CheckedMonitorClockReadErrorCode {
 pub struct CheckedMonitorClockReadError {
     /// Stable cause.
     pub code: CheckedMonitorClockReadErrorCode,
-    /// First selected clause or inspected row node, absent in compact exhaustion.
+    /// First selected clause or inspected row node, absent for a visit or stop refusal.
     pub at: Option<super::DiagnosticNode>,
-    /// Exact requested occurrence, absent in compact exhaustion.
+    /// Exact requested occurrence, absent for a visit or stop refusal.
     pub occurrence: Option<CheckedOccurrence>,
-    /// Work charged before refusal.
-    pub work: u64,
-    /// First refused charge, zero for semantic refusal.
-    pub attempted_work: u64,
-    /// The denied resource and its full attempted amount, if any.
-    pub denied: Option<NativeJoinDeniedCharge>,
     /// Originating interruption.
     pub stop: Option<filament_exact::Stop>,
 }
@@ -273,7 +260,6 @@ pub struct CheckedMonitorClockReadError {
 struct ClockBudget<'a> {
     occurrence: &'a CheckedOccurrence,
     budget: &'a mut NativeJoinBudget,
-    start_work: u64,
 }
 
 impl ClockBudget<'_> {
@@ -282,9 +268,6 @@ impl ClockBudget<'_> {
             code: CheckedMonitorClockReadErrorCode::Stopped,
             at: None,
             occurrence: None,
-            work: self.budget.consumed().work - self.start_work,
-            attempted_work: 0,
-            denied: None,
             stop: Some(stop),
         }
     }
@@ -294,7 +277,6 @@ impl ClockBudget<'_> {
         code: CheckedMonitorClockReadErrorCode,
         at: &CheckedNodeId,
     ) -> CheckedMonitorClockReadError {
-        let work = self.budget.consumed().work - self.start_work;
         let at = match super::DiagnosticNode::copy(at, self.budget.bounds(), self.budget.storage()) {
             Ok(at) => at,
             Err(stop) => return self.stopped(stop),
@@ -303,26 +285,17 @@ impl ClockBudget<'_> {
             code,
             at: Some(at),
             occurrence: Some(self.occurrence.clone()),
-            work,
-            attempted_work: 0,
-            denied: None,
             stop: None,
         }
     }
 
     fn charge(&mut self) -> Result<(), CheckedMonitorClockReadError> {
         self.budget.bounds().poll().map_err(|stop| self.stopped(stop))?;
-        if !self.budget.charge(NativeJoinChargeKind::Work, 1) {
+        if !self.budget.visit(1) {
             return Err(CheckedMonitorClockReadError {
                 code: CheckedMonitorClockReadErrorCode::WorkLimit,
                 at: None,
                 occurrence: None,
-                work: self.budget.consumed().work - self.start_work,
-                attempted_work: 1,
-                denied: Some(NativeJoinDeniedCharge {
-                    kind: NativeJoinChargeKind::Work,
-                    amount: 1,
-                }),
                 stop: None,
             });
         }
@@ -422,10 +395,9 @@ impl<'a> CheckedMonitorPlanRef<'a> {
         occurrence: &CheckedOccurrence,
         native_budget: &mut NativeJoinBudget,
     ) -> Result<CheckedMonitorClockRead<'a>, CheckedMonitorClockReadError> {
-        let before = native_budget.begin();
+        native_budget.begin();
         let mut budget = ClockBudget {
             occurrence,
-            start_work: before.work,
             budget: native_budget,
         };
         budget.charge()?;
@@ -489,8 +461,6 @@ impl<'a> CheckedMonitorPlanRef<'a> {
             &mut budget,
         )?
         .expect("strict admission requires a name for every claim");
-        let work = budget.budget.consumed().work - before.work;
-        budget.budget.finish(before);
         Ok(CheckedMonitorClockRead {
             root: self.node_id(),
             clause: self.clause(),
@@ -498,7 +468,6 @@ impl<'a> CheckedMonitorPlanRef<'a> {
             clock,
             clock_name: admitted_clock_name(clause_term).expect("admitted clause clock"),
             claim_name: &name.name,
-            work,
         })
     }
     /// The monitor State record type.
@@ -1392,7 +1361,7 @@ mod admission_storage_tests {
             .collect::<GraphIndex<'_>>();
         let keys = [Arc::new(nodes[0].node_id.clone())];
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
                 result = Some(validate(
@@ -1471,7 +1440,7 @@ mod admission_storage_tests {
                 .map(|(p, n)| (&n.node_id, p))
                 .collect::<GraphIndex<'_>>();
             let keys: Vec<_> = nodes.iter().map(|n| Arc::new(n.node_id.clone())).collect();
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
                 result = Some(validate_dependencies(

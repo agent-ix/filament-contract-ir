@@ -581,7 +581,7 @@ mod tests {
         body: impl FnOnce(T, &mut WorkMeter) -> Result<(), ValidationFailure>,
     ) -> Run {
         let mut budget =
-            NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(allowance);
+            NativeJoinBudget::new(u64::MAX, allowance);
         let mut ok = false;
         let measured = allocation_counter::measure(|| {
             let mut meter = WorkMeter::over(&mut budget);
@@ -591,7 +591,7 @@ mod tests {
             ok,
             consumed: budget.read_storage_consumed(),
             allocated: measured.bytes_total,
-            locus: budget.first_unpaid_locus(),
+            locus: budget.denial_locus(),
         }
     }
 

@@ -2228,7 +2228,7 @@ fn the_public_reader_stops_at_a_decimal_support_values_copy_and_visit() {
         .expect("the coefficient copy");
     assert_eq!(copy.resource, NativeBudgetResource::ReadStorage);
     assert_eq!(copy.amount, 2);
-    let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(copy.consumed_before + 1);
+    let mut short = NativeJoinBudget::new(u64::MAX, copy.consumed_before + 1);
     let result = CheckedPackageV2::read_with_budget(
         &bytes,
         CheckedPackageReadLimits::bounded(),
@@ -2244,7 +2244,7 @@ fn the_public_reader_stops_at_a_decimal_support_values_copy_and_visit() {
         "{result:?}"
     );
     assert_eq!(short.first_unpaid_read_storage(), Some(2));
-    assert_eq!(short.first_unpaid_locus(), copy.locus);
+    assert_eq!(short.denial_locus(), copy.locus);
     // Each work request the node makes, one unit short, stops the read as
     // incomplete; the stop at the decimal's pointer is among them.
     let pointer = format!("/semantic_graph/nodes/{node}/{}", value_at(0));

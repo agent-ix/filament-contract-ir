@@ -268,7 +268,7 @@ mod tests {
             entry(&a, &generated),
         ];
         let build = |limit| {
-            let mut budget = NativeJoinBudget::new(0, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(0, limit);
             let table = validate_source_map_entries(
                 nodes
                     .iter()
@@ -284,7 +284,7 @@ mod tests {
         let table = table.expect("the original occurrence relation is valid");
         let required = measured.read_storage_consumed();
         assert!(required > 0);
-        assert_eq!(measured.consumed().work, 0);
+        assert_eq!(measured.visits(), 0);
         assert!(
             build(required).0.is_ok(),
             "the exact table allowance admits"
@@ -292,10 +292,10 @@ mod tests {
         let (short, budget) = build(required - 1);
         assert!(matches!(short, Err(ValidationFailure::Budget(_))));
         assert_eq!(
-            budget.first_unpaid_locus().unwrap().source,
+            budget.denial_locus().unwrap().source,
             NativeJoinLocusSource::PackageRead(PackageReadStage::SourceMap, 2)
         );
-        assert_eq!(budget.consumed().work, 0);
+        assert_eq!(budget.visits(), 0);
         assert!(budget.read_storage_consumed() < required);
 
         let requests = allocation_counter::measure(|| {

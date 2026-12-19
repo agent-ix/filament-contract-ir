@@ -1254,7 +1254,7 @@ mod tests {
 
     #[test]
     fn a_position_past_the_remembered_steps_still_pushes_and_pops() {
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let mut meter = WorkMeter::over(&mut budget);
         let mut path = super::Path {
             base: BasePath::root(),
@@ -1279,7 +1279,7 @@ mod tests {
     fn document_comparison_keeps_the_first_difference_pointer() {
         let document =
             filament_canonical::read(br#"{"b":2,"a":9}"#, u64::MAX).expect("source document");
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let mut meter = WorkMeter::over(&mut budget);
         let failure = compare(
             TermNode::from_ref(document.root()),
@@ -1300,7 +1300,7 @@ mod tests {
     fn document_comparison_locates_an_unmodeled_member() {
         let document =
             filament_canonical::read(br#"{"a":1,"b":2,"c":3}"#, u64::MAX).expect("source document");
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let mut meter = WorkMeter::over(&mut budget);
         let failure = compare(
             TermNode::from_ref(document.root()),
@@ -1328,7 +1328,7 @@ mod tests {
             feature: "filament.value.complete/v1".into(),
             disposition: CheckedCapabilityDisposition::Available,
         }];
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let mut meter = WorkMeter::over(&mut budget);
         compare(
             TermNode::from_ref(document.root()),
@@ -1348,7 +1348,7 @@ mod tests {
             filament_canonical::read(r#"{"é/~":7,"12":9}"#.as_bytes(), u64::MAX).unwrap();
         let typed = BTreeMap::from([("é/~", 7_u64), ("12", 9)]);
         let run = |source: &filament_canonical::Document, limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
                 result = Some(compare(
@@ -1399,7 +1399,7 @@ mod tests {
             u64::MAX,
         )
         .unwrap();
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let failure = compare(
             TermNode::from_ref(document.root()),
             &Reversed {

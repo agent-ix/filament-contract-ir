@@ -95,21 +95,11 @@ pub(in crate::checked_package) fn references_refused_node(
     pending.push(term);
     while let Some(term) = pending.pop() {
         if let Some(TermView::Reference { target }) = term.view() {
-            // The target ID is charged before it is allocated; the budget is
-            // the caller's, or a free one for a meter that owns its limit.
-            let id = match meter.budget_and_site() {
-                Some((budget, site)) => target
-                    .node_id(budget, site)
-                    .map_err(|_| super::budgeted_read::denial(budget))?,
-                None => target
-                    .node_id(
-                        &mut super::NativeJoinBudget::unlimited(),
-                        super::read_charge::Site::new(super::PackageReadStage::Graph, 0, "details"),
-                    )
-                    .map_err(|_| {
-                        super::budgeted_read::denial(&super::NativeJoinBudget::unlimited())
-                    })?,
-            };
+            // The target ID's storage is reserved before it is allocated.
+            let (budget, site) = meter.budget_and_site();
+            let id = target
+                .node_id(budget, site)
+                .map_err(|_| super::budgeted_read::denial(budget))?;
             if id.valid().is_some_and(|id| refused_target(&id)) {
                 return Ok(true);
             }
@@ -3530,7 +3520,7 @@ mod tests {
             Step::Key("body"),
         ];
         let mut budget =
-            super::super::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+            super::super::NativeJoinBudget::new(u64::MAX, u64::MAX);
         let mut visited = 0;
         let result = validate_term(
             TermNode::of(&body),
@@ -3592,7 +3582,7 @@ mod tests {
         ] {
             let run = |limit| {
                 let mut budget =
-                    super::super::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                    super::super::NativeJoinBudget::new(u64::MAX, limit);
                 let mut result = None;
                 let allocated = allocation_counter::measure(|| {
                     result = Some(temporal_fault(
@@ -3618,7 +3608,7 @@ mod tests {
             let (short, allocated, budget) = run(allocated - 1);
             assert!(matches!(short, ValidationFailure::Budget(_)));
             assert_eq!(allocated, budget.read_storage_consumed());
-            let locus = budget.first_unpaid_locus().unwrap();
+            let locus = budget.denial_locus().unwrap();
             assert_eq!(locus.form, "diagnostic");
             assert_eq!(
                 locus.source,
@@ -3679,7 +3669,7 @@ mod tests {
         let json = CheckedJson::from_serializable(&value).expect("document");
         let run = |limit: u64| {
             let mut budget =
-                crate::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                crate::NativeJoinBudget::new(u64::MAX, limit);
             let mut walked = None;
             let measured = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);
@@ -3890,7 +3880,7 @@ mod tests {
         };
         let run = |limit| {
             let mut budget =
-                crate::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                crate::NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let allocations = allocation_counter::measure(|| {
                 result = Some(placement_defect(
@@ -3987,7 +3977,7 @@ mod tests {
             };
             let run = |limit| {
                 let mut budget =
-                    super::super::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                    super::super::NativeJoinBudget::new(u64::MAX, limit);
                 let mut result = None;
                 let allocations = allocation_counter::measure(|| {
                     result = Some(placement_defect(
@@ -4023,7 +4013,7 @@ mod tests {
                 budget.read_storage_consumed(),
                 "route {route} pays every request"
             );
-            assert_eq!(budget.consumed().work, 0, "placement adds no logical work");
+            assert_eq!(budget.visits(), 0, "placement adds no logical work");
             assert_eq!(
                 budget.take_paid(),
                 Some(super::super::CheckedPackagePendingOutcome::Refused(
@@ -4046,7 +4036,7 @@ mod tests {
                     budget.read_storage_consumed(),
                     "denial allocates only paid storage"
                 );
-                assert_eq!(budget.consumed().work, 0);
+                assert_eq!(budget.visits(), 0);
                 let pending = budget.take_pending();
                 if limit > 0 || route < 3 {
                     assert_eq!(
@@ -4056,7 +4046,7 @@ mod tests {
                         ))
                     );
                     let locus = budget
-                        .first_unpaid_locus()
+                        .denial_locus()
                         .expect("diagnostic denial locus");
                     assert_eq!(locus.form, "diagnostic");
                     assert_eq!(

@@ -522,7 +522,7 @@ impl<'d> DecodeContext<'d> {
             };
             length = length.saturating_add(bytes);
         }
-        if !self.budget.borrow_mut().prepay_diagnostic(length as u128) {
+        if !self.budget.borrow_mut().reserve_read(length as u128) {
             return None;
         }
         let mut text = String::with_capacity(length);
@@ -609,7 +609,7 @@ impl<'d> DecodeContext<'d> {
         let locus = self.locus();
         let mut budget = self.budget.borrow_mut();
         budget.set_active_locus(Some(locus));
-        let admitted = budget.charge_read_storage(bytes);
+        let admitted = budget.reserve_read(bytes);
         budget.set_active_locus(None);
         if admitted {
             Ok(())
@@ -629,8 +629,8 @@ struct NodeIdStorage<'c, 'd> {
 }
 impl super::read_charge::ReadStorage for NodeIdStorage<'_, '_> {
     #[implements("FSpec-FR-330-AC-17")]
-    fn read_storage_consumed(&self) -> u64 {
-        self.context.budget.borrow().read_storage_consumed()
+    fn live_read_bytes(&self) -> u64 {
+        self.context.budget.borrow().read_allocation_mark()
     }
 
     fn known_name(&self, text: &str) -> Option<Arc<str>> {
@@ -667,21 +667,12 @@ impl super::read_charge::ReadStorage for NodeIdStorage<'_, '_> {
             .map_err(crate::checked_package::common::ValidationFailure::Stopped)?;
         let previous = budget.active_locus();
         budget.set_active_locus(Some(site.locus()));
-        let admitted = budget.charge(
-            super::native_join_budget::NativeJoinChargeKind::Work,
-            u128::from(work),
-        );
+        let admitted = budget.visit(u128::from(work));
         budget.set_active_locus(previous);
         if admitted {
             Ok(())
         } else {
-            Err(crate::checked_package::common::ValidationFailure::Budget(
-                super::BudgetStop {
-                    resource: super::PackageReadResource::Work,
-                    amount: u128::from(work),
-                    path: Some(at()),
-                },
-            ))
+            Err(super::read_charge::visit_denial(&budget, at()))
         }
     }
 
@@ -1465,9 +1456,9 @@ pub(super) mod tests {
         assert!(charged > 140_000 * 8 + 70_001 * 24, "{charged}");
         assert_eq!(info.bytes_total, charged);
 
-        let mut exact = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(charged);
+        let mut exact = NativeJoinBudget::new(u64::MAX, charged);
         assert!(decode(&document, &mut exact).is_ok());
-        let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(charged - 1);
+        let mut short = NativeJoinBudget::new(u64::MAX, charged - 1);
         assert!(matches!(
             decode(&document, &mut short),
             Err(ValidationFailure::Budget(_))
@@ -1508,7 +1499,7 @@ pub(super) mod tests {
             .expect("the package encodes");
         let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).expect("reads"));
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut outcome = None;
             let allocated = allocation_counter::measure(|| {
                 outcome = Some(decode(&document, &mut budget));
@@ -1657,7 +1648,7 @@ pub(super) mod tests {
         let expected = format!("/a~1~0é{}/value", "/child".repeat(10));
         for affordable in [false, true] {
             let allowance = expected.len() as u64 - u64::from(!affordable);
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(allowance);
+            let mut budget = NativeJoinBudget::new(u64::MAX, allowance);
             let mut pointer = None;
             let observed = allocation_counter::measure(|| {
                 let context = super::DecodeContext::new(&document, &mut budget);
@@ -1716,7 +1707,7 @@ pub(super) mod tests {
         ] {
             let document = Arc::new(filament_canonical::read(bytes, u64::MAX).unwrap());
             let run = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
                 let mut result = None;
                 let allocated = allocation_counter::measure(|| {
                     result = Some(decode_closed_document::<Root>(&document, &mut budget))
@@ -1781,7 +1772,7 @@ mod nested_box_storage_tests {
         )
         .expect("document");
         let run = |body: &CheckedJson, limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let allocated = allocation_counter::measure(|| {
                 let context = DecodeContext::new(body.document(), &mut budget);

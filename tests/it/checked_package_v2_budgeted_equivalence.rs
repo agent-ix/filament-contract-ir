@@ -114,7 +114,7 @@ fn a_sufficient_budget_returns_the_unlimited_budgets_outcome_over_the_corpus() {
         let label = &input.label;
         let mut unlimited = NativeJoinBudget::unlimited();
         let reference = budgeted(input, &mut unlimited);
-        let work = unlimited.consumed().work;
+        let work = unlimited.visits();
         let storage = unlimited.read_storage_consumed();
 
         // The unbudgeted entry maps onto the same outcome.
@@ -155,7 +155,7 @@ fn a_sufficient_budget_returns_the_unlimited_budgets_outcome_over_the_corpus() {
             (work.saturating_add(1), storage.saturating_add(1)),
         ] {
             let mut sufficient =
-                NativeJoinBudget::new(work_limit, 0).with_read_storage_limit(storage_limit);
+                NativeJoinBudget::new(work_limit, storage_limit);
             let result = budgeted(input, &mut sufficient);
             assert_eq!(
                 result, reference,
@@ -168,7 +168,7 @@ fn a_sufficient_budget_returns_the_unlimited_budgets_outcome_over_the_corpus() {
             {
                 assert_admitted_views_equal(expected, actual, label);
             }
-            assert_eq!(sufficient.consumed().work, work, "{label}");
+            assert_eq!(sufficient.visits(), work, "{label}");
             assert_eq!(sufficient.read_storage_consumed(), storage, "{label}");
         }
 
@@ -177,10 +177,10 @@ fn a_sufficient_budget_returns_the_unlimited_budgets_outcome_over_the_corpus() {
         assert_eq!(budgeted(input, &mut again), reference, "{label}");
         assert_eq!(again.consumed(), unlimited.consumed(), "{label}");
         assert_eq!(again.read_storage_consumed(), storage, "{label}");
-        assert_eq!(again.first_unpaid(), unlimited.first_unpaid(), "{label}");
+        assert_eq!(again.visit_denial(), unlimited.visit_denial(), "{label}");
         assert_eq!(
-            again.first_unpaid_locus(),
-            unlimited.first_unpaid_locus(),
+            again.denial_locus(),
+            unlimited.denial_locus(),
             "{label}"
         );
     }
@@ -196,7 +196,7 @@ fn a_repeated_insufficient_read_stops_at_the_same_first_unpaid_charge() {
     for input in corpus() {
         let mut measure = NativeJoinBudget::unlimited();
         let reference = budgeted(&input, &mut measure);
-        let work = measure.consumed().work;
+        let work = measure.visits();
         let storage = measure.read_storage_consumed();
         for (work_limit, storage_limit) in [
             (work.saturating_sub(1), u64::MAX),
@@ -207,15 +207,15 @@ fn a_repeated_insufficient_read_stops_at_the_same_first_unpaid_charge() {
             // last paid charge to deny, so its full refusal must remain equal.
             let run = || {
                 let mut budget =
-                    NativeJoinBudget::new(work_limit, 0).with_read_storage_limit(storage_limit);
+                    NativeJoinBudget::new(work_limit, storage_limit);
                 let result = budgeted(&input, &mut budget);
                 (
                     result,
                     budget.consumed(),
                     budget.read_storage_consumed(),
-                    budget.first_unpaid(),
+                    budget.visit_denial(),
                     budget.first_unpaid_read_storage(),
-                    budget.first_unpaid_locus(),
+                    budget.denial_locus(),
                 )
             };
             let first = run();
@@ -283,17 +283,17 @@ fn sufficient_budgets_preserve_the_first_refusal_with_two_header_faults() {
     };
     assert_eq!(reference, expected);
     for (work, storage) in [
-        (measured.consumed().work, measured.read_storage_consumed()),
+        (measured.visits(), measured.read_storage_consumed()),
         (u64::MAX, measured.read_storage_consumed()),
-        (measured.consumed().work, u64::MAX),
+        (measured.visits(), u64::MAX),
     ] {
-        let mut budget = NativeJoinBudget::new(work, 0).with_read_storage_limit(storage);
+        let mut budget = NativeJoinBudget::new(work, storage);
         let CheckedPackageV2BudgetedReadResult::Refused(actual) = budgeted(&input, &mut budget)
         else {
             panic!("sufficient {work}/{storage} must preserve the first refusal");
         };
         assert_eq!(actual, expected);
-        assert_eq!(budget.first_unpaid(), None);
+        assert_eq!(budget.visit_denial(), None);
         assert_eq!(budget.first_unpaid_read_storage(), None);
     }
 }

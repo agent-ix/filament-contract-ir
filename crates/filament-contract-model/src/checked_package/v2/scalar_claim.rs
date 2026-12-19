@@ -58,8 +58,8 @@ pub enum CheckedScalarClaimError<E> {
         /// First stable refusal.
         code: CheckedScalarClaimErrorCode,
     },
-    /// The original work or cancellation result from the caller's budget.
-    #[error("scalar claim read was not admitted by the caller's budget")]
+    /// The original storage, value-bound or cancellation stop from the caller.
+    #[error("scalar claim read was stopped by the caller's bounds")]
     Budget(E),
 }
 
@@ -97,10 +97,10 @@ pub struct CheckedScalarClaimView<'a> {
 impl CheckedPackageV2 {
     /// Select one scalar claim by its original request index and exact identity.
     ///
-    /// Each inspection is charged to the supplied original-owner budget before
-    /// it occurs. The result borrows admitted storage, so this projection does
-    /// not allocate and cannot return a partial view. The generic budget keeps
-    /// exhaustion, cancellation and any owner-specific error distinct.
+    /// Each inspection polls the supplied original caller's cancellation and
+    /// value bounds before it occurs. The result borrows admitted storage, so
+    /// this projection retains no allocation and cannot return a partial view.
+    /// The caller's own error type carries every stop unchanged.
     #[implements("FR-380-AC-1", "FR-380-AC-2")]
     pub fn scalar_claim<'a, B>(
         &'a self,

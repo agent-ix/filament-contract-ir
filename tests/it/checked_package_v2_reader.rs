@@ -147,7 +147,7 @@ fn exact_scalar_projection_uses_publicly_admitted_package() {
     assert_eq!(exhausted.requested, None);
     assert_eq!(exhausted.at, None);
     assert_eq!(exhausted.form, None);
-    assert_eq!(exhausted.denied, exhausted_budget.first_unpaid());
+    assert_eq!(exhausted.denied, exhausted_budget.visit_denial());
     assert_eq!(
         exhausted.denied.unwrap().kind,
         filament_contract_model::NativeJoinChargeKind::Work

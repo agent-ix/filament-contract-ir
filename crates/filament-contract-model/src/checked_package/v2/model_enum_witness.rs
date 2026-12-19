@@ -4,13 +4,13 @@
 //! FR-354: join FSL's model-owned enum identities to admitted selected cases.
 
 use super::model_members::DeclarationForm;
-use super::native_join_budget::{NativeReadDenied, read_charge};
+use super::native_join_budget::{read_visit, NativeReadDenied};
 use super::native_join_storage as storage;
 use super::{
     CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2, CheckedTerm, LiteralKind,
     ModelForm, ValueForm,
 };
-use super::{NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource};
+use super::{NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource};
 use filament_exact::{EnumShape, NodeKey, Stop, VariantId};
 
 /// One model-owned enum declaration and the Exact key issued by FSL.
@@ -154,15 +154,15 @@ pub enum SelectedModelEnumErrorCode {
     /// Two rows claim one structural, original, or Exact identity.
     #[error("competing model enum witnesses")]
     ConflictingWitness,
-    /// The finite work allowance cannot pay the next charge.
-    #[error("model enum witness work limit exhausted")]
+    /// The join stage's discrete visit limit was reached.
+    #[error("model enum witness visit limit exhausted")]
     WorkLimit,
     /// The original caller's value, cancellation or physical storage stop.
     #[error("model enum read stopped")]
     Stopped,
 }
 
-/// A typed refusal at the first rejected structural node or work charge.
+/// A typed refusal at the first rejected structural node or visit.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("{code} at {node:?}")]
 pub struct SelectedModelEnumError {
@@ -170,10 +170,6 @@ pub struct SelectedModelEnumError {
     pub code: SelectedModelEnumErrorCode,
     /// Structural node being joined or read.
     pub node: Option<super::DiagnosticNode>,
-    /// Work charged before this outcome.
-    pub consumed_work: u64,
-    /// Work charge that could not be paid; zero for other refusals.
-    pub attempted_work: u64,
     /// Original value, storage or cancellation refusal.
     pub stop: Option<Stop>,
 }
@@ -187,7 +183,6 @@ pub struct SelectedModelEnums<'a> {
     package: &'a CheckedPackageV2,
     declarations: storage::IdentityRows<SelectedModelEnumDeclarationRow>,
     members: storage::IdentityRows<SelectedModelEnumMemberRow>,
-    joined_work: u64,
 }
 
 #[derive(Debug)]
@@ -208,7 +203,6 @@ impl From<Stop> for RuntimeEnumError {
 }
 struct EnumMeter<'b> {
     native: &'b mut NativeJoinBudget,
-    consumed: u64,
 }
 impl EnumMeter<'_> {
     fn row(&mut self, index: usize, form: &'static str) {
@@ -225,24 +219,20 @@ impl EnumMeter<'_> {
         storage::check_text_bytes(self.native.bounds(), text.len())?;
         Ok(())
     }
-    fn charge(&mut self, node: &CheckedNodeId) -> Result<(), RuntimeEnumError> {
+    fn visit(&mut self, node: &CheckedNodeId) -> Result<(), RuntimeEnumError> {
         self.inspect(node)?;
-        read_charge(self.native, NativeJoinChargeKind::Work, 1)?;
-        self.consumed += 1;
+        read_visit(self.native, 1)?;
         Ok(())
     }
     fn refusal(
         &mut self,
         code: SelectedModelEnumErrorCode,
         node: &CheckedNodeId,
-        consumed: u64,
     ) -> RuntimeEnumError {
         match super::DiagnosticNode::copy(node, self.native.bounds(), self.native.storage()) {
             Ok(node) => RuntimeEnumError::Semantic(SelectedModelEnumError {
                 code,
                 node: Some(node),
-                consumed_work: consumed,
-                attempted_work: 0,
                 stop: None,
             }),
             Err(stop) => RuntimeEnumError::Stopped(stop),
@@ -261,8 +251,6 @@ impl EnumMeter<'_> {
         SelectedModelEnumError {
             code,
             node: None,
-            consumed_work: self.consumed,
-            attempted_work: self.native.first_unpaid().map_or(0, |charge| charge.amount.min(u128::from(u64::MAX)) as u64),
             stop,
         }
     }
@@ -270,17 +258,18 @@ impl EnumMeter<'_> {
 }
 
 impl<'a> SelectedModelEnums<'a> {
-    /// Join producer rows to an admitted package under a finite work limit.
+    /// Join producer rows to an admitted package under the caller's visit limit.
     ///
     /// A failure returns no index. Empty input is valid and later reads refuse
-    /// missing witnesses. Each row and selected member lookup charges work.
+    /// missing witnesses. Each row and selected member lookup is a visit.
     pub fn from_stage_rows(
         package: &'a CheckedPackageV2,
         declarations: impl IntoIterator<Item = SelectedModelEnumDeclarationRow>,
         members: impl IntoIterator<Item = SelectedModelEnumMemberRow>,
         budget: &mut NativeJoinBudget,
     ) -> Result<Self, SelectedModelEnumError> {
-        let mut meter = EnumMeter { native: budget, consumed: 0 };
+        budget.begin();
+        let mut meter = EnumMeter { native: budget };
         Self::from_stage_rows_inner(package, declarations.into_iter().map(storage::RowClaim::Owned), members.into_iter().map(storage::RowClaim::Owned), &mut meter)
             .map_err(|error| meter.public_error(error))
     }
@@ -297,28 +286,25 @@ impl<'a> SelectedModelEnums<'a> {
         for (index, row) in declarations.into_iter().enumerate() {
             meter.row(index, "model_enum_declaration");
             let node = &row.structural_node;
-            meter.charge(node)?;
+            meter.visit(node)?;
             meter.text(&row.selected_document)?;
             meter.text(&row.original_identity)?;
             if package.node(node).is_none() {
                 return Err(meter.refusal(
                     SelectedModelEnumErrorCode::UnknownNode,
                     node,
-                    meter.consumed,
                 ));
             }
             if package.node_kind(node) != Some(CheckedNodeKind::Model(ModelForm::VariantType)) {
                 return Err(meter.refusal(
                     SelectedModelEnumErrorCode::WrongForm,
                     node,
-                    meter.consumed,
                 ));
             }
             let Some((document, original, form)) = package.models.selected_declaration(node) else {
                 return Err(meter.refusal(
                     SelectedModelEnumErrorCode::UnavailableWitness,
                     node,
-                    meter.consumed,
                 ));
             };
             if form != DeclarationForm::VariantType
@@ -327,14 +313,12 @@ impl<'a> SelectedModelEnums<'a> {
                 return Err(meter.refusal(
                     SelectedModelEnumErrorCode::WrongForm,
                     node,
-                    meter.consumed,
                 ));
             }
             let Some(checked) = package.node(node) else {
                 return Err(meter.refusal(
                     SelectedModelEnumErrorCode::UnknownNode,
                     node,
-                    meter.consumed,
                 ));
             };
             if document != row.selected_document.as_ref()
@@ -345,7 +329,6 @@ impl<'a> SelectedModelEnums<'a> {
                 return Err(meter.refusal(
                     SelectedModelEnumErrorCode::MismatchedWitness,
                     node,
-                    meter.consumed,
                 ));
             }
             meter.text(&row.selected_document)?;
@@ -357,7 +340,6 @@ impl<'a> SelectedModelEnums<'a> {
                 return Err(meter.refusal(
                     SelectedModelEnumErrorCode::ConflictingWitness,
                     node,
-                    meter.consumed,
                 ));
             }
             selected_declarations.insert_claim(row, meter.native).map_err(row_error)?;
@@ -368,7 +350,7 @@ impl<'a> SelectedModelEnums<'a> {
         for (index, row) in members.into_iter().enumerate() {
             meter.row(index, "model_enum_member");
             let node = &row.structural_node;
-            meter.charge(node)?;
+            meter.visit(node)?;
             meter.inspect(&row.declaration_node)?;
             meter.text(&row.selected_document)?;
             meter.text(&row.enum_original_identity)?;
@@ -378,14 +360,12 @@ impl<'a> SelectedModelEnums<'a> {
                 return Err(meter.refusal(
                     SelectedModelEnumErrorCode::UnknownNode,
                     node,
-                    meter.consumed,
                 ));
             };
             if package.node_kind(node) != Some(CheckedNodeKind::Value(ValueForm::EnumValue)) {
                 return Err(meter.refusal(
                     SelectedModelEnumErrorCode::WrongForm,
                     node,
-                    meter.consumed,
                 ));
             }
             meter.inspect(&row.declaration_node)?;
@@ -393,7 +373,6 @@ impl<'a> SelectedModelEnums<'a> {
                 return Err(meter.refusal(
                     SelectedModelEnumErrorCode::UnavailableWitness,
                     node,
-                    meter.consumed,
                 ));
             };
             for dependency in &checked.dependencies {
@@ -407,7 +386,6 @@ impl<'a> SelectedModelEnums<'a> {
                 return Err(meter.refusal(
                     SelectedModelEnumErrorCode::MismatchedWitness,
                     node,
-                    meter.consumed,
                 ));
             }
             meter.text(&row.case)?;
@@ -418,10 +396,9 @@ impl<'a> SelectedModelEnums<'a> {
                 return Err(meter.refusal(
                     SelectedModelEnumErrorCode::MismatchedWitness,
                     node,
-                    meter.consumed,
                 ));
             };
-            meter.charge(node)?;
+            meter.visit(node)?;
             if case.payload.is_some()
                 || case.identity != row.member_original_identity
                 || !matches!(package.term(node), Some(CheckedTerm::Literal {
@@ -431,7 +408,6 @@ impl<'a> SelectedModelEnums<'a> {
                 return Err(meter.refusal(
                     SelectedModelEnumErrorCode::MismatchedWitness,
                     node,
-                    meter.consumed,
                 ));
             }
             meter.text(&row.selected_document)?;
@@ -443,19 +419,13 @@ impl<'a> SelectedModelEnums<'a> {
                 return Err(meter.refusal(
                     SelectedModelEnumErrorCode::ConflictingWitness,
                     node,
-                    meter.consumed,
                 ));
             }
             selected_members.insert_claim(row, meter.native).map_err(row_error)?;
         }
         let members = selected_members.publish(meter.native).map_err(row_error)?;
         drop(original_members);
-        Ok(Self { package, declarations, members, joined_work: meter.consumed })
-    }
-
-    /// Work spent joining the selected producer identity rows.
-    pub fn joined_work(&self) -> u64 {
-        self.joined_work
+        Ok(Self { package, declarations, members })
     }
 
     /// Return the validated declaration row for this admitted package instance.
@@ -465,7 +435,8 @@ impl<'a> SelectedModelEnums<'a> {
         node: &CheckedNodeId,
         budget: &mut NativeJoinBudget,
     ) -> Result<&SelectedModelEnumDeclarationRow, SelectedModelEnumError> {
-        let mut meter = EnumMeter { native: budget, consumed: 0 };
+        budget.begin();
+        let mut meter = EnumMeter { native: budget };
         self.read_declaration_inner(package, node, &mut meter).map_err(|error| meter.public_error(error))
     }
 
@@ -478,7 +449,7 @@ impl<'a> SelectedModelEnums<'a> {
         self.check_read(package, node, meter)?;
         self.declarations
             .get(node)
-            .ok_or_else(|| meter.refusal(SelectedModelEnumErrorCode::UnavailableWitness, node, 0))
+            .ok_or_else(|| meter.refusal(SelectedModelEnumErrorCode::UnavailableWitness, node))
     }
 
     /// Return the validated member row for this admitted package instance.
@@ -488,7 +459,8 @@ impl<'a> SelectedModelEnums<'a> {
         node: &CheckedNodeId,
         budget: &mut NativeJoinBudget,
     ) -> Result<&SelectedModelEnumMemberRow, SelectedModelEnumError> {
-        let mut meter = EnumMeter { native: budget, consumed: 0 };
+        budget.begin();
+        let mut meter = EnumMeter { native: budget };
         self.read_member_inner(package, node, &mut meter).map_err(|error| meter.public_error(error))
     }
 
@@ -501,7 +473,7 @@ impl<'a> SelectedModelEnums<'a> {
         self.check_read(package, node, meter)?;
         self.members
             .get(node)
-            .ok_or_else(|| meter.refusal(SelectedModelEnumErrorCode::UnavailableWitness, node, 0))
+            .ok_or_else(|| meter.refusal(SelectedModelEnumErrorCode::UnavailableWitness, node))
     }
 
     /// Join one FSL-issued shape to the already admitted declaration and case identities.
@@ -510,8 +482,9 @@ impl<'a> SelectedModelEnums<'a> {
         package: &CheckedPackageV2,
         row: &SelectedModelEnumShapeRow,
         budget: &mut NativeJoinBudget,
-    ) -> Result<u64, SelectedModelEnumError> {
-        let mut meter = EnumMeter { native: budget, consumed: 0 };
+    ) -> Result<(), SelectedModelEnumError> {
+        budget.begin();
+        let mut meter = EnumMeter { native: budget };
         self.read_shape_inner(package, row, &mut meter).map_err(|error| meter.public_error(error))
     }
     fn read_shape_inner(
@@ -519,12 +492,12 @@ impl<'a> SelectedModelEnums<'a> {
         package: &CheckedPackageV2,
         row: &SelectedModelEnumShapeRow,
         meter: &mut EnumMeter<'_>,
-    ) -> Result<u64, RuntimeEnumError> {
+    ) -> Result<(), RuntimeEnumError> {
         let node = &row.structural_node;
         meter.text(&row.selected_document)?;
         meter.text(&row.original_identity)?;
         let declaration = self.read_declaration_inner(package, node, meter)?;
-        meter.charge(node)?;
+        meter.visit(node)?;
         if declaration.node_key != row.node_key
             || declaration.selected_document != row.selected_document
             || declaration.original_identity != row.original_identity
@@ -532,7 +505,6 @@ impl<'a> SelectedModelEnums<'a> {
             return Err(meter.refusal(
                 SelectedModelEnumErrorCode::MismatchedWitness,
                 node,
-                meter.consumed,
             ));
         }
         for variant in row.shape.variants() {
@@ -542,7 +514,6 @@ impl<'a> SelectedModelEnums<'a> {
             return Err(meter.refusal(
                 SelectedModelEnumErrorCode::MismatchedWitness,
                 node,
-                meter.consumed,
             ));
         }
         let selected = package
@@ -559,15 +530,13 @@ impl<'a> SelectedModelEnums<'a> {
             return Err(meter.refusal(
                 SelectedModelEnumErrorCode::UnavailableWitness,
                 node,
-                meter.consumed,
             ));
         };
-        meter.charge(node)?;
+        meter.visit(node)?;
         if declared_cases.len() != row.cases.len() {
             return Err(meter.refusal(
                 SelectedModelEnumErrorCode::MismatchedWitness,
                 node,
-                meter.consumed,
             ));
         }
         let mut cases = storage::LeasedVec::with_capacity(meter.native.storage(), 0)?;
@@ -579,7 +548,7 @@ impl<'a> SelectedModelEnums<'a> {
             .enumerate()
         {
             meter.row(index, "model_enum_shape_case");
-            meter.charge(&case.structural_node)?;
+            meter.visit(&case.structural_node)?;
             meter.text(&case.member_original_identity)?;
             meter.text(case.variant.case())?;
             let member = self.read_member_inner(package, &case.structural_node, meter)?;
@@ -605,14 +574,13 @@ impl<'a> SelectedModelEnums<'a> {
                 return Err(meter.refusal(
                     SelectedModelEnumErrorCode::MismatchedWitness,
                     &case.structural_node,
-                    meter.consumed,
                 ));
             }
         }
         let mut member_count = 0;
         for (index, member) in self.members.values().enumerate() {
             meter.row(index, "model_enum_shape_member_count");
-            meter.charge(&member.structural_node)?;
+            meter.visit(&member.structural_node)?;
             meter.inspect(&member.declaration_node)?;
             if member.declaration_node == *node {
                 member_count += 1;
@@ -622,10 +590,9 @@ impl<'a> SelectedModelEnums<'a> {
             return Err(meter.refusal(
                 SelectedModelEnumErrorCode::MismatchedWitness,
                 node,
-                meter.consumed,
             ));
         }
-        Ok(meter.consumed)
+        Ok(())
     }
 
     fn check_read(
@@ -636,10 +603,10 @@ impl<'a> SelectedModelEnums<'a> {
     ) -> Result<(), RuntimeEnumError> {
         meter.inspect(node)?;
         if !std::ptr::eq(self.package, package) {
-            return Err(meter.refusal(SelectedModelEnumErrorCode::ForeignPackage, node, 0));
+            return Err(meter.refusal(SelectedModelEnumErrorCode::ForeignPackage, node));
         }
         if self.package.node(node).is_none() {
-            return Err(meter.refusal(SelectedModelEnumErrorCode::UnknownNode, node, 0));
+            return Err(meter.refusal(SelectedModelEnumErrorCode::UnknownNode, node));
         }
         Ok(())
     }
@@ -651,24 +618,20 @@ pub(super) fn join_shapes_runtime<'a>(
     required: impl IntoIterator<Item = &'a CheckedNodeId>,
     budget: &mut NativeJoinBudget,
 ) -> Result<storage::LeasedVec<SelectedModelEnumShapeRow>, RuntimeEnumError> {
-    let mut meter = EnumMeter {
-        native: budget,
-        consumed: 0,
-    };
+    let mut meter = EnumMeter { native: budget };
     let enums = SelectedModelEnums::from_stage_rows_inner(package, rows.declarations.iter().map(storage::RowClaim::Borrowed), rows.members.iter().map(storage::RowClaim::Borrowed), &mut meter)?;
     let mut selected = storage::LeasedVec::with_capacity(meter.native.storage(), 0)?;
     for (index, row) in rows.shapes.iter().enumerate() {
         meter.row(index, "model_enum_shape_join");
-        meter.charge(&row.structural_node)?;
+        meter.visit(&row.structural_node)?;
         for previous in &selected {
             let previous: &SelectedModelEnumShapeRow = previous;
-            meter.charge(&previous.structural_node)?;
+            meter.visit(&previous.structural_node)?;
             if previous.structural_node == row.structural_node || previous.node_key == row.node_key
             {
                 return Err(meter.refusal(
                     SelectedModelEnumErrorCode::ConflictingWitness,
                     &row.structural_node,
-                    meter.consumed,
                 ));
             }
         }
@@ -688,20 +651,19 @@ pub(super) fn join_shapes_runtime<'a>(
     }
     for (index, id) in required.into_iter().enumerate() {
         meter.row(index, "model_enum_required_shape");
-        meter.charge(id)?;
+        meter.visit(id)?;
         if is_enum_runtime(package, id, &mut meter)? != Some(true) {
             continue;
         }
         let mut found = false;
         for row in &selected {
-            meter.charge(&row.structural_node)?;
+            meter.visit(&row.structural_node)?;
             found |= &row.structural_node == id;
         }
         if !found {
             return Err(meter.refusal(
                 SelectedModelEnumErrorCode::UnavailableWitness,
                 id,
-                meter.consumed,
             ));
         }
     }
@@ -729,7 +691,7 @@ fn is_enum_runtime(
     };
     let mut is_enum = true;
     for case in cases.values() {
-        meter.charge(node)?;
+        meter.visit(node)?;
         is_enum &= case.payload.is_none();
     }
     Ok(Some(is_enum))

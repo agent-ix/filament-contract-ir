@@ -331,11 +331,11 @@ fn protocol_requirement_occurrences_keep_the_first_unpaid_carrier_visit() {
     ));
     let event = FIRST_WORK.take().expect("work spent on the first row");
     let mut short =
-        NativeJoinBudget::new(event.consumed_before, u64::MAX).with_read_storage_limit(u64::MAX);
+        NativeJoinBudget::new(event.consumed_before, u64::MAX);
     let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(stop) = read(&mut short) else {
         panic!("reader must stop at the unaffordable row");
     };
-    assert_eq!(short.first_unpaid_locus(), event.locus);
+    assert_eq!(short.denial_locus(), event.locus);
     assert_eq!(stop.denied.amount, event.amount);
     assert_eq!(
         stop.path.as_ref().unwrap().as_str(),

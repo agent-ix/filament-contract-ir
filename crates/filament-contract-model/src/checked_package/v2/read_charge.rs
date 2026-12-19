@@ -7,7 +7,7 @@
 
 use super::budgeted_read::denial;
 use super::native_join_budget::{
-    NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
+    NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource,
     PackageReadStage,
 };
 use crate::checked_package::common::ValidationFailure;
@@ -67,8 +67,8 @@ pub(in crate::checked_package) trait ReadStorage {
     /// Check a borrowed path spelling against the caller's value limits.
     fn node_id_text(&mut self, _text: &str) -> Result<(), Denied> { Ok(()) }
 
-    /// The read-storage bytes admitted so far, including temporary blocks.
-    fn read_storage_consumed(&self) -> u64;
+    /// Live bytes the read holds, including temporary blocks.
+    fn live_read_bytes(&self) -> u64;
 
     /// Admits `bytes` of heap about to be requested at `site`, or refuses.
     fn reserve(&mut self, bytes: u128, site: Site) -> Result<(), Denied>;
@@ -84,17 +84,6 @@ pub(in crate::checked_package) trait ReadStorage {
         site: Site,
         at: &mut dyn FnMut() -> JsonPointer,
     ) -> Result<(), ValidationFailure>;
-
-    /// Pays an owned outcome before construction. Unmetered sinks need only
-    /// reserve; actual native budgets also retain its paid/pending identity.
-    fn reserve_diagnostic(
-        &mut self,
-        bytes: u128,
-        site: Site,
-        _pending: super::CheckedPackagePendingOutcome,
-    ) -> Result<(), Denied> {
-        self.reserve(bytes, site)
-    }
 
     /// The stop that ends the read after this sink refused a request.
     fn denial(&self) -> ValidationFailure;
@@ -132,8 +121,8 @@ impl ReadStorage for NativeJoinBudget {
     }
 
     #[implements("FSpec-FR-330-AC-17")]
-    fn read_storage_consumed(&self) -> u64 {
-        NativeJoinBudget::read_storage_consumed(self)
+    fn live_read_bytes(&self) -> u64 {
+        self.read_allocation_mark()
     }
 
     fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
@@ -142,7 +131,7 @@ impl ReadStorage for NativeJoinBudget {
 
     fn reserve(&mut self, bytes: u128, site: Site) -> Result<(), Denied> {
         self.set_active_locus(Some(site.locus()));
-        if self.charge_read_storage(bytes) {
+        if self.reserve_read(bytes) {
             Ok(())
         } else {
             Err(Denied)
@@ -162,34 +151,12 @@ impl ReadStorage for NativeJoinBudget {
         self.bounds().poll().map_err(ValidationFailure::Stopped)?;
         let previous = self.active_locus();
         self.set_active_locus(Some(site.locus()));
-        let admitted = self.charge(NativeJoinChargeKind::Work, u128::from(work));
+        let admitted = self.visit(u128::from(work));
         self.set_active_locus(previous);
         if admitted {
             Ok(())
         } else {
-            Err(ValidationFailure::Budget(super::BudgetStop {
-                resource: super::PackageReadResource::Work,
-                amount: u128::from(work),
-                path: Some(at()),
-            }))
-        }
-    }
-
-    fn reserve_diagnostic(
-        &mut self,
-        bytes: u128,
-        site: Site,
-        pending: super::CheckedPackagePendingOutcome,
-    ) -> Result<(), Denied> {
-        match self.reserve(bytes, site.form("diagnostic")) {
-            Ok(()) => {
-                self.set_paid(pending);
-                Ok(())
-            }
-            Err(stop) => {
-                self.set_pending(Some(pending));
-                Err(stop)
-            }
+            Err(visit_denial(self, at()))
         }
     }
 
@@ -198,9 +165,8 @@ impl ReadStorage for NativeJoinBudget {
     }
 }
 
-/// Pays a bare term refusal's complete payload before building its pointer,
-/// boxed record or single location. The caller's sink retains the final
-/// pending/paid outcome through the existing diagnostic reservation contract.
+/// Reserves a bare term refusal's complete payload before building its
+/// pointer, boxed record or single location.
 pub(in crate::checked_package) fn refuse_at(
     sink: &mut dyn ReadStorage,
     site: Site,
@@ -212,24 +178,31 @@ pub(in crate::checked_package) fn refuse_at(
     let bytes = (std::mem::size_of::<CheckedPackageRefusal>() as u128)
         .saturating_add(std::mem::size_of::<CheckedPackageRefusalLocation>() as u128)
         .saturating_add(at.pointer_len() as u128);
-    match sink.reserve_diagnostic(
-        bytes,
-        site,
-        super::CheckedPackagePendingOutcome::Refused(code),
-    ) {
+    match sink.reserve(bytes, site.form("diagnostic")) {
         Ok(()) => ValidationFailure::refused(code, at.build()),
         Err(_) => sink.denial(),
     }
 }
 
-/// Charges `bytes` of read storage at `site`.
+/// The visit limit's `incomplete` at the value `at`.
+pub(super) fn visit_denial(budget: &NativeJoinBudget, at: JsonPointer) -> ValidationFailure {
+    match denial(budget) {
+        ValidationFailure::Incomplete(mut incomplete) => {
+            incomplete.path = Some(at);
+            ValidationFailure::Incomplete(incomplete)
+        }
+        other => other,
+    }
+}
+
+/// Reserves `bytes` of the read's live storage at `site`.
 pub(super) fn charge(
     budget: &mut NativeJoinBudget,
     site: Site,
     bytes: u128,
 ) -> Result<(), ValidationFailure> {
     budget.set_active_locus(Some(site.locus()));
-    if budget.charge_read_storage(bytes) {
+    if budget.reserve_read(bytes) {
         Ok(())
     } else {
         Err(denial(budget))
@@ -450,14 +423,6 @@ pub(super) trait ChargeAt {
 
     fn release(&self, bytes: u64);
 
-    /// Pays an owned outcome through the same caller-owned diagnostic sink.
-    fn reserve_diagnostic(
-        &self,
-        site: Site,
-        bytes: u128,
-        pending: super::CheckedPackagePendingOutcome,
-    ) -> Result<(), Denied>;
-
     /// The stop that ends the read after a refused charge.
     fn denial(&self) -> ValidationFailure;
 }
@@ -469,17 +434,6 @@ impl ChargeAt for Meter<'_> {
 
     fn release(&self, bytes: u64) {
         self.budget.borrow_mut().release_read_allocation(bytes);
-    }
-
-    fn reserve_diagnostic(
-        &self,
-        site: Site,
-        bytes: u128,
-        pending: super::CheckedPackagePendingOutcome,
-    ) -> Result<(), Denied> {
-        self.budget
-            .borrow_mut()
-            .reserve_diagnostic(bytes, site, pending)
     }
 
     fn denial(&self) -> ValidationFailure {
@@ -519,17 +473,6 @@ impl ChargeAt for SinkCell<'_> {
         self.sink.borrow_mut().release(bytes);
     }
 
-    fn reserve_diagnostic(
-        &self,
-        site: Site,
-        bytes: u128,
-        pending: super::CheckedPackagePendingOutcome,
-    ) -> Result<(), Denied> {
-        self.sink
-            .borrow_mut()
-            .reserve_diagnostic(bytes, site, pending)
-    }
-
     fn denial(&self) -> ValidationFailure {
         self.sink.borrow().denial()
     }
@@ -546,13 +489,11 @@ pub(super) struct WalkReservation<'m> {
 
 impl filament_walk::Reservation for WalkReservation<'_> {
     fn reserve(&mut self, bytes: usize) -> Result<(), filament_walk::Denied> {
-        super::observe_allocation_class("walker_growth", || {
-            self.meter
-                .charge(self.check.form("walk"), bytes as u128)
-                .map_err(|_| filament_walk::Denied)?;
-            self.scratch_bytes = self.scratch_bytes.saturating_add(bytes as u64);
-            Ok(())
-        })
+        self.meter
+            .charge(self.check.form("walk"), bytes as u128)
+            .map_err(|_| filament_walk::Denied)?;
+        self.scratch_bytes = self.scratch_bytes.saturating_add(bytes as u64);
+        Ok(())
     }
 }
 
@@ -614,7 +555,7 @@ mod term_fault_storage_tests {
 
     #[trace("TC-472", "FR-038-AC-510", "FR-038-AC-511")]
     #[test]
-    fn bare_term_diagnostic_retains_paid_and_pending_codes() {
+    fn a_bare_term_diagnostic_reserves_its_bytes_or_stops() {
         let steps = [
             Step::Key("semantic_graph"),
             Step::Key("nodes"),
@@ -623,42 +564,34 @@ mod term_fault_storage_tests {
         ];
         let at = Trail::Base(&steps);
         for code in [Code::InvalidSemanticGraph, Code::MalformedWire] {
-            let run = |budget: &mut NativeJoinBudget| {
-                let mut outcome = None;
-                let allocated = allocation_counter::measure(|| {
-                    outcome = Some(refuse_at(
-                        budget,
-                        Site::new(PackageReadStage::Graph, 0, "scalar_type"),
-                        code,
-                        &at,
-                    ))
-                })
-                .bytes_total;
-                (outcome.unwrap(), allocated)
+            let run = |bound: u64| {
+                let mut budget = NativeJoinBudget::new(u64::MAX, bound);
+                budget.begin_read_storage();
+                let result = refuse_at(
+                    &mut budget,
+                    Site::new(PackageReadStage::Graph, 0, "scalar_type"),
+                    code,
+                    &at,
+                );
+                let held = budget.read_allocation_mark();
+                (result, held, budget)
             };
-            let mut ample = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
-            let (result, allocated) = run(&mut ample);
-            assert!(matches!(result,ValidationFailure::Refused(ref refusal) if refusal.code==code));
-            let required = ample.read_storage_consumed();
-            assert_eq!(allocated, required);
-            assert_eq!(
-                ample.take_paid(),
-                Some(super::super::CheckedPackagePendingOutcome::Refused(code))
-            );
-            for limit in [0, required - 1] {
-                let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-                let (result, allocated) = run(&mut short);
-                assert!(matches!(result, ValidationFailure::Budget(_)));
-                assert_eq!(allocated, 0);
-                assert_eq!(short.read_storage_consumed(), 0);
-                assert_eq!(
-                    short.first_unpaid_read_storage(),
-                    Some(u128::from(required))
-                );
-                assert_eq!(
-                    short.take_pending(),
-                    Some(super::super::CheckedPackagePendingOutcome::Refused(code))
-                );
+            let (result, required, ample) = run(u64::MAX);
+            assert!(matches!(result, ValidationFailure::Refused(ref refusal) if refusal.code == code));
+            assert!(required > 0);
+            assert_eq!(ample.storage().live(), required);
+            drop(ample);
+            for bound in [0, required - 1] {
+                let (result, held, short) = run(bound);
+                assert_eq!(held, 0);
+                assert_eq!(short.storage().live(), 0);
+                assert!(matches!(
+                    short.read_stop(),
+                    Some(filament_exact::Stop::Physical(
+                        filament_exact::PhysicalStop::WorkspaceLimit { .. }
+                    ))
+                ));
+                assert!(!matches!(result, ValidationFailure::Refused(_)));
             }
         }
     }

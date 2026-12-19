@@ -739,8 +739,8 @@ fn funded_body_cursor_keeps_original_prefix_exact_limits_and_repeated_deep_visit
             panic!("original native denial required");
         };
         assert_eq!(denied.kind, kind);
-        assert_eq!(short.first_unpaid(), Some(denied));
-        assert_eq!(short.first_unpaid_locus(), Some(locus));
+        assert_eq!(short.visit_denial(), Some(denied));
+        assert_eq!(short.denial_locus(), Some(locus));
         assert_eq!(short.consumed(), prefix);
         assert_eq!(
             bound,
@@ -766,7 +766,7 @@ fn funded_body_cursor_keeps_original_prefix_exact_limits_and_repeated_deep_visit
             .body_locations_with_native_budget(&function, &mut measured, &cancel)
             .unwrap(),
     );
-    assert!(measured.consumed().work > before.work);
+    assert!(measured.visits() > before.work);
     assert!(measured.consumed().storage > before.storage);
     assert_eq!(
         funded_native_run(&package, &function, &mut measured, &cancel).unwrap(),
@@ -845,7 +845,7 @@ fn funded_body_cursor_pays_wide_owned_text_and_preserves_original_caller_error_a
     assert!(cursor.next_location().unwrap().is_none());
     drop(cursor);
     assert_eq!(paid, original.consumed());
-    assert_eq!(original.first_unpaid(), None);
+    assert_eq!(original.visit_denial(), None);
 
     let cancel = filament_exact::Cancel::new();
     cancel.cancel(filament_exact::CancelCause::Deadline);
@@ -869,7 +869,7 @@ fn funded_body_cursor_pays_wide_owned_text_and_preserves_original_caller_error_a
     assert_eq!(paid, original.consumed());
     assert_eq!(paid.work, 7);
     assert_eq!(
-        original.first_unpaid(),
+        original.visit_denial(),
         None,
         "cancellation is not a fabricated native denial"
     );

@@ -803,8 +803,8 @@ fn probe(prepared: &Prepared, work: u64, storage: u64) -> Probe {
         result,
         events,
         consumed: consumed(&budget),
-        denied: budget.first_unpaid().map(|d| (d.kind, d.amount)),
-        locus: budget.first_unpaid_locus(),
+        denied: budget.visit_denial().map(|d| (d.kind, d.amount)),
+        locus: budget.denial_locus(),
     }
 }
 
@@ -1081,10 +1081,10 @@ fn budget_case_b03_cumulative_consumption_across_two_joins_on_one_budget() {
     assert_eq!(error.code.as_str(), "exhausted_work");
     let last = last_positive(&two_run.events, Work, |_| true).unwrap();
     assert_eq!(
-        short.first_unpaid().map(|d| d.amount),
+        short.visit_denial().map(|d| d.amount),
         Some(two_run.events[last].amount)
     );
-    assert_eq!(short.first_unpaid_locus(), two_run.events[last].locus);
+    assert_eq!(short.denial_locus(), two_run.events[last].locus);
     assert_eq!(
         consumed(&short).0,
         one.0 + admitted_work_and_storage(&two_run.events, last).0,

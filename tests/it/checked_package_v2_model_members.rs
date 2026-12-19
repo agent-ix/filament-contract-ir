@@ -4728,8 +4728,7 @@ fn a_denied_relationship_destination_read_is_refused_not_a_double_borrow() {
         .expect("the navigate application");
     let bytes = canonical(&wire);
     let read = |limit: u64| {
-        let mut budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, 0)
-            .with_read_storage_limit(limit);
+        let mut budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, limit);
         let result = CheckedPackageV2::read_with_budget(
             &bytes,
             CheckedPackageReadLimits {
@@ -4749,7 +4748,7 @@ fn a_denied_relationship_destination_read_is_refused_not_a_double_borrow() {
         read(u64::MAX).0,
         filament_contract_model::CheckedPackageV2BudgetedReadResult::Admitted(_)
     ));
-    let stage_of = |limit: u64| match read(limit).1.first_unpaid_locus().map(|locus| locus.source) {
+    let stage_of = |limit: u64| match read(limit).1.denial_locus().map(|locus| locus.source) {
         Some(filament_contract_model::NativeJoinLocusSource::PackageRead(stage, index)) => {
             Some((stage, index))
         }
@@ -4829,7 +4828,7 @@ fn a_denied_relationship_destination_read_is_refused_not_a_double_borrow() {
             "limit {limit} preserves the original denied read-storage request"
         );
         let first_unpaid_locus = budget
-            .first_unpaid_locus()
+            .denial_locus()
             .expect("a typed read-storage denial retains its first unpaid locus");
         assert_eq!(
             Some(first_unpaid_locus.source),

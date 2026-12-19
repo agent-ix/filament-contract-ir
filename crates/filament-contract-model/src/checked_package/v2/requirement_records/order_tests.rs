@@ -463,7 +463,7 @@ fn record_sort_on_an_unranked_graph_stops_typed_wherever_the_budget_runs_out() {
     let input = scrambled(&(0..keys.len()).collect::<Vec<_>>());
 
     let sort = |limit: u64| {
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+        let mut budget = NativeJoinBudget::new(u64::MAX, limit);
         let mut records = input.clone();
         let result = {
             let mut meter = WorkMeter::over(&mut budget);

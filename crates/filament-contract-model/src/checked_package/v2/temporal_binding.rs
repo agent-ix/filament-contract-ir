@@ -1225,7 +1225,7 @@ mod tests {
         let body = node_body(cases[0].clone(), "model-time");
         let bodies = OwnedBodies::of_values(&[body], vec![Vec::new()]);
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut outcome = None;
             let measured = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);
@@ -1311,7 +1311,7 @@ mod tests {
         let keys = [std::sync::Arc::new(id)];
         let kinds = [CheckedNodeKind::Protocol(ProtocolForm::Compensation)];
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);
@@ -1409,7 +1409,7 @@ mod tests {
                 .bytes_total;
                 (result.unwrap(), allocated)
             };
-            let mut ample = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+            let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
             let (expected, allocated) = run_refused(&mut ample);
             let Err(ValidationFailure::Refused(refusal)) = &expected else {
                 panic!("semantic fault {case}")
@@ -1432,21 +1432,21 @@ mod tests {
             assert_eq!(refusal.locus.as_ref(), located.then_some(expected_id));
             let required = ample.read_storage_consumed();
             assert_eq!(allocated, required, "case {case}");
-            let mut exact = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required);
+            let mut exact = NativeJoinBudget::new(u64::MAX, required);
             assert_eq!(run_refused(&mut exact), (expected.clone(), required));
             for limit in [0, required - 1] {
-                let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                let mut short = NativeJoinBudget::new(u64::MAX, limit);
                 let (result, allocated) = run_refused(&mut short);
                 assert!(matches!(result, Err(ValidationFailure::Budget(_))));
                 assert_eq!(allocated, short.read_storage_consumed());
                 assert!(short.first_unpaid_read_storage().is_some());
             }
             let mut repeated =
-                NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(2 * required);
+                NativeJoinBudget::new(u64::MAX, 2 * required);
             assert_eq!(run_refused(&mut repeated), (expected.clone(), required));
             assert_eq!(run_refused(&mut repeated), (expected, required));
             assert_eq!(repeated.read_storage_consumed(), 2 * required);
-            assert_eq!(repeated.consumed().work, 2 * ample.consumed().work);
+            assert_eq!(repeated.visits(), 2 * ample.visits());
         }
     }
 }
@@ -1666,7 +1666,7 @@ mod closed_record_storage_tests {
             let expected: ClockConfiguration = serde_json::from_slice(bytes).unwrap();
             let document=Arc::new(filament_canonical::read(bytes,u64::MAX).unwrap());
             let run=|limit| {
-                let mut budget=super::super::NativeJoinBudget::new(u64::MAX,0).with_read_storage_limit(limit);
+                let mut budget=super::super::NativeJoinBudget::new(u64::MAX, limit);
                 let mut result=None;
                 let allocated=allocation_counter::measure(||result=Some(decode_closed_document::<ClockConfiguration>(&document,&mut budget))).bytes_total;
                 (result.unwrap(),allocated,budget)
@@ -1929,7 +1929,7 @@ mod governing_control_tests {
                             (outcome.unwrap(), allocated)
                         };
                         let mut ample =
-                            NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+                            NativeJoinBudget::new(u64::MAX, u64::MAX);
                         let (outcome, allocated) = run(&mut ample);
                         assert_eq!(
                             allocated,
@@ -1983,10 +1983,10 @@ mod governing_control_tests {
                                 "{operator}/{free_identity}/{free_first}/{fault}"
                             );
                         }
-                        let work = ample.consumed().work;
+                        let work = ample.visits();
                         let storage = ample.read_storage_consumed();
                         let mut exact =
-                            NativeJoinBudget::new(work, 0).with_read_storage_limit(storage);
+                            NativeJoinBudget::new(work, storage);
                         let exact_outcome = run(&mut exact).0;
                         match (&outcome, &exact_outcome) {
                             (Ok(()), Ok(())) => {}
@@ -1999,14 +1999,14 @@ mod governing_control_tests {
                             ),
                         }
                         for mut short in [
-                            NativeJoinBudget::new(work - 1, 0).with_read_storage_limit(u64::MAX),
-                            NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(storage - 1),
+                            NativeJoinBudget::new(work - 1, u64::MAX),
+                            NativeJoinBudget::new(u64::MAX, storage - 1),
                         ] {
                             assert!(matches!(
                                 run(&mut short).0,
                                 Err(ValidationFailure::Budget(_) | ValidationFailure::Incomplete(_))
                             ));
-                            assert!(short.first_unpaid_locus().is_some());
+                            assert!(short.denial_locus().is_some());
                         }
                     }
                 }
@@ -2126,7 +2126,7 @@ mod governing_control_tests {
             control_profile(7, Some(&term), &lock, &id, &mut WorkMeter::new(paid)).unwrap(),
             expected
         );
-        let mut short = NativeJoinBudget::new(paid - 1, 0).with_read_storage_limit(u64::MAX);
+        let mut short = NativeJoinBudget::new(paid - 1, u64::MAX);
         let mut meter = WorkMeter::over(&mut short);
         meter.at_node(7, "compensation");
         let Err(ValidationFailure::Budget(stop)) =
@@ -2139,7 +2139,7 @@ mod governing_control_tests {
             stop.path.as_ref().unwrap().as_str(),
             "/semantic_graph/nodes/7/body/temporal_profile"
         );
-        assert!(short.first_unpaid_locus().is_some());
+        assert!(short.denial_locus().is_some());
     }
 
     #[test]
@@ -2170,18 +2170,18 @@ mod governing_control_tests {
                 .bytes_total;
                 (result.unwrap(), allocated)
             };
-            let mut ample = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+            let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
             let (expected, allocated) = run(&mut ample);
             assert!(matches!(expected, Err(ValidationFailure::Refused(_))));
             let paid = ample.read_storage_consumed();
             assert_eq!(allocated, paid);
-            let mut exact = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(paid);
+            let mut exact = NativeJoinBudget::new(u64::MAX, paid);
             assert_eq!(run(&mut exact), (expected, paid));
-            let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(paid - 1);
+            let mut short = NativeJoinBudget::new(u64::MAX, paid - 1);
             let (result, allocated) = run(&mut short);
             assert!(matches!(result, Err(ValidationFailure::Budget(_))));
             assert_eq!(allocated, short.read_storage_consumed());
-            assert!(short.first_unpaid_locus().is_some());
+            assert!(short.denial_locus().is_some());
         }
     }
 }
@@ -2234,8 +2234,8 @@ mod occurrence_work_storage_tests {
             };
             let mut admitted = NativeJoinBudget::new(1, 0);
             assert_eq!(run(&mut admitted), (Ok(()), 0));
-            assert_eq!(admitted.consumed().work, 1);
-            let mut ample = NativeJoinBudget::new(0, 0).with_read_storage_limit(u64::MAX);
+            assert_eq!(admitted.visits(), 1);
+            let mut ample = NativeJoinBudget::new(0, u64::MAX);
             let (expected, allocated) = run(&mut ample);
             let Err(ValidationFailure::Budget(stop)) = &expected else {
                 panic!("work denial")
@@ -2246,16 +2246,16 @@ mod occurrence_work_storage_tests {
             let required = ample.read_storage_consumed();
             assert_eq!(required, path.len() as u64);
             assert_eq!(allocated, required);
-            let locus = ample.first_unpaid_locus();
+            let locus = ample.denial_locus();
             assert!(locus.is_some());
             assert_eq!(
                 locus.unwrap().source,
                 super::super::NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 7)
             );
-            let mut exact = NativeJoinBudget::new(0, 0).with_read_storage_limit(required);
+            let mut exact = NativeJoinBudget::new(0, required);
             assert_eq!(run(&mut exact), (expected.clone(), required));
             for limit in [0, required - 1] {
-                let mut short = NativeJoinBudget::new(0, 0).with_read_storage_limit(limit);
+                let mut short = NativeJoinBudget::new(0, limit);
                 let (result, allocated) = run(&mut short);
                 let Err(ValidationFailure::Budget(stop)) = result else {
                     panic!("work denial")
@@ -2263,15 +2263,15 @@ mod occurrence_work_storage_tests {
                 assert_eq!(stop.path, None);
                 assert_eq!(allocated, 0);
                 assert_eq!(short.read_storage_consumed(), 0);
-                assert_eq!(short.first_unpaid_locus(), locus);
-                assert_eq!(short.consumed().work, ample.consumed().work);
+                assert_eq!(short.denial_locus(), locus);
+                assert_eq!(short.visits(), ample.visits());
             }
-            let mut repeated = NativeJoinBudget::new(0, 0).with_read_storage_limit(2 * required);
+            let mut repeated = NativeJoinBudget::new(0, 2 * required);
             assert_eq!(run(&mut repeated), (expected.clone(), required));
             assert_eq!(run(&mut repeated), (expected, required));
             assert_eq!(repeated.read_storage_consumed(), 2 * required);
-            assert_eq!(repeated.first_unpaid_locus(), locus);
-            assert_eq!(repeated.consumed().work, ample.consumed().work);
+            assert_eq!(repeated.denial_locus(), locus);
+            assert_eq!(repeated.visits(), ample.visits());
         }
     }
 }

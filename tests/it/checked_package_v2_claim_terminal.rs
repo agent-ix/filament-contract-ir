@@ -1827,7 +1827,7 @@ fn terminal_self_population_scan_obeys_work_limit() {
             Some(population_path.as_str())
         );
 
-        let mut budget = NativeJoinBudget::new(work, u64::MAX).with_read_storage_limit(u64::MAX);
+        let mut budget = NativeJoinBudget::new(work, u64::MAX);
         let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(denied) =
             CheckedPackageV2::read_with_budget(
                 &canonical(&wrong_self),
@@ -1843,7 +1843,7 @@ fn terminal_self_population_scan_obeys_work_limit() {
         assert_eq!(denied.limit, work);
         assert_eq!(denied.consumed, work + 1);
         assert_eq!(denied.path, incomplete.path);
-        assert_eq!(budget.consumed().work, work);
+        assert_eq!(budget.visits(), work);
     }
 }
 

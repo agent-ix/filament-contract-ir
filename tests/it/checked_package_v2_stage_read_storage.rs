@@ -55,7 +55,7 @@ fn reader(wire: &Value) -> impl Fn(&mut NativeJoinBudget) -> CheckedPackageV2Bud
 }
 
 fn read_at(read: Reader<'_>, limit: u64) -> (CheckedPackageV2BudgetedReadResult, NativeJoinBudget) {
-    let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+    let mut budget = NativeJoinBudget::new(u64::MAX, limit);
     let result = read(&mut budget);
     (result, budget)
 }
@@ -66,7 +66,7 @@ fn denial_at(read: Reader<'_>, limit: u64) -> Option<Request> {
     if matches!(result, CheckedPackageV2BudgetedReadResult::Admitted(_)) {
         return None;
     }
-    let locus = budget.first_unpaid_locus().expect("a denial has a locus");
+    let locus = budget.denial_locus().expect("a denial has a locus");
     let NativeJoinLocusSource::PackageRead(stage, index) = locus.source else {
         panic!("a read denial is at a package read locus: {locus:?}");
     };
@@ -341,7 +341,7 @@ fn assert_one_byte_short_at_input(
 ) {
     let amount = u64::try_from(request.amount).expect("read-storage request fits u64");
     let limit = request.before + amount - 1;
-    let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+    let mut budget = NativeJoinBudget::new(u64::MAX, limit);
     let result = CheckedPackageV2::read_with_budget(
         bytes,
         CheckedPackageReadLimits::bounded(),
@@ -354,7 +354,7 @@ fn assert_one_byte_short_at_input(
     ));
     assert_eq!(
         budget
-            .first_unpaid_locus()
+            .denial_locus()
             .map(|locus| (locus.source, locus.form)),
         Some((
             NativeJoinLocusSource::PackageRead(request.stage, request.index),
@@ -375,7 +375,7 @@ fn assert_exact_allowance_admits(
 ) {
     let amount = u64::try_from(request.amount).expect("read-storage request fits u64");
     let limit = request.before + amount;
-    let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+    let mut budget = NativeJoinBudget::new(u64::MAX, limit);
     let result = CheckedPackageV2::read_with_budget(
         bytes,
         CheckedPackageReadLimits::bounded(),
@@ -510,8 +510,7 @@ fn second_selected_model_work_is_charged_before_its_document_is_read() {
     // One unit for each started 1024 bytes of the 512 KiB document.
     assert_eq!(work.amount, 512);
     let allowance = u64::try_from(work.amount).unwrap() - 1;
-    let mut budget = NativeJoinBudget::new(work.consumed_before + allowance, 0)
-        .with_read_storage_limit(u64::MAX);
+    let mut budget = NativeJoinBudget::new(work.consumed_before + allowance, u64::MAX);
     let (result, denied) = observed_read(&input.bytes, &input.evidence, &mut budget);
     assert!(!matches!(
         result,
@@ -604,7 +603,7 @@ fn retained_dependency_and_package_allocations_are_denied_before_admission() {
         short,
         CheckedPackageV2BudgetedReadResult::Admitted(_)
     ));
-    let locus = budget.first_unpaid_locus().expect("a denial has a locus");
+    let locus = budget.denial_locus().expect("a denial has a locus");
     assert_eq!(
         (locus.source, locus.form),
         (
@@ -661,7 +660,7 @@ fn canonical_re_encode_denials_are_budget_stops_never_noncanonical_wire() {
             };
             assert_eq!(denied.resource, PackageReadResource::ReadStorage);
             assert_eq!(denied.amount, request.amount, "limit {limit}");
-            let locus = budget.first_unpaid_locus().expect("a denial has a locus");
+            let locus = budget.denial_locus().expect("a denial has a locus");
             assert_eq!(
                 (locus.source, locus.form),
                 (
@@ -776,7 +775,7 @@ fn exact_work(wire: &Value) -> u64 {
     let (mut low, mut high) = (0_u64, u64::MAX / 2);
     while low + 1 < high {
         let middle = low + (high - low) / 2;
-        let mut budget = NativeJoinBudget::new(middle, 0).with_read_storage_limit(u64::MAX);
+        let mut budget = NativeJoinBudget::new(middle, u64::MAX);
         match read(&mut budget) {
             CheckedPackageV2BudgetedReadResult::Admitted(_) => high = middle,
             _ => low = middle,
@@ -843,19 +842,19 @@ fn stage_refusal_diagnostic_is_charged_and_exhausts_when_denied() {
     let mut wire = v2_all_families();
     wire["source_map"][3]["regions"] = json!([]);
     let read = reader(&wire);
-    let mut unlimited = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+    let mut unlimited = NativeJoinBudget::new(u64::MAX, u64::MAX);
     let CheckedPackageV2BudgetedReadResult::Refused(refusal) = read(&mut unlimited) else {
         panic!("an entry without regions refuses");
     };
     assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidSourceMap);
     let total = unlimited.read_storage_consumed();
 
-    let mut exact = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(total);
+    let mut exact = NativeJoinBudget::new(u64::MAX, total);
     assert!(matches!(
         read(&mut exact),
         CheckedPackageV2BudgetedReadResult::Refused(_)
     ));
-    let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(total - 1);
+    let mut short = NativeJoinBudget::new(u64::MAX, total - 1);
     let CheckedPackageV2BudgetedReadResult::Exhausted(exhausted) = read(&mut short) else {
         panic!("a refusal diagnostic one byte short is exhausted");
     };
@@ -890,7 +889,7 @@ fn unresolved_detail_target_refusal_is_charged_at_the_diagnostic_entry() {
         "loci": [{"source": source, "start": 0, "end": 1}]
     }]);
     let read = reader(&wire);
-    let mut unlimited = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+    let mut unlimited = NativeJoinBudget::new(u64::MAX, u64::MAX);
     let CheckedPackageV2BudgetedReadResult::Refused(refusal) = read(&mut unlimited) else {
         panic!("an unresolved detail target refuses");
     };
@@ -908,12 +907,12 @@ fn unresolved_detail_target_refusal_is_charged_at_the_diagnostic_entry() {
     );
     let total = unlimited.read_storage_consumed();
 
-    let mut exact = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(total);
+    let mut exact = NativeJoinBudget::new(u64::MAX, total);
     assert!(matches!(
         read(&mut exact),
         CheckedPackageV2BudgetedReadResult::Refused(_)
     ));
-    let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(total - 1);
+    let mut short = NativeJoinBudget::new(u64::MAX, total - 1);
     let CheckedPackageV2BudgetedReadResult::Exhausted(exhausted) = read(&mut short) else {
         panic!("a refusal diagnostic one byte short is exhausted");
     };

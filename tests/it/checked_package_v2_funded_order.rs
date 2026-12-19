@@ -285,7 +285,7 @@ fn empty_order_and_original_native_cancel_do_not_publish_partial_indexes() {
         ))
     ));
     assert!(!published);
-    assert_eq!(original.consumed().work, 0);
+    assert_eq!(original.visits(), 0);
     assert_eq!(original.consumed().storage, 0);
 }
 
@@ -341,7 +341,7 @@ fn empty_rank_query_charges_exhaustion_and_retains_an_earlier_original_denial() 
             &mut original,
             at(),
             |index, budget| {
-                let remaining = 100 - budget.consumed().work;
+                let remaining = 100 - budget.visits();
                 budget
                     .charge(CheckedTraversalCharge::Work {
                         units: u128::from(remaining),

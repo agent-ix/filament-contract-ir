@@ -3596,7 +3596,7 @@ mod tests {
         assert!(joined_with_slashes(&[], ""));
         let (a, b, c) = (id("p", "a"), id("p", "b"), id("q", "a"));
         let run = |limit: u64, expected: &[&CheckedNodeId], actual: &[CheckedNodeId]| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut meter = WorkMeter::over(&mut budget);
             let same = same_ids(expected.iter().copied(), expected.len(), actual, &mut meter).ok();
             (same, budget.read_storage_consumed())
@@ -3608,12 +3608,12 @@ mod tests {
             (&[&a], vec![a.clone(), a.clone()]),
             (&[], vec![]),
         ];
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let mut meter = WorkMeter::over(&mut budget);
         assert_eq!(meter.clone_id(&a).ok(), Some(a.clone()));
         let spent = budget.read_storage_consumed();
         assert!(spent > 0, "a cloned id is charged");
-        let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(spent - 1);
+        let mut short = NativeJoinBudget::new(u64::MAX, spent - 1);
         assert!(WorkMeter::over(&mut short).clone_id(&a).is_err());
         for (expected, actual) in &cases {
             let mut left: Vec<_> = expected.to_vec();
@@ -3662,7 +3662,7 @@ mod tests {
         let second = unit("s", Some(&root.node_id), ("3", "3"));
         let wrong = unit("s", Some(&root.node_id), ("2", "1"));
         let measure = |nodes: &[CheckedSemanticNodeV2], limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let bodies =
                 super::super::graph_storage::OwnedBodies::of(nodes).expect("canonical bodies");
             let mut found = None;
@@ -4186,7 +4186,7 @@ mod tests {
         let at = || JsonPointer::root().key("body");
         let node_at = || JsonPointer::root();
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut read = Vec::with_capacity(handles.len());
             let measured = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);
@@ -4209,7 +4209,7 @@ mod tests {
                 complete.then_some(read.len()),
                 measured.bytes_total,
                 budget.read_storage_consumed(),
-                budget.first_unpaid_locus(),
+                budget.denial_locus(),
             )
         };
         let (read, allocated, charged, _) = run(u64::MAX);

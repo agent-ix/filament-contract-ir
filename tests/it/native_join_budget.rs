@@ -45,9 +45,9 @@ fn public_call_sites_share_finite_accounting_and_first_denial() {
             storage: 0
         }
     );
-    assert_eq!((exact.work_limit(), exact.storage_limit()), (8, 0));
+    assert_eq!((exact.visit_limit(), exact.storage_limit()), (8, 0));
     exact.resume();
-    assert_eq!(exact.consumed().work, 8);
+    assert_eq!(exact.visits(), 8);
     assert_eq!(
         charge_selection(&mut exact),
         Err(NativeJoinDeniedCharge {
@@ -55,9 +55,9 @@ fn public_call_sites_share_finite_accounting_and_first_denial() {
             amount: 3,
         })
     );
-    assert_eq!(exact.consumed().work, 8);
+    assert_eq!(exact.visits(), 8);
     assert_eq!(
-        exact.first_unpaid_locus(),
+        exact.denial_locus(),
         Some(NativeJoinLocus {
             source: NativeJoinLocusSource::Package,
             form: "driver selection",
@@ -82,14 +82,14 @@ fn public_call_sites_share_finite_accounting_and_first_denial() {
         }
     );
     assert_eq!(
-        one_below.first_unpaid_locus(),
+        one_below.denial_locus(),
         Some(NativeJoinLocus {
             source: NativeJoinLocusSource::TupleRow(2),
             form: "adapter row",
         })
     );
     assert_eq!(one_below.last_success_delta(), None);
-    assert_eq!((one_below.work_limit(), one_below.storage_limit()), (7, 0));
+    assert_eq!((one_below.visit_limit(), one_below.storage_limit()), (7, 0));
     assert_eq!(
         one_below.accounted_charge(
             NativeJoinChargeKind::Storage,
@@ -119,9 +119,9 @@ fn public_call_sites_share_finite_accounting_and_first_denial() {
             amount: 5,
         })
     );
-    assert_eq!(one_below.consumed().work, 3);
+    assert_eq!(one_below.visits(), 3);
     assert_eq!(
-        one_below.first_unpaid_locus(),
+        one_below.denial_locus(),
         Some(NativeJoinLocus {
             source: NativeJoinLocusSource::TupleRow(2),
             form: "adapter row",
@@ -150,9 +150,9 @@ fn public_call_sites_share_finite_accounting_and_first_denial() {
     );
     assert!(!allocation_ran, "allocation must follow an admitted charge");
     assert_eq!(zero_storage.consumed(), NativeJoinCharge::default());
-    assert_eq!(zero_storage.first_unpaid_locus(), Some(allocation_locus));
+    assert_eq!(zero_storage.denial_locus(), Some(allocation_locus));
     assert_eq!(
-        (zero_storage.work_limit(), zero_storage.storage_limit()),
+        (zero_storage.visit_limit(), zero_storage.storage_limit()),
         (8, 0)
     );
 }
@@ -170,7 +170,7 @@ pub(crate) fn assert_exact_join(
     assert!(required.work > 0, "join must charge work");
     assert!(required.storage > 0, "join must charge storage");
     assert_eq!(ample.last_success_delta(), Some(required));
-    assert_eq!(ample.first_unpaid(), None);
+    assert_eq!(ample.visit_denial(), None);
 
     for kind in [NativeJoinChargeKind::Work, NativeJoinChargeKind::Storage] {
         let (work, storage) = match kind {
@@ -181,7 +181,7 @@ pub(crate) fn assert_exact_join(
         assert_eq!(run(&mut exact), Ok(expected.clone()));
         assert_eq!(exact.consumed(), required);
         assert_eq!(exact.last_success_delta(), Some(required));
-        assert_eq!(exact.first_unpaid(), None);
+        assert_eq!(exact.visit_denial(), None);
 
         let (work, storage) = match kind {
             NativeJoinChargeKind::Work => (required.work - 1, u64::MAX),
@@ -216,18 +216,18 @@ pub(crate) fn assert_exact_join(
             assert_eq!(denied.at, None);
             assert_eq!(denied.form, None);
         }
-        let attempted = short.first_unpaid().expect("first unpaid charge recorded");
+        let attempted = short.visit_denial().expect("first unpaid charge recorded");
         assert_eq!(attempted.kind, kind);
         assert!(attempted.amount > 0);
         assert_eq!(denied.denied, Some(attempted));
         assert_eq!(short.last_success_delta(), None);
         match kind {
             NativeJoinChargeKind::Work => {
-                assert!(short.consumed().work <= work);
+                assert!(short.visits() <= work);
             }
             NativeJoinChargeKind::Storage => {
                 assert!(short.consumed().storage <= storage);
-                assert!(short.consumed().work <= required.work);
+                assert!(short.visits() <= required.work);
             }
         }
     }
@@ -239,7 +239,7 @@ pub(crate) fn assert_exact_join(
     assert_eq!(denied.at, None);
     assert_eq!(denied.form, None);
     assert_eq!(zero_storage.consumed().storage, 0);
-    assert_eq!(denied.denied, zero_storage.first_unpaid());
+    assert_eq!(denied.denied, zero_storage.visit_denial());
     (expected, required)
 }
 
@@ -277,7 +277,7 @@ fn external_loci_report_their_exact_source_at_the_allowance_edge() {
                 storage: 0
             }
         );
-        assert_eq!(exact.first_unpaid_locus(), None);
+        assert_eq!(exact.denial_locus(), None);
 
         let mut short = NativeJoinBudget::new(2 + 5 - 1, 0);
         short.resume();
@@ -300,7 +300,7 @@ fn external_loci_report_their_exact_source_at_the_allowance_edge() {
                 storage: 0
             }
         );
-        assert_eq!(short.first_unpaid(), Some(denied));
-        assert_eq!(short.first_unpaid_locus(), Some(locus));
+        assert_eq!(short.visit_denial(), Some(denied));
+        assert_eq!(short.denial_locus(), Some(locus));
     }
 }

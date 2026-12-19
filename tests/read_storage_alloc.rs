@@ -216,7 +216,7 @@ fn retained_json_payload_requests_are_charged_before_allocation() {
         Some(request.amount),
         "one byte short refuses before the retained JSON allocation"
     );
-    assert_eq!(short.budget.first_unpaid_locus(), request.locus);
+    assert_eq!(short.budget.denial_locus(), request.locus);
     assert_eq!(
         short.budget.read_storage_consumed(),
         request.consumed_before
@@ -291,7 +291,7 @@ fn body_location_walk_allocator_requests_are_charged_before_request() {
         Some(request.amount),
         "one byte short refuses before the body-location allocation"
     );
-    assert_eq!(short.budget.first_unpaid_locus(), request.locus);
+    assert_eq!(short.budget.denial_locus(), request.locus);
     accounted("many-function body locations, one byte short", &short);
     assert!(
         unpaid(&short) < amount,
@@ -385,7 +385,7 @@ fn even_a_warm_catalogs_first_owned_request_is_denied_before_allocation() {
         assert_eq!(
             stopped
                 .budget
-                .first_unpaid_locus()
+                .denial_locus()
                 .expect("denial locus")
                 .form,
             "operation_catalog"
@@ -563,7 +563,7 @@ fn exact_and_above_native_budgets_preserve_the_original_model_views_and_lowering
         package.selected_model_packages().next().is_some(),
         "genuine selected model views execute"
     );
-    let work = reference.budget.consumed().work;
+    let work = reference.budget.visits();
     let storage = reference.budget.read_storage_consumed();
     for (work, storage) in [
         (work, storage),
@@ -599,7 +599,7 @@ fn full_native_boundaries_cover_seeded_work_on_the_original_genuine_package() {
     let bytes = canonical(&value);
     let evidence = evidence_for(&value);
     let limits = generous_limits();
-    let mut seed = NativeJoinBudget::new(u64::MAX, 2).with_read_storage_limit(u64::MAX);
+    let mut seed = NativeJoinBudget::new(u64::MAX, u64::MAX);
     let locus = NativeJoinLocus {
         source: NativeJoinLocusSource::Package,
         form: "prior_caller_charge",
@@ -636,7 +636,7 @@ fn full_native_boundaries_cover_seeded_work_on_the_original_genuine_package() {
         .filter(|row| row["resource"] == "Work")
         .all(|row| row["denial"]["resource"] == "Work"
             && row["denial"]["entire_repeat_budget_equal"] == true));
-    assert_eq!(seed.consumed().work, 3);
+    assert_eq!(seed.visits(), 3);
     assert_eq!(seed.consumed().storage, 2);
     drop_without_request::<ThreadCounter>(reference);
 }
@@ -795,11 +795,11 @@ fn nominal_validation_work_denial_prepays_its_original_body_pointer() {
         form: "dependency_order",
     };
     assert_eq!(
-        ample.budget.first_unpaid_locus(),
+        ample.budget.denial_locus(),
         Some(locus),
         "preserve the caller's inherited first-denial locus"
     );
-    let denied = ample.budget.first_unpaid().expect("first unpaid Work");
+    let denied = ample.budget.visit_denial().expect("first unpaid Work");
     assert_eq!(denied.kind, NativeJoinChargeKind::Work);
     assert_eq!(denied.amount, 1);
     assert!(ample.budget.first_unpaid_read_storage().is_none());
@@ -829,7 +829,7 @@ fn nominal_validation_work_denial_prepays_its_original_body_pointer() {
     assert_eq!(exhausted.configured_bound, WORK);
     assert_eq!(exhausted.locus, locus);
     assert!(exhausted.pending.is_none());
-    assert_eq!(short.budget.first_unpaid(), Some(denied));
+    assert_eq!(short.budget.visit_denial(), Some(denied));
     assert!(
         short.budget.first_unpaid_read_storage().is_none(),
         "the original Work denial remains first when its diagnostic storage is denied"
@@ -904,11 +904,11 @@ fn imported_nominals_work_denial_prepays_original_graph_pointer() {
         form: "dependency_order",
     };
     assert_eq!(
-        ample.budget.first_unpaid_locus(),
+        ample.budget.denial_locus(),
         Some(locus),
         "preserve the caller's inherited first-denial locus"
     );
-    let denied = ample.budget.first_unpaid().expect("first unpaid Work");
+    let denied = ample.budget.visit_denial().expect("first unpaid Work");
     assert_eq!(denied.kind, NativeJoinChargeKind::Work);
     assert_eq!(denied.amount, 1);
     assert!(ample.budget.first_unpaid_read_storage().is_none());
@@ -938,7 +938,7 @@ fn imported_nominals_work_denial_prepays_original_graph_pointer() {
     assert_eq!(exhausted.configured_bound, WORK);
     assert_eq!(exhausted.locus, locus);
     assert!(exhausted.pending.is_none());
-    assert_eq!(short.budget.first_unpaid(), Some(denied));
+    assert_eq!(short.budget.visit_denial(), Some(denied));
     assert!(
         short.budget.first_unpaid_read_storage().is_none(),
         "the original Work denial remains first when its diagnostic storage is denied"
@@ -1032,11 +1032,11 @@ fn dependency_closure_work_denial_prepays_original_lock_pointer() {
         form: "dependencies",
     };
     assert_eq!(
-        ample.budget.first_unpaid_locus(),
+        ample.budget.denial_locus(),
         Some(locus),
         "preserve the caller's inherited first-denial locus"
     );
-    let denied = ample.budget.first_unpaid().expect("first unpaid Work");
+    let denied = ample.budget.visit_denial().expect("first unpaid Work");
     assert_eq!(denied.kind, NativeJoinChargeKind::Work);
     assert_eq!(denied.amount, 1);
     assert!(ample.budget.first_unpaid_read_storage().is_none());
@@ -1061,7 +1061,7 @@ fn dependency_closure_work_denial_prepays_original_lock_pointer() {
     assert_eq!(exhausted.configured_bound, 1);
     assert_eq!(exhausted.locus, locus);
     assert!(exhausted.pending.is_none());
-    assert_eq!(short.budget.first_unpaid(), Some(denied));
+    assert_eq!(short.budget.visit_denial(), Some(denied));
     assert!(
         short.budget.first_unpaid_read_storage().is_none(),
         "the original Work denial remains first when its diagnostic storage is denied"

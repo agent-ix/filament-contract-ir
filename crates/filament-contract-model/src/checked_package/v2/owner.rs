@@ -1092,7 +1092,7 @@ mod anonymous_lookup_tests {
             .map(|n| n.body.clone())
             .collect::<Vec<_>>();
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let allocated = allocation_counter::measure(|| {
                 result = Some(validate_owner_schema(&input, &bodies, &mut budget))

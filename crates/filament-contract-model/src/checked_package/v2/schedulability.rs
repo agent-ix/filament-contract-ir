@@ -1608,7 +1608,7 @@ mod tests {
                 })
                 .collect();
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut joined = None;
             let measured = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);
@@ -1746,7 +1746,7 @@ mod tests {
             .index(2);
         let claim = super::super::test_support::node_id('c');
         let run = |work_limit| {
-            let mut budget = NativeJoinBudget::new(work_limit, 0).with_read_storage_limit(u64::MAX);
+            let mut budget = NativeJoinBudget::new(work_limit, u64::MAX);
             let result = {
                 let mut meter = WorkMeter::over(&mut budget);
                 validate_model_binding(
@@ -1770,14 +1770,14 @@ mod tests {
 
         let (complete, measured) = run(6);
         assert!(matches!(complete, Err(ValidationFailure::Refused(_))));
-        assert_eq!(measured.consumed().work, 6);
-        assert_eq!(measured.first_unpaid_locus(), None);
+        assert_eq!(measured.visits(), 6);
+        assert_eq!(measured.denial_locus(), None);
 
         let (one_short, denied) = run(5);
         assert!(matches!(one_short, Err(ValidationFailure::Budget(_))));
-        assert_eq!(denied.consumed().work, 5);
+        assert_eq!(denied.visits(), 5);
         let locus = denied
-            .first_unpaid_locus()
+            .denial_locus()
             .expect("the scan charge is refused");
         assert_eq!(
             locus.source,
@@ -1818,7 +1818,7 @@ mod tests {
         let models = [read("acme/one"), read("acme/two"), read("acme/one")];
         let index = std::iter::empty::<(&CheckedNodeId, usize)>().collect::<GraphIndex<'_>>();
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut outcome = None;
             let measured = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);
@@ -1886,7 +1886,7 @@ mod tests {
         let keys: Vec<std::sync::Arc<CheckedNodeId>> =
             ids.iter().cloned().map(std::sync::Arc::new).collect();
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut order = None;
             let measured = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);
@@ -1897,7 +1897,7 @@ mod tests {
                 order.expect("ran").ok(),
                 measured.bytes_total,
                 budget.read_storage_consumed(),
-                budget.first_unpaid_locus(),
+                budget.denial_locus(),
             )
         };
         let (order, allocated, charged, _) = run(u64::MAX);
@@ -1954,7 +1954,7 @@ mod tests {
             temporal_profile: None,
         });
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             // The record of outcomes is made before the measure starts.
             let mut outcome = Some(Vec::with_capacity(terms.len()));
             let mut priorities = Vec::new();
@@ -1978,7 +1978,7 @@ mod tests {
                 held,
                 measured.bytes_total,
                 budget.read_storage_consumed(),
-                budget.first_unpaid_locus(),
+                budget.denial_locus(),
             )
         };
         let (outcome, held, allocated, charged, _) = run(u64::MAX);
@@ -2019,7 +2019,7 @@ mod tests {
             };
         }
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);
@@ -2097,7 +2097,7 @@ mod tests {
         }
         let expected = format!("/body{}/members/0/value", "/members/0".repeat(40));
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let observed = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);

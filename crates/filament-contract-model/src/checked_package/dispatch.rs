@@ -27,8 +27,6 @@ pub enum CheckedPackageDispatchResult {
     Incomplete(CheckedPackageIncomplete),
     /// The reader's operation catalog is unreadable; no input was judged.
     CatalogUnavailable(super::v2::CatalogReadError),
-    /// The host refused an allocation the read needed; no input was judged.
-    HostAllocationFailed(super::v2::CheckedPackageHostAllocationFailed),
     /// Bounded execution stopped without deciding validity.
     Stopped(filament_exact::Stop),
 }
@@ -56,9 +54,6 @@ pub fn read_checked_package(
         }
         CheckedPackageV2ReadResult::CatalogUnavailable(error) => {
             CheckedPackageDispatchResult::CatalogUnavailable(error)
-        }
-        CheckedPackageV2ReadResult::HostAllocationFailed(failure) => {
-            CheckedPackageDispatchResult::HostAllocationFailed(failure)
         }
         CheckedPackageV2ReadResult::Stopped(stop) => CheckedPackageDispatchResult::Stopped(stop),
     }
@@ -98,58 +93,8 @@ pub fn read_checked_package_with_catalog(
         CheckedPackageBudgetedDispatchResult::Incomplete(incomplete) => {
             CheckedPackageDispatchResult::Incomplete(incomplete)
         }
-        CheckedPackageBudgetedDispatchResult::BudgetIncomplete(incomplete) => {
-            match incomplete.denied.resource {
-                super::v2::PackageReadResource::Work => {
-                    CheckedPackageDispatchResult::Incomplete(CheckedPackageIncomplete {
-                        limit_kind: super::shared::CheckedPackageLimit::Work,
-                        limit: incomplete.limit,
-                        consumed: incomplete.consumed,
-                        path: incomplete.path,
-                    })
-                }
-                super::v2::PackageReadResource::ReadStorage => {
-                    CheckedPackageDispatchResult::Stopped(filament_exact::Stop::Physical(
-                        filament_exact::PhysicalStop::WorkspaceLimit {
-                            class: filament_exact::StorageClass::Workspace,
-                            bound: incomplete.limit,
-                            requested: filament_exact::Needed::Exact(incomplete.consumed),
-                        },
-                    ))
-                }
-            }
-        }
-        CheckedPackageBudgetedDispatchResult::Exhausted(exhausted) => {
-            match exhausted.denied.resource {
-                super::v2::PackageReadResource::Work => {
-                    CheckedPackageDispatchResult::Incomplete(CheckedPackageIncomplete {
-                        limit_kind: super::shared::CheckedPackageLimit::Work,
-                        limit: exhausted.configured_bound,
-                        consumed: budget.consumed().work.saturating_add(
-                            u64::try_from(exhausted.denied.amount).unwrap_or(u64::MAX),
-                        ),
-                        path: None,
-                    })
-                }
-                super::v2::PackageReadResource::ReadStorage => {
-                    CheckedPackageDispatchResult::Stopped(filament_exact::Stop::Physical(
-                        filament_exact::PhysicalStop::WorkspaceLimit {
-                            class: filament_exact::StorageClass::Workspace,
-                            bound: exhausted.configured_bound,
-                            requested: filament_exact::Needed::from_size(
-                                u128::from(budget.read_storage_consumed())
-                                    .saturating_add(exhausted.denied.amount),
-                            ),
-                        },
-                    ))
-                }
-            }
-        }
         CheckedPackageBudgetedDispatchResult::CatalogUnavailable(error) => {
             CheckedPackageDispatchResult::CatalogUnavailable(error)
-        }
-        CheckedPackageBudgetedDispatchResult::HostAllocationFailed(failure) => {
-            CheckedPackageDispatchResult::HostAllocationFailed(failure)
         }
         CheckedPackageBudgetedDispatchResult::Stopped(stop) => {
             CheckedPackageDispatchResult::Stopped(stop)
@@ -157,9 +102,9 @@ pub fn read_checked_package_with_catalog(
     }
 }
 
-/// Reads a strict checked package against the caller's definition catalog
-/// while charging both the strict admission and any catalog-only structural
-/// fallback to the same caller-owned budget.
+/// Reads a strict checked package against the caller's definition catalog.
+/// The strict admission and any catalog-only structural fallback share the
+/// caller's bounds, cancellation and live storage owner.
 #[implements("FR-038-AC-495")]
 pub fn read_checked_package_with_catalog_and_budget(
     bytes: &[u8],
@@ -193,23 +138,13 @@ pub fn read_checked_package_with_catalog_and_budget(
                         Err(stop) => CheckedPackageBudgetedDispatchResult::Stopped(stop),
                     }
                 }
-                CheckedPackageV2BudgetedReadResult::Refused(_) => {
+                // The fallback only classifies the strict refusal. A
+                // fallback that refuses or reaches a cap leaves the strict
+                // verdict in place; only a stop ends the read without one.
+                CheckedPackageV2BudgetedReadResult::Refused(_)
+                | CheckedPackageV2BudgetedReadResult::Incomplete(_)
+                | CheckedPackageV2BudgetedReadResult::CatalogUnavailable(_) => {
                     CheckedPackageBudgetedDispatchResult::Refused(refusal)
-                }
-                CheckedPackageV2BudgetedReadResult::Incomplete(incomplete) => {
-                    CheckedPackageBudgetedDispatchResult::Incomplete(incomplete)
-                }
-                CheckedPackageV2BudgetedReadResult::BudgetIncomplete(incomplete) => {
-                    CheckedPackageBudgetedDispatchResult::BudgetIncomplete(incomplete)
-                }
-                CheckedPackageV2BudgetedReadResult::Exhausted(exhausted) => {
-                    CheckedPackageBudgetedDispatchResult::Exhausted(exhausted)
-                }
-                CheckedPackageV2BudgetedReadResult::CatalogUnavailable(error) => {
-                    CheckedPackageBudgetedDispatchResult::CatalogUnavailable(error)
-                }
-                CheckedPackageV2BudgetedReadResult::HostAllocationFailed(failure) => {
-                    CheckedPackageBudgetedDispatchResult::HostAllocationFailed(failure)
                 }
                 CheckedPackageV2BudgetedReadResult::Stopped(stop) => {
                     CheckedPackageBudgetedDispatchResult::Stopped(stop)
@@ -323,9 +258,6 @@ pub fn read_checked_package_structural(
         CheckedPackageV2ReadResult::CatalogUnavailable(error) => {
             CheckedPackageDispatchResult::CatalogUnavailable(error)
         }
-        CheckedPackageV2ReadResult::HostAllocationFailed(failure) => {
-            CheckedPackageDispatchResult::HostAllocationFailed(failure)
-        }
         CheckedPackageV2ReadResult::Stopped(stop) => CheckedPackageDispatchResult::Stopped(stop),
     }
 }
@@ -348,17 +280,8 @@ pub fn read_checked_package_with_budget(
         CheckedPackageV2BudgetedReadResult::Incomplete(incomplete) => {
             CheckedPackageBudgetedDispatchResult::Incomplete(incomplete)
         }
-        CheckedPackageV2BudgetedReadResult::BudgetIncomplete(incomplete) => {
-            CheckedPackageBudgetedDispatchResult::BudgetIncomplete(incomplete)
-        }
-        CheckedPackageV2BudgetedReadResult::Exhausted(exhausted) => {
-            CheckedPackageBudgetedDispatchResult::Exhausted(exhausted)
-        }
         CheckedPackageV2BudgetedReadResult::CatalogUnavailable(error) => {
             CheckedPackageBudgetedDispatchResult::CatalogUnavailable(error)
-        }
-        CheckedPackageV2BudgetedReadResult::HostAllocationFailed(failure) => {
-            CheckedPackageBudgetedDispatchResult::HostAllocationFailed(failure)
         }
         CheckedPackageV2BudgetedReadResult::Stopped(stop) => {
             CheckedPackageBudgetedDispatchResult::Stopped(stop)

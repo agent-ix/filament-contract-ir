@@ -226,7 +226,7 @@ fn complete_identity_witness_refuses_each_missing_family_and_private_channel() {
             "late census refusal clears nested join success"
         );
         assert_eq!(
-            budget.first_unpaid(),
+            budget.visit_denial(),
             None,
             "structural refusal is not budget exhaustion"
         );
@@ -258,7 +258,7 @@ fn complete_identity_witness_binding_precedes_content_and_missing_families() {
         }
     );
     assert_eq!(budget.last_success_delta(), None);
-    assert_eq!(budget.first_unpaid(), None);
+    assert_eq!(budget.visit_denial(), None);
     macro_rules! refuses_empty_join {
         ($method:ident) => {{
             let mut budget = ample();
@@ -266,7 +266,7 @@ fn complete_identity_witness_binding_precedes_content_and_missing_families() {
                 .$method(&foreign.package, [], &mut budget)
                 .unwrap_err();
             assert_eq!(error.code, Code::ForeignNode);
-            assert_eq!(error.work, budget.consumed().work);
+            assert_eq!(error.work, budget.visits());
             assert_eq!(
                 error.work, 1,
                 "binding check precedes any row or ownership copy"
@@ -334,10 +334,10 @@ fn complete_identity_witness_exact_limits_cumulative_charges_and_atomic_refusals
                 NativeJoinChargeKind::Storage => Code::ExhaustedStorage,
             }
         );
-        assert_eq!(short.first_unpaid().unwrap().kind, kind);
-        assert!(short.first_unpaid().unwrap().amount > 0);
+        assert_eq!(short.visit_denial().unwrap().kind, kind);
+        assert!(short.visit_denial().unwrap().amount > 0);
         assert_eq!(short.last_success_delta(), None);
-        assert_eq!(refusal.work, short.consumed().work);
+        assert_eq!(refusal.work, short.visits());
         assert_eq!(original, fixture.identities);
         let mut repeated = NativeJoinBudget::new(limits.0, limits.1);
         assert_eq!(
@@ -347,7 +347,7 @@ fn complete_identity_witness_exact_limits_cumulative_charges_and_atomic_refusals
         assert_eq!(repeated, short, "same first native stop and unpaid amount");
         if kind == NativeJoinChargeKind::Storage {
             assert_eq!(
-                short.first_unpaid().unwrap().amount,
+                short.visit_denial().unwrap().amount,
                 10,
                 "last returned-handle copy is precharged atomically"
             );
@@ -378,11 +378,11 @@ fn complete_identity_witness_exact_limits_cumulative_charges_and_atomic_refusals
             .code,
         Code::ExhaustedWork
     );
-    assert!(short.consumed().work >= before.work);
+    assert!(short.visits() >= before.work);
     assert!(short.consumed().storage >= before.storage);
     assert_eq!(short.last_success_delta(), None);
     assert_eq!(
-        short.first_unpaid().unwrap().kind,
+        short.visit_denial().unwrap().kind,
         NativeJoinChargeKind::Work
     );
 }
@@ -407,7 +407,7 @@ fn complete_identity_witness_private_acquisition_is_checked_incremental_and_boun
         .with_admitted_type_rows(&fixture.package, &[], &fixture.units, &mut budget)
         .unwrap();
     assert!(
-        budget.consumed().work > first_charge.work
+        budget.visits() > first_charge.work
             && budget.consumed().storage > first_charge.storage
     );
     assert_eq!(
@@ -467,7 +467,7 @@ fn complete_identity_witness_private_acquisition_is_checked_incremental_and_boun
             code
         );
         assert_eq!(short.last_success_delta(), None);
-        assert!(short.first_unpaid().is_some());
+        assert!(short.visit_denial().is_some());
     }
     let mut exact = NativeJoinBudget::new(required.work, required.storage);
     assert_eq!(
@@ -492,7 +492,7 @@ fn complete_identity_witness_private_acquisition_is_checked_incremental_and_boun
     let error = first_unit
         .with_admitted_type_rows(&fixture.package, &[], &fixture.units[1..], &mut short)
         .unwrap_err();
-    let denied = short.first_unpaid().expect("copy charge is first unpaid");
+    let denied = short.visit_denial().expect("copy charge is first unpaid");
     assert_eq!(error.code, Code::ExhaustedStorage);
     assert_eq!(denied.kind, NativeJoinChargeKind::Storage);
     assert!(
@@ -809,9 +809,9 @@ fn complete_identity_witness_precharges_long_source_owner_comparison() {
         .unwrap_err();
     assert_eq!(error.code, Code::ExhaustedWork);
     assert_eq!(error.form.as_deref(), Some("admitted_source_unit_owner"));
-    assert_eq!(budget.consumed().work, prefix as u64);
+    assert_eq!(budget.visits(), prefix as u64);
     assert_eq!(
-        budget.first_unpaid().unwrap().amount,
+        budget.visit_denial().unwrap().amount,
         (2 * row.source_authority.len()) as u128
     );
     assert_eq!(budget.last_success_delta(), None);

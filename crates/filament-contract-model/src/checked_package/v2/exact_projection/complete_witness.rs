@@ -8,7 +8,7 @@ use super::super::{
     CheckedTerm, CompositeTypeForm, NativeJoinBudget, NativeJoinLocusSource, ScalarTypeForm,
 };
 use super::{
-    charge_native_text_pair, charge_native_work, charge_source_union_text,
+    charge_native_text_pair, charge_native_work, charge_source_union_text, check_native_text,
     exact_collection_kind, selected_declaration_error, selected_declaration_error_budgeted,
     witness_error, witness_error_with_budget, ExactTypeProjectionError,
     ExactTypeProjectionErrorCode, SelectedExactIdentities, SelectedExactIdentity,
@@ -61,13 +61,13 @@ impl SelectedExactIdentities {
         else {
             return self.empty_source_join(package, budget);
         };
-        let before = budget.begin();
+        budget.begin();
         if !tuple_rows.is_empty() {
             budget.set_locus_source(NativeJoinLocusSource::TupleRow(0));
         } else if !source_unit_rows.is_empty() {
             budget.set_locus_source(NativeJoinLocusSource::SourceUnitRow(0));
         }
-        let result = (|| {
+        (|| {
             self.check_binding(package, budget, at)?;
             let mut selected = self.clone();
             if selected.binding.is_none() {
@@ -88,13 +88,9 @@ impl SelectedExactIdentities {
                     }
                 }
                 if let Some(prior) = selected.admitted_tuples.get(id) {
-                    charge_native_work(
-                        budget,
-                        id,
-                        id,
-                        "admitted_tuple_existing",
-                        tuple_storage(prior).saturating_add(tuple_storage(row)),
-                    )?;
+                    charge_native_work(budget, id, id, "admitted_tuple_existing", 1)?;
+                    check_native_text(budget, &row.selected_document)?;
+                    check_native_text(budget, &row.original_identity)?;
                     if prior == row {
                         selected.check_handle(&row.node_key, id, Some(id), budget)?;
                         continue;
@@ -135,13 +131,13 @@ impl SelectedExactIdentities {
                     }
                 }
                 if let Some(prior) = selected.admitted_source_units.get(id) {
-                    charge_native_work(
-                        budget,
-                        id,
-                        id,
-                        "admitted_unit_existing",
-                        unit_storage(prior).saturating_add(unit_storage(row)),
-                    )?;
+                    charge_native_work(budget, id, id, "admitted_unit_existing", 1)?;
+                    check_native_text(budget, &row.source_authority)?;
+                    check_native_text(budget, &row.source_identity)?;
+                    for part in &row.qualified_declaration {
+                        charge_native_work(budget, id, id, "admitted_unit_existing", 1)?;
+                        check_native_text(budget, part)?;
+                    }
                     if prior == row {
                         selected.check_handle(key, id, Some(id), budget)?;
                         continue;
@@ -161,8 +157,7 @@ impl SelectedExactIdentities {
                 selected.admitted_source_units = edited.publish(budget)?;
             }
             Ok(selected)
-        })();
-        Self::finish_source_join(result, budget, before)
+        })()
     }
 
     /// Validate every retained row and the package-derived completeness domain.
@@ -178,8 +173,8 @@ impl SelectedExactIdentities {
         let Some(at) = self.join_locus(package) else {
             return self.empty_source_join(package, budget);
         };
-        let before = budget.begin();
-        let result = (|| {
+        budget.begin();
+        (|| {
             self.check_binding(package, budget, at)?;
             self.validate_contents(package, budget, at)?;
             self.validate_completeness(package, budget)?;
@@ -188,8 +183,7 @@ impl SelectedExactIdentities {
                 rebound.binding = package.admission_binding.clone();
             }
             Ok(rebound)
-        })();
-        Self::finish_source_join(result, budget, before)
+        })()
     }
 
     pub(super) fn check_handle(
@@ -494,8 +488,9 @@ impl SelectedExactIdentities {
                         &row.declaration.structural_node,
                         &row.declaration.structural_node,
                         "enum_validation_shape",
-                        (variant.case().len() as u128).saturating_add(2),
+                        2,
                     )?;
+                    check_native_text(budget, variant.case())?;
                 }
                 self.check_handle(
                     &row.declaration.node_key,
@@ -516,13 +511,7 @@ impl SelectedExactIdentities {
         // uses, so no row survives validation that the join would refuse.
         for (index, (id, row)) in self.model_unions.iter().enumerate() {
             check_row_key(id, &row.structural_node, budget)?;
-            charge_native_work(
-                budget,
-                id,
-                id,
-                "recheck_model_union",
-                storage::model_union(row),
-            )?;
+            charge_native_work(budget, id, id, "recheck_model_union", 1)?;
             self.validate_union_row(package, index, row, |_| Ok(()), budget)?;
         }
         if !self.source_collections.is_empty() {
@@ -991,23 +980,6 @@ fn validate_admitted_source_unit(
     Ok(())
 }
 
-fn tuple_storage(row: &SelectedTupleDeclarationRow) -> u128 {
-    storage::node(&row.structural_node)
-        .saturating_add(row.selected_document.len() as u128)
-        .saturating_add(row.original_identity.len() as u128)
-        .saturating_add(5)
-}
-
-fn unit_storage(row: &SelectedSourceUnitRow) -> u128 {
-    row.qualified_declaration.iter().fold(
-        storage::node(&row.structural_node)
-            .saturating_add(row.source_authority.len() as u128)
-            .saturating_add(row.source_identity.len() as u128)
-            .saturating_add(6),
-        |sum, part| sum.saturating_add(part.len() as u128).saturating_add(1),
-    )
-}
-
 fn is_collection(package: &CheckedPackageV2, id: &CheckedNodeId) -> bool {
     match package.node_kind(id) {
         Some(CheckedNodeKind::CompositeType(form)) => exact_collection_kind(form).is_some(),
@@ -1221,9 +1193,7 @@ fn binding_error(
     code: ExactTypeProjectionErrorCode,
     budget: &mut NativeJoinBudget,
 ) -> ExactTypeProjectionError {
-    let mut error = witness_error_with_budget(at, code, budget);
-    error.work = budget.consumed().work;
-    error
+    witness_error_with_budget(at, code, budget)
 }
 
 #[cfg(test)]

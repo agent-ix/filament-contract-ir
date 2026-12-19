@@ -550,8 +550,8 @@ struct Storage<'x, 'm, 'b> {
 
 impl ReadStorage for Storage<'_, '_, '_> {
     #[implements("FSpec-FR-330-AC-17")]
-    fn read_storage_consumed(&self) -> u64 {
-        self.shared.meter.borrow().read_storage_consumed()
+    fn live_read_bytes(&self) -> u64 {
+        self.shared.meter.borrow().live_read_bytes()
     }
 
     fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
@@ -810,7 +810,7 @@ mod tests {
         ]);
         let json = CheckedJson::from_serializable(&term).expect("canonical term");
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut outcome = None;
             let measured = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);

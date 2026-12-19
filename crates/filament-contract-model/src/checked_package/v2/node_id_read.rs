@@ -54,7 +54,7 @@ pub fn read_checked_node_id_with_budget<B: CheckedTraversalBudget + ?Sized>(
             super::native_join_storage::check_text_bytes(self.caller.bounds(), text.len())
                 .map_err(|stop| self.stopped(stop))
         }
-        fn read_storage_consumed(&self) -> u64 {
+        fn live_read_bytes(&self) -> u64 {
             self.storage.bytes()
         }
         fn reserve(&mut self, bytes: u128, _: Site) -> Result<(), Denied> {

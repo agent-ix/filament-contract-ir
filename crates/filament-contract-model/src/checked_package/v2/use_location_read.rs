@@ -79,7 +79,7 @@ impl Allowance<'_> {
     fn consumed(&self) -> u64 {
         match self {
             Self::Work { consumed, .. } => *consumed,
-            Self::Native { budget, before } => budget.consumed().work.saturating_sub(*before),
+            Self::Native { budget, before } => budget.visits().saturating_sub(*before),
         }
     }
 }
@@ -160,7 +160,7 @@ impl Charge for Allowance<'_> {
                 }
                 let previous = budget.active_locus();
                 budget.set_active_locus(Some(native_locus(locus)));
-                let admitted = budget.charge_read_storage(bytes as u128);
+                let admitted = budget.reserve_read(bytes as u128);
                 budget.set_active_locus(previous);
                 if admitted {
                     Ok(())
@@ -237,7 +237,7 @@ impl CheckedPackageV2 {
         root: &CheckedUseLocationRoot,
         budget: &'a mut NativeJoinBudget,
     ) -> Result<CheckedUseLocations<'a>, CheckedUseLocationSetupError> {
-        let before = budget.consumed().work;
+        let before = budget.visits();
         self.use_locations_from_allowance(root, Allowance::Native { budget, before })
     }
 

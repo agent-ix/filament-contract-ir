@@ -1236,8 +1236,7 @@ fn model_correspondence_large_member_table_obeys_read_work_budget() {
     value["semantic_graph"]["nodes"][position]["dependencies"] = json!([node_id(INTEGER)]);
     let bytes = canonical(&value);
     let evidence = evidence_with_document(&value, IDENTITY, &domain_document());
-    let mut budget = filament_contract_model::NativeJoinBudget::new(128, u64::MAX)
-        .with_read_storage_limit(u64::MAX);
+    let mut budget = filament_contract_model::NativeJoinBudget::new(128, u64::MAX);
 
     let result = CheckedPackageV2::read_with_budget(
         &bytes,
@@ -1254,7 +1253,7 @@ fn model_correspondence_large_member_table_obeys_read_work_budget() {
         incomplete.denied.resource,
         filament_contract_model::PackageReadResource::Work
     );
-    assert_eq!(budget.consumed().work, 128);
+    assert_eq!(budget.visits(), 128);
     assert!(incomplete.path.as_ref().is_some_and(|path| {
         path.as_str()
             .starts_with(&at_node(position, "/body/members/"))
@@ -1289,8 +1288,7 @@ fn model_correspondence_large_type_table_obeys_read_work_budget() {
     value["semantic_graph"]["nodes"][position]["dependencies"] = body["literal_types"].clone();
     let bytes = canonical(&value);
     let evidence = evidence_with_document(&value, IDENTITY, &domain_document());
-    let mut budget = filament_contract_model::NativeJoinBudget::new(128, u64::MAX)
-        .with_read_storage_limit(u64::MAX);
+    let mut budget = filament_contract_model::NativeJoinBudget::new(128, u64::MAX);
 
     let result = CheckedPackageV2::read_with_budget(
         &bytes,
@@ -1307,7 +1305,7 @@ fn model_correspondence_large_type_table_obeys_read_work_budget() {
         incomplete.denied.resource,
         filament_contract_model::PackageReadResource::Work
     );
-    assert_eq!(budget.consumed().work, 128);
+    assert_eq!(budget.visits(), 128);
     assert!(incomplete.path.as_ref().is_some_and(|path| {
         path.as_str()
             .starts_with(&at_node(position, "/body/literal_types/"))

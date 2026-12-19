@@ -133,7 +133,7 @@ fn assert_read_inner<C: Counter>(
     account_read(label, &reference, expected, unpaid_bound);
     let total = reference.budget.read_storage_consumed();
     assert!(total > 0);
-    let work = reference.budget.consumed().work;
+    let work = reference.budget.visits();
     for (work_limit, storage_limit) in [
         (work, total),
         (u64::MAX, total),
@@ -291,7 +291,7 @@ fn every_request_from_observer<C: Counter>(bytes: &[u8], evidence: &CheckedPacka
         "one below the final boundary denies its observed request"
     );
     assert_eq!(
-        short.budget.first_unpaid_locus(),
+        short.budget.denial_locus(),
         final_request.locus,
         "one below the final boundary retains its observed locus"
     );
@@ -368,7 +368,7 @@ fn every_request_by_replay<C: Counter>(bytes: &[u8], evidence: &CheckedPackageEv
             .expect("first denied storage request");
         let locus = stopped
             .budget
-            .first_unpaid_locus()
+            .denial_locus()
             .expect("first denied request locus");
         assert!(matches!(
             locus.source,
@@ -394,7 +394,7 @@ fn every_request_by_replay<C: Counter>(bytes: &[u8], evidence: &CheckedPackageEv
         assert!(next > before && next <= total);
         let short = measure_read::<C>(bytes, evidence, limits, next - 1);
         assert_eq!(short.budget.first_unpaid_read_storage(), Some(asked));
-        assert_eq!(short.budget.first_unpaid_locus(), Some(locus));
+        assert_eq!(short.budget.denial_locus(), Some(locus));
         let diagnostic = match &short.result {
             CheckedPackageV2BudgetedReadResult::BudgetIncomplete(outcome) => outcome
                 .path
@@ -431,9 +431,9 @@ pub(crate) fn work_denials<C: Counter>(
     initialize_operation_catalog().expect("catalog gate");
     let limits = generous_limits();
     let reference = measure_at::<C>(bytes, evidence, limits, u64::MAX, u64::MAX);
-    let work = reference.budget.consumed().work;
+    let work = reference.budget.visits();
     if work == 0 {
-        assert!(reference.budget.first_unpaid().is_none());
+        assert!(reference.budget.visit_denial().is_none());
         drop_without_request::<C>(reference);
         return false;
     }
@@ -445,7 +445,7 @@ pub(crate) fn work_denials<C: Counter>(
     let short = measure_at::<C>(bytes, evidence, limits, work - 1, u64::MAX);
     let denied = short
         .budget
-        .first_unpaid()
+        .visit_denial()
         .expect("actual first unpaid work charge");
     assert_eq!(
         denied.kind,
@@ -466,10 +466,10 @@ pub(crate) fn work_denials<C: Counter>(
         repeated.result, short.result,
         "{label}: repeated work first fault"
     );
-    assert_eq!(repeated.budget.first_unpaid(), Some(denied));
+    assert_eq!(repeated.budget.visit_denial(), Some(denied));
     assert_eq!(
-        repeated.budget.first_unpaid_locus(),
-        short.budget.first_unpaid_locus()
+        repeated.budget.denial_locus(),
+        short.budget.denial_locus()
     );
     let zero_storage = measure_at::<C>(bytes, evidence, limits, work - 1, 0);
     assert_eq!(zero_storage.requested, 0);
@@ -491,7 +491,7 @@ pub(crate) fn work_denials<C: Counter>(
         }
         let unpaid = observation
             .budget
-            .first_unpaid()
+            .visit_denial()
             .expect("work charge before semantic outcome");
         assert_eq!(
             unpaid.kind,
@@ -529,7 +529,7 @@ pub(crate) fn work_denials<C: Counter>(
             eprintln!("{label}: storage boundary probes={storage_probes} prefix={before_pointer}");
         }
         let observation = measure_at::<C>(bytes, evidence, limits, prefix, before_pointer);
-        if observation.budget.first_unpaid().is_some_and(|charge| {
+        if observation.budget.visit_denial().is_some_and(|charge| {
             charge.kind == filament_contract_model::NativeJoinChargeKind::Work
         }) {
             break observation;
@@ -549,7 +549,7 @@ pub(crate) fn work_denials<C: Counter>(
         drop_without_request::<C>(observation);
     };
     eprintln!("{label}: work probes={work_probes}; storage probes={storage_probes}");
-    eprintln!("{label}/unaffordable diagnostic probe: requested={} charged={} pointer_bytes={} original_work={:?} locus={:?}",exhausted.requested,exhausted.budget.read_storage_consumed(),bytes_of_pointer,exhausted.budget.first_unpaid(),exhausted.budget.first_unpaid_locus());
+    eprintln!("{label}/unaffordable diagnostic probe: requested={} charged={} pointer_bytes={} original_work={:?} locus={:?}",exhausted.requested,exhausted.budget.read_storage_consumed(),bytes_of_pointer,exhausted.budget.visit_denial(),exhausted.budget.denial_locus());
     let CheckedPackageV2BudgetedReadResult::Exhausted(outcome) = &exhausted.result else {
         panic!("owned pointer cannot be afforded: {:?}", exhausted.result);
     };
@@ -561,13 +561,13 @@ pub(crate) fn work_denials<C: Counter>(
         outcome.locus,
         pointer_denial
             .budget
-            .first_unpaid_locus()
+            .denial_locus()
             .expect("original locus")
     );
     assert_eq!(outcome.configured_bound, prefix);
     assert_eq!(
-        exhausted.budget.first_unpaid(),
-        pointer_denial.budget.first_unpaid()
+        exhausted.budget.visit_denial(),
+        pointer_denial.budget.visit_denial()
     );
     assert_eq!(exhausted.budget.read_storage_consumed(), before_pointer);
     for (name, observation) in [
@@ -583,9 +583,9 @@ pub(crate) fn work_denials<C: Counter>(
             "{label}/{name}: requested={} charged={} first-work={:?} first-storage={:?} locus={:?}",
             observation.requested,
             observation.budget.read_storage_consumed(),
-            observation.budget.first_unpaid(),
+            observation.budget.visit_denial(),
             observation.budget.first_unpaid_read_storage(),
-            observation.budget.first_unpaid_locus()
+            observation.budget.denial_locus()
         );
     }
     // Every combination above has actually executed before the first red
@@ -616,13 +616,13 @@ pub(crate) fn shared_budget_reads<C: Counter>(bytes: &[u8], evidence: &CheckedPa
         CheckedPackageV2BudgetedReadResult::Admitted(_)
     ));
     let storage = reference.budget.read_storage_consumed();
-    let work = reference.budget.consumed().work;
+    let work = reference.budget.visits();
     let mut observations = Vec::new();
     for limit in [
         storage.checked_mul(2).unwrap(),
         storage.checked_mul(2).unwrap() - 1,
     ] {
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+        let mut budget = NativeJoinBudget::new(u64::MAX, limit);
         for call in 0..2 {
             let before_storage = budget.read_storage_consumed();
             let before_work = budget.consumed();
@@ -641,7 +641,7 @@ pub(crate) fn shared_budget_reads<C: Counter>(bytes: &[u8], evidence: &CheckedPa
             if call == 0 || limit == storage * 2 {
                 assert_eq!(result, reference.result);
                 assert_eq!(delta, storage);
-                assert_eq!(budget.consumed().work - before_work.work, work);
+                assert_eq!(budget.visits() - before_work.work, work);
             } else {
                 assert!(!matches!(
                     result,

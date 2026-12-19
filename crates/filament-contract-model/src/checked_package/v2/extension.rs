@@ -716,7 +716,7 @@ mod tests {
                 .map(|(position, node)| (&node.node_id, position))
                 .collect();
             index.sort_unstable_by_key(|(left, _)| *left);
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let result = validate(
                 &self.wire,
                 &self.kinds,
@@ -804,7 +804,7 @@ mod tests {
             budget.take_pending(),
             Some(CheckedPackagePendingOutcome::Refused(Code::IllTyped))
         );
-        let locus = budget.first_unpaid_locus().expect("a denial has a locus");
+        let locus = budget.denial_locus().expect("a denial has a locus");
         assert_eq!(
             (locus.source, locus.form),
             (
@@ -834,7 +834,7 @@ mod tests {
             .map(|(position, node)| (&node.node_id, position))
             .collect();
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let observed = allocation_counter::measure(|| {
                 result = Some(validate(
@@ -858,7 +858,7 @@ mod tests {
         let (short, _, budget) = run(required - 1);
         assert!(matches!(short, Err(ValidationFailure::Budget(_))));
         assert!(matches!(
-            budget.first_unpaid_locus().map(|locus| locus.source),
+            budget.denial_locus().map(|locus| locus.source),
             Some(NativeJoinLocusSource::PackageRead(
                 PackageReadStage::Extension,
                 2

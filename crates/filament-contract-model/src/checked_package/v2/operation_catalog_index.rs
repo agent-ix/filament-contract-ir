@@ -303,7 +303,7 @@ impl<'d> CatalogDecoder<'_, 'd> {
         }
     }
     fn reserve(&mut self, bytes: usize) -> CatalogResultOf<'d, ()> {
-        if self.budget.charge_read_storage(bytes as u128) {
+        if self.budget.reserve_read(bytes as u128) {
             Ok(())
         } else {
             Err(CatalogDecodeError::Denied)
@@ -694,7 +694,7 @@ pub(super) fn read_catalog_budgeted(
             ));
         }
     };
-    if !budget.charge_read_storage(read_charge::arc_block_bytes::<OperationCatalog>() as u128) {
+    if !budget.reserve_read(read_charge::arc_block_bytes::<OperationCatalog>() as u128) {
         return Err(CatalogStop::Budget(budgeted_read::denial(budget)));
     }
     let catalog = super::operation_catalog::CatalogRef(Arc::new(index_catalog(wire)));
@@ -725,7 +725,7 @@ fn catalog_error_at(
     let mut path_size = Count(0);
     let _ = write!(message_size, "{error}");
     let _ = write!(path_size, "{path}");
-    if !budget.charge_read_storage(message_size.0.saturating_add(path_size.0) as u128) {
+    if !budget.reserve_read(message_size.0.saturating_add(path_size.0) as u128) {
         return CatalogStop::Budget(super::budgeted_read::denial(budget));
     }
     let mut message = String::with_capacity(message_size.0);
@@ -831,7 +831,7 @@ mod tests {
     #[test]
     fn owned_catalog_allocates_exactly_its_admitted_storage() {
         fn measure(limit: u64) -> (bool, u64, NativeJoinBudget) {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let allocations = allocation_counter::measure(|| {
                 result = Some(super::super::operation_catalog::read_catalog_budgeted(
@@ -856,7 +856,7 @@ mod tests {
         );
         assert_eq!(allocated, short.read_storage_consumed());
         assert_eq!(
-            short.first_unpaid_locus().map(|locus| locus.form),
+            short.denial_locus().map(|locus| locus.form),
             Some("operation_catalog")
         );
         let (admitted, allocated, zero) = measure(0);
@@ -969,7 +969,7 @@ mod tests {
         }
         for (bytes, expected_path) in cases {
             let measure = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
                 let mut unavailable = None;
                 let allocations = allocation_counter::measure(|| {
                     if let Err(CatalogStop::Unavailable(error)) =
@@ -1011,7 +1011,7 @@ mod tests {
             );
             assert_eq!(allocated, short.read_storage_consumed());
             assert_eq!(
-                short.first_unpaid_locus().map(|locus| locus.form),
+                short.denial_locus().map(|locus| locus.form),
                 Some("operation_catalog")
             );
         }

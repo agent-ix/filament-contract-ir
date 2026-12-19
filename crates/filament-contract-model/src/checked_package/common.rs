@@ -34,11 +34,6 @@ use std::ops::ControlFlow;
 pub(super) enum ValidationFailure {
     Refused(Box<CheckedPackageRefusal>),
     Incomplete(CheckedPackageIncomplete),
-    /// The caller's budget refused a charge; the budgeted entry builds the
-    /// outcome, charging its diagnostic first.
-    Budget(super::v2::BudgetStop),
-    /// An admitted block the host could not allocate, with no diagnostic.
-    HostAllocation(super::v2::CheckedPackageHostAllocationFailed),
     /// A direct value, interruption, or physical stop from bounded execution.
     Stopped(filament_exact::Stop),
 }
@@ -621,9 +616,9 @@ pub(super) fn decode_closed_document_with_classifier<'d, T: Deserialize<'d>>(
         Ok(decoded) => Ok(decoded),
         Err(Some(failure)) => Err(failure),
         Err(None) => Err(match crate::checked_package::v2::decode_denial(budget) {
-            ValidationFailure::Budget(mut stop) => {
-                stop.path = at;
-                ValidationFailure::Budget(stop)
+            ValidationFailure::Incomplete(mut incomplete) if incomplete.path.is_none() => {
+                incomplete.path = at;
+                ValidationFailure::Incomplete(incomplete)
             }
             other => other,
         }),
@@ -894,12 +889,10 @@ struct SharedReservation<'r, 's> {
 
 impl filament_walk::Reservation for SharedReservation<'_, '_> {
     fn reserve(&mut self, bytes: usize) -> Result<(), filament_walk::Denied> {
-        super::v2::observe_allocation_class("walker_growth", || {
-            self.sink
-                .borrow_mut()
-                .reserve(bytes as u128, self.site)
-                .map_err(|_| filament_walk::Denied)
-        })
+        self.sink
+            .borrow_mut()
+            .reserve(bytes as u128, self.site)
+            .map_err(|_| filament_walk::Denied)
     }
 }
 
@@ -2388,7 +2381,7 @@ mod term_fault_storage_tests {
                 .bytes_total;
                 (outcome.unwrap(), allocated)
             };
-            let mut ample = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+            let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
             let (expected, allocated) = run(&mut ample);
             let Err(ValidationFailure::Refused(refusal)) = &expected else {
                 panic!("term shape fault")
@@ -2413,17 +2406,17 @@ mod term_fault_storage_tests {
             assert_eq!(value_outcome, expected);
             let required = ample.read_storage_consumed();
             assert_eq!(allocated, required);
-            let mut exact = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required);
+            let mut exact = NativeJoinBudget::new(u64::MAX, required);
             assert_eq!(run(&mut exact), (expected.clone(), required));
             for limit in [0, required - 1] {
-                let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                let mut short = NativeJoinBudget::new(u64::MAX, limit);
                 let (outcome, allocated) = run(&mut short);
                 assert!(matches!(outcome, Err(ValidationFailure::Budget(_))));
                 assert_eq!(allocated, short.read_storage_consumed());
                 assert!(short.first_unpaid_read_storage().is_some());
             }
             let mut repeated =
-                NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(2 * required);
+                NativeJoinBudget::new(u64::MAX, 2 * required);
             assert_eq!(run(&mut repeated), (expected.clone(), required));
             assert_eq!(run(&mut repeated), (expected, required));
             assert_eq!(repeated.read_storage_consumed(), 2 * required);

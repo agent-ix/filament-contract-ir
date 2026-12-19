@@ -496,26 +496,17 @@ pub(super) fn validate_operations(
             if !matches!(failure, ValidationFailure::Refused(_)) {
                 return Err(failure);
             }
-            // Every built diagnostic keeps its charge. Move only the payment
-            // marker with its candidate, so a later defect cannot pay for or
-            // erase payment of the structurally first refusal.
-            let paid = meter
-                .budget_mut()
-                .and_then(super::NativeJoinBudget::take_paid);
-            if first_refusal.as_ref().is_none_or(|(first, _, _)| {
+            if first_refusal.as_ref().is_none_or(|(first, _)| {
                 order
                     .wire_index
                     .resolved_at(position, order.structural_keys)
                     < order.wire_index.resolved_at(*first, order.structural_keys)
             }) {
-                first_refusal = Some((position, failure, paid));
+                first_refusal = Some((position, failure));
             }
         }
     }
-    if let Some((_, failure, paid)) = first_refusal {
-        if let (Some(budget), Some(outcome)) = (meter.budget_mut(), paid) {
-            budget.set_paid(outcome);
-        }
+    if let Some((_, failure)) = first_refusal {
         return Err(failure);
     }
     validate_slot_uses(&graph, &scoped_domains.edges, meter)?;
@@ -1581,7 +1572,7 @@ fn work_at_path(
     at: &impl DiagnosticPath,
     amount: u64,
 ) -> Result<(), ValidationFailure> {
-    let locus = meter.budget_mut().and_then(|budget| budget.active_locus());
+    let locus = meter.budget_mut().active_locus();
     let (stage, index, form) = match locus {
         Some(super::NativeJoinLocus {
             source: super::NativeJoinLocusSource::PackageRead(stage, index),
@@ -9048,7 +9039,7 @@ mod tests {
         let path = "/semantic_graph/nodes/0/body/members/1";
         let bytes = path.len() as u64;
         for (storage, expected, requested) in [(bytes - 1, None, 0), (bytes, Some(path), bytes)] {
-            let mut budget = NativeJoinBudget::new(1, 0).with_read_storage_limit(storage);
+            let mut budget = NativeJoinBudget::new(1, storage);
             let mut result = None;
             let allocation = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);
@@ -9063,9 +9054,9 @@ mod tests {
             assert_eq!(stop.resource, PackageReadResource::Work);
             assert_eq!(stop.amount, 1);
             assert_eq!(stop.path.as_ref().map(JsonPointer::as_str), expected);
-            assert_eq!(budget.consumed().work, 1);
+            assert_eq!(budget.visits(), 1);
             assert_eq!(
-                budget.first_unpaid_locus(),
+                budget.denial_locus(),
                 Some(NativeJoinLocus {
                     source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 0),
                     form: "correspondence",
@@ -9093,7 +9084,7 @@ mod tests {
         };
         let run = |limit| {
             let mut budget =
-                crate::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                crate::NativeJoinBudget::new(u64::MAX, limit);
             let mut outcome = None;
             let measured = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);
@@ -9196,12 +9187,12 @@ mod tests {
                 let mut budget = NativeJoinBudget::new(0, 0);
                 assert_eq!(run(&mut budget), (None, 0));
                 assert_eq!(budget.read_storage_consumed(), 0);
-                assert_eq!(budget.consumed().work, 0);
+                assert_eq!(budget.visits(), 0);
                 assert_eq!(budget.take_paid(), None);
                 assert_eq!(budget.take_pending(), None);
                 continue;
             };
-            let mut ample = NativeJoinBudget::new(0, 0).with_read_storage_limit(u64::MAX);
+            let mut ample = NativeJoinBudget::new(0, u64::MAX);
             let (expected, allocated) = run(&mut ample);
             let Some(ValidationFailure::Refused(refusal)) = &expected else {
                 panic!("placement fault")
@@ -9219,11 +9210,11 @@ mod tests {
                 ample.take_paid(),
                 Some(CheckedPackagePendingOutcome::Refused(code))
             );
-            assert_eq!(ample.consumed().work, 0);
-            let mut exact = NativeJoinBudget::new(0, 0).with_read_storage_limit(required);
+            assert_eq!(ample.visits(), 0);
+            let mut exact = NativeJoinBudget::new(0, required);
             assert_eq!(run(&mut exact), (expected.clone(), required));
             for limit in [0, required - 1] {
-                let mut short = NativeJoinBudget::new(0, 0).with_read_storage_limit(limit);
+                let mut short = NativeJoinBudget::new(0, limit);
                 assert!(matches!(
                     run(&mut short),
                     (Some(ValidationFailure::Budget(_)), 0)
@@ -9234,7 +9225,7 @@ mod tests {
                     Some(u128::from(required))
                 );
                 assert_eq!(
-                    short.first_unpaid_locus(),
+                    short.denial_locus(),
                     Some(super::super::NativeJoinLocus {
                         source: super::super::NativeJoinLocusSource::PackageRead(
                             super::super::PackageReadStage::Graph,
@@ -9247,13 +9238,13 @@ mod tests {
                     short.take_pending(),
                     Some(CheckedPackagePendingOutcome::Refused(code))
                 );
-                assert_eq!(short.consumed().work, 0);
+                assert_eq!(short.visits(), 0);
             }
-            let mut repeated = NativeJoinBudget::new(0, 0).with_read_storage_limit(2 * required);
+            let mut repeated = NativeJoinBudget::new(0, 2 * required);
             assert_eq!(run(&mut repeated), (expected.clone(), required));
             assert_eq!(run(&mut repeated), (expected, required));
             assert_eq!(repeated.read_storage_consumed(), 2 * required);
-            assert_eq!(repeated.consumed().work, 0);
+            assert_eq!(repeated.visits(), 0);
             assert_eq!(repeated.first_unpaid_read_storage(), None);
         }
     }
@@ -9987,7 +9978,7 @@ mod tests {
         let index: GraphIndex<'_> = ids.iter().enumerate().map(|(at, id)| (id, at)).collect();
         let run = |limit| {
             let mut budget =
-                crate::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                crate::NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let allocations = allocation_counter::measure(|| {
                 result = Some(FlatWireIndex::new(
@@ -12598,7 +12589,7 @@ mod tests {
         let root = node_id('r');
         let run = |limit| {
             let mut budget =
-                crate::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                crate::NativeJoinBudget::new(u64::MAX, limit);
             let at = pointer("/semantic_graph/nodes/0/body/operation/leaves");
             let operation_at = pointer("/semantic_graph/nodes/0/body/operation");
             let mut result = None;

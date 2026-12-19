@@ -2336,7 +2336,7 @@ mod budget_tests {
             .enumerate()
             .map(|(i, node)| (&node.node_id, i))
             .collect();
-        let mut budget = NativeJoinBudget::new(work_limit, 0).with_read_storage_limit(storage);
+        let mut budget = NativeJoinBudget::new(work_limit, storage);
         let mut result = None;
         let measured = allocation_counter::measure(|| {
             result = Some((|| {
@@ -2362,7 +2362,7 @@ mod budget_tests {
             result.expect("a model's own variable and an ordered typed capture are admitted");
             let required = budget.read_storage_consumed();
             assert_eq!(allocated, required);
-            assert_eq!(budget.consumed().work, if claim { 21 } else { 9 });
+            assert_eq!(budget.visits(), if claim { 21 } else { 9 });
             let (exact, allocated, budget) = run(&f, required, u64::MAX);
             exact.unwrap();
             assert_eq!(allocated, required);
@@ -2383,21 +2383,21 @@ mod budget_tests {
         let f = fixture(true);
         let (exact, _, budget) = run(&f, u64::MAX, 21);
         exact.unwrap();
-        assert_eq!(budget.consumed().work, 21);
+        assert_eq!(budget.visits(), 21);
         let (short, allocated, budget) = run(&f, u64::MAX, 20);
         let Err(ValidationFailure::Budget(stop)) = short else {
             panic!("last scalar-base visit must refuse")
         };
         assert_eq!(stop.amount, 1);
         assert_eq!(stop.path.unwrap().as_str(), "/semantic_graph/nodes/10");
-        assert_eq!(budget.consumed().work, 20);
+        assert_eq!(budget.visits(), 20);
         assert_eq!(allocated, budget.read_storage_consumed());
         let (zero, allocated, budget) = run(&f, u64::MAX, 0);
         let Err(ValidationFailure::Budget(stop)) = zero else {
             panic!("the model's first visit must refuse")
         };
         assert_eq!(stop.path.unwrap().as_str(), "/semantic_graph/nodes/7");
-        assert_eq!(budget.consumed().work, 0);
+        assert_eq!(budget.visits(), 0);
         assert_eq!(allocated, budget.read_storage_consumed());
     }
     fn set_modes(f: &mut Fixture, modes: &[usize]) {
@@ -2458,7 +2458,7 @@ mod budget_tests {
             "/semantic_graph/nodes/7/body/members/1/value/members/2"
         );
         assert_eq!(allocated, budget.read_storage_consumed());
-        assert_eq!(budget.consumed().work, 1);
+        assert_eq!(budget.visits(), 1);
         let required = budget.read_storage_consumed();
         assert!(matches!(
             run(&f, required, u64::MAX).0,
@@ -2482,13 +2482,13 @@ mod budget_tests {
         assert_eq!(refusal.code, Code::MalformedWire);
         assert_eq!(refusal.primary_path().unwrap().as_str(), path);
         assert_eq!(allocated, budget.read_storage_consumed());
-        assert_eq!(budget.consumed().work, 0);
+        assert_eq!(budget.visits(), 0);
         let required = budget.read_storage_consumed();
         let (short, allocated, budget) = run(&f, required - 1, u64::MAX);
         assert!(matches!(short, Err(ValidationFailure::Budget(_))));
         assert_eq!((allocated, budget.read_storage_consumed()), (0, 0));
         assert_eq!(
-            budget.first_unpaid_locus().unwrap().source,
+            budget.denial_locus().unwrap().source,
             super::super::NativeJoinLocusSource::PackageRead(PackageReadStage::WireChecks, 7)
         );
         assert!(matches!(
@@ -2532,7 +2532,7 @@ mod budget_tests {
         let mut expected: Vec<_> = keys.iter().collect();
         expected.sort_unstable();
         let mut rows: Vec<_> = keys.iter().rev().collect();
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let mut sort = IdSort::new(65);
         {
             let mut meter = WorkMeter::over(&mut budget);
@@ -2555,7 +2555,7 @@ mod budget_tests {
         for limit in [0, required - 1] {
             let mut rows: Vec<_> = keys.iter().rev().collect();
             let before = rows.clone();
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);
@@ -2569,7 +2569,7 @@ mod budget_tests {
         }
         let flat = [id(2), id(0), id(1)];
         let mut rows: Vec<_> = flat.iter().collect();
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(0);
+        let mut budget = NativeJoinBudget::new(u64::MAX, 0);
         let measured = allocation_counter::measure(|| {
             sort_ids(
                 &mut rows,
@@ -2664,7 +2664,7 @@ mod budget_tests {
     fn hybrid_complete_deep_dependency_dag_pays_comparison_scratch_and_returned_drop() {
         let run = |limit| {
             let f = deep_fixture(64);
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut returned = None;
             let mut phases = [(0_u64, 0_u64); 5];
             let measured = allocation_counter::measure(|| {
@@ -2721,7 +2721,7 @@ mod budget_tests {
         assert!(success);
         let required = budget.read_storage_consumed();
         assert_eq!(allocated, required, "phase allocated/charged: {phases:?}");
-        assert_eq!(budget.consumed().work, 21);
+        assert_eq!(budget.visits(), 21);
         let (success, allocated, budget, phases) = run(required);
         assert!(success);
         assert_eq!(

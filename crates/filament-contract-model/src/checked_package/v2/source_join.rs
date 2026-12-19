@@ -12,9 +12,7 @@ use ix_trace_rs::implements;
 
 use super::model_members::{DecimalBounds, IntegerBounds, RationalBounds};
 use super::native_join_storage::LeasedVec;
-use super::native_join_budget::{
-    NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
-};
+use super::native_join_budget::{NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource};
 use super::probabilistic_join::{
     bound, bounded_not_member, members, target, text, Bounded, ExactParse, NotMember,
 };
@@ -167,32 +165,22 @@ impl<'p> Join<'p, '_> {
         }
     }
 
-    /// Admits `amount` of `kind` of the caller's budget ahead of the work at
-    /// `at`, of the node at `position`.
-    fn pay(
-        &mut self,
-        kind: NativeJoinChargeKind,
-        amount: u128,
-        position: usize,
-        at: At,
-    ) -> Result<(), Failure> {
+    /// Admits one visit of the node at `position` ahead of the work at `at`.
+    fn charge(&mut self, position: usize, at: At) -> Result<(), Failure> {
         self.budget.bounds().poll().map_err(|stop| Failure {
             code: SelectedSourceObjectErrorCode::Stopped,
             locus: None,
             stop: Some(stop),
         })?;
-        let locus = NativeJoinLocus {
+        self.budget.set_active_locus(Some(NativeJoinLocus {
             source: NativeJoinLocusSource::GraphNode(position),
             form: FORM,
-        };
-        self.budget
-            .accounted_charge(kind, amount, locus)
-            .map_err(|_| self.diagnostic(SelectedSourceObjectErrorCode::Incomplete, at))
-    }
-
-    /// One work unit.
-    fn charge(&mut self, position: usize, at: At) -> Result<(), Failure> {
-        self.pay(NativeJoinChargeKind::Work, 1, position, at)
+        }));
+        if self.budget.visit(1) {
+            Ok(())
+        } else {
+            Err(self.diagnostic(SelectedSourceObjectErrorCode::Incomplete, at))
+        }
     }
 
     /// One discrete inspection of text admitted under the caller's bounds.
@@ -824,8 +812,7 @@ impl SelectedSourceObjects<'_> {
     ///
     /// `Ok(())` means the typed reads `delay_distributions`,
     /// `random_parameters`, `rewards` and `workloads` of the package are
-    /// joined, and the visits are recorded as the success delta. Scratch
-    /// allocations are freed when the join exits.
+    /// joined. Scratch allocations are freed when the join exits.
     ///
     /// # Errors
     ///
@@ -840,18 +827,13 @@ impl SelectedSourceObjects<'_> {
         enums: &[SelectedSourceEnumRow],
         budget: &mut NativeJoinBudget,
     ) -> Result<(), SelectedSourceObjectError> {
-        budget.resume();
-        let before = budget.consumed();
+        budget.begin();
         let mut join = Join {
             package: self.package(),
             selected: self,
             enums,
             budget,
         };
-        let joined = join.run();
-        if joined.is_ok() {
-            join.budget.finish(before);
-        }
-        joined
+        join.run()
     }
 }

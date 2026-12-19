@@ -7,12 +7,12 @@
 use super::selected_type_closure::SelectedMonitorTypeClosureErrorCode;
 use super::selected_type_closure::{SelectedMonitorTypeClosureError, native_error, semantic_at, stopped};
 use super::{CheckedMonitorClock, CheckedMonitorClockRead, CheckedMonitorPlanRef};
-use crate::checked_package::v2::native_join_budget::{read_charge, read_node_work};
+use crate::checked_package::v2::native_join_budget::{read_visit, read_node_work};
 use crate::checked_package::v2::native_join_storage as storage;
 use crate::checked_package::v2::timed_model::{AdmittedTimeSource, admitted_time_source};
 use crate::checked_package::v2::{
     AdmissionBinding, CheckedNodeId, CheckedNodePathSegment, CheckedOccurrence,
-    CheckedOccurrenceRole, CheckedRational, NativeJoinBudget, NativeJoinChargeKind,
+    CheckedOccurrenceRole, CheckedRational, NativeJoinBudget,
     NativeJoinLocus, NativeJoinLocusSource,
 };
 use filament_exact::{Integer, Rational, Stop};
@@ -161,7 +161,7 @@ fn locus(source: NativeJoinLocusSource, budget: &mut NativeJoinBudget) {
 }
 
 fn work(budget: &mut NativeJoinBudget) -> Result<(), SelectedMonitorTypeClosureError> {
-    read_charge(budget, NativeJoinChargeKind::Work, 1).map_err(|_| native_error(budget))
+    read_visit(budget, 1).map_err(|_| native_error(budget))
 }
 
 pub(super) fn refusal(
@@ -231,7 +231,7 @@ fn identity_work(
                     pending.push(child.as_ref()).map_err(|stop| stopped(budget, stop))?;
                 }
                 CheckedNodePathSegment::Dependency { package, .. } => {
-                    read_charge(budget, NativeJoinChargeKind::Work, package.len() as u128)
+                    read_visit(budget, package.len() as u128)
                         .map_err(|_| native_error(budget))?;
                 }
                 CheckedNodePathSegment::Name(_)
@@ -598,7 +598,7 @@ mod tests {
         assert_eq!(full.occurrence, Some(occurrence.clone()));
         assert_eq!(measured.consumed().storage as u128, floor);
         let mut exact =
-            NativeJoinBudget::new(measured.consumed().work, u64::try_from(floor).unwrap());
+            NativeJoinBudget::new(measured.visits(), u64::try_from(floor).unwrap());
         assert_eq!(refusal(code, &at, Some(&occurrence), &mut exact), full);
         for storage in [0, u64::try_from(floor).unwrap() - 1] {
             let mut budget = NativeJoinBudget::new(u64::MAX, storage);

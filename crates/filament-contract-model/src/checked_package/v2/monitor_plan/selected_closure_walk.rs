@@ -5,15 +5,11 @@
 //! These IDs are not declaration or Exact facts and cannot build an environment.
 
 use super::*;
-use crate::checked_package::v2::native_join_budget::{
-    NativeReadDenied, read_charge,
-};
+use crate::checked_package::v2::native_join_budget::{read_visit, NativeReadDenied};
 use crate::checked_package::v2::typed_terms::{
     SelectedTermEdge, SelectedTermVisit,
 };
-use crate::checked_package::v2::{
-    NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
-};
+use crate::checked_package::v2::{NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum EdgeRole {
@@ -28,7 +24,6 @@ enum EdgeRole {
 #[derive(Debug, Eq, PartialEq)]
 pub(super) struct SelectedGraphWalk {
     pub(super) nodes: storage::LeasedVec<CheckedNodeId>,
-    pub(super) work: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -42,8 +37,6 @@ pub(super) enum SelectedGraphWalkErrorCode {
 pub(super) struct SelectedGraphWalkError {
     pub(super) code: SelectedGraphWalkErrorCode,
     pub(super) at: super::super::DiagnosticNode,
-    pub(super) work: u64,
-    pub(super) attempted_work: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -66,7 +59,6 @@ impl From<NativeReadDenied> for RuntimeWalkError {
 struct Walk<'a, 'b> {
     package: &'a CheckedPackageV2,
     budget: &'b mut NativeJoinBudget,
-    work: u64,
     pending: storage::LeasedVec<(&'a CheckedNodeId, NativeJoinLocusSource)>,
     seen_nodes: storage::LeasedVec<&'a CheckedNodeId>,
     seen_edges: storage::LeasedVec<(&'a CheckedNodeId, EdgeRole, &'a CheckedNodeId)>,
@@ -82,15 +74,12 @@ impl<'a> Walk<'a, '_> {
         RuntimeWalkError::Semantic(SelectedGraphWalkError {
             code,
             at,
-            work: self.work,
-            attempted_work: 0,
         })
     }
 
     fn charge(&mut self, _at: &CheckedNodeId) -> Result<(), RuntimeWalkError> {
         self.budget.set_locus_form("monitor_graph_inspection");
-        read_charge(self.budget, NativeJoinChargeKind::Work, 1)?;
-        self.work += 1;
+        read_visit(self.budget, 1)?;
         Ok(())
     }
     fn seed(&mut self, id: &'a CheckedNodeId) -> Result<(), RuntimeWalkError> {
@@ -208,12 +197,10 @@ impl CheckedMonitorPlanRef<'_> {
             source: NativeJoinLocusSource::MonitorSeed(0),
             form: "monitor_graph_storage",
         }));
-        let before_work = budget.consumed().work;
         let owner = budget.storage().clone();
         let mut walk = Walk {
             package: self.package,
             budget,
-            work: 0,
             pending: storage::LeasedVec::with_capacity(&owner, 0)?,
             seen_nodes: storage::LeasedVec::with_capacity(&owner, 0)?,
             seen_edges: storage::LeasedVec::with_capacity(&owner, 0)?,
@@ -269,7 +256,6 @@ impl CheckedMonitorPlanRef<'_> {
         walk.visit()?;
         Ok(SelectedGraphWalk {
             nodes: walk.nodes,
-            work: walk.budget.consumed().work - before_work,
         })
     }
 }

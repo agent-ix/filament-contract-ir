@@ -1071,10 +1071,10 @@ mod lossless_budget_tests {
         let bytes = fixture::canonical(&value);
         let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).unwrap());
         let mut decode_budget =
-            NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+            NativeJoinBudget::new(u64::MAX, u64::MAX);
         let (mut wire, _bodies) = decode_borrowed_wire(&document, &mut decode_budget).unwrap();
         let run = |wire: &RawCheckedPackageWireV2, limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
                 result = Some(check_lossless_source(&document, wire, &mut budget));
@@ -1137,7 +1137,7 @@ mod lossless_budget_tests {
             diagnostics: 1 << 24,
             work: u64::MAX,
         };
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let result = CheckedPackageV2::read_with_budget(&bytes, limits, &evidence, &mut budget);
         let CheckedPackageV2BudgetedReadResult::Refused(refusal) = result else {
             panic!("the original null owner is not silently dropped: {result:?}");
@@ -1163,7 +1163,7 @@ mod schema_policy_tests {
         expected_path: &str,
     ) {
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
                 result = Some(classify_wire_fault(
@@ -1397,7 +1397,7 @@ mod schema_policy_tests {
         wire["temporal_clause_names"] = serde_json::json!([{"unknown":false}]);
         let bytes = fixture::canonical(&wire);
         let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).unwrap());
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let mut result = None;
         let measured = allocation_counter::measure(|| {
             result = Some(decode_borrowed_wire(&document, &mut budget));
@@ -1447,7 +1447,7 @@ mod schema_policy_tests {
                 .bytes_total;
                 (result.unwrap(), allocated)
             };
-            let mut ample = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+            let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
             let (result, allocated) = run(&mut ample);
             let CheckedPackageV2BudgetedReadResult::Refused(refusal) = &result else {
                 panic!("unknown source member")
@@ -1460,10 +1460,10 @@ mod schema_policy_tests {
             );
             let required = ample.read_storage_consumed();
             assert_eq!(allocated, required);
-            let mut exact = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required);
+            let mut exact = NativeJoinBudget::new(u64::MAX, required);
             assert_eq!(run(&mut exact), (result.clone(), required));
             for limit in [0, required - 1] {
-                let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                let mut short = NativeJoinBudget::new(u64::MAX, limit);
                 let (result, allocated) = run(&mut short);
                 if limit == 0 {
                     let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(stop) = result else {
@@ -1489,11 +1489,11 @@ mod schema_policy_tests {
                 assert_eq!(allocated, short.read_storage_consumed());
             }
             let mut repeated =
-                NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(2 * required);
+                NativeJoinBudget::new(u64::MAX, 2 * required);
             assert_eq!(run(&mut repeated), (result.clone(), required));
             assert_eq!(run(&mut repeated), (result, required));
             assert_eq!(repeated.read_storage_consumed(), 2 * required);
-            assert_eq!(repeated.consumed().work, 2 * ample.consumed().work);
+            assert_eq!(repeated.visits(), 2 * ample.visits());
         }
     }
 
@@ -1520,7 +1520,7 @@ mod schema_policy_tests {
             work: u64::MAX,
         };
         let run = |storage| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(storage);
+            let mut budget = NativeJoinBudget::new(u64::MAX, storage);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
                 result = Some(CheckedPackageV2::read_with_budget(

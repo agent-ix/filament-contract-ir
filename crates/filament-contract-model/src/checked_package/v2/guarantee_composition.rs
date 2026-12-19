@@ -1482,7 +1482,7 @@ mod document_storage_tests {
             let dependencies = SuppliedDependencies::default();
             // The index of the source map is built by the caller, on its own budget.
             let mut index_budget =
-                NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+                NativeJoinBudget::new(u64::MAX, u64::MAX);
             let entries = super::super::declaration_region::SourceEntries::build(
                 &source_map,
                 true,
@@ -1496,7 +1496,7 @@ mod document_storage_tests {
             )
             .unwrap();
             let run = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
                 let mut result = None;
                 let measured = allocation_counter::measure(|| {
                     let mut meter = WorkMeter::over(&mut budget);
@@ -1577,7 +1577,7 @@ mod document_storage_tests {
             let owners = ModelOwners::default();
             let dependencies = SuppliedDependencies::default();
             let mut index_budget =
-                NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+                NativeJoinBudget::new(u64::MAX, u64::MAX);
             let entries = super::super::declaration_region::SourceEntries::build(
                 &source_map,
                 true,
@@ -1590,7 +1590,7 @@ mod document_storage_tests {
                 &mut WorkMeter::over(&mut index_budget),
             )
             .unwrap();
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+            let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
             let mut meter = WorkMeter::over(&mut budget);
             meter.attach_bodies(&handles, &rows);
             let calls = std::cell::Cell::new(0_u32);

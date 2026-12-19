@@ -43,7 +43,7 @@ struct Outcome {
 
 fn read_under(limit: u64) -> Outcome {
     let value = v2_all_families();
-    let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+    let mut budget = NativeJoinBudget::new(u64::MAX, limit);
     let result = CheckedPackageV2::read_with_budget(
         &canonical(&value),
         CheckedPackageReadLimits::bounded(),
@@ -53,7 +53,7 @@ fn read_under(limit: u64) -> Outcome {
     Outcome {
         admitted: matches!(result, CheckedPackageV2BudgetedReadResult::Admitted(_)),
         denial: budget
-            .first_unpaid_locus()
+            .denial_locus()
             .zip(budget.first_unpaid_read_storage()),
     }
 }

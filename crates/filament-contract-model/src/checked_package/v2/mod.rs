@@ -8,12 +8,7 @@
 
 mod abstraction;
 mod budgeted_read;
-pub(in crate::checked_package) use budgeted_read::BudgetStop;
-pub use budgeted_read::{
-    CheckedPackageBudgetIncomplete, CheckedPackageBudgetedDispatchResult,
-    CheckedPackageHostAllocationFailed, CheckedPackagePendingOutcome, CheckedPackageReadExhausted,
-    CheckedPackageV2BudgetedReadResult, PackageReadDeniedCharge, PackageReadResource,
-};
+pub use budgeted_read::{CheckedPackageBudgetedDispatchResult, CheckedPackageV2BudgetedReadResult};
 mod callable;
 mod induction;
 pub use induction::CheckedInduction;
@@ -24,7 +19,7 @@ pub use checked_json::{CheckedJson, CheckedJsonError};
 pub(in crate::checked_package) use document_de::{exact_vec, DecodeContext};
 mod model_operations;
 pub use model_operations::{
-    CheckedModelOperation, CheckedModelOperationMeter, CheckedModelOperations,
+    CheckedModelOperation, CheckedModelOperations,
     CheckedOperationParameter, CheckedOperationReadError, CheckedOperationReadErrorCode,
 };
 mod checked_term_data;
@@ -108,8 +103,6 @@ pub use node_id_read::{read_checked_node_id_with_budget, CheckedOwnedNodeId};
 pub use traversal_budget::{
     compare_ids as compare_checked_node_ids, CheckedNativeTraversalBudget,
     CheckedNodeComparisonError, CheckedNodeComparisonErrorCode, CheckedTraversalBudget,
-    CheckedTraversalBudgetError, CheckedTraversalBudgetErrorCode, CheckedTraversalCharge,
-    CheckedTraversalFootprint,
 };
 mod body_locations;
 mod use_location_read;
@@ -207,7 +200,7 @@ pub use contract_package::{
 };
 pub use dispatch_projection::{CheckedDispatchReadError, CheckedDispatchView};
 pub use equality_projection::{
-    AdmittedEqualityReadError, AdmittedEqualityReadErrorCode, EqualityDimensionRole,
+    AdmittedEqualityReadError, AdmittedEqualityReadErrorCode, EqualityDimensionRole, LeasedEqualityDecision,
     EqualityFactWitness, EqualityOperandTypeRole, EqualityUnitRole, EqualityWitnessKind,
     SelectedEqualityApplicationRow, SelectedEqualityFactRow,
 };
@@ -249,36 +242,13 @@ pub use monitor_plan::{
     SelectedMonitorTypeClosure, SelectedMonitorTypeClosureError,
     SelectedMonitorTypeClosureErrorCode,
 };
-#[cfg(feature = "test-support")]
-mod native_budget_observer;
-#[cfg(feature = "test-support")]
-pub use native_budget_observer::{
-    with_native_allocation_class, with_native_budget_observer, NativeBudgetEvent,
-    NativeBudgetResource,
-};
-/// Classifies an actual reservation callback without changing its budget.
-pub(in crate::checked_package) fn observe_allocation_class<R>(
-    class: &'static str,
-    request: impl FnOnce() -> R,
-) -> R {
-    #[cfg(feature = "test-support")]
-    {
-        with_native_allocation_class(class, request)
-    }
-    #[cfg(not(feature = "test-support"))]
-    {
-        let _ = class;
-        request()
-    }
-}
-
 pub use body_location_read::{
     CheckedBodyLocationCursorError, CheckedBodyLocationCursorErrorCode, CheckedBodyLocationRead,
     CheckedBodyLocationReadError, CheckedBodyLocations, CheckedBodyLocationsWithBudget,
 };
 pub use native_join_budget::{
-    NativeJoinBudget, NativeJoinCharge, NativeJoinChargeKind, NativeJoinDeniedCharge,
-    NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
+    NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, NativeJoinVisitDenial,
+    PackageReadStage,
 };
 pub use native_join_storage::{DiagnosticNode, DiagnosticText, LeasedVec};
 pub use protocol_locations::CheckedProtocolLocationReadError;
@@ -1701,10 +1671,8 @@ pub enum CheckedPackageV2ReadResult {
     /// checked: a skew between the reader and its catalog dependency, not a
     /// verdict on the input.
     CatalogUnavailable(CatalogReadError),
-    /// The host refused an allocation the read needed; the input was not
-    /// judged, and a larger limit would not change it.
-    HostAllocationFailed(CheckedPackageHostAllocationFailed),
-    /// Bounded execution stopped without deciding validity.
+    /// Bounded execution stopped without deciding validity: cancellation, a
+    /// value limit, a live storage bound or an allocation failure.
     Stopped(filament_exact::Stop),
 }
 
@@ -1937,12 +1905,13 @@ impl PartialEq for CheckedPackageV2 {
 
 impl Eq for CheckedPackageV2 {}
 
-/// Cumulative validation work, charged to a caller meter, a native budget, or
-/// one limit of its own (lowering and unit tests).
+/// The validation visits and live read storage of one read: a caller's
+/// context (the strict read), or a bounded context of its own (lowering and
+/// unit tests).
 pub(super) struct WorkMeter<'b> {
     source: WorkSource<'b>,
     execution: native_join_budget::JoinExecution,
-    /// Where the graph stage's heap requests are charged.
+    /// Where the graph stage's heap requests are reserved.
     site: Option<graph_storage::ReadSite>,
     /// The node bodies as handles into the retained document, with the
     /// operand row of each node, once the graph stage has them.
@@ -1950,47 +1919,42 @@ pub(super) struct WorkMeter<'b> {
 }
 
 enum WorkSource<'b> {
-    Own {
-        consumed: u64,
-        limit: u64,
-    },
+    Own(Box<NativeJoinBudget>),
     Budget(&'b mut NativeJoinBudget),
-    Caller {
-        consumed: u64,
-        limit: u64,
-        meter: &'b mut dyn model_operations::CheckedModelOperationMeter,
-    },
+}
+
+impl WorkSource<'_> {
+    fn budget(&self) -> &NativeJoinBudget {
+        match self {
+            Self::Own(budget) => budget,
+            Self::Budget(budget) => budget,
+        }
+    }
+
+    fn budget_mut(&mut self) -> &mut NativeJoinBudget {
+        match self {
+            Self::Own(budget) => budget,
+            Self::Budget(budget) => budget,
+        }
+    }
 }
 
 impl read_charge::ReadStorage for WorkMeter<'_> {
     #[implements("FSpec-FR-330-AC-17")]
-    fn read_storage_consumed(&self) -> u64 {
-        match &self.source {
-            WorkSource::Own { .. } | WorkSource::Caller { .. } => 0,
-            WorkSource::Budget(budget) => budget.read_storage_consumed(),
-        }
+    fn live_read_bytes(&self) -> u64 {
+        self.source.budget().read_allocation_mark()
     }
 
     fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
-        match &self.source {
-            WorkSource::Own { .. } | WorkSource::Caller { .. } => None,
-            WorkSource::Budget(budget) => budget.known_name(text),
-        }
+        self.source.budget().known_name(text)
     }
 
-    /// Heap requests charge the caller's budget; a meter with a limit of its
-    /// own (lowering, unit tests) holds no read-storage account.
     fn reserve(&mut self, bytes: u128, site: read_charge::Site) -> Result<(), read_charge::Denied> {
-        match &mut self.source {
-            WorkSource::Own { .. } | WorkSource::Caller { .. } => Ok(()),
-            WorkSource::Budget(budget) => budget.reserve(bytes, site),
-        }
+        self.source.budget_mut().reserve(bytes, site)
     }
 
     fn release(&mut self, bytes: u64) {
-        if let WorkSource::Budget(budget) = &mut self.source {
-            budget.release_read_allocation(bytes);
-        }
+        self.source.budget_mut().release_read_allocation(bytes);
     }
 
     #[implements("FR-038-AC-508", "FR-358-AC-11")]
@@ -2000,75 +1964,53 @@ impl read_charge::ReadStorage for WorkMeter<'_> {
         site: read_charge::Site,
         at: &mut dyn FnMut() -> JsonPointer,
     ) -> Result<(), ValidationFailure> {
-        match &mut self.source {
-            WorkSource::Own { .. } | WorkSource::Caller { .. } => self.charge(work, at),
-            WorkSource::Budget(budget) => budget.charge_work(work, site, at),
-        }
-    }
-
-    fn reserve_diagnostic(
-        &mut self,
-        bytes: u128,
-        site: read_charge::Site,
-        pending: CheckedPackagePendingOutcome,
-    ) -> Result<(), read_charge::Denied> {
-        match &mut self.source {
-            WorkSource::Own { .. } | WorkSource::Caller { .. } => Ok(()),
-            WorkSource::Budget(budget) => budget.reserve_diagnostic(bytes, site, pending),
-        }
+        let budget = self.source.budget_mut();
+        let previous = budget.active_locus();
+        budget.set_active_locus(Some(site.locus()));
+        let charged = self.charge(work, at);
+        self.source.budget_mut().set_active_locus(previous);
+        charged
     }
 
     fn denial(&self) -> ValidationFailure {
-        match &self.source {
-            WorkSource::Own { .. } | WorkSource::Caller { .. } => {
-                ValidationFailure::Budget(BudgetStop {
-                    resource: PackageReadResource::ReadStorage,
-                    amount: 0,
-                    path: None,
-                })
-            }
-            WorkSource::Budget(budget) => budgeted_read::denial(budget),
-        }
+        budgeted_read::denial(self.source.budget())
     }
 }
 
 impl<'b> WorkMeter<'b> {
+    /// A bounded context of its own: `limit` visits, the bounded reader's
+    /// value limits and live storage bound.
     pub(super) fn new(limit: u64) -> Self {
+        let mut limits = CheckedPackageReadLimits::bounded();
+        limits.work = limit;
+        let budget = NativeJoinBudget::for_reader(limits);
+        let execution = budget.execution().clone();
         Self {
-            source: WorkSource::Own { consumed: 0, limit },
-            execution: native_join_budget::JoinExecution::for_reader(
-                CheckedPackageReadLimits::bounded(),
-            ),
+            source: WorkSource::Own(Box::new(budget)),
+            execution,
             site: None,
             bodies: None,
         }
     }
 
-    /// The caller's budget when this meter charges one (the strict read), so
-    /// the read's heap requests are charged to it as well; `None` for a meter
-    /// with a work limit of its own.
-    pub(super) fn budget_mut(&mut self) -> Option<&mut NativeJoinBudget> {
-        match &mut self.source {
-            WorkSource::Own { .. } | WorkSource::Caller { .. } => None,
-            WorkSource::Budget(budget) => Some(&mut **budget),
-        }
+    /// The context whose bounds, visits and live storage this meter uses.
+    pub(super) fn budget_mut(&mut self) -> &mut NativeJoinBudget {
+        self.source.budget_mut()
     }
 
     /// A pure validation phase may allocate temporary indexes and worklists.
-    /// When the phase succeeds, none of those buffers is returned.
+    /// When the phase succeeds, none of those buffers is retained.
     fn with_validation_scratch(
         &mut self,
         validate: impl FnOnce(&mut Self) -> Result<(), ValidationFailure>,
     ) -> Result<(), ValidationFailure> {
-        let mark = self.budget_mut().map(|budget| budget.read_allocation_mark());
+        let mark = self.budget_mut().read_allocation_mark();
         validate(self)?;
-        if let (Some(mark), Some(budget)) = (mark, self.budget_mut()) {
-            budget.release_read_scratch(mark);
-        }
+        self.budget_mut().release_read_scratch(mark);
         Ok(())
     }
 
-    /// A meter that charges the caller's budget work counter.
+    /// A meter over the caller's context.
     pub(super) fn over(budget: &'b mut NativeJoinBudget) -> Self {
         let execution = budget.execution().clone();
         Self {
@@ -2079,41 +2021,19 @@ impl<'b> WorkMeter<'b> {
         }
     }
 
-    #[implements("FR-355-AC-4")]
-    pub(super) fn caller(meter: &'b mut dyn model_operations::CheckedModelOperationMeter) -> Self {
-        let limit = meter.remaining_work();
-        Self {
-            source: WorkSource::Caller {
-                consumed: 0,
-                limit,
-                meter,
-            },
-            execution: native_join_budget::JoinExecution::for_reader(
-                CheckedPackageReadLimits::bounded(),
-            ),
-            site: None,
-            bodies: None,
-        }
-    }
-
+    /// Visits admitted so far.
     pub(super) fn consumed(&self) -> u64 {
-        match &self.source {
-            WorkSource::Own { consumed, .. } | WorkSource::Caller { consumed, .. } => *consumed,
-            WorkSource::Budget(budget) => budget.consumed().work,
-        }
+        self.source.budget().visits()
     }
 
+    /// Visits still admissible.
     pub(super) fn limit(&self) -> u64 {
-        match &self.source {
-            WorkSource::Own { limit, .. } | WorkSource::Caller { limit, .. } => *limit,
-            WorkSource::Budget(budget) => {
-                budget.work_limit().saturating_sub(budget.consumed().work)
-            }
-        }
+        let budget = self.source.budget();
+        budget.visit_limit().saturating_sub(budget.visits())
     }
 
-    /// Charges `work` for the value at `at`, which an exhausted budget
-    /// reports as the value whose charge failed.
+    /// Admits `work` visits for the value at `at`, which the visit limit's
+    /// `incomplete` names when it refuses.
     #[implements("FR-355-AC-4")]
     pub(super) fn charge(
         &mut self,
@@ -2124,54 +2044,13 @@ impl<'b> WorkMeter<'b> {
             .bounds
             .poll()
             .map_err(ValidationFailure::Stopped)?;
-        match &mut self.source {
-            WorkSource::Own { consumed, limit } => {
-                *consumed = consumed.saturating_add(work);
-                if exceeds(*consumed, *limit) {
-                    #[cfg(test)]
-                    work_probe::charge_denied();
-                    Err(ValidationFailure::incomplete(
-                        CheckedPackageLimit::Work,
-                        *limit,
-                        *consumed,
-                        Some(at()),
-                    ))
-                } else {
-                    Ok(())
-                }
-            }
-            WorkSource::Caller {
-                consumed,
-                limit,
-                meter,
-            } => {
-                *consumed = consumed.saturating_add(work);
-                if !meter.charge_work(work) {
-                    #[cfg(test)]
-                    work_probe::charge_denied();
-                    Err(ValidationFailure::incomplete(
-                        CheckedPackageLimit::Work,
-                        *limit,
-                        *consumed,
-                        Some(at()),
-                    ))
-                } else {
-                    Ok(())
-                }
-            }
-            WorkSource::Budget(budget) => {
-                if budget.charge(NativeJoinChargeKind::Work, u128::from(work)) {
-                    Ok(())
-                } else {
-                    #[cfg(test)]
-                    work_probe::charge_denied();
-                    Err(ValidationFailure::Budget(BudgetStop {
-                        resource: PackageReadResource::Work,
-                        amount: u128::from(work),
-                        path: Some(at()),
-                    }))
-                }
-            }
+        let budget = self.source.budget_mut();
+        if budget.visit(u128::from(work)) {
+            Ok(())
+        } else {
+            #[cfg(test)]
+            work_probe::charge_denied();
+            Err(read_charge::visit_denial(budget, at()))
         }
     }
 }
@@ -3989,11 +3868,7 @@ fn decode_admitted_body(
         return Ok(CheckedTerm::NominalBody(Box::new(nominal)));
     }
     let site = read_charge::Site::new(PackageReadStage::Graph, position, kind.tag().as_wire());
-    // Every graph read owns its caller's budget; authored V1 bodies use
-    // contract_package's separate decoder and never enter this function.
-    let budget = meter
-        .budget_mut()
-        .expect("the strict graph decoder has a caller budget");
+    let budget = meter.budget_mut();
     let result = if kind == CheckedNodeKind::State(StateForm::OperationAnchor) {
         node.decode_anchor_in(body.document(), budget, site, row)?
     } else {
@@ -6898,7 +6773,7 @@ mod tests {
             }
             let run = |limit| {
                 let mut budget =
-                    super::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                    super::NativeJoinBudget::new(u64::MAX, limit);
                 let mut result = None;
                 let measured = allocation_counter::measure(|| {
                     let mut meter = super::WorkMeter::over(&mut budget);
@@ -6981,7 +6856,7 @@ mod tests {
         let entry = std::mem::size_of::<(u8, super::DeclarationName<'_>)>() as u64;
         let run = |nodes: &[super::RawSemanticNodeV2], limit: u64| {
             let mut budget =
-                super::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                super::NativeJoinBudget::new(u64::MAX, limit);
             let result = super::validate_declaration_names(
                 nodes,
                 &kinds,
@@ -8041,7 +7916,7 @@ mod admitted_document_bridge_tests {
         for (kind, wire) in cases {
             let body = CheckedJson::from_value(&wire).expect("fixture document");
             let run = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
                 let mut outcome = None;
                 let measured = allocation_counter::measure(|| {
                     let mut meter = WorkMeter::over(&mut budget);
@@ -8193,7 +8068,7 @@ mod admitted_document_bridge_tests {
         let bodies =
             graph_storage::OwnedBodies::of_values(std::slice::from_ref(&malformed), vec![vec![]]);
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut meter = WorkMeter::over(&mut budget);
             bodies.attach(&mut meter);
             identity::duration_terms(&nodes, &mut meter)
@@ -8266,7 +8141,7 @@ mod missing_claim_sidecar_tests {
     fn missing_claim_sidecar_prepays_refusal_and_denies_before_allocation() {
         let claim = [CheckedNodeKind::Claim(ClaimForm::ProbabilisticClaim)];
         let run = |kinds: &[CheckedNodeKind], limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);
@@ -8295,14 +8170,14 @@ mod missing_claim_sidecar_tests {
             Some(u128::from(charged))
         );
         assert_eq!(
-            budget.first_unpaid_locus(),
+            budget.denial_locus(),
             Some(NativeJoinLocus {
                 source: NativeJoinLocusSource::PackageRead(PackageReadStage::CheckedTermData, 0),
                 form: "diagnostic",
             })
         );
         assert_eq!(budget.consumed().storage, 0);
-        assert_eq!(budget.consumed().work, 0);
+        assert_eq!(budget.visits(), 0);
     }
 }
 
@@ -8390,7 +8265,7 @@ mod namespace_fault_storage_tests {
             });
             (result.unwrap(), actual.bytes_total)
         };
-        let mut ample = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let (expected, actual) = run(&mut ample);
         let ValidationFailure::Refused(refusal) = &expected else {
             panic!("namespace fault")
@@ -8412,18 +8287,18 @@ mod namespace_fault_storage_tests {
         let required = ample.read_storage_consumed();
         assert_eq!(actual, required);
         assert_eq!(
-            ample.consumed().work,
+            ample.visits(),
             expected_work,
             "namespace rejection precedes visits; duplicate rejection follows its visit"
         );
-        let mut exact = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required);
+        let mut exact = NativeJoinBudget::new(u64::MAX, required);
         assert_eq!(run(&mut exact), (expected.clone(), required));
-        let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required - 1);
+        let mut short = NativeJoinBudget::new(u64::MAX, required - 1);
         let (failure, actual) = run(&mut short);
         assert!(matches!(failure, ValidationFailure::Budget(_)));
         assert_eq!(actual, short.read_storage_consumed());
         assert_eq!(
-            short.first_unpaid_locus(),
+            short.denial_locus(),
             Some(NativeJoinLocus {
                 source: NativeJoinLocusSource::PackageRead(
                     PackageReadStage::Graph,
@@ -8434,11 +8309,11 @@ mod namespace_fault_storage_tests {
         );
         let mut zero = NativeJoinBudget::new(u64::MAX, 0);
         assert!(matches!(run(&mut zero), (ValidationFailure::Budget(_), 0)));
-        let mut repeated = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(2 * required);
+        let mut repeated = NativeJoinBudget::new(u64::MAX, 2 * required);
         assert_eq!(run(&mut repeated), (expected.clone(), required));
         assert_eq!(run(&mut repeated), (expected, required));
         assert_eq!(repeated.read_storage_consumed(), 2 * required);
-        assert_eq!(repeated.consumed().work, 2 * expected_work);
+        assert_eq!(repeated.visits(), 2 * expected_work);
         assert_eq!(repeated.first_unpaid_read_storage(), None);
     }
 }
@@ -8456,11 +8331,11 @@ mod header_fault_storage_tests {
         value["name"] = serde_json::json!("");
         let bytes = fixture::canonical(&value);
         let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).unwrap());
-        let mut setup = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut setup = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let (mut wire, _) = intake::decode_borrowed_wire(&document, &mut setup).unwrap();
 
         let version = std::mem::replace(&mut wire.contract_version, "unknown".into());
-        let mut priority = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut priority = NativeJoinBudget::new(u64::MAX, u64::MAX);
         assert!(
             matches!(check_package_header(&wire, &mut WorkMeter::over(&mut priority)),
             Err(ValidationFailure::Refused(refusal))
@@ -8476,7 +8351,7 @@ mod header_fault_storage_tests {
             .bytes_total;
             (result.unwrap(), allocated)
         };
-        let mut ample = NativeJoinBudget::new(0, 0).with_read_storage_limit(u64::MAX);
+        let mut ample = NativeJoinBudget::new(0, u64::MAX);
         let (expected, allocated) = run(&mut ample);
         let Err(ValidationFailure::Refused(refusal)) = &expected else {
             panic!("empty package name must refuse");
@@ -8487,17 +8362,17 @@ mod header_fault_storage_tests {
         assert_eq!(refusal.primary_path().unwrap().as_str(), "/name");
         let required = ample.read_storage_consumed();
         assert_eq!(allocated, required);
-        assert_eq!(ample.consumed().work, 0);
+        assert_eq!(ample.visits(), 0);
         assert_eq!(
             ample.take_paid(),
             Some(CheckedPackagePendingOutcome::Refused(
                 CheckedPackageRefusalCode::MalformedWire
             ))
         );
-        let mut exact = NativeJoinBudget::new(0, 0).with_read_storage_limit(required);
+        let mut exact = NativeJoinBudget::new(0, required);
         assert_eq!(run(&mut exact), (expected.clone(), required));
         for limit in [0, required - 1] {
-            let mut short = NativeJoinBudget::new(0, 0).with_read_storage_limit(limit);
+            let mut short = NativeJoinBudget::new(0, limit);
             assert!(matches!(
                 run(&mut short),
                 (Err(ValidationFailure::Budget(_)), 0)
@@ -8508,7 +8383,7 @@ mod header_fault_storage_tests {
                 Some(u128::from(required))
             );
             assert_eq!(
-                short.first_unpaid_locus(),
+                short.denial_locus(),
                 Some(NativeJoinLocus {
                     source: NativeJoinLocusSource::PackageRead(PackageReadStage::WireChecks, 0),
                     form: "diagnostic",
@@ -8520,13 +8395,13 @@ mod header_fault_storage_tests {
                     CheckedPackageRefusalCode::MalformedWire
                 ))
             );
-            assert_eq!(short.consumed().work, 0);
+            assert_eq!(short.visits(), 0);
         }
-        let mut repeated = NativeJoinBudget::new(0, 0).with_read_storage_limit(2 * required);
+        let mut repeated = NativeJoinBudget::new(0, 2 * required);
         assert_eq!(run(&mut repeated), (expected.clone(), required));
         assert_eq!(run(&mut repeated), (expected, required));
         assert_eq!(repeated.read_storage_consumed(), 2 * required);
-        assert_eq!(repeated.consumed().work, 0);
+        assert_eq!(repeated.visits(), 0);
         assert_eq!(repeated.first_unpaid_read_storage(), None);
     }
 }
@@ -8602,7 +8477,7 @@ mod imported_body_document_tests {
                       selected_row: &[CheckedOperandEntry]| {
             let imported = handle(imported);
             let selected = handle(selected);
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+            let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
             let mut meter = WorkMeter::over(&mut budget);
             let typed = decode_admitted_body(
                 CheckedNodeKind::Value(ValueForm::Literal),
@@ -8674,7 +8549,7 @@ mod imported_body_document_tests {
             };
         }
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let allocated = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);
@@ -8690,7 +8565,7 @@ mod imported_body_document_tests {
                     let document = result.expect("document");
                     let required = budget.read_storage_consumed();
                     assert_eq!(allocated, required);
-                    assert_eq!(budget.consumed().work, 0);
+                    assert_eq!(budget.visits(), 0);
                     drop(document);
                     let (result, budget, allocated) = run(required - 1);
                     assert!(matches!(result, Err(ValidationFailure::Budget(_))));

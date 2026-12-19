@@ -123,7 +123,7 @@ fn graph_storage_denial_pointer_is_paid_once_through_the_public_reader() {
     let bytes = canonical(&wire);
     let evidence = evidence_for(&wire);
     let read = |limit| {
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+        let mut budget = NativeJoinBudget::new(u64::MAX, limit);
         let result = CheckedPackageV2::read_with_budget(
             &bytes,
             CheckedPackageReadLimits::bounded(),
@@ -141,7 +141,7 @@ fn graph_storage_denial_pointer_is_paid_once_through_the_public_reader() {
             !matches!(outcome, CheckedPackageV2BudgetedReadResult::Admitted(_)),
             "the supporting graph must make a node-owned request"
         );
-        let locus = budget.first_unpaid_locus().expect("a denied request");
+        let locus = budget.denial_locus().expect("a denied request");
         let amount = budget.first_unpaid_read_storage().expect("storage request");
         if let NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, position) = locus.source
         {
@@ -170,7 +170,7 @@ fn graph_storage_denial_pointer_is_paid_once_through_the_public_reader() {
                     expected
                 );
                 assert_eq!(paid.read_storage_consumed(), before + pointer_bytes);
-                assert_eq!(paid.first_unpaid_locus(), Some(locus));
+                assert_eq!(paid.denial_locus(), Some(locus));
                 let (short, unpaid) = read(before + pointer_bytes - 1);
                 let CheckedPackageV2BudgetedReadResult::Exhausted(exhausted) = short else {
                     panic!("an unaffordable pointer exhausts: {short:?}");

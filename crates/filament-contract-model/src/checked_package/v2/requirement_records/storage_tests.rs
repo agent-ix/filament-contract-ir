@@ -189,7 +189,7 @@ fn requirement_validation_indexes_are_paid_before_the_first_invalid_record() {
             "{form:?} validator allocations must all be prepaid"
         );
 
-        let mut zero = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(0);
+        let mut zero = NativeJoinBudget::new(u64::MAX, 0);
         let result = validate(
             None,
             None,

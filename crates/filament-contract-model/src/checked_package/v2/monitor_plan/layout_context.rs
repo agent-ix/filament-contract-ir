@@ -14,13 +14,13 @@ use super::selected_type_closure::{
 };
 use super::{CheckedMonitorClock, CheckedMonitorClockRead, CheckedMonitorPlanRef};
 use crate::checked_package::shared::CheckedSelection;
-use crate::checked_package::v2::native_join_budget::read_charge;
+use crate::checked_package::v2::native_join_budget::read_visit;
 use crate::checked_package::v2::native_join_storage::LeasedVec;
 use crate::checked_package::v2::timed_model::{
     admitted_time_source, anchor_operation_text, tick_source_references, AdmittedTimeSource,
 };
 use crate::checked_package::v2::{
-    CheckedNodeId, CheckedNodeOwner, CheckedSelectionRole, NativeJoinBudget, NativeJoinChargeKind,
+    CheckedNodeId, CheckedNodeOwner, CheckedSelectionRole, NativeJoinBudget,
     NativeJoinLocus, NativeJoinLocusSource, SelectedExactIdentity,
 };
 use filament_canonical::{Encode, Error, Reservation, ReservationDenied, Sink, Writer};
@@ -245,7 +245,7 @@ fn work(
     budget: &mut NativeJoinBudget,
     amount: u128,
 ) -> Result<(), SelectedMonitorTypeClosureError> {
-    read_charge(budget, NativeJoinChargeKind::Work, amount).map_err(|_| native_error(budget))
+    read_visit(budget, amount).map_err(|_| native_error(budget))
 }
 
 fn owned_bytes(budget: &NativeJoinBudget, length: u64) -> Result<LeasedVec<u8>, SelectedMonitorTypeClosureError> {

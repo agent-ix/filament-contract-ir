@@ -249,7 +249,7 @@ mod tests {
         work_limit: u64,
         storage_limit: u64,
     ) -> (Result<(), ValidationFailure>, NativeJoinBudget) {
-        let mut index = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut index = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let table = SourceEntries::build(
             entries,
             true,
@@ -258,7 +258,7 @@ mod tests {
         )
         .expect("index");
         let mut budget =
-            NativeJoinBudget::new(work_limit, 0).with_read_storage_limit(storage_limit);
+            NativeJoinBudget::new(work_limit, storage_limit);
         let result = validate(
             &node_id('a'),
             members,
@@ -289,7 +289,7 @@ mod tests {
         let (result, budget) = run(&entries, MEMBERS, u64::MAX, storage);
         result.expect("a package whose members descend is valid");
         assert_eq!(budget.read_storage_consumed(), storage);
-        assert_eq!(budget.consumed().work, work);
+        assert_eq!(budget.visits(), work);
         // One byte of storage short is refused; so is one unit of work.
         let (short_storage, _) = run(&entries, MEMBERS, u64::MAX, storage - 1);
         assert!(matches!(short_storage, Err(ValidationFailure::Budget(_))));

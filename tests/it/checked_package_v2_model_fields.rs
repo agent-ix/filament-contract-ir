@@ -588,7 +588,7 @@ fn selected_record_projects_nested_collection_and_option_members_with_bounded_wo
             assert_eq!(exhausted.requested, None);
             assert_eq!(exhausted.at, None);
             assert_eq!(exhausted.form, None);
-            assert_eq!(exhausted.denied, exhausted_budget.first_unpaid());
+            assert_eq!(exhausted.denied, exhausted_budget.visit_denial());
             assert_eq!(
                 exhausted.denied.unwrap().kind,
                 filament_contract_model::NativeJoinChargeKind::Work
@@ -725,7 +725,7 @@ fn nested_collection_of_nominal_record_keeps_target_identity_and_refuses_missing
         assert_eq!(error.requested.as_deref(), Some(expected_node));
         assert_eq!(error.at.as_deref(), Some(expected_node));
         assert_eq!(error.form.as_deref(), Some("selected_identity"));
-        assert_eq!(error.work, budget.consumed().work);
+        assert_eq!(error.work, budget.visits());
         assert!(error.work > 0);
     };
     let mut foreign = rows[1].clone();
@@ -3185,10 +3185,10 @@ fn selected_tuple_positions_require_matching_unique_stage_rows() {
             )
             .unwrap_err();
         assert_eq!(error.code, ExactTypeProjectionErrorCode::ExhaustedWork);
-        assert_eq!(error.denied, limited.first_unpaid());
-        assert_eq!(error.denied_locus, limited.first_unpaid_locus());
+        assert_eq!(error.denied, limited.visit_denial());
+        assert_eq!(error.denied_locus, limited.denial_locus());
         assert!(error.denied_locus.is_some());
-        assert!(limited.consumed().work <= work);
+        assert!(limited.visits() <= work);
         assert_eq!(limited.last_success_delta(), None);
         if !observed_restored_native_mode
             && error
@@ -3210,12 +3210,12 @@ fn selected_tuple_positions_require_matching_unique_stage_rows() {
                 .with_admitted_type_rows(&admitted, std::slice::from_ref(&row), &[], &mut reusable)
                 .unwrap_err();
             assert_eq!(ordinary.requested.as_deref(), Some(&row.structural_node));
-            assert_eq!(ordinary.denied, reusable.first_unpaid());
+            assert_eq!(ordinary.denied, reusable.visit_denial());
             assert!(
                 reusable.consumed().storage > before,
                 "ordinary native denial must pay its diagnostic after runtime mode is restored"
             );
-            assert_eq!(reusable.first_unpaid_locus(), None);
+            assert_eq!(reusable.denial_locus(), None);
             observed_restored_native_mode = true;
         }
     }
@@ -3237,7 +3237,7 @@ fn selected_tuple_positions_require_matching_unique_stage_rows() {
         );
         assert_eq!(shared.last_success_delta(), Some(measured));
     }
-    assert_eq!(shared.consumed().work, measured.work * 2);
+    assert_eq!(shared.visits(), measured.work * 2);
     assert_eq!(shared.consumed().storage, measured.storage * 2);
     for storage in 0..measured.storage {
         let mut limited = filament_contract_model::NativeJoinBudget::new(measured.work, storage);
@@ -3250,8 +3250,8 @@ fn selected_tuple_positions_require_matching_unique_stage_rows() {
             )
             .unwrap_err();
         assert_eq!(error.code, ExactTypeProjectionErrorCode::ExhaustedStorage);
-        assert_eq!(error.denied, limited.first_unpaid());
-        assert_eq!(error.denied_locus, limited.first_unpaid_locus());
+        assert_eq!(error.denied, limited.visit_denial());
+        assert_eq!(error.denied_locus, limited.denial_locus());
         assert!(error.denied_locus.is_some());
         assert_eq!(error.at, None);
         assert_eq!(error.form, None);
@@ -3270,7 +3270,7 @@ fn selected_tuple_positions_require_matching_unique_stage_rows() {
         )
         .unwrap_err();
     assert_eq!(denied.code, ExactTypeProjectionErrorCode::ExhaustedStorage);
-    assert_eq!(denied.denied, one_below_storage.first_unpaid());
+    assert_eq!(denied.denied, one_below_storage.visit_denial());
     assert_eq!(one_below_storage.last_success_delta(), None);
     let mut wrong_row = row.clone();
     wrong_row.selected_document = "another-document".into();
@@ -3303,7 +3303,7 @@ fn selected_tuple_positions_require_matching_unique_stage_rows() {
         )
         .unwrap_err();
     assert_eq!(compact.code, ExactTypeProjectionErrorCode::ExhaustedStorage);
-    assert_eq!(compact.denied, diagnostic_short.first_unpaid());
+    assert_eq!(compact.denied, diagnostic_short.visit_denial());
     assert_eq!(compact.at, None);
     assert_eq!(compact.form, None);
     assert_eq!(diagnostic_short.last_success_delta(), None);
@@ -3346,7 +3346,7 @@ fn selected_tuple_positions_require_matching_unique_stage_rows() {
             &mut diagnostic_short,
         )
         .unwrap_err();
-    assert_eq!(default_error.denied, diagnostic_short.first_unpaid());
+    assert_eq!(default_error.denied, diagnostic_short.visit_denial());
     assert_eq!(default_error.requested, None);
     assert_eq!(default_error.at, None);
     assert_eq!(default_error.form, None);
@@ -3509,8 +3509,8 @@ fn selected_tuple_positions_require_matching_unique_stage_rows() {
         second_row.denied_node(&admitted, &two_rows, &[]),
         Some(&two_rows[1].structural_node)
     );
-    assert_eq!(second_row.denied, row_budget.first_unpaid());
-    assert_eq!(second_row.denied_locus, row_budget.first_unpaid_locus());
+    assert_eq!(second_row.denied, row_budget.visit_denial());
+    assert_eq!(second_row.denied_locus, row_budget.denial_locus());
     let mut zero_storage = filament_contract_model::NativeJoinBudget::new(u64::MAX, 0);
     let zero = admitted
         .project_selected_type_declarations(
@@ -3530,7 +3530,7 @@ fn selected_tuple_positions_require_matching_unique_stage_rows() {
     assert_eq!(zero.at, None);
     assert_eq!(zero.form, None);
     assert_eq!(zero_storage.consumed().storage, 0);
-    assert_eq!(zero.denied_locus, zero_storage.first_unpaid_locus());
+    assert_eq!(zero.denied_locus, zero_storage.denial_locus());
     let mut zero_work = filament_contract_model::NativeJoinBudget::new(0, u64::MAX);
     let zero = admitted
         .project_selected_type_declarations(
@@ -3558,7 +3558,7 @@ fn selected_tuple_positions_require_matching_unique_stage_rows() {
         &[],
         &mut zero_work,
     );
-    assert_eq!(zero_work.first_unpaid_locus(), None);
+    assert_eq!(zero_work.denial_locus(), None);
 }
 
 #[test]
@@ -3926,7 +3926,7 @@ fn admitted_selected_declared_unit_projects_only_with_matching_witness() {
     assert_eq!(lookup_error.form.as_deref(), Some("stage_original"));
     assert_eq!(lookup_error.at.as_deref(), Some(&unit));
     assert_eq!(
-        short_lookup.first_unpaid().unwrap().amount,
+        short_lookup.visit_denial().unwrap().amount,
         2 * unit_row.original_identity.len() as u128
     );
     let field_row = SelectedExactFieldRow::new(
@@ -4065,7 +4065,7 @@ fn admitted_selected_declared_unit_projects_only_with_matching_witness() {
     assert_eq!(exhausted.requested, None);
     assert_eq!(exhausted.at, None);
     assert_eq!(exhausted.form, None);
-    assert_eq!(exhausted.denied, exhausted_budget.first_unpaid());
+    assert_eq!(exhausted.denied, exhausted_budget.visit_denial());
     assert_eq!(
         exhausted.denied.unwrap().kind,
         filament_contract_model::NativeJoinChargeKind::Work
@@ -4322,7 +4322,7 @@ fn admitted_selected_records_project_complete_exact_views() {
     assert_eq!(exhausted.requested, None);
     assert_eq!(exhausted.at, None);
     assert_eq!(exhausted.form, None);
-    assert_eq!(exhausted.denied, exhausted_budget.first_unpaid());
+    assert_eq!(exhausted.denied, exhausted_budget.visit_denial());
     assert_eq!(
         exhausted.denied.unwrap().kind,
         filament_contract_model::NativeJoinChargeKind::Work
@@ -4562,7 +4562,7 @@ fn clock_place_projection_preserves_an_unsupported_data_field_refusal() {
         let owner: CheckedNodeId =
             serde_json::from_value(node_id(&declaration_key("Machine", OBJECT))).unwrap();
         assert_eq!(refusal.at.as_deref(), Some(&owner));
-        assert_eq!(refusal.work, budget.consumed().work);
+        assert_eq!(refusal.work, budget.visits());
         assert_eq!(budget.last_success_delta(), None);
         budget.consumed()
     };
@@ -4984,7 +4984,7 @@ fn admitted_nested_record_and_reference_fields_require_target_witnesses_and_work
         assert_eq!(refusal.requested, None);
         assert_eq!(refusal.at, None);
         assert_eq!(refusal.form, None);
-        assert_eq!(refusal.denied, refusal_budget.first_unpaid());
+        assert_eq!(refusal.denied, refusal_budget.visit_denial());
         assert_eq!(
             refusal.denied.unwrap().kind,
             filament_contract_model::NativeJoinChargeKind::Work
@@ -7512,10 +7512,10 @@ fn exact_projection_identity_joins_refuse_changed_and_competing_owners() {
     assert_eq!(error.code, ExactTypeProjectionErrorCode::ExhaustedWork);
     assert_eq!(error.at.as_deref(), Some(&receipt.structural_node));
     assert_eq!(
-        short.first_unpaid().unwrap().kind,
+        short.visit_denial().unwrap().kind,
         filament_contract_model::NativeJoinChargeKind::Work
     );
-    assert!(short.first_unpaid().unwrap().amount >= 4096);
+    assert!(short.visit_denial().unwrap().amount >= 4096);
     let identities = SelectedExactIdentities::from_stage_rows(
         &admitted,
         [receipt.clone(), other.clone()],
@@ -7547,7 +7547,7 @@ fn exact_projection_identity_joins_refuse_changed_and_competing_owners() {
         assert_eq!(error.requested.as_deref(), Some(locus));
         assert_eq!(error.at.as_deref(), Some(locus));
         assert_eq!(error.form.as_deref(), Some("selected_identity"));
-        assert_eq!(error.work, budget.consumed().work);
+        assert_eq!(error.work, budget.visits());
         assert!(error.work > 0);
     };
     for changed in [
@@ -7969,14 +7969,14 @@ fn source_collection_rows_project_all_kinds_and_bounds() {
         join_exhausted.code,
         ExactTypeProjectionErrorCode::ExhaustedWork
     );
-    assert_eq!(join_exhausted.work, join_budget.consumed().work);
+    assert_eq!(join_exhausted.work, join_budget.visits());
     assert!(join_exhausted.work < join_exact);
     assert_eq!(
         join_exhausted.at.as_deref(),
         Some(&rows[0].0.structural_node)
     );
     assert_eq!(
-        join_budget.first_unpaid().unwrap().kind,
+        join_budget.visit_denial().unwrap().kind,
         filament_contract_model::NativeJoinChargeKind::Work
     );
     let selected = SelectedExactIdentities::empty()
@@ -8134,18 +8134,18 @@ fn native_collection_joins_share_budget_and_precharge_nonempty_prior_map_copy() 
                 NativeJoinChargeKind::Storage => ExactTypeProjectionErrorCode::ExhaustedStorage,
             }
         );
-        assert_eq!(short.first_unpaid().unwrap().kind, kind);
-        assert!(short.first_unpaid().unwrap().amount > 0);
+        assert_eq!(short.visit_denial().unwrap().kind, kind);
+        assert!(short.visit_denial().unwrap().amount > 0);
         assert_eq!(short.last_success_delta(), None);
-        assert!(short.consumed().work >= first_delta.work);
+        assert!(short.visits() >= first_delta.work);
         assert!(short.consumed().storage >= first_delta.storage);
         assert_eq!(prior.source_collection_rows().count(), 1);
         assert_eq!(prior.source_collection_rows().next(), Some(&first));
         if kind == NativeJoinChargeKind::Storage {
-            assert!(short.first_unpaid().unwrap().amount > 1);
+            assert!(short.visit_denial().unwrap().amount > 1);
             assert!(short.consumed().storage < storage);
             assert_eq!(
-                u128::from(short.consumed().storage) + short.first_unpaid().unwrap().amount,
+                u128::from(short.consumed().storage) + short.visit_denial().unwrap().amount,
                 u128::from(total.storage),
                 "the denied final charge is the nonempty prior map copy"
             );
@@ -8198,7 +8198,7 @@ fn native_budget_counts_stage_and_each_join_on_one_admitted_package() {
             storage: sum.storage + delta.storage,
         });
     assert_eq!(budget.consumed(), sum);
-    assert_eq!(budget.first_unpaid(), None);
+    assert_eq!(budget.visit_denial(), None);
 }
 
 /// Trace: FR-352-AC-20, FR-352-AC-21.
@@ -8497,7 +8497,7 @@ fn source_collection_with_unprojectable_option_element_keeps_native_refusal() {
         Err(unpaid)
     );
     assert_eq!(repeated_short.consumed(), short.consumed());
-    assert_eq!(repeated_short.first_unpaid(), short.first_unpaid());
+    assert_eq!(repeated_short.visit_denial(), short.visit_denial());
 }
 
 /// Trace: FR-352-AC-20, FR-352-AC-21.
@@ -9175,9 +9175,9 @@ fn complete_identity_witness_precharges_long_model_unit_owner_text() {
         .unwrap_err();
     assert_eq!(error.code, ExactTypeProjectionErrorCode::ExhaustedWork);
     assert_eq!(error.form.as_deref(), Some("complete_model_unit_original"));
-    assert_eq!(budget.consumed().work, prefix as u64);
+    assert_eq!(budget.visits(), prefix as u64);
     assert_eq!(
-        budget.first_unpaid().unwrap().amount,
+        budget.visit_denial().unwrap().amount,
         expected_amount.unwrap() as u128
     );
 }
@@ -9211,7 +9211,7 @@ fn complete_identity_witness_precharges_every_unrelated_census_candidate() {
             error.form.as_deref(),
             Some("complete_selected_model_candidate")
         );
-        assert_eq!(empty_model.first_unpaid().unwrap().amount, 1);
+        assert_eq!(empty_model.visit_denial().unwrap().amount, 1);
         // The next unit-declaration candidate must be paid before node_kind,
         // even when all candidates happen to be unrelated non-units.
         let mut candidate = filament_contract_model::NativeJoinBudget::new(17, u64::MAX);
@@ -9223,8 +9223,8 @@ fn complete_identity_witness_precharges_every_unrelated_census_candidate() {
             error.form.as_deref(),
             Some("complete_declaration_candidate")
         );
-        assert_eq!(candidate.consumed().work, 17);
-        assert_eq!(candidate.first_unpaid().unwrap().amount, 1);
+        assert_eq!(candidate.visits(), 17);
+        assert_eq!(candidate.visit_denial().unwrap().amount, 1);
     }
 }
 
@@ -9339,8 +9339,8 @@ fn runtime_two_tuple_indices_activate_the_first_row_after_witness_join() {
                 error.denied_node(&package, &rows, &[]),
                 Some(&rows[0].structural_node)
             );
-            assert_eq!(error.denied_locus, short.first_unpaid_locus());
-            assert_eq!(error.denied, short.first_unpaid());
+            assert_eq!(error.denied_locus, short.denial_locus());
+            assert_eq!(error.denied, short.visit_denial());
             assert_eq!(error.code, ExactTypeProjectionErrorCode::ExhaustedStorage);
             saw_first_insertion = true;
             break;
@@ -9366,7 +9366,7 @@ fn runtime_two_tuple_indices_activate_the_first_row_after_witness_join() {
     assert_eq!(error.denied_node(&package, &rows, &[]), None);
     assert_eq!(error.at, None);
     assert_eq!(error.form, None);
-    assert_eq!(before_declaration.consumed().work, work);
+    assert_eq!(before_declaration.visits(), work);
 }
 
 // --- a selected model union reached through every field form ----------------------
@@ -10577,7 +10577,7 @@ fn clock_reference_record_fields_project_to_exact_clock_reference_without_a_witn
     assert_eq!(error.configured_bound, Some(allowance - 1));
     assert!(error.denied.is_some());
     assert_eq!(
-        budget.first_unpaid_locus(),
+        budget.denial_locus(),
         Some(filament_contract_model::NativeJoinLocus {
             source: filament_contract_model::NativeJoinLocusSource::GraphNode(5),
             form: "record_field_result"

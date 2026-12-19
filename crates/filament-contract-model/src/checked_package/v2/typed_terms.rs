@@ -2038,7 +2038,7 @@ impl CheckedApplicationOperation {
     fn outside_read_raw(raw: CheckedJson) -> Result<Self, super::document_de::Error> {
         let record = if CheckedApplicationOperationRecord::wire_shape(super::TermNode::of(&raw)) {
             let mut budget =
-                super::NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(u64::MAX);
+                super::NativeJoinBudget::new(u64::MAX, u64::MAX);
             let context = super::document_de::DecodeContext::new(raw.document(), &mut budget);
             CheckedApplicationOperationRecord::deserialize(
                 context.value_by_id(raw.node().id()).expect("retained node"),
@@ -2052,7 +2052,7 @@ impl CheckedApplicationOperation {
     fn outside_read(mut record: CheckedApplicationOperationRecord) -> Self {
         let execution_point = if let Some(member) = record.member.clone() {
             let mut budget =
-                super::NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(u64::MAX);
+                super::NativeJoinBudget::new(u64::MAX, u64::MAX);
             let context = super::document_de::DecodeContext::new(member.document(), &mut budget);
             record
                 .decode_member_ids(&context)
@@ -2781,7 +2781,7 @@ fn map_operation_ids(
 
     if let Some(member) = operation.record.member.clone() {
         let mut budget =
-            super::NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(u64::MAX);
+            super::NativeJoinBudget::new(u64::MAX, u64::MAX);
         let context = super::document_de::DecodeContext::new(member.document(), &mut budget);
         operation
             .record
@@ -2886,18 +2886,11 @@ pub(super) enum SelectedTermEdge<'a> {
     Unsupported,
 }
 
-/// One charged step of a borrowed ordinary-term walk.
+/// One step of a borrowed ordinary-term walk.
 #[allow(dead_code)] // The complete selected closure reader will use this visitor.
 pub(super) enum SelectedTermVisit<'a> {
     Term,
     Edge(SelectedTermEdge<'a>, &'a CheckedNodeId),
-}
-
-/// Admission hooks around the shared ordinary-term traversal core.
-pub(super) enum SelectedTermTraversal<'a> {
-    Step,
-    StackStorage(u128),
-    Visit(SelectedTermVisit<'a>),
 }
 
 impl CheckedTerm {
@@ -3026,27 +3019,14 @@ pub(in crate::checked_package) enum TermConversionCause {
 
 impl CheckedTerm {
     /// Inspect ordinary typed-term IDs without recursing through nested terms.
-    /// The caller charges each term and edge before following it. Specialized
-    /// bodies are reported instead of silently losing their IDs.
-    #[allow(dead_code)] // The complete selected closure reader will use this visitor.
+    /// Specialized bodies are reported instead of silently losing their IDs.
+    #[cfg(test)]
     pub(super) fn visit_selected_edges<'a, E>(
         &'a self,
         at: &'a CheckedNodeId,
-        mut visit: impl FnMut(SelectedTermVisit<'a>) -> Result<(), E>,
+        visit: impl FnMut(SelectedTermVisit<'a>) -> Result<(), E>,
     ) -> Result<(), E> {
-        self.visit_selected_edges_charged(at, |event| match event {
-            SelectedTermTraversal::Visit(event) => visit(event),
-            SelectedTermTraversal::Step | SelectedTermTraversal::StackStorage(_) => Ok(()),
-        })
-    }
-
-    #[implements("FR-038-AC-667")]
-    pub(super) fn visit_selected_edges_charged<'a, E>(
-        &'a self,
-        at: &'a CheckedNodeId,
-        traversal: impl FnMut(SelectedTermTraversal<'a>) -> Result<(), E>,
-    ) -> Result<(), E> {
-        reference_targets::selected(self, at, traversal)
+        reference_targets::selected(self, at, visit)
     }
 
     pub(super) fn visit_selected_edges_bounded<'a, E: From<Stop>>(
@@ -5400,7 +5380,7 @@ mod tests {
             }, "result_type":id, "arguments":[]});
             let json = CheckedJson::from_serializable(&value).expect("canonical application");
             let run = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
                 let mut result = None;
                 let allocated = allocation_counter::measure(|| {
                     result = Some(TermNode::of(&json).decode_in(
@@ -6237,7 +6217,7 @@ mod tests {
 #[cfg(test)]
 mod selected_edge_budget_tests {
     use super::{CheckedTerm, SelectedTermTraversal, SelectedTermVisit};
-    use crate::checked_package::v2::native_join_budget::{read_charge, NativeReadDenied};
+    use crate::checked_package::v2::native_join_budget::{read_visit, NativeReadDenied};
     use crate::checked_package::v2::{
         CheckedNodeId, CheckedNodePathSegment, NativeJoinBudget, NativeJoinChargeKind,
     };
@@ -6264,10 +6244,10 @@ mod selected_edge_budget_tests {
                             read_charge(&mut budget, NativeJoinChargeKind::Storage, amount)
                         }
                         SelectedTermTraversal::Step => {
-                            read_charge(&mut budget, NativeJoinChargeKind::Work, 1)
+                            read_visit(&mut budget, 1)
                         }
                         SelectedTermTraversal::Visit(event) => {
-                            read_charge(&mut budget, NativeJoinChargeKind::Work, 1)?;
+                            read_visit(&mut budget, 1)?;
                             if matches!(event, SelectedTermVisit::Term) {
                                 terms += 1;
                             }
@@ -6279,10 +6259,10 @@ mod selected_edge_budget_tests {
             assert_eq!(terms, expected_terms);
             assert_eq!(budget.consumed().storage, storage);
             assert_eq!(
-                budget.first_unpaid().unwrap().kind,
+                budget.visit_denial().unwrap().kind,
                 NativeJoinChargeKind::Storage
             );
-            assert_eq!(budget.first_unpaid().unwrap().amount, 2);
+            assert_eq!(budget.visit_denial().unwrap().amount, 2);
         }
         let mut legacy_terms = 0;
         term.visit_selected_edges(&id, |event| {

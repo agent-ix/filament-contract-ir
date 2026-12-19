@@ -11,7 +11,7 @@ use super::callable::{
 use super::source_object::is_source_declared_object_type;
 use super::structural::typed_anchor_body;
 use super::{
-    CheckedModelOperationMeter, CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2,
+    CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2,
     CheckedTerm, SelectedOperationMemberError, SelectedOperationMemberErrorCode as Code,
     SelectedSourceObjectOperation, SelectedSourceObjects, StateForm,
 };
@@ -157,14 +157,13 @@ fn charge(
     Ok(())
 }
 
-fn meter_charge(
-    meter: &mut dyn CheckedModelOperationMeter,
+fn visit(
     work: &mut u64,
     limit: u64,
     context: &CheckedNodeId,
 ) -> Result<(), CheckedSourceOperationReadError> {
     *work = work.saturating_add(1);
-    if meter.charge_work(1) {
+    if *work <= limit {
         Ok(())
     } else {
         Err(CheckedSourceOperationReadError {
@@ -286,22 +285,21 @@ impl CheckedPackageV2 {
     /// and query/result presence. The source-operation witness joins those
     /// signatures to admitted anchors. No body is read or required.
     ///
-    /// Every visit is charged to `meter` before it is performed. The read
-    /// returns no partial census if a witness is missing, inconsistent, or
-    /// the caller's work provision is exhausted.
+    /// Each discrete visit counts against `limit` before it is performed.
+    /// The read returns no partial census if a witness is missing,
+    /// inconsistent, or the visit limit is reached.
     #[implements("FR-367-AC-5", "FR-367-AC-8", "FR-368-AC-7")]
-    pub fn source_operations_with_meter<'a>(
+    pub fn source_operations<'a>(
         &'a self,
         source_objects: &'a SelectedSourceObjects<'a>,
         source_operations: &'a SelectedSourceOperations<'a>,
         context: &CheckedNodeId,
-        meter: &mut dyn CheckedModelOperationMeter,
+        limit: u64,
     ) -> Result<CheckedSourceOperations<'a>, CheckedSourceOperationReadError> {
         use CheckedSourceOperationReadErrorCode as ErrorCode;
 
-        let limit = meter.remaining_work();
         let mut work = 0_u64;
-        meter_charge(meter, &mut work, limit, context)?;
+        visit(&mut work, limit, context)?;
         if !std::ptr::eq(source_objects.package(), self)
             || !std::ptr::eq(source_operations.package, self)
         {
@@ -324,7 +322,7 @@ impl CheckedPackageV2 {
 
         let mut anchors = BTreeMap::new();
         for witness in source_operations.rows.values() {
-            meter_charge(meter, &mut work, limit, context)?;
+            visit(&mut work, limit, context)?;
             if self.node(&witness.anchor_id).is_none() {
                 return Err(CheckedSourceOperationReadError {
                     code: ErrorCode::MalformedAnchor,
@@ -333,7 +331,7 @@ impl CheckedPackageV2 {
                     limit,
                 });
             }
-            meter_charge(meter, &mut work, limit, context)?;
+            visit(&mut work, limit, context)?;
             let Some(anchor) = self.term(&witness.anchor_id).and_then(typed_anchor_body) else {
                 return Err(CheckedSourceOperationReadError {
                     code: ErrorCode::MalformedAnchor,
@@ -342,7 +340,7 @@ impl CheckedPackageV2 {
                     limit,
                 });
             };
-            meter_charge(meter, &mut work, limit, context)?;
+            visit(&mut work, limit, context)?;
             if anchor.context == context {
                 if anchors
                     .insert(witness.source_identity.as_ref(), witness)
@@ -360,7 +358,7 @@ impl CheckedPackageV2 {
 
         let mut operations = Vec::with_capacity(source.operations.len());
         for declaration in &source.operations {
-            meter_charge(meter, &mut work, limit, context)?;
+            visit(&mut work, limit, context)?;
             let Some(witness) = anchors.remove(declaration.identity.as_ref()) else {
                 return Err(CheckedSourceOperationReadError {
                     code: ErrorCode::UnavailableSignature,

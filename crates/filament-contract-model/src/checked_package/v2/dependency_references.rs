@@ -36,7 +36,7 @@
 //! package-independent.
 
 use super::model_members::{Budget, SortedMap};
-use super::native_join_budget::{NativeJoinChargeKind, PackageReadStage};
+use super::native_join_budget::PackageReadStage;
 use super::read_charge::ReadStorage;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
@@ -471,13 +471,13 @@ impl Referrer<'_> {
         let (count, _) = at.layout(member);
         if let Some(reader) = budget.reader_budget(form) {
             let bytes = count.saturating_mul(std::mem::size_of::<PointerStep<'_>>());
-            if reader
-                .reserve_diagnostic(
-                    bytes as u128,
-                    super::read_charge::Site::new(PackageReadStage::Graph, self.position, form),
-                    super::CheckedPackagePendingOutcome::Refused(code),
-                )
-                .is_err()
+            if super::read_charge::ReadStorage::reserve(
+                reader,
+                bytes as u128,
+                super::read_charge::Site::new(PackageReadStage::Graph, self.position, form)
+                    .form("diagnostic"),
+            )
+            .is_err()
             {
                 return reader.denial();
             }
@@ -832,7 +832,7 @@ impl Place<'_> {
         let Some(reader) = budget.reader_budget(form) else {
             return budget.charge_at(work, form, || self.pointer());
         };
-        if reader.charge(NativeJoinChargeKind::Work, u128::from(work)) {
+        if reader.visit(u128::from(work)) {
             return Ok(());
         }
         #[cfg(test)]
@@ -841,17 +841,12 @@ impl Place<'_> {
         let bytes = count
             .saturating_mul(std::mem::size_of::<PointerStep<'_>>())
             .saturating_add(pointer);
-        let path = if reader.prepay_diagnostic(bytes as u128) {
-            let steps = self.flat_steps(None, count);
-            Some(super::stage_storage::Position::from(Trail::Base(&steps)).build())
-        } else {
-            None
-        };
-        Err(ValidationFailure::Budget(super::BudgetStop {
-            resource: super::PackageReadResource::Work,
-            amount: u128::from(work),
-            path,
-        }))
+        if !reader.reserve_read(bytes as u128) {
+            return Err(super::budgeted_read::denial(reader));
+        }
+        let steps = self.flat_steps(None, count);
+        let path = super::stage_storage::Position::from(Trail::Base(&steps)).build();
+        Err(super::read_charge::visit_denial(reader, path))
     }
 
     /// The pointer of the term, built on demand.
@@ -1062,7 +1057,7 @@ mod tests {
         body: impl FnOnce(&mut WorkMeter) -> Result<(), ValidationFailure>,
     ) -> Run {
         let mut budget =
-            NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(allowance);
+            NativeJoinBudget::new(u64::MAX, allowance);
         let mut ok = false;
         let measured = allocation_counter::measure(|| {
             let mut meter = WorkMeter::over(&mut budget);
@@ -1072,7 +1067,7 @@ mod tests {
             ok,
             consumed: budget.read_storage_consumed(),
             allocated: measured.bytes_total,
-            locus: budget.first_unpaid_locus(),
+            locus: budget.denial_locus(),
         }
     }
 
@@ -1184,7 +1179,7 @@ mod tests {
         let packages = [&dependency];
         let root = Path::root().key("package").key("source");
         let observe = |storage| {
-            let mut budget = NativeJoinBudget::new(0, 0).with_read_storage_limit(storage);
+            let mut budget = NativeJoinBudget::new(0, storage);
             let mut result = None;
             let requested = allocation_counter::measure(|| {
                 result = Some(check_derived_closure(
@@ -1214,9 +1209,9 @@ mod tests {
             stop.path.as_ref().map(JsonPointer::as_str),
             Some("/package/source/lock/dependency_selections/0")
         );
-        let first = budget.first_unpaid().expect("first Work");
+        let first = budget.visit_denial().expect("first Work");
         assert_eq!((first.kind, first.amount), (NativeJoinChargeKind::Work, 1));
-        let locus = budget.first_unpaid_locus().expect("original lock locus");
+        let locus = budget.denial_locus().expect("original lock locus");
         assert_eq!(
             locus.source,
             NativeJoinLocusSource::PackageRead(PackageReadStage::Lock, 0)
@@ -1225,8 +1220,8 @@ mod tests {
         let (exact, exact_budget, exact_requested) = observe(requested);
         assert_eq!(exact, ample);
         assert_eq!(exact_requested, requested);
-        assert_eq!(exact_budget.first_unpaid(), Some(first));
-        assert_eq!(exact_budget.first_unpaid_locus(), Some(locus));
+        assert_eq!(exact_budget.visit_denial(), Some(first));
+        assert_eq!(exact_budget.denial_locus(), Some(locus));
         assert_eq!(exact_budget.consumed(), budget.consumed());
         assert_eq!(
             exact_budget.read_storage_consumed(),
@@ -1239,8 +1234,8 @@ mod tests {
             assert_eq!(short_budget, repeated_budget);
             assert_eq!(short_requested, repeated_requested);
             assert_eq!(short_requested, 0);
-            assert_eq!(short_budget.first_unpaid(), Some(first));
-            assert_eq!(short_budget.first_unpaid_locus(), Some(locus));
+            assert_eq!(short_budget.visit_denial(), Some(first));
+            assert_eq!(short_budget.denial_locus(), Some(locus));
             assert!(short_budget.first_unpaid_read_storage().is_none());
             let ValidationFailure::Budget(stop) = short else {
                 panic!("original Work remains first");
@@ -1368,7 +1363,7 @@ mod allocation_tests {
         let evidence = CheckedPackageEvidence::new();
         let observe = |limit| {
             let mut budget =
-                NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(limit);
+                NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);
@@ -1428,7 +1423,7 @@ mod allocation_tests {
             "the denied diagnostic builds no pointer"
         );
         let locus = short_budget
-            .first_unpaid_locus()
+            .denial_locus()
             .expect("the denied diagnostic has a locus");
         assert_eq!(
             (locus.source, locus.form),
@@ -1461,7 +1456,7 @@ mod allocation_tests {
         };
         let supplied = SuppliedDependencies::default();
         let observe = |limit| {
-            let mut budget = NativeJoinBudget::new(100, 100).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(100, limit);
             let caller = NativeJoinLocus {
                 source: NativeJoinLocusSource::Package,
                 form: "caller",
@@ -1588,7 +1583,7 @@ mod allocation_tests {
             position: 5,
         };
         let observe = |limit| {
-            let mut budget = NativeJoinBudget::new(0, u64::MAX).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(0, limit);
             let mut result = None;
             let requested = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);
@@ -1606,9 +1601,9 @@ mod allocation_tests {
         };
         let (ample, budget, requested) = observe(u64::MAX);
         assert_eq!(requested, budget.read_storage_consumed());
-        let first = budget.first_unpaid().expect("first work charge");
+        let first = budget.visit_denial().expect("first work charge");
         assert_eq!((first.kind, first.amount), (NativeJoinChargeKind::Work, 7));
-        let locus = budget.first_unpaid_locus().expect("work locus");
+        let locus = budget.denial_locus().expect("work locus");
         assert_eq!(
             (locus.source, locus.form),
             (
@@ -1628,15 +1623,15 @@ mod allocation_tests {
         let (exact, exact_budget, exact_requested) = observe(requested);
         assert_eq!(exact, ample);
         assert_eq!(exact_requested, requested);
-        assert_eq!(exact_budget.first_unpaid(), Some(first));
+        assert_eq!(exact_budget.visit_denial(), Some(first));
         let (short, short_budget, short_requested) = observe(requested - 1);
         let (repeat, repeat_budget, repeat_requested) = observe(requested - 1);
         assert_eq!(short, repeat);
         assert_eq!(short_budget, repeat_budget);
         assert_eq!(short_requested, repeat_requested);
         assert_eq!(short_requested, short_budget.read_storage_consumed());
-        assert_eq!(short_budget.first_unpaid(), Some(first));
-        assert_eq!(short_budget.first_unpaid_locus(), Some(locus));
+        assert_eq!(short_budget.visit_denial(), Some(first));
+        assert_eq!(short_budget.denial_locus(), Some(locus));
         let ValidationFailure::Budget(stop) = short else {
             panic!("original work stop: {short:?}");
         };

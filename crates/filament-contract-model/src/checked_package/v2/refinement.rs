@@ -158,7 +158,7 @@ mod unit_record_binder_tests {
         let fields = body(&[("z", &field, false), ("a", &field, true)]);
         let nodes = [record(&other, &fields), record(&key, &fields)];
         let run = |work, storage| {
-            let mut budget = crate::NativeJoinBudget::new(work, 0).with_read_storage_limit(storage);
+            let mut budget = crate::NativeJoinBudget::new(work, storage);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);
@@ -175,7 +175,7 @@ mod unit_record_binder_tests {
         let (result, allocated, budget) = run(u64::MAX, u64::MAX);
         assert_eq!(known(result.unwrap().unwrap()), [field.clone(), field]);
         let storage = budget.read_storage_consumed();
-        let work = budget.consumed().work;
+        let work = budget.visits();
         assert_eq!(allocated, storage, "all allocations are charged");
         assert_eq!(
             work, 5,
@@ -189,7 +189,7 @@ mod unit_record_binder_tests {
                 "denial publishes no signature"
             );
             assert_eq!(
-                budget.first_unpaid_locus(),
+                budget.denial_locus(),
                 Some(super::super::NativeJoinLocus {
                     source: super::super::NativeJoinLocusSource::PackageRead(
                         super::super::PackageReadStage::Graph,
@@ -5172,7 +5172,7 @@ mod tests {
         let document = super::super::CheckedJson::from_value(&wire).expect("document");
         let run = |limit| {
             let mut budget =
-                super::super::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                super::super::NativeJoinBudget::new(u64::MAX, limit);
             let mut outcome = None;
             let measured = allocation_counter::measure(|| {
                 let meter = super::super::read_charge::Meter::new(&mut budget);
@@ -5192,7 +5192,7 @@ mod tests {
                 outcome.expect("ran"),
                 measured.bytes_total,
                 budget.read_storage_consumed(),
-                budget.first_unpaid_locus(),
+                budget.denial_locus(),
             )
         };
         let (outcome, allocated, charged, _) = run(u64::MAX);
@@ -5292,7 +5292,7 @@ mod tests {
         .expect("closed refinement");
         let run = |limit: u64| {
             let mut budget =
-                crate::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                crate::NativeJoinBudget::new(u64::MAX, limit);
             let mut found = None;
             let measured = allocation_counter::measure(|| {
                 let mut meter = super::super::WorkMeter::over(&mut budget);
@@ -5402,7 +5402,7 @@ mod tests {
         for package in [None, Some("dependency/package")] {
             let run = |limit| {
                 let mut budget =
-                    crate::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                    crate::NativeJoinBudget::new(u64::MAX, limit);
                 let mut result = None;
                 let measured = allocation_counter::measure(|| {
                     result = Some(protocol_classes(

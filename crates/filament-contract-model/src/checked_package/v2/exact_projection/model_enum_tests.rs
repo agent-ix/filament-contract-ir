@@ -214,9 +214,9 @@ fn genuine_tier_projects_the_authenticated_installed_producer_shape() {
     ] {
         let mut short = NativeJoinBudget::new(work, storage);
         let error = project(&mut short).expect_err("one-short budget denies the final projection");
-        assert_eq!(error.denied, short.first_unpaid());
+        assert_eq!(error.denied, short.visit_denial());
         assert_eq!(error.denied.unwrap().kind, kind);
-        assert!(short.first_unpaid_locus().is_some());
+        assert!(short.denial_locus().is_some());
         assert_eq!(short.last_success_delta(), None);
     }
 }
@@ -437,7 +437,7 @@ fn model_enum_runtime_full_view_matches_direct_field_and_literal_types_with_cumu
         let mut short = NativeJoinBudget::new(work, storage);
         let error = read(&package, &mut short).expect_err("one-short cumulative read is atomic");
         assert_eq!(error.denied.unwrap().kind, kind);
-        assert!(short.first_unpaid_locus().is_some());
+        assert!(short.denial_locus().is_some());
         assert_eq!(short.last_success_delta(), None);
     }
 }
@@ -986,7 +986,7 @@ fn model_enum_runtime_field_copies_pay_for_every_variant_and_case_byte() {
             read(&mut short).expect_err("a one-short budget cannot return all three field types");
         assert_eq!(error.denied.unwrap().kind, kind);
         assert_eq!(short.last_success_delta(), None);
-        let locus = short.first_unpaid_locus().unwrap();
+        let locus = short.denial_locus().unwrap();
         assert_eq!(
             locus.source,
             crate::NativeJoinLocusSource::GraphNode(position)

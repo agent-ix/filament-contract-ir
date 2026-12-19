@@ -515,7 +515,7 @@ fn funded_field_native_adapter_preserves_cancellation_cause_and_paid_prefix() {
     assert_eq!(paid, budget.consumed());
     assert_eq!(locus, at());
     assert_eq!(paid.work, 7);
-    assert_eq!(budget.first_unpaid(), None);
+    assert_eq!(budget.visit_denial(), None);
 }
 
 #[trace("FR-038-AC-669", "FR-038-AC-670", "FR-358-AC-2", "FR-358-AC-3")]
@@ -600,7 +600,7 @@ fn funded_field_native_adapter_uses_exact_remaining_work_and_logical_storage() {
             );
             assert_eq!(paid, budget.consumed());
             assert_eq!(locus, at());
-            assert_eq!(budget.first_unpaid(), Some(denied));
+            assert_eq!(budget.visit_denial(), Some(denied));
         }
     }
 }
@@ -940,7 +940,7 @@ fn funded_native_getters_preserve_native_remaining_budget_and_original_cancellat
         assert_eq!(bound, work);
         assert_eq!(paid, budget.consumed());
         assert_eq!(locus, at());
-        assert_eq!(budget.first_unpaid(), Some(denied));
+        assert_eq!(budget.visit_denial(), Some(denied));
     }
     let during = filament_exact::Cancel::new();
     during.cancel(filament_exact::CancelCause::Deadline);
@@ -982,7 +982,7 @@ fn funded_native_getters_preserve_native_remaining_budget_and_original_cancellat
         );
         assert_eq!(paid, budget.consumed());
         assert_eq!(locus, at());
-        assert_eq!(budget.first_unpaid(), None);
+        assert_eq!(budget.visit_denial(), None);
         assert_eq!(paid.storage, 11);
         assert_eq!(
             paid.work, 7,

@@ -177,7 +177,7 @@ fn ledger_own_operations_preserve_signature_and_witnessed_effect() {
         denied.code,
         filament_contract_model::ExactTypeProjectionErrorCode::ExhaustedStorage
     );
-    assert_eq!(denied.denied, short_storage.first_unpaid());
+    assert_eq!(denied.denied, short_storage.visit_denial());
     assert_eq!(short_storage.last_success_delta(), None);
     let object = &projected.objects()[0];
     assert_eq!(object.original_identity(), orders("Ledger"));

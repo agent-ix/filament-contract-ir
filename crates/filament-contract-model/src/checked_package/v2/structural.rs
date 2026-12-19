@@ -2677,7 +2677,7 @@ mod tests {
             ),
         ] {
             let observe = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
                 let mut result = None;
                 let requested = allocation_counter::measure(|| {
                     let mut meter = WorkMeter::over(&mut budget);
@@ -2734,7 +2734,7 @@ mod tests {
                 stop.path.is_none(),
                 "the unpaid diagnostic builds no pointer"
             );
-            let locus = short_budget.first_unpaid_locus().expect("diagnostic locus");
+            let locus = short_budget.denial_locus().expect("diagnostic locus");
             assert_eq!(
                 (locus.source, locus.form),
                 (
@@ -2798,17 +2798,17 @@ mod tests {
         };
         let mut unlimited = NativeJoinBudget::unlimited();
         assert!(run(&mut unlimited).expect("valid map path"));
-        let work = unlimited.consumed().work;
+        let work = unlimited.visits();
         assert!(
             work > 7,
             "target index and nested key comparisons are charged"
         );
-        let mut exact = NativeJoinBudget::new(work, u64::MAX).with_read_storage_limit(u64::MAX);
+        let mut exact = NativeJoinBudget::new(work, u64::MAX);
         assert!(run(&mut exact).expect("exact work admits"));
-        assert_eq!(exact.consumed().work, work);
+        assert_eq!(exact.visits(), work);
         for limit in [0, 1, 3, work - 1] {
             let mut short =
-                NativeJoinBudget::new(limit, u64::MAX).with_read_storage_limit(u64::MAX);
+                NativeJoinBudget::new(limit, u64::MAX);
             let Err(ValidationFailure::Budget(stop)) = run(&mut short) else {
                 panic!("unpaid path access or comparison must stop at {limit}");
             };
@@ -2820,17 +2820,17 @@ mod tests {
                 stop.path.as_ref().map(ToString::to_string).as_deref(),
                 Some("/semantic_graph/nodes/2/body")
             );
-            let locus = short.first_unpaid_locus().expect("original unpaid locus");
+            let locus = short.denial_locus().expect("original unpaid locus");
             assert_eq!(
                 locus.source,
                 NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 2)
             );
             assert_eq!(locus.form, "value");
             assert_eq!(
-                short.first_unpaid().expect("original unpaid charge").amount,
+                short.visit_denial().expect("original unpaid charge").amount,
                 stop.amount
             );
-            assert!(short.consumed().work <= limit);
+            assert!(short.visits() <= limit);
         }
     }
 
@@ -3036,7 +3036,7 @@ mod tests {
             })
             .collect();
         let mut order_budget =
-            crate::NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(u64::MAX);
+            crate::NativeJoinBudget::new(u64::MAX, u64::MAX);
         let mut order_meter = WorkMeter::over(&mut order_budget);
         let order = order_meter
             .structural_ranks(&[&keys])
@@ -3105,7 +3105,7 @@ mod tests {
                         index: &GraphIndex<'_>,
                         keys: &[std::sync::Arc<CheckedNodeId>]| {
             let mut budget =
-                crate::NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(u64::MAX);
+                crate::NativeJoinBudget::new(u64::MAX, u64::MAX);
             let mut meter = WorkMeter::over(&mut budget);
             validate_structural_nodes_with_keys(nodes, kinds, terms, index, keys, None, &mut meter)
         };
@@ -3259,7 +3259,7 @@ mod tests {
             let index: GraphIndex<'_> = [(&nodes[0].node_id, 0)].into_iter().collect();
             let keys = [std::sync::Arc::new(id.clone())];
             let observe = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
                 let mut result = None;
                 let requested = allocation_counter::measure(|| {
                     let mut meter = WorkMeter::over(&mut budget);
@@ -3280,7 +3280,7 @@ mod tests {
             let (ample, mut budget, requested) = observe(u64::MAX);
             assert_eq!(requested, budget.read_storage_consumed(), "{expected}");
             assert!(requested > 0, "the complete diagnostic owns storage");
-            assert_eq!(budget.consumed().work, 0, "the refusal adds no work");
+            assert_eq!(budget.visits(), 0, "the refusal adds no work");
             let Err(ValidationFailure::Refused(refusal)) = &ample else {
                 panic!("{expected}: semantic refusal: {ample:?}");
             };
@@ -3312,13 +3312,13 @@ mod tests {
                 assert_eq!(short_requested, repeat_requested);
                 assert_eq!(short_requested, 0, "no unpaid diagnostic is constructed");
                 assert_eq!(short_budget.read_storage_consumed(), 0);
-                assert_eq!(short_budget.consumed().work, 0);
+                assert_eq!(short_budget.visits(), 0);
                 let Err(ValidationFailure::Budget(stop)) = short else {
                     panic!("{expected}: denied diagnostic: {short:?}");
                 };
                 assert_eq!(stop.resource, PackageReadResource::ReadStorage);
                 assert!(stop.path.is_none());
-                let locus = short_budget.first_unpaid_locus().expect("diagnostic locus");
+                let locus = short_budget.denial_locus().expect("diagnostic locus");
                 assert_eq!(
                     (locus.source, locus.form),
                     (
@@ -3375,7 +3375,7 @@ mod tests {
         members[0] = super::super::CheckedTerm::Reference { target };
         let run = |limit| {
             let mut budget =
-                crate::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                crate::NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);
@@ -3651,7 +3651,7 @@ mod tests {
         // requirement admits and one byte below is denied.
         let measure = |limit: u64| {
             let mut budget =
-                crate::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                crate::NativeJoinBudget::new(u64::MAX, limit);
             let mut meter = WorkMeter::over(&mut budget);
             let joined = application_dependencies(&term, &mut meter);
             (joined.ok(), budget.read_storage_consumed())
@@ -3740,7 +3740,7 @@ mod tests {
             .expect("the body holds an application");
         let run = |limit: u64| {
             let mut budget =
-                crate::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                crate::NativeJoinBudget::new(u64::MAX, limit);
             let mut joined = None;
             let measured = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);

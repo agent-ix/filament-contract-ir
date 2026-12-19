@@ -1943,7 +1943,7 @@ struct Tables {
 fn build_under(models: &[DomainModel], allowance: u64) -> Tables {
     let mut models = models.to_vec();
     let mut budget =
-        crate::NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(allowance);
+        crate::NativeJoinBudget::new(u64::MAX, allowance);
     let mut built = false;
     let measured = allocation_counter::measure(|| {
         let mut meter = WorkMeter::over(&mut budget);
@@ -1953,7 +1953,7 @@ fn build_under(models: &[DomainModel], allowance: u64) -> Tables {
         built,
         consumed: budget.read_storage_consumed(),
         allocated: measured.bytes_total,
-        locus: budget.first_unpaid_locus(),
+        locus: budget.denial_locus(),
         unpaid: budget.first_unpaid_read_storage(),
     }
 }
@@ -2100,7 +2100,7 @@ fn run_under<T>(
     body: impl FnOnce(T, &mut WorkMeter) -> Result<(), ValidationFailure>,
 ) -> Run {
     let mut budget =
-        crate::NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(allowance);
+        crate::NativeJoinBudget::new(u64::MAX, allowance);
     let mut ok = false;
     let measured = allocation_counter::measure(|| {
         let mut meter = WorkMeter::over(&mut budget);
@@ -2110,7 +2110,7 @@ fn run_under<T>(
         ok,
         consumed: budget.read_storage_consumed(),
         allocated: measured.bytes_total,
-        locus: budget.first_unpaid_locus(),
+        locus: budget.denial_locus(),
     }
 }
 

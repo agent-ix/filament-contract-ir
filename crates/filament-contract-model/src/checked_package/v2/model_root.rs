@@ -130,7 +130,7 @@ mod tests {
             members: Vec::new(),
             temporal_profile: None,
         })];
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(0);
+        let mut budget = NativeJoinBudget::new(u64::MAX, 0);
         let mut result = None;
         let observed = allocation_counter::measure(|| {
             result = Some(validate_shape(
@@ -158,7 +158,7 @@ mod tests {
             temporal_profile: None,
         })];
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let observed = allocation_counter::measure(|| {
                 result = Some(validate_shape(
@@ -197,7 +197,7 @@ mod tests {
         check(run(required).0);
         let (short, _, budget) = run(required - 1);
         assert!(matches!(short, Err(ValidationFailure::Budget(_))));
-        let locus = budget.first_unpaid_locus().expect("denial locus");
+        let locus = budget.denial_locus().expect("denial locus");
         assert_eq!(
             locus.source,
             NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 0)

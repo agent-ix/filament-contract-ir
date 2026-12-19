@@ -11,7 +11,7 @@ use super::super::traversal_budget::{self, CheckedTraversalBudget};
 use super::super::{CheckedNodeId, NativeJoinLocus};
 use super::{
     CheckedFairnessTarget, CheckedOperationMember, CheckedTerm, SelectedTermEdge,
-    SelectedTermTraversal, SelectedTermVisit,
+    SelectedTermVisit,
 };
 use ix_trace_rs::implements;
 use filament_exact::{Bounds, Needed, PhysicalStop, Stop, StorageBudget, StorageLease};
@@ -81,8 +81,9 @@ enum Pending<'a> {
 
 trait Cost<'a> {
     type Error;
-    fn event(&mut self, event: SelectedTermTraversal<'a>) -> Result<(), Self::Error>;
-    fn inspect(&mut self) -> Result<(), Self::Error> {
+    fn event(&mut self, event: SelectedTermVisit<'a>) -> Result<(), Self::Error>;
+    /// Polls the caller's cancellation at a visit boundary.
+    fn poll(&mut self) -> Result<(), Self::Error> {
         Ok(())
     }
     fn stack(&mut self) -> Result<Vec<Pending<'a>>, Self::Error> {
@@ -95,22 +96,24 @@ trait Cost<'a> {
     fn nominal(&mut self, body: &'a NominalBody) -> Result<(), Self::Error> {
         body.try_visit_reference_targets_charged(&mut |target| {
             if let Some(target) = target {
-                self.event(SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
+                self.event(SelectedTermVisit::Edge(
                     SelectedTermEdge::Reference,
                     target,
-                )))?;
+                ))?;
             } else {
-                self.inspect()?;
+                self.poll()?;
             }
             Ok(())
         })
     }
 }
 
+#[cfg(test)]
 struct Selected<C>(C);
-impl<'a, E, C: FnMut(SelectedTermTraversal<'a>) -> Result<(), E>> Cost<'a> for Selected<C> {
+#[cfg(test)]
+impl<'a, E, C: FnMut(SelectedTermVisit<'a>) -> Result<(), E>> Cost<'a> for Selected<C> {
     type Error = E;
-    fn event(&mut self, event: SelectedTermTraversal<'a>) -> Result<(), E> {
+    fn event(&mut self, event: SelectedTermVisit<'a>) -> Result<(), E> {
         (self.0)(event)
     }
 }
@@ -118,12 +121,8 @@ impl<'a, E, C: FnMut(SelectedTermTraversal<'a>) -> Result<(), E>> Cost<'a> for S
 struct Legacy<'v, V>(&'v mut V);
 impl<'a, V: FnMut(&'a CheckedNodeId)> Cost<'a> for Legacy<'_, V> {
     type Error = Infallible;
-    fn event(&mut self, event: SelectedTermTraversal<'a>) -> Result<(), Infallible> {
-        if let SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
-            SelectedTermEdge::Reference,
-            target,
-        )) = event
-        {
+    fn event(&mut self, event: SelectedTermVisit<'a>) -> Result<(), Infallible> {
+        if let SelectedTermVisit::Edge(SelectedTermEdge::Reference, target) = event {
             (self.0)(target);
         }
         Ok(())
@@ -134,7 +133,7 @@ impl<'a, V: FnMut(&'a CheckedNodeId)> Cost<'a> for Legacy<'_, V> {
     }
 }
 
-/// The strict reader funds physical worklist blocks without SDK traversal fees.
+/// The strict reader leases physical worklist blocks through its own meter.
 struct ReadOwned<'m, 'b, V> {
     meter: &'m mut super::super::WorkMeter<'b>,
     visitor: V,
@@ -149,12 +148,8 @@ where
     type Error = crate::checked_package::common::ValidationFailure;
 
     #[implements("FR-038-AC-508", "FR-038-AC-667")]
-    fn event(&mut self, event: SelectedTermTraversal<'a>) -> Result<(), Self::Error> {
-        if let SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
-            SelectedTermEdge::Reference,
-            target,
-        )) = event
-        {
+    fn event(&mut self, event: SelectedTermVisit<'a>) -> Result<(), Self::Error> {
+        if let SelectedTermVisit::Edge(SelectedTermEdge::Reference, target) = event {
             (self.visitor)(target, self.meter)?;
         }
         Ok(())
@@ -191,35 +186,23 @@ where
 {
     type Error = CheckedReferenceTraversalError<B::Error>;
     #[implements("FR-038-AC-667", "FR-038-AC-669")]
-    fn event(&mut self, event: SelectedTermTraversal<'a>) -> Result<(), Self::Error> {
+    fn event(&mut self, event: SelectedTermVisit<'a>) -> Result<(), Self::Error> {
         match event {
-            SelectedTermTraversal::Step | SelectedTermTraversal::Visit(SelectedTermVisit::Term) => {
-                self.inspect()
-            }
-            SelectedTermTraversal::StackStorage(_) => Ok(()),
-            SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
-                SelectedTermEdge::Reference,
-                target,
-            )) => {
-                self.inspect()?;
+            SelectedTermVisit::Term => self.poll(),
+            SelectedTermVisit::Edge(SelectedTermEdge::Reference, target) => {
+                self.poll()?;
                 (self.visitor)(target, self.budget).map_err(CheckedReferenceTraversalError::Budget)
             }
-            SelectedTermTraversal::Visit(SelectedTermVisit::Edge(_, _)) => Ok(()),
+            SelectedTermVisit::Edge(_, _) => Ok(()),
         }
     }
     #[implements("FR-038-AC-667", "FR-038-AC-669")]
-    fn inspect(&mut self) -> Result<(), Self::Error> {
-        traversal_budget::work(self.budget, 1, self.locus)
-            .map_err(CheckedReferenceTraversalError::Budget)
-    }
-    #[implements("FR-038-AC-667", "FR-038-AC-669")]
-    fn stack(&mut self) -> Result<Vec<Pending<'a>>, Self::Error> {
-        self.inspect()?;
-        Ok(Vec::new())
+    fn poll(&mut self) -> Result<(), Self::Error> {
+        traversal_budget::poll(&*self.budget).map_err(CheckedReferenceTraversalError::Budget)
     }
     #[implements("FR-038-AC-667", "FR-038-AC-669")]
     fn push(&mut self, stack: &mut Vec<Pending<'a>>, next: Pending<'a>) -> Result<(), Self::Error> {
-        self.inspect()?;
+        self.poll()?;
         if stack.len() == stack.capacity() {
             let target = stack
                 .capacity()
@@ -241,11 +224,12 @@ where
     }
 }
 
+#[cfg(test)]
 #[implements("FR-038-AC-667")]
 pub(super) fn selected<'a, E>(
     term: &'a CheckedTerm,
     at: &'a CheckedNodeId,
-    visit: impl FnMut(SelectedTermTraversal<'a>) -> Result<(), E>,
+    visit: impl FnMut(SelectedTermVisit<'a>) -> Result<(), E>,
 ) -> Result<(), E> {
     walk(term, Mode::Selected(at), &mut Selected(visit))
 }
@@ -260,19 +244,16 @@ struct SelectedBounded<'b, C> {
 impl<'a, E: From<Stop>, C: FnMut(SelectedTermVisit<'a>) -> Result<(), E>> Cost<'a> for SelectedBounded<'_, C> {
     type Error = E;
 
-    fn inspect(&mut self) -> Result<(), E> {
+    fn poll(&mut self) -> Result<(), E> {
         self.bounds.poll().map_err(Into::into)
     }
 
-    fn event(&mut self, event: SelectedTermTraversal<'a>) -> Result<(), E> {
-        match event {
-            SelectedTermTraversal::Visit(event) => (self.visit)(event),
-            SelectedTermTraversal::Step | SelectedTermTraversal::StackStorage(_) => Ok(()),
-        }
+    fn event(&mut self, event: SelectedTermVisit<'a>) -> Result<(), E> {
+        (self.visit)(event)
     }
 
     fn push(&mut self, stack: &mut Vec<Pending<'a>>, next: Pending<'a>) -> Result<(), E> {
-        self.inspect()?;
+        self.poll()?;
         if stack.len() == stack.capacity() {
             let target = stack.capacity().checked_mul(2).map(|size| size.max(4)).ok_or(Stop::Physical(PhysicalStop::Capacity { requested: Needed::Unrepresentable }))?;
             let bytes = target.checked_mul(size_of::<Pending<'a>>()).ok_or(Stop::Physical(PhysicalStop::Capacity { requested: Needed::Unrepresentable }))?;
@@ -337,19 +318,17 @@ fn walk<'a, C: Cost<'a>>(
     mode: Mode<'a>,
     cost: &mut C,
 ) -> Result<(), C::Error> {
-    cost.event(SelectedTermTraversal::StackStorage(2))?;
     let mut pending = cost.stack()?;
     cost.push(&mut pending, Pending::Term(term))?;
     loop {
-        cost.inspect()?;
+        cost.poll()?;
         if pending.is_empty() {
             break;
         }
-        cost.event(SelectedTermTraversal::Step)?;
         let next = pending.pop().expect("nonempty term worklist");
         let current = match next {
             Pending::Objects(mut objects) => {
-                cost.inspect()?;
+                cost.poll()?;
                 if let Some(object) = objects.next() {
                     cost.push(&mut pending, Pending::Objects(objects))?;
                     cost.push(&mut pending, Pending::Fields(object.fields.iter()))?;
@@ -357,7 +336,7 @@ fn walk<'a, C: Cost<'a>>(
                 continue;
             }
             Pending::Fields(mut fields) => {
-                cost.inspect()?;
+                cost.poll()?;
                 if let Some(field) = fields.next() {
                     cost.push(&mut pending, Pending::Fields(fields))?;
                     cost.push(&mut pending, Pending::Term(&field.expression))?;
@@ -365,7 +344,7 @@ fn walk<'a, C: Cost<'a>>(
                 continue;
             }
             Pending::Steps(mut steps) => {
-                cost.inspect()?;
+                cost.poll()?;
                 if let Some(step) = steps.next() {
                     cost.push(&mut pending, Pending::Steps(steps))?;
                     match &step.target {
@@ -386,7 +365,7 @@ fn walk<'a, C: Cost<'a>>(
                 continue;
             }
             Pending::Arguments(mut arguments) => {
-                cost.inspect()?;
+                cost.poll()?;
                 if let Some(argument) = arguments.next() {
                     cost.push(&mut pending, Pending::Arguments(arguments))?;
                     if let RefinementStepArgument::Term(term) = argument {
@@ -396,7 +375,7 @@ fn walk<'a, C: Cost<'a>>(
                 continue;
             }
             Pending::Histories(mut histories) => {
-                cost.inspect()?;
+                cost.poll()?;
                 if let Some(history) = histories.next() {
                     cost.push(&mut pending, Pending::Histories(histories))?;
                     cost.push(&mut pending, Pending::Updates(history.updates.iter()))?;
@@ -405,7 +384,7 @@ fn walk<'a, C: Cost<'a>>(
                 continue;
             }
             Pending::Updates(mut updates) => {
-                cost.inspect()?;
+                cost.poll()?;
                 if let Some(update) = updates.next() {
                     cost.push(&mut pending, Pending::Updates(updates))?;
                     cost.push(&mut pending, Pending::Term(&update.expression))?;
@@ -414,26 +393,25 @@ fn walk<'a, C: Cost<'a>>(
             }
             Pending::Term(term) => term,
             Pending::Children(mut children) => {
-                cost.inspect()?;
+                cost.poll()?;
                 if let Some(child) = children.next() {
-                    cost.event(SelectedTermTraversal::StackStorage(2))?;
                     cost.push(&mut pending, Pending::Children(children))?;
                     cost.push(&mut pending, Pending::Term(child))?;
                 }
                 continue;
             }
         };
-        cost.event(SelectedTermTraversal::Visit(SelectedTermVisit::Term))?;
+        cost.event(SelectedTermVisit::Term)?;
         match current {
             CheckedTerm::Literal { .. } if mode.is_references() => {}
-            CheckedTerm::Literal { type_id, .. } => cost.event(SelectedTermTraversal::Visit(
+            CheckedTerm::Literal { type_id, .. } => cost.event(
                 SelectedTermVisit::Edge(SelectedTermEdge::Type, type_id),
-            ))?,
+            )?,
             CheckedTerm::Reference { target } | CheckedTerm::StepRead { target, .. } => cost
-                .event(SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
+                .event(SelectedTermVisit::Edge(
                     SelectedTermEdge::Reference,
                     target,
-                )))?,
+                ))?,
             CheckedTerm::StepIdentityType { .. } => {}
             CheckedTerm::Application {
                 operation,
@@ -448,23 +426,23 @@ fn walk<'a, C: Cost<'a>>(
                 let at = mode
                     .at()
                     .expect("selected traversal has its original locus");
-                cost.event(SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
+                cost.event(SelectedTermVisit::Edge(
                     SelectedTermEdge::Type,
                     result_type,
-                )))?;
+                ))?;
                 let Ok(read) = operation.read() else {
-                    cost.event(SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
+                    cost.event(SelectedTermVisit::Edge(
                         SelectedTermEdge::Unsupported,
                         at,
-                    )))?;
+                    ))?;
                     continue;
                 };
                 if let Some(member) = read.member {
                     let mut member_id = |id| {
-                        cost.event(SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
+                        cost.event(SelectedTermVisit::Edge(
                             SelectedTermEdge::OperationMember,
                             id,
-                        )))
+                        ))
                     };
                     match member {
                         CheckedOperationMember::Field { declaration, .. }
@@ -506,37 +484,34 @@ fn walk<'a, C: Cost<'a>>(
                         | CheckedOperationMember::TemporalInterval { .. } => {}
                     }
                 }
-                cost.event(SelectedTermTraversal::StackStorage(1))?;
                 cost.push(&mut pending, Pending::Children(arguments.iter()))?;
             }
             CheckedTerm::Aggregate { members, .. } => {
-                cost.event(SelectedTermTraversal::StackStorage(1))?;
                 cost.push(&mut pending, Pending::Children(members.iter()))?;
             }
             CheckedTerm::Binding { binder, value, .. } => {
                 if let Some(binder) = binder {
-                    cost.event(SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
+                    cost.event(SelectedTermVisit::Edge(
                         SelectedTermEdge::Reference,
                         binder,
-                    )))?;
+                    ))?;
                 }
-                cost.event(SelectedTermTraversal::StackStorage(1))?;
                 cost.push(&mut pending, Pending::Term(value))?;
             }
             CheckedTerm::DependencyReference { .. } if mode.is_references() => {}
             CheckedTerm::DependencyReference { package, node } => {
-                cost.event(SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
+                cost.event(SelectedTermVisit::Edge(
                     SelectedTermEdge::Dependency(package),
                     node,
-                )))?;
+                ))?;
             }
             CheckedTerm::ModelCorrespondence { .. } if mode.is_references() => {}
             CheckedTerm::ModelCorrespondence { literal_types, .. } => {
                 for type_id in literal_types {
-                    cost.event(SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
+                    cost.event(SelectedTermVisit::Edge(
                         SelectedTermEdge::Type,
                         type_id,
-                    )))?;
+                    ))?;
                 }
             }
             CheckedTerm::OperationAnchorBody(body) if mode.is_references() => {
@@ -563,10 +538,10 @@ fn walk<'a, C: Cost<'a>>(
             | CheckedTerm::OperationAnchorBody(_)
             | CheckedTerm::Refinement { .. } => {
                 if let Some(at) = mode.at() {
-                    cost.event(SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
+                    cost.event(SelectedTermVisit::Edge(
                         SelectedTermEdge::Unsupported,
                         at,
-                    )))?;
+                    ))?;
                 }
             }
             CheckedTerm::NominalBody(body) => {
@@ -574,10 +549,10 @@ fn walk<'a, C: Cost<'a>>(
                     cost.nominal(body)?;
                 } else {
                     body.try_visit_reference_targets(&mut |id| {
-                        cost.event(SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
+                        cost.event(SelectedTermVisit::Edge(
                             SelectedTermEdge::Reference,
                             id,
-                        )))
+                        ))
                     })?;
                 }
             }
@@ -613,7 +588,7 @@ mod tests {
         }
         let term = CheckedTerm::aggregate(vec![CheckedTerm::reference(id), nested]);
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(0, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(0, limit);
             let mut calls = 0;
             let mut result = Ok(());
             let allocations = allocation_counter::measure(|| {
@@ -625,7 +600,7 @@ mod tests {
                 });
             })
             .bytes_total;
-            assert_eq!(budget.consumed().work, 0);
+            assert_eq!(budget.visits(), 0);
             assert_eq!(budget.consumed().storage, 0);
             assert!(allocations <= budget.read_storage_consumed());
             (result, budget, calls, allocations)
@@ -646,7 +621,7 @@ mod tests {
             assert!(result.is_err());
             let request = budget.first_unpaid_read_storage().unwrap();
             assert!(request > 0);
-            assert_eq!(budget.first_unpaid_locus().unwrap().form, "refinement");
+            assert_eq!(budget.denial_locus().unwrap().form, "refinement");
             assert_eq!(budget.read_storage_consumed(), bound);
             assert!(calls < 2, "unpaid growth cannot expose the final reference");
             saw_paid_callback |= calls == 1;
@@ -674,7 +649,7 @@ mod tests {
             CheckedTerm::reference(id.clone()),
             CheckedTerm::reference(id),
         ]);
-        let mut budget = NativeJoinBudget::new(0, 0).with_read_storage_limit(u64::MAX);
+        let mut budget = NativeJoinBudget::new(0, u64::MAX);
         let mut meter = WorkMeter::over(&mut budget);
         meter.at_node(19, "protocol");
         let mut calls = 0;
@@ -690,7 +665,7 @@ mod tests {
             super::super::super::BudgetStop { path: Some(ref path), amount: 1, .. }
         )) if path.as_str() == "/callback")
         );
-        assert_eq!(budget.first_unpaid().unwrap().amount, 1);
+        assert_eq!(budget.visit_denial().unwrap().amount, 1);
         assert_eq!(budget.consumed().storage, 0);
     }
 

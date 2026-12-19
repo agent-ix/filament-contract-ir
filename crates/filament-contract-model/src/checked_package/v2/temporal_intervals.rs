@@ -231,7 +231,7 @@ mod tests {
         })).unwrap();
         for allowance in 0..=8 {
             let mut budget =
-                NativeJoinBudget::new(11 + allowance, 0).with_read_storage_limit(u64::MAX);
+                NativeJoinBudget::new(11 + allowance, u64::MAX);
             budget
                 .accounted_charge(
                     NativeJoinChargeKind::Work,
@@ -242,21 +242,21 @@ mod tests {
                     },
                 )
                 .unwrap();
-            assert!(budget.charge_read_storage(7));
+            assert!(budget.reserve_read(7));
             let result = check_shape(&wire, &mut WorkMeter::over(&mut budget));
             assert_eq!(result.is_ok(), allowance == 8);
             if allowance < 8 {
                 assert_eq!(
-                    budget.first_unpaid_locus(),
+                    budget.denial_locus(),
                     Some(NativeJoinLocus {
                         source: NativeJoinLocusSource::PackageRead(PackageReadStage::SourceMap, 7),
                         form: "source_map"
                     })
                 );
-                assert!(budget.consumed().work >= 11);
+                assert!(budget.visits() >= 11);
                 assert!(budget.read_storage_consumed() >= 7);
             } else {
-                assert_eq!(budget.consumed().work, 19);
+                assert_eq!(budget.visits(), 19);
             }
         }
     }

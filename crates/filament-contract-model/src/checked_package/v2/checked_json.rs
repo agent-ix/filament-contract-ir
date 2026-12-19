@@ -105,7 +105,7 @@ pub(super) fn detach_payloads(
     struct Paid<'b>(&'b mut NativeJoinBudget);
     impl Reservation for Paid<'_> {
         fn reserve(&mut self, bytes: usize) -> Result<(), filament_canonical::ReservationDenied> {
-            if self.0.charge_read_storage(bytes as u128) {
+            if self.0.reserve_read(bytes as u128) {
                 Ok(())
             } else {
                 Err(filament_canonical::ReservationDenied)
@@ -803,7 +803,7 @@ mod tests {
             })
         };
 
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let mut detached = handles.clone();
         let mut outcome = None;
         let allocated =
@@ -819,7 +819,7 @@ mod tests {
             "detachment undercounts allocator requests by {undercount} bytes"
         );
 
-        let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required - 1);
+        let mut short = NativeJoinBudget::new(u64::MAX, required - 1);
         let mut short_outcome = None;
         let short_allocated = allocation_counter::measure(|| {
             short_outcome = Some(detach(&mut handles, &mut short));
@@ -924,7 +924,7 @@ mod tests {
         let source = Arc::clone(value.document());
         detach_payloads(
             &source,
-            &mut crate::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX),
+            &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
             read_charge::Site::new(crate::PackageReadStage::Retained, 0, "json_payload"),
             &mut |budget, visit| visit(budget, &mut value),
         )

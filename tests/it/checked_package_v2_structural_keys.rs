@@ -153,7 +153,7 @@ fn recorded_chain_read(
         chain_read(bytes, evidence, nodes, work)
     });
     let paid = CHAIN_WORK.replace(previous);
-    assert_eq!(paid.admitted, u128::from(observed.budget.consumed().work));
+    assert_eq!(paid.admitted, u128::from(observed.budget.visits()));
     (observed, paid)
 }
 
@@ -1815,7 +1815,7 @@ fn hundred_thousand_reference_chain_has_exact_first_unpaid_work() {
         panic!("full chain must admit: {:?}", ample.result);
     };
     assert_eq!(package.graph().node_count(), LENGTH + base_nodes);
-    let minimum = ample.budget.consumed().work;
+    let minimum = ample.budget.visits();
     assert!(minimum > 0);
 
     #[cfg(feature = "test-support")]
@@ -1839,8 +1839,8 @@ fn hundred_thousand_reference_chain_has_exact_first_unpaid_work() {
         panic!("exact actual chain work must admit: {:?}", exact.result);
     };
     assert_eq!(package.graph().node_count(), LENGTH + base_nodes);
-    assert_eq!(exact.budget.consumed().work, minimum);
-    assert!(exact.budget.first_unpaid().is_none());
+    assert_eq!(exact.budget.visits(), minimum);
+    assert!(exact.budget.visit_denial().is_none());
     drop(exact);
 
     #[cfg(feature = "test-support")]
@@ -1858,12 +1858,12 @@ fn hundred_thousand_reference_chain_has_exact_first_unpaid_work() {
     assert_eq!(incomplete.consumed, minimum);
     let denied = short
         .budget
-        .first_unpaid()
+        .visit_denial()
         .expect("first unpaid chain work");
     assert_eq!(denied.kind, NativeJoinChargeKind::Work);
     assert_eq!(denied.amount, incomplete.denied.amount);
     assert_eq!(
-        u128::from(short.budget.consumed().work) + denied.amount,
+        u128::from(short.budget.visits()) + denied.amount,
         u128::from(minimum)
     );
     assert!(short.budget.first_unpaid_read_storage().is_none());
@@ -1884,8 +1884,8 @@ fn hundred_thousand_reference_chain_has_exact_first_unpaid_work() {
         assert_eq!(actual.amount, terminal.amount);
         assert_eq!(actual.consumed_before, terminal.consumed_before);
         assert_eq!(actual.locus, terminal.locus);
-        assert_eq!(short.budget.first_unpaid_locus(), terminal.locus);
-        assert_eq!(short.budget.consumed().work, actual.consumed_before);
+        assert_eq!(short.budget.denial_locus(), terminal.locus);
+        assert_eq!(short.budget.visits(), actual.consumed_before);
         let locus = terminal.locus.expect("final graph owner charge");
         let NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, index) = locus.source
         else {

@@ -142,7 +142,7 @@ mod tests {
             .enumerate()
             .map(|(position, node)| (&node.node_id, position))
             .collect();
-        let mut budget = NativeJoinBudget::new(work, 0).with_read_storage_limit(u64::MAX);
+        let mut budget = NativeJoinBudget::new(work, u64::MAX);
         let result = validate(&nodes, &kinds, &index, &mut WorkMeter::over(&mut budget));
         (result, budget)
     }
@@ -193,7 +193,7 @@ mod tests {
         ];
         let (result, budget) = run(&graph, u64::MAX);
         assert!(result.is_ok(), "{result:?}");
-        assert_eq!(budget.consumed().work, 1 + 2 + 3 + 4);
+        assert_eq!(budget.visits(), 1 + 2 + 3 + 4);
         // Exactly that work is enough; one unit less is denied.
         assert!(run(&graph, 10).0.is_ok());
         assert!(run(&graph, 9).0.is_err());
@@ -220,7 +220,7 @@ mod tests {
             let graph = [node('a', kind, 'z', &['z'])];
             let (result, budget) = run(&graph, u64::MAX);
             assert!(result.is_ok(), "{kind:?}: {result:?}");
-            assert_eq!(budget.consumed().work, 0, "{kind:?}");
+            assert_eq!(budget.visits(), 0, "{kind:?}");
         }
     }
 
@@ -286,7 +286,7 @@ mod tests {
         // The refusal of the first dangling edge is charged only the work up
         // to it: node 0 only.
         let (_, budget) = run(&graph, u64::MAX);
-        assert_eq!(budget.consumed().work, 2);
+        assert_eq!(budget.visits(), 2);
     }
 
     /// A dimension, unit or dimension equivalence leaves its dependencies to
@@ -303,7 +303,7 @@ mod tests {
             let kind = CheckedNodeKind::ScalarType(form);
             let (result, budget) = run(&[node('a', kind, 'a', &['z', 'y'])], u64::MAX);
             assert!(result.is_ok(), "{form:?}: {result:?}");
-            assert_eq!(budget.consumed().work, 1, "{form:?}");
+            assert_eq!(budget.visits(), 1, "{form:?}");
             let refused = refusal(run(&[node('a', kind, 'z', &[])], u64::MAX).0);
             assert_eq!(at(&refused), "/semantic_graph/nodes/0/semantic_type");
         }

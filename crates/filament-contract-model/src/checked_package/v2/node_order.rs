@@ -34,7 +34,8 @@ impl<'order> CheckedNodeOrderIndex<'_, 'order> {
         budget: &mut B,
         locus: NativeJoinLocus,
     ) -> Result<Option<CheckedNodeOrderRank<'order>>, CheckedNodeComparisonError<B::Error>> {
-        traversal_budget::work(budget, 1, locus).map_err(CheckedNodeComparisonError::Budget)?;
+        let _ = locus;
+        traversal_budget::poll(&*budget).map_err(CheckedNodeComparisonError::Budget)?;
         Ok(self.ranks.get(position).map(|&rank| CheckedNodeOrderRank {
             rank,
             brand: PhantomData,

@@ -787,7 +787,7 @@ fn inherited_operation_binders_use_named_receiver_and_retained_result() {
         .expect("inherited operation");
     assert_eq!(recommend, signature[..2].to_vec());
     let run = |limit| {
-        let mut native = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+        let mut native = NativeJoinBudget::new(u64::MAX, limit);
         let mut result = None;
         let measured = allocation_counter::measure(|| {
             let mut meter = WorkMeter::over(&mut native);
@@ -2013,7 +2013,7 @@ fn runtime_member_helpers_precharge_each_owned_layer_and_unit_handle() {
         let mut short = NativeJoinBudget::new(measured.work - 1, u64::MAX);
         assert!(read(&mut short).is_err());
         assert_eq!(
-            short.first_unpaid().unwrap().kind,
+            short.visit_denial().unwrap().kind,
             NativeJoinChargeKind::Work
         );
     }
@@ -2263,7 +2263,7 @@ fn selected_member_type_parsers_reserve_every_owned_byte() {
             _ => model.field_type(&field),
         };
         let run = |limit| {
-            let mut native = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut native = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut native);
@@ -2330,7 +2330,7 @@ fn selected_type_bounds_allocate_only_reserved_storage() {
     };
     keys.push(std::sync::Arc::clone(integer));
     let run = |limit| {
-        let mut native = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+        let mut native = NativeJoinBudget::new(u64::MAX, limit);
         let mut result = None;
         let measured = allocation_counter::measure(|| {
             let mut meter = WorkMeter::over(&mut native);
@@ -2382,7 +2382,7 @@ fn selected_clock_rendering_and_duration_lookup_reserve_owned_storage() {
     ];
     for (case, expected) in expected.into_iter().enumerate() {
         let run = |limit| {
-            let mut native = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut native = NativeJoinBudget::new(u64::MAX, limit);
             let mut outcome = None;
             let measured = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut native);
@@ -2988,7 +2988,7 @@ fn clock_map_type_walk_charges_every_named_layer_on_clock_and_data_exit() {
             let mut runtime = NativeJoinBudget::new(u64::MAX, u64::MAX);
             let result = model.element_type_runtime(&selected, &mut runtime).unwrap();
             // The runtime path also pays one unit to classify the leaf.
-            assert_eq!(runtime.consumed().work, depth + 2);
+            assert_eq!(runtime.visits(), depth + 2);
             let mut tight = NativeJoinBudget::new(2, u64::MAX);
             assert_eq!(
                 model.element_type_runtime(&selected, &mut tight).is_ok(),

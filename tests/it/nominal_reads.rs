@@ -1079,12 +1079,12 @@ fn unit_read_borrows_root_target_exact_scale_offset_and_stage_identity() {
             .read_unit_definition(&requested, &rows, &mut short)
             .unwrap_err();
         assert_eq!(denied.code, NominalReadCode::LimitReached);
-        assert_eq!(denied.work, short.consumed().work);
+        assert_eq!(denied.work, short.visits());
         assert_eq!(
-            short.first_unpaid().unwrap().kind,
+            short.visit_denial().unwrap().kind,
             filament_contract_model::NativeJoinChargeKind::Work
         );
-        assert!(short.consumed().work <= work);
+        assert!(short.visits() <= work);
         assert_eq!(short.last_success_delta(), None);
     }
     for storage in 0..live {
@@ -1092,7 +1092,7 @@ fn unit_read_borrows_root_target_exact_scale_offset_and_stage_identity() {
         let denied = package
             .read_unit_definition(&requested, &rows, &mut short)
             .unwrap_err();
-        assert_eq!(denied.work, short.consumed().work);
+        assert_eq!(denied.work, short.visits());
         assert!(matches!(denied.stop, Some(filament_exact::Stop::Physical(_))));
         assert_eq!(short.storage().live(), 0);
         assert_eq!(short.last_success_delta(), None);
@@ -1109,7 +1109,7 @@ fn unit_read_borrows_root_target_exact_scale_offset_and_stage_identity() {
         second,
         view
     );
-    assert_eq!(shared.consumed().work, measured.work * 2);
+    assert_eq!(shared.visits(), measured.work * 2);
     assert_eq!(shared.storage().live(), live * 2);
     drop(first);
     assert_eq!(shared.storage().live(), live);
@@ -1538,7 +1538,7 @@ fn dimension_sibling_term_denial_restores_the_paid_parent_coordinate() {
     assert_eq!(dimension.terms.len(), 2);
     assert_eq!(dimension.terms[1].exponent.as_ref(), "123456789012345");
     let mut matched_second_term = 0;
-    for work in 0..ample.consumed().work {
+    for work in 0..ample.visits() {
         let mut short = NativeJoinBudget::new(work, u64::MAX);
         let error = package
             .project_selected_type_declarations(&identities, &[], &rows, &mut short)
@@ -1560,7 +1560,7 @@ fn dimension_sibling_term_denial_restores_the_paid_parent_coordinate() {
                 "a sibling term belongs to its parent, not the prior child"
             );
             assert!(matches!(locus.source, NativeJoinLocusSource::GraphNode(_)));
-            assert_eq!(short.first_unpaid_locus(), Some(locus));
+            assert_eq!(short.denial_locus(), Some(locus));
             assert_eq!(short.last_success_delta(), None);
             matched_second_term += 1;
         }

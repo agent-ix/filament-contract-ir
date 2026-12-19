@@ -894,7 +894,7 @@ mod document_storage_tests {
     fn frame_document_and_retained_term_pay_exact_blocks_before_allocation() {
         let body = document();
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);
@@ -950,7 +950,7 @@ mod document_storage_tests {
         )
         .unwrap();
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);
@@ -972,7 +972,7 @@ mod document_storage_tests {
             budget.first_unpaid_read_storage(),
             Some("argument".len() as u128)
         );
-        let locus = budget.first_unpaid_locus().unwrap();
+        let locus = budget.denial_locus().unwrap();
         assert_eq!(
             locus.source,
             super::super::NativeJoinLocusSource::PackageRead(
@@ -1080,7 +1080,7 @@ mod document_storage_tests {
             .iter()
             .map(|(position, body)| (&nodes[*position].node_id, *position, body.clone()))
             .collect();
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+        let mut budget = NativeJoinBudget::new(u64::MAX, limit);
         let mut result = None;
         let measured = allocation_counter::measure(|| {
             let mut meter = WorkMeter::over(&mut budget);
@@ -1110,7 +1110,7 @@ mod document_storage_tests {
         let (result, allocated, budget) = measured_semantics(&nodes, &kinds, &bodies, required - 1);
         assert!(matches!(result, Err(ValidationFailure::Budget(_))));
         assert_eq!(allocated, budget.read_storage_consumed());
-        let locus = budget.first_unpaid_locus().unwrap();
+        let locus = budget.denial_locus().unwrap();
         assert_eq!(
             locus.source,
             super::super::NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 71)

@@ -26,7 +26,7 @@ pub(crate) fn measure_at<C: Counter>(
     work: u64,
     read_storage: u64,
 ) -> Observation {
-    let mut budget = NativeJoinBudget::new(work, 0).with_read_storage_limit(read_storage);
+    let mut budget = NativeJoinBudget::new(work, read_storage);
 
     let mut result = None;
     let requested = C::measure(|| {

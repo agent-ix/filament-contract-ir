@@ -155,15 +155,11 @@ fn items<'a>(node: NodeRef<'a>, name: &str) -> impl Iterator<Item = NodeRef<'a>>
 fn declaration<'a, E>(
     document: &'a Document,
     original: &str,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    visit: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<Option<NodeRef<'a>>, E> {
     for node in items(document.root(), "types") {
         let identity = text(node, "identity").unwrap_or("");
-        charge(
-            1_usize
-                .saturating_add(identity.len())
-                .saturating_add(original.len()),
-        )?;
+        visit()?;
         if identity == original {
             return Ok(Some(node));
         }
@@ -175,15 +171,11 @@ fn declaration<'a, E>(
 fn clause<'a, E>(
     owner: NodeRef<'a>,
     identity: &str,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    visit: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<Option<NodeRef<'a>>, E> {
     for clause in items(owner, "clauses") {
         let held = text(clause, "clauseId").unwrap_or("");
-        charge(
-            1_usize
-                .saturating_add(held.len())
-                .saturating_add(identity.len()),
-        )?;
+        visit()?;
         if held == identity {
             return Ok(Some(clause));
         }
@@ -197,39 +189,35 @@ fn invariant<E>(
     owner: NodeRef<'_>,
     clause: NodeRef<'_>,
     guards: bool,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    visit: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<bool, E> {
-    charge(1)?;
+    visit()?;
     if text(clause, "language") != Some("filament") {
         return Ok(false);
     }
     let identity = text(clause, "clauseId").unwrap_or("");
     for transition in items(owner, "transitions").filter(|_| guards) {
-        charge(1)?;
+        visit()?;
         if let Some(guard) = transition.get("guard") {
             let held = match guard.node() {
                 Node::String(identity) => identity,
                 _ => "",
             };
-            charge(held.len().saturating_add(identity.len()))?;
+            visit()?;
             if held == identity {
                 return Ok(false);
             }
         }
     }
     for operation in items(owner, "operations") {
-        charge(1)?;
+        visit()?;
         for role in ["pre", "post"] {
             for contract in items(operation, role) {
                 let held = match contract.node() {
                     Node::String(identity) => identity,
                     _ => "",
                 };
-                charge(
-                    1_usize
-                        .saturating_add(held.len())
-                        .saturating_add(identity.len()),
-                )?;
+                visit()?;
                 if held == identity {
                     return Ok(false);
                 }
@@ -285,14 +273,7 @@ fn applies(
     pending.push(sub);
     seen.push(sub);
     while let Some(current) = pending.pop() {
-        work(
-            meter,
-            row,
-            path,
-            1_usize
-                .saturating_add(current.len())
-                .saturating_add(original.len()),
-        )?;
+        work(meter, row, path, 1)?;
         if current == original {
             return Ok(true);
         }
@@ -302,22 +283,15 @@ fn applies(
             .chain(model.record_types.iter())
             .chain(model.event_types.iter())
         {
-            work(
-                meter,
-                row,
-                path,
-                1_usize
-                    .saturating_add(current.len())
-                    .saturating_add(identity.len()),
-            )?;
+            work(meter, row, path, 1)?;
             if current != identity.as_ref() {
                 continue;
             }
             for parent in &declared.supertypes {
-                work(meter, row, path, 1_usize.saturating_add(parent.len()))?;
+                work(meter, row, path, 1)?;
                 let mut visited = false;
                 for earlier in &seen {
-                    work(meter, row, path, parent.len().saturating_add(earlier.len()))?;
+                    work(meter, row, path, 1)?;
                     if parent.as_ref() == *earlier {
                         visited = true;
                         break;
@@ -370,10 +344,10 @@ pub(super) fn check_shape<Body>(
             ("body", &value.body),
             ("self_parameter", &value.self_parameter),
         ] {
-            id_work(id, &mut |n| work(meter, row, path.key(member), n))?;
+            id_visits(id, &mut || work(meter, row, path.key(member), 1))?;
             let valid = super::node_id_is_valid(
                 id,
-                meter.budget_mut().expect("strict read owns its budget"),
+                meter.budget_mut(),
                 super::read_charge::Site::new(
                     PackageReadStage::WireChecks,
                     row,
@@ -391,12 +365,10 @@ pub(super) fn check_shape<Body>(
             }
         }
         for (position, id) in value.applies_to.iter().enumerate() {
-            id_work(id, &mut |n| {
-                work(meter, row, path.key("applies_to").index(position), n)
-            })?;
+            id_visits(id, &mut || work(meter, row, path.key("applies_to").index(position), 1))?;
             let valid = super::node_id_is_valid(
                 id,
-                meter.budget_mut().expect("strict read owns its budget"),
+                meter.budget_mut(),
                 super::read_charge::Site::new(
                     PackageReadStage::WireChecks,
                     row,
@@ -413,9 +385,7 @@ pub(super) fn check_shape<Body>(
                 ));
             }
             for earlier in &value.applies_to[..position] {
-                id_work(earlier, &mut |n| {
-                    work(meter, row, path.key("applies_to"), n)
-                })?;
+                id_visits(earlier, &mut || work(meter, row, path.key("applies_to"), 1))?;
                 if earlier == id {
                     return Err(refuse(
                         meter,
@@ -436,7 +406,7 @@ fn model_owner<'a, Body, E>(
     wire: &'a CheckedPackageWireV2<Body>,
     position: usize,
     models: &'a RetainedModels,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    visit: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<Option<(usize, &'a DomainModel, &'a str)>, E> {
     let Some(CheckedNodeOwner::Model { identity, node }) =
         wire.semantic_graph.nodes[position].owner.as_ref()
@@ -444,11 +414,7 @@ fn model_owner<'a, Body, E>(
         return Ok(None);
     };
     for (selection, model) in models.selected_models().iter().enumerate() {
-        charge(
-            1_usize
-                .saturating_add(identity.len())
-                .saturating_add(model.identity.len()),
-        )?;
+        visit()?;
         if identity.as_ref() == model.identity.as_ref() {
             return Ok(Some((selection, model, node)));
         }
@@ -456,38 +422,33 @@ fn model_owner<'a, Body, E>(
     Ok(None)
 }
 
-/// Pay for all variable identity data before comparing a node key.
+/// Visit each segment of a node key before comparing it.
 #[implements("FR-379-AC-4")]
-fn id_work<E>(
+fn id_visits<E>(
     id: &CheckedNodeId,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    visit: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<(), E> {
     use super::CheckedNodePathSegment;
-    charge(1_usize.saturating_add(id.package.len()))?;
+    visit()?;
     for part in &id.path {
-        charge(1)?;
-        match part {
-            CheckedNodePathSegment::Name(name) => charge(name.len())?,
-            CheckedNodePathSegment::Dependency { package, .. } => charge(package.len())?,
-            CheckedNodePathSegment::Node(_) => {
-                unreachable!("strict V2 wire keys have only flat path segments")
-            }
-            CheckedNodePathSegment::Operand(_) | CheckedNodePathSegment::Index(_) => {}
+        visit()?;
+        if let CheckedNodePathSegment::Node(_) = part {
+            unreachable!("strict V2 wire keys have only flat path segments")
         }
     }
     Ok(())
 }
 
-/// A graph lookup that never creates another index or compares unpaid key bytes.
+/// A graph lookup that never creates another index; each comparison visits its keys.
 #[implements("FR-379-AC-4")]
 fn position<E>(
     index: &GraphIndex<'_>,
     id: &CheckedNodeId,
-    charge: &mut impl FnMut(usize) -> Result<(), E>,
+    visit: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<Option<usize>, E> {
     index.find_using(id, |_, left, right| {
-        id_work(left, charge)?;
-        id_work(right, charge)?;
+        id_visits(left, visit)?;
+        id_visits(right, visit)?;
         Ok(left.cmp(right))
     })
 }
@@ -511,49 +472,31 @@ pub(super) fn validate<Body>(
     for (index, row) in rows.iter().enumerate() {
         let row_at = at().index(index);
         work(meter, index, row_at, 1)?;
-        let owner_pos = position(graph_index, &row.owner, &mut |n| {
-            work(meter, index, row_at.key("owner"), n)
-        })?
+        let owner_pos = position(graph_index, &row.owner, &mut || work(meter, index, row_at.key("owner"), 1))?
         .ok_or_else(|| missing(meter, index, row_at.key("owner")))?;
         if !eligible(kinds[owner_pos]) {
             return Err(malformed(meter, index, row_at.key("owner")));
         }
-        let (selection, model, original) = model_owner(wire, owner_pos, models, &mut |n| {
-            work(meter, index, row_at.key("owner"), n)
-        })?
+        let (selection, model, original) = model_owner(wire, owner_pos, models, &mut || work(meter, index, row_at.key("owner"), 1))?
         .ok_or_else(|| malformed(meter, index, row_at.key("owner")))?;
         let document = documents
             .get(selection)
             .ok_or_else(|| missing(meter, index, row_at.key("owner")))?;
-        let declared = declaration(document, original, &mut |n| {
-            work(meter, index, row_at.key("owner"), n)
-        })?
+        let declared = declaration(document, original, &mut || work(meter, index, row_at.key("owner"), 1))?
         .ok_or_else(|| missing(meter, index, row_at.key("owner")))?;
-        let authored = clause(declared, &row.clause, &mut |n| {
-            work(meter, index, row_at.key("clause"), n)
-        })?
+        let authored = clause(declared, &row.clause, &mut || work(meter, index, row_at.key("clause"), 1))?
         .ok_or_else(|| missing(meter, index, row_at.key("clause")))?;
         if !invariant(
             declared,
             authored,
             kinds[owner_pos] == CheckedNodeKind::Model(ModelForm::StateMachine),
-            &mut |n| work(meter, index, row_at.key("clause"), n),
+            &mut || work(meter, index, row_at.key("clause"), 1),
         )? {
             return Err(malformed(meter, index, row_at.key("clause")));
         }
         let key = (model.identity.as_ref(), row.clause.as_ref());
         if let Some(earlier) = previous {
-            work(
-                meter,
-                index,
-                row_at,
-                earlier
-                    .0
-                    .len()
-                    .saturating_add(earlier.1.len())
-                    .saturating_add(key.0.len())
-                    .saturating_add(key.1.len()),
-            )?;
+            work(meter, index, row_at, 1)?;
             if earlier >= key {
                 return Err(refuse(
                     meter,
@@ -565,30 +508,17 @@ pub(super) fn validate<Body>(
             }
         }
         previous = Some(key);
-        let parameter_pos = position(graph_index, &row.self_parameter, &mut |n| {
-            work(meter, index, row_at.key("self_parameter"), n)
-        })?
+        let parameter_pos = position(graph_index, &row.self_parameter, &mut || work(meter, index, row_at.key("self_parameter"), 1))?
         .ok_or_else(|| missing(meter, index, row_at.key("self_parameter")))?;
         let parameter = &wire.semantic_graph.nodes[parameter_pos];
-        let receiver_pos = position(graph_index, &parameter.semantic_type, &mut |n| {
-            work(meter, index, row_at.key("self_parameter"), n)
-        })?;
+        let receiver_pos = position(graph_index, &parameter.semantic_type, &mut || work(meter, index, row_at.key("self_parameter"), 1))?;
         // The ordinary graph pass has already checked the literal types and shape.
         let binding = parameter_binding(&terms[parameter_pos]);
-        if let Some((name, level)) = binding {
-            work(
-                meter,
-                index,
-                row_at.key("self_parameter"),
-                name.len().saturating_add(level.len()),
-            )?;
+        if binding.is_some() {
+            work(meter, index, row_at.key("self_parameter"), 1)?;
         }
-        id_work(&parameter.semantic_type, &mut |n| {
-            work(meter, index, row_at.key("self_parameter"), n)
-        })?;
-        id_work(&row.owner, &mut |n| {
-            work(meter, index, row_at.key("self_parameter"), n)
-        })?;
+        id_visits(&parameter.semantic_type, &mut || work(meter, index, row_at.key("self_parameter"), 1))?;
+        id_visits(&row.owner, &mut || work(meter, index, row_at.key("self_parameter"), 1))?;
         let receiver_matches = if matches!(
             kinds[owner_pos],
             CheckedNodeKind::Model(ModelForm::RecordValueType | ModelForm::EventType)
@@ -609,9 +539,7 @@ pub(super) fn validate<Body>(
         {
             return Err(malformed(meter, index, row_at.key("self_parameter")));
         }
-        let body_pos = position(graph_index, &row.body, &mut |n| {
-            work(meter, index, row_at.key("body"), n)
-        })?
+        let body_pos = position(graph_index, &row.body, &mut || work(meter, index, row_at.key("body"), 1))?
         .ok_or_else(|| missing(meter, index, row_at.key("body")))?;
         scope::validate(
             scope::Graph {
@@ -629,7 +557,7 @@ pub(super) fn validate<Body>(
         let body_type = position(
             graph_index,
             &wire.semantic_graph.nodes[body_pos].semantic_type,
-            &mut |n| work(meter, index, row_at.key("body"), n),
+            &mut || work(meter, index, row_at.key("body"), 1),
         )?;
         if !matches!(
             kinds.get(body_pos),
@@ -646,9 +574,7 @@ pub(super) fn validate<Body>(
             ));
         }
         for applicable in &row.applies_to {
-            if position(graph_index, applicable, &mut |n| {
-                work(meter, index, row_at.key("applies_to"), n)
-            })?
+            if position(graph_index, applicable, &mut || work(meter, index, row_at.key("applies_to"), 1))?
             .is_none()
             {
                 return Err(missing(meter, index, row_at.key("applies_to")));
@@ -665,9 +591,7 @@ pub(super) fn validate<Body>(
                 continue;
             }
             let Some((target_selection, _, target_original)) =
-                model_owner(wire, target_pos, models, &mut |n| {
-                    work(meter, index, row_at.key("applies_to"), n)
-                })?
+                model_owner(wire, target_pos, models, &mut || work(meter, index, row_at.key("applies_to"), 1))?
             else {
                 continue;
             };
@@ -675,17 +599,11 @@ pub(super) fn validate<Body>(
                 continue;
             }
             if applies(model, target_original, original, meter, index)? {
-                id_work(&target.node_id, &mut |n| {
-                    work(meter, index, row_at.key("applies_to"), n)
-                })?;
+                id_visits(&target.node_id, &mut || work(meter, index, row_at.key("applies_to"), 1))?;
                 let mut insert = expected.len();
                 for (p, held) in expected.iter().enumerate() {
-                    id_work(held, &mut |n| {
-                        work(meter, index, row_at.key("applies_to"), n)
-                    })?;
-                    id_work(&target.node_id, &mut |n| {
-                        work(meter, index, row_at.key("applies_to"), n)
-                    })?;
+                    id_visits(held, &mut || work(meter, index, row_at.key("applies_to"), 1))?;
+                    id_visits(&target.node_id, &mut || work(meter, index, row_at.key("applies_to"), 1))?;
                     if *held >= &target.node_id {
                         insert = p;
                         break;
@@ -695,7 +613,7 @@ pub(super) fn validate<Body>(
             }
         }
         for id in &row.applies_to {
-            id_work(id, &mut |n| work(meter, index, row_at.key("applies_to"), n))?;
+            id_visits(id, &mut || work(meter, index, row_at.key("applies_to"), 1))?;
         }
         if row.applies_to.is_empty() || row.applies_to.iter().ne(expected) {
             return Err(malformed(meter, index, row_at.key("applies_to")));
@@ -714,14 +632,7 @@ pub(super) fn validate<Body>(
                 .chain(model.record_types.iter())
                 .chain(model.event_types.iter())
             {
-                work(
-                    meter,
-                    0,
-                    at(),
-                    1_usize
-                        .saturating_add(identity.len())
-                        .saturating_add(original.len()),
-                )?;
+                work(meter, 0, at(), 1)?;
                 if identity.as_ref() == original {
                     eligible_type = !fields.interface;
                     break;
@@ -732,42 +643,30 @@ pub(super) fn validate<Body>(
             }
             let mut guards = false;
             for machine in model.state_machines.iter() {
-                work(
-                    meter,
-                    0,
-                    at(),
-                    1_usize
-                        .saturating_add(machine.len())
-                        .saturating_add(original.len()),
-                )?;
+                work(meter, 0, at(), 1)?;
                 if machine.as_ref() == original {
                     guards = true;
                     break;
                 }
             }
             for authored in items(owner, "clauses") {
-                if !invariant(owner, authored, guards, &mut |n| work(meter, 0, at(), n))? {
+                if !invariant(owner, authored, guards, &mut || work(meter, 0, at(), 1))? {
                     continue;
                 }
                 let identity = text(authored, "clauseId").unwrap_or("");
                 let mut found = false;
                 for row in rows {
-                    work(
-                        meter,
-                        0,
-                        at(),
-                        identity.len().saturating_add(row.clause.len()),
-                    )?;
+                    work(meter, 0, at(), 1)?;
                     if row.clause.as_ref() != identity {
                         continue;
                     }
                     let position =
-                        position(graph_index, &row.owner, &mut |n| work(meter, 0, at(), n))?
+                        position(graph_index, &row.owner, &mut || work(meter, 0, at(), 1))?
                             .expect("validated row owner");
                     if let Some((selection, _, node)) =
-                        model_owner(wire, position, models, &mut |n| work(meter, 0, at(), n))?
+                        model_owner(wire, position, models, &mut || work(meter, 0, at(), 1))?
                     {
-                        work(meter, 0, at(), node.len().saturating_add(original.len()))?;
+                        work(meter, 0, at(), 1)?;
                         if std::ptr::eq(documents[selection].as_ref(), document.as_ref())
                             && node == original
                         {
@@ -810,7 +709,7 @@ impl CheckedPackageV2 {
             source: NativeJoinLocusSource::Package,
             form: "type_invariant_forms",
         };
-        traversal_budget::work(budget, 1, locus).map_err(CheckedReferenceTraversalError::Budget)?;
+        traversal_budget::poll(&*budget).map_err(CheckedReferenceTraversalError::Budget)?;
         let Some(rows) = self.wire.type_invariant_forms.as_deref() else {
             return Ok(None);
         };
@@ -831,7 +730,7 @@ impl CheckedPackageV2 {
             let owner_pos = traversal_budget::node_position(self, &row.owner, budget, locus)
                 .map_err(comparison_error)?.expect("admitted invariant owner");
             let clause = {
-                let mut charge = |n: usize| traversal_budget::work(budget, n as u128, locus)
+                let mut charge = || traversal_budget::poll(&*budget)
                     .map_err(CheckedReferenceTraversalError::Budget);
                 let (selection, _, original) = model_owner(&self.wire, owner_pos, &self.models, &mut charge)?
                     .expect("admitted model owner");

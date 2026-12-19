@@ -833,8 +833,7 @@ fn tc_048_a_document_past_the_nesting_cap_refuses_at_the_cap() {
         Some(cap_pointer.as_str())
     );
 
-    let mut budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, 0)
-        .with_read_storage_limit(u64::MAX);
+    let mut budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX);
     let budgeted = filament_contract_model::CheckedPackageV2::read_with_budget(
         &deep,
         CheckedPackageReadLimits {
@@ -856,8 +855,7 @@ fn tc_048_a_document_past_the_nesting_cap_refuses_at_the_cap() {
     );
     let exact_storage = budget.read_storage_consumed();
 
-    let mut exact_budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, 0)
-        .with_read_storage_limit(exact_storage);
+    let mut exact_budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, exact_storage);
     let exact = filament_contract_model::CheckedPackageV2::read_with_budget(
         &deep,
         CheckedPackageReadLimits {
@@ -879,8 +877,7 @@ fn tc_048_a_document_past_the_nesting_cap_refuses_at_the_cap() {
     let short_limit = exact_storage
         .checked_sub(1)
         .expect("the read reserves storage");
-    let mut short_budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, 0)
-        .with_read_storage_limit(short_limit);
+    let mut short_budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, short_limit);
     let short = filament_contract_model::CheckedPackageV2::read_with_budget(
         &deep,
         CheckedPackageReadLimits {

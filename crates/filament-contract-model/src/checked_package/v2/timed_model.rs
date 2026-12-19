@@ -4859,7 +4859,7 @@ mod tests {
         let nodes = published_timed_nodes();
         assert!(!nodes.is_empty());
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = Ok(());
             let allocated = allocation_counter::measure(|| {
                 for (position, node, form) in &nodes {
@@ -4914,7 +4914,7 @@ mod tests {
             .any(|(_, _, form)| *form == TimedModelForm::Guard));
         for (position, node, form) in &nodes {
             let run = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
                 let mut result = None;
                 let allocated = allocation_counter::measure(|| {
                     result = Some(check_wire(node, *form, *position, &mut budget))
@@ -4985,7 +4985,7 @@ mod tests {
             .iter()
             .map(|node| node.body.clone())
             .collect();
-        let mut setup = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut setup = NativeJoinBudget::new(u64::MAX, u64::MAX);
         super::super::node_index::resolve_slots(&mut wire, &bodies, &mut setup)
             .expect("original wire slot resolution");
         let nodes = &wire.semantic_graph.nodes;
@@ -5040,7 +5040,7 @@ mod tests {
                         .expect("published model target"),
                 )
                 .expect("model node");
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+            let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
             let mut result = None;
             let allocated = allocation_counter::measure(|| {
                 result = Some(check_resolved_path(
@@ -5066,7 +5066,7 @@ mod tests {
             .map(|node| std::sync::Arc::new(node.node_id.clone()))
             .collect();
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let allocated = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);
@@ -5184,7 +5184,7 @@ mod tests {
             .iter()
             .map(|node| node.body.clone())
             .collect();
-        let mut setup = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut setup = NativeJoinBudget::new(u64::MAX, u64::MAX);
         super::super::node_index::resolve_slots(&mut wire, &bodies, &mut setup)
             .expect("wire slot resolution");
         let nodes = &wire.semantic_graph.nodes;
@@ -5233,7 +5233,7 @@ mod tests {
                     .expect("model target"),
             )
             .expect("model node");
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         check_resolved_path(
             &graph,
             at,
@@ -5276,7 +5276,7 @@ mod tests {
         node.owner = None;
         node.occurrences.clear();
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut outcome = None;
             let allocated = allocation_counter::measure(|| {
                 outcome = Some(check_wire(&node, form, position, &mut budget))
@@ -5323,7 +5323,7 @@ mod tests {
         let right = foreign_node("b");
         assert!(left.is_well_formed() && right.is_well_formed());
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut outcome = Ok(());
             let allocated = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);
@@ -5358,7 +5358,7 @@ mod tests {
         let needle = foreign_node("b");
         let rows = [&left];
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let allocated = allocation_counter::measure(|| {
                 result = Some(search_id_refs(
@@ -5406,7 +5406,7 @@ mod tests {
             let left = literal_handle(left);
             let right = literal_handle(right);
             let expected = left == right;
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(0);
+            let mut budget = NativeJoinBudget::new(u64::MAX, 0);
             let mut result = None;
             let allocated = allocation_counter::measure(|| {
                 result = Some(same_literal_value(
@@ -5430,7 +5430,7 @@ mod tests {
         let right = literal_handle(&raw);
         assert!(left == right, "canonical oracle");
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let allocated = allocation_counter::measure(|| {
                 result = Some(same_literal_value(
@@ -5763,7 +5763,7 @@ mod tests {
             terms: &terms,
             index: &index,
         };
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+        let mut budget = NativeJoinBudget::new(u64::MAX, limit);
         let mut meter = WorkMeter::over(&mut budget);
         let mut active = vec![false; 2];
         let at = Path::root();
@@ -5834,7 +5834,7 @@ mod tests {
                 value_kind: LiteralKind::Rational,
                 value: super::super::CheckedJson::from_value(&json!(spelling)).unwrap(),
             };
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let allocated = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);
@@ -5855,7 +5855,7 @@ mod tests {
             assert!(matches!(result, Err(ValidationFailure::Budget(_))));
             assert_eq!(allocated, budget.read_storage_consumed());
             assert_eq!(budget.first_unpaid_read_storage(), Some(24));
-            assert_eq!(budget.first_unpaid_locus().unwrap().form, "exact_number");
+            assert_eq!(budget.denial_locus().unwrap().form, "exact_number");
         }
         let noncoprime =
             "680564733841876926926749214863536422914/340282366920938463463374607431768211457";
@@ -5878,7 +5878,7 @@ mod tests {
             Err(ValidationFailure::Refused(_))
         ));
         assert_eq!(
-            run("0", u64::MAX).2.consumed().work,
+            run("0", u64::MAX).2.visits(),
             0,
             "positive-zero fault precedes parse and GCD work"
         );
@@ -5895,7 +5895,7 @@ mod tests {
     /// under `limit` bytes of read storage; the storage consumed with it.
     fn compare_under(limit: u64, compare: bool) -> (Result<Ordering, ValidationFailure>, u64) {
         let wide = "9".repeat(80);
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+        let mut budget = NativeJoinBudget::new(u64::MAX, limit);
         let mut meter = WorkMeter::over(&mut budget);
         let outcome = {
             let big = ratio(&mut meter, &wide, "1");
@@ -5962,7 +5962,7 @@ mod tests {
             redefines: None,
         };
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut meter = WorkMeter::over(&mut budget);
             let rendered = declared_field_type(
                 &field,

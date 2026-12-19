@@ -5,11 +5,9 @@
 //!
 //! Implements: FR-038 "Budget-charged strict read" (stage `Graph`), FR-358.
 //!
-//! Every request is charged to the caller budget's read-storage counter, at
-//! `PackageRead(Graph, index)`, before it is made. A meter that holds its own
-//! limit (lowering, unit tests) makes the same requests uncharged.
+//! Every request reserves live storage from the read's context, at
+//! `PackageRead(Graph, index)`, before it is made.
 
-use super::budgeted_read::{BudgetStop, PackageReadResource};
 use super::checked_json::CheckedJson;
 use super::native_join_budget::{
     NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
@@ -17,7 +15,7 @@ use super::native_join_budget::{
 use super::read_charge::{self, Denied, ReadStorage, Site};
 use super::stage_storage::Path;
 use super::term_view::{NodeIdRead, TermNode};
-use super::{WorkMeter, WorkSource};
+use super::WorkMeter;
 use crate::checked_package::common::{node_pointer, ValidationFailure};
 use crate::checked_package::shared::CheckedNodeId;
 use crate::checked_package::shared::CheckedOperandEntry;
@@ -82,8 +80,8 @@ struct MeterSink<'a, 'b> {
 
 impl ReadStorage for MeterSink<'_, '_> {
     #[implements("FSpec-FR-330-AC-17")]
-    fn read_storage_consumed(&self) -> u64 {
-        ReadStorage::read_storage_consumed(&*self.meter)
+    fn live_read_bytes(&self) -> u64 {
+        ReadStorage::live_read_bytes(&*self.meter)
     }
 
     fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
@@ -162,13 +160,8 @@ impl<'b> WorkMeter<'b> {
         })?;
         let row = table.rows.get(position).map_or(&[][..], Vec::as_slice);
         let node = TermNode::of(handle);
-        if let Some((budget, site)) = self.budget_and_site() {
-            node.decode_in(handle.document(), budget, site, row)
-        } else {
-            let mut budget = NativeJoinBudget::unlimited();
-            let site = Site::new(PackageReadStage::Graph, position, "body");
-            node.decode_in(handle.document(), &mut budget, site, row)
-        }
+        let (budget, site) = self.budget_and_site();
+        node.decode_in(handle.document(), budget, site, row)
     }
 
     /// The node ID `term` spells, its operand slots read through `row`; the
@@ -271,21 +264,18 @@ impl<'b> WorkMeter<'b> {
             .map_err(ValidationFailure::Stopped)
     }
 
-    /// The caller's budget and the site now charged, for a library that
-    /// charges a budget directly; `None` for a meter with its own limit.
+    /// The read's context and the site now reserved, for a library that
+    /// reserves on a context directly.
     pub(super) fn budget_and_site(
         &mut self,
-    ) -> Option<(&mut super::NativeJoinBudget, super::read_charge::Site)> {
+    ) -> (&mut super::NativeJoinBudget, super::read_charge::Site) {
         let (index, form) = self
             .site
             .map_or((0, "graph_ranks"), |site| (site.index, site.form));
-        match &mut self.source {
-            super::WorkSource::Budget(budget) => Some((
-                budget,
-                super::read_charge::Site::new(PackageReadStage::Graph, index, form),
-            )),
-            super::WorkSource::Own { .. } | super::WorkSource::Caller { .. } => None,
-        }
+        (
+            self.source.budget_mut(),
+            super::read_charge::Site::new(PackageReadStage::Graph, index, form),
+        )
     }
 
     /// The site now charged.
@@ -306,38 +296,20 @@ impl<'b> WorkMeter<'b> {
         bytes: u128,
         form: Option<&'static str>,
     ) -> Result<(), ValidationFailure> {
-        let WorkSource::Budget(budget) = &mut self.source else {
-            return Ok(());
-        };
         let site = self.site.unwrap_or(ReadSite {
             index: 0,
             form: "graph",
             value: SiteValue::Package,
         });
+        let budget = self.source.budget_mut();
         let previous = budget.active_locus();
         budget.set_active_locus(Some(site.locus(form.unwrap_or(site.form))));
-        let admitted = budget.charge_read_storage(bytes);
+        let admitted = budget.reserve_read(bytes);
         budget.set_active_locus(previous);
         if admitted {
             Ok(())
-        } else if let Some(stop) = budget.read_stop() {
-            Err(ValidationFailure::Stopped(stop.clone()))
         } else {
-            Err(ValidationFailure::Budget(BudgetStop {
-                resource: PackageReadResource::ReadStorage,
-                amount: bytes,
-                // A request made for a library's own heap belongs to no one
-                // value.
-                path: if form.is_some() {
-                    None
-                } else {
-                    site.path().and_then(|path| {
-                        budget
-                            .prepay_diagnostic(path.pointer_len() as u128)
-                            .then(|| path.build())
-                    })
-                },
-            }))
+            Err(super::budgeted_read::denial(budget))
         }
     }
 
@@ -578,12 +550,13 @@ impl<'b> WorkMeter<'b> {
                 Err(read_charge::allocation_failed(requested))
             }
             Err(filament_walk::Refusal::Denied { requested }) => {
-                Err(reservation.into_denial().unwrap_or_else(|| {
-                    ValidationFailure::Budget(BudgetStop {
-                        resource: PackageReadResource::ReadStorage,
-                        amount: requested as u128,
-                        path: None,
-                    })
+                let denied = reservation.into_denial();
+                Err(denied.unwrap_or_else(|| {
+                    ValidationFailure::Stopped(filament_exact::Stop::Physical(
+                        filament_exact::PhysicalStop::Capacity {
+                            requested: filament_exact::Needed::from_size(requested as u128),
+                        },
+                    ))
                 }))
             }
         }
@@ -773,9 +746,7 @@ impl Drop for MeterReservation<'_, '_> {
 
 impl filament_walk::Reservation for MeterReservation<'_, '_> {
     fn reserve(&mut self, bytes: usize) -> Result<(), filament_walk::Denied> {
-        super::observe_allocation_class("walker_growth", || {
-            self.ask(bytes).map_err(|()| filament_walk::Denied)
-        })
+        self.ask(bytes).map_err(|()| filament_walk::Denied)
     }
 }
 
@@ -855,7 +826,7 @@ impl<'g> GraphIndex<'g> {
         let walked = meter.filled(entries.len(), 0_u32)?;
         let bytes = entries.capacity().saturating_mul(std::mem::size_of::<(&CheckedNodeId, usize)>())
             .saturating_add(walked.capacity().saturating_mul(std::mem::size_of::<u32>()));
-        let scratch = meter.budget_mut().map(|budget| budget.take_read_allocation(bytes as u64));
+        let scratch = Some(meter.budget_mut().take_read_allocation(bytes as u64));
         Ok(Self {
             entries: entries.into_boxed_slice(),
             walked: std::cell::RefCell::new(walked),
@@ -881,7 +852,7 @@ impl<'g> GraphIndex<'g> {
         };
         let mut ranks = meter.vec(structural_keys.len())?;
         let bytes = ranks.capacity().saturating_mul(std::mem::size_of::<usize>());
-        let scratch = meter.budget_mut().map(|budget| budget.take_read_allocation(bytes as u64));
+        let scratch = Some(meter.budget_mut().take_read_allocation(bytes as u64));
         for key in structural_keys {
             let Some(rank) = table.rank_index(key) else {
                 return Ok(self);
@@ -1334,7 +1305,7 @@ mod chain_walk_tests {
         use super::super::WorkMeter;
         use crate::NativeJoinBudget;
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut meter = WorkMeter::over(&mut budget);
             let mut items: Vec<u64> = Vec::new();
             let mut outcome = Vec::new();
@@ -1468,7 +1439,7 @@ mod rank_tests {
     fn graph_ranks_charge_every_block_first() {
         let keys = keys_of(&corpus());
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut meter = WorkMeter::over(&mut budget);
             meter.at_node(0, "node");
             let index = super::GraphIndex::build(keys.iter().map(AsRef::as_ref), &mut meter)
@@ -1594,7 +1565,7 @@ mod denial_pointer_tests {
         ] {
             for limit in [0, expected.map_or(0, str::len) as u64] {
                 let request = u128::from(limit) + 1;
-                let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
                 let mut result = None;
                 let observed = allocation_counter::measure(|| {
                     let mut meter = WorkMeter::over(&mut budget);
@@ -1610,7 +1581,7 @@ mod denial_pointer_tests {
                 };
                 assert_eq!(stop.amount, request);
                 assert_eq!(budget.first_unpaid_read_storage(), Some(request));
-                let locus = budget.first_unpaid_locus().expect("first locus");
+                let locus = budget.denial_locus().expect("first locus");
                 assert_eq!(
                     locus.source,
                     NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 7)
@@ -1623,7 +1594,7 @@ mod denial_pointer_tests {
                 assert_eq!(budget.read_storage_consumed(), bytes);
             }
         }
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(0);
+        let mut budget = NativeJoinBudget::new(u64::MAX, 0);
         let mut meter = WorkMeter::over(&mut budget);
         meter.at_node(8, "claim");
         let Err(ValidationFailure::Budget(stop)) = meter.reserve_as(1, Some("exact_number")) else {
@@ -1631,7 +1602,7 @@ mod denial_pointer_tests {
         };
         assert_eq!(stop.path, None);
         assert_eq!(
-            budget.first_unpaid_locus().expect("library locus").form,
+            budget.denial_locus().expect("library locus").form,
             "exact_number"
         );
     }
@@ -1667,14 +1638,14 @@ mod comparison_funding_tests {
             } else {
                 input.rotate_left(len / 2);
             }
-            let mut budget = NativeJoinBudget::new(work, 0).with_read_storage_limit(1_000_000);
+            let mut budget = NativeJoinBudget::new(work, 1_000_000);
             let mut meter = WorkMeter::over(&mut budget);
             let index = GraphIndex::build(input.iter().copied(), &mut meter)?;
             assert_eq!(
                 index.entries.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
                 ids.iter().collect::<Vec<_>>()
             );
-            Ok((budget.consumed().work, budget.read_storage_consumed()))
+            Ok((budget.visits(), budget.read_storage_consumed()))
         }
         for reversed in [false, true] {
             let (small, small_storage) = build(100, reversed, 100_000).unwrap();
@@ -1694,14 +1665,14 @@ mod comparison_funding_tests {
     #[trace("FR-038-AC-508", "FR-358-AC-12", "FR-358-AC-13")]
     fn strict_graph_comparison_preserves_validation_work_and_allocator_ownership() {
         let (left, right) = (id("first"), id("second"));
-        let mut budget = NativeJoinBudget::new(0, 0).with_read_storage_limit(0);
+        let mut budget = NativeJoinBudget::new(0, 0);
         let mut meter = WorkMeter::over(&mut budget);
         meter.at_node(7, "expression");
         assert!(meter.compare_ids(&left, &right).unwrap().is_lt());
-        assert_eq!(budget.consumed().work, 0);
+        assert_eq!(budget.visits(), 0);
         assert_eq!(budget.consumed().storage, 0);
         assert_eq!(budget.read_storage_consumed(), 0);
-        assert_eq!(budget.first_unpaid(), None);
+        assert_eq!(budget.visit_denial(), None);
 
         let mut own = WorkMeter::new(0);
         assert!(own.compare_ids(&left, &right).unwrap().is_lt());
@@ -1720,7 +1691,7 @@ mod comparison_funding_tests {
             let mut budget = NativeJoinBudget::new(1, 0);
             budget.set_active_locus(Some(previous));
             if earlier {
-                assert!(!budget.charge(super::super::NativeJoinChargeKind::Work, 2));
+                assert!(!budget.visit(2));
             }
             let mut meter = WorkMeter::over(&mut budget);
             ReadStorage::charge_work(&mut meter, 1, site, &mut || Path::root().build()).unwrap();
@@ -1732,14 +1703,14 @@ mod comparison_funding_tests {
                 matches!(failure, ValidationFailure::Budget(BudgetStop { path: Some(ref path), .. })
                 if path.as_str() == "/actual/3")
             );
-            assert_eq!(budget.consumed().work, 1);
+            assert_eq!(budget.visits(), 1);
             assert_eq!(budget.active_locus(), Some(previous));
             assert_eq!(
-                budget.first_unpaid_locus(),
+                budget.denial_locus(),
                 Some(if earlier { previous } else { site.locus() })
             );
             assert_eq!(
-                budget.first_unpaid().unwrap().amount,
+                budget.visit_denial().unwrap().amount,
                 if earlier { 2 } else { 1 }
             );
         }
@@ -1754,11 +1725,11 @@ mod comparison_funding_tests {
         let ascending: Vec<_> = ids.iter().collect();
         let reversed: Vec<_> = ids.iter().rev().collect();
         fn read<'a>(input: &[&'a CheckedNodeId]) -> (Vec<&'a CheckedNodeId>, u64) {
-            let mut budget = NativeJoinBudget::new(1_000_000, 0).with_read_storage_limit(1_000_000);
+            let mut budget = NativeJoinBudget::new(1_000_000, 1_000_000);
             let mut meter = WorkMeter::over(&mut budget);
             let index = GraphIndex::build(input.iter().copied(), &mut meter).unwrap();
             let ordered: Vec<_> = index.entries.iter().map(|(id, _)| *id).collect();
-            (ordered, budget.consumed().work)
+            (ordered, budget.visits())
         }
         let (first, fast) = read(&ascending);
         let (second, fallback) = read(&reversed);

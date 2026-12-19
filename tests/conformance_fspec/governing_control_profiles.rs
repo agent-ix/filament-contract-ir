@@ -60,16 +60,16 @@ fn governing_control_authored_reads_obey_exact_and_one_short_caller_budgets() {
                 budget,
             )
         };
-        let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(u64::MAX);
+        let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let result = read(&mut ample);
         assert!(
             matches!(result, Budgeted::Admitted(_) | Budgeted::Refused(_)),
             "{id}: {result:#?}"
         );
-        let work = ample.consumed().work;
+        let work = ample.visits();
         let storage = ample.read_storage_consumed();
         assert!(storage > 0, "{id}: work={work}, storage={storage}");
-        let mut exact = NativeJoinBudget::new(work, u64::MAX).with_read_storage_limit(storage);
+        let mut exact = NativeJoinBudget::new(work, storage);
         let exact_result = read(&mut exact);
         match (&exact_result, &result) {
             (Budgeted::Admitted(exact), Budgeted::Admitted(generous)) => {
@@ -99,10 +99,10 @@ fn governing_control_authored_reads_obey_exact_and_one_short_caller_budgets() {
             "{id}: original storage accounting retained"
         );
         let mut short_limits =
-            vec![NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(storage - 1)];
+            vec![NativeJoinBudget::new(u64::MAX, storage - 1)];
         if work > 0 {
             short_limits
-                .push(NativeJoinBudget::new(work - 1, u64::MAX).with_read_storage_limit(u64::MAX));
+                .push(NativeJoinBudget::new(work - 1, u64::MAX));
         }
         for mut short in short_limits {
             let result = read(&mut short);
@@ -114,7 +114,7 @@ fn governing_control_authored_reads_obey_exact_and_one_short_caller_budgets() {
                 "{id}: no partial admission or refusal after caller denial: {result:#?}"
             );
             assert!(
-                short.first_unpaid_locus().is_some(),
+                short.denial_locus().is_some(),
                 "{id}: original caller locus retained"
             );
             if let Budgeted::BudgetIncomplete(ref incomplete) = result {

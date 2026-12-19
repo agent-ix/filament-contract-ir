@@ -274,7 +274,7 @@ fn original_protocol_term_tree_prepays_each_reserved_walk_growth() {
             "one below denies the actual full-size callback request"
         );
         assert_eq!(short.budget.first_unpaid_read_storage(), Some(event.amount));
-        assert_eq!(short.budget.first_unpaid_locus(), event.locus);
+        assert_eq!(short.budget.denial_locus(), event.locus);
         assert!(
             matches!(
                 &short.result,

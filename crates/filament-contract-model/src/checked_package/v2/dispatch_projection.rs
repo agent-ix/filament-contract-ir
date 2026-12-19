@@ -508,9 +508,7 @@ fn validate_probabilistic_claims<Body>(
     let mut previous = None;
     for (row_index, claim) in claims.iter().enumerate() {
         let row = root.index(row_index);
-        super::observe_allocation_class("probabilistic_claim_row", || {
-            stage_storage::work(meter, &data_site(row_index, row), 1)
-        })?;
+        stage_storage::work(meter, &data_site(row_index, row), 1)?;
         if repeated == Some(row_index) {
             return Err(conflicting(meter, row_index, row));
         }
@@ -728,7 +726,7 @@ mod metadata_tests {
             sources: &source_map_index,
         };
         let run = |data: &CheckedTermDataV2, limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let observed = allocation_counter::measure(|| {
                 result = Some(validate_checked_term_data(
@@ -762,7 +760,7 @@ mod metadata_tests {
         let (short, _, budget) = run(&data, required - 1);
         assert!(matches!(short, Err(ValidationFailure::Budget(_))));
         let locus = budget
-            .first_unpaid_locus()
+            .denial_locus()
             .expect("the request that did not fit");
         assert_eq!(
             locus.source,

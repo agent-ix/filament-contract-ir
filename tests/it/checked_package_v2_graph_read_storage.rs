@@ -37,7 +37,7 @@ fn all_families(budget: &mut NativeJoinBudget) -> CheckedPackageV2BudgetedReadRe
 }
 
 fn read_at(read: Reader<'_>, limit: u64) -> (CheckedPackageV2BudgetedReadResult, NativeJoinBudget) {
-    let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+    let mut budget = NativeJoinBudget::new(u64::MAX, limit);
     let result = read(&mut budget);
     (result, budget)
 }
@@ -48,7 +48,7 @@ pub fn denial_at(read: Reader<'_>, limit: u64) -> Option<Request> {
     if matches!(result, CheckedPackageV2BudgetedReadResult::Admitted(_)) {
         return None;
     }
-    let locus = budget.first_unpaid_locus().expect("a denial has a locus");
+    let locus = budget.denial_locus().expect("a denial has a locus");
     let NativeJoinLocusSource::PackageRead(stage, index) = locus.source else {
         panic!("a read denial is at a package read locus: {locus:?}");
     };

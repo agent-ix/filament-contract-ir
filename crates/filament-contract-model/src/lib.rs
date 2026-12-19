@@ -195,7 +195,7 @@ pub use checked_package::{
     CheckedKeyOrdinal, CheckedMemberType, CheckedMemberTypeReader, CheckedMemberTypeView,
     CheckedModelField, CheckedModelFieldReadError, CheckedModelFieldReadErrorCode,
     CheckedModelFieldsError, CheckedModelObjectFields, CheckedModelOperation,
-    CheckedModelOperationMeter, CheckedModelOperations, CheckedModelPopulation,
+    CheckedModelOperations, CheckedModelPopulation,
     CheckedModelPopulationCatalog, CheckedModelPopulationCatalogError,
     CheckedModelPopulationCatalogLimitKind, CheckedModelPopulationCatalogLimits,
     CheckedModelPopulationCatalogLocus, CheckedModelPopulationMember,
@@ -212,11 +212,11 @@ pub use checked_package::{
     CheckedOperationEffectOrigin, CheckedOperationEffectProvenance, CheckedOperationEffectRef,
     CheckedOperationEffectRow, CheckedOperationModeView, CheckedOperationParameter,
     CheckedOperationReadError, CheckedOperationReadErrorCode, CheckedOperationViewError,
-    CheckedOriginalDeclarationId, CheckedPackageBudgetIncomplete,
+    CheckedOriginalDeclarationId,
     CheckedPackageBudgetedDispatchResult, CheckedPackageDispatchResult, CheckedPackageEvidence,
-    CheckedPackageEvidenceInsertionError, CheckedPackageHostAllocationFailed,
+    CheckedPackageEvidenceInsertionError,
     CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageLockV2, CheckedPackageNodeRef,
-    CheckedPackagePendingOutcome, CheckedPackageReadExhausted, CheckedPackageReadLimits,
+    CheckedPackageReadLimits,
     CheckedPackageRefusal, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
     CheckedPackageRefusalLocation, CheckedPackageSidecarsRef,
     CheckedPackageSourceCorrespondenceRef, CheckedPackageV2, CheckedPackageV2BudgetedReadResult,
@@ -243,8 +243,7 @@ pub use checked_package::{
     CheckedSourceRef, CheckedSourceRegion, CheckedStepExecution, CheckedStepRelationBody,
     CheckedStepRelationCapability, CheckedStepRelationObligationIdentity, CheckedSupportValue,
     CheckedTaskArrival, CheckedTaskCriticality, CheckedTemporalIntervalSource, CheckedTermDataV2,
-    CheckedTraversalBudget, CheckedTraversalBudgetError, CheckedTraversalBudgetErrorCode,
-    CheckedTraversalCharge, CheckedTraversalFootprint, CheckedTypeArgumentRefusalDetail,
+    CheckedTraversalBudget, CheckedTypeArgumentRefusalDetail,
     CheckedUnitConversionEdge, CheckedUnitDimensionTerm, CheckedUnsupportedCompositeOperand,
     CheckedUseLocation, CheckedUseLocationLocus, CheckedUseLocationRead,
     CheckedUseLocationReadError, CheckedUseLocationRoot, CheckedUseLocationSetupError,
@@ -268,9 +267,8 @@ pub use checked_package::{
     CorrespondenceForm, DimensionTerm, ExactTypeProjection, ExactTypeProjectionError,
     ExactTypeProjectionErrorCode, ExpressionForm, FairnessMember, FunctionForm, HybridForm,
     DiagnosticNode, DiagnosticText, JsonPointer, LeasedVec, LoweringProfileRef, ModelForm, ModelUnionScope, NativeJoinBudget,
-    NativeJoinCharge, NativeJoinChargeKind, NativeJoinDeniedCharge, NativeJoinLocus,
-    NativeJoinLocusSource, NominalBody, OperationBody, OperationBodyRow, PackageReadDeniedCharge,
-    PackageReadResource, PackageReadStage, ProbabilisticActivation, ProbabilisticBound,
+    NativeJoinLocus, NativeJoinLocusSource, NativeJoinVisitDenial, NominalBody, OperationBody,
+    OperationBodyRow, PackageReadStage, ProbabilisticActivation, ProbabilisticBound,
     ProbabilisticClaimForm, ProbabilisticConfidence, ProbabilisticEvent, ProbabilisticExact,
     ProbabilisticForm, ProbabilisticMeasure, ProbabilisticReachTarget, ProbabilisticScheduler,
     ProbabilisticWeighting, ProtocolForm, RelationForm, ScalarTypeForm,
@@ -350,7 +348,7 @@ pub use checked_package::{
     RefinementTsoModel, StateClauseKind,
 };
 pub use checked_package::{
-    AdmittedEqualityReadError, AdmittedEqualityReadErrorCode, EqualityDimensionRole,
+    AdmittedEqualityReadError, AdmittedEqualityReadErrorCode, EqualityDimensionRole, LeasedEqualityDecision,
     EqualityFactWitness, EqualityOperandTypeRole, EqualityUnitRole, EqualityWitnessKind,
     SelectedEqualityApplicationRow, SelectedEqualityFactRow,
 };
@@ -420,8 +418,3 @@ pub use output_mapping::MappingAllocationPoint;
 /// Borrowed admitted unit and enum projections with producer identity rows.
 pub use checked_package::nominal_reads;
 
-#[cfg(feature = "test-support")]
-pub use checked_package::{
-    with_native_allocation_class, with_native_budget_observer, NativeBudgetEvent,
-    NativeBudgetResource,
-};

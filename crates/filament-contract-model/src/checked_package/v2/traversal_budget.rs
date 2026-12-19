@@ -2,56 +2,14 @@
 // Copyright (C) 2026 Agent-IX
 //! Original-caller admission shared by additive typed SDK traversals.
 
-use super::{
-    NativeJoinBudget, NativeJoinCharge, NativeJoinChargeKind, NativeJoinDeniedCharge,
-    NativeJoinLocus,
-};
-use filament_exact::{Bounds, CancelCause, Stop, StorageBudget, StorageLease};
+use super::{NativeJoinBudget, NativeJoinLocus};
+use filament_exact::{Bounds, Stop, StorageBudget, StorageLease};
 use ix_trace_rs::implements;
 
-/// Two different ownership measures, never an allocator-capacity estimate.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct CheckedTraversalFootprint {
-    /// Native logical ownership units under FR-358.
-    pub logical_units: u128,
-    /// Owner-defined fixed overhead plus actual owned buffer LENGTH bytes.
-    /// This excludes unused capacity and resident memory.
-    pub owned_bytes: u128,
-}
-
-/// An original-owner operation, admitted before it is performed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CheckedTraversalCharge {
-    /// Actual inspection, traversal or copying work.
-    Work {
-        /// Full units of the indivisible operation.
-        units: u128,
-        /// Original non-owning input coordinate.
-        locus: NativeJoinLocus,
-    },
-    /// New ownership before storing or copying the entry/payload.
-    Storage {
-        /// Separate native and owned-length footprints, produced by the owner.
-        footprint: CheckedTraversalFootprint,
-        /// Original non-owning input coordinate.
-        locus: NativeJoinLocus,
-    },
-    /// The original allocator owner's pre-growth reservation request.
-    /// These bytes are not a conversion to either ownership measure.
-    AllocationReservation {
-        /// Original requested bytes, including the owner's full block granularity.
-        bytes: usize,
-        /// Original non-owning input coordinate.
-        locus: NativeJoinLocus,
-    },
-}
-
-/// Original caller work/ownership/reservation admission and cancellation.
-///
-/// Implementations delegate to their existing meter and preserve its original
-/// first error. They must not create replacement counters, estimate a finished
-/// traversal, or relabel reservation capacity as retained bytes. A borrowed
-/// adapter can be passed through the blanket `&mut B` implementation.
+/// The original caller's value bounds, cancellation handle and live storage
+/// owner, borrowed by a typed traversal. Every allocation the traversal makes
+/// holds a lease from `storage`; size-dependent loops poll the bounds.
+/// A borrowed adapter can be passed through the blanket `&mut B` implementation.
 pub trait CheckedTraversalBudget {
     /// Original caller failure, returned unchanged by the SDK.
     type Error: From<Stop>;
@@ -66,72 +24,8 @@ impl<B: CheckedTraversalBudget + ?Sized> CheckedTraversalBudget for &mut B {
     fn storage(&self) -> &StorageBudget { (**self).storage() }
 }
 
-/// Stable native convenience-adapter failure category.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CheckedTraversalBudgetErrorCode {
-    /// Original work or logical-storage denial.
-    Exhausted,
-    /// Original cancellation, without an invented exhausted resource.
-    Cancelled,
-}
-
-/// Exact native first denial/cancellation with cumulative paid counters.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-pub enum CheckedTraversalBudgetError {
-    /// Original denied charge, excluded in full from the paid prefix.
-    #[error("typed traversal exhausted {denied:?} at {locus:?}")]
-    Exhausted {
-        /// Original first denied charge.
-        denied: NativeJoinDeniedCharge,
-        /// Original configured resource bound.
-        bound: u64,
-        /// Original cumulative successfully paid counters.
-        paid: NativeJoinCharge,
-        /// Original non-owning input coordinate.
-        locus: NativeJoinLocus,
-    },
-    /// Original strict-read storage denial on the same still-failed phase.
-    #[error("typed traversal retains the original read-storage denial of {requested} bytes")]
-    ReadStorageExhausted {
-        /// Original whole denied request.
-        requested: u128,
-        /// Original configured read-storage bound.
-        bound: u64,
-        /// Original paid work and logical storage.
-        paid: NativeJoinCharge,
-        /// Original paid allocator bytes.
-        read_storage_paid: u64,
-        /// Original recorded input coordinate, if available.
-        locus: Option<NativeJoinLocus>,
-    },
-    /// Original handle cancellation, never relabeled as a kernel denial.
-    #[error("typed traversal cancelled: {cause:?}")]
-    Cancelled {
-        /// Original cause.
-        cause: CancelCause,
-        /// Original cumulative successfully paid counters.
-        paid: NativeJoinCharge,
-        /// Interrupted input coordinate.
-        locus: NativeJoinLocus,
-    },
-}
-impl CheckedTraversalBudgetError {
-    /// Stable category independent of diagnostic wording.
-    pub const fn code(&self) -> CheckedTraversalBudgetErrorCode {
-        match self {
-            Self::Exhausted { .. } | Self::ReadStorageExhausted { .. } => {
-                CheckedTraversalBudgetErrorCode::Exhausted
-            }
-            Self::Cancelled { .. } => CheckedTraversalBudgetErrorCode::Cancelled,
-        }
-    }
-}
-
-/// Borrow the original native logical ledger and cancellation handle.
-///
-/// The native policy funds logical ownership, not `owned_bytes` or allocator
-/// capacity. Reservation events still check its original failure/cancellation;
-/// ownership was admitted separately before allocation. No allowance is reset.
+/// Borrow the original caller's value bounds, cancellation handle and live
+/// storage owner.
 pub struct CheckedNativeTraversalBudget<'a> {
     bounds: &'a Bounds,
     storage: &'a StorageBudget,
@@ -154,23 +48,12 @@ impl CheckedTraversalBudget for NativeJoinBudget {
     fn storage(&self) -> &StorageBudget { NativeJoinBudget::storage(self) }
 }
 
+/// Poll the caller's cancellation handle.
 #[implements("FR-038-AC-669")]
-pub(super) fn work<B: CheckedTraversalBudget + ?Sized>(
-    budget: &mut B,
-    _units: u128,
-    _locus: NativeJoinLocus,
-) -> Result<(), B::Error> {
+pub(super) fn poll<B: CheckedTraversalBudget + ?Sized>(budget: &B) -> Result<(), B::Error> {
     budget.bounds().poll().map_err(Into::into)
 }
-#[implements("FR-038-AC-669")]
-pub(super) fn own<B: CheckedTraversalBudget + ?Sized>(
-    budget: &mut B,
-    _logical_units: u128,
-    _owned_bytes: u128,
-    _locus: NativeJoinLocus,
-) -> Result<(), B::Error> {
-    budget.bounds().poll().map_err(Into::into)
-}
+
 #[implements("FR-038-AC-669")]
 pub(super) fn reserve<B: CheckedTraversalBudget + ?Sized>(
     budget: &mut B,
@@ -328,16 +211,11 @@ pub(super) fn node_position<B: CheckedTraversalBudget + ?Sized>(
     let mut slots = false;
     let mut foreign = false;
     for segment in &id.path {
-        work(budget, 1, locus).map_err(CheckedNodeComparisonError::Budget)?;
+        poll(&*budget).map_err(CheckedNodeComparisonError::Budget)?;
         match segment {
             CheckedNodePathSegment::Operand(_) => slots = true,
             CheckedNodePathSegment::Dependency { package: name, .. } => {
-                work(
-                    budget,
-                    name.len() as u128 + package.name().len() as u128,
-                    locus,
-                )
-                .map_err(CheckedNodeComparisonError::Budget)?;
+                poll(&*budget).map_err(CheckedNodeComparisonError::Budget)?;
                 foreign = true;
             }
             _ => {}
@@ -346,7 +224,7 @@ pub(super) fn node_position<B: CheckedTraversalBudget + ?Sized>(
     let graph = &package.wire.semantic_graph;
     if slots {
         let mut compare = |position: usize| {
-            work(budget, 1, locus).map_err(CheckedNodeComparisonError::Budget)?;
+            poll(&*budget).map_err(CheckedNodeComparisonError::Budget)?;
             compare_projected(
                 &graph.nodes[position].node_id,
                 id,
@@ -392,21 +270,16 @@ pub(super) fn node_position<B: CheckedTraversalBudget + ?Sized>(
     }
     if foreign {
         for segment in &id.path {
-            work(budget, 1, locus).map_err(CheckedNodeComparisonError::Budget)?;
+            poll(&*budget).map_err(CheckedNodeComparisonError::Budget)?;
             if let CheckedNodePathSegment::Dependency { package: name, .. } = segment {
-                work(
-                    budget,
-                    name.len() as u128 + package.name().len() as u128,
-                    locus,
-                )
-                .map_err(CheckedNodeComparisonError::Budget)?;
+                poll(&*budget).map_err(CheckedNodeComparisonError::Budget)?;
                 if name.as_ref() != package.name() {
                     return Ok(None);
                 }
             }
         }
         return package.node_index.find_using(|position| {
-            work(budget, 1, locus).map_err(CheckedNodeComparisonError::Budget)?;
+            poll(&*budget).map_err(CheckedNodeComparisonError::Budget)?;
             compare_projected(
                 &graph.nodes[position].node_id,
                 id,
@@ -417,7 +290,7 @@ pub(super) fn node_position<B: CheckedTraversalBudget + ?Sized>(
         });
     }
     package.node_index.find_using(|position| {
-        work(budget, 1, locus).map_err(CheckedNodeComparisonError::Budget)?;
+        poll(&*budget).map_err(CheckedNodeComparisonError::Budget)?;
         compare_ids(&graph.nodes[position].node_id, id, budget, locus)
     })
 }
@@ -433,7 +306,7 @@ impl super::CheckedPackageV2 {
         locus: NativeJoinLocus,
     ) -> Result<Option<super::CheckedNodeKind>, CheckedNodeComparisonError<B::Error>> {
         let position = node_position(self, id, budget, locus)?;
-        work(budget, 1, locus).map_err(CheckedNodeComparisonError::Budget)?;
+        poll(&*budget).map_err(CheckedNodeComparisonError::Budget)?;
         Ok(position.and_then(|position| self.kinds.get(position).copied()))
     }
     /// Borrow the original retained structural key without rebuilding its ID.
@@ -445,60 +318,45 @@ impl super::CheckedPackageV2 {
         locus: NativeJoinLocus,
     ) -> Result<Option<&super::CheckedNodeId>, CheckedNodeComparisonError<B::Error>> {
         let position = node_position(self, id, budget, locus)?;
-        work(budget, 1, locus).map_err(CheckedNodeComparisonError::Budget)?;
+        poll(&*budget).map_err(CheckedNodeComparisonError::Budget)?;
         Ok(position.and_then(|position| self.structural_key_at(position)))
     }
 }
 
 #[cfg(test)]
-mod native_first_denial_tests {
+mod traversal_admission_tests {
     use super::*;
+    use filament_exact::{CancelCause, PhysicalStop, StorageClass};
     use ix_trace_rs::trace;
+
+    fn locus() -> NativeJoinLocus {
+        NativeJoinLocus {
+            source: super::super::NativeJoinLocusSource::Package,
+            form: "sdk",
+        }
+    }
 
     #[test]
     #[trace("FR-038-AC-669", "FR-358-AC-14")]
-    fn original_read_storage_denial_precedes_later_cancel_and_sdk_work() {
-        let mut budget = NativeJoinBudget::new(100, 100).with_read_storage_limit(8);
-        let original = NativeJoinLocus {
-            source: super::super::NativeJoinLocusSource::PackageRead(
-                super::super::PackageReadStage::Graph,
-                3,
-            ),
-            form: "original_read",
-        };
-        budget.set_active_locus(Some(original));
-        assert!(!budget.charge_read_storage(9));
-        let paid = budget.consumed();
-        let cancel = Cancel::new();
-        cancel.cancel(CancelCause::Requested);
-        let later = NativeJoinLocus {
-            source: super::super::NativeJoinLocusSource::Package,
-            form: "later_sdk",
-        };
-        let mut caller = CheckedNativeTraversalBudget::new(&mut budget, &cancel);
-        for event in [
-            CheckedTraversalCharge::Work {
-                units: 1,
-                locus: later,
-            },
-            CheckedTraversalCharge::AllocationReservation {
-                bytes: 64,
-                locus: later,
-            },
-        ] {
-            assert_eq!(
-                caller.charge(event),
-                Err(CheckedTraversalBudgetError::ReadStorageExhausted {
-                    requested: 9,
-                    bound: 8,
-                    paid,
-                    read_storage_paid: 0,
-                    locus: Some(original)
-                })
-            );
-        }
-        assert_eq!(caller.consumed(), paid);
-        assert_eq!(budget.first_unpaid(), None);
-        assert_eq!(budget.first_unpaid_read_storage(), Some(9));
+    fn sdk_reservations_lease_the_original_owner_and_stop_unchanged() {
+        let bounds = crate::exact_fixture::bounds();
+        let storage = StorageBudget::new(StorageClass::Workspace, 16);
+        let mut caller = CheckedNativeTraversalBudget::new(&bounds, &storage);
+        let lease = reserve(&mut caller, 10, locus()).expect("room");
+        assert_eq!(storage.live(), 10);
+        assert!(matches!(
+            reserve(&mut caller, 7, locus()),
+            Err(Stop::Physical(PhysicalStop::WorkspaceLimit { bound: 16, .. }))
+        ));
+        assert_eq!(storage.live(), 10);
+        drop(lease);
+        assert_eq!(storage.live(), 0);
+        bounds.cancel().cancel(CancelCause::Requested);
+        assert!(matches!(
+            reserve(&mut caller, 1, locus()),
+            Err(Stop::Cancelled { cause: CancelCause::Requested })
+        ));
+        assert_eq!(poll(&caller), Err(Stop::Cancelled { cause: CancelCause::Requested }));
+        assert_eq!(storage.live(), 0);
     }
 }

@@ -1185,7 +1185,7 @@ mod count_tests {
                             },
                         )
                         .unwrap();
-                    assert!(budget.charge_read_storage(7));
+                    assert!(budget.reserve_read(7));
                     let result = {
                         let mut meter = WorkMeter::over(&mut budget);
                         let mut admission = Admission { meter: &mut meter };
@@ -1209,7 +1209,7 @@ mod count_tests {
                         );
                         assert_eq!(stop.amount, if storage { 64 } else { 3 });
                         assert_eq!(
-                            budget.first_unpaid_locus(),
+                            budget.denial_locus(),
                             Some(NativeJoinLocus {
                                 source: NativeJoinLocusSource::PackageRead(stage, index),
                                 form
@@ -1218,14 +1218,14 @@ mod count_tests {
                         if storage {
                             assert_eq!(budget.first_unpaid_read_storage(), Some(64));
                         } else {
-                            assert_eq!(budget.consumed().work, 11);
+                            assert_eq!(budget.visits(), 11);
                         }
                         assert!(budget.read_storage_consumed() >= 7);
                     } else {
                         result.unwrap();
-                        assert_eq!(budget.consumed().work, if storage { 11 } else { 14 });
+                        assert_eq!(budget.visits(), if storage { 11 } else { 14 });
                         assert_eq!(budget.read_storage_consumed(), if storage { 71 } else { 7 });
-                        assert_eq!(budget.first_unpaid_locus(), None);
+                        assert_eq!(budget.denial_locus(), None);
                     }
                     assert_eq!(budget.consumed().storage, 0);
                 }

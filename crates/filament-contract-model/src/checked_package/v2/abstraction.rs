@@ -2138,7 +2138,7 @@ mod document_storage_tests {
         let status_id = declaration_id("acme/orders", DeclarationForm::VariantType, STATUS);
         let result_id = declaration_id("acme/orders", DeclarationForm::VariantType, RESULT);
         let mut budget =
-            NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(u64::MAX);
+            NativeJoinBudget::new(u64::MAX, u64::MAX);
         let mut meter = WorkMeter::over(&mut budget);
 
         assert_eq!(
@@ -2205,7 +2205,7 @@ mod document_storage_tests {
             "frames": []
         }));
         let mut budget =
-            NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(u64::MAX);
+            NativeJoinBudget::new(u64::MAX, u64::MAX);
         let mut meter = WorkMeter::over(&mut budget);
         let context = Parse::new(&mut meter, &[], 0, &node.node_id);
         let body = match read_body(TermNode::of(&node.body), &Path::root(), &context) {
@@ -2309,7 +2309,7 @@ mod document_storage_tests {
             },
             members: Vec::new(),
         };
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let mut meter = WorkMeter::over(&mut budget);
         let resolved = resolved_value_view_type_id(&view, &structural_keys, &mut meter)
             .expect("graph operands resolve")
@@ -2457,7 +2457,7 @@ mod document_storage_tests {
             },
         };
         let run = |view: &ValueView| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+            let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
             let mut meter = WorkMeter::over(&mut budget);
             meter.at_node(4, "correspondence");
             let path = Path::root().key("view");
@@ -2548,7 +2548,7 @@ mod document_storage_tests {
             let rows = [vec![crate::CheckedOperandEntry::Node(42)]];
             let owners = ModelOwners::default();
             let run = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
                 let mut result = None;
                 let measured = allocation_counter::measure(|| {
                     let mut meter = WorkMeter::over(&mut budget);
@@ -2642,7 +2642,7 @@ mod document_storage_tests {
             .key("body")
             .key("objects")
             .index(0);
-        let mut probe = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut probe = NativeJoinBudget::new(u64::MAX, u64::MAX);
         {
             let mut meter = WorkMeter::over(&mut probe);
             meter.at_node(7, "correspondence");
@@ -2656,7 +2656,7 @@ mod document_storage_tests {
             NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 0)
         );
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut budget);
@@ -2683,7 +2683,7 @@ mod document_storage_tests {
         let (short, _, short_budget) = run(required - 1);
         assert!(matches!(short, Err(ValidationFailure::Budget(_))));
         assert_eq!(
-            short_budget.first_unpaid_locus().unwrap().source,
+            short_budget.denial_locus().unwrap().source,
             NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 7)
         );
     }

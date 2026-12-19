@@ -544,9 +544,7 @@ fn own_nodes(
     // (node, declaration) pairs, sorted: each node's set is a contiguous run.
     let mut sets: stage_storage::ScratchVec<(usize, usize)> = stage_storage::scratch_vec(meter, &site(0, root()), count)?;
     for (row_index, (node, declaration)) in row_node.iter().zip(row_declaration).enumerate() {
-        super::observe_allocation_class("claim_own_extract", || {
-            stage_storage::work(meter, &site(row_index, root().index(row_index)), 1)
-        })?;
+        stage_storage::work(meter, &site(row_index, root().index(row_index)), 1)?;
         sets.push((*node, *declaration));
     }
     sets.sort_unstable();
@@ -554,9 +552,7 @@ fn own_nodes(
     // Rows by the first row of their name, in row order within a name.
     let mut grouped: stage_storage::ScratchVec<(usize, usize)> = stage_storage::scratch_vec(meter, &site(0, root()), count)?;
     for (row_index, name) in row_name.iter().enumerate() {
-        super::observe_allocation_class("claim_own_extract", || {
-            stage_storage::work(meter, &site(row_index, root().index(row_index)), 1)
-        })?;
+        stage_storage::work(meter, &site(row_index, root().index(row_index)), 1)?;
         grouped.push((*name, row_index));
     }
     grouped.sort_unstable();
@@ -567,9 +563,7 @@ fn own_nodes(
     };
     let mut nodes: stage_storage::ScratchVec<usize> = stage_storage::scratch_vec(meter, &site(0, root()), count)?;
     let mut own_rows = stage_storage::scratch_vec(meter, &site(0, root()), count)?;
-    super::observe_allocation_class("claim_use_eligibility", || {
-        stage_storage::work(meter, &site(0, root()), count as u64)
-    })?;
+    stage_storage::work(meter, &site(0, root()), count as u64)?;
     own_rows.resize(count, false);
     let mut at = 0;
     while at < grouped.len() {
@@ -597,13 +591,11 @@ fn own_nodes(
                     let mut nested = true;
                     for node in nodes.iter().filter(|node| **node != own) {
                         let outer = set_of(*node);
-                        super::observe_allocation_class("claim_own_subset", || {
-                            stage_storage::work(
-                                meter,
-                                &site(name, root().index(name)),
-                                (inner.len() + outer.len()) as u64,
-                            )
-                        })?;
+                        stage_storage::work(
+                            meter,
+                            &site(name, root().index(name)),
+                            (inner.len() + outer.len()) as u64,
+                        )?;
                         if !inner.iter().all(|(_, key)| {
                             outer.binary_search_by(|(_, held)| held.cmp(key)).is_ok()
                         }) {
@@ -629,9 +621,7 @@ fn own_nodes(
             }
         }
         for (_, row) in &grouped[at..end] {
-            super::observe_allocation_class("claim_use_eligibility", || {
-                stage_storage::work(meter, &site(*row, root().index(*row)), 1)
-            })?;
+            stage_storage::work(meter, &site(*row, root().index(*row)), 1)?;
             own_rows[*row] = Some(row_node[*row]) == selected;
         }
         at = end;

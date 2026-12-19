@@ -1064,7 +1064,7 @@ pub(crate) fn graph_requests_of(
         PackageReadStage,
     };
     let read = |limit: u64| {
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+        let mut budget = NativeJoinBudget::new(u64::MAX, limit);
         let result = CheckedPackageV2::read_with_budget(
             bytes,
             CheckedPackageReadLimits::bounded(),
@@ -1080,7 +1080,7 @@ pub(crate) fn graph_requests_of(
         if matches!(result, Result::Admitted(_)) {
             break;
         }
-        let locus = budget.first_unpaid_locus().expect("a denial has a locus");
+        let locus = budget.denial_locus().expect("a denial has a locus");
         let amount = budget.first_unpaid_read_storage().expect("storage denial");
         if matches!(
             locus.source,

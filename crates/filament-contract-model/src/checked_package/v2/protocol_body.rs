@@ -7353,7 +7353,7 @@ mod tests {
         for member_check in [false, true] {
             let run = |limit| {
                 let mut budget =
-                    super::super::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                    super::super::NativeJoinBudget::new(u64::MAX, limit);
                 let mut result = Ok(false);
                 let allocated = allocation_counter::measure(|| {
                     let mut meter = WorkMeter::over(&mut budget);
@@ -7392,8 +7392,8 @@ mod tests {
                 assert!(short.is_err());
                 assert_eq!(short_budget.first_unpaid_read_storage(), Some(request));
                 assert_eq!(
-                    short_budget.first_unpaid_locus(),
-                    denied.first_unpaid_locus()
+                    short_budget.denial_locus(),
+                    denied.denial_locus()
                 );
                 bound = next;
             }
@@ -7656,7 +7656,7 @@ mod tests {
                 result.expect("measured clause result")
             };
             let mut ample =
-                super::super::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+                super::super::NativeJoinBudget::new(u64::MAX, u64::MAX);
             let ample_result = run(&mut ample);
             assert!(
                 ample_result.is_ok(),
@@ -7664,14 +7664,14 @@ mod tests {
             );
             let required = ample.read_storage_consumed();
             assert!(required > 0, "real clause scratch blocks are exercised");
-            let work = ample.consumed().work;
+            let work = ample.visits();
             let mut exact =
-                super::super::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(required);
+                super::super::NativeJoinBudget::new(u64::MAX, required);
             assert!(run(&mut exact).is_ok());
-            assert_eq!(exact.consumed().work, work);
+            assert_eq!(exact.visits(), work);
             for limit in [0, required - 1] {
                 let mut denied =
-                    super::super::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                    super::super::NativeJoinBudget::new(u64::MAX, limit);
                 let Err(ValidationFailure::Budget(stop)) = run(&mut denied) else {
                     panic!("scratch allocation must be denied")
                 };
@@ -7681,12 +7681,11 @@ mod tests {
                 );
                 assert!(denied.first_unpaid_read_storage().is_some());
             }
-            let mut repeated = super::super::NativeJoinBudget::new(u64::MAX, 0)
-                .with_read_storage_limit(2 * required);
+            let mut repeated = super::super::NativeJoinBudget::new(u64::MAX, 2 * required);
             assert!(run(&mut repeated).is_ok());
             assert!(run(&mut repeated).is_ok());
             assert_eq!(repeated.read_storage_consumed(), 2 * required);
-            assert_eq!(repeated.consumed().work, 2 * work);
+            assert_eq!(repeated.visits(), 2 * work);
         }
     }
 
@@ -7699,7 +7698,7 @@ mod tests {
         use crate::NativeJoinBudget;
         use std::collections::BTreeSet;
         let run = |limit: u64| -> Option<u64> {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut meter = WorkMeter::over(&mut budget);
             let base_parts: [&[usize]; 3] = [&[9, 2, 7], &[2, 11], &[]];
             let mut reference: BTreeSet<usize> = base_parts
@@ -8671,8 +8670,8 @@ mod work_storage_tests {
             };
             let mut admitted = NativeJoinBudget::new(1, 0);
             assert_eq!(run(&mut admitted), (Ok(()), 0));
-            assert_eq!(admitted.consumed().work, 1);
-            let mut ample = NativeJoinBudget::new(0, 0).with_read_storage_limit(u64::MAX);
+            assert_eq!(admitted.visits(), 1);
+            let mut ample = NativeJoinBudget::new(0, u64::MAX);
             let (expected, allocated) = run(&mut ample);
             let Err(ValidationFailure::Budget(stop)) = &expected else {
                 panic!("Work denial")
@@ -8683,11 +8682,11 @@ mod work_storage_tests {
             let required = ample.read_storage_consumed();
             assert_eq!(required, expected_path.as_str().len() as u64);
             assert_eq!(allocated, required);
-            assert_eq!(ample.first_unpaid_locus(), Some(locus));
-            let mut exact = NativeJoinBudget::new(0, 0).with_read_storage_limit(required);
+            assert_eq!(ample.denial_locus(), Some(locus));
+            let mut exact = NativeJoinBudget::new(0, required);
             assert_eq!(run(&mut exact), (expected.clone(), required));
             for limit in [0, required - 1] {
-                let mut short = NativeJoinBudget::new(0, 0).with_read_storage_limit(limit);
+                let mut short = NativeJoinBudget::new(0, limit);
                 let (result, allocated) = run(&mut short);
                 let Err(ValidationFailure::Budget(stop)) = result else {
                     panic!("Work denial")
@@ -8695,14 +8694,14 @@ mod work_storage_tests {
                 assert_eq!(stop.path, None);
                 assert_eq!(allocated, 0);
                 assert_eq!(short.read_storage_consumed(), 0);
-                assert_eq!(short.first_unpaid_locus(), Some(locus));
+                assert_eq!(short.denial_locus(), Some(locus));
                 assert_eq!(short.consumed(), ample.consumed());
             }
-            let mut repeated = NativeJoinBudget::new(0, 0).with_read_storage_limit(2 * required);
+            let mut repeated = NativeJoinBudget::new(0, 2 * required);
             assert_eq!(run(&mut repeated), (expected.clone(), required));
             assert_eq!(run(&mut repeated), (expected, required));
             assert_eq!(repeated.read_storage_consumed(), 2 * required);
-            assert_eq!(repeated.first_unpaid_locus(), Some(locus));
+            assert_eq!(repeated.denial_locus(), Some(locus));
             assert_eq!(repeated.consumed(), ample.consumed());
         }
     }

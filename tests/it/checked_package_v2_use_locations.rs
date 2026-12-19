@@ -1229,7 +1229,7 @@ fn tc495_interval_native_ledger_preserves_read_prefix_and_denies_work_or_path_st
     };
     let mut measured = NativeJoinBudget::unlimited();
     let package = read(&mut measured);
-    let prefix_work = measured.consumed().work;
+    let prefix_work = measured.visits();
     let prefix_storage = measured.read_storage_consumed();
     let pair = {
         let mut cursor = package
@@ -1239,7 +1239,7 @@ fn tc495_interval_native_ledger_preserves_read_prefix_and_denies_work_or_path_st
         assert_eq!(view.path.len(), 2);
         view.temporal_interval.unwrap().clone()
     };
-    let total_work = measured.consumed().work;
+    let total_work = measured.visits();
     let total_storage = measured.read_storage_consumed();
     assert!(prefix_work > 0 && prefix_storage > 0);
     assert!(total_work > prefix_work && total_storage > prefix_storage);
@@ -1256,10 +1256,10 @@ fn tc495_interval_native_ledger_preserves_read_prefix_and_denies_work_or_path_st
             Some(PackageReadResource::ReadStorage),
         ),
     ] {
-        let mut budget = NativeJoinBudget::new(work, 0).with_read_storage_limit(storage);
+        let mut budget = NativeJoinBudget::new(work, storage);
         let package = read(&mut budget);
         assert_eq!(
-            (budget.consumed().work, budget.read_storage_consumed()),
+            (budget.visits(), budget.read_storage_consumed()),
             (prefix_work, prefix_storage)
         );
         let mut cursor = package
@@ -1282,15 +1282,15 @@ fn tc495_interval_native_ledger_preserves_read_prefix_and_denies_work_or_path_st
         }
         drop(cursor);
         if expected.is_some() {
-            assert!(budget.first_unpaid_locus().is_some())
+            assert!(budget.denial_locus().is_some())
         } else {
             assert_eq!(
-                (budget.consumed().work, budget.read_storage_consumed()),
+                (budget.visits(), budget.read_storage_consumed()),
                 (total_work, total_storage)
             )
         }
     }
-    let mut retry = NativeJoinBudget::new(total_work, 0).with_read_storage_limit(total_storage);
+    let mut retry = NativeJoinBudget::new(total_work, total_storage);
     let mut cursor = package
         .use_locations_with_budget(&root, &mut retry)
         .unwrap();
