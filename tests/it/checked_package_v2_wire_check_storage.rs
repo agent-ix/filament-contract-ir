@@ -148,9 +148,10 @@ fn the_wire_checks_open_with_the_owner_schema_then_the_kind_table() {
 }
 
 /// Past the wire checks, the node-index stage's first peak-raising
-/// reservation is the next one stopped, at `"node_index"`; its last is at
-/// graph node 0, and its exact need gets past the stage while one byte less
-/// stops exactly there.
+/// reservation is the next one stopped, at `"node_index"`; its last is a
+/// node-index reservation too, and its exact need gets past the stage while
+/// one byte less stops exactly there. The stage's per-node scratch is released
+/// as each node is done, so that last peak may fall at any node.
 #[trace("TC-472", "FR-038-AC-500", "FR-038-AC-501")]
 #[test]
 fn the_node_index_stage_reserves_before_growth_and_its_need_gets_past_it() {
@@ -161,13 +162,8 @@ fn the_node_index_stage_reserves_before_growth_and_its_need_gets_past_it() {
 
     let end = limit_past(NODE_INDEX);
     let (last, needed) = denial_after(end - 1);
-    assert_eq!(
-        last,
-        NativeJoinLocus {
-            source: NativeJoinLocusSource::PackageRead(PackageReadStage::NodeIndex, 0),
-            form: "node_index",
-        }
-    );
+    assert_eq!(stage_of(last), Some(PackageReadStage::NodeIndex));
+    assert_eq!(last.form, "node_index");
     assert_eq!(
         needed, end,
         "one byte less than the stage's need stops at it"
