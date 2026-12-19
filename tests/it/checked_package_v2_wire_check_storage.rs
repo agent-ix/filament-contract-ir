@@ -5,7 +5,7 @@
 //! their live storage before growth, at the loci FR-038's stage table names
 //! (TC-472).
 
-use crate::support::checked_package::{canonical, evidence_for, v2_all_families};
+use crate::support::checked_package::{evidence_for, v2_all_families, v2_reference_chain};
 use filament_contract_model::{
     CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2BudgetedReadResult,
     NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
@@ -34,6 +34,11 @@ const FLAT_WIRE: u8 = 4;
 const NODE_INDEX: u8 = 5;
 const DECODE: u8 = 2;
 
+/// Nodes in the read fixture: large enough that the wire-check and node-index
+/// reservations raise the live peak above the retained operation catalog, and
+/// within the default input byte limit.
+const CHAIN: usize = 1000;
+
 /// What one read under a read-storage limit ended at.
 struct Outcome {
     /// The read admitted the package.
@@ -44,10 +49,11 @@ struct Outcome {
 }
 
 fn read_under(limit: u64) -> Outcome {
+    let (bytes, _) = v2_reference_chain(CHAIN);
     let value = v2_all_families();
     let mut budget = NativeJoinBudget::new(u64::MAX, limit);
     let result = CheckedPackageV2::read_with_budget(
-        &canonical(&value),
+        &bytes,
         CheckedPackageReadLimits::bounded(),
         &evidence_for(&value),
         &mut budget,
