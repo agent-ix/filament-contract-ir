@@ -680,8 +680,14 @@ impl DecimalBounds {
     /// The exact `Decimal[lo, hi; s1, s2; exact]` these bounds declare, or
     /// `None` when a scale is negative or past what an exact decimal holds, or
     /// a lower bound exceeds its upper.
-    pub(super) fn exact_type(&self, bounds: &filament_exact::Bounds, storage: &filament_exact::StorageBudget) -> Result<Option<filament_exact::DecimalType>, filament_exact::Stop> {
-        let (Ok(min_scale), Ok(max_scale)) = (u64::try_from(self.scale_min), u64::try_from(self.scale_max)) else {
+    pub(super) fn exact_type(
+        &self,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<Option<filament_exact::DecimalType>, filament_exact::Stop> {
+        let (Ok(min_scale), Ok(max_scale)) =
+            (u64::try_from(self.scale_min), u64::try_from(self.scale_max))
+        else {
             return Ok(None);
         };
         Ok(filament_exact::DecimalType::from_bounds(
@@ -692,7 +698,8 @@ impl DecimalBounds {
             filament_exact::RoundingMode::Exact,
             bounds,
             storage,
-        )?.ok())
+        )?
+        .ok())
     }
 }
 
@@ -2078,6 +2085,9 @@ impl<'w, 'b> Budget<'w, 'b> {
 
 /// The stop a denied read-storage charge ends the read with.
 fn read_storage_denial(budget: &NativeJoinBudget, path: Option<JsonPointer>) -> ValidationFailure {
+    if let Some(stop) = budget.read_stop() {
+        return ValidationFailure::Stopped(stop.clone());
+    }
     let (resource, amount) = budget
         .first_unpaid_resource()
         .unwrap_or((PackageReadResource::ReadStorage, 0));

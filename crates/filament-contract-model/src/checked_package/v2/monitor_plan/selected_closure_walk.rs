@@ -6,10 +6,10 @@
 
 use super::*;
 use crate::checked_package::v2::native_join_budget::{
-    NativeReadDenied, read_charge, read_node_storage,
+    NativeReadDenied, read_charge,
 };
 use crate::checked_package::v2::typed_terms::{
-    SelectedTermEdge, SelectedTermTraversal, SelectedTermVisit,
+    SelectedTermEdge, SelectedTermVisit,
 };
 use crate::checked_package::v2::{
     NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
@@ -25,9 +25,9 @@ enum EdgeRole {
     TermDependency,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub(super) struct SelectedGraphWalk {
-    pub(super) nodes: Vec<CheckedNodeId>,
+    pub(super) nodes: storage::LeasedVec<CheckedNodeId>,
     pub(super) work: u64,
 }
 
@@ -41,7 +41,7 @@ pub(super) enum SelectedGraphWalkErrorCode {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct SelectedGraphWalkError {
     pub(super) code: SelectedGraphWalkErrorCode,
-    pub(super) at: CheckedNodeId,
+    pub(super) at: super::super::DiagnosticNode,
     pub(super) work: u64,
     pub(super) attempted_work: u64,
 }
@@ -50,6 +50,12 @@ pub(super) struct SelectedGraphWalkError {
 pub(super) enum RuntimeWalkError {
     Semantic(SelectedGraphWalkError),
     Native(NativeReadDenied),
+    Stopped(filament_exact::Stop),
+}
+impl From<filament_exact::Stop> for RuntimeWalkError {
+    fn from(stop: filament_exact::Stop) -> Self {
+        Self::Stopped(stop)
+    }
 }
 impl From<NativeReadDenied> for RuntimeWalkError {
     fn from(error: NativeReadDenied) -> Self {
@@ -61,20 +67,21 @@ struct Walk<'a, 'b> {
     package: &'a CheckedPackageV2,
     budget: &'b mut NativeJoinBudget,
     work: u64,
-    pending: Vec<(CheckedNodeId, NativeJoinLocusSource)>,
-    seen_nodes: BTreeSet<CheckedNodeId>,
-    seen_edges: BTreeSet<(&'a CheckedNodeId, EdgeRole, &'a CheckedNodeId)>,
-    nodes: Vec<CheckedNodeId>,
+    pending: storage::LeasedVec<(&'a CheckedNodeId, NativeJoinLocusSource)>,
+    seen_nodes: storage::LeasedVec<&'a CheckedNodeId>,
+    seen_edges: storage::LeasedVec<(&'a CheckedNodeId, EdgeRole, &'a CheckedNodeId)>,
+    nodes: storage::LeasedVec<CheckedNodeId>,
 }
 
 impl<'a> Walk<'a, '_> {
     fn error(&mut self, code: SelectedGraphWalkErrorCode, at: &CheckedNodeId) -> RuntimeWalkError {
-        if let Err(error) = read_node_storage(self.budget, at) {
-            return error.into();
-        }
+        let at = match super::super::DiagnosticNode::copy(at, self.budget.bounds(), self.budget.storage()) {
+            Ok(at) => at,
+            Err(stop) => return stop.into(),
+        };
         RuntimeWalkError::Semantic(SelectedGraphWalkError {
             code,
-            at: at.clone(),
+            at,
             work: self.work,
             attempted_work: 0,
         })
@@ -86,22 +93,15 @@ impl<'a> Walk<'a, '_> {
         self.work += 1;
         Ok(())
     }
-    fn retain_node(&mut self, node: &CheckedNodeId) -> Result<(), RuntimeWalkError> {
-        read_node_storage(self.budget, node)?;
-        read_charge(self.budget, NativeJoinChargeKind::Storage, 1)?;
-        Ok(())
-    }
-
-    fn seed(&mut self, id: &CheckedNodeId) -> Result<(), RuntimeWalkError> {
+    fn seed(&mut self, id: &'a CheckedNodeId) -> Result<(), RuntimeWalkError> {
         self.charge(id)?;
-        self.retain_node(id)?;
         self.pending.push((
-            id.clone(),
+            id,
             self.budget
                 .active_locus()
                 .expect("monitor seed context")
                 .source,
-        ));
+        ))?;
         Ok(())
     }
 
@@ -114,20 +114,18 @@ impl<'a> Walk<'a, '_> {
         // The enclosing admitted node/term inspection covers this borrowed
         // identity comparison. A repeated edge creates no owning key or charge.
         let edge = (from, role, to);
-        if self.seen_edges.contains(&edge) {
+        if self.seen_edges.binary_search(&edge).is_ok() {
             return Ok(());
         }
         self.charge(to)?;
-        read_charge(self.budget, NativeJoinChargeKind::Storage, 1)?;
-        self.seen_edges.insert(edge);
-        self.retain_node(to)?;
+        self.seen_edges.insert_unique(edge)?;
         self.pending.push((
-            to.clone(),
+            to,
             self.budget
                 .active_locus()
                 .expect("monitor edge context")
                 .source,
-        ));
+        ))?;
         Ok(())
     }
 
@@ -138,8 +136,7 @@ impl<'a> Walk<'a, '_> {
                 form: "monitor_graph_node",
             }));
             self.charge(&id)?;
-            self.retain_node(&id)?;
-            if !self.seen_nodes.insert(id.clone()) {
+            if !self.seen_nodes.insert_unique(id)? {
                 continue;
             }
             self.charge(&id)?;
@@ -153,8 +150,9 @@ impl<'a> Walk<'a, '_> {
             };
             self.budget
                 .set_locus_source(NativeJoinLocusSource::GraphNode(position));
-            self.retain_node(&id)?;
-            self.nodes.push(id.clone());
+            let (id_copy, lease) = storage::copy_node(id, self.budget.storage())?;
+            self.nodes.push(id_copy)?;
+            self.nodes.retain_payload(lease);
             let canonical = &node.node_id;
             for dependency in &node.dependencies {
                 self.edge(canonical, EdgeRole::Dependency, dependency)?;
@@ -164,16 +162,9 @@ impl<'a> Walk<'a, '_> {
                 .package
                 .term(&id)
                 .expect("admitted graph node has a retained typed term");
-            term.visit_selected_edges_charged(canonical, |event| {
-                let event = match event {
-                    SelectedTermTraversal::Step => return Ok(()),
-                    SelectedTermTraversal::StackStorage(amount) => {
-                        self.budget.set_locus_form("monitor_term_stack");
-                        return read_charge(self.budget, NativeJoinChargeKind::Storage, amount)
-                            .map_err(Into::into);
-                    }
-                    SelectedTermTraversal::Visit(event) => event,
-                };
+            let bounds = self.budget.bounds().clone();
+            let owner = self.budget.storage().clone();
+            term.visit_selected_edges_bounded(canonical, &bounds, &owner, |event| {
                 match event {
                     SelectedTermVisit::Term => self.charge(&id),
                     SelectedTermVisit::Edge(kind, target) => {
@@ -217,16 +208,16 @@ impl CheckedMonitorPlanRef<'_> {
             source: NativeJoinLocusSource::MonitorSeed(0),
             form: "monitor_graph_storage",
         }));
-        read_charge(budget, NativeJoinChargeKind::Storage, 4)?;
         let before_work = budget.consumed().work;
+        let owner = budget.storage().clone();
         let mut walk = Walk {
             package: self.package,
             budget,
             work: 0,
-            pending: Vec::new(),
-            seen_nodes: BTreeSet::new(),
-            seen_edges: BTreeSet::new(),
-            nodes: Vec::new(),
+            pending: storage::LeasedVec::with_capacity(&owner, 0)?,
+            seen_nodes: storage::LeasedVec::with_capacity(&owner, 0)?,
+            seen_edges: storage::LeasedVec::with_capacity(&owner, 0)?,
+            nodes: storage::LeasedVec::with_capacity(&owner, 0)?,
         };
         let mut seed_index = 0;
         for seed in [
@@ -386,8 +377,8 @@ mod tests {
         assert!(!complete.nodes.contains(&frame));
         assert!(complete.work > complete.nodes.len() as u64);
         assert_eq!(
-            plan.selected_graph_walk(&mut NativeJoinBudget::new(complete.work, u64::MAX)),
-            Ok(complete.clone())
+            &plan.selected_graph_walk(&mut NativeJoinBudget::new(complete.work, u64::MAX)).unwrap(),
+            &complete
         );
         let denied = plan
             .selected_graph_walk(&mut NativeJoinBudget::new(complete.work - 1, u64::MAX))
@@ -456,7 +447,7 @@ mod tests {
             panic!("expected semantic refusal")
         };
         assert_eq!(error.code, SelectedGraphWalkErrorCode::ForeignDependency);
-        assert_eq!(error.at, foreign);
+        assert_eq!(*error.at, foreign);
         assert_eq!(error.attempted_work, 0);
     }
 
@@ -499,7 +490,7 @@ mod tests {
             panic!("expected semantic refusal")
         };
         assert_eq!(error.code, SelectedGraphWalkErrorCode::UnsupportedTerm);
-        assert_eq!(error.at, entry);
+        assert_eq!(*error.at, entry);
     }
 
     /// Trace: FR-357-AC-12. A second identical reference visits one more

@@ -885,7 +885,9 @@ fn native_options_preserve_nested_shape_bounds_and_every_paid_prefix() {
     ]);
     let package = admitted(&wire);
     let id = |name| serde_json::from_value::<CheckedNodeId>(node_id(name)).unwrap();
-    let nested = filament_contract_model::exact_fixture::option(filament_contract_model::exact_fixture::option(ValueType::Boolean));
+    let nested = filament_contract_model::exact_fixture::option(
+        filament_contract_model::exact_fixture::option(ValueType::Boolean),
+    );
     let sequence = filament_contract_model::exact_fixture::collection(CollectionType::new(
         CollectionKind::Sequence,
         filament_contract_model::exact_fixture::option(ValueType::Boolean),
@@ -906,7 +908,11 @@ fn native_options_preserve_nested_shape_bounds_and_every_paid_prefix() {
         .unwrap();
     for (name, type_name, value) in [
         ("outer", "outer", nested),
-        ("request", "bounded", sequence.clone()),
+        (
+            "request",
+            "bounded",
+            filament_contract_model::exact_fixture::copy_value(&sequence),
+        ),
         (
             "optional_sequence",
             "optional_sequence",
@@ -1095,7 +1101,7 @@ fn native_options_and_collections_project_deep_alternating_shared_children_itera
         let mut roots=Vec::new();
         for (name,form,kind) in [("shared_sequence","sequence",CollectionKind::Sequence),("shared_set","set",CollectionKind::Set)] {
             nodes.push(node(name,"composite_type",form,name,&["shared_option"],json!({"term":"aggregate","members":[{"term":"reference","target":node_id("shared_option")}]})));
-            let value=filament_contract_model::exact_fixture::collection(CollectionType::new(kind,filament_contract_model::exact_fixture::option(child_type.clone()),None));
+            let value=filament_contract_model::exact_fixture::collection(CollectionType::new(kind,filament_contract_model::exact_fixture::option(filament_contract_model::exact_fixture::copy_value(&child_type)),None));
             rows.push(SelectedSourceCollectionRow {structural_node:id(name),base_node:id(name),key_node:None,element_node:id("shared_option"),value_type:filament_contract_model::exact_fixture::copy_value(&value).into()});
             roots.push((id(name),value));
         }

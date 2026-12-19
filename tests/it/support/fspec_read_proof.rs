@@ -572,6 +572,7 @@ fn budgeted_kind(result: &Budgeted) -> &'static str {
         Budgeted::Exhausted(_) => "exhausted",
         Budgeted::CatalogUnavailable(_) => "catalog-unavailable",
         Budgeted::HostAllocationFailed(_) => "host-allocation-failed",
+        Budgeted::Stopped(_) => "stopped",
     }
 }
 
@@ -1166,6 +1167,7 @@ fn finish_proof(
         Plain::Incomplete(_) => "incomplete",
         Plain::CatalogUnavailable(_) => "catalog-unavailable",
         Plain::HostAllocationFailed(_) => "host-allocation-failed",
+        Plain::Stopped(_) => "stopped",
     };
     let log = std::env::var_os("IR1404_READ_PROOF_LOG")
         .map(std::path::PathBuf::from)

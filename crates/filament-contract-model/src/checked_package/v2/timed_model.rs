@@ -937,13 +937,19 @@ enum WorkAt<'a> {
     Scoped(stage_storage::Site<'a>),
 }
 impl From<Path> for WorkAt<'_> {
-    fn from(path: Path) -> Self { Self::Fixed(path) }
+    fn from(path: Path) -> Self {
+        Self::Fixed(path)
+    }
 }
 impl From<&Path> for WorkAt<'_> {
-    fn from(path: &Path) -> Self { Self::Fixed(*path) }
+    fn from(path: &Path) -> Self {
+        Self::Fixed(*path)
+    }
 }
 impl<'a> From<stage_storage::Site<'a>> for WorkAt<'a> {
-    fn from(site: stage_storage::Site<'a>) -> Self { Self::Legacy(site) }
+    fn from(site: stage_storage::Site<'a>) -> Self {
+        Self::Legacy(site)
+    }
 }
 #[implements("FR-038-AC-26", "FR-038-AC-508")]
 fn work<'a>(
@@ -1434,9 +1440,8 @@ fn check_resolved_path(
             } else {
                 None
             };
-            let actual_type =
-                declared_field_type(field.declaration, |_| rendered, meter)?
-                    .ok_or_else(|| fail(meter, at))?;
+            let actual_type = declared_field_type(field.declaration, |_| rendered, meter)?
+                .ok_or_else(|| fail(meter, at))?;
             if actual_declaring != declaring
                 || Some(field.identity.as_ref()) != identity
                 || actual_type != member_type.unwrap_or_default()
@@ -3114,13 +3119,20 @@ fn check_reference_order<'g>(
         let site = match at.nested {
             Some(_) => stage_storage::Site::new(
                 super::PackageReadStage::Graph,
-                match at.base.steps[2] { Step::Index(position) => position, _ => 0 },
+                match at.base.steps[2] {
+                    Step::Index(position) => position,
+                    _ => 0,
+                },
                 "guard_family_order",
                 nested_member,
             ),
             None => member_at.site(),
         };
-        let charge = if at.nested.is_some() { WorkAt::Scoped(site) } else { WorkAt::Legacy(site) };
+        let charge = if at.nested.is_some() {
+            WorkAt::Scoped(site)
+        } else {
+            WorkAt::Legacy(site)
+        };
         work(meter, charge, 1)?;
         let Some(target) = typed_target(member) else {
             continue;
@@ -3150,10 +3162,7 @@ fn check_reference_order<'g>(
                 return Err(stage_storage::refuse(
                     meter,
                     &site,
-                    Refusal::new(
-                        CheckedPackageRefusalCode::InvalidSemanticGraph,
-                        site.at,
-                    ),
+                    Refusal::new(CheckedPackageRefusalCode::InvalidSemanticGraph, site.at),
                 ));
             }
         }
@@ -3356,8 +3365,13 @@ fn check_clock_predicates<'g>(
                     &mut part_key,
                     graph.index.resolved_at(target, structural_keys),
                 )?;
-                let Some(next) =
-                    structural_order_key(graph, target, &mut active, meter, member_at.site().into())?
+                let Some(next) = structural_order_key(
+                    graph,
+                    target,
+                    &mut active,
+                    meter,
+                    member_at.site().into(),
+                )?
                 else {
                     continue;
                 };
@@ -3504,7 +3518,7 @@ pub(super) fn admitted_model_time<'a, E>(
     let Some(model) = model else {
         return Ok(None);
     };
-    for &position in &package.timed_model_roots {
+    for &position in package.timed_model_roots.iter() {
         let root = &package.resolved_graph().nodes[position];
         charge(&root.node_id)?;
         let Some(body) = package.term(&root.node_id) else {
@@ -5753,7 +5767,13 @@ mod tests {
         let mut meter = WorkMeter::over(&mut budget);
         let mut active = vec![false; 2];
         let at = Path::root();
-        let key = term_key(&graph, terms[0].as_ref(), &mut active, &mut meter, at.site().into());
+        let key = term_key(
+            &graph,
+            terms[0].as_ref(),
+            &mut active,
+            &mut meter,
+            at.site().into(),
+        );
         let words = key.ok().flatten().map(|key| {
             key.iter()
                 .map(|part| match part {

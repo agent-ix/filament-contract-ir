@@ -106,7 +106,7 @@ impl CheckedPackageV2 {
         let names = self.temporal_clause_names().unwrap_or_default();
         Ok(rows
             .iter()
-            .zip(&self.protocol_requirement_joins)
+            .zip(self.protocol_requirement_joins.iter())
             .map(|(row, joined)| CheckedProtocolRequirementOccurrence {
                 row,
                 protocol_source: &self.wire.source_map[joined.protocol_source],

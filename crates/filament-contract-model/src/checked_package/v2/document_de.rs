@@ -647,6 +647,13 @@ impl super::read_charge::ReadStorage for NodeIdStorage<'_, '_> {
             .map_err(|_| super::read_charge::Denied)
     }
 
+    fn release(&mut self, bytes: u64) {
+        self.context
+            .budget
+            .borrow_mut()
+            .release_read_allocation(bytes);
+    }
+
     fn charge_work(
         &mut self,
         work: u64,
@@ -654,6 +661,10 @@ impl super::read_charge::ReadStorage for NodeIdStorage<'_, '_> {
         at: &mut dyn FnMut() -> JsonPointer,
     ) -> Result<(), crate::checked_package::common::ValidationFailure> {
         let mut budget = self.context.budget.borrow_mut();
+        budget
+            .bounds()
+            .poll()
+            .map_err(crate::checked_package::common::ValidationFailure::Stopped)?;
         let previous = budget.active_locus();
         budget.set_active_locus(Some(site.locus()));
         let admitted = budget.charge(

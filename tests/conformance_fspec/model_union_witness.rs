@@ -1498,9 +1498,20 @@ fn color_enum_rows(
         "ordinal": 0
     }))
     .unwrap();
-    let color_key = filament_contract_model::exact_fixture::node_key("fsl-enum", vec![PathSegment::Text("Color".into())], 0).unwrap();
-    let red_key = filament_contract_model::exact_fixture::node_key("fsl-enum", vec![PathSegment::Text("Color.Red".into())], 0).unwrap();
-    let variant = filament_contract_model::exact_fixture::variant(color_key.clone(), "Red").unwrap();
+    let color_key = filament_contract_model::exact_fixture::node_key(
+        "fsl-enum",
+        vec![PathSegment::Text("Color".into())],
+        0,
+    )
+    .unwrap();
+    let red_key = filament_contract_model::exact_fixture::node_key(
+        "fsl-enum",
+        vec![PathSegment::Text("Color.Red".into())],
+        0,
+    )
+    .unwrap();
+    let variant =
+        filament_contract_model::exact_fixture::variant(color_key.clone(), "Red").unwrap();
     let declaration = SelectedModelEnumDeclarationRow::new(
         color.clone(),
         "acme/shapes",
@@ -1771,7 +1782,10 @@ fn quantity_object_and_composite_payloads_join_with_their_witnesses() {
         original("Mix", "Held"),
         ValueType::Reference(filament_contract_model::exact_fixture::effective(
             None,
-            filament_contract_model::exact_fixture::original("acme/shapes", "ix://acme/shapes/Holder")
+            filament_contract_model::exact_fixture::original(
+                "acme/shapes",
+                "ix://acme/shapes/Holder"
+            )
         ))
     );
     for (case, path) in [
@@ -1812,7 +1826,10 @@ fn quantity_object_and_composite_payloads_join_with_their_witnesses() {
             "Held",
             ValueType::Reference(filament_contract_model::exact_fixture::effective(
                 None,
-                filament_contract_model::exact_fixture::original("acme/shapes", "ix://acme/shapes/Other"),
+                filament_contract_model::exact_fixture::original(
+                    "acme/shapes",
+                    "ix://acme/shapes/Other",
+                ),
             )),
         ),
         (
@@ -1892,7 +1909,9 @@ fn an_enum_family_payload_joins_with_its_enum_shape_witness() {
             .expect("Mix.Bool");
         prepared.unions[1].cases[flag].payload = SelectedModelUnionPayload::Data {
             node: node_id(&color),
-            original_type: original.unwrap_or_else(|| filament_contract_model::exact_fixture::copy_value(&shape)).into(),
+            original_type: original
+                .unwrap_or_else(|| filament_contract_model::exact_fixture::copy_value(&shape))
+                .into(),
         };
         (prepared, flag, shape)
     };

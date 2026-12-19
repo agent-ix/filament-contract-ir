@@ -101,8 +101,8 @@ fn exact_scalar_projection_uses_publicly_admitted_package() {
             parameter,
             ValueType::Int(
                 filament_contract_model::exact_fixture::interval(
-                    lower.parse().expect("canonical lower"),
-                    upper.parse().expect("canonical upper"),
+                    filament_contract_model::exact_fixture::integer(lower),
+                    filament_contract_model::exact_fixture::integer(upper),
                 )
                 .expect("inclusive range"),
             ),

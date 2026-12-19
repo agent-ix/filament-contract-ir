@@ -6560,7 +6560,10 @@ fn selected_operation_member_rows_join_only_admitted_model_anchors() {
         original_model_identity: ORDER_NODE.into(),
         original_operation_identity: format!("{ORDER_NODE}/scaled").into(),
         selected_operation_identity: SelectedOperationIdentity::new(
-            filament_contract_model::exact_fixture::effective(None, filament_contract_model::exact_fixture::original(ORDERS, ORDER_NODE)),
+            filament_contract_model::exact_fixture::effective(
+                None,
+                filament_contract_model::exact_fixture::original(ORDERS, ORDER_NODE),
+            ),
             "scaled",
         ),
     };
@@ -6630,7 +6633,10 @@ fn selected_operation_member_rows_join_only_admitted_model_anchors() {
     let mut wrong_selected_declaring = row.clone();
     wrong_selected_declaring
         .selected_operation_identity
-        .declaring = filament_contract_model::exact_fixture::effective(None, filament_contract_model::exact_fixture::original(ORDERS, SUB_NODE));
+        .declaring = filament_contract_model::exact_fixture::effective(
+        None,
+        filament_contract_model::exact_fixture::original(ORDERS, SUB_NODE),
+    );
     assert_eq!(
         SelectedOperationMembers::from_stage_rows(&admitted, [wrong_selected_declaring], 16)
             .expect_err("wrong selected declaring type")
@@ -6692,7 +6698,10 @@ fn selected_operation_member_rows_join_only_admitted_model_anchors() {
         original_model_identity: ORDER_NODE.into(),
         original_operation_identity: format!("{ORDER_NODE}/scaled").into(),
         selected_operation_identity: SelectedOperationIdentity::new(
-            filament_contract_model::exact_fixture::effective(None, filament_contract_model::exact_fixture::original(ORDERS, ORDER_NODE)),
+            filament_contract_model::exact_fixture::effective(
+                None,
+                filament_contract_model::exact_fixture::original(ORDERS, ORDER_NODE),
+            ),
             "scaled",
         ),
     };
@@ -6813,7 +6822,10 @@ fn model_operation_callable_joins_selected_body_and_frame() {
         original_model_identity: ORDER_NODE.into(),
         original_operation_identity: format!("{ORDER_NODE}/scaled").into(),
         selected_operation_identity: SelectedOperationIdentity::new(
-            filament_contract_model::exact_fixture::effective(None, filament_contract_model::exact_fixture::original(ORDERS, ORDER_NODE)),
+            filament_contract_model::exact_fixture::effective(
+                None,
+                filament_contract_model::exact_fixture::original(ORDERS, ORDER_NODE),
+            ),
             "scaled",
         ),
     };

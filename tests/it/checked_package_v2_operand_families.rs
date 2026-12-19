@@ -388,7 +388,13 @@ fn admitted_native_literals_expose_exact_public_values() {
         let term = admitted
             .term(&serde_json::from_value(node_id(&key)).unwrap())
             .unwrap();
-        let literal = term.literal_read(&filament_contract_model::exact_fixture::bounds(), &filament_contract_model::exact_fixture::storage()).unwrap().expect("admitted native literal");
+        let literal = term
+            .literal_read(
+                &filament_contract_model::exact_fixture::bounds(),
+                &filament_contract_model::exact_fixture::storage(),
+            )
+            .unwrap()
+            .expect("admitted native literal");
         assert_eq!(literal.kind.as_wire(), kind);
         assert_eq!(
             serde_json::to_value(literal.type_id).unwrap(),

@@ -246,7 +246,13 @@ impl<'a> SelectedSourceObjects<'a> {
         clock_rows: super::source_clock_join::SelectedSourceClockRows<'_>,
     ) -> Result<Self, SelectedSourceObjectError> {
         let rows: Vec<SelectedSourceObjectRow> = rows.into_iter().collect();
-        let fail = |code| Err(SelectedSourceObjectError { code, locus: None, stop: None });
+        let fail = |code| {
+            Err(SelectedSourceObjectError {
+                code,
+                locus: None,
+                stop: None,
+            })
+        };
         let graph = package.resolved_graph();
         let is_type = |position: usize| {
             graph

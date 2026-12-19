@@ -15,8 +15,8 @@ use super::{
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence, CheckedSourceMapEntry};
 use filament_exact::{
-    FloatType, IeeeWidth, Integer, IntegerInterval, Location, NodeKey, Rational,
-    RoundingMode, Stop, TextProfile, TextType, UnitId, ValueType,
+    FloatType, IeeeWidth, Integer, IntegerInterval, Location, NodeKey, Rational, RoundingMode,
+    Stop, TextProfile, TextType, UnitId, ValueType,
 };
 use filament_semantic_value::declaration::{
     AdmittedEqualityDecision, EqualityDecisionDescriptor, EqualityEnumDeclarationDescriptor,
@@ -602,9 +602,9 @@ pub struct AdmittedEqualityReadError {
     /// Stable refusal kind.
     pub code: AdmittedEqualityReadErrorCode,
     /// Requested equality application when diagnostic storage was affordable.
-    pub application: Option<Box<CheckedNodeId>>,
+    pub application: Option<super::DiagnosticNode>,
     /// First structural node whose join failed, when diagnostic storage was affordable.
-    pub at: Option<Box<CheckedNodeId>>,
+    pub at: Option<super::DiagnosticNode>,
     /// Missing witness kind, when a witness is unavailable.
     pub witness: Option<EqualityWitnessKind>,
     /// Cumulative work admitted by the caller's shared budget.
@@ -652,7 +652,10 @@ fn charge_work_amount(
     at: &CheckedNodeId,
     amount: u64,
 ) -> Result<(), AdmittedEqualityReadError> {
-    budget.bounds().poll().map_err(|stop| AdmittedEqualityReadError::stopped(budget, stop))?;
+    budget
+        .bounds()
+        .poll()
+        .map_err(|stop| AdmittedEqualityReadError::stopped(budget, stop))?;
     if budget.charge(NativeJoinChargeKind::Work, u128::from(amount)) {
         Ok(())
     } else {
@@ -672,7 +675,10 @@ fn charge_storage(
     at: &CheckedNodeId,
     amount: u128,
 ) -> Result<(), AdmittedEqualityReadError> {
-    budget.bounds().poll().map_err(|stop| AdmittedEqualityReadError::stopped(budget, stop))?;
+    budget
+        .bounds()
+        .poll()
+        .map_err(|stop| AdmittedEqualityReadError::stopped(budget, stop))?;
     if budget.charge(NativeJoinChargeKind::Storage, amount) {
         Ok(())
     } else {
@@ -686,12 +692,6 @@ fn charge_storage(
     }
 }
 
-fn diagnostic_floor(application: &CheckedNodeId, at: &CheckedNodeId) -> u128 {
-    super::native_join_storage::node(application)
-        .saturating_add(super::native_join_storage::node(at))
-        .saturating_add(1)
-}
-
 fn read_error(
     budget: &mut NativeJoinBudget,
     code: AdmittedEqualityReadErrorCode,
@@ -699,22 +699,24 @@ fn read_error(
     at: &CheckedNodeId,
     attempted_work: u64,
 ) -> AdmittedEqualityReadError {
-    let owned = budget.charge(
-        NativeJoinChargeKind::Storage,
-        diagnostic_floor(application, at),
-    );
-    AdmittedEqualityReadError {
-        code: if !owned
-            && budget
-                .first_unpaid()
-                .is_some_and(|denied| denied.kind == NativeJoinChargeKind::Storage)
-        {
-            AdmittedEqualityReadErrorCode::StorageLimit
+    let owned = (|| {
+        let application = super::DiagnosticNode::copy(application, budget.bounds(), budget.storage())?;
+        let at = if at == &*application {
+            application.clone()
         } else {
-            code
-        },
-        application: owned.then(|| Box::new(application.clone())),
-        at: owned.then(|| Box::new(at.clone())),
+            super::DiagnosticNode::copy(at, budget.bounds(), budget.storage())?
+        };
+        Ok((application, at))
+    })();
+    let (application, at) = match owned {
+        Ok((application, at)) => (Some(application), Some(at)),
+        Err(_) if attempted_work != 0 => (None, None),
+        Err(stop) => return AdmittedEqualityReadError::stopped(budget, stop),
+    };
+    AdmittedEqualityReadError {
+        code,
+        application,
+        at,
         witness: None,
         consumed_work: budget.consumed().work,
         attempted_work,
@@ -738,15 +740,44 @@ fn missing_witness(
         at,
         0,
     );
-    error.witness = Some(kind);
+    if error.stop.is_none() {
+        error.witness = Some(kind);
+    }
     error
+}
+
+/// Borrow all producer rows or a selection of them without copying row payloads.
+pub(super) enum EqualityRows<'a, T> {
+    All(&'a [T]),
+    Selected(&'a [&'a T]),
+}
+
+impl<T> Clone for EqualityRows<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for EqualityRows<'_, T> {}
+
+impl<'a, T> IntoIterator for EqualityRows<'a, T> {
+    type Item = &'a T;
+    type IntoIter = std::iter::Chain<std::slice::Iter<'a, T>, std::iter::Copied<std::slice::Iter<'a, &'a T>>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        let (all, selected) = match self {
+            Self::All(rows) => (rows, &[][..]),
+            Self::Selected(rows) => (&[][..], rows),
+        };
+        all.iter().chain(selected.iter().copied())
+    }
 }
 
 fn selected_fact<'a>(
     package: &CheckedPackageV2,
     application: &CheckedNodeId,
     application_row: &SelectedEqualityApplicationRow,
-    rows: &'a [SelectedEqualityFactRow],
+    rows: EqualityRows<'a, SelectedEqualityFactRow>,
     at: &CheckedNodeId,
     kind: EqualityWitnessKind,
     predicate: impl Fn(&EqualityFactWitness) -> bool,
@@ -991,7 +1022,7 @@ fn operand_type(
     application: &CheckedNodeId,
     application_row: &SelectedEqualityApplicationRow,
     decision: &super::CheckedEqualityDecision,
-    rows: &[SelectedEqualityFactRow],
+    rows: EqualityRows<'_, SelectedEqualityFactRow>,
     type_id: &CheckedNodeId,
     selection: OperandFactSelection,
     work: &mut NativeJoinBudget,
@@ -1201,7 +1232,8 @@ fn operand_type(
         type_id,
         super::native_join_storage::value_type(value),
     )?;
-    value.checked_copy(work.bounds(), work.storage())
+    value
+        .checked_copy(work.bounds(), work.storage())
         .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))
 }
 
@@ -1210,7 +1242,7 @@ fn operand(
     application: &CheckedNodeId,
     application_row: &SelectedEqualityApplicationRow,
     decision: &super::CheckedEqualityDecision,
-    rows: &[SelectedEqualityFactRow],
+    rows: EqualityRows<'_, SelectedEqualityFactRow>,
     selected: &super::CheckedEqualityOperandDecision,
     position: usize,
     work: &mut NativeJoinBudget,
@@ -1266,8 +1298,11 @@ fn materialization_refusal(
         return error;
     }
     let mut error = read_error(
-        budget, AdmittedEqualityReadErrorCode::Materialization,
-        application, application, 0,
+        budget,
+        AdmittedEqualityReadErrorCode::Materialization,
+        application,
+        application,
+        0,
     );
     error.materialization_code = Some(materialization_code);
     error.materialization_locus = Some(materialization_locus);
@@ -1280,7 +1315,7 @@ fn join_source_unit(
     application: &CheckedNodeId,
     unit_node: &CheckedNodeId,
     expected_id: &UnitId,
-    rows: &[SelectedSourceUnitRow],
+    rows: EqualityRows<'_, SelectedSourceUnitRow>,
     work: &mut NativeJoinBudget,
 ) -> Result<(), AdmittedEqualityReadError> {
     charge_work(work, application, unit_node)?;
@@ -1386,7 +1421,7 @@ fn join_compound_root(
     application: &CheckedNodeId,
     root: &CheckedNodeId,
     key: &NodeKey,
-    source_rows: &[SelectedSourceUnitRow],
+    source_rows: EqualityRows<'_, SelectedSourceUnitRow>,
     work: &mut NativeJoinBudget,
 ) -> Result<(), AdmittedEqualityReadError> {
     charge_work(work, application, root)?;
@@ -1473,7 +1508,7 @@ fn validate_dimension_terms(
     application_row: &SelectedEqualityApplicationRow,
     unit_id: &UnitId,
     operand_position: usize,
-    rows: &[SelectedEqualityFactRow],
+    rows: EqualityRows<'_, SelectedEqualityFactRow>,
     work: &mut NativeJoinBudget,
 ) -> Result<(), AdmittedEqualityReadError> {
     charge_storage(work, application, application, 1)?;
@@ -1609,8 +1644,8 @@ fn quantity_unit(
     application_row: &SelectedEqualityApplicationRow,
     decision: &super::CheckedEqualityDecision,
     unit: &super::CheckedResolvedEqualityUnit,
-    rows: &[SelectedEqualityFactRow],
-    source_rows: &[SelectedSourceUnitRow],
+    rows: EqualityRows<'_, SelectedEqualityFactRow>,
+    source_rows: EqualityRows<'_, SelectedSourceUnitRow>,
     work: &mut NativeJoinBudget,
 ) -> Result<EqualityUnitDescriptor, AdmittedEqualityReadError> {
     let roles = [
@@ -1950,7 +1985,8 @@ fn quantity_unit(
                     (term.exponent.len() as u128).saturating_add(1),
                 )?;
                 if &Integer::parse_canonical(&term.exponent, work.bounds(), work.storage())
-                    .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))? != exponent
+                    .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?
+                    != exponent
                 {
                     return Err(read_error(
                         work,
@@ -1997,7 +2033,7 @@ fn enum_descriptors(
     application_row: &SelectedEqualityApplicationRow,
     decision: &super::CheckedEqualityDecision,
     compared_type: &ValueType,
-    rows: &[SelectedEqualityFactRow],
+    rows: EqualityRows<'_, SelectedEqualityFactRow>,
     work: &mut NativeJoinBudget,
 ) -> Result<
     (
@@ -2126,8 +2162,11 @@ fn enum_descriptors(
         )?;
         let Some(variant) = expected_variants.get(*ordinal).copied() else {
             return Err(read_error(
-                work, AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
-                application, &wire.member, 0,
+                work,
+                AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
+                application,
+                &wire.member,
+                0,
             ));
         };
         charge_work_amount(
@@ -2233,9 +2272,9 @@ impl CheckedPackageV2 {
         self.admitted_equality_metered(
             application,
             occurrence,
-            application_rows,
-            fact_rows,
-            source_unit_rows,
+            EqualityRows::All(application_rows),
+            EqualityRows::All(fact_rows),
+            EqualityRows::All(source_unit_rows),
             budget,
         )
     }
@@ -2245,9 +2284,9 @@ impl CheckedPackageV2 {
         &self,
         application: &CheckedNodeId,
         occurrence: &CheckedOccurrence,
-        application_rows: &[SelectedEqualityApplicationRow],
-        fact_rows: &[SelectedEqualityFactRow],
-        source_unit_rows: &[SelectedSourceUnitRow],
+        application_rows: EqualityRows<'_, SelectedEqualityApplicationRow>,
+        fact_rows: EqualityRows<'_, SelectedEqualityFactRow>,
+        source_unit_rows: EqualityRows<'_, SelectedSourceUnitRow>,
         work: &mut NativeJoinBudget,
     ) -> Result<AdmittedEqualityDecision, AdmittedEqualityReadError> {
         let before = work.begin();
@@ -2587,9 +2626,8 @@ impl CheckedPackageV2 {
             enum_members,
         };
         charge_storage(work, application, application, 1)?;
-        let result = mint_admitted_equality_decision(
-            ReaderSeal, descriptor, work.bounds(), work.storage(),
-        );
+        let result =
+            mint_admitted_equality_decision(ReaderSeal, descriptor, work.bounds(), work.storage());
         let decision = result.map_err(|cause| materialization_refusal(work, application, cause))?;
         work.finish(before);
         Ok(decision)
@@ -2608,20 +2646,37 @@ mod tests {
         let application = super::super::test_support::node_id('a');
         let locus = EqualityMaterializationLocus::EnumMember { row: 1 };
         for stop in [
-            Stop::Cancelled { cause: CancelCause::Deadline },
-            Stop::ValueLimit { limit: LimitKind::TextInputBytes, bound: 4, needed: Needed::Exact(7) },
+            Stop::Cancelled {
+                cause: CancelCause::Deadline,
+            },
+            Stop::ValueLimit {
+                limit: LimitKind::TextInputBytes,
+                bound: 4,
+                needed: Needed::Exact(7),
+            },
             Stop::Physical(PhysicalStop::WorkspaceLimit {
-                class: StorageClass::Workspace, bound: 8, requested: Needed::Exact(9),
+                class: StorageClass::Workspace,
+                bound: 8,
+                requested: Needed::Exact(9),
             }),
             Stop::Physical(PhysicalStop::Allocation { requested_bytes: 9 }),
         ] {
             let mut budget = NativeJoinBudget::new(8, 0);
             assert!(budget.charge(NativeJoinChargeKind::Work, 8));
-            let refused = materialization_refusal(&mut budget, &application,
-                EqualityMaterializationError::Stopped { locus, stop: stop.clone() });
+            let refused = materialization_refusal(
+                &mut budget,
+                &application,
+                EqualityMaterializationError::Stopped {
+                    locus,
+                    stop: stop.clone(),
+                },
+            );
             assert_eq!(refused.code, AdmittedEqualityReadErrorCode::Stopped);
             assert_eq!(refused.stop, Some(stop));
-            assert_eq!(refused.materialization_code, Some(EqualityMaterializationCode::Stopped));
+            assert_eq!(
+                refused.materialization_code,
+                Some(EqualityMaterializationCode::Stopped)
+            );
             assert_eq!(refused.materialization_locus, Some(locus));
             assert_eq!(refused.consumed_work, 8);
             assert_eq!(refused.attempted_work, 0);

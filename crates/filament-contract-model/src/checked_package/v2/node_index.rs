@@ -19,9 +19,9 @@ use crate::checked_package::shared::{
     push_index, push_key, CheckedPackageRefusal, CheckedPackageRefusalCode,
     CheckedPackageRefusalLocation, JsonPointer,
 };
+use filament_canonical::{Document, Items, Members, Node, NodeRef};
 use filament_exact::{Bounds, Needed, NodeRankTable, PhysicalStop, Stop, StorageBudget};
 use ix_trace_rs::implements;
-use filament_canonical::{Document, Items, Members, Node, NodeRef};
 use std::sync::Arc;
 /// Rank every listed checked node and its reachable operands using the kernel.
 /// A table is published only when each distinct reachable identity has a
@@ -33,23 +33,34 @@ pub(in crate::checked_package) fn structural_ranks<'k>(
     storage: &StorageBudget,
 ) -> Result<Option<NodeRankTable<'k, CheckedNodeId>>, ValidationFailure> {
     bounds.poll().map_err(ValidationFailure::Stopped)?;
-    let listed = lists.iter().try_fold(0_usize, |count, list| count.checked_add(list.len()))
-        .ok_or(ValidationFailure::Stopped(Stop::Physical(PhysicalStop::Capacity {
-            requested: Needed::Unrepresentable,
-        })))?;
+    let listed = lists
+        .iter()
+        .try_fold(0_usize, |count, list| count.checked_add(list.len()))
+        .ok_or(ValidationFailure::Stopped(Stop::Physical(
+            PhysicalStop::Capacity {
+                requested: Needed::Unrepresentable,
+            },
+        )))?;
     let table = NodeRankTable::build_bounded(
-        lists.iter().copied().flat_map(|list| list.iter().map(|key| &**key)),
+        lists
+            .iter()
+            .copied()
+            .flat_map(|list| list.iter().map(|key| &**key)),
         listed,
         bounds,
         storage,
-    ).map_err(ValidationFailure::Stopped)?;
+    )
+    .map_err(ValidationFailure::Stopped)?;
     let block = table.len();
-    let _flags_storage = storage.reserve(filament_exact::length_amount(block))
+    let _flags_storage = storage
+        .reserve(filament_exact::length_amount(block))
         .map_err(ValidationFailure::Stopped)?;
     let mut flags: Vec<bool> = Vec::new();
-    flags.try_reserve_exact(block).map_err(|_| ValidationFailure::Stopped(
-        Stop::Physical(PhysicalStop::Allocation { requested_bytes: block })
-    ))?;
+    flags.try_reserve_exact(block).map_err(|_| {
+        ValidationFailure::Stopped(Stop::Physical(PhysicalStop::Allocation {
+            requested_bytes: block,
+        }))
+    })?;
     for _ in 0..block {
         bounds.poll().map_err(ValidationFailure::Stopped)?;
         flags.push(false);
@@ -1632,9 +1643,9 @@ mod tests {
     use crate::checked_package::v2::read_charge::Site;
     use crate::checked_package::v2::structural_order_oracle::StructuralOrder;
     use crate::checked_package::v2::{CheckedNodeId, CheckedNodePathSegment};
+    use filament_canonical::Node;
     use filament_exact::{CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass};
     use ix_trace_rs::trace;
-    use filament_canonical::Node;
     use std::sync::Arc;
 
     fn key(name: &str, operand: Option<&Arc<CheckedNodeId>>, ordinal: u64) -> Arc<CheckedNodeId> {
@@ -1672,8 +1683,13 @@ mod tests {
         let second = chain(3000, 1);
         let other = chain(3000, 2);
         let budget = NativeJoinBudget::unlimited();
-        let ranks = structural_ranks(&[&first, &second, &other], budget.bounds(), budget.storage())
-            .unwrap().expect("every operand is a listed key");
+        let ranks = structural_ranks(
+            &[&first, &second, &other],
+            budget.bounds(),
+            budget.storage(),
+        )
+        .unwrap()
+        .expect("every operand is a listed key");
         for (a, b) in first.iter().zip(&second) {
             assert!(!Arc::ptr_eq(a, b));
             assert_eq!(ranks.rank_index(a), ranks.rank_index(b));
@@ -1693,7 +1709,7 @@ mod tests {
             ranks.rank_index(top).cmp(&ranks.rank_index(rival))
         );
         assert_ne!(ranks.rank_index(top), ranks.rank_index(rival));
-         let copy = CheckedNodeId::clone(&second[10]);
+        let copy = CheckedNodeId::clone(&second[10]);
         assert_eq!(
             ranks.rank_probe_bounded(&copy, budget.bounds(), budget.storage()),
             Ok(ranks.rank_index(&first[10]))
@@ -1703,7 +1719,10 @@ mod tests {
             path: vec![CheckedNodePathSegment::Name("n".into())],
             ordinal: 0,
         };
-        assert_eq!(ranks.rank_probe_bounded(&absent, budget.bounds(), budget.storage()), Ok(None));
+        assert_eq!(
+            ranks.rank_probe_bounded(&absent, budget.bounds(), budget.storage()),
+            Ok(None)
+        );
     }
 
     /// The rank table retains live bytes and releases them with its owner.
@@ -1713,7 +1732,9 @@ mod tests {
         let keys = chain(200, 0);
         let context = NativeJoinBudget::unlimited();
         let owner = StorageBudget::new(StorageClass::Workspace, 1 << 20);
-        let ranks = structural_ranks(&[&keys], context.bounds(), &owner).unwrap().unwrap();
+        let ranks = structural_ranks(&[&keys], context.bounds(), &owner)
+            .unwrap()
+            .unwrap();
         let retained = owner.live();
         assert!(retained > 0);
         drop(ranks);
@@ -1778,7 +1799,8 @@ mod tests {
         let lists: [&[Arc<CheckedNodeId>]; 2] = [&keys, &repeated];
         let budget = NativeJoinBudget::unlimited();
         let ranks = structural_ranks(&lists, budget.bounds(), budget.storage())
-            .unwrap().expect("every operand is listed");
+            .unwrap()
+            .expect("every operand is listed");
         let order = StructuralOrder::build_unmetered(&lists).expect("every operand is listed");
         for key in keys.iter().chain(&repeated) {
             assert_eq!(ranks.rank_index(key), order.rank(key));
@@ -1791,10 +1813,12 @@ mod tests {
     #[trace("TC-472", "FR-038-AC-673")]
     fn an_unlisted_operand_gives_no_structural_ranks() {
         let budget = NativeJoinBudget::unlimited();
-         let keys = chain(6, 0);
+        let keys = chain(6, 0);
         let top = &keys[5..];
         assert!(StructuralOrder::build_unmetered(&[top]).is_none());
-        assert!(structural_ranks(&[top], budget.bounds(), budget.storage()).unwrap().is_none());
+        assert!(structural_ranks(&[top], budget.bounds(), budget.storage())
+            .unwrap()
+            .is_none());
         // Three listed handles of one key leave room for its one operand.
         let pair = chain(2, 0);
         let repeated = [
@@ -1804,8 +1828,14 @@ mod tests {
         ];
         let lists: [&[Arc<CheckedNodeId>]; 1] = [&repeated];
         assert!(StructuralOrder::build_unmetered(&lists).is_none());
-        assert!(structural_ranks(&lists, budget.bounds(), budget.storage()).unwrap().is_none());
-         assert!(structural_ranks(&[&keys], budget.bounds(), budget.storage()).unwrap().is_some());
+        assert!(structural_ranks(&lists, budget.bounds(), budget.storage())
+            .unwrap()
+            .is_none());
+        assert!(
+            structural_ranks(&[&keys], budget.bounds(), budget.storage())
+                .unwrap()
+                .is_some()
+        );
         // The listed check is by value: an unlisted operand equal to a listed
         // key is ranked with it, where the old order, which found operands by
         // address, gave no order. The ranks are still `CheckedNodeId` order.
@@ -1814,7 +1844,9 @@ mod tests {
         let equal = key("a", None, 0);
         let listed = [Arc::clone(&holder), Arc::clone(&holder), Arc::clone(&equal)];
         assert!(StructuralOrder::build_unmetered(&[&listed]).is_none());
-        let ranks = structural_ranks(&[&listed], budget.bounds(), budget.storage()).unwrap().expect("every operand equals a key");
+        let ranks = structural_ranks(&[&listed], budget.bounds(), budget.storage())
+            .unwrap()
+            .expect("every operand equals a key");
         assert_eq!(ranks.rank_index(&unlisted), ranks.rank_index(&equal));
         assert_eq!(
             ranks.rank_index(&equal).cmp(&ranks.rank_index(&holder)),

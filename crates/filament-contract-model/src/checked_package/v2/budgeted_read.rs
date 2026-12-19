@@ -17,8 +17,8 @@ use crate::checked_package::shared::{
     CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
     CheckedPackageRefusalCode, JsonPointer,
 };
-use ix_trace_rs::{implements, trace};
 use filament_canonical::{Document, ReadError, Reservation, ReservationDenied};
+use ix_trace_rs::{implements, trace};
 
 /// Inputs to the test-only strict read against a pre-read catalog result.
 #[cfg(test)]
@@ -232,7 +232,8 @@ impl CheckedPackageV2 {
         }
         if exceeds(bytes.len(), limits.bytes) {
             budget.abort();
-            let outcome = budgeted_outcome(refuse_bytes_exceeded(limits.bytes, bytes.len()), budget);
+            let outcome =
+                budgeted_outcome(refuse_bytes_exceeded(limits.bytes, bytes.len()), budget);
             return Self::finish_storage(outcome, budget);
         }
         let catalog = match super::operation_catalog::read_catalog_budgeted(budget) {
@@ -262,7 +263,10 @@ impl CheckedPackageV2 {
         Self::finish_storage(outcome, budget)
     }
 
-    fn finish_storage(outcome: CheckedPackageV2BudgetedReadResult, budget: &mut NativeJoinBudget) -> CheckedPackageV2BudgetedReadResult {
+    fn finish_storage(
+        outcome: CheckedPackageV2BudgetedReadResult,
+        budget: &mut NativeJoinBudget,
+    ) -> CheckedPackageV2BudgetedReadResult {
         let outcome = if let Some(stop) = budget.read_stop() {
             CheckedPackageV2BudgetedReadResult::Stopped(stop.clone())
         } else {
@@ -670,7 +674,10 @@ impl Reservation for ReadStorageReservation<'_> {
         }
     }
 
-    fn request(&mut self, request: filament_canonical::ReservationRequest) -> Result<(), ReservationDenied> {
+    fn request(
+        &mut self,
+        request: filament_canonical::ReservationRequest,
+    ) -> Result<(), ReservationDenied> {
         match request {
             filament_canonical::ReservationRequest::Capacity { bytes } => self.reserve(bytes),
             _ if self.0.poll_read() => Ok(()),
@@ -871,7 +878,10 @@ impl Reservation for RecordingReservation<'_> {
         Ok(())
     }
 
-    fn request(&mut self, request: filament_canonical::ReservationRequest) -> Result<(), ReservationDenied> {
+    fn request(
+        &mut self,
+        request: filament_canonical::ReservationRequest,
+    ) -> Result<(), ReservationDenied> {
         match request {
             filament_canonical::ReservationRequest::Capacity { bytes } => self.reserve(bytes),
             other => ReadStorageReservation(&mut *self.budget).request(other),
@@ -992,7 +1002,8 @@ pub(in crate::checked_package) fn read_envelope(
     at_stage(budget, PackageReadStage::Envelope, "package_bytes");
     let before = budget.read_allocation_mark();
     let mut reservation = RecordingReservation::new(budget);
-    let read = filament_canonical::read_exact_with_reservation(bytes, limits.bytes, &mut reservation);
+    let read =
+        filament_canonical::read_exact_with_reservation(bytes, limits.bytes, &mut reservation);
     let admitted = reservation.last_admitted;
     let document = match read {
         Ok(document) => document,

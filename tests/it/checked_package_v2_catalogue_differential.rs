@@ -400,6 +400,37 @@ fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
         filament_contract_model::CheckedPackageDispatchResult::AdmittedV2(_)
     ));
 
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let owner =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28);
+    let mut owner_budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX)
+        .with_execution(&bounds, &owner);
+    let admitted = CheckedPackageV2::read_with_budget(&bytes, limits, &evidence, &mut owner_budget);
+    let filament_contract_model::CheckedPackageV2BudgetedReadResult::Admitted(package) = admitted
+    else {
+        panic!("bounded admission failed: {admitted:?}");
+    };
+    let retained = owner.live();
+    assert!(retained > 0);
+    let clone = package.clone();
+    drop(package);
+    assert_eq!(owner.live(), retained);
+    drop(clone);
+    assert_eq!(owner.live(), 0);
+
+    bounds
+        .cancel()
+        .cancel(filament_exact::CancelCause::Deadline);
+    assert_eq!(
+        CheckedPackageV2::read_with_budget(&bytes, limits, &evidence, &mut owner_budget),
+        filament_contract_model::CheckedPackageV2BudgetedReadResult::Stopped(
+            filament_exact::Stop::Cancelled {
+                cause: filament_exact::CancelCause::Deadline
+            },
+        ),
+    );
+    assert_eq!(owner.live(), 0);
+
     let ceiling = json!({
         "authority": "agent-ix",
         "identity": "filament.value.integer-division.ceiling/v1",
@@ -524,13 +555,11 @@ fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
         filament_contract_model::CheckedPackageBudgetedDispatchResult::BudgetIncomplete(_)
             | filament_contract_model::CheckedPackageBudgetedDispatchResult::Exhausted(_)
     ));
-    let required_storage = catalog_budget.read_storage_consumed();
-    assert!(
-        required_storage > 0,
-        "the catalog fallback reserves read storage"
-    );
+    // A storage stop is direct. Cumulative request bytes do not measure
+    // the live storage requirement of either read, since the first read's
+    // scratch is dropped before the structural retry begins.
     let mut short_storage = filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX)
-        .with_read_storage_limit(required_storage - 1);
+        .with_read_storage_limit(0);
     assert!(matches!(
         filament_contract_model::read_checked_package_with_catalog_and_budget(
             &lock_only_bytes,
@@ -539,8 +568,12 @@ fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
             &catalog,
             &mut short_storage,
         ),
-        filament_contract_model::CheckedPackageBudgetedDispatchResult::BudgetIncomplete(_)
-            | filament_contract_model::CheckedPackageBudgetedDispatchResult::Exhausted(_)
+        filament_contract_model::CheckedPackageBudgetedDispatchResult::Stopped(
+            filament_exact::Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit {
+                bound: 0,
+                ..
+            })
+        )
     ));
 
     let mut wrong_role = wire;

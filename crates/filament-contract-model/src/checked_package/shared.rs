@@ -3313,9 +3313,12 @@ mod structural_rank_order_tests {
             let keys = corpus(seed);
             let budget = crate::NativeJoinBudget::unlimited();
             let table = NodeRankTable::build_bounded(
-                keys.iter().map(|key| &**key), keys.len(), budget.bounds(), budget.storage(),
+                keys.iter().map(|key| &**key),
+                keys.len(),
+                budget.bounds(),
+                budget.storage(),
             )
-                .expect("the table builds");
+            .expect("the table builds");
             let ranks: Vec<usize> = keys
                 .iter()
                 .map(|key| table.rank_index(key).expect("a listed key is ranked"))

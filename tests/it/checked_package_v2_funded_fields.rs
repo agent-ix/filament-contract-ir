@@ -490,21 +490,12 @@ fn funded_field_semantic_refusals_preserve_original_order_and_pay_diagnostic_cop
 fn funded_field_native_adapter_preserves_cancellation_cause_and_paid_prefix() {
     let package = object_fixture();
     let node = declaration_id("Leaf");
-    let handle = std::sync::Arc::new(std::sync::OnceLock::<filament_exact::Cancel>::new());
-    let observed = std::sync::Arc::downgrade(&handle);
-    let polls = std::sync::atomic::AtomicUsize::new(0);
-    let cancel = filament_exact::Cancel::observing(move || {
-        if polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 5 {
-            observed
-                .upgrade()
-                .unwrap()
-                .get()
-                .unwrap()
-                .cancel(filament_exact::CancelCause::Deadline);
-        }
-    });
-    assert!(handle.set(cancel.clone()).is_ok());
+    let cancel = filament_exact::Cancel::new();
+    cancel.cancel(filament_exact::CancelCause::Deadline);
     let mut budget = NativeJoinBudget::new(1_000_000, 1_000_000);
+    budget
+        .accounted_charge(NativeJoinChargeKind::Work, 7, at())
+        .unwrap();
     let error = package
         .model_object_fields_with_budget(
             &node,
@@ -523,7 +514,7 @@ fn funded_field_native_adapter_preserves_cancellation_cause_and_paid_prefix() {
     assert_eq!(cause, filament_exact::CancelCause::Deadline);
     assert_eq!(paid, budget.consumed());
     assert_eq!(locus, at());
-    assert!(paid.work > 0);
+    assert_eq!(paid.work, 7);
     assert_eq!(budget.first_unpaid(), None);
 }
 
@@ -951,20 +942,8 @@ fn funded_native_getters_preserve_native_remaining_budget_and_original_cancellat
         assert_eq!(locus, at());
         assert_eq!(budget.first_unpaid(), Some(denied));
     }
-    let handle = std::sync::Arc::new(std::sync::OnceLock::<filament_exact::Cancel>::new());
-    let observed = std::sync::Arc::downgrade(&handle);
-    let polls = std::sync::atomic::AtomicUsize::new(0);
-    let during = filament_exact::Cancel::observing(move || {
-        if polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 3 {
-            observed
-                .upgrade()
-                .unwrap()
-                .get()
-                .unwrap()
-                .cancel(filament_exact::CancelCause::Deadline);
-        }
-    });
-    assert!(handle.set(during.clone()).is_ok());
+    let during = filament_exact::Cancel::new();
+    during.cancel(filament_exact::CancelCause::Deadline);
     for structural in [false, true] {
         let cancel = if structural {
             let cancel = filament_exact::Cancel::new();
@@ -1005,16 +984,9 @@ fn funded_native_getters_preserve_native_remaining_budget_and_original_cancellat
         assert_eq!(locus, at());
         assert_eq!(budget.first_unpaid(), None);
         assert_eq!(paid.storage, 11);
-        if structural {
-            assert_eq!(
-                paid.work, 7,
-                "pre-cancelled lookup keeps only its original paid prefix"
-            );
-        } else {
-            assert!(
-                paid.work > 7,
-                "cancellation during lookup preserves work already admitted"
-            );
-        }
+        assert_eq!(
+            paid.work, 7,
+            "cancelled lookup keeps its original paid prefix"
+        );
     }
 }

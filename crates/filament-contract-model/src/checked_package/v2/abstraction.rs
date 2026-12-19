@@ -223,7 +223,8 @@ pub(super) fn scan_body<'a, V: TermSource<'a>>(
     }
     let Ids { sink, site, .. } = ids;
     let cell = super::read_charge::SinkCell::new(sink);
-    scan_members(body, at, &mut cell.reservation(site))
+    let mut reservation = cell.reservation(site);
+    scan_members(body, at, &mut reservation)
 }
 
 /// The small marker propagated after the parser recorded its first fault.

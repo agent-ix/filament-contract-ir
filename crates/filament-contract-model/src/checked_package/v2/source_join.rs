@@ -10,18 +10,18 @@
 use filament_exact::{Integer, Rational, SemanticStop, Stop, StorageLease};
 use ix_trace_rs::implements;
 
-use super::SelectedSourceEnumRow;
 use super::model_members::{DecimalBounds, IntegerBounds, RationalBounds};
 use super::native_join_budget::{
     NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
 };
 use super::probabilistic_join::{
-    Bounded, ExactParse, NotMember, bound, bounded_not_member, members, target, text,
+    bound, bounded_not_member, members, target, text, Bounded, ExactParse, NotMember,
 };
 use super::source_object::{
-    SelectedSourceObjectError, SelectedSourceObjectErrorCode, SelectedSourceObjectMember,
-    SelectedSourceObjectRow, SelectedSourceObjects, is_source_declared_object_type,
+    is_source_declared_object_type, SelectedSourceObjectError, SelectedSourceObjectErrorCode,
+    SelectedSourceObjectMember, SelectedSourceObjectRow, SelectedSourceObjects,
 };
+use super::SelectedSourceEnumRow;
 use super::{
     BoundedDomainForm, CheckedNodeId, CheckedNodeKind, CheckedPackageV2, CheckedTerm, LiteralKind,
     ProbabilisticForm, ScalarTypeForm, ValueForm,
@@ -107,18 +107,38 @@ impl ExactParse for Parser<'_> {
         if denominator <= Integer::one() {
             return Ok(None);
         }
-        let reduced = Rational::from_parts(&numerator, &denominator, self.budget.bounds(), self.budget.storage())?;
-        Ok((reduced.numerator() == &numerator && reduced.denominator() == &denominator)
-            .then_some((numerator, denominator)))
+        let reduced = Rational::from_parts(
+            &numerator,
+            &denominator,
+            self.budget.bounds(),
+            self.budget.storage(),
+        )?;
+        Ok(
+            (reduced.numerator() == &numerator && reduced.denominator() == &denominator)
+                .then_some((numerator, denominator)),
+        )
     }
 
     fn charge_copy(&mut self, bytes: usize) -> Result<StorageLease, Stop> {
         self.budget.bounds().poll()?;
-        self.budget.storage().reserve(filament_exact::length_amount(bytes))
+        self.budget
+            .storage()
+            .reserve(filament_exact::length_amount(bytes))
     }
 
-    fn decimal_member(&mut self, kind: &DecimalBounds, coefficient: &Integer, scale: u32) -> Result<bool, Stop> {
-        super::probabilistic_join::decimal_is_member(kind, coefficient, scale, self.budget.bounds(), self.budget.storage())
+    fn decimal_member(
+        &mut self,
+        kind: &DecimalBounds,
+        coefficient: &Integer,
+        scale: u32,
+    ) -> Result<bool, Stop> {
+        super::probabilistic_join::decimal_is_member(
+            kind,
+            coefficient,
+            scale,
+            self.budget.bounds(),
+            self.budget.storage(),
+        )
     }
 }
 
@@ -461,8 +481,8 @@ impl<'p> Join<'p, '_> {
             let mut parser = Parser {
                 budget: &mut *self.budget,
             };
-            let refused = bounded_not_member(&mut parser, slot.rule, value)
-                .map_err(|stop| Failure {
+            let refused =
+                bounded_not_member(&mut parser, slot.rule, value).map_err(|stop| Failure {
                     code: SelectedSourceObjectErrorCode::Stopped,
                     locus: Self::location(&value_at),
                     stop: Some(stop),

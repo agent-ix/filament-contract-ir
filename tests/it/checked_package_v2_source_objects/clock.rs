@@ -66,8 +66,12 @@ fn record_row(package: &Value) -> SelectedSourceRecordRow {
         source_authority: "agent-ix".into(),
         source_identity: I.into(),
         qualified_declaration: vec!["W".into()],
-        record_key: filament_contract_model::exact_fixture::node_key("fsl-record", vec![PathSegment::Text("W".into())], 0)
-            .expect("key"),
+        record_key: filament_contract_model::exact_fixture::node_key(
+            "fsl-record",
+            vec![PathSegment::Text("W".into())],
+            0,
+        )
+        .expect("key"),
         members: vec![SelectedSourceRecordMemberRow {
             original_member_identity: "c".into(),
             admitted_name: "c".into(),
@@ -532,7 +536,12 @@ fn tuple_union_object(package: &Value, name: &str) -> SelectedSourceObjectRow {
 }
 
 fn key(name: &str) -> NodeKey {
-    filament_contract_model::exact_fixture::node_key("fsl-clock", vec![PathSegment::Text(name.into())], 0).expect("key")
+    filament_contract_model::exact_fixture::node_key(
+        "fsl-clock",
+        vec![PathSegment::Text(name.into())],
+        0,
+    )
+    .expect("key")
 }
 
 fn clock_position(ordinal: u64, member_type: &str) -> SelectedTuplePositionRow {
@@ -582,7 +591,8 @@ fn tuple_union_rows(package: &Value) -> Rows {
     };
     let settled = key("u-settled");
     let mut armed = SelectedUnionMemberRow::new(
-        filament_contract_model::exact_fixture::union_member(settled.clone(), "armed").expect("member"),
+        filament_contract_model::exact_fixture::union_member(settled.clone(), "armed")
+            .expect("member"),
         vec![],
         vec![],
     );
@@ -593,7 +603,8 @@ fn tuple_union_rows(package: &Value) -> Rows {
         collections: vec![],
     }];
     let idle = SelectedUnionMemberRow::new(
-        filament_contract_model::exact_fixture::union_member(settled.clone(), "idle").expect("member"),
+        filament_contract_model::exact_fixture::union_member(settled.clone(), "idle")
+            .expect("member"),
         vec![],
         vec![],
     );
@@ -1152,7 +1163,7 @@ fn product_rows(package: &Value, first: &str, data: CheckedNodeId) -> Rows {
     let mut rows = tuple_union_rows(package);
     let armed = &mut rows.unions[0].members[0];
     armed.payload_nodes = vec![data];
-    armed.payload = vec![ValueType::Integer];
+    armed.payload = vec![ValueType::Integer].into();
     armed.clock_payload[0].member_type = first.into();
     if first != CLOCK {
         armed.clock_payload[0].collections = vec![layer("sequence", "0", "2")];
@@ -1621,7 +1632,7 @@ fn a_slot_straight_after_a_payload_product_is_refused() {
     let mut rows = tuple_union_rows(&package);
     let armed = &mut rows.unions[0].members[0];
     armed.payload_nodes = vec![node_id_of(&package, "integer_range")];
-    armed.payload = vec![ValueType::Integer];
+    armed.payload = vec![ValueType::Integer].into();
     refuses_at_row("a slot after a product", &forged, &rows, u, 1);
     // One position is a collection: the same place joins.
     let mut single = tuple_union_rows(&package);
@@ -1640,6 +1651,6 @@ fn a_single_union_position_that_cannot_hold_a_clock_is_refused() {
     let armed = &mut rows.unions[0].members[0];
     armed.clock_payload.clear();
     armed.payload_nodes = vec![node_id_of(&package, "integer_range")];
-    armed.payload = vec![ValueType::Integer];
+    armed.payload = vec![ValueType::Integer].into();
     refuses_at_row("a range as the only position", &package, &rows, u, 1);
 }

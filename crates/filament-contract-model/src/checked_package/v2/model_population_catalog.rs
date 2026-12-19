@@ -78,7 +78,10 @@ pub enum CheckedModelPopulationCatalogError<'a> {
 impl fmt::Display for CheckedModelPopulationCatalogError<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Stopped(stop) => write!(formatter, "selected-model population catalog stopped: {stop:?}"),
+            Self::Stopped(stop) => write!(
+                formatter,
+                "selected-model population catalog stopped: {stop:?}"
+            ),
             Self::Limit { kind, locus, .. } => write!(
                 formatter,
                 "selected-model population catalog {kind:?} limit at {}",
@@ -216,7 +219,11 @@ struct CatalogBudget {
 }
 
 impl CatalogBudget {
-    fn new(limits: CheckedModelPopulationCatalogLimits, bounds: &filament_exact::Bounds, storage: &filament_exact::StorageBudget) -> Self {
+    fn new(
+        limits: CheckedModelPopulationCatalogLimits,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Self {
         Self {
             limits,
             work: 0,
@@ -238,7 +245,9 @@ impl CatalogBudget {
         amount: u64,
         locus: CheckedModelPopulationCatalogLocus<'a>,
     ) -> Result<(), CheckedModelPopulationCatalogError<'a>> {
-        self.bounds.poll().map_err(CheckedModelPopulationCatalogError::Stopped)?;
+        self.bounds
+            .poll()
+            .map_err(CheckedModelPopulationCatalogError::Stopped)?;
         self.work = self.work.saturating_add(amount);
         if self.work > self.limits.work {
             return Err(CheckedModelPopulationCatalogError::Limit {
@@ -294,10 +303,17 @@ fn normalized_member<'a>(
                 return Err(CheckedModelPopulationCatalogError::UnresolvedMember { locus, reason });
             }
             let bytes = model.identity.len().saturating_add(current.len());
-            let _scratch = budget.storage.reserve(filament_exact::length_amount(bytes))
+            let _scratch = budget
+                .storage
+                .reserve(filament_exact::length_amount(bytes))
                 .map_err(CheckedModelPopulationCatalogError::Stopped)?;
-            let original = OriginalDeclarationKey::construct(model.identity.to_string(), current.to_owned(), &budget.bounds, &budget.storage)
-                .map_err(CheckedModelPopulationCatalogError::Stopped)?;
+            let original = OriginalDeclarationKey::construct(
+                model.identity.to_string(),
+                current.to_owned(),
+                &budget.bounds,
+                &budget.storage,
+            )
+            .map_err(CheckedModelPopulationCatalogError::Stopped)?;
             return EffectiveId::construct(None, original, &budget.bounds, &budget.storage)
                 .map_err(CheckedModelPopulationCatalogError::Stopped);
         };

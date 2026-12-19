@@ -221,13 +221,14 @@ fn population_catalog_defensively_refuses_a_retained_unresolved_member() {
     model
         .population_members
         .insert_unmetered("ix://acme/orders/population/Unresolved".into(), unresolved);
-    let result =
-        fixture
-            .package
-            .selected_model_population_catalog(CheckedModelPopulationCatalogLimits {
-                work: 1_000_000,
-                entries: 100,
-            });
+    let result = fixture.package.selected_model_population_catalog(
+        CheckedModelPopulationCatalogLimits {
+            work: 1_000_000,
+            entries: 100,
+        },
+        &crate::exact_fixture::bounds(),
+        &crate::exact_fixture::storage(),
+    );
     assert!(matches!(
         result,
         Err(CheckedModelPopulationCatalogError::UnresolvedMember {
@@ -359,7 +360,8 @@ fn distinct_selected_objects_cannot_claim_one_exact_identity() {
         .models
         .selected_declaration(&first_node)
         .expect("first");
-    let first_exact = crate::exact_fixture::effective(None, crate::exact_fixture::original(document, &first));
+    let first_exact =
+        crate::exact_fixture::effective(None, crate::exact_fixture::original(document, &first));
     let first_row = Row::new(
         first_node,
         document,
@@ -384,7 +386,8 @@ fn distinct_selected_objects_cannot_claim_one_exact_identity() {
     assert_eq!(refusal.code, Code::ConflictingIdentityWitness);
     assert_eq!(refusal.at.as_deref(), Some(&second_node));
 
-    let second_exact = crate::exact_fixture::effective(None, crate::exact_fixture::original(document, &second));
+    let second_exact =
+        crate::exact_fixture::effective(None, crate::exact_fixture::original(document, &second));
     let distinct = Row::new(
         second_node,
         document,
@@ -428,7 +431,8 @@ fn exact_reference_uses_the_selected_object_row() {
         .models
         .selected_declaration(&object)
         .expect("selected object");
-    let effective = crate::exact_fixture::effective(None, crate::exact_fixture::original(document, original));
+    let effective =
+        crate::exact_fixture::effective(None, crate::exact_fixture::original(document, original));
     let row = Row::new(
         object.clone(),
         document,
@@ -534,8 +538,9 @@ fn exact_field_rows_require_selected_record_and_original_field() {
         .selected_declaration(&record_node)
         .expect("record");
     assert_eq!(retained_original, original);
-    let key = crate::exact_fixture::node_key("checked", vec![PathSegment::Text("Receipt".into())], 0)
-        .expect("Exact record key");
+    let key =
+        crate::exact_fixture::node_key("checked", vec![PathSegment::Text("Receipt".into())], 0)
+            .expect("Exact record key");
     let declaration = Row::new(
         record_node.clone(),
         document,
@@ -543,7 +548,8 @@ fn exact_field_rows_require_selected_record_and_original_field() {
         original.as_str(),
         SelectedExactIdentity::Record(key.clone()),
     );
-    let member = crate::exact_fixture::member(MemberOwner::Node(key), "total").expect("field identity");
+    let member =
+        crate::exact_fixture::member(MemberOwner::Node(key), "total").expect("field identity");
     let field = FieldRow::new(
         record_node,
         document,
@@ -1462,17 +1468,17 @@ fn build_fixture(document: &Value, declared: &[(&str, DeclarationForm)]) -> Fixt
         package: CheckedPackageV2 {
             use_location_roots: None,
             correlation: Default::default(),
-            protocol_requirement_joins: Vec::new(),
-            schedulability_claim_index: Vec::new(),
-            monitor_plan_index: Vec::new(),
+            protocol_requirement_joins: crate::checked_package::v2::retained_vector(Vec::new()),
+            schedulability_claim_index: crate::checked_package::v2::retained_vector(Vec::new()),
+            monitor_plan_index: crate::checked_package::v2::retained_vector(Vec::new()),
             terminal_rows: std::sync::Arc::new(Vec::new()),
             probabilistic_claims: std::sync::Arc::new(Vec::new()),
-            timed_model_roots: Vec::new(),
+            timed_model_roots: crate::checked_package::v2::retained_vector(Vec::new()),
             node_index: std::sync::Arc::new(super::super::retained_node_index(&wire)),
-            structural_keys: Vec::new(),
+            structural_keys: crate::checked_package::v2::retained_vector(Vec::new()),
             slot_view: Default::default(),
             source_index: std::sync::Arc::new(super::super::retained_source_index(&wire)),
-            lowering_facts: Vec::new(),
+            lowering_facts: crate::checked_package::v2::retained_vector(Vec::new()),
             wire: std::sync::Arc::new(wire),
             kinds: std::sync::Arc::new(kinds),
             bytes: BYTES,

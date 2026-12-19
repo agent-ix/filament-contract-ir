@@ -402,16 +402,27 @@ fn source_map_row_joins_a_scalar_key_only_with_its_own_exact_key() {
             &SelectedExactIdentities::empty(),
             &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX),
         );
-        let element = value.expect("projects").value_type().clone();
+        let element = filament_contract_model::exact_fixture::copy_value(
+            value.expect("projects").value_type(),
+        );
         let filament_exact::ValueType::Map(map) = &element else {
             panic!("exact Map type");
         };
         let row = filament_contract_model::SelectedSourceCollectionRow {
             value_type: filament_contract_model::exact_fixture::map(
-                filament_exact::MapType::new(key.clone(), map.values().clone(), None)
-                    .expect("a scalar key is a leaf"),
-            ).into(),
-            ..source_map_row(&package, &id, map.values().clone())
+                filament_exact::MapType::new(
+                    filament_contract_model::exact_fixture::copy_value(&key),
+                    filament_contract_model::exact_fixture::copy_value(map.values()),
+                    None,
+                )
+                .expect("a scalar key is a leaf"),
+            )
+            .into(),
+            ..source_map_row(
+                &package,
+                &id,
+                filament_contract_model::exact_fixture::copy_value(map.values()),
+            )
         };
         let mut budget = filament_contract_model::NativeJoinBudget::new(1_000_000, 1_000_000);
         let joined = SelectedExactIdentities::empty()
@@ -420,7 +431,7 @@ fn source_map_row_joins_a_scalar_key_only_with_its_own_exact_key() {
         let projected = package
             .project_exact_type(&id, &joined, &mut budget)
             .expect("joined map projects");
-        assert_eq!(projected.value_type(), &row.value_type, "{form}");
+        assert_eq!(projected.value_type(), row.value_type.as_ref(), "{form}");
         // A row whose Exact key is another scalar type does not join.
         let other = if key == filament_exact::ValueType::Integer {
             filament_exact::ValueType::Boolean
@@ -429,8 +440,14 @@ fn source_map_row_joins_a_scalar_key_only_with_its_own_exact_key() {
         };
         let wrong = filament_contract_model::SelectedSourceCollectionRow {
             value_type: filament_contract_model::exact_fixture::map(
-                filament_exact::MapType::new(other, map.values().clone(), None).expect("a leaf"),
-            ).into(),
+                filament_exact::MapType::new(
+                    other,
+                    filament_contract_model::exact_fixture::copy_value(map.values()),
+                    None,
+                )
+                .expect("a leaf"),
+            )
+            .into(),
             ..row
         };
         let refusal = SelectedExactIdentities::empty()
@@ -501,7 +518,8 @@ fn source_map_row(
         value_type: filament_contract_model::exact_fixture::map(
             filament_exact::MapType::new(filament_exact::ValueType::String, value, None)
                 .expect("a string map key is a leaf"),
-        ).into(),
+        )
+        .into(),
     }
 }
 
@@ -517,7 +535,7 @@ fn source_map_row_joins_and_projects_its_complete_value() {
     let projected = package
         .project_exact_type(&row.structural_node, &joined, &mut budget)
         .expect("joined map projects");
-    assert_eq!(projected.value_type(), &row.value_type);
+    assert_eq!(projected.value_type(), row.value_type.as_ref());
     assert_eq!(joined.source_collection_rows().next(), Some(&row));
 }
 
@@ -548,7 +566,8 @@ fn source_map_rows_preserve_key_and_non_collection_refusals() {
                     Some(filament_exact::CardinalityBound::new(0, 3).expect("bound")),
                 )
                 .expect("a string map key is a leaf"),
-            ).into(),
+            )
+            .into(),
             ..original.clone()
         },
     ] {
@@ -734,17 +753,22 @@ fn nested_and_bounded_source_maps_preserve_all_value_rows_and_bounds() {
         .unwrap()
     };
     let inner = source_map_row(&package, &id(inner_position), ValueType::Integer);
-    let outer = source_map_row(&package, &id(outer_position), inner.value_type.clone());
+    let outer = source_map_row(
+        &package,
+        &id(outer_position),
+        filament_contract_model::exact_fixture::copy_value(&inner.value_type),
+    );
     let bounded = SelectedSourceCollectionRow {
         structural_node: id(bounded_position),
         value_type: filament_contract_model::exact_fixture::map(
             MapType::new(
                 ValueType::String,
-                inner.value_type.clone(),
+                filament_contract_model::exact_fixture::copy_value(&inner.value_type),
                 Some(CardinalityBound::new(1, 3).unwrap()),
             )
             .expect("a string map key is a leaf"),
-        ).into(),
+        )
+        .into(),
         ..outer.clone()
     };
     let mut budget = NativeJoinBudget::new(1_000_000, 1_000_000);
@@ -862,7 +886,7 @@ fn nested_and_bounded_source_maps_preserve_all_value_rows_and_bounds() {
         let projection = package
             .project_exact_type(&row.structural_node, &joined, &mut budget)
             .expect("nested map projection");
-        assert_eq!(projection.value_type(), &row.value_type);
+        assert_eq!(projection.value_type(), row.value_type.as_ref());
         assert_eq!(projection.type_node(), &row.base_node);
     }
     let missing_inner = SelectedExactIdentities::empty()
@@ -1007,11 +1031,22 @@ fn cold_integer_map_rows_inspect_and_compare_before_only_admitted_allocations() 
         wire["semantic_graph"]["nodes"][map_position]["node_id"].clone(),
     )
     .unwrap();
-    let low: Integer = lower.parse().unwrap();
-    let high: Integer = upper.parse().unwrap();
-    let interval =
-        filament_contract_model::exact_fixture::interval(low.try_clone().unwrap(), high.try_clone().unwrap()).unwrap();
-    let row = || source_map_row(&package, &id, ValueType::Int(interval.clone()));
+    let low = filament_contract_model::exact_fixture::integer(lower);
+    let high = filament_contract_model::exact_fixture::integer(upper);
+    let interval = filament_contract_model::exact_fixture::interval(
+        filament_contract_model::exact_fixture::copy_integer(&low),
+        filament_contract_model::exact_fixture::copy_integer(&high),
+    )
+    .unwrap();
+    let row = || {
+        source_map_row(
+            &package,
+            &id,
+            ValueType::Int(filament_contract_model::exact_fixture::copy_interval(
+                &interval,
+            )),
+        )
+    };
     let initial = SelectedExactIdentities::empty();
     let mut ample = NativeJoinBudget::new(1_000_000, 1_000_000);
     let joined = initial
@@ -1024,8 +1059,14 @@ fn cold_integer_map_rows_inspect_and_compare_before_only_admitted_allocations() 
     assert_eq!(
         projection.value_type(),
         &filament_contract_model::exact_fixture::map(
-            MapType::new(ValueType::String, ValueType::Int(interval.clone()), None)
-                .expect("a string map key is a leaf")
+            MapType::new(
+                ValueType::String,
+                ValueType::Int(filament_contract_model::exact_fixture::copy_interval(
+                    &interval
+                )),
+                None
+            )
+            .expect("a string map key is a leaf")
         )
     );
     let boundary = (0..join_storage)
@@ -1054,8 +1095,8 @@ fn cold_integer_map_rows_inspect_and_compare_before_only_admitted_allocations() 
             );
         } else {
             let ordinary_interval = filament_contract_model::exact_fixture::interval(
-                lower.parse::<Integer>().unwrap(),
-                upper.parse::<Integer>().unwrap(),
+                filament_contract_model::exact_fixture::integer(lower),
+                filament_contract_model::exact_fixture::integer(upper),
             )
             .unwrap();
             let ordinary_row = source_map_row(&package, &id, ValueType::Int(ordinary_interval));
@@ -1315,16 +1356,19 @@ fn unsupported_nested_bounded_quantities_refuse_without_comparing_cold_payloads(
     );
     let leaf = |cold: bool| {
         let quantity = |decimal: &str| {
-            let parsed: Integer = decimal.parse().unwrap();
+            let parsed = filament_contract_model::exact_fixture::integer(decimal);
             let magnitude = if cold {
-                parsed.try_clone().unwrap()
+                filament_contract_model::exact_fixture::copy_integer(&parsed)
             } else {
                 parsed
             };
-            Quantity::new(filament_contract_model::exact_fixture::rational_integer(magnitude), unit.clone())
+            Quantity::new(
+                filament_contract_model::exact_fixture::rational_integer(magnitude),
+                unit.clone(),
+            )
         };
         filament_contract_model::exact_fixture::bounded_quantity(
-            BoundedQuantityType::new(
+            filament_contract_model::exact_fixture::quantity_bounds(
                 unit.clone(),
                 Some(quantity("170141183460469231731687303715884105728")),
                 Some(quantity("680564733841876926926749214863536422913")),
@@ -1341,7 +1385,7 @@ fn unsupported_nested_bounded_quantities_refuse_without_comparing_cold_payloads(
             panic!("bounded payloads")
         };
         assert!(
-            !std::sync::Arc::ptr_eq(left, right),
+            !std::ptr::eq(&**left, &**right),
             "the equality operands must be independently owned"
         );
         assert!(
@@ -1534,15 +1578,23 @@ fn unsupported_nested_compound_quantities_refuse_without_comparing_cold_exponent
         ExactTypeProjectionErrorCode::UnsupportedExactType
     );
     assert_eq!(native.at.as_deref(), Some(&compound));
-    let root = filament_contract_model::exact_fixture::node_key(package.name(), vec![PathSegment::Text("Metre".into())], 0).unwrap();
+    let root = filament_contract_model::exact_fixture::node_key(
+        package.name(),
+        vec![PathSegment::Text("Metre".into())],
+        0,
+    )
+    .unwrap();
     let leaf = |cold: bool| {
-        let parsed: Integer = exponent.parse().unwrap();
+        let parsed = filament_contract_model::exact_fixture::integer(exponent);
         let exponent = if cold {
-            parsed.try_clone().unwrap()
+            filament_contract_model::exact_fixture::copy_integer(&parsed)
         } else {
             parsed
         };
-        ValueType::Quantity(filament_contract_model::exact_fixture::compound(vec![(root.clone(), exponent)]))
+        ValueType::Quantity(filament_contract_model::exact_fixture::compound(vec![(
+            root.clone(),
+            exponent,
+        )]))
     };
     let acquire = |cold: bool| {
         let left = leaf(cold);
@@ -1646,7 +1698,7 @@ fn unsupported_nested_compound_quantities_refuse_without_comparing_cold_exponent
     let key = malformed.unit_id.declared_key().unwrap().clone();
     malformed.unit_id = filament_contract_model::exact_fixture::compound(vec![(
         key,
-        exponent.parse::<Integer>().unwrap().try_clone().unwrap(),
+        filament_contract_model::exact_fixture::integer(exponent),
     )]);
     let mut budget = NativeJoinBudget::new(1_000_000, 1_000_000);
     let error = fixture

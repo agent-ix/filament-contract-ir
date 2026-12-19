@@ -571,6 +571,10 @@ impl ReadStorage for Storage<'_, '_, '_> {
         }
     }
 
+    fn release(&mut self, bytes: u64) {
+        ReadStorage::release(&mut **self.shared.meter.borrow_mut(), bytes);
+    }
+
     #[implements("FR-038-AC-506")]
     fn charge_work(
         &mut self,

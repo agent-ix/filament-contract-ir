@@ -3,13 +3,13 @@
 //! the FSL stage; a caller-created row alone grants no producer authority.
 
 use super::super::{
-    CheckedDeclaration, CheckedNodeId, CheckedNodeOwner,
-    CheckedNodePathSegment, CheckedPackageV2, CheckedSemanticNodeV2, CheckedTerm, NativeJoinBudget,
-    NativeJoinCharge, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
+    CheckedDeclaration, CheckedNodeId, CheckedNodeOwner, CheckedNodePathSegment, CheckedPackageV2,
+    CheckedSemanticNodeV2, CheckedTerm, NativeJoinBudget, NativeJoinCharge, NativeJoinChargeKind,
+    NativeJoinLocus, NativeJoinLocusSource,
 };
 use super::{CheckedRational, DimensionTerm, NominalBodyKind};
-use filament_exact::{NodeKey, UnitId};
-use std::collections::BTreeSet;
+use super::native_join_storage::{check_text_bytes, LeasedVec};
+use filament_exact::{NodeKey, Stop, UnitId};
 
 /// A producer-issued identity with its closed nominal form.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -65,6 +65,8 @@ pub enum NominalReadCode {
     UnresolvedConversion,
     /// Finite caller work allowance was exhausted.
     LimitReached,
+    /// The original execution bounds stopped the read.
+    Stopped,
 }
 
 /// A typed refusal with work accounting and the first failing node locus.
@@ -79,72 +81,56 @@ pub struct NominalReadError<'a> {
     pub work: u64,
     /// Caller-supplied work allowance.
     pub limit: u64,
+    /// Original value, cancellation or physical stop.
+    pub stop: Option<filament_exact::Stop>,
 }
 
 struct Budget<'b> {
     work: u64,
     limit: u64,
-    native: Option<&'b mut NativeJoinBudget>,
+    native: &'b mut NativeJoinBudget,
     before: NativeJoinCharge,
 }
 impl Budget<'_> {
-    fn numeric(limit: u64) -> Self {
-        Self {
-            work: 0,
-            limit,
-            native: None,
-            before: NativeJoinCharge::default(),
-        }
-    }
-
     fn native(budget: &mut NativeJoinBudget) -> Budget<'_> {
         let before = budget.begin();
         Budget {
             work: 0,
             limit: budget.remaining_work(),
-            native: Some(budget),
+            native: budget,
             before,
         }
     }
 
     fn graph_locus(&mut self, position: usize) {
-        if let Some(budget) = &mut self.native {
-            if budget.active_locus().is_some() {
-                budget.set_active_locus(Some(NativeJoinLocus {
+        if self.native.active_locus().is_some() {
+                self.native.set_active_locus(Some(NativeJoinLocus {
                     source: NativeJoinLocusSource::GraphNode(position),
                     form: "selected_unit_definition",
                 }));
-            }
         }
     }
 
-    fn storage<'a>(
-        &mut self,
-        amount: u128,
-        node: &'a CheckedNodeId,
-    ) -> Result<(), NominalReadError<'a>> {
-        if self
-            .native
-            .as_mut()
-            .is_some_and(|budget| !budget.charge(NativeJoinChargeKind::Storage, amount))
-        {
-            return Err(self.error(NominalReadCode::LimitReached, node));
-        }
-        Ok(())
+    fn vector<T>(&self) -> LeasedVec<T> {
+        LeasedVec::with_capacity(self.native.storage(), 0).expect("an empty vector owns no storage")
+    }
+
+    fn stopped<'a>(&self, node: &'a CheckedNodeId, stop: Stop) -> NominalReadError<'a> {
+        NominalReadError { code: NominalReadCode::Stopped, node, work: self.work, limit: self.limit, stop: Some(stop) }
     }
 
     fn finish(&mut self) {
-        if let Some(budget) = &mut self.native {
-            budget.finish(self.before);
-        }
+        self.native.finish(self.before);
     }
 
     fn error<'a>(&self, code: NominalReadCode, node: &'a CheckedNodeId) -> NominalReadError<'a> {
+        let stop = self.native.read_stop().cloned();
         NominalReadError {
-            code,
+            code: if stop.is_some() { NominalReadCode::Stopped } else { code },
             node,
             work: self.work,
             limit: self.limit,
+            stop,
         }
     }
     fn charge<'a>(
@@ -153,36 +139,25 @@ impl Budget<'_> {
         node: &'a CheckedNodeId,
     ) -> Result<(), NominalReadError<'a>> {
         let amount = u64::try_from(amount).unwrap_or(u64::MAX);
-        if let Some(budget) = &mut self.native {
-            if !budget.charge(NativeJoinChargeKind::Work, u128::from(amount)) {
-                self.work = budget.consumed().work - self.before.work;
-                return Err(self.error(NominalReadCode::LimitReached, node));
-            }
-            self.work = budget.consumed().work - self.before.work;
-            return Ok(());
-        }
-        let Some(work) = self.work.checked_add(amount) else {
-            self.work = u64::MAX;
-            return Err(self.error(NominalReadCode::LimitReached, node));
-        };
-        self.work = work;
-        if self.work > self.limit {
+        if !self.native.poll_read() || !self.native.charge(NativeJoinChargeKind::Work, u128::from(amount)) {
+            self.work = self.native.consumed().work - self.before.work;
             return Err(self.error(NominalReadCode::LimitReached, node));
         }
+        self.work = self.native.consumed().work - self.before.work;
         Ok(())
     }
     fn identity<'a>(&mut self, root: &'a CheckedNodeId) -> Result<(), NominalReadError<'a>> {
-        self.storage(2, root)?;
-        let mut pending = vec![root];
+        let mut pending = self.vector();
+        pending.push(root).map_err(|stop| self.stopped(root, stop))?;
         while let Some(node) = pending.pop() {
-            self.charge(node.package.len().saturating_add(1), root)?;
+            self.charge(1, root)?;
+            check_text_bytes(self.native.bounds(), node.package.len()).map_err(|stop| self.stopped(root, stop))?;
             for segment in &node.path {
                 self.charge(1, root)?;
                 match segment {
-                    CheckedNodePathSegment::Name(name) => self.charge(name.len(), root)?,
+                    CheckedNodePathSegment::Name(name) => check_text_bytes(self.native.bounds(), name.len()).map_err(|stop| self.stopped(root, stop))?,
                     CheckedNodePathSegment::Node(child) => {
-                        self.storage(1, root)?;
-                        pending.push(child);
+                        pending.push(child).map_err(|stop| self.stopped(root, stop))?;
                     }
                     CheckedNodePathSegment::Index(_)
                     | CheckedNodePathSegment::Operand(_)
@@ -248,12 +223,12 @@ pub struct DimensionRead<'a> {
 }
 
 /// A complete selected unit closure, not a second unit graph implementation.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct UnitDefinitionRead<'a> {
     /// Units in the caller's selected order; every target has a witnessed row.
-    pub units: Vec<UnitRead<'a>>,
+    pub units: LeasedVec<UnitRead<'a>>,
     /// Complete dimension dependency closure, in first-encounter order.
-    pub dimensions: Vec<DimensionRead<'a>>,
+    pub dimensions: LeasedVec<DimensionRead<'a>>,
     /// Charged bounded work, for reproducible exact-limit controls.
     pub work: u64,
 }
@@ -272,7 +247,7 @@ pub struct EnumMemberRead<'a> {
 }
 
 /// One selected enum's canonical declaration and complete witnessed members.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct EnumRead<'a> {
     /// Canonical admitted declaration node.
     pub node: &'a CheckedSemanticNodeV2,
@@ -281,7 +256,7 @@ pub struct EnumRead<'a> {
     /// Admitted ordering flag.
     pub ordered: bool,
     /// Every declared member, in its admitted authored order.
-    pub members: Vec<EnumMemberRead<'a>>,
+    pub members: LeasedVec<EnumMemberRead<'a>>,
     /// Charged bounded work.
     pub work: u64,
 }
@@ -343,7 +318,7 @@ impl CheckedPackageV2 {
         requested: &'a [CheckedNodeId],
         rows: &'a [NominalDeclarationRow<'a>],
         positions: &[usize],
-        dimension_positions: &mut Vec<usize>,
+        dimension_positions: &mut LeasedVec<usize>,
         native_budget: &mut NativeJoinBudget,
     ) -> Result<UnitDefinitionRead<'a>, NominalReadError<'a>> {
         self.read_unit_definition_inner(
@@ -360,23 +335,17 @@ impl CheckedPackageV2 {
         requested: &'a [CheckedNodeId],
         rows: &'a [NominalDeclarationRow<'a>],
         positions: Option<&[usize]>,
-        mut dimension_positions: Option<&mut Vec<usize>>,
+        mut dimension_positions: Option<&mut LeasedVec<usize>>,
         native_budget: &mut NativeJoinBudget,
     ) -> Result<UnitDefinitionRead<'a>, NominalReadError<'a>> {
         let mut budget = Budget::native(native_budget);
         if let Some(position) = positions.and_then(|positions| positions.first()) {
             budget.graph_locus(*position);
         }
-        let locus = requested
-            .first()
-            .or_else(|| rows.first().map(|row| row.node));
-        if let Some(locus) = locus {
-            budget.storage(4, locus)?;
-        }
-        let mut pending = Vec::new();
-        let mut units = Vec::new();
-        let mut nodes = BTreeSet::new();
-        let mut identities = BTreeSet::new();
+        let mut pending = budget.vector();
+        let mut units = budget.vector();
+        let mut nodes = budget.vector();
+        let mut identities = budget.vector();
         for (index, row) in rows.iter().enumerate() {
             if let Some(position) = positions.and_then(|positions| positions.get(index)) {
                 budget.graph_locus(*position);
@@ -386,12 +355,12 @@ impl CheckedPackageV2 {
             let NominalIdentity::Unit(identity @ UnitId::Declared(key)) = row.identity else {
                 return Err(budget.error(NominalReadCode::UnsupportedForm, row.node));
             };
-            budget.storage(2, row.node)?;
-            if !nodes.insert(row.node) {
+
+            if !nodes.insert_unique(row.node).map_err(|stop| budget.stopped(row.node, stop))? {
                 return Err(budget.error(NominalReadCode::ConflictingWitness, row.node));
             }
-            budget.storage(2, row.node)?;
-            if !identities.insert(key) {
+
+            if !identities.insert_unique(key).map_err(|stop| budget.stopped(row.node, stop))? {
                 return Err(budget.error(NominalReadCode::ConflictingWitness, row.node));
             }
             let CheckedTerm::NominalBody(body) = &node.body else {
@@ -424,12 +393,12 @@ impl CheckedPackageV2 {
                 .map(|id| budget.node(self, id))
                 .transpose()?;
             budget.graph_locus(dimension_position);
-            budget.storage(2, row.node)?;
-            pending.push((dimension_position, dimension));
+
+            pending.push((dimension_position, dimension)).map_err(|stop| budget.stopped(row.node, stop))?;
             if let Some(position) = positions.and_then(|positions| positions.get(index)) {
                 budget.graph_locus(*position);
             }
-            budget.storage(1, row.node)?;
+
             units.push(UnitRead {
                 node,
                 identity,
@@ -439,22 +408,19 @@ impl CheckedPackageV2 {
                 target,
                 scale,
                 offset,
-            });
+            }).map_err(|stop| budget.stopped(row.node, stop))?;
         }
-        if let Some(locus) = locus {
-            budget.storage(1, locus)?;
-        }
-        let mut requests = BTreeSet::new();
+        let mut requests = budget.vector();
         for (index, id) in requested.iter().enumerate() {
             if let Some(position) = positions.and_then(|positions| positions.get(index)) {
                 budget.graph_locus(*position);
             }
             budget.identity(id)?;
-            budget.storage(2, id)?;
-            if !requests.insert(id) {
+
+            if !requests.insert_unique(id).map_err(|stop| budget.stopped(id, stop))? {
                 return Err(budget.error(NominalReadCode::ConflictingWitness, id));
             }
-            if !nodes.contains(id) {
+            if !nodes.binary_search(&id).is_ok() {
                 return Err(budget.error(NominalReadCode::MissingWitness, id));
             }
         }
@@ -463,7 +429,7 @@ impl CheckedPackageV2 {
                 budget.graph_locus(*position);
             }
             budget.charge(1, row.node)?;
-            if !requests.contains(row.node) {
+            if !requests.binary_search(&row.node).is_ok() {
                 return Err(budget.error(NominalReadCode::ForeignWitness, row.node));
             }
         }
@@ -475,23 +441,20 @@ impl CheckedPackageV2 {
             }
             budget.charge(1, &unit.node.node_id)?;
             if let Some(target) = unit.target {
-                if !nodes.contains(&target.node_id) {
+                if !nodes.binary_search(&&target.node_id).is_ok() {
                     return Err(budget.error(NominalReadCode::MissingWitness, &target.node_id));
                 }
             }
         }
-        if let Some(locus) = locus {
-            budget.storage(2, locus)?;
-        }
-        let mut dimensions = Vec::new();
-        let mut seen = BTreeSet::new();
+        let mut dimensions = budget.vector();
+        let mut seen = budget.vector();
         let mut next = 0;
         while let Some((position, dimension)) = pending.get(next).copied() {
             budget.graph_locus(position);
             next += 1;
             budget.identity(&dimension.node_id)?;
-            budget.storage(2, &dimension.node_id)?;
-            if !seen.insert(&dimension.node_id) {
+
+            if !seen.insert_unique(&dimension.node_id).map_err(|stop| budget.stopped(&dimension.node_id, stop))? {
                 continue;
             }
             let CheckedTerm::NominalBody(body) = &dimension.body else {
@@ -507,20 +470,20 @@ impl CheckedPackageV2 {
                 budget.charge(term.exponent.len().saturating_add(1), &dimension.node_id)?;
                 let (child_position, child) =
                     budget.node_with_position(self, &term.dimension_node_id)?;
-                budget.storage(2, &dimension.node_id)?;
-                pending.push((child_position, child));
+
+                pending.push((child_position, child)).map_err(|stop| budget.stopped(&dimension.node_id, stop))?;
             }
             budget.graph_locus(position);
-            if let Some(metadata) = dimension_positions.as_deref_mut() {
-                budget.storage(1, &dimension.node_id)?;
-                metadata.push(position);
+            if let Some(metadata) = dimension_positions.as_mut() {
+
+                metadata.push(position).map_err(|stop| budget.stopped(&dimension.node_id, stop))?;
             }
-            budget.storage(1, &dimension.node_id)?;
+
             dimensions.push(DimensionRead {
                 node: dimension,
                 base: *base,
                 terms,
-            });
+            }).map_err(|stop| budget.stopped(&dimension.node_id, stop))?;
         }
         let work = budget.work;
         budget.finish();
@@ -537,9 +500,9 @@ impl CheckedPackageV2 {
         &'a self,
         selected: &NominalDeclarationRow<'a>,
         rows: &'a [EnumMemberRow<'a>],
-        limit: u64,
+        native_budget: &mut NativeJoinBudget,
     ) -> Result<EnumRead<'a>, NominalReadError<'a>> {
-        let mut budget = Budget::numeric(limit);
+        let mut budget = Budget::native(native_budget);
         let node = declaration(self, selected, &mut budget)?;
         let NominalIdentity::Enum(identity) = selected.identity else {
             return Err(budget.error(NominalReadCode::UnsupportedForm, selected.node));
@@ -550,9 +513,9 @@ impl CheckedPackageV2 {
         let Some((ordered, cases)) = body.enum_details() else {
             return Err(budget.error(NominalReadCode::UnsupportedForm, selected.node));
         };
-        let mut members = Vec::new();
-        let mut nodes = BTreeSet::new();
-        let mut keys = BTreeSet::new();
+        let mut members = budget.vector();
+        let mut nodes = budget.vector();
+        let mut keys = budget.vector();
         for row in rows {
             budget.identity(row.declaration)?;
             budget.charge(row.case.len().saturating_add(1), row.node)?;
@@ -564,19 +527,19 @@ impl CheckedPackageV2 {
             if row.declaration != selected.node || !declared {
                 return Err(budget.error(NominalReadCode::ForeignWitness, row.node));
             }
-            if !nodes.insert(row.node) || !keys.insert(row.identity) || row.identity == identity {
+            if !nodes.insert_unique(row.node).map_err(|stop| budget.stopped(row.node, stop))? || !keys.insert_unique(row.identity).map_err(|stop| budget.stopped(row.node, stop))? || row.identity == identity {
                 return Err(budget.error(NominalReadCode::ConflictingWitness, row.node));
             }
             let member = budget.node(self, row.node)?;
             let CheckedTerm::Literal {
                 type_id,
-                value_kind: super::LiteralKind::Enum,
+                value_kind: crate::LiteralKind::Enum,
                 value,
-            } = &member.body else {
+            } = &member.body
+            else {
                 return Err(budget.error(NominalReadCode::UnsupportedForm, row.node));
             };
-            if type_id != selected.node || value.as_str() != Some(row.case)
-            {
+            if type_id != selected.node || value.as_str() != Some(row.case) {
                 return Err(budget.error(NominalReadCode::ForeignWitness, row.node));
             }
         }
@@ -599,14 +562,16 @@ impl CheckedPackageV2 {
                 identity: row.identity,
                 case,
                 position,
-            });
+            }).map_err(|stop| budget.stopped(row.node, stop))?;
         }
+        let work = budget.work;
+        budget.finish();
         Ok(EnumRead {
             node,
             identity,
             ordered,
             members,
-            work: budget.work,
+            work,
         })
     }
 }

@@ -247,6 +247,8 @@ pub enum CheckedMonitorClockReadErrorCode {
     WorkLimit,
     /// The next owned payload exceeds the caller's storage allowance.
     StorageLimit,
+    /// The original cancellation, value or physical stop.
+    Stopped,
 }
 
 /// Typed first refusal, without a partial clock view.
@@ -256,7 +258,7 @@ pub struct CheckedMonitorClockReadError {
     /// Stable cause.
     pub code: CheckedMonitorClockReadErrorCode,
     /// First selected clause or inspected row node, absent in compact exhaustion.
-    pub at: Option<Box<CheckedNodeId>>,
+    pub at: Option<super::DiagnosticNode>,
     /// Exact requested occurrence, absent in compact exhaustion.
     pub occurrence: Option<CheckedOccurrence>,
     /// Work charged before refusal.
@@ -265,6 +267,8 @@ pub struct CheckedMonitorClockReadError {
     pub attempted_work: u64,
     /// The denied resource and its full attempted amount, if any.
     pub denied: Option<NativeJoinDeniedCharge>,
+    /// Originating interruption.
+    pub stop: Option<filament_exact::Stop>,
 }
 
 struct ClockBudget<'a> {
@@ -274,37 +278,41 @@ struct ClockBudget<'a> {
 }
 
 impl ClockBudget<'_> {
+    fn stopped(&self, stop: filament_exact::Stop) -> CheckedMonitorClockReadError {
+        CheckedMonitorClockReadError {
+            code: CheckedMonitorClockReadErrorCode::Stopped,
+            at: None,
+            occurrence: None,
+            work: self.budget.consumed().work - self.start_work,
+            attempted_work: 0,
+            denied: None,
+            stop: Some(stop),
+        }
+    }
+
     fn error(
         &mut self,
         code: CheckedMonitorClockReadErrorCode,
         at: &CheckedNodeId,
     ) -> CheckedMonitorClockReadError {
         let work = self.budget.consumed().work - self.start_work;
-        let units = storage::node(at).saturating_add(1);
-        if !self.budget.charge(NativeJoinChargeKind::Storage, units) {
-            return CheckedMonitorClockReadError {
-                code: CheckedMonitorClockReadErrorCode::StorageLimit,
-                at: None,
-                occurrence: None,
-                work,
-                attempted_work: 0,
-                denied: Some(NativeJoinDeniedCharge {
-                    kind: NativeJoinChargeKind::Storage,
-                    amount: units,
-                }),
-            };
-        }
+        let at = match super::DiagnosticNode::copy(at, self.budget.bounds(), self.budget.storage()) {
+            Ok(at) => at,
+            Err(stop) => return self.stopped(stop),
+        };
         CheckedMonitorClockReadError {
             code,
-            at: Some(Box::new(at.clone())),
+            at: Some(at),
             occurrence: Some(self.occurrence.clone()),
             work,
             attempted_work: 0,
             denied: None,
+            stop: None,
         }
     }
 
     fn charge(&mut self) -> Result<(), CheckedMonitorClockReadError> {
+        self.budget.bounds().poll().map_err(|stop| self.stopped(stop))?;
         if !self.budget.charge(NativeJoinChargeKind::Work, 1) {
             return Err(CheckedMonitorClockReadError {
                 code: CheckedMonitorClockReadErrorCode::WorkLimit,
@@ -316,28 +324,12 @@ impl ClockBudget<'_> {
                     kind: NativeJoinChargeKind::Work,
                     amount: 1,
                 }),
+                stop: None,
             });
         }
         Ok(())
     }
 
-    fn storage(&mut self, amount: u128) -> Result<(), CheckedMonitorClockReadError> {
-        if self.budget.charge(NativeJoinChargeKind::Storage, amount) {
-            Ok(())
-        } else {
-            Err(CheckedMonitorClockReadError {
-                code: CheckedMonitorClockReadErrorCode::StorageLimit,
-                at: None,
-                occurrence: None,
-                work: self.budget.consumed().work - self.start_work,
-                attempted_work: 0,
-                denied: Some(NativeJoinDeniedCharge {
-                    kind: NativeJoinChargeKind::Storage,
-                    amount,
-                }),
-            })
-        }
-    }
 }
 
 fn selected_row<'a, T>(
@@ -498,7 +490,6 @@ impl<'a> CheckedMonitorPlanRef<'a> {
             &mut budget,
         )?
         .expect("strict admission requires a name for every claim");
-        budget.storage(1)?;
         let work = budget.budget.consumed().work - before.work;
         budget.budget.finish(before);
         Ok(CheckedMonitorClockRead {

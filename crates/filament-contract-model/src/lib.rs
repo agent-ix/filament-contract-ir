@@ -130,6 +130,9 @@ mod code;
 mod conformance;
 mod coverage;
 mod decimal;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod exact_fixture;
 mod expression;
 mod identity;
 mod limits;
@@ -137,12 +140,9 @@ mod output_mapping;
 pub mod selected_population;
 mod shared_reference;
 pub mod source_obligation;
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "../tests/support/use_locations.rs"]
 pub mod test_support;
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub mod exact_fixture;
 pub use shared_reference::{ArtifactRef, LanguageRef, SemanticProfileRef, SemanticRef, WireRef};
 mod wire;
 
@@ -196,14 +196,13 @@ pub use checked_package::{
     CheckedModelField, CheckedModelFieldReadError, CheckedModelFieldReadErrorCode,
     CheckedModelFieldsError, CheckedModelObjectFields, CheckedModelOperation,
     CheckedModelOperationMeter, CheckedModelOperations, CheckedModelPopulation,
-    CheckedModelPopulationCatalog,
-    CheckedModelPopulationCatalogError, CheckedModelPopulationCatalogLimitKind,
-    CheckedModelPopulationCatalogLimits, CheckedModelPopulationCatalogLocus,
-    CheckedModelPopulationMember, CheckedModelPopulationMemberUnresolved, CheckedModelRecordField,
-    CheckedModelRecordFields, CheckedModelRecordFieldsError, CheckedModelTuplePosition,
-    CheckedModelTuplePositions, CheckedModelTupleReadError, CheckedModelTupleReadErrorCode,
-    CheckedModelTimeRead, CheckedModelTimeReadError, CheckedModelTimeReadErrorCode,
-    CheckedMonitorBufferRef,
+    CheckedModelPopulationCatalog, CheckedModelPopulationCatalogError,
+    CheckedModelPopulationCatalogLimitKind, CheckedModelPopulationCatalogLimits,
+    CheckedModelPopulationCatalogLocus, CheckedModelPopulationMember,
+    CheckedModelPopulationMemberUnresolved, CheckedModelRecordField, CheckedModelRecordFields,
+    CheckedModelRecordFieldsError, CheckedModelTimeRead, CheckedModelTimeReadError,
+    CheckedModelTimeReadErrorCode, CheckedModelTuplePosition, CheckedModelTuplePositions,
+    CheckedModelTupleReadError, CheckedModelTupleReadErrorCode, CheckedMonitorBufferRef,
     CheckedMonitorClock, CheckedMonitorClockRead, CheckedMonitorClockReadError,
     CheckedMonitorClockReadErrorCode, CheckedMonitorEntryRef, CheckedMonitorPlanRef,
     CheckedNativeTraversalBudget, CheckedNodeComparisonError, CheckedNodeComparisonErrorCode,
@@ -241,10 +240,9 @@ pub use checked_package::{
     CheckedSelectionRole, CheckedSemanticGraphV2, CheckedSemanticGraphView, CheckedSemanticNodeV2,
     CheckedSemanticNodeView, CheckedSourceMapEntry, CheckedSourceOperation,
     CheckedSourceOperationReadError, CheckedSourceOperationReadErrorCode, CheckedSourceOperations,
-    CheckedSourceRef, CheckedSourceRegion,
-    CheckedStepExecution, CheckedStepRelationBody, CheckedStepRelationCapability,
-    CheckedStepRelationObligationIdentity, CheckedSupportValue, CheckedTaskArrival,
-    CheckedTaskCriticality, CheckedTemporalIntervalSource, CheckedTermDataV2,
+    CheckedSourceRef, CheckedSourceRegion, CheckedStepExecution, CheckedStepRelationBody,
+    CheckedStepRelationCapability, CheckedStepRelationObligationIdentity, CheckedSupportValue,
+    CheckedTaskArrival, CheckedTaskCriticality, CheckedTemporalIntervalSource, CheckedTermDataV2,
     CheckedTraversalBudget, CheckedTraversalBudgetError, CheckedTraversalBudgetErrorCode,
     CheckedTraversalCharge, CheckedTraversalFootprint, CheckedTypeArgumentRefusalDetail,
     CheckedUnitConversionEdge, CheckedUnitDimensionTerm, CheckedUnsupportedCompositeOperand,
@@ -269,7 +267,7 @@ pub use checked_package::{
     ContractSourceKeyV1, ContractSourceMapV1, ContractSourceV1, ContractUnsupportedSourceKindError,
     CorrespondenceForm, DimensionTerm, ExactTypeProjection, ExactTypeProjectionError,
     ExactTypeProjectionErrorCode, ExpressionForm, FairnessMember, FunctionForm, HybridForm,
-    JsonPointer, LoweringProfileRef, ModelForm, ModelUnionScope, NativeJoinBudget,
+    DiagnosticNode, DiagnosticText, JsonPointer, LeasedVec, LoweringProfileRef, ModelForm, ModelUnionScope, NativeJoinBudget,
     NativeJoinCharge, NativeJoinChargeKind, NativeJoinDeniedCharge, NativeJoinLocus,
     NativeJoinLocusSource, NominalBody, OperationBody, OperationBodyRow, PackageReadDeniedCharge,
     PackageReadResource, PackageReadStage, ProbabilisticActivation, ProbabilisticBound,
@@ -338,9 +336,9 @@ pub use checked_package::{
     CheckedApplicationOperationForm, CheckedBindingName, CheckedBindingNameKind,
     CheckedCompactModelCorrespondenceMember, CheckedFairnessGranularity, CheckedFairnessKind,
     CheckedFairnessTarget, CheckedFieldScope, CheckedFrameModification, CheckedIntervalEnd,
-    CheckedLiteralBytes, CheckedLiteralRead, CheckedLiteralValue,
-    CheckedModelCorrespondenceMember, CheckedOperationAnchorBody, CheckedOperationConstraint,
-    CheckedOperationFormError, CheckedOperationInterval, CheckedOperationLaw, CheckedOperationLeaf,
+    CheckedLiteralBytes, CheckedLiteralRead, CheckedLiteralValue, CheckedModelCorrespondenceMember,
+    CheckedOperationAnchorBody, CheckedOperationConstraint, CheckedOperationFormError,
+    CheckedOperationInteger, CheckedOperationInterval, CheckedOperationLaw, CheckedOperationLeaf,
     CheckedOperationMember, CheckedOperationMode, CheckedOperationRational, CheckedOperationRead,
     CheckedScopedDeletion, CheckedTerm, CheckedTypeArgumentAlias, LawRole, LiteralKind,
     OperationConstraintKind, OperationMemberKind, OperationModeKind, RefinementAbstractClass,

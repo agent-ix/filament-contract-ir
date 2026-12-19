@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Caller-owned accounting shared by native selected-identity joins.
 
-use filament_exact::{Bounds, Cancel, Needed, PhysicalStop, Stop, StorageBudget, StorageClass, StorageLease, ValueLimits};
+use filament_exact::{
+    Bounds, Cancel, Needed, PhysicalStop, Stop, StorageBudget, StorageClass, StorageLease,
+    ValueLimits,
+};
 
 /// A reader allocation group. Growth is admitted before requesting memory;
 /// the owner can shrink the group after a scratch phase or move it into the
@@ -15,12 +18,16 @@ impl ReadAllocationGroup {
     }
 
     fn reserve(&mut self, owner: &StorageBudget, bytes: u128) -> Result<(), Stop> {
-        let bytes = u64::try_from(bytes).map_err(|_| Stop::Physical(PhysicalStop::Capacity {
-            requested: Needed::from_size(bytes),
-        }))?;
+        let bytes = u64::try_from(bytes).map_err(|_| {
+            Stop::Physical(PhysicalStop::Capacity {
+                requested: Needed::from_size(bytes),
+            })
+        })?;
         let lease = owner.reserve(bytes)?;
         if let Some(current) = &mut self.0 {
-            current.merge(lease).expect("reader allocation group has one storage owner");
+            current
+                .merge(lease)
+                .expect("reader allocation group has one storage owner");
         } else {
             self.0 = Some(lease);
         }
@@ -30,7 +37,9 @@ impl ReadAllocationGroup {
     fn shrink_to(&mut self, bytes: u64) {
         if let Some(lease) = &mut self.0 {
             assert!(bytes <= lease.bytes());
-            lease.resize(bytes).expect("shrinking a live lease cannot fail");
+            lease
+                .resize(bytes)
+                .expect("shrinking a live lease cannot fail");
         }
     }
 }
@@ -369,6 +378,25 @@ impl NativeJoinBudget {
         self.read_allocations.shrink_to(retained);
     }
 
+    pub(super) fn release_read_allocation(&mut self, bytes: u64) {
+        let retained = self
+            .read_allocations
+            .bytes()
+            .checked_sub(bytes)
+            .expect("released allocation was reserved by the read");
+        self.read_allocations.shrink_to(retained);
+    }
+
+    /// Move ownership of an admitted retained backing allocation out of the
+    /// reader's temporary collection without another debit.
+    pub(super) fn take_read_allocation(&mut self, bytes: u64) -> StorageLease {
+        if bytes == 0 {
+            return self.execution.storage.reserve(0).expect("zero storage is always admitted");
+        }
+        self.read_allocations.0.as_mut().and_then(|lease| lease.split(bytes))
+            .expect("retained backing allocation was admitted by the reader")
+    }
+
     pub(super) fn take_read_storage(&mut self) -> Option<StorageLease> {
         self.read_allocations.0.take()
     }
@@ -592,7 +620,8 @@ impl NativeJoinBudget {
             return false;
         }
         let admission = self.execution.bounds.poll().and_then(|()| {
-            self.read_allocations.reserve(&self.execution.storage, bytes)
+            self.read_allocations
+                .reserve(&self.execution.storage, bytes)
         });
         if let Err(stop) = admission {
             self.read_stop = Some(stop);
@@ -602,7 +631,9 @@ impl NativeJoinBudget {
             }
             return false;
         }
-        self.read_storage_consumed = self.read_storage_consumed.saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
+        self.read_storage_consumed = self
+            .read_storage_consumed
+            .saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
         true
     }
 
@@ -711,7 +742,7 @@ pub(super) fn read_charge(
     kind: NativeJoinChargeKind,
     amount: u128,
 ) -> Result<(), NativeReadDenied> {
-    if budget.charge(kind, amount) {
+    if budget.poll_read() && budget.charge(kind, amount) {
         Ok(())
     } else {
         Err(NativeReadDenied)
@@ -796,8 +827,9 @@ mod tests {
     fn carried_quantity_storage_charges_unit_and_each_carrier() {
         let interval = crate::exact_fixture::interval(Integer::from(0_i64), Integer::from(9_i64))
             .expect("nonempty interval");
-        let denominator = crate::exact_fixture::interval(Integer::from(1_i64), Integer::from(9_i64))
-            .expect("positive denominator interval");
+        let denominator =
+            crate::exact_fixture::interval(Integer::from(1_i64), Integer::from(9_i64))
+                .expect("positive denominator interval");
         let decimal = crate::exact_fixture::decimal_type(
             Integer::from(0_i64),
             Integer::from(9_i64),
@@ -806,8 +838,11 @@ mod tests {
             RoundingMode::Exact,
         )
         .expect("valid decimal carrier");
-        let rational =
-            crate::exact_fixture::rational_domain(interval.clone(), denominator).expect("valid rational carrier");
+        let rational = crate::exact_fixture::rational_domain(
+            crate::exact_fixture::copy_interval(&interval),
+            denominator,
+        )
+        .expect("valid rational carrier");
         for (carrier, expected_storage) in [
             (QuantityCarrier::Decimal(decimal), 7),
             (
@@ -821,8 +856,12 @@ mod tests {
         ] {
             let value = crate::exact_fixture::carried_quantity(CarriedQuantityType::new(
                 UnitId::Declared(
-                    crate::exact_fixture::node_key("example", vec![PathSegment::Text("unit".into())], 0)
-                        .expect("valid unit key"),
+                    crate::exact_fixture::node_key(
+                        "example",
+                        vec![PathSegment::Text("unit".into())],
+                        0,
+                    )
+                    .expect("valid unit key"),
                 ),
                 carrier,
             ));

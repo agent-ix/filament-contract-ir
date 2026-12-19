@@ -264,7 +264,8 @@ fn literal<'a>(
     bounds: &Bounds,
     storage: &StorageBudget,
 ) -> Result<CheckedLiteralRead<'a>, Stop> {
-    Ok(term.literal_read(bounds, storage)?
+    Ok(term
+        .literal_read(bounds, storage)?
         .expect("admission established the exact literal"))
 }
 fn empty(term: &CheckedTerm) -> bool {
@@ -330,7 +331,11 @@ impl<'a> CheckedSchedulabilityClaimRef<'a> {
         text(admitted_bound(self.body, 2))
     }
     /// Exact response bound, present exactly for a response claim.
-    pub fn response_bound(&self, bounds: &Bounds, storage: &StorageBudget) -> Result<Option<CheckedLiteralRead<'a>>, Stop> {
+    pub fn response_bound(
+        &self,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Option<CheckedLiteralRead<'a>>, Stop> {
         admitted_bound(self.body, 3).literal_read(bounds, storage)
     }
     /// Tasks in the admitted task-name order.
@@ -365,35 +370,67 @@ impl<'a> CheckedSchedulabilityTaskRef<'a> {
         }
     }
     /// Exact period or minimum inter-arrival time.
-    pub fn period(&self, bounds: &Bounds, storage: &StorageBudget) -> Result<CheckedLiteralRead<'a>, Stop> {
+    pub fn period(
+        &self,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<CheckedLiteralRead<'a>, Stop> {
         literal(admitted_bound(self.body, 2), bounds, storage)
     }
     /// Exact relative deadline.
-    pub fn deadline(&self, bounds: &Bounds, storage: &StorageBudget) -> Result<CheckedLiteralRead<'a>, Stop> {
+    pub fn deadline(
+        &self,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<CheckedLiteralRead<'a>, Stop> {
         literal(admitted_bound(self.body, 3), bounds, storage)
     }
     /// Exact best-case work.
-    pub fn bcet(&self, bounds: &Bounds, storage: &StorageBudget) -> Result<CheckedLiteralRead<'a>, Stop> {
+    pub fn bcet(
+        &self,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<CheckedLiteralRead<'a>, Stop> {
         literal(admitted_bound(self.body, 4), bounds, storage)
     }
     /// Exact low-mode worst-case work.
-    pub fn wcet(&self, bounds: &Bounds, storage: &StorageBudget) -> Result<CheckedLiteralRead<'a>, Stop> {
+    pub fn wcet(
+        &self,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<CheckedLiteralRead<'a>, Stop> {
         literal(admitted_bound(self.body, 5), bounds, storage)
     }
     /// Exact high-mode work, present exactly for high-criticality tasks.
-    pub fn wcet_hi(&self, bounds: &Bounds, storage: &StorageBudget) -> Result<Option<CheckedLiteralRead<'a>>, Stop> {
+    pub fn wcet_hi(
+        &self,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Option<CheckedLiteralRead<'a>>, Stop> {
         admitted_bound(self.body, 6).literal_read(bounds, storage)
     }
     /// Declared priority, with absence preserved.
-    pub fn priority(&self, bounds: &Bounds, storage: &StorageBudget) -> Result<Option<CheckedLiteralRead<'a>>, Stop> {
+    pub fn priority(
+        &self,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Option<CheckedLiteralRead<'a>>, Stop> {
         admitted_bound(self.body, 8).literal_read(bounds, storage)
     }
     /// Exact release jitter.
-    pub fn jitter(&self, bounds: &Bounds, storage: &StorageBudget) -> Result<CheckedLiteralRead<'a>, Stop> {
+    pub fn jitter(
+        &self,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<CheckedLiteralRead<'a>, Stop> {
         literal(admitted_bound(self.body, 9), bounds, storage)
     }
     /// Exact blocking time.
-    pub fn blocking(&self, bounds: &Bounds, storage: &StorageBudget) -> Result<CheckedLiteralRead<'a>, Stop> {
+    pub fn blocking(
+        &self,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<CheckedLiteralRead<'a>, Stop> {
         literal(admitted_bound(self.body, 10), bounds, storage)
     }
 }

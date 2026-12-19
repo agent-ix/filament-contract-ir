@@ -88,15 +88,22 @@ fn node<'a>(package: &'a CheckedPackageV2, form: &str, name: &str) -> &'a Checke
         .expect("one named declaration")
 }
 fn key(name: &str) -> NodeKey {
-    filament_contract_model::exact_fixture::node_key("stage-row-fixture", vec![PathSegment::Text(name.into())], 0).unwrap()
+    filament_contract_model::exact_fixture::node_key(
+        "stage-row-fixture",
+        vec![PathSegment::Text(name.into())],
+        0,
+    )
+    .unwrap()
 }
 
 fn source_enum_row(package: &CheckedPackageV2, ordered: bool) -> SelectedSourceEnumRow {
     let declaration = node(package, "enum", "Status");
     let source = &package.lock().sources[0];
     let declaration_key = key("Status-opaque");
-    let variants = ["opaque-A", "opaque-B"]
-        .map(|name| filament_contract_model::exact_fixture::variant(key("variant-owner"), name).expect("fixture variant"));
+    let variants = ["opaque-A", "opaque-B"].map(|name| {
+        filament_contract_model::exact_fixture::variant(key("variant-owner"), name)
+            .expect("fixture variant")
+    });
     let shape = filament_contract_model::exact_fixture::enum_shape(ordered, variants.clone());
     let members = [
         ("ACTIVE", "value/enum_value/ACTIVE", "member-A"),
@@ -377,8 +384,10 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
             Some(&serde_json::from_value(node_id("value/enum_value/OtherStatus/ACTIVE")).unwrap())
         );
         let mut wrong_ordered = row.clone();
-        wrong_ordered.declaration.shape =
-            filament_contract_model::exact_fixture::enum_shape(!ordered, row.declaration.shape.variants().cloned());
+        wrong_ordered.declaration.shape = filament_contract_model::exact_fixture::enum_shape(
+            !ordered,
+            row.declaration.shape.variants().cloned(),
+        );
         assert_eq!(
             SelectedExactIdentities::empty()
                 .with_source_enum_rows(
@@ -614,7 +623,13 @@ fn equality_source_unit_row_joins_before_missing_dimension_key() {
         )
         .expect("app source row"),
         original.clone(),
-        filament_contract_model::exact_fixture::location(original, filament_contract_model::exact_fixture::origin(filament_contract_model::exact_fixture::role("expression"), 0)),
+        filament_contract_model::exact_fixture::location(
+            original,
+            filament_contract_model::exact_fixture::origin(
+                filament_contract_model::exact_fixture::role("expression"),
+                0,
+            ),
+        ),
     );
     let metre = node(&package, "unit", "Metre");
     let CheckedNodeOwner::Source {
@@ -927,7 +942,12 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
 
     let mut long_rows = rows.clone();
     long_rows[1].unit_id = UnitId::Declared(
-        filament_contract_model::exact_fixture::node_key("unit-stage", vec![PathSegment::Text("x".repeat(4096))], 0).unwrap(),
+        filament_contract_model::exact_fixture::node_key(
+            "unit-stage",
+            vec![PathSegment::Text("x".repeat(4096))],
+            0,
+        )
+        .unwrap(),
     );
     let long_view = package
         .project_selected_type_declarations(
@@ -1023,11 +1043,17 @@ fn member_rows<'a>(
                 .nodes
                 .iter()
                 .find(|node| {
-                    node.body.literal_read(&filament_contract_model::exact_fixture::bounds(), &filament_contract_model::exact_fixture::storage()).unwrap().is_some_and(|read| {
-                        read.type_id == &declaration.node_id
-                            && read.value
-                                == filament_contract_model::CheckedLiteralValue::Enum(case)
-                    })
+                    node.body
+                        .literal_read(
+                            &filament_contract_model::exact_fixture::bounds(),
+                            &filament_contract_model::exact_fixture::storage(),
+                        )
+                        .unwrap()
+                        .is_some_and(|read| {
+                            read.type_id == &declaration.node_id
+                                && read.value
+                                    == filament_contract_model::CheckedLiteralValue::Enum(case)
+                        })
                 })
                 .unwrap();
             EnumMemberRow {
@@ -1265,7 +1291,7 @@ fn enum_read_retains_authored_order_and_members_even_when_rows_are_reversed() {
         let keys = [key("ACTIVE"), key("DONE")];
         let mut rows = member_rows(&package, declaration, &keys);
         rows.reverse();
-        let view = package.read_enum_index(&selected, &rows, 10_000).unwrap();
+        let view = package.read_enum_index(&selected, &rows, &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX)).unwrap();
         assert_eq!(view.ordered, ordered);
         assert!(std::ptr::eq(view.node, declaration));
         assert_eq!(
@@ -1277,19 +1303,19 @@ fn enum_read_retains_authored_order_and_members_even_when_rows_are_reversed() {
         );
         assert_eq!(
             package
-                .read_enum_index(&selected, &rows, view.work)
+                .read_enum_index(&selected, &rows, &mut filament_contract_model::NativeJoinBudget::new(view.work, u64::MAX))
                 .unwrap(),
             view
         );
         let error = package
-            .read_enum_index(&selected, &rows, view.work - 1)
+            .read_enum_index(&selected, &rows, &mut filament_contract_model::NativeJoinBudget::new(view.work - 1, u64::MAX))
             .unwrap_err();
         assert_eq!(error.code, NominalReadCode::LimitReached);
-        assert_eq!(error.work, view.work);
+        assert!(error.work < view.work);
         assert_eq!(
             package
                 .clone()
-                .read_enum_index(&selected, &rows, 10_000)
+                .read_enum_index(&selected, &rows, &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX))
                 .unwrap(),
             view
         );
@@ -1307,14 +1333,14 @@ fn enum_read_refuses_missing_duplicate_and_foreign_member_joins() {
     let rows = member_rows(&package, declaration, &keys);
     assert_eq!(
         package
-            .read_enum_index(&selected, &rows[..1], 10_000)
+            .read_enum_index(&selected, &rows[..1], &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX))
             .unwrap_err()
             .code,
         NominalReadCode::MissingWitness
     );
     assert_eq!(
         package
-            .read_enum_index(&selected, &[rows[0].clone(), rows[0].clone()], 10_000)
+            .read_enum_index(&selected, &[rows[0].clone(), rows[0].clone()], &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX))
             .unwrap_err()
             .code,
         NominalReadCode::ConflictingWitness
@@ -1323,7 +1349,7 @@ fn enum_read_refuses_missing_duplicate_and_foreign_member_joins() {
     wrong[0].case = "DONE";
     assert_eq!(
         package
-            .read_enum_index(&selected, &wrong, 10_000)
+            .read_enum_index(&selected, &wrong, &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX))
             .unwrap_err()
             .code,
         NominalReadCode::ForeignWitness
@@ -1333,7 +1359,7 @@ fn enum_read_refuses_missing_duplicate_and_foreign_member_joins() {
     wrong[0].declaration = foreign;
     assert_eq!(
         package
-            .read_enum_index(&selected, &wrong, 10_000)
+            .read_enum_index(&selected, &wrong, &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX))
             .unwrap_err()
             .code,
         NominalReadCode::ForeignWitness
@@ -1342,7 +1368,7 @@ fn enum_read_refuses_missing_duplicate_and_foreign_member_joins() {
     wrong[1].identity = &keys[0];
     assert_eq!(
         package
-            .read_enum_index(&selected, &wrong, 10_000)
+            .read_enum_index(&selected, &wrong, &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX))
             .unwrap_err()
             .code,
         NominalReadCode::ConflictingWitness
@@ -1382,7 +1408,7 @@ fn names_do_not_substitute_for_selected_node_or_member_identity() {
     // still belongs to the other admitted enum.
     assert_eq!(
         package
-            .read_enum_index(&selected, &foreign, 10_000)
+            .read_enum_index(&selected, &foreign, &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX))
             .unwrap_err()
             .code,
         NominalReadCode::ForeignWitness

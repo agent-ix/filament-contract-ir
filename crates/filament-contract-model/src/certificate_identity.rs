@@ -3,7 +3,10 @@
 
 //! Structural identities used by backend-provider certificates (FR-412).
 
-use filament_exact::{Bounds, NodeKey, NodeKeyView, NodePathIter, PathSegment, PathSegmentView, PhysicalStop, Stop, StorageBudget, StorageLease};
+use filament_exact::{
+    Bounds, NodeKey, NodeKeyView, NodePathIter, PathSegment, PathSegmentView, PhysicalStop, Stop,
+    StorageBudget, StorageLease,
+};
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// Maximum ordinal admitted by the backend-provider certificate schema.
@@ -191,7 +194,11 @@ impl CertificateNodeId {
 
         let mut frames = vec![Frame::new(key.view())];
         loop {
-            let segment = frames.last_mut().expect("a conversion frame is present").segments.next();
+            let segment = frames
+                .last_mut()
+                .expect("a conversion frame is present")
+                .segments
+                .next();
             let Some(segment) = segment else {
                 let frame = frames.pop().expect("a conversion frame is present");
                 let node = Self {
@@ -228,28 +235,59 @@ impl CertificateNodeId {
             lease: StorageLease,
         }
 
-        fn frame<'a>(node: &'a CertificateNodeId, storage: &StorageBudget) -> Result<Frame<'a>, Stop> {
-            let bytes = node.path.len().checked_mul(std::mem::size_of::<PathSegment>())
-                .ok_or(Stop::Physical(PhysicalStop::Capacity { requested: filament_exact::Needed::Unrepresentable }))?;
+        fn frame<'a>(
+            node: &'a CertificateNodeId,
+            storage: &StorageBudget,
+        ) -> Result<Frame<'a>, Stop> {
+            let bytes = node
+                .path
+                .len()
+                .checked_mul(std::mem::size_of::<PathSegment>())
+                .ok_or(Stop::Physical(PhysicalStop::Capacity {
+                    requested: filament_exact::Needed::Unrepresentable,
+                }))?;
             let lease = storage.reserve(filament_exact::length_amount(bytes))?;
             let mut converted = Vec::new();
-            converted.try_reserve_exact(node.path.len()).map_err(|_| Stop::Physical(
-                PhysicalStop::Allocation { requested_bytes: bytes }))?;
-            Ok(Frame { node, next: 0, converted, lease })
+            converted.try_reserve_exact(node.path.len()).map_err(|_| {
+                Stop::Physical(PhysicalStop::Allocation {
+                    requested_bytes: bytes,
+                })
+            })?;
+            Ok(Frame {
+                node,
+                next: 0,
+                converted,
+                lease,
+            })
         }
-        fn copy_text(text: &str, bounds: &Bounds, lease: &mut StorageLease) -> Result<String, Stop> {
+        fn copy_text(
+            text: &str,
+            bounds: &Bounds,
+            lease: &mut StorageLease,
+        ) -> Result<String, Stop> {
             bounds.poll()?;
             let bytes = filament_exact::length_amount(text.len());
             if bytes > bounds.limits().text_input_bytes {
-                return Err(Stop::ValueLimit { limit: filament_exact::LimitKind::TextInputBytes,
-                    bound: bounds.limits().text_input_bytes, needed: filament_exact::Needed::Exact(bytes) });
+                return Err(Stop::ValueLimit {
+                    limit: filament_exact::LimitKind::TextInputBytes,
+                    bound: bounds.limits().text_input_bytes,
+                    needed: filament_exact::Needed::Exact(bytes),
+                });
             }
-            let needed = lease.bytes().checked_add(bytes)
-                .ok_or(Stop::Physical(PhysicalStop::Capacity { requested: filament_exact::Needed::Unrepresentable }))?;
+            let needed =
+                lease
+                    .bytes()
+                    .checked_add(bytes)
+                    .ok_or(Stop::Physical(PhysicalStop::Capacity {
+                        requested: filament_exact::Needed::Unrepresentable,
+                    }))?;
             lease.resize(needed)?;
             let mut copy = String::new();
-            copy.try_reserve_exact(text.len()).map_err(|_| Stop::Physical(
-                PhysicalStop::Allocation { requested_bytes: text.len() }))?;
+            copy.try_reserve_exact(text.len()).map_err(|_| {
+                Stop::Physical(PhysicalStop::Allocation {
+                    requested_bytes: text.len(),
+                })
+            })?;
             for scalar in text.chars() {
                 bounds.poll()?;
                 copy.push(scalar);
@@ -259,16 +297,39 @@ impl CertificateNodeId {
         bounds.poll()?;
         let mut frames = Vec::new();
         let mut worklist = storage.reserve(0)?;
-        fn push<'a>(frames: &mut Vec<Frame<'a>>, frame: Frame<'a>, worklist: &mut StorageLease) -> Result<(), Stop> {
+        fn push<'a>(
+            frames: &mut Vec<Frame<'a>>,
+            frame: Frame<'a>,
+            worklist: &mut StorageLease,
+        ) -> Result<(), Stop> {
             if frames.len() == frames.capacity() {
-                let capacity = frames.capacity().max(2).checked_mul(2)
-                    .ok_or(Stop::Physical(PhysicalStop::Capacity { requested: filament_exact::Needed::Unrepresentable }))?;
-                let next = capacity.checked_mul(std::mem::size_of::<Frame<'_>>())
-                    .ok_or(Stop::Physical(PhysicalStop::Capacity { requested: filament_exact::Needed::Unrepresentable }))?;
-                worklist.resize(worklist.bytes().checked_add(filament_exact::length_amount(next))
-                    .ok_or(Stop::Physical(PhysicalStop::Capacity { requested: filament_exact::Needed::Unrepresentable }))?)?;
-                frames.try_reserve_exact(capacity - frames.len()).map_err(|_| Stop::Physical(
-                    PhysicalStop::Allocation { requested_bytes: next }))?;
+                let capacity = frames
+                    .capacity()
+                    .max(2)
+                    .checked_mul(2)
+                    .ok_or(Stop::Physical(PhysicalStop::Capacity {
+                        requested: filament_exact::Needed::Unrepresentable,
+                    }))?;
+                let next = capacity
+                    .checked_mul(std::mem::size_of::<Frame<'_>>())
+                    .ok_or(Stop::Physical(PhysicalStop::Capacity {
+                        requested: filament_exact::Needed::Unrepresentable,
+                    }))?;
+                worklist.resize(
+                    worklist
+                        .bytes()
+                        .checked_add(filament_exact::length_amount(next))
+                        .ok_or(Stop::Physical(PhysicalStop::Capacity {
+                            requested: filament_exact::Needed::Unrepresentable,
+                        }))?,
+                )?;
+                frames
+                    .try_reserve_exact(capacity - frames.len())
+                    .map_err(|_| {
+                        Stop::Physical(PhysicalStop::Allocation {
+                            requested_bytes: next,
+                        })
+                    })?;
                 worklist.resize(filament_exact::length_amount(next))?;
             }
             frames.push(frame);

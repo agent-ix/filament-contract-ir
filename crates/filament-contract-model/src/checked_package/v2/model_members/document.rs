@@ -54,17 +54,34 @@ pub(super) fn admit_document(
     // inexact number is.
     let limit = budget.bytes;
     let reading = match budget.reader_budget("model_document") {
-        Some(storage) => filament_canonical::read_with_reservation(
-            bytes,
-            limit,
-            &mut ReadStorageReservation(storage),
-        ),
+        Some(storage) => {
+            let before = storage.read_allocation_mark();
+            let result = filament_canonical::read_with_reservation(
+                bytes,
+                limit,
+                &mut ReadStorageReservation(storage),
+            );
+            if let Ok(document) = &result {
+                storage.release_read_scratch(
+                    before.saturating_add(filament_exact::length_amount(document.retained_bytes())),
+                );
+            }
+            result
+        }
         None => filament_canonical::read(bytes, limit),
     };
     let reading = match reading {
         Ok(reading) => reading,
         Err(ReadError::Limit(limit)) => return Err(bytes_exceeded(limit).into()),
         Err(ReadError::ReservationDenied { .. }) => return Err(budget.reader_denial().into()),
+        Err(ReadError::Allocation { requested }) => {
+            return Err(ValidationFailure::Stopped(filament_exact::Stop::Physical(
+                filament_exact::PhysicalStop::Allocation {
+                    requested_bytes: requested,
+                },
+            ))
+            .into());
+        }
         Err(ReadError::NumberOutOfRange {
             pointer, lexeme, ..
         }) => {

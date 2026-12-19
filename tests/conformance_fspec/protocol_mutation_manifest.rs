@@ -79,6 +79,7 @@ fn assert_manifest_refusal(id: &str, expected_locus: &str, node_index: usize) {
         CheckedPackageV2ReadResult::Incomplete(incomplete) => {
             panic!("{id}: reader incomplete ({incomplete:?}); FSpec FR-464 requires refusal")
         }
+        CheckedPackageV2ReadResult::Stopped(stop) => panic!("{id}: bounded read stopped: {stop:?}"),
         CheckedPackageV2ReadResult::HostAllocationFailed(failure) => {
             panic!("{id}: the host refused an allocation: {failure:?}")
         }

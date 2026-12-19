@@ -105,8 +105,16 @@ pub(crate) fn assert_admitted_views_equal(
         entries: u64::MAX,
     };
     assert_eq!(
-        left.selected_model_population_catalog(model_limits),
-        right.selected_model_population_catalog(model_limits),
+        left.selected_model_population_catalog(
+            model_limits,
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_contract_model::exact_fixture::storage()
+        ),
+        right.selected_model_population_catalog(
+            model_limits,
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_contract_model::exact_fixture::storage()
+        ),
         "{label}: retained model populations"
     );
     let profile = CompleteLoweringProfileV2 {

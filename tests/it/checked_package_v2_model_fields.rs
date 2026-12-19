@@ -25,9 +25,8 @@ use filament_contract_model::{
     SelectedTupleDeclarationRow,
 };
 use filament_exact::{
-    CardinalityBound, CollectionKind, CollectionType, EffectiveId,
-    Integer, MemberId, MemberOwner, NodeKey, OriginalDeclarationKey, PathSegment,
-    Presence, UnitId, ValueType,
+    CardinalityBound, CollectionKind, CollectionType, EffectiveId, Integer, MemberId, MemberOwner,
+    NodeKey, OriginalDeclarationKey, PathSegment, Presence, UnitId, ValueType,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -101,7 +100,11 @@ fn selected_population_catalog_keeps_unused_origins_and_full_effective_type_ids(
         entries: 100,
     };
     let catalog = admitted
-        .selected_model_population_catalog(generous)
+        .selected_model_population_catalog(
+            generous,
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_contract_model::exact_fixture::storage(),
+        )
         .expect("complete selected catalog");
     assert_eq!(catalog.roots().len(), 2);
     assert_eq!(catalog.roots()[0].model_identity(), EMPTY_MODEL);
@@ -156,12 +159,20 @@ fn selected_population_catalog_keeps_unused_origins_and_full_effective_type_ids(
         entries: 7,
     };
     assert_eq!(
-        admitted.selected_model_population_catalog(exact),
+        admitted.selected_model_population_catalog(
+            exact,
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_contract_model::exact_fixture::storage()
+        ),
         Ok(catalog.clone())
     );
     let cloned = admitted.clone();
     assert_eq!(
-        cloned.selected_model_population_catalog(exact),
+        cloned.selected_model_population_catalog(
+            exact,
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_contract_model::exact_fixture::storage()
+        ),
         Ok(catalog.clone())
     );
     let one_less_work = CheckedModelPopulationCatalogLimits {
@@ -169,7 +180,7 @@ fn selected_population_catalog_keeps_unused_origins_and_full_effective_type_ids(
         ..exact
     };
     assert!(matches!(
-        admitted.selected_model_population_catalog(one_less_work),
+        admitted.selected_model_population_catalog(one_less_work, &filament_contract_model::exact_fixture::bounds(), &filament_contract_model::exact_fixture::storage()),
         Err(CheckedModelPopulationCatalogError::Limit {
             kind: CheckedModelPopulationCatalogLimitKind::Work,
             limit,
@@ -186,7 +197,7 @@ fn selected_population_catalog_keeps_unused_origins_and_full_effective_type_ids(
         ..exact
     };
     assert!(matches!(
-        admitted.selected_model_population_catalog(one_less_entry),
+        admitted.selected_model_population_catalog(one_less_entry, &filament_contract_model::exact_fixture::bounds(), &filament_contract_model::exact_fixture::storage()),
         Err(CheckedModelPopulationCatalogError::Limit {
             kind: CheckedModelPopulationCatalogLimitKind::Entries,
             limit,
@@ -225,7 +236,7 @@ fn selected_population_catalog_refuses_wrong_kind_without_partial_result() {
         entries: 100,
     };
     assert!(matches!(
-        admitted.selected_model_population_catalog(limits),
+        admitted.selected_model_population_catalog(limits, &filament_contract_model::exact_fixture::bounds(), &filament_contract_model::exact_fixture::storage()),
         Err(CheckedModelPopulationCatalogError::UnresolvedMember {
             locus,
             reason: CheckedModelPopulationMemberUnresolved::WrongKind,
@@ -273,7 +284,7 @@ fn selected_population_catalog_classifies_retained_namespace_as_wrong_kind() {
         admitted.selected_model_population_catalog(CheckedModelPopulationCatalogLimits {
             work: 1_000_000,
             entries: 100,
-        }),
+        }, &filament_contract_model::exact_fixture::bounds(), &filament_contract_model::exact_fixture::storage()),
         Err(CheckedModelPopulationCatalogError::UnresolvedMember {
             locus,
             reason: CheckedModelPopulationMemberUnresolved::WrongKind,
@@ -367,7 +378,12 @@ fn selected_record_fields_expose_presence_and_shape_without_exact_member_project
     );
     assert_eq!(admitted.clone().model_record_fields(&receipt), Ok(fields));
 
-    let key = filament_contract_model::exact_fixture::node_key("checked", vec![PathSegment::Text("Receipt".into())], 0).unwrap();
+    let key = filament_contract_model::exact_fixture::node_key(
+        "checked",
+        vec![PathSegment::Text("Receipt".into())],
+        0,
+    )
+    .unwrap();
     let names = ["link", "note", "maybe_count", "nested", "text"];
     let declaration = SelectedExactDeclarationRow::new(
         receipt.clone(),
@@ -382,7 +398,8 @@ fn selected_record_fields_expose_presence_and_shape_without_exact_member_project
             IDENTITY,
             orders("Receipt"),
             format!("{}/{name}", orders("Receipt")),
-            filament_contract_model::exact_fixture::member(MemberOwner::Node(key.clone()), name).unwrap(),
+            filament_contract_model::exact_fixture::member(MemberOwner::Node(key.clone()), name)
+                .unwrap(),
         )
     });
     let (budgeted, _) =
@@ -617,8 +634,14 @@ fn nested_collection_of_nominal_record_keeps_target_identity_and_refuses_missing
     let structural = |name| -> CheckedNodeId {
         serde_json::from_value(node_id(&declaration_key(name, "record_value_type"))).unwrap()
     };
-    let key =
-        |name: &str| filament_contract_model::exact_fixture::node_key("checked", vec![PathSegment::Text(name.into())], 0).unwrap();
+    let key = |name: &str| {
+        filament_contract_model::exact_fixture::node_key(
+            "checked",
+            vec![PathSegment::Text(name.into())],
+            0,
+        )
+        .unwrap()
+    };
     let rows = ["A", "B", "Bad"].map(|name| {
         SelectedExactDeclarationRow::new(
             structural(name),
@@ -634,7 +657,8 @@ fn nested_collection_of_nominal_record_keeps_target_identity_and_refuses_missing
             IDENTITY,
             orders(owner),
             format!("{}/{name}", orders(owner)),
-            filament_contract_model::exact_fixture::member(MemberOwner::Node(key(owner)), name).unwrap(),
+            filament_contract_model::exact_fixture::member(MemberOwner::Node(key(owner)), name)
+                .unwrap(),
         )
     });
     let witnesses = SelectedExactIdentities::from_stage_rows(
@@ -1690,10 +1714,20 @@ fn selected_runtime_types_keep_record_and_object_fields_and_parents() {
     let record = structural("Receipt", "record_value_type");
     let base = structural("Base", OBJECT);
     let child = structural("Child", OBJECT);
-    let record_key =
-        filament_contract_model::exact_fixture::node_key("checked", vec![PathSegment::Text("Receipt".into())], 0).expect("record key");
-    let base_key = filament_contract_model::exact_fixture::effective(None, filament_contract_model::exact_fixture::original(IDENTITY, orders("Base")));
-    let child_key = filament_contract_model::exact_fixture::effective(None, filament_contract_model::exact_fixture::original(IDENTITY, orders("Child")));
+    let record_key = filament_contract_model::exact_fixture::node_key(
+        "checked",
+        vec![PathSegment::Text("Receipt".into())],
+        0,
+    )
+    .expect("record key");
+    let base_key = filament_contract_model::exact_fixture::effective(
+        None,
+        filament_contract_model::exact_fixture::original(IDENTITY, orders("Base")),
+    );
+    let child_key = filament_contract_model::exact_fixture::effective(
+        None,
+        filament_contract_model::exact_fixture::original(IDENTITY, orders("Child")),
+    );
     let record_row = SelectedExactDeclarationRow::new(
         record.clone(),
         IDENTITY,
@@ -1720,7 +1754,11 @@ fn selected_runtime_types_keep_record_and_object_fields_and_parents() {
         IDENTITY,
         orders("Receipt"),
         format!("{}/total", orders("Receipt")),
-        filament_contract_model::exact_fixture::member(MemberOwner::Node(record_key.clone()), "total").expect("member id"),
+        filament_contract_model::exact_fixture::member(
+            MemberOwner::Node(record_key.clone()),
+            "total",
+        )
+        .expect("member id"),
     );
     let witnessed = SelectedExactIdentities::from_stage_rows(
         &admitted,
@@ -1914,7 +1952,12 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
     };
     let record: CheckedNodeId =
         serde_json::from_value(node_id(&declaration_key("Receipt", "record_value_type"))).unwrap();
-    let record_key = filament_contract_model::exact_fixture::node_key("checked", vec![PathSegment::Text("Receipt".into())], 0).unwrap();
+    let record_key = filament_contract_model::exact_fixture::node_key(
+        "checked",
+        vec![PathSegment::Text("Receipt".into())],
+        0,
+    )
+    .unwrap();
     let declaration = SelectedExactDeclarationRow::new(
         record.clone(),
         IDENTITY,
@@ -1927,21 +1970,30 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
         IDENTITY,
         orders("Receipt"),
         format!("{}/total", orders("Receipt")),
-        filament_contract_model::exact_fixture::member(MemberOwner::Node(record_key.clone()), "total").unwrap(),
+        filament_contract_model::exact_fixture::member(
+            MemberOwner::Node(record_key.clone()),
+            "total",
+        )
+        .unwrap(),
     );
     let optional_row = SelectedExactFieldRow::new(
         record.clone(),
         IDENTITY,
         orders("Receipt"),
         format!("{}/note", orders("Receipt")),
-        filament_contract_model::exact_fixture::member(MemberOwner::Node(record_key.clone()), "note").unwrap(),
+        filament_contract_model::exact_fixture::member(
+            MemberOwner::Node(record_key.clone()),
+            "note",
+        )
+        .unwrap(),
     );
     let raw_row = SelectedExactFieldRow::new(
         record.clone(),
         IDENTITY,
         orders("Receipt"),
         format!("{}/raw", orders("Receipt")),
-        filament_contract_model::exact_fixture::member(MemberOwner::Node(record_key), "raw").unwrap(),
+        filament_contract_model::exact_fixture::member(MemberOwner::Node(record_key), "raw")
+            .unwrap(),
     );
     let selected_field = SelectedFactFieldId {
         record: record.clone(),
@@ -1966,7 +2018,12 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
         SelectedExactDeclarationForm::RecordValueType,
         "unrelated/declaration",
         SelectedExactIdentity::Record(
-            filament_contract_model::exact_fixture::node_key("other", vec![PathSegment::Text("unrelated".into())], 0).unwrap(),
+            filament_contract_model::exact_fixture::node_key(
+                "other",
+                vec![PathSegment::Text("unrelated".into())],
+                0,
+            )
+            .unwrap(),
         ),
     );
     let declarations = [declaration.clone()];
@@ -2018,7 +2075,10 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
         original_application.clone(),
         filament_contract_model::exact_fixture::location(
             original_application.clone(),
-            filament_contract_model::exact_fixture::origin(filament_contract_model::exact_fixture::role("expression"), 0),
+            filament_contract_model::exact_fixture::origin(
+                filament_contract_model::exact_fixture::role("expression"),
+                0,
+            ),
         ),
     );
     let selected_equality = SelectedFactEqualityId {
@@ -2061,13 +2121,16 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
         &original_application
     );
     assert_eq!(
-        admitted.clone().project_selected_facts(
-            combined_ids(),
-            combined_rows(),
-            combined.work,
-            &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX)
-        ),
-        Ok(combined.clone()),
+        admitted
+            .clone()
+            .project_selected_facts(
+                combined_ids(),
+                combined_rows(),
+                combined.work,
+                &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX)
+            )
+            .as_ref(),
+        Ok(&combined),
     );
     let combined_short = admitted
         .project_selected_facts(
@@ -2078,7 +2141,7 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
         )
         .expect_err("one less than complete selected-fact work refuses");
     assert_eq!(combined_short.code, SelectedFactsErrorCode::ExhaustedWork);
-    assert_eq!(combined_short.at.as_ref(), &application);
+    assert_eq!(combined_short.at.as_deref(), Some(&application));
     assert_eq!(combined_short.equality, None);
     assert!(combined_short.attempted_work > 0);
     assert_eq!(
@@ -2146,7 +2209,7 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
     assert_eq!(exhausted.code, SelectedFactsErrorCode::ExhaustedWork);
     assert!(exhausted.work < complete.work);
     assert_eq!(exhausted.work + exhausted.attempted_work, complete.work);
-    assert_eq!(exhausted.at.as_ref(), &record);
+    assert_eq!(exhausted.at.as_deref(), Some(&record));
     assert!(exhausted.attempted_work > 0);
     let longer_rows = [extra, declaration];
     let longer = admitted.project_selected_facts(
@@ -2235,7 +2298,7 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
         wrong.exact.as_ref().unwrap().code,
         ExactTypeProjectionErrorCode::MismatchedIdentityWitness
     );
-    assert_eq!(wrong.at.as_ref(), &record);
+    assert_eq!(wrong.at.as_deref(), Some(&record));
     let mut stale = declarations[0].clone();
     stale.structural_node.package = "foreign/document".into();
     let stale_rows = [stale];
@@ -2255,7 +2318,12 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
     let mut wrong_field = fields[0].clone();
     wrong_field.member_id = filament_contract_model::exact_fixture::member(
         MemberOwner::Node(
-            filament_contract_model::exact_fixture::node_key("other", vec![PathSegment::Text("owner".into())], 0).unwrap(),
+            filament_contract_model::exact_fixture::node_key(
+                "other",
+                vec![PathSegment::Text("owner".into())],
+                0,
+            )
+            .unwrap(),
         ),
         "total",
     )
@@ -2293,7 +2361,7 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
         )
         .unwrap_err();
     assert_eq!(foreign_result.code, SelectedFactsErrorCode::ForeignNode);
-    assert_eq!(foreign_result.at.as_ref(), &foreign);
+    assert_eq!(foreign_result.at.as_deref(), Some(&foreign));
 
     let mixed_declarations = [declarations[0].clone(), stale_rows[0].clone()];
     let mixed_declaration = admitted
@@ -2306,8 +2374,8 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
         .unwrap_err();
     assert_eq!(mixed_declaration.code, SelectedFactsErrorCode::DuplicateRow);
     assert_eq!(
-        mixed_declaration.at.as_ref(),
-        &stale_rows[0].structural_node
+        mixed_declaration.at.as_deref(),
+        Some(&stale_rows[0].structural_node)
     );
     let mut stale_field = fields[0].clone();
     stale_field.record_node.package = "foreign/document".into();
@@ -2321,7 +2389,7 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
         )
         .unwrap_err();
     assert_eq!(mixed_field.code, SelectedFactsErrorCode::DuplicateRow);
-    assert_eq!(mixed_field.at.as_ref(), &stale_field.record_node);
+    assert_eq!(mixed_field.at.as_deref(), Some(&stale_field.record_node));
     assert_eq!(
         mixed_field.field.as_deref(),
         Some(selected_field.original_identity.as_ref())
@@ -2339,7 +2407,7 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
         )
         .unwrap_err();
     assert_eq!(denied.code, SelectedFactsErrorCode::ExhaustedWork);
-    assert_eq!(denied.at.as_ref(), &record);
+    assert_eq!(denied.at.as_deref(), Some(&record));
     assert!(denied.attempted_work > 0);
 
     let unsupported: CheckedNodeId = serde_json::from_value(node_id(boolean)).unwrap();
@@ -2359,7 +2427,7 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
         unsupported_error.code,
         SelectedFactsErrorCode::UnsupportedForm
     );
-    assert_eq!(unsupported_error.at.as_ref(), &unsupported);
+    assert_eq!(unsupported_error.at.as_deref(), Some(&unsupported));
     let unrepresentable = admitted
         .project_selected_facts(
             SelectedFactIds {
@@ -2377,7 +2445,7 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
         unrepresentable.exact_code,
         Some(ExactTypeProjectionErrorCode::UnsupportedExactType)
     );
-    assert_eq!(unrepresentable.at.as_ref(), &record);
+    assert_eq!(unrepresentable.at.as_deref(), Some(&record));
     assert_eq!(
         unrepresentable.field.as_deref(),
         Some(raw_field.original_identity.as_ref())
@@ -2535,7 +2603,10 @@ fn strict_reader_rejects_float_equality_conversion_targets() {
         original.clone(),
         filament_contract_model::exact_fixture::location(
             original.clone(),
-            filament_contract_model::exact_fixture::origin(filament_contract_model::exact_fixture::role("expression"), 0),
+            filament_contract_model::exact_fixture::origin(
+                filament_contract_model::exact_fixture::role("expression"),
+                0,
+            ),
         ),
     );
     let float_node: CheckedNodeId = serde_json::from_value(node_id(float)).expect("float id");
@@ -3073,7 +3144,12 @@ fn selected_tuple_positions_require_matching_unique_stage_rows() {
     let admitted = admit(&selected, &[("Pair", "tuple_value_type")], &[]);
     let node: CheckedNodeId =
         serde_json::from_value(node_id(&declaration_key("Pair", "tuple_value_type"))).unwrap();
-    let key = filament_contract_model::exact_fixture::node_key("tuple-stage", vec![PathSegment::Text("Pair".into())], 0).unwrap();
+    let key = filament_contract_model::exact_fixture::node_key(
+        "tuple-stage",
+        vec![PathSegment::Text("Pair".into())],
+        0,
+    )
+    .unwrap();
     let row = SelectedTupleDeclarationRow::new(node.clone(), IDENTITY, tuple.clone(), key.clone());
     let identities = SelectedExactIdentities::empty();
     let mut measured_budget = filament_contract_model::NativeJoinBudget::new(1000, u64::MAX);
@@ -3351,8 +3427,12 @@ fn selected_tuple_positions_require_matching_unique_stage_rows() {
         .unwrap_err();
     assert_eq!(exhausted.code, ExactTypeProjectionErrorCode::ExhaustedWork);
 
-    let long_key =
-        filament_contract_model::exact_fixture::node_key("tuple-stage", vec![PathSegment::Text("x".repeat(4096))], 0).unwrap();
+    let long_key = filament_contract_model::exact_fixture::node_key(
+        "tuple-stage",
+        vec![PathSegment::Text("x".repeat(4096))],
+        0,
+    )
+    .unwrap();
     let long_row = SelectedTupleDeclarationRow::new(
         serde_json::from_value(node_id(&declaration_key("Pair", "tuple_value_type"))).unwrap(),
         IDENTITY,
@@ -3515,9 +3595,18 @@ fn selected_record_field_uses_witnessed_tuple_key() {
         serde_json::from_value(node_id(&declaration_key("Pair", "tuple_value_type"))).unwrap();
     let record_node: CheckedNodeId =
         serde_json::from_value(node_id(&declaration_key("Receipt", "record_value_type"))).unwrap();
-    let tuple_key = filament_contract_model::exact_fixture::node_key("tuple-stage", vec![PathSegment::Text("Pair".into())], 0).unwrap();
-    let record_key =
-        filament_contract_model::exact_fixture::node_key("record-stage", vec![PathSegment::Text("Receipt".into())], 0).unwrap();
+    let tuple_key = filament_contract_model::exact_fixture::node_key(
+        "tuple-stage",
+        vec![PathSegment::Text("Pair".into())],
+        0,
+    )
+    .unwrap();
+    let record_key = filament_contract_model::exact_fixture::node_key(
+        "record-stage",
+        vec![PathSegment::Text("Receipt".into())],
+        0,
+    )
+    .unwrap();
     let identities = SelectedExactIdentities::from_stage_rows(
         &admitted,
         [SelectedExactDeclarationRow::new(
@@ -3532,7 +3621,11 @@ fn selected_record_field_uses_witnessed_tuple_key() {
             IDENTITY,
             record.clone(),
             format!("{record}/pair"),
-            filament_contract_model::exact_fixture::member(MemberOwner::Node(record_key.clone()), "pair").unwrap(),
+            filament_contract_model::exact_fixture::member(
+                MemberOwner::Node(record_key.clone()),
+                "pair",
+            )
+            .unwrap(),
         )],
         &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
     )
@@ -3598,8 +3691,12 @@ fn selected_record_many_fields_respects_exact_work_boundary() {
     let admitted = admit(&selected, &[("Receipt", "record_value_type")], &[]);
     let record_node: CheckedNodeId =
         serde_json::from_value(node_id(&declaration_key("Receipt", "record_value_type"))).unwrap();
-    let record_key =
-        filament_contract_model::exact_fixture::node_key("record-stage", vec![PathSegment::Text("r".repeat(4096))], 0).unwrap();
+    let record_key = filament_contract_model::exact_fixture::node_key(
+        "record-stage",
+        vec![PathSegment::Text("r".repeat(4096))],
+        0,
+    )
+    .unwrap();
     let declaration = SelectedExactDeclarationRow::new(
         record_node.clone(),
         IDENTITY,
@@ -3615,7 +3712,11 @@ fn selected_record_many_fields_respects_exact_work_boundary() {
                 IDENTITY,
                 record.clone(),
                 format!("{record}/{name}"),
-                filament_contract_model::exact_fixture::member(MemberOwner::Node(record_key.clone()), name.as_str()).unwrap(),
+                filament_contract_model::exact_fixture::member(
+                    MemberOwner::Node(record_key.clone()),
+                    name.as_str(),
+                )
+                .unwrap(),
             )
         })
         .collect::<Vec<_>>();
@@ -3782,9 +3883,19 @@ fn admitted_selected_declared_unit_projects_only_with_matching_witness() {
     let parameter: CheckedNodeId = serde_json::from_value(parameter).unwrap();
     let record: CheckedNodeId =
         serde_json::from_value(node_id(&declaration_key("Receipt", "record_value_type"))).unwrap();
-    let record_key = filament_contract_model::exact_fixture::node_key("checked", vec![PathSegment::Text("Receipt".into())], 0).unwrap();
+    let record_key = filament_contract_model::exact_fixture::node_key(
+        "checked",
+        vec![PathSegment::Text("Receipt".into())],
+        0,
+    )
+    .unwrap();
     let unit_id = UnitId::Declared(
-        filament_contract_model::exact_fixture::node_key("checked", vec![PathSegment::Text("second".into())], 0).unwrap(),
+        filament_contract_model::exact_fixture::node_key(
+            "checked",
+            vec![PathSegment::Text("second".into())],
+            0,
+        )
+        .unwrap(),
     );
     let record_row = SelectedExactDeclarationRow::new(
         record.clone(),
@@ -3823,7 +3934,11 @@ fn admitted_selected_declared_unit_projects_only_with_matching_witness() {
         IDENTITY,
         orders("Receipt"),
         format!("{}/duration", orders("Receipt")),
-        filament_contract_model::exact_fixture::member(MemberOwner::Node(record_key.clone()), "duration").unwrap(),
+        filament_contract_model::exact_fixture::member(
+            MemberOwner::Node(record_key.clone()),
+            "duration",
+        )
+        .unwrap(),
     );
 
     let missing = SelectedExactIdentities::from_stage_rows(
@@ -4015,8 +4130,12 @@ fn admitted_selected_records_project_complete_exact_views() {
         let structural: CheckedNodeId =
             serde_json::from_value(node_id(&declaration_key(short, "record_value_type")))
                 .expect("structural record ID");
-        let key = filament_contract_model::exact_fixture::node_key("checked", vec![PathSegment::Text(short.into())], 0)
-            .expect("Exact record key");
+        let key = filament_contract_model::exact_fixture::node_key(
+            "checked",
+            vec![PathSegment::Text(short.into())],
+            0,
+        )
+        .expect("Exact record key");
         declaration_rows.push(SelectedExactDeclarationRow::new(
             structural.clone(),
             IDENTITY,
@@ -4030,8 +4149,11 @@ fn admitted_selected_records_project_complete_exact_views() {
                 IDENTITY,
                 orders(short),
                 format!("{}/{name}", orders(owner)),
-                filament_contract_model::exact_fixture::member(MemberOwner::Node(key.clone()), format!("{owner}/{name}"))
-                    .expect("Exact member ID"),
+                filament_contract_model::exact_fixture::member(
+                    MemberOwner::Node(key.clone()),
+                    format!("{owner}/{name}"),
+                )
+                .expect("Exact member ID"),
             ));
         }
         records.push((short, structural, key));
@@ -4104,7 +4226,11 @@ fn admitted_selected_records_project_complete_exact_views() {
         })
         .collect::<Vec<_>>();
     let digit = ValueType::Int(
-        filament_contract_model::exact_fixture::interval(Integer::from(0_i64), Integer::from(9_i64)).unwrap(),
+        filament_contract_model::exact_fixture::interval(
+            Integer::from(0_i64),
+            Integer::from(9_i64),
+        )
+        .unwrap(),
     );
     for (index, expected_fields) in [
         vec![("Receipt", "total", ValueType::Integer, Presence::Required)],
@@ -4147,7 +4273,7 @@ fn admitted_selected_records_project_complete_exact_views() {
                     field.ir_identity().to_owned(),
                     field.name().to_owned(),
                     field.member_id().clone(),
-                    field.value_type().clone(),
+                    filament_contract_model::exact_fixture::copy_value(field.value_type()),
                     field.presence(),
                 )
             })
@@ -4245,7 +4371,12 @@ fn admitted_selected_records_project_complete_exact_views() {
             .expect("inclusive interval")
         ),
     );
-    let shape = tick.field_declarations(&filament_contract_model::exact_fixture::bounds(), &filament_contract_model::exact_fixture::storage()).unwrap();
+    let shape = tick
+        .field_declarations(
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_contract_model::exact_fixture::storage(),
+        )
+        .unwrap();
     assert_eq!(shape[0].member(), count.member_id());
     assert_eq!(shape[0].value_type(), count.value_type());
     assert_eq!(shape[0].presence(), Presence::Required);
@@ -4466,8 +4597,12 @@ fn admitted_record_with_unsupported_field_refuses_without_view() {
         "record_value_type",
     )))
     .expect("structural record ID");
-    let key = filament_contract_model::exact_fixture::node_key("checked", vec![PathSegment::Text("Unsupported".into())], 0)
-        .expect("Exact record key");
+    let key = filament_contract_model::exact_fixture::node_key(
+        "checked",
+        vec![PathSegment::Text("Unsupported".into())],
+        0,
+    )
+    .expect("Exact record key");
     let witnesses = SelectedExactIdentities::from_stage_rows(
         &admitted,
         [SelectedExactDeclarationRow::new(
@@ -4482,7 +4617,8 @@ fn admitted_record_with_unsupported_field_refuses_without_view() {
             IDENTITY,
             orders("Unsupported"),
             format!("{}/value", orders("Unsupported")),
-            filament_contract_model::exact_fixture::member(MemberOwner::Node(key), "value").expect("Exact member ID"),
+            filament_contract_model::exact_fixture::member(MemberOwner::Node(key), "value")
+                .expect("Exact member ID"),
         )],
         &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
     )
@@ -4531,10 +4667,18 @@ fn admitted_native_record_late_unsupported_field_respects_exact_work_boundary() 
         let structural: CheckedNodeId =
             serde_json::from_value(node_id(&declaration_key(name, "record_value_type")))
                 .expect("structural record ID");
-        let key = filament_contract_model::exact_fixture::node_key("checked", vec![PathSegment::Text(name.into())], 0)
-            .expect("Exact record key");
+        let key = filament_contract_model::exact_fixture::node_key(
+            "checked",
+            vec![PathSegment::Text(name.into())],
+            0,
+        )
+        .expect("Exact record key");
         let members = ["first", "second"].map(|field_name| {
-            filament_contract_model::exact_fixture::member(MemberOwner::Node(key.clone()), field_name).expect("Exact field member")
+            filament_contract_model::exact_fixture::member(
+                MemberOwner::Node(key.clone()),
+                field_name,
+            )
+            .expect("Exact field member")
         });
         let field_rows =
             ["first", "second"]
@@ -4594,11 +4738,12 @@ fn admitted_native_record_late_unsupported_field_respects_exact_work_boundary() 
             }
         }
         if name == "LateUnsupported" {
+            let diagnostic_budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
             let unsupported = filament_contract_model::ExactTypeProjectionError {
                 code: ExactTypeProjectionErrorCode::UnsupportedExactType,
-                requested: Some(Box::new(structural.clone())),
-                at: Some(Box::new(structural.clone())),
-                form: Some("model/record_value_type".into()),
+                requested: Some(filament_contract_model::DiagnosticNode::copy(&structural, diagnostic_budget.bounds(), diagnostic_budget.storage()).unwrap()),
+                at: Some(filament_contract_model::DiagnosticNode::copy(&structural, diagnostic_budget.bounds(), diagnostic_budget.storage()).unwrap()),
+                form: Some(filament_contract_model::DiagnosticText::copy("model/record_value_type", diagnostic_budget.bounds(), diagnostic_budget.storage()).unwrap()),
                 work: COMPLETE_WORK,
                 denied: None,
                 configured_bound: None,
@@ -4651,7 +4796,7 @@ fn admitted_native_record_late_unsupported_field_respects_exact_work_boundary() 
                         field.name().to_owned(),
                         field.member_id().clone(),
                         field.presence(),
-                        field.value_type().clone(),
+                        filament_contract_model::exact_fixture::copy_value(field.value_type()),
                     )
                 })
                 .collect::<Vec<_>>();
@@ -4736,8 +4881,12 @@ fn admitted_nested_record_and_reference_fields_require_target_witnesses_and_work
     let person = structural("Person", OBJECT);
     let envelope = structural("Envelope", "record_value_type");
     let key = |short: &str| {
-        filament_contract_model::exact_fixture::node_key("checked", vec![PathSegment::Text(short.into())], 0)
-            .expect("Exact declaration key")
+        filament_contract_model::exact_fixture::node_key(
+            "checked",
+            vec![PathSegment::Text(short.into())],
+            0,
+        )
+        .expect("Exact declaration key")
     };
     let address_key = key("Address");
     let envelope_key = key("Envelope");
@@ -4772,8 +4921,11 @@ fn admitted_nested_record_and_reference_fields_require_target_witnesses_and_work
             IDENTITY,
             orders("Envelope"),
             format!("{}/{name}", orders("Envelope")),
-            filament_contract_model::exact_fixture::member(MemberOwner::Node(envelope_key.clone()), name)
-                .expect("Exact field member"),
+            filament_contract_model::exact_fixture::member(
+                MemberOwner::Node(envelope_key.clone()),
+                name,
+            )
+            .expect("Exact field member"),
         )
     });
     let complete = SelectedExactIdentities::from_stage_rows(
@@ -7340,7 +7492,12 @@ fn exact_projection_identity_joins_refuse_changed_and_competing_owners() {
             SelectedExactDeclarationForm::RecordValueType,
             orders(name),
             SelectedExactIdentity::Record(
-                filament_contract_model::exact_fixture::node_key("selected", vec![PathSegment::Text(name.into())], 0).unwrap(),
+                filament_contract_model::exact_fixture::node_key(
+                    "selected",
+                    vec![PathSegment::Text(name.into())],
+                    0,
+                )
+                .unwrap(),
             ),
         )
     };
@@ -7472,7 +7629,12 @@ fn exact_projection_identity_joins_refuse_changed_and_competing_owners() {
     let mut ambiguous = receipt.clone();
     ambiguous.structural_node = alias_id.clone();
     ambiguous.exact_identity = SelectedExactIdentity::Record(
-        filament_contract_model::exact_fixture::node_key("selected", vec![PathSegment::Text("alias".into())], 0).unwrap(),
+        filament_contract_model::exact_fixture::node_key(
+            "selected",
+            vec![PathSegment::Text("alias".into())],
+            0,
+        )
+        .unwrap(),
     );
     check(
         vec![receipt.clone(), ambiguous],
@@ -7736,22 +7898,23 @@ fn source_collection_fixture() -> (
             } else {
                 base_node.clone()
             };
-            let value_type = filament_contract_model::exact_fixture::collection(CollectionType::new(
-                match kind {
-                    Kind::Sequence => CollectionKind::Sequence,
-                    Kind::Set => CollectionKind::Set,
-                    Kind::Bag => CollectionKind::Bag,
-                    Kind::OrderedSet => CollectionKind::OrderedSet,
-                },
-                ValueType::Integer,
-                bound.map(|(lower, upper)| CardinalityBound::new(lower, upper).unwrap()),
-            ));
+            let value_type =
+                filament_contract_model::exact_fixture::collection(CollectionType::new(
+                    match kind {
+                        Kind::Sequence => CollectionKind::Sequence,
+                        Kind::Set => CollectionKind::Set,
+                        Kind::Bag => CollectionKind::Bag,
+                        Kind::OrderedSet => CollectionKind::OrderedSet,
+                    },
+                    ValueType::Integer,
+                    bound.map(|(lower, upper)| CardinalityBound::new(lower, upper).unwrap()),
+                ));
             let row = SelectedSourceCollectionRow {
                 structural_node: structural_node.clone(),
                 base_node,
                 key_node: None,
                 element_node: element_node.clone(),
-                value_type,
+                value_type: value_type.into(),
             };
             let requested = graph
                 .iter()
@@ -7833,7 +7996,7 @@ fn source_collection_rows_project_all_kinds_and_bounds() {
             )
             .expect("collection projection");
         assert_eq!(projection.type_node(), &row.structural_node);
-        assert_eq!(projection.value_type(), &row.value_type);
+        assert_eq!(projection.value_type(), row.value_type.as_ref());
         let exact = projection.work();
         assert_eq!(
             package.project_exact_type(
@@ -8159,21 +8322,25 @@ fn source_collection_rows_refuse_missing_and_changed_structural_facts() {
         ExactTypeProjectionErrorCode::MismatchedIdentityWitness
     );
     let mut changed_kind = row.clone();
-    changed_kind.value_type = filament_contract_model::exact_fixture::collection(CollectionType::new(
-        CollectionKind::Set,
-        ValueType::Integer,
-        Some(CardinalityBound::new(0, 3).unwrap()),
-    )).into();
+    changed_kind.value_type =
+        filament_contract_model::exact_fixture::collection(CollectionType::new(
+            CollectionKind::Set,
+            ValueType::Integer,
+            Some(CardinalityBound::new(0, 3).unwrap()),
+        ))
+        .into();
     assert_eq!(
         join(changed_kind).code,
         ExactTypeProjectionErrorCode::MismatchedIdentityWitness
     );
     let mut changed_bound = row.clone();
-    changed_bound.value_type = filament_contract_model::exact_fixture::collection(CollectionType::new(
-        CollectionKind::Sequence,
-        ValueType::Integer,
-        Some(CardinalityBound::new(1, 3).unwrap()),
-    )).into();
+    changed_bound.value_type =
+        filament_contract_model::exact_fixture::collection(CollectionType::new(
+            CollectionKind::Sequence,
+            ValueType::Integer,
+            Some(CardinalityBound::new(1, 3).unwrap()),
+        ))
+        .into();
     assert_eq!(
         join(changed_bound).code,
         ExactTypeProjectionErrorCode::MismatchedIdentityWitness
@@ -8190,11 +8357,13 @@ fn source_collection_rows_refuse_missing_and_changed_structural_facts() {
         ExactTypeProjectionErrorCode::ConflictingIdentityWitness
     );
     let mut changed_opaque_element = row.clone();
-    changed_opaque_element.value_type = filament_contract_model::exact_fixture::collection(CollectionType::new(
-        CollectionKind::Sequence,
-        ValueType::Boolean,
-        Some(CardinalityBound::new(0, 3).unwrap()),
-    )).into();
+    changed_opaque_element.value_type =
+        filament_contract_model::exact_fixture::collection(CollectionType::new(
+            CollectionKind::Sequence,
+            ValueType::Boolean,
+            Some(CardinalityBound::new(0, 3).unwrap()),
+        ))
+        .into();
     let selected = SelectedExactIdentities::empty()
         .with_source_collection_rows(
             &package,
@@ -8277,11 +8446,12 @@ fn source_collection_with_unprojectable_option_element_keeps_native_refusal() {
         element_node: option.clone(),
         value_type: filament_contract_model::exact_fixture::collection(CollectionType::new(
             CollectionKind::Sequence,
-            filament_contract_model::exact_fixture::option(ValueType::Float(filament_exact::FloatType::exact(
-                filament_exact::IeeeWidth::Binary32,
-            ))),
+            filament_contract_model::exact_fixture::option(ValueType::Float(
+                filament_exact::FloatType::exact(filament_exact::IeeeWidth::Binary32),
+            )),
             None,
-        )).into(),
+        ))
+        .into(),
     };
     let selected = SelectedExactIdentities::empty()
         .with_source_collection_rows(
@@ -8384,7 +8554,7 @@ fn nested_collection_rows_follow_final_element_nodes_without_recursion() {
     ));
     let outer_type = filament_contract_model::exact_fixture::collection(CollectionType::new(
         CollectionKind::Sequence,
-        inner_type.clone(),
+        filament_contract_model::exact_fixture::copy_value(&inner_type),
         None,
     ));
     let inner_row = SelectedSourceCollectionRow {
@@ -8525,7 +8695,11 @@ pub(crate) fn complete_witness_model_rows(
                 IDENTITY,
                 orders("Receipt"),
                 format!("{}/{name}", orders("Receipt")),
-                filament_contract_model::exact_fixture::member(MemberOwner::Node(record_key.clone()), name).unwrap(),
+                filament_contract_model::exact_fixture::member(
+                    MemberOwner::Node(record_key.clone()),
+                    name,
+                )
+                .unwrap(),
             )
         })
         .collect();
@@ -8533,7 +8707,12 @@ pub(crate) fn complete_witness_model_rows(
         id(&orders("Pair")),
         IDENTITY,
         orders("Pair"),
-        filament_contract_model::exact_fixture::node_key("complete-stage", vec![PathSegment::Text("Pair".into())], 0).unwrap(),
+        filament_contract_model::exact_fixture::node_key(
+            "complete-stage",
+            vec![PathSegment::Text("Pair".into())],
+            0,
+        )
+        .unwrap(),
     )];
     (declarations, fields, tuples)
 }
@@ -8585,8 +8764,12 @@ fn complete_identity_witness_reuses_checked_private_channels_for_runtime_project
                 identity.clone(),
                 node.declaration.as_ref().unwrap().qualified_name.clone(),
                 UnitId::Declared(
-                    filament_contract_model::exact_fixture::node_key("complete-stage", vec![PathSegment::Text("Metre".into())], 0)
-                        .unwrap(),
+                    filament_contract_model::exact_fixture::node_key(
+                        "complete-stage",
+                        vec![PathSegment::Text("Metre".into())],
+                        0,
+                    )
+                    .unwrap(),
                 ),
             )
         })
@@ -8690,7 +8873,8 @@ fn complete_identity_witness_collection_helper_base_is_not_an_independent_obliga
                 CollectionKind::Sequence,
                 ValueType::Integer,
                 Some(CardinalityBound::new(0, 3).unwrap()),
-            )).into(),
+            ))
+            .into(),
         };
         let declaration = SelectedExactDeclarationRow::new(
             admitted
@@ -8749,7 +8933,8 @@ fn complete_identity_witness_collection_helper_base_is_not_an_independent_obliga
             CollectionKind::Sequence,
             ValueType::Integer,
             None,
-        )).into(),
+        ))
+        .into(),
     };
     let complete = witness
         .with_source_collection_rows(
@@ -9059,7 +9244,12 @@ fn complete_identity_witness_tuple_validation_matches_projection() {
         primitive.clone(),
         "nonexistent-document",
         "nonexistent-tuple",
-        filament_contract_model::exact_fixture::node_key("review", vec![PathSegment::Text("Tuple".into())], 0).unwrap(),
+        filament_contract_model::exact_fixture::node_key(
+            "review",
+            vec![PathSegment::Text("Tuple".into())],
+            0,
+        )
+        .unwrap(),
     );
     let empty = SelectedExactIdentities::empty();
     let direct = empty
@@ -9116,7 +9306,12 @@ fn runtime_two_tuple_indices_activate_the_first_row_after_witness_join() {
                     .unwrap(),
                 IDENTITY,
                 orders(name),
-                filament_contract_model::exact_fixture::node_key("stage", vec![PathSegment::Text(name.into())], 0).unwrap(),
+                filament_contract_model::exact_fixture::node_key(
+                    "stage",
+                    vec![PathSegment::Text(name.into())],
+                    0,
+                )
+                .unwrap(),
             )
         })
         .collect();
@@ -9389,7 +9584,12 @@ fn union_environment_rows(
             .clone()
     };
     let key = |name: &str| {
-        filament_contract_model::exact_fixture::node_key("complete-stage", vec![PathSegment::Text(name.into())], 0).unwrap()
+        filament_contract_model::exact_fixture::node_key(
+            "complete-stage",
+            vec![PathSegment::Text(name.into())],
+            0,
+        )
+        .unwrap()
     };
     let record_id = id(&orders("Receipt"));
     let declarations = vec![
@@ -9425,7 +9625,11 @@ fn union_environment_rows(
                 IDENTITY,
                 orders("Receipt"),
                 format!("{}/{name}", orders("Receipt")),
-                filament_contract_model::exact_fixture::member(MemberOwner::Node(key("Receipt")), name).unwrap(),
+                filament_contract_model::exact_fixture::member(
+                    MemberOwner::Node(key("Receipt")),
+                    name,
+                )
+                .unwrap(),
             )
         })
         .collect();
@@ -9444,7 +9648,8 @@ fn union_environment_rows(
     )
     .unwrap();
     let member = |name: &str| {
-        filament_contract_model::exact_fixture::union_member(settled.clone(), name).expect("a sealed member")
+        filament_contract_model::exact_fixture::union_member(settled.clone(), name)
+            .expect("a sealed member")
     };
     let unions = vec![SelectedModelUnionRow {
         structural_node: id(&choice),
@@ -9659,7 +9864,8 @@ fn every_strict_admitted_non_scalar_payload_form_joins_and_each_wrong_witness_is
     };
     use std::sync::Arc;
     let interval = |lower: i64, upper: i64| {
-        filament_contract_model::exact_fixture::interval(Integer::from(lower), Integer::from(upper)).expect("an interval")
+        filament_contract_model::exact_fixture::interval(Integer::from(lower), Integer::from(upper))
+            .expect("an interval")
     };
     let mut code = value_type("Code", "string", None);
     code["constraints"] = json!([
@@ -9707,7 +9913,11 @@ fn every_strict_admitted_non_scalar_payload_form_joins_and_each_wrong_witness_is
             orders("Ratio"),
             Ty::RationalRange(-3, 7, 1, 12),
             ValueType::Rational(
-                filament_contract_model::exact_fixture::rational_domain(interval(-3, 7), interval(1, 12)).expect("a rational domain"),
+                filament_contract_model::exact_fixture::rational_domain(
+                    interval(-3, 7),
+                    interval(1, 12),
+                )
+                .expect("a rational domain"),
             ),
         ),
         (
@@ -9731,14 +9941,22 @@ fn every_strict_admitted_non_scalar_payload_form_joins_and_each_wrong_witness_is
     ];
     let rational_decl = rational_value_type;
     let domain = |numerator_max: i64| {
-        filament_contract_model::exact_fixture::rational_domain(interval(-3, numerator_max), interval(1, 12))
-            .expect("a rational domain")
+        filament_contract_model::exact_fixture::rational_domain(
+            interval(-3, numerator_max),
+            interval(1, 12),
+        )
+        .expect("a rational domain")
     };
     // The declared unit's own Exact identity, stated here and not derived from
     // the projection under test.
     let unit_exact = |name: &str| {
         UnitId::Declared(
-            filament_contract_model::exact_fixture::node_key("checked", vec![PathSegment::Text(name.into())], 0).expect("a unit key"),
+            filament_contract_model::exact_fixture::node_key(
+                "checked",
+                vec![PathSegment::Text(name.into())],
+                0,
+            )
+            .expect("a unit key"),
         )
     };
     let float = |width: IeeeWidth| ValueType::Float(FloatType::exact(width));
@@ -9788,15 +10006,15 @@ fn every_strict_admitted_non_scalar_payload_form_joins_and_each_wrong_witness_is
                 Box::new(Ty::RationalRange(-3, 7, 1, 12)),
             ),
             Some("second"),
-            ValueType::CarriedQuantity(Arc::new(CarriedQuantityType::new(
+            filament_contract_model::exact_fixture::carried_quantity(CarriedQuantityType::new(
                 unit_exact("second"),
                 QuantityCarrier::Rational(domain(7)),
-            ))),
+            )),
             // The same unit with a wider carrier domain is another type.
-            ValueType::CarriedQuantity(Arc::new(CarriedQuantityType::new(
+            filament_contract_model::exact_fixture::carried_quantity(CarriedQuantityType::new(
                 unit_exact("second"),
                 QuantityCarrier::Rational(domain(8)),
-            ))),
+            )),
         ),
         (
             "clock_reference",
@@ -9934,7 +10152,10 @@ fn every_strict_admitted_non_scalar_payload_form_joins_and_each_wrong_witness_is
                 );
             (rows, result, budget)
         };
-        let (rows, joined, mut budget) = join(expected.clone(), true);
+        let (rows, joined, mut budget) = join(
+            filament_contract_model::exact_fixture::copy_value(&expected),
+            true,
+        );
         let witness = joined.unwrap_or_else(|error| panic!("{node_form}: {error:?}"));
         let row = witness.model_union_rows().next().expect("the union row");
         let SelectedModelUnionPayload::Data {
@@ -9945,7 +10166,7 @@ fn every_strict_admitted_non_scalar_payload_form_joins_and_each_wrong_witness_is
             panic!("{node_form}: Num carries data");
         };
         assert_eq!(
-            (node, original_type),
+            (node, original_type.as_ref()),
             (&payload_node, &expected),
             "{node_form}"
         );
@@ -9973,18 +10194,25 @@ fn every_strict_admitted_non_scalar_payload_form_joins_and_each_wrong_witness_is
         let also_wrong = match node_form {
             "text_bounds" => vec![text(64, "nfd")],
             "rational_range" => vec![ValueType::Rational(
-                filament_contract_model::exact_fixture::rational_domain(interval(-4, 7), interval(1, 12)).expect("a domain"),
+                filament_contract_model::exact_fixture::rational_domain(
+                    interval(-4, 7),
+                    interval(1, 12),
+                )
+                .expect("a domain"),
             )],
-            "carried_quantity" => vec![ValueType::CarriedQuantity(Arc::new(
+            "carried_quantity" => vec![filament_contract_model::exact_fixture::carried_quantity(
                 CarriedQuantityType::new(
                     unit_exact("minute"),
                     QuantityCarrier::Rational(domain(7)),
                 ),
-            ))],
+            )],
             _ => vec![],
         };
         for wrong in std::iter::once(wrong).chain(also_wrong) {
-            let (_, refused_join, _) = join(wrong.clone(), true);
+            let (_, refused_join, _) = join(
+                filament_contract_model::exact_fixture::copy_value(&wrong),
+                true,
+            );
             let error = refused_join.expect_err("a wrong original type refuses");
             assert_eq!(
                 error.code,
@@ -10013,7 +10241,10 @@ fn every_strict_admitted_non_scalar_payload_form_joins_and_each_wrong_witness_is
                 .expect("the package declares the unit")
                 .node_id
                 .clone();
-            let (_, unwitnessed, _) = join(expected.clone(), false);
+            let (_, unwitnessed, _) = join(
+                filament_contract_model::exact_fixture::copy_value(&expected),
+                false,
+            );
             let error = unwitnessed.expect_err("a unit without its identity row refuses");
             assert_eq!(
                 error.code,
@@ -10081,7 +10312,12 @@ fn a_carried_quantity_record_field_needs_the_declared_unit_identity_row() {
             .clone()
     };
     let (record, unit) = (node("record_value_type"), node("unit"));
-    let record_key = filament_contract_model::exact_fixture::node_key("checked", vec![PathSegment::Text("Receipt".into())], 0).unwrap();
+    let record_key = filament_contract_model::exact_fixture::node_key(
+        "checked",
+        vec![PathSegment::Text("Receipt".into())],
+        0,
+    )
+    .unwrap();
     let rows = |with_unit: bool| {
         let mut declarations = vec![SelectedExactDeclarationRow::new(
             record.clone(),
@@ -10097,7 +10333,12 @@ fn a_carried_quantity_record_field_needs_the_declared_unit_identity_row() {
                 SelectedExactDeclarationForm::DeclaredUnit,
                 orders_unit("second"),
                 SelectedExactIdentity::DeclaredUnit(UnitId::Declared(
-                    filament_contract_model::exact_fixture::node_key("checked", vec![PathSegment::Text("second".into())], 0).unwrap(),
+                    filament_contract_model::exact_fixture::node_key(
+                        "checked",
+                        vec![PathSegment::Text("second".into())],
+                        0,
+                    )
+                    .unwrap(),
                 )),
             ));
         }
@@ -10106,7 +10347,11 @@ fn a_carried_quantity_record_field_needs_the_declared_unit_identity_row() {
             IDENTITY,
             orders("Receipt"),
             format!("{}/payload", orders("Receipt")),
-            filament_contract_model::exact_fixture::member(MemberOwner::Node(record_key.clone()), "payload").unwrap(),
+            filament_contract_model::exact_fixture::member(
+                MemberOwner::Node(record_key.clone()),
+                "payload",
+            )
+            .unwrap(),
         )];
         SelectedExactIdentities::from_stage_rows(
             &package,
@@ -10123,14 +10368,24 @@ fn a_carried_quantity_record_field_needs_the_declared_unit_identity_row() {
             &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
         )
     };
-    let expected = ValueType::CarriedQuantity(Arc::new(CarriedQuantityType::new(
-        UnitId::Declared(
-            filament_contract_model::exact_fixture::node_key("checked", vec![PathSegment::Text("second".into())], 0).unwrap(),
-        ),
-        QuantityCarrier::Rational(
-            filament_contract_model::exact_fixture::rational_domain(interval(-3, 7), interval(1, 12)).expect("a domain"),
-        ),
-    )));
+    let expected =
+        filament_contract_model::exact_fixture::carried_quantity(CarriedQuantityType::new(
+            UnitId::Declared(
+                filament_contract_model::exact_fixture::node_key(
+                    "checked",
+                    vec![PathSegment::Text("second".into())],
+                    0,
+                )
+                .unwrap(),
+            ),
+            QuantityCarrier::Rational(
+                filament_contract_model::exact_fixture::rational_domain(
+                    interval(-3, 7),
+                    interval(1, 12),
+                )
+                .expect("a domain"),
+            ),
+        ));
     let projected = project(&rows(true)).expect("the witnessed record projects");
     assert_eq!(
         projected.record_view().expect("a record view").fields()[0].value_type(),
@@ -10215,7 +10470,12 @@ fn clock_reference_record_fields_project_to_exact_clock_reference_without_a_witn
         .expect("the record node")
         .node_id
         .clone();
-    let record_key = filament_contract_model::exact_fixture::node_key("checked", vec![PathSegment::Text("Receipt".into())], 0).unwrap();
+    let record_key = filament_contract_model::exact_fixture::node_key(
+        "checked",
+        vec![PathSegment::Text("Receipt".into())],
+        0,
+    )
+    .unwrap();
     let declarations = vec![SelectedExactDeclarationRow::new(
         record.clone(),
         IDENTITY,
@@ -10230,7 +10490,11 @@ fn clock_reference_record_fields_project_to_exact_clock_reference_without_a_witn
                 IDENTITY,
                 orders("Receipt"),
                 format!("{}/{name}", orders("Receipt")),
-                filament_contract_model::exact_fixture::member(MemberOwner::Node(record_key.clone()), name).unwrap(),
+                filament_contract_model::exact_fixture::member(
+                    MemberOwner::Node(record_key.clone()),
+                    name,
+                )
+                .unwrap(),
             )
         })
         .to_vec();
@@ -10258,7 +10522,7 @@ fn clock_reference_record_fields_project_to_exact_clock_reference_without_a_witn
             (
                 field.name().to_owned(),
                 field.presence(),
-                field.value_type().clone(),
+                filament_contract_model::exact_fixture::copy_value(field.value_type()),
             )
         })
         .collect();
@@ -10348,7 +10612,12 @@ fn a_clock_reference_tuple_position_projects_to_exact_clock_reference() {
     let admitted = admit(&selected, &[("Pair", "tuple_value_type")], &[]);
     let tuple_node: CheckedNodeId =
         serde_json::from_value(node_id(&declaration_key("Pair", "tuple_value_type"))).unwrap();
-    let tuple_key = filament_contract_model::exact_fixture::node_key("tuple-stage", vec![PathSegment::Text("Pair".into())], 0).unwrap();
+    let tuple_key = filament_contract_model::exact_fixture::node_key(
+        "tuple-stage",
+        vec![PathSegment::Text("Pair".into())],
+        0,
+    )
+    .unwrap();
     let identities = SelectedExactIdentities::from_stage_rows(
         &admitted,
         [],
@@ -10545,7 +10814,12 @@ fn a_plain_clock_position_or_field_refuses_beside_a_clock_reference() {
         tuple_node.clone(),
         IDENTITY,
         tuple,
-        filament_contract_model::exact_fixture::node_key("tuple-stage", vec![PathSegment::Text("Mixed".into())], 0).unwrap(),
+        filament_contract_model::exact_fixture::node_key(
+            "tuple-stage",
+            vec![PathSegment::Text("Mixed".into())],
+            0,
+        )
+        .unwrap(),
     );
     let error = admitted
         .project_selected_type_declarations(
@@ -10567,7 +10841,12 @@ fn a_plain_clock_position_or_field_refuses_beside_a_clock_reference() {
         &[("Receipt", "record_value_type")],
     );
     let record_node = node("Receipt", "record_value_type");
-    let record_key = filament_contract_model::exact_fixture::node_key("checked", vec![PathSegment::Text("Receipt".into())], 0).unwrap();
+    let record_key = filament_contract_model::exact_fixture::node_key(
+        "checked",
+        vec![PathSegment::Text("Receipt".into())],
+        0,
+    )
+    .unwrap();
     let identities = SelectedExactIdentities::from_stage_rows(
         &admitted,
         [SelectedExactDeclarationRow::new(
@@ -10583,7 +10862,11 @@ fn a_plain_clock_position_or_field_refuses_beside_a_clock_reference() {
                 IDENTITY,
                 orders("Receipt"),
                 format!("{}/{name}", orders("Receipt")),
-                filament_contract_model::exact_fixture::member(MemberOwner::Node(record_key.clone()), name).unwrap(),
+                filament_contract_model::exact_fixture::member(
+                    MemberOwner::Node(record_key.clone()),
+                    name,
+                )
+                .unwrap(),
             )
         }),
         &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
@@ -12394,7 +12677,11 @@ fn nested_option_reference_projection_keeps_each_target_and_missing_child_author
             .unwrap();
         assert_eq!(
             projected.value_type(),
-            &filament_contract_model::exact_fixture::option(filament_contract_model::exact_fixture::option(ValueType::Reference(effective.clone())))
+            &filament_contract_model::exact_fixture::option(
+                filament_contract_model::exact_fixture::option(ValueType::Reference(
+                    effective.clone()
+                ))
+            )
         );
         assert_eq!(projected.node(), &requested);
         assert_eq!(projected.type_node(), &requested);

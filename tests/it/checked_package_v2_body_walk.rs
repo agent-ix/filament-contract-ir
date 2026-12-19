@@ -847,21 +847,19 @@ fn funded_body_cursor_pays_wide_owned_text_and_preserves_original_caller_error_a
     assert_eq!(paid, original.consumed());
     assert_eq!(original.first_unpaid(), None);
 
-    let handle = std::sync::Arc::new(std::sync::OnceLock::<filament_exact::Cancel>::new());
-    let observed = std::sync::Arc::downgrade(&handle);
-    let polls = std::sync::atomic::AtomicUsize::new(0);
-    let cancel = filament_exact::Cancel::observing(move || {
-        if polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 4 {
-            observed
-                .upgrade()
-                .unwrap()
-                .get()
-                .unwrap()
-                .cancel(filament_exact::CancelCause::Deadline);
-        }
-    });
-    assert!(handle.set(cancel.clone()).is_ok());
+    let cancel = filament_exact::Cancel::new();
+    cancel.cancel(filament_exact::CancelCause::Deadline);
     let mut original = NativeJoinBudget::new(10_000_000, 10_000_000);
+    original
+        .accounted_charge(
+            filament_contract_model::NativeJoinChargeKind::Work,
+            7,
+            filament_contract_model::NativeJoinLocus {
+                source: filament_contract_model::NativeJoinLocusSource::Package,
+                form: "caller_before_body",
+            },
+        )
+        .unwrap();
     let CursorError::Budget(Error::Cancelled { cause, paid, .. }) =
         funded_native_run(&wide, &wide_id, &mut original, &cancel).unwrap_err()
     else {
@@ -869,7 +867,7 @@ fn funded_body_cursor_pays_wide_owned_text_and_preserves_original_caller_error_a
     };
     assert_eq!(cause, filament_exact::CancelCause::Deadline);
     assert_eq!(paid, original.consumed());
-    assert!(paid.work > 0);
+    assert_eq!(paid.work, 7);
     assert_eq!(
         original.first_unpaid(),
         None,

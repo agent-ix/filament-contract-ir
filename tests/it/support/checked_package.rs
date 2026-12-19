@@ -1484,6 +1484,7 @@ impl PartialEq<ExpectedRefusal> for CheckedPackageV2ReadResult {
             Self::Refused(actual) => actual == expected,
             Self::Admitted(_)
             | Self::Incomplete(_)
+            | Self::Stopped(_)
             | Self::CatalogUnavailable(_)
             | Self::HostAllocationFailed(_) => false,
         }

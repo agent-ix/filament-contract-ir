@@ -4,11 +4,11 @@
 //! Genuine FSL emission evidence for direct selected model enum projection.
 
 use super::*;
-use crate::CheckedPackageEvidence;
 use crate::checked_package::v2::{
     CheckedPackageReadLimits, CheckedPackageV2ReadResult, SelectedModelEnumDeclarationRow,
     SelectedModelEnumMemberRow, SelectedModelEnumShapeCaseRow, SelectedModelEnumShapeRow,
 };
+use crate::CheckedPackageEvidence;
 use filament_exact::{PathSegment, VariantId};
 use ix_trace_rs::trace;
 use serde_json::Value;
@@ -49,7 +49,8 @@ fn key(value: &Value) -> NodeKey {
 }
 
 fn variant(value: &Value) -> VariantId {
-    crate::exact_fixture::variant(key(&value["owner"]), text(value, "case")).expect("original producer variant")
+    crate::exact_fixture::variant(key(&value["owner"]), text(value, "case"))
+        .expect("original producer variant")
 }
 
 fn fixture() -> (
@@ -457,7 +458,8 @@ fn model_enum_runtime_rejects_missing_conflicting_foreign_and_incomplete_witness
     let mut wrong_label = shape.clone();
     for (index, case) in wrong_label.cases.iter_mut().enumerate() {
         case.variant =
-            crate::exact_fixture::variant(wrong_label.node_key.clone(), format!("Forged{index}")).unwrap();
+            crate::exact_fixture::variant(wrong_label.node_key.clone(), format!("Forged{index}"))
+                .unwrap();
     }
     wrong_label.shape = crate::exact_fixture::enum_shape(
         false,
@@ -686,7 +688,8 @@ fn model_enum_runtime_requires_unused_enum_and_keeps_same_case_declarations_dist
             0,
         )
         .unwrap();
-        case.variant = crate::exact_fixture::variant(other_key.clone(), case.case.as_ref()).unwrap();
+        case.variant =
+            crate::exact_fixture::variant(other_key.clone(), case.case.as_ref()).unwrap();
         members.push(SelectedModelEnumMemberRow::new(
             case.structural_node.clone(),
             other_node.clone(),
@@ -839,7 +842,10 @@ fn model_enum_runtime_authenticates_case_order_against_selected_declaration() {
     use crate::SelectedModelEnumRows;
     for ordered in [false, true] {
         let (package, mut row, declarations, members) = runtime_fixture();
-        row.shape = crate::exact_fixture::enum_shape(ordered, row.cases.iter().map(|case| case.variant.clone()));
+        row.shape = crate::exact_fixture::enum_shape(
+            ordered,
+            row.cases.iter().map(|case| case.variant.clone()),
+        );
         let join = |row: &SelectedModelEnumShapeRow, budget: &mut NativeJoinBudget| {
             runtime_identities(&package, budget).with_admitted_model_enum_rows(
                 &package,
@@ -855,7 +861,10 @@ fn model_enum_runtime_authenticates_case_order_against_selected_declaration() {
         join(&row, &mut budget)
             .expect("Gold precedes Standard in both canonical and authored order");
         row.cases.reverse();
-        row.shape = crate::exact_fixture::enum_shape(ordered, row.cases.iter().map(|case| case.variant.clone()));
+        row.shape = crate::exact_fixture::enum_shape(
+            ordered,
+            row.cases.iter().map(|case| case.variant.clone()),
+        );
         let error = join(&row, &mut budget)
             .expect_err("permuting both channels cannot change admitted ranks");
         assert_eq!(
@@ -889,13 +898,15 @@ fn model_enum_runtime_authenticates_case_order_against_selected_declaration() {
     };
     join(&row, &mut budget)
         .expect("unordered cases keep UTF-8 order even when authored in reverse");
-    row.shape = crate::exact_fixture::enum_shape(true, row.cases.iter().map(|case| case.variant.clone()));
+    row.shape =
+        crate::exact_fixture::enum_shape(true, row.cases.iter().map(|case| case.variant.clone()));
     assert_eq!(
         join(&row, &mut budget).unwrap_err().code,
         ExactTypeProjectionErrorCode::MismatchedIdentityWitness
     );
     row.cases.reverse();
-    row.shape = crate::exact_fixture::enum_shape(true, row.cases.iter().map(|case| case.variant.clone()));
+    row.shape =
+        crate::exact_fixture::enum_shape(true, row.cases.iter().map(|case| case.variant.clone()));
     let identities = join(&row, &mut budget)
         .expect("ordered cases preserve the selected document's authored positions");
     let projected = package
@@ -904,7 +915,13 @@ fn model_enum_runtime_authenticates_case_order_against_selected_declaration() {
     assert_eq!(projected.value_type(), &ValueType::Enum(row.shape));
 }
 
-#[trace("FR-358-AC-3", "FR-354-AC-1", "FR-354-AC-7", "FR-352-AC-30", "FR-358-AC-21")]
+#[trace(
+    "FR-358-AC-3",
+    "FR-354-AC-1",
+    "FR-354-AC-7",
+    "FR-352-AC-30",
+    "FR-358-AC-21"
+)]
 #[test]
 fn model_enum_runtime_field_copies_pay_for_every_variant_and_case_byte() {
     use crate::SelectedModelEnumRows;
@@ -944,7 +961,12 @@ fn model_enum_runtime_field_copies_pay_for_every_variant_and_case_byte() {
     // and 12 string bytes: 18 units. Three fields must pay this three times.
     let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
     let values = read(&mut ample).unwrap();
-    assert_eq!(values, (0..3).map(|_| ValueType::Enum(row.shape.clone())).collect::<Vec<_>>());
+    assert_eq!(
+        values,
+        (0..3)
+            .map(|_| ValueType::Enum(row.shape.clone()))
+            .collect::<Vec<_>>()
+    );
     assert_eq!(
         ample.consumed(),
         NativeJoinCharge {

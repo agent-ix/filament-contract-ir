@@ -1564,11 +1564,13 @@ impl ContractPackageWireV1 {
         }
         let raw =
             source_frame_wire(&mut projected, source).map_err(|()| ceiling.saturating_add(1))?;
-        let execution = super::native_join_budget::JoinExecution::for_reader(CheckedPackageReadLimits {
-            bytes: ceiling,
-            ..CheckedPackageReadLimits::bounded()
-        });
-        let (_, frames) = resolve_source_frames(&raw, &execution).map_err(|_| ceiling.saturating_add(1))?;
+        let execution =
+            super::native_join_budget::JoinExecution::for_reader(CheckedPackageReadLimits {
+                bytes: ceiling,
+                ..CheckedPackageReadLimits::bounded()
+            });
+        let (_, frames) =
+            resolve_source_frames(&raw, &execution).map_err(|_| ceiling.saturating_add(1))?;
         let wire_bytes = serde_json::to_vec(&projected).map_err(|_| ceiling.saturating_add(1))?;
         let wire: Self =
             serde_json::from_slice(&wire_bytes).map_err(|_| ceiling.saturating_add(1))?;
@@ -2047,8 +2049,12 @@ fn resolve_source_frames(
     }
     // Compare shallow interned descriptors: a long chain of source keys must
     // not compare every deep prefix again during duplicate detection.
-    let ranks = super::node_index::structural_ranks(&[&source_keys], &execution.bounds, &execution.storage)?
-        .ok_or_else(|| malformed(table_at.clone(), CheckedPackageRefusalCause::InvalidValue))?;
+    let ranks = super::node_index::structural_ranks(
+        &[&source_keys],
+        &execution.bounds,
+        &execution.storage,
+    )?
+    .ok_or_else(|| malformed(table_at.clone(), CheckedPackageRefusalCause::InvalidValue))?;
     let mut seen = BTreeSet::new();
     for (position, token) in source_keys
         .iter()
@@ -2925,14 +2931,17 @@ impl ContractPackageWireV1 {
             |at| malformed(at, CheckedPackageRefusalCause::InvalidValue),
             &mut super::native_join_budget::NativeJoinBudget::unlimited(),
         )?;
-        let ranks = super::node_index::structural_ranks(&[&structural_keys], &work_meter.execution.bounds, &work_meter.execution.storage)?.ok_or_else(
-            || {
-                malformed(
-                    JsonPointer::root().key("semantic_graph").key("nodes"),
-                    CheckedPackageRefusalCause::InvalidValue,
-                )
-            },
-        )?;
+        let ranks = super::node_index::structural_ranks(
+            &[&structural_keys],
+            &work_meter.execution.bounds,
+            &work_meter.execution.storage,
+        )?
+        .ok_or_else(|| {
+            malformed(
+                JsonPointer::root().key("semantic_graph").key("nodes"),
+                CheckedPackageRefusalCause::InvalidValue,
+            )
+        })?;
         let structural_tokens = structural_keys
             .iter()
             .map(|key| ranks.rank_index(key))

@@ -14,7 +14,7 @@ use super::checked_json::CheckedJson;
 use super::native_join_budget::{
     NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
 };
-use super::read_charge::{Denied, ReadStorage, Site};
+use super::read_charge::{self, Denied, ReadStorage, Site};
 use super::stage_storage::Path;
 use super::term_view::{NodeIdRead, TermNode};
 use super::{WorkMeter, WorkSource};
@@ -95,6 +95,10 @@ impl ReadStorage for MeterSink<'_, '_> {
             self.failure = Some(failure);
             Denied
         })
+    }
+
+    fn release(&mut self, bytes: u64) {
+        self.meter.release(bytes);
     }
 
     #[implements("FR-038-AC-504")]
@@ -262,7 +266,8 @@ impl<'b> WorkMeter<'b> {
         ranks: &filament_exact::NodeRankTable<'_, CheckedNodeId>,
         id: &CheckedNodeId,
     ) -> Result<Option<usize>, ValidationFailure> {
-        ranks.rank_probe_bounded(id, &self.execution.bounds, &self.execution.storage)
+        ranks
+            .rank_probe_bounded(id, &self.execution.bounds, &self.execution.storage)
             .map_err(ValidationFailure::Stopped)
     }
 
@@ -315,6 +320,8 @@ impl<'b> WorkMeter<'b> {
         budget.set_active_locus(previous);
         if admitted {
             Ok(())
+        } else if let Some(stop) = budget.read_stop() {
+            Err(ValidationFailure::Stopped(stop.clone()))
         } else {
             Err(ValidationFailure::Budget(BudgetStop {
                 resource: PackageReadResource::ReadStorage,
@@ -353,8 +360,14 @@ impl<'b> WorkMeter<'b> {
 
     /// An empty vector with room for exactly `capacity` items, charged first.
     pub(super) fn vec<T>(&mut self, capacity: usize) -> Result<Vec<T>, ValidationFailure> {
+        let bytes = read_charge::allocation_size::<T>(capacity)?;
         self.reserve_items::<T>(capacity)?;
-        Ok(Vec::with_capacity(capacity))
+        let mut items = Vec::new();
+        if items.try_reserve_exact(capacity).is_err() {
+            self.release(bytes as u64);
+            return Err(read_charge::allocation_failed(bytes));
+        }
+        Ok(items)
     }
 
     /// Appends `item`, growing a full vector to double its capacity (at
@@ -377,9 +390,15 @@ impl<'b> WorkMeter<'b> {
         if needed <= items.capacity() {
             return Ok(());
         }
+        let old_bytes = read_charge::allocation_size::<T>(items.capacity())?;
         let target = needed.max(items.capacity().saturating_mul(2)).max(4);
+        let new_bytes = read_charge::allocation_size::<T>(target)?;
         self.reserve_items::<T>(target)?;
-        items.reserve_exact(target - items.len());
+        if items.try_reserve_exact(target - items.len()).is_err() {
+            self.release(new_bytes as u64);
+            return Err(read_charge::allocation_failed(new_bytes));
+        }
+        self.release(old_bytes as u64);
         Ok(())
     }
 
@@ -545,7 +564,6 @@ impl<'b> WorkMeter<'b> {
         MeterReservation::new(self.reborrow_for_reservation(), Some("walk"))
     }
 
-
     /// Runs `walker` over `root` on a walk whose list growths are charged to
     /// the meter, form `"walk"`.
     pub(super) fn walk<W: filament_walk::Walk + ?Sized>(
@@ -556,17 +574,18 @@ impl<'b> WorkMeter<'b> {
         let mut reservation = self.walk_reservation();
         match filament_walk::walk_reserved(walker, root, &mut reservation) {
             Ok(flow) => Ok(flow),
-            Err(refusal) => Err(reservation.into_denial().unwrap_or_else(|| {
-                let requested = match refusal {
-                    filament_walk::Refusal::Denied { requested }
-                    | filament_walk::Refusal::Allocation { requested } => requested,
-                };
-                ValidationFailure::Budget(BudgetStop {
-                    resource: PackageReadResource::ReadStorage,
-                    amount: requested as u128,
-                    path: None,
-                })
-            })),
+            Err(filament_walk::Refusal::Allocation { requested }) => {
+                Err(read_charge::allocation_failed(requested))
+            }
+            Err(filament_walk::Refusal::Denied { requested }) => {
+                Err(reservation.into_denial().unwrap_or_else(|| {
+                    ValidationFailure::Budget(BudgetStop {
+                        resource: PackageReadResource::ReadStorage,
+                        amount: requested as u128,
+                        path: None,
+                    })
+                }))
+            }
         }
     }
 
@@ -581,7 +600,9 @@ impl<'b> WorkMeter<'b> {
             &self.execution.storage,
         ) {
             Ok(value) => Ok(Some(value)),
-            Err(filament_exact::Stop::Semantic(filament_exact::SemanticStop::IntegerSpelling)) => Ok(None),
+            Err(filament_exact::Stop::Semantic(filament_exact::SemanticStop::IntegerSpelling)) => {
+                Ok(None)
+            }
             Err(stop) => Err(ValidationFailure::Stopped(stop)),
         }
     }
@@ -606,8 +627,10 @@ impl<'b> WorkMeter<'b> {
             return Ok(None);
         }
         let reduced = self.exact_rational(&numerator, &denominator)?;
-        Ok((reduced.numerator() == &numerator && reduced.denominator() == &denominator)
-            .then_some((numerator, denominator)))
+        Ok(
+            (reduced.numerator() == &numerator && reduced.denominator() == &denominator)
+                .then_some((numerator, denominator)),
+        )
     }
 
     pub(super) fn exact_rational(
@@ -616,8 +639,12 @@ impl<'b> WorkMeter<'b> {
         denominator: &filament_exact::Integer,
     ) -> Result<filament_exact::Rational, ValidationFailure> {
         filament_exact::Rational::from_parts(
-            numerator, denominator, &self.execution.bounds, &self.execution.storage,
-        ).map_err(ValidationFailure::Stopped)
+            numerator,
+            denominator,
+            &self.execution.bounds,
+            &self.execution.storage,
+        )
+        .map_err(ValidationFailure::Stopped)
     }
 
     fn integer_arithmetic(
@@ -625,7 +652,10 @@ impl<'b> WorkMeter<'b> {
         operation: filament_exact::IntegerArithmetic<'_>,
     ) -> Result<filament_exact::Integer, ValidationFailure> {
         match filament_exact::evaluate_integer_arithmetic(
-            operation, None, &self.execution.bounds, &self.execution.storage,
+            operation,
+            None,
+            &self.execution.bounds,
+            &self.execution.storage,
         ) {
             filament_exact::Outcome::Completed(value) => Ok(value),
             filament_exact::Outcome::Stopped(stop) => Err(ValidationFailure::Stopped(stop)),
@@ -654,7 +684,10 @@ impl<'b> WorkMeter<'b> {
         dividend: &filament_exact::Integer,
         divisor: &filament_exact::Integer,
     ) -> Result<Option<filament_exact::Integer>, ValidationFailure> {
-        self.execution.bounds.poll().map_err(ValidationFailure::Stopped)?;
+        self.execution
+            .bounds
+            .poll()
+            .map_err(ValidationFailure::Stopped)?;
         if divisor.is_zero() {
             return Ok(None);
         }
@@ -676,7 +709,8 @@ impl<'b> WorkMeter<'b> {
         &self,
         value: &filament_exact::Integer,
     ) -> Result<filament_exact::Integer, ValidationFailure> {
-        value.checked_copy(&self.execution.bounds, &self.execution.storage)
+        value
+            .checked_copy(&self.execution.bounds, &self.execution.storage)
             .map_err(ValidationFailure::Stopped)
     }
 
@@ -699,6 +733,7 @@ pub(super) struct MeterReservation<'m, 'b> {
     meter: &'m mut WorkMeter<'b>,
     form: Option<&'static str>,
     denial: Option<ValidationFailure>,
+    scratch_bytes: u64,
 }
 
 impl<'m, 'b> MeterReservation<'m, 'b> {
@@ -707,23 +742,32 @@ impl<'m, 'b> MeterReservation<'m, 'b> {
             meter,
             form,
             denial: None,
+            scratch_bytes: 0,
         }
     }
 
-
     /// The denial this reservation returned, if any.
-    pub(super) fn into_denial(self) -> Option<ValidationFailure> {
-        self.denial
+    pub(super) fn into_denial(mut self) -> Option<ValidationFailure> {
+        self.denial.take()
     }
 
     fn ask(&mut self, bytes: usize) -> Result<(), ()> {
         match self.meter.reserve_as(bytes as u128, self.form) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                self.scratch_bytes = self.scratch_bytes.saturating_add(bytes as u64);
+                Ok(())
+            }
             Err(denial) => {
                 self.denial = Some(denial);
                 Err(())
             }
         }
+    }
+}
+
+impl Drop for MeterReservation<'_, '_> {
+    fn drop(&mut self) {
+        self.meter.release(self.scratch_bytes);
     }
 }
 
@@ -734,7 +778,6 @@ impl filament_walk::Reservation for MeterReservation<'_, '_> {
         })
     }
 }
-
 
 struct IndexSort<'m, 'b> {
     meter: &'m mut WorkMeter<'b>,
@@ -1438,7 +1481,10 @@ mod rank_tests {
         });
         let holder = Arc::new(CheckedNodeId {
             package: "p".into(),
-            path: vec![Segment::Name("holder".into()), Segment::Node(Arc::clone(&leaf))],
+            path: vec![
+                Segment::Name("holder".into()),
+                Segment::Node(Arc::clone(&leaf)),
+            ],
             ordinal: 0,
         });
         let keys = [leaf, Arc::clone(&holder)];
@@ -1475,9 +1521,12 @@ mod rank_tests {
             rank
         };
         assert_eq!(run(1 << 20).ok(), Some(table.rank_index(&holder)));
-        assert!(matches!(run(0), Err(super::ValidationFailure::Stopped(
-            Stop::Physical(PhysicalStop::WorkspaceLimit { bound: 0, .. })
-        ))));
+        assert!(matches!(
+            run(0),
+            Err(super::ValidationFailure::Stopped(Stop::Physical(
+                PhysicalStop::WorkspaceLimit { bound: 0, .. }
+            )))
+        ));
         // A member is ranked by its storage and requests nothing.
         let (rank, member) = {
             let owner = StorageBudget::new(StorageClass::Workspace, 0);

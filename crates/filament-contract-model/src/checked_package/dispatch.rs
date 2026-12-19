@@ -81,7 +81,13 @@ pub fn read_checked_package_with_catalog(
     catalog: &DefinitionCatalog,
 ) -> CheckedPackageDispatchResult {
     let mut budget = NativeJoinBudget::for_reader(limits);
-    match read_checked_package_with_catalog_and_budget(bytes, limits, evidence, catalog, &mut budget) {
+    match read_checked_package_with_catalog_and_budget(
+        bytes,
+        limits,
+        evidence,
+        catalog,
+        &mut budget,
+    ) {
         CheckedPackageBudgetedDispatchResult::AdmittedV2(package) => {
             CheckedPackageDispatchResult::AdmittedV2(package)
         }
@@ -144,7 +150,9 @@ pub fn read_checked_package_with_catalog(
         CheckedPackageBudgetedDispatchResult::HostAllocationFailed(failure) => {
             CheckedPackageDispatchResult::HostAllocationFailed(failure)
         }
-        CheckedPackageBudgetedDispatchResult::Stopped(stop) => CheckedPackageDispatchResult::Stopped(stop),
+        CheckedPackageBudgetedDispatchResult::Stopped(stop) => {
+            CheckedPackageDispatchResult::Stopped(stop)
+        }
     }
 }
 

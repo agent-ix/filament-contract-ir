@@ -280,6 +280,7 @@ pub use native_join_budget::{
     NativeJoinBudget, NativeJoinCharge, NativeJoinChargeKind, NativeJoinDeniedCharge,
     NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
 };
+pub use native_join_storage::{DiagnosticNode, DiagnosticText, LeasedVec};
 pub use protocol_locations::CheckedProtocolLocationReadError;
 pub use protocol_requirement_occurrences::{
     CheckedProtocolRequirementOccurrence, ProtocolRequirementOccurrenceRow,
@@ -356,9 +357,8 @@ pub use source_object::{
     SelectedSourceObjects, SelectedSourcePopulation,
 };
 pub use source_operation::{
-    CheckedSourceOperation, CheckedSourceOperationReadError,
-    CheckedSourceOperationReadErrorCode, CheckedSourceOperations, SelectedSourceOperationRow,
-    SelectedSourceOperations,
+    CheckedSourceOperation, CheckedSourceOperationReadError, CheckedSourceOperationReadErrorCode,
+    CheckedSourceOperations, SelectedSourceOperationRow, SelectedSourceOperations,
 };
 pub use step_read::StepReadSet;
 pub use step_relation::{
@@ -1730,13 +1730,13 @@ pub struct CheckedPackageV2 {
     admission_binding: Option<AdmissionBinding>,
     wire: Arc<CheckedPackageWireV2>,
     kinds: Arc<Vec<CheckedNodeKind>>,
-    schedulability_claim_index: Vec<(usize, usize, usize)>,
-    monitor_plan_index: Vec<monitor_plan::Plan>,
-    timed_model_roots: Vec<usize>,
+    schedulability_claim_index: RetainedVector<(usize, usize, usize)>,
+    monitor_plan_index: RetainedVector<monitor_plan::Plan>,
+    timed_model_roots: RetainedVector<usize>,
     /// Admission-derived lookup; excluded from content equality.
     node_index: Arc<PositionIndex>,
     /// Graph-local wire IDs rebuilt as shared, document-independent keys.
-    structural_keys: Vec<std::sync::Arc<CheckedNodeId>>,
+    structural_keys: RetainedVector<std::sync::Arc<CheckedNodeId>>,
     /// Exact consuming roots and row ranges proved by complete admission.
     use_location_roots: Option<Arc<use_locations::Retained>>,
     /// Model terminal declarations retained in structural node-key order.
@@ -1748,7 +1748,7 @@ pub struct CheckedPackageV2 {
     /// Admission-derived position of each exact source occurrence.
     pub(in crate::checked_package) source_index: Arc<PositionIndex>,
     /// Body terms and resolved lowering edges, retained from graph admission.
-    lowering_facts: Vec<lower::LoweringNodeFacts>,
+    lowering_facts: RetainedVector<lower::LoweringNodeFacts>,
     /// The byte limit this package was read under: the ceiling of every
     /// encode its lowering makes.
     bytes: u64,
@@ -1763,10 +1763,12 @@ pub struct CheckedPackageV2 {
     /// Exact identities reachable through the direct edges, shared with children.
     closure_index: ClosureIndex,
     correlation: protocol_correlation::Retained,
-    protocol_requirement_joins: Vec<protocol_requirement_occurrences::RowJoins>,
+    protocol_requirement_joins: RetainedVector<protocol_requirement_occurrences::RowJoins>,
     /// The operation catalog this package was admitted against.
     catalog: operation_catalog::CatalogRef,
 }
+
+type RetainedVector<T> = filament_exact::StorageBox<native_join_storage::Leased<Vec<T>>>;
 
 /// The original immutable buffers read by native identity validation. No
 /// dependency packages are retained, preserving iterative dependency drop.
@@ -1779,6 +1781,14 @@ struct AdmissionBuffers {
     node_index: Arc<PositionIndex>,
     source_index: Arc<PositionIndex>,
     selected_documents: Arc<Vec<Arc<filament_canonical::Document>>>,
+    // These vectors can own nested storage admitted by the same reader. A
+    // retained binding keeps their backing allocations alive with that lease.
+    _schedulability_claim_index: RetainedVector<(usize, usize, usize)>,
+    _monitor_plan_index: RetainedVector<monitor_plan::Plan>,
+    _timed_model_roots: RetainedVector<usize>,
+    _structural_keys: RetainedVector<std::sync::Arc<CheckedNodeId>>,
+    _lowering_facts: RetainedVector<lower::LoweringNodeFacts>,
+    _protocol_requirement_joins: RetainedVector<protocol_requirement_occurrences::RowJoins>,
 }
 
 /// Opaque capability issued by one admitted V2 read.
@@ -1787,7 +1797,7 @@ struct AdmissionBuffers {
 /// issue a distinct capability. Only [`CheckedPackageV2::admission_binding`]
 /// can issue one, and [`CheckedPackageV2::retains`] checks membership.
 #[derive(Clone)]
-pub struct AdmissionBinding(Arc<AdmissionBuffers>);
+pub struct AdmissionBinding(filament_exact::StorageBox<AdmissionBuffers>);
 
 impl std::fmt::Debug for AdmissionBinding {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1799,7 +1809,7 @@ impl std::fmt::Debug for AdmissionBinding {
 
 impl PartialEq for AdmissionBinding {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        std::ptr::eq(self.0.as_ref(), other.0.as_ref())
     }
 }
 impl Eq for AdmissionBinding {}
@@ -1854,16 +1864,28 @@ impl CheckedPackageV2 {
             node_index: Arc::clone(&self.node_index),
             source_index: Arc::clone(&self.source_index),
             selected_documents: Arc::clone(&self.selected_documents),
+            _schedulability_claim_index: self.schedulability_claim_index.clone(),
+            _monitor_plan_index: self.monitor_plan_index.clone(),
+            _timed_model_roots: self.timed_model_roots.clone(),
+            _structural_keys: self.structural_keys.clone(),
+            _lowering_facts: self.lowering_facts.clone(),
+            _protocol_requirement_joins: self.protocol_requirement_joins.clone(),
         };
-        self.admission_binding = Some(AdmissionBinding(read_charge::new_arc(
-            budget, site, buffers,
-        )?));
+        budget.set_active_locus(Some(site.locus()));
+        self.admission_binding = Some(AdmissionBinding(
+            filament_exact::StorageBox::admitted(buffers, budget.bounds(), budget.storage())
+                .map_err(ValidationFailure::Stopped)?,
+        ));
         Ok(self)
     }
 
     fn retain_read_storage(&self, storage: Option<filament_exact::StorageLease>) {
         if let (Some(binding), Some(storage)) = (&self.admission_binding, storage) {
-            binding.0.read_storage.set(storage).expect("a package's read storage is transferred once");
+            binding
+                .0
+                .read_storage
+                .set(storage)
+                .expect("a package's read storage is transferred once");
         }
     }
 }
@@ -1928,7 +1950,10 @@ pub(super) struct WorkMeter<'b> {
 }
 
 enum WorkSource<'b> {
-    Own { consumed: u64, limit: u64 },
+    Own {
+        consumed: u64,
+        limit: u64,
+    },
     Budget(&'b mut NativeJoinBudget),
     Caller {
         consumed: u64,
@@ -1959,6 +1984,12 @@ impl read_charge::ReadStorage for WorkMeter<'_> {
         match &mut self.source {
             WorkSource::Own { .. } | WorkSource::Caller { .. } => Ok(()),
             WorkSource::Budget(budget) => budget.reserve(bytes, site),
+        }
+    }
+
+    fn release(&mut self, bytes: u64) {
+        if let WorkSource::Budget(budget) = &mut self.source {
+            budget.release_read_allocation(bytes);
         }
     }
 
@@ -2005,7 +2036,9 @@ impl<'b> WorkMeter<'b> {
     pub(super) fn new(limit: u64) -> Self {
         Self {
             source: WorkSource::Own { consumed: 0, limit },
-            execution: native_join_budget::JoinExecution::for_reader(CheckedPackageReadLimits::bounded()),
+            execution: native_join_budget::JoinExecution::for_reader(
+                CheckedPackageReadLimits::bounded(),
+            ),
             site: None,
             bodies: None,
         }
@@ -2033,9 +2066,7 @@ impl<'b> WorkMeter<'b> {
     }
 
     #[implements("FR-355-AC-4")]
-    pub(super) fn caller(
-        meter: &'b mut dyn model_operations::CheckedModelOperationMeter,
-    ) -> Self {
+    pub(super) fn caller(meter: &'b mut dyn model_operations::CheckedModelOperationMeter) -> Self {
         let limit = meter.remaining_work();
         Self {
             source: WorkSource::Caller {
@@ -2043,7 +2074,9 @@ impl<'b> WorkMeter<'b> {
                 limit,
                 meter,
             },
-            execution: native_join_budget::JoinExecution::for_reader(CheckedPackageReadLimits::bounded()),
+            execution: native_join_budget::JoinExecution::for_reader(
+                CheckedPackageReadLimits::bounded(),
+            ),
             site: None,
             bodies: None,
         }
@@ -2059,7 +2092,9 @@ impl<'b> WorkMeter<'b> {
     pub(super) fn limit(&self) -> u64 {
         match &self.source {
             WorkSource::Own { limit, .. } | WorkSource::Caller { limit, .. } => *limit,
-            WorkSource::Budget(budget) => budget.work_limit().saturating_sub(budget.consumed().work),
+            WorkSource::Budget(budget) => {
+                budget.work_limit().saturating_sub(budget.consumed().work)
+            }
         }
     }
 
@@ -2071,7 +2106,10 @@ impl<'b> WorkMeter<'b> {
         work: u64,
         at: impl FnOnce() -> JsonPointer,
     ) -> Result<(), ValidationFailure> {
-        self.execution.bounds.poll().map_err(ValidationFailure::Stopped)?;
+        self.execution
+            .bounds
+            .poll()
+            .map_err(ValidationFailure::Stopped)?;
         match &mut self.source {
             WorkSource::Own { consumed, limit } => {
                 *consumed = consumed.saturating_add(work);
@@ -2552,8 +2590,24 @@ impl CheckedPackageV2 {
         // retained JSON payload. Root bodies served validators only and the
         // package source document can be released before retained indexes and
         // the final Arc-backed package are built.
+        let body_table_bytes = filament_exact::length_amount(
+            bodies
+                .capacity()
+                .saturating_mul(std::mem::size_of::<CheckedJson>()),
+        );
         drop(bodies);
+        budget.release_read_allocation(body_table_bytes);
+        let document_bytes = (Arc::strong_count(&document) == 1).then(|| {
+            filament_exact::length_amount(
+                document
+                    .retained_bytes()
+                    .saturating_add(read_charge::arc_block_bytes::<filament_canonical::Document>()),
+            )
+        });
         drop(document);
+        if let Some(bytes) = document_bytes {
+            budget.release_read_allocation(bytes);
+        }
         let node_index = retained_index::node_index(&wire, budget)?;
         let source_index = super::selected_population::source_index(&wire.source_map, budget)?;
         let terminal_rows = claim_terminal::retain_rows(
@@ -2589,6 +2643,14 @@ impl CheckedPackageV2 {
         let source_index = read_charge::new_arc(budget, package, source_index)?;
         let selected_documents = read_charge::new_arc(budget, package, selected_documents)?;
         let slot_view = read_charge::new_arc(budget, package, std::sync::OnceLock::new())?;
+        let schedulability_claim_index =
+            read_charge::retain_vec(budget, package, schedulability_claim_index)?;
+        let monitor_plan_index = read_charge::retain_vec(budget, package, monitor_plan_index)?;
+        let timed_model_roots = read_charge::retain_vec(budget, package, timed_model_roots)?;
+        let structural_keys = read_charge::retain_vec(budget, package, structural_keys)?;
+        let lowering_facts = read_charge::retain_vec(budget, package, lowering_facts)?;
+        let protocol_requirement_joins =
+            read_charge::retain_vec(budget, package, protocol_requirement_joins)?;
         let use_location_roots = if use_locations.roots.is_empty() {
             None
         } else {
@@ -7463,17 +7525,17 @@ mod tests {
                 let wire = tc_451_private_owned_wire();
                 let package = super::CheckedPackageV2 {
                     correlation: Default::default(),
-                    protocol_requirement_joins: Vec::new(),
-                    schedulability_claim_index: Vec::new(),
-                    monitor_plan_index: Vec::new(),
+                    protocol_requirement_joins: crate::checked_package::v2::retained_vector(Vec::new()),
+                    schedulability_claim_index: crate::checked_package::v2::retained_vector(Vec::new()),
+                    monitor_plan_index: crate::checked_package::v2::retained_vector(Vec::new()),
                     terminal_rows: std::sync::Arc::new(Vec::new()),
                     probabilistic_claims: std::sync::Arc::new(Vec::new()),
-                    timed_model_roots: Vec::new(),
+                    timed_model_roots: crate::checked_package::v2::retained_vector(Vec::new()),
                     node_index: std::sync::Arc::new(Default::default()),
-                    structural_keys: keys,
+                    structural_keys: super::retained_vector(keys),
                     slot_view: Default::default(),
                     source_index: std::sync::Arc::new(Default::default()),
-                    lowering_facts: Vec::new(),
+                    lowering_facts: crate::checked_package::v2::retained_vector(Vec::new()),
                     wire: std::sync::Arc::new(wire),
                     kinds: std::sync::Arc::new(Vec::new()),
                     bytes: 0,
@@ -8227,7 +8289,7 @@ mod missing_claim_sidecar_tests {
 #[cfg(test)]
 mod retained_fixture;
 #[cfg(test)]
-use retained_fixture::{retained_node_index, retained_source_index};
+use retained_fixture::{retained_node_index, retained_source_index, retained_vector};
 
 #[cfg(test)]
 mod namespace_fault_storage_tests {

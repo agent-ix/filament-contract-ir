@@ -14,6 +14,7 @@ use super::{
     SelectedTermTraversal, SelectedTermVisit,
 };
 use ix_trace_rs::implements;
+use filament_exact::{Bounds, Needed, PhysicalStop, Stop, StorageBudget, StorageLease};
 use std::convert::Infallible;
 use std::mem::size_of;
 use std::slice::Iter;
@@ -261,6 +262,52 @@ pub(super) fn selected<'a, E>(
     visit: impl FnMut(SelectedTermTraversal<'a>) -> Result<(), E>,
 ) -> Result<(), E> {
     walk(term, Mode::Selected(at), &mut Selected(visit))
+}
+
+struct SelectedBounded<'b, C> {
+    bounds: &'b Bounds,
+    owner: &'b StorageBudget,
+    stack_storage: StorageLease,
+    visit: C,
+}
+
+impl<'a, E: From<Stop>, C: FnMut(SelectedTermVisit<'a>) -> Result<(), E>> Cost<'a> for SelectedBounded<'_, C> {
+    type Error = E;
+
+    fn inspect(&mut self) -> Result<(), E> {
+        self.bounds.poll().map_err(Into::into)
+    }
+
+    fn event(&mut self, event: SelectedTermTraversal<'a>) -> Result<(), E> {
+        match event {
+            SelectedTermTraversal::Visit(event) => (self.visit)(event),
+            SelectedTermTraversal::Step | SelectedTermTraversal::StackStorage(_) => Ok(()),
+        }
+    }
+
+    fn push(&mut self, stack: &mut Vec<Pending<'a>>, next: Pending<'a>) -> Result<(), E> {
+        self.inspect()?;
+        if stack.len() == stack.capacity() {
+            let target = stack.capacity().checked_mul(2).map(|size| size.max(4)).ok_or(Stop::Physical(PhysicalStop::Capacity { requested: Needed::Unrepresentable }))?;
+            let bytes = target.checked_mul(size_of::<Pending<'a>>()).ok_or(Stop::Physical(PhysicalStop::Capacity { requested: Needed::Unrepresentable }))?;
+            let incoming = self.owner.reserve(bytes as u64)?;
+            stack.try_reserve_exact(target - stack.len()).map_err(|_| Stop::Physical(PhysicalStop::Allocation { requested_bytes: bytes }))?;
+            self.stack_storage = incoming;
+        }
+        stack.push(next);
+        Ok(())
+    }
+}
+
+pub(super) fn selected_bounded<'a, E: From<Stop>>(
+    term: &'a CheckedTerm,
+    at: &'a CheckedNodeId,
+    bounds: &Bounds,
+    owner: &StorageBudget,
+    visit: impl FnMut(SelectedTermVisit<'a>) -> Result<(), E>,
+) -> Result<(), E> {
+    let stack_storage = owner.reserve(0)?;
+    walk(term, Mode::Selected(at), &mut SelectedBounded { bounds, owner, stack_storage, visit })
 }
 
 #[implements("FR-038-AC-667")]

@@ -2298,7 +2298,10 @@ pub(in crate::checked_package::v2) mod tests {
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            crate::exact_fixture::location(original.clone(), crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0)),
+            crate::exact_fixture::location(
+                original.clone(),
+                crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
+            ),
         );
         let retained = package
             .checked_term_data()
@@ -2394,7 +2397,10 @@ pub(in crate::checked_package::v2) mod tests {
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            crate::exact_fixture::location(original.clone(), crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0)),
+            crate::exact_fixture::location(
+                original.clone(),
+                crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
+            ),
         );
         let retained = package
             .checked_term_data()
@@ -2495,7 +2501,10 @@ pub(in crate::checked_package::v2) mod tests {
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            crate::exact_fixture::location(original, crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0)),
+            crate::exact_fixture::location(
+                original,
+                crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
+            ),
         );
         let missing = package
             .admitted_equality(
@@ -2548,7 +2557,7 @@ pub(in crate::checked_package::v2) mod tests {
             selected_error.code,
             super::super::SelectedFactsErrorCode::Equality
         );
-        assert_eq!(Some(selected_error.at.as_ref()), missing.at.as_deref());
+        assert_eq!(selected_error.at.as_deref(), missing.at.as_deref());
         assert_eq!(selected_error.equality.as_deref(), Some(&missing));
     }
 
@@ -2584,7 +2593,10 @@ pub(in crate::checked_package::v2) mod tests {
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            crate::exact_fixture::location(original.clone(), crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0)),
+            crate::exact_fixture::location(
+                original.clone(),
+                crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
+            ),
         );
         let type_id: CheckedNodeId = serde_json::from_value(
             wire["checked_term_data"]["equality_decisions"][0]["left"]["source_type"].clone(),
@@ -2616,10 +2628,13 @@ pub(in crate::checked_package::v2) mod tests {
                     structural_key: type_key.clone(),
                     structural_node: type_id.clone(),
                     owner: package.node(&type_id).expect("type node").owner.clone(),
-                    value_type: Some(ValueType::Text(
-                        filament_exact::TextType::new(0, 8, filament_exact::TextProfile::Nfc)
-                            .expect("Text bounds"),
-                    ).into()),
+                    value_type: Some(
+                        ValueType::Text(
+                            filament_exact::TextType::new(0, 8, filament_exact::TextProfile::Nfc)
+                                .expect("Text bounds"),
+                        )
+                        .into(),
+                    ),
                     fact,
                 });
             }
@@ -2676,7 +2691,7 @@ pub(in crate::checked_package::v2) mod tests {
             denied.code,
             super::super::SelectedFactsErrorCode::ExhaustedWork
         );
-        assert_eq!(denied.at.as_ref(), &type_id);
+        assert_eq!(denied.at.as_deref(), Some(&type_id));
         assert!(denied.attempted_work > 0);
 
         facts.push(facts[0].clone());
@@ -2690,7 +2705,7 @@ pub(in crate::checked_package::v2) mod tests {
             duplicate_selected.equality.as_ref().unwrap().code,
             super::super::AdmittedEqualityReadErrorCode::DuplicateEqualityWitness
         );
-        assert_eq!(duplicate_selected.at.as_ref(), &type_id);
+        assert_eq!(duplicate_selected.at.as_deref(), Some(&type_id));
         let duplicate = package
             .admitted_equality(
                 &application,
@@ -2752,14 +2767,21 @@ pub(in crate::checked_package::v2) mod tests {
             0,
         )
         .expect("application key");
-        let declaration = crate::exact_fixture::node_key("composite", vec![PathSegment::Text("record".into())], 0)
-            .expect("declaration key");
+        let declaration = crate::exact_fixture::node_key(
+            "composite",
+            vec![PathSegment::Text("record".into())],
+            0,
+        )
+        .expect("declaration key");
         let application_row = super::super::SelectedEqualityApplicationRow::new(
             application.clone(),
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            crate::exact_fixture::location(original.clone(), crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0)),
+            crate::exact_fixture::location(
+                original.clone(),
+                crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
+            ),
         );
         let mut facts = Vec::new();
         for position in 0..2 {
@@ -2958,7 +2980,10 @@ pub(in crate::checked_package::v2) mod tests {
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            crate::exact_fixture::location(original.clone(), crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0)),
+            crate::exact_fixture::location(
+                original.clone(),
+                crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
+            ),
         );
         let source_key = crate::exact_fixture::node_key(
             "composite",
@@ -2973,8 +2998,8 @@ pub(in crate::checked_package::v2) mod tests {
         )
         .expect("model key");
         let unit_id = crate::exact_fixture::compound(vec![
-            (source_key.clone(), "2".parse().expect("source exponent")),
-            (model_key.clone(), "-1".parse().expect("model exponent")),
+            (source_key.clone(), crate::exact_fixture::integer("2")),
+            (model_key.clone(), crate::exact_fixture::integer("-1")),
         ]);
         let mut facts = Vec::new();
         for position in 0..2 {
@@ -3004,7 +3029,7 @@ pub(in crate::checked_package::v2) mod tests {
                     structural_key: unit_key.clone(),
                     structural_node: ids[&'a'].clone(),
                     owner: package.node(&ids[&'a']).expect("unit node").owner.clone(),
-                    value_type,
+                    value_type: value_type.map(Into::into),
                     fact,
                 });
             }
@@ -3063,8 +3088,8 @@ pub(in crate::checked_package::v2) mod tests {
         for row in &mut reversed {
             if let super::super::EqualityFactWitness::Unit { unit_id, .. } = &mut row.fact {
                 *unit_id = crate::exact_fixture::compound(vec![
-                    (model_key.clone(), "-1".parse().expect("model exponent")),
-                    (source_key.clone(), "2".parse().expect("source exponent")),
+                    (model_key.clone(), crate::exact_fixture::integer("-1")),
+                    (source_key.clone(), crate::exact_fixture::integer("2")),
                 ]);
             }
         }
@@ -3240,21 +3265,30 @@ pub(in crate::checked_package::v2) mod tests {
         )
         .expect("app key");
         let unit_key =
-            crate::exact_fixture::node_key("composite", vec![PathSegment::Text("unit".into())], 0).expect("unit key");
-        let root_key = crate::exact_fixture::node_key("composite", vec![PathSegment::Text("root".into())], 0)
-            .expect("root unit key");
-        let dimension_key =
-            crate::exact_fixture::node_key("composite", vec![PathSegment::Text("dimension".into())], 0)
-                .expect("dimension key");
-        let base_key = crate::exact_fixture::node_key("composite", vec![PathSegment::Text("base".into())], 0)
-            .expect("base dimension key");
+            crate::exact_fixture::node_key("composite", vec![PathSegment::Text("unit".into())], 0)
+                .expect("unit key");
+        let root_key =
+            crate::exact_fixture::node_key("composite", vec![PathSegment::Text("root".into())], 0)
+                .expect("root unit key");
+        let dimension_key = crate::exact_fixture::node_key(
+            "composite",
+            vec![PathSegment::Text("dimension".into())],
+            0,
+        )
+        .expect("dimension key");
+        let base_key =
+            crate::exact_fixture::node_key("composite", vec![PathSegment::Text("base".into())], 0)
+                .expect("base dimension key");
         let unit_id = UnitId::Declared(unit_key.clone());
         let application_row = super::super::SelectedEqualityApplicationRow::new(
             application.clone(),
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            crate::exact_fixture::location(original.clone(), crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0)),
+            crate::exact_fixture::location(
+                original.clone(),
+                crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
+            ),
         );
         let mut facts = Vec::new();
         for position in 0..2 {
@@ -3354,7 +3388,7 @@ pub(in crate::checked_package::v2) mod tests {
                     structural_key: key,
                     structural_node: node.clone(),
                     owner: package.node(&node).expect("fact node").owner.clone(),
-                    value_type,
+                    value_type: value_type.map(Into::into),
                     fact,
                 });
             }
@@ -3385,10 +3419,16 @@ pub(in crate::checked_package::v2) mod tests {
         };
         assert_eq!(path.len(), 1);
         assert_eq!(path[0].target, root_key);
-        assert_eq!(path[0].scale.numerator().to_string(), "2");
-        assert_eq!(path[0].scale.denominator().to_string(), "1");
-        assert_eq!(path[0].offset.numerator().to_string(), "1");
-        assert_eq!(path[0].offset.denominator().to_string(), "1");
+        assert_eq!(
+            path[0].scale.numerator(),
+            &filament_exact::Integer::from(2_u64)
+        );
+        assert_eq!(path[0].scale.denominator(), &filament_exact::Integer::one());
+        assert_eq!(path[0].offset.numerator(), &filament_exact::Integer::one());
+        assert_eq!(
+            path[0].offset.denominator(),
+            &filament_exact::Integer::one()
+        );
         let filament_semantic_value::quantity::QuantityUnit::Declared(resolved) = admitted
             .resolved_units()
             .get(unit_id.clone())
@@ -3397,10 +3437,22 @@ pub(in crate::checked_package::v2) mod tests {
             panic!("FSV declared unit")
         };
         let canonical = resolved.canonical();
-        assert_eq!(canonical.scale().numerator().to_string(), "2");
-        assert_eq!(canonical.scale().denominator().to_string(), "1");
-        assert_eq!(canonical.offset().numerator().to_string(), "1");
-        assert_eq!(canonical.offset().denominator().to_string(), "1");
+        assert_eq!(
+            canonical.scale().numerator(),
+            &filament_exact::Integer::from(2_u64)
+        );
+        assert_eq!(
+            canonical.scale().denominator(),
+            &filament_exact::Integer::one()
+        );
+        assert_eq!(
+            canonical.offset().numerator(),
+            &filament_exact::Integer::one()
+        );
+        assert_eq!(
+            canonical.offset().denominator(),
+            &filament_exact::Integer::one()
+        );
         let mut low = 0;
         let mut high = 1000;
         while low + 1 < high {
@@ -3583,8 +3635,12 @@ pub(in crate::checked_package::v2) mod tests {
             0,
         )
         .expect("application key");
-        let enum_key = crate::exact_fixture::node_key("composite", vec![PathSegment::Text("Choice".into())], 0)
-            .expect("enum key");
+        let enum_key = crate::exact_fixture::node_key(
+            "composite",
+            vec![PathSegment::Text("Choice".into())],
+            0,
+        )
+        .expect("enum key");
         let member_key = crate::exact_fixture::node_key(
             "composite",
             vec![
@@ -3603,7 +3659,10 @@ pub(in crate::checked_package::v2) mod tests {
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            crate::exact_fixture::location(original.clone(), crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0)),
+            crate::exact_fixture::location(
+                original.clone(),
+                crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
+            ),
         );
         let mut facts = Vec::new();
         for position in 0..2 {
@@ -3661,15 +3720,17 @@ pub(in crate::checked_package::v2) mod tests {
         assert!(required.storage > 0);
         let mut exact = super::super::NativeJoinBudget::new(required.work, required.storage);
         assert_eq!(
-            package.admitted_equality(
-                &application,
-                &occurrence,
-                std::slice::from_ref(&application_row),
-                &facts,
-                &[],
-                &mut exact,
-            ),
-            Ok(admitted.clone())
+            package
+                .admitted_equality(
+                    &application,
+                    &occurrence,
+                    std::slice::from_ref(&application_row),
+                    &facts,
+                    &[],
+                    &mut exact,
+                )
+                .as_ref(),
+            Ok(&admitted)
         );
         assert_eq!(exact.consumed(), required);
         let mut short = super::super::NativeJoinBudget::new(u64::MAX, required.storage - 1);
@@ -3781,7 +3842,10 @@ pub(in crate::checked_package::v2) mod tests {
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            crate::exact_fixture::location(original, crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0)),
+            crate::exact_fixture::location(
+                original,
+                crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
+            ),
         );
         let missing = package
             .admitted_equality(
@@ -3866,7 +3930,10 @@ pub(in crate::checked_package::v2) mod tests {
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            crate::exact_fixture::location(original.clone(), crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0)),
+            crate::exact_fixture::location(
+                original.clone(),
+                crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
+            ),
         );
         let mut ample = super::super::NativeJoinBudget::new(u64::MAX, u64::MAX);
         let admitted = package
@@ -3896,15 +3963,17 @@ pub(in crate::checked_package::v2) mod tests {
         assert_eq!(ample.last_success_delta(), Some(measured));
         let mut exact = super::super::NativeJoinBudget::new(measured.work, measured.storage);
         assert_eq!(
-            package.admitted_equality(
-                &application,
-                &occurrence,
-                std::slice::from_ref(&row),
-                &[],
-                &[],
-                &mut exact
-            ),
-            Ok(admitted.clone())
+            package
+                .admitted_equality(
+                    &application,
+                    &occurrence,
+                    std::slice::from_ref(&row),
+                    &[],
+                    &[],
+                    &mut exact
+                )
+                .as_ref(),
+            Ok(&admitted)
         );
         assert_eq!(exact.consumed(), measured);
         let mut shared = super::super::NativeJoinBudget::new(
@@ -3919,7 +3988,7 @@ pub(in crate::checked_package::v2) mod tests {
             &[],
             &mut shared,
         );
-        assert_eq!(first, Ok(admitted.clone()));
+        assert_eq!(first.as_ref(), Ok(&admitted));
         assert_eq!(shared.last_success_delta(), Some(measured));
         let second = package.admitted_equality(
             &application,
@@ -4131,7 +4200,10 @@ pub(in crate::checked_package::v2) mod tests {
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).unwrap(),
             original.clone(),
-            crate::exact_fixture::location(original.clone(), crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0)),
+            crate::exact_fixture::location(
+                original.clone(),
+                crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
+            ),
         );
         let id = super::super::SelectedFactEqualityId {
             application: application.clone(),
@@ -4164,13 +4236,16 @@ pub(in crate::checked_package::v2) mod tests {
         assert_eq!(complete.equalities[0].id, id);
         assert_eq!(complete.equalities[0].decision.application(), &original);
         assert_eq!(
-            package.clone().project_selected_facts(
-                ids(),
-                rows(&application_rows),
-                complete.work,
-                &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX)
-            ),
-            Ok(complete.clone()),
+            package
+                .clone()
+                .project_selected_facts(
+                    ids(),
+                    rows(&application_rows),
+                    complete.work,
+                    &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX)
+                )
+                .as_ref(),
+            Ok(&complete),
         );
         let short = package
             .project_selected_facts(
@@ -4184,7 +4259,7 @@ pub(in crate::checked_package::v2) mod tests {
             short.code,
             super::super::SelectedFactsErrorCode::ExhaustedWork
         );
-        assert_eq!(short.at.as_ref(), &application);
+        assert_eq!(short.at.as_deref(), Some(&application));
         assert!(short.attempted_work > 0);
         assert_eq!(short.occurrence, None);
         let missing = package
@@ -4201,7 +4276,8 @@ pub(in crate::checked_package::v2) mod tests {
         );
         let mut wrong_location = row.clone();
         wrong_location.location = crate::exact_fixture::location(
-            crate::exact_fixture::node_key("other", vec![PathSegment::Text("wrong".into())], 0).unwrap(),
+            crate::exact_fixture::node_key("other", vec![PathSegment::Text("wrong".into())], 0)
+                .unwrap(),
             crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
         );
         let mismatched_rows = [wrong_location];
@@ -4265,7 +4341,7 @@ pub(in crate::checked_package::v2) mod tests {
             foreign_error.code,
             super::super::SelectedFactsErrorCode::ForeignNode
         );
-        assert_eq!(foreign_error.at.as_ref(), &foreign.application);
+        assert_eq!(foreign_error.at.as_deref(), Some(&foreign.application));
         let mut wrong_occurrence = id.clone();
         wrong_occurrence.occurrence.ordinal = 1;
         let wrong_occurrence_error = package

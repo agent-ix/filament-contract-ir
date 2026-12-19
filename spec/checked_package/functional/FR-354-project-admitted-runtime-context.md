@@ -261,7 +261,7 @@ typed outcomes.
 | FR-354-AC-16 | A retained redefinition link to a field, to an operation outside the redefiner owner's ancestry, or into a cycle cannot authorize a mismatched table witness and refuses `InvalidPackage` with cause `InvalidValue` at the row's `operation` pointer. A valid multi-hop operation-family join succeeds with sufficient reader work; one unit below its measured successful work allowance returns the existing typed reader exhaustion with its selected-model owner locus and no admitted package. | Test |
 | FR-354-AC-17 | A selected object with ordinary fields and required or optional clock places projects its data fields and separate clock entries, each with original identity, name, presence, declaring object node, and authored position. Clock-only collection fields are clock places and clock references remain data fields. Inherited places are available on their declaring object. | Test |
 | FR-354-AC-18 | A purported clock mark cannot override an admitted data field. Unsupported data fields retain the existing refusal code, locus and field projection charges. A separate Exact request for a plain Clock still refuses. | Test |
-| FR-354-AC-19 | Clock-place field projection charges the caller's existing budget for each read and allocation. At the exact successful work and storage limits the complete view is available, and one unit below either limit returns typed exhaustion without a partial view. | Test |
+| FR-354-AC-19 | Clock-place field projection shares the original caller Bounds and StorageBudget and stage-owned discrete visits. Owned output allocations are reserved before growth and retained with the complete view. A typed stop publishes no partial field projection. | Test |
 
 ## Dependencies
 

@@ -1195,7 +1195,12 @@ fn variant_package_named(
 }
 
 fn enum_key(label: &str) -> NodeKey {
-    filament_contract_model::exact_fixture::node_key("checked", vec![PathSegment::Text(label.into())], 0).expect("fixture Exact key")
+    filament_contract_model::exact_fixture::node_key(
+        "checked",
+        vec![PathSegment::Text(label.into())],
+        0,
+    )
+    .expect("fixture Exact key")
 }
 
 fn selected_model_enum_rows(
@@ -1286,7 +1291,9 @@ fn model_enum_shape_rows_preserve_producer_variants_and_refuse_mismatch() {
     let joined =
         SelectedModelEnums::from_stage_rows(&package, [declaration.clone()], [member.clone()], 4)
             .expect("identity rows join");
-    let variant = filament_contract_model::exact_fixture::variant(declaration.node_key.clone(), "Gold").expect("fixture variant");
+    let variant =
+        filament_contract_model::exact_fixture::variant(declaration.node_key.clone(), "Gold")
+            .expect("fixture variant");
     let row = SelectedModelEnumShapeRow {
         structural_node: declaration.structural_node.clone(),
         node_key: declaration.node_key.clone(),
@@ -1312,7 +1319,8 @@ fn model_enum_shape_rows_preserve_producer_variants_and_refuse_mismatch() {
     assert_eq!(denied.attempted_work, 1);
 
     let mut wrong = row.clone();
-    wrong.cases[0].variant = filament_contract_model::exact_fixture::variant(enum_key("another"), "Gold").unwrap();
+    wrong.cases[0].variant =
+        filament_contract_model::exact_fixture::variant(enum_key("another"), "Gold").unwrap();
     let refused = joined.read_shape(&package, &wrong, used).unwrap_err();
     assert_eq!(refused.code, SelectedModelEnumErrorCode::MismatchedWitness);
     assert_eq!(refused.node, member.structural_node);
@@ -1647,7 +1655,13 @@ fn held_model_enum_equality(operation: &str) -> HeldModelEnumEquality {
         )
         .expect("application source row"),
         original.clone(),
-        filament_contract_model::exact_fixture::location(original.clone(), filament_contract_model::exact_fixture::origin(filament_contract_model::exact_fixture::role("expression"), 0)),
+        filament_contract_model::exact_fixture::location(
+            original.clone(),
+            filament_contract_model::exact_fixture::origin(
+                filament_contract_model::exact_fixture::role("expression"),
+                0,
+            ),
+        ),
     );
     let owner_of = |id: &CheckedNodeId| {
         package
@@ -1662,7 +1676,10 @@ fn held_model_enum_equality(operation: &str) -> HeldModelEnumEquality {
     let declaration_key = enum_key("Tier");
     let shape = ValueType::Enum(filament_contract_model::exact_fixture::enum_shape(
         false,
-        ["Gold", "2x"].map(|case| filament_contract_model::exact_fixture::variant(declaration_key.clone(), case).expect("variant")),
+        ["Gold", "2x"].map(|case| {
+            filament_contract_model::exact_fixture::variant(declaration_key.clone(), case)
+                .expect("variant")
+        }),
     ));
     let row =
         |key: NodeKey, node: &CheckedNodeId, fact: EqualityFactWitness| SelectedEqualityFactRow {
@@ -1765,7 +1782,8 @@ fn held_model_enum_equality_facts_are_local_for_eq_and_ne() {
             assert_eq!(member.member, enum_key(expected), "{operation}");
             assert_eq!(
                 member.variant,
-                filament_contract_model::exact_fixture::variant(enum_key("Tier"), expected).expect("variant"),
+                filament_contract_model::exact_fixture::variant(enum_key("Tier"), expected)
+                    .expect("variant"),
                 "{operation}"
             );
         }

@@ -75,6 +75,9 @@ pub(in crate::checked_package) trait ReadStorage {
     /// Admits `bytes` of heap about to be requested at `site`, or refuses.
     fn reserve(&mut self, bytes: u128, site: Site) -> Result<(), Denied>;
 
+    /// Release an earlier allocation after its backing block is freed.
+    fn release(&mut self, _bytes: u64) {}
+
     /// Charges validation work before processing a wire row. The pointer is
     /// built only when the charge fails.
     fn charge_work(
@@ -139,12 +142,17 @@ impl ReadStorage for NativeJoinBudget {
         }
     }
 
+    fn release(&mut self, bytes: u64) {
+        self.release_read_allocation(bytes);
+    }
+
     fn charge_work(
         &mut self,
         work: u64,
         site: Site,
         at: &mut dyn FnMut() -> JsonPointer,
     ) -> Result<(), ValidationFailure> {
+        self.bounds().poll().map_err(ValidationFailure::Stopped)?;
         let previous = self.active_locus();
         self.set_active_locus(Some(site.locus()));
         let admitted = self.charge(NativeJoinChargeKind::Work, u128::from(work));
@@ -240,8 +248,14 @@ pub(super) fn with_capacity<T>(
     site: Site,
     count: usize,
 ) -> Result<Vec<T>, ValidationFailure> {
+    let bytes = allocation_size::<T>(count)?;
     charge_items::<T>(budget, site, count)?;
-    Ok(Vec::with_capacity(count))
+    let mut list = Vec::new();
+    if list.try_reserve_exact(count).is_err() {
+        budget.release_read_allocation(bytes as u64);
+        return Err(allocation_failed(bytes));
+    }
+    Ok(list)
 }
 
 /// A vector of `count` clones of `item`, charged first.
@@ -251,8 +265,9 @@ pub(super) fn filled<T: Clone>(
     count: usize,
     item: T,
 ) -> Result<Vec<T>, ValidationFailure> {
-    charge_items::<T>(budget, site, count)?;
-    Ok(vec![item; count])
+    let mut list = with_capacity(budget, site, count)?;
+    list.resize(count, item);
+    Ok(list)
 }
 
 /// Pushes `item`, charging the full new capacity first when the list grows
@@ -277,16 +292,18 @@ pub(super) fn push_charged<T>(
 ) -> Result<(), ValidationFailure> {
     let needed = list.len().saturating_add(1);
     if needed > list.capacity() {
+        let old_bytes = allocation_size::<T>(list.capacity())?;
         let capacity = needed
             .max(list.capacity().saturating_mul(2))
             .max(MINIMUM_CAPACITY);
-        sink.reserve(
-            (capacity as u128).saturating_mul(std::mem::size_of::<T>() as u128),
-            site,
-        )
-        .map_err(|_| sink.denial())?;
-        list.try_reserve_exact(capacity - list.len())
+        let new_bytes = allocation_size::<T>(capacity)?;
+        sink.reserve(new_bytes as u128, site)
             .map_err(|_| sink.denial())?;
+        if list.try_reserve_exact(capacity - list.len()).is_err() {
+            sink.release(new_bytes as u64);
+            return Err(allocation_failed(new_bytes));
+        }
+        sink.release(old_bytes as u64);
     }
     list.push(item);
     Ok(())
@@ -318,9 +335,37 @@ pub(super) fn reserve<T>(
         return Ok(());
     }
     let target = needed.max(capacity.saturating_mul(2)).max(MINIMUM_CAPACITY);
+    let old_bytes = allocation_size::<T>(capacity)?;
+    let new_bytes = allocation_size::<T>(target)?;
     charge_items::<T>(budget, site, target)?;
-    list.try_reserve_exact(target - list.len())
-        .map_err(|_| denial(budget))
+    if list.try_reserve_exact(target - list.len()).is_err() {
+        budget.release_read_allocation(new_bytes as u64);
+        return Err(allocation_failed(new_bytes));
+    }
+    budget.release_read_allocation(old_bytes as u64);
+    Ok(())
+}
+
+pub(super) fn allocation_size<T>(count: usize) -> Result<usize, ValidationFailure> {
+    std::alloc::Layout::array::<T>(count)
+        .map(|layout| layout.size())
+        .map_err(|_| {
+            ValidationFailure::Stopped(filament_exact::Stop::Physical(
+                filament_exact::PhysicalStop::Capacity {
+                    requested: filament_exact::Needed::from_size(
+                        (count as u128).saturating_mul(std::mem::size_of::<T>() as u128),
+                    ),
+                },
+            ))
+        })
+}
+
+pub(super) fn allocation_failed(bytes: usize) -> ValidationFailure {
+    ValidationFailure::Stopped(filament_exact::Stop::Physical(
+        filament_exact::PhysicalStop::Allocation {
+            requested_bytes: bytes,
+        },
+    ))
 }
 
 /// The bytes of the block `Arc::new` requests for a `T`: the strong and weak
@@ -338,6 +383,16 @@ pub(super) fn new_arc<T>(
 ) -> Result<Arc<T>, ValidationFailure> {
     charge(budget, site, arc_block_bytes::<T>() as u128)?;
     Ok(Arc::new(value))
+}
+
+/// Publish a retained vector's existing allocation and acquire the shared
+/// owner allocation under the same caller's storage budget.
+pub(super) fn retain_vec<T>(budget: &mut NativeJoinBudget, site: Site, items: Vec<T>) -> Result<filament_exact::StorageBox<super::native_join_storage::Leased<Vec<T>>>, ValidationFailure> {
+    budget.set_active_locus(Some(site.locus()));
+    let bytes = allocation_size::<T>(items.capacity())?;
+    let lease = budget.take_read_allocation(bytes as u64);
+    let payload = super::native_join_storage::Leased::new((items, lease));
+    filament_exact::StorageBox::admitted(payload, budget.bounds(), budget.storage()).map_err(ValidationFailure::Stopped)
 }
 
 /// Sets no active locus: the stage is over.
@@ -372,7 +427,11 @@ impl<'b> Meter<'b> {
     /// A reservation for a walk of the check at `check`; the walker's own
     /// growths are charged with the form `"walk"`.
     pub(super) fn reservation(&self, check: Site) -> WalkReservation<'_> {
-        WalkReservation { meter: self, check }
+        WalkReservation {
+            meter: self,
+            check,
+            scratch_bytes: 0,
+        }
     }
 }
 
@@ -381,6 +440,8 @@ impl<'b> Meter<'b> {
 pub(super) trait ChargeAt {
     /// Charges `bytes` at `site`.
     fn charge(&self, site: Site, bytes: u128) -> Result<(), ValidationFailure>;
+
+    fn release(&self, bytes: u64);
 
     /// Pays an owned outcome through the same caller-owned diagnostic sink.
     fn reserve_diagnostic(
@@ -397,6 +458,10 @@ pub(super) trait ChargeAt {
 impl ChargeAt for Meter<'_> {
     fn charge(&self, site: Site, bytes: u128) -> Result<(), ValidationFailure> {
         Meter::charge(self, site, bytes)
+    }
+
+    fn release(&self, bytes: u64) {
+        self.budget.borrow_mut().release_read_allocation(bytes);
     }
 
     fn reserve_diagnostic(
@@ -429,7 +494,11 @@ impl<'s> SinkCell<'s> {
 
     /// A reservation for a walk of the check at `check`.
     pub(super) fn reservation(&self, check: Site) -> WalkReservation<'_> {
-        WalkReservation { meter: self, check }
+        WalkReservation {
+            meter: self,
+            check,
+            scratch_bytes: 0,
+        }
     }
 }
 
@@ -437,6 +506,10 @@ impl ChargeAt for SinkCell<'_> {
     fn charge(&self, site: Site, bytes: u128) -> Result<(), ValidationFailure> {
         let mut sink = self.sink.borrow_mut();
         sink.reserve(bytes, site).map_err(|_| sink.denial())
+    }
+
+    fn release(&self, bytes: u64) {
+        self.sink.borrow_mut().release(bytes);
     }
 
     fn reserve_diagnostic(
@@ -461,6 +534,7 @@ pub(super) struct WalkReservation<'m> {
     pub(super) meter: &'m dyn ChargeAt,
     /// The calling check's site: its form names the check's own temporaries.
     pub(super) check: Site,
+    scratch_bytes: u64,
 }
 
 impl filament_walk::Reservation for WalkReservation<'_> {
@@ -468,8 +542,16 @@ impl filament_walk::Reservation for WalkReservation<'_> {
         super::observe_allocation_class("walker_growth", || {
             self.meter
                 .charge(self.check.form("walk"), bytes as u128)
-                .map_err(|_| filament_walk::Denied)
+                .map_err(|_| filament_walk::Denied)?;
+            self.scratch_bytes = self.scratch_bytes.saturating_add(bytes as u64);
+            Ok(())
         })
+    }
+}
+
+impl Drop for WalkReservation<'_> {
+    fn drop(&mut self) {
+        self.meter.release(self.scratch_bytes);
     }
 }
 
@@ -481,8 +563,13 @@ pub(super) fn walk<W: filament_walk::Walk + ?Sized>(
     root: W::Node,
     reservation: &mut WalkReservation<'_>,
 ) -> Result<std::ops::ControlFlow<W::Stop>, ValidationFailure> {
-    let meter = reservation.meter;
-    filament_walk::walk_reserved(walker, root, reservation).map_err(|_| meter.denial())
+    let result = filament_walk::walk_reserved(walker, root, reservation);
+    let scratch = std::mem::take(&mut reservation.scratch_bytes);
+    reservation.meter.release(scratch);
+    result.map_err(|error| match error {
+        filament_walk::Refusal::Denied { .. } => reservation.meter.denial(),
+        filament_walk::Refusal::Allocation { requested } => allocation_failed(requested),
+    })
 }
 
 /// Runs a test-only term oracle with an unlimited reservation.

@@ -283,6 +283,9 @@ fn reading_of(package: &Value) -> Result<String, String> {
     Ok(match read_package(package)? {
         CheckedPackageV2ReadResult::Admitted(_) => "admitted".to_owned(),
         CheckedPackageV2ReadResult::Incomplete(_) => "incomplete".to_owned(),
+        CheckedPackageV2ReadResult::Stopped(stop) => {
+            return Err(format!("bounded read stopped: {stop:?}"))
+        }
         CheckedPackageV2ReadResult::HostAllocationFailed(failure) => {
             return Err(format!("the host refused an allocation: {failure:?}"));
         }
@@ -562,7 +565,11 @@ fn fspec_positive_fixtures_expose_complete_public_typed_reads() {
                     ..
                 } => {
                     let read = term
-                        .literal_read(&filament_contract_model::exact_fixture::bounds(), &filament_contract_model::exact_fixture::storage()).unwrap()
+                        .literal_read(
+                            &filament_contract_model::exact_fixture::bounds(),
+                            &filament_contract_model::exact_fixture::storage(),
+                        )
+                        .unwrap()
                         .expect("FSpec-admitted literal has a typed read");
                     assert_eq!(read.type_id, type_id);
                     assert_eq!(read.kind, *value_kind);
@@ -680,7 +687,13 @@ fn assert_fspec_term_record(term: &CheckedTerm, wire: &Value, catalog: &Value) {
 }
 
 fn assert_fspec_literal_read(term: &CheckedTerm, wire: &Value) {
-    let read = term.literal_read(&filament_contract_model::exact_fixture::bounds(), &filament_contract_model::exact_fixture::storage()).unwrap().expect("admitted literal read");
+    let read = term
+        .literal_read(
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_contract_model::exact_fixture::storage(),
+        )
+        .unwrap()
+        .expect("admitted literal read");
     assert_eq!(serde_json::to_value(read.type_id).unwrap(), wire["type"]);
     assert_eq!(read.kind.as_wire(), wire["value_kind"].as_str().unwrap());
     let value = &wire["value"];
@@ -992,7 +1005,14 @@ fn fspec_admitted_values_members_and_catalog_constraints_are_exact() {
         .iter()
         .zip(&admitted.resolved_graph().nodes)
     {
-        if let Some(literal) = node.body.literal_read(&filament_contract_model::exact_fixture::bounds(), &filament_contract_model::exact_fixture::storage()).unwrap() {
+        if let Some(literal) = node
+            .body
+            .literal_read(
+                &filament_contract_model::exact_fixture::bounds(),
+                &filament_contract_model::exact_fixture::storage(),
+            )
+            .unwrap()
+        {
             assert_eq!(literal.type_id, &node.semantic_type);
             assert_eq!(
                 literal.kind.as_wire(),

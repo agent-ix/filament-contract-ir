@@ -3,8 +3,10 @@
 //! Decode scalar literal carriers under the original value and storage bounds.
 
 use super::{CheckedJson, CheckedLiteralRead, CheckedLiteralValue, CheckedTerm, LiteralKind};
-use filament_exact::{Bounds, Integer, LimitKind, Needed, PhysicalStop, SemanticStop, Stop,
-    StorageBudget, StorageLease};
+use filament_exact::{
+    Bounds, Integer, LimitKind, Needed, PhysicalStop, SemanticStop, Stop, StorageBudget,
+    StorageLease,
+};
 use ix_trace_rs::implements;
 
 /// Owned decoded octets. Their storage lease follows the returned value.
@@ -61,7 +63,11 @@ fn check_size(kind: LimitKind, bound: u64, needed: u128) -> Result<(), Stop> {
 }
 
 fn raw_text(text: &str, bounds: &Bounds) -> Result<(), Stop> {
-    check_size(LimitKind::TextInputBytes, bounds.limits().text_input_bytes, text.len() as u128)
+    check_size(
+        LimitKind::TextInputBytes,
+        bounds.limits().text_input_bytes,
+        text.len() as u128,
+    )
 }
 
 fn text_scalars(text: &str, bounds: &Bounds) -> Result<(), Stop> {
@@ -75,11 +81,7 @@ fn text_scalars(text: &str, bounds: &Bounds) -> Result<(), Stop> {
     Ok(())
 }
 
-fn integer(
-    text: &str,
-    bounds: &Bounds,
-    storage: &StorageBudget,
-) -> Result<Option<Integer>, Stop> {
+fn integer(text: &str, bounds: &Bounds, storage: &StorageBudget) -> Result<Option<Integer>, Stop> {
     match Integer::parse_canonical(text, bounds, storage) {
         Ok(integer) => Ok(Some(integer)),
         Err(Stop::Semantic(SemanticStop::IntegerSpelling)) => Ok(None),
@@ -114,9 +116,11 @@ fn bytes(
     let len = text.len() / 2;
     let mut lease = storage.reserve(filament_exact::length_amount(len))?;
     let mut bytes = Vec::new();
-    bytes.try_reserve_exact(len).map_err(|_| Stop::Physical(PhysicalStop::Allocation {
-        requested_bytes: len,
-    }))?;
+    bytes.try_reserve_exact(len).map_err(|_| {
+        Stop::Physical(PhysicalStop::Allocation {
+            requested_bytes: len,
+        })
+    })?;
     // A standard allocator may round up the actual capacity.
     lease.resize(filament_exact::length_amount(bytes.capacity()))?;
     for pair in text.as_bytes().as_chunks::<2>().0 {
@@ -126,18 +130,35 @@ fn bytes(
         };
         bytes.push((high << 4) | low);
     }
-    Ok(Some(CheckedLiteralBytes { bytes, _storage: lease }))
+    Ok(Some(CheckedLiteralBytes {
+        bytes,
+        _storage: lease,
+    }))
 }
 
-fn scratch_text(parts: &[&str], bounds: &Bounds, storage: &StorageBudget) -> Result<ScratchText, Stop> {
-    let len = parts.iter().try_fold(0_usize, |len, part| len.checked_add(part.len()))
-        .ok_or(Stop::Physical(PhysicalStop::Capacity { requested: Needed::Unrepresentable }))?;
-    check_size(LimitKind::TextInputBytes, bounds.limits().text_input_bytes, len as u128)?;
+fn scratch_text(
+    parts: &[&str],
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<ScratchText, Stop> {
+    let len = parts
+        .iter()
+        .try_fold(0_usize, |len, part| len.checked_add(part.len()))
+        .ok_or(Stop::Physical(PhysicalStop::Capacity {
+            requested: Needed::Unrepresentable,
+        }))?;
+    check_size(
+        LimitKind::TextInputBytes,
+        bounds.limits().text_input_bytes,
+        len as u128,
+    )?;
     let mut lease = storage.reserve(filament_exact::length_amount(len))?;
     let mut text = String::new();
-    text.try_reserve_exact(len).map_err(|_| Stop::Physical(PhysicalStop::Allocation {
-        requested_bytes: len,
-    }))?;
+    text.try_reserve_exact(len).map_err(|_| {
+        Stop::Physical(PhysicalStop::Allocation {
+            requested_bytes: len,
+        })
+    })?;
     lease.resize(filament_exact::length_amount(text.capacity()))?;
     for part in parts {
         for scalar in part.chars() {
@@ -145,7 +166,10 @@ fn scratch_text(parts: &[&str], bounds: &Bounds, storage: &StorageBudget) -> Res
             text.push(scalar);
         }
     }
-    Ok(ScratchText { text, _storage: lease })
+    Ok(ScratchText {
+        text,
+        _storage: lease,
+    })
 }
 
 fn split_decimal<'a>(text: &'a str, bounds: &Bounds) -> Result<(&'a str, &'a str), Stop> {
@@ -184,7 +208,11 @@ pub(in crate::checked_package::v2) fn decode<'a>(
         };
     }
     bounds.poll()?;
-    check_size(LimitKind::ValueOccurrences, bounds.limits().value_occurrences, 1)?;
+    check_size(
+        LimitKind::ValueOccurrences,
+        bounds.limits().value_occurrences,
+        1,
+    )?;
     if let Some(text) = value.as_str().or_else(|| value.number_text()) {
         raw_text(text, bounds)?;
     }
@@ -206,7 +234,11 @@ pub(in crate::checked_package::v2) fn decode<'a>(
             let text = present!(value.as_str());
             let (whole, fractional) = split_decimal(text, bounds)?;
             let scale = fractional.len();
-            check_size(LimitKind::ScaleExpansion, bounds.limits().scale_expansion, scale as u128)?;
+            check_size(
+                LimitKind::ScaleExpansion,
+                bounds.limits().scale_expansion,
+                scale as u128,
+            )?;
             let digits = scratch_text(&[whole, fractional], bounds, storage)?;
             let negative = digits.starts_with('-');
             let magnitude = digits.strip_prefix('-').unwrap_or(&digits);
@@ -303,12 +335,21 @@ impl CheckedTerm {
         storage: &StorageBudget,
     ) -> Result<Option<CheckedLiteralRead<'_>>, Stop> {
         bounds.poll()?;
-        let Self::Literal { type_id, value_kind, value } = self else {
+        let Self::Literal {
+            type_id,
+            value_kind,
+            value,
+        } = self
+        else {
             return Ok(None);
         };
-        Ok(decode(*value_kind, value, bounds, storage)?.map(|value| CheckedLiteralRead {
-            type_id, kind: *value_kind, value,
-        }))
+        Ok(
+            decode(*value_kind, value, bounds, storage)?.map(|value| CheckedLiteralRead {
+                type_id,
+                kind: *value_kind,
+                value,
+            }),
+        )
     }
 
     /// Read one compact member through the same bounded literal decoder.
@@ -321,7 +362,11 @@ impl CheckedTerm {
         storage: &StorageBudget,
     ) -> Result<Option<CheckedLiteralRead<'_>>, Stop> {
         bounds.poll()?;
-        let Self::ModelCorrespondence { literal_types, members } = self else {
+        let Self::ModelCorrespondence {
+            literal_types,
+            members,
+        } = self
+        else {
             return Ok(None);
         };
         let Some(member) = members.get(member_index) else {
@@ -333,8 +378,12 @@ impl CheckedTerm {
         let Some(type_id) = literal_types.get(type_index) else {
             return Ok(None);
         };
-        Ok(decode(kind, &member.value, bounds, storage)?.map(|value| CheckedLiteralRead {
-            type_id, kind, value,
-        }))
+        Ok(
+            decode(kind, &member.value, bounds, storage)?.map(|value| CheckedLiteralRead {
+                type_id,
+                kind,
+                value,
+            }),
+        )
     }
 }

@@ -5,7 +5,7 @@
 //! closure (FR-361).
 
 use super::selected_type_closure::SelectedMonitorTypeClosureErrorCode;
-use super::selected_type_closure::{SelectedMonitorTypeClosureError, native_error, semantic_error};
+use super::selected_type_closure::{SelectedMonitorTypeClosureError, native_error, semantic_at, stopped};
 use super::{CheckedMonitorClock, CheckedMonitorClockRead, CheckedMonitorPlanRef};
 use crate::checked_package::v2::native_join_budget::{read_charge, read_node_work};
 use crate::checked_package::v2::native_join_storage as storage;
@@ -15,7 +15,7 @@ use crate::checked_package::v2::{
     CheckedOccurrenceRole, CheckedRational, NativeJoinBudget, NativeJoinChargeKind,
     NativeJoinLocus, NativeJoinLocusSource,
 };
-use num_bigint::BigUint;
+use filament_exact::{Integer, Rational, Stop};
 
 const FORM: &str = "selected_authority";
 
@@ -175,24 +175,14 @@ pub(super) fn refusal(
     if read_node_work(budget, at).is_err() {
         return native_error(budget);
     }
-    let mut floor = storage::node(at).saturating_add(1 + u128::from(occurrence.is_some()));
-    for segment in &at.path {
-        if let CheckedNodePathSegment::Dependency { package, .. } = segment {
-            if read_charge(budget, NativeJoinChargeKind::Work, package.len() as u128).is_err() {
-                return native_error(budget);
-            }
-            floor = floor.saturating_add(1 + package.len() as u128);
-        }
-    }
-    if read_charge(budget, NativeJoinChargeKind::Storage, floor).is_err() {
-        return native_error(budget);
-    }
-    let mut error = semantic_error(
+    let mut error = semantic_at(
         SelectedMonitorTypeClosureErrorCode::Authority(code),
-        Some(Box::new(at.clone())),
+        at,
         budget,
     );
-    error.occurrence = occurrence.cloned();
+    if error.stop.is_none() {
+        error.occurrence = occurrence.cloned();
+    }
     error
 }
 
@@ -202,45 +192,27 @@ fn same_period(
     row: &CheckedRational,
     budget: &mut NativeJoinBudget,
 ) -> Result<bool, SelectedMonitorTypeClosureError> {
-    // Length reads do not scan the input. Include the implicit denominator
-    // before admitting every separator, digit and arithmetic inspection.
-    let width = (admitted.len() as u128)
-        .saturating_add(row.numerator.len() as u128)
-        .saturating_add(row.denominator.len() as u128)
-        .saturating_add(1);
-    read_charge(
-        budget,
-        NativeJoinChargeKind::Work,
-        width.saturating_mul(width).saturating_add(width),
-    )
-    .map_err(|_| native_error(budget))?;
     let (numerator, denominator) = admitted.split_once('/').unwrap_or((admitted, "1"));
-    let components = [numerator, denominator, &row.numerator, &row.denominator];
-    let digits = components.iter().fold(0u128, |total, text| {
-        total.saturating_add(text.len() as u128)
-    });
-    if components
-        .iter()
-        .any(|text| text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()))
-    {
-        return Ok(false);
-    }
-    read_charge(
-        budget,
-        NativeJoinChargeKind::Storage,
-        digits.saturating_mul(4).saturating_add(6),
-    )
-    .map_err(|_| native_error(budget))?;
-    let parse = |text: &str| text.parse::<BigUint>().ok();
-    let (Some(an), Some(ad), Some(rn), Some(rd)) = (
-        parse(numerator),
-        parse(denominator),
-        parse(&row.numerator),
-        parse(&row.denominator),
-    ) else {
-        return Ok(false);
+    let parse = |numerator: &str, denominator: &str| {
+        let numerator = Integer::parse_canonical(numerator, budget.bounds(), budget.storage())?;
+        let denominator = Integer::parse_canonical(denominator, budget.bounds(), budget.storage())?;
+        if numerator.is_negative() || denominator.is_negative() || denominator.is_zero() {
+            return Ok(None);
+        }
+        Rational::from_parts(&numerator, &denominator, budget.bounds(), budget.storage()).map(Some)
     };
-    Ok(ad != BigUint::from(0u8) && rd != BigUint::from(0u8) && an * &rd == rn * ad)
+    let left = match parse(numerator, denominator) {
+        Ok(Some(value)) => value,
+        Err(Stop::Semantic(_)) | Ok(None) => return Ok(false),
+        Err(stop) => return Err(stopped(budget, stop)),
+    };
+    let right = match parse(&row.numerator, &row.denominator) {
+        Ok(Some(value)) => value,
+        Err(Stop::Semantic(_)) | Ok(None) => return Ok(false),
+        Err(stop) => return Err(stopped(budget, stop)),
+    };
+    budget.bounds().poll().map_err(|stop| stopped(budget, stop))?;
+    Ok(left == right)
 }
 
 /// Admit every component of a structural identity before the shared
@@ -249,20 +221,14 @@ fn identity_work(
     node: &CheckedNodeId,
     budget: &mut NativeJoinBudget,
 ) -> Result<(), SelectedMonitorTypeClosureError> {
-    let mut pending = Vec::new();
+    let mut pending = storage::LeasedVec::with_capacity(budget.storage(), 0).map_err(|stop| stopped(budget, stop))?;
     let mut current = Some(node);
     while let Some(node) = current {
         read_node_work(budget, node).map_err(|_| native_error(budget))?;
         for segment in &node.path {
             match segment {
                 CheckedNodePathSegment::Node(child) => {
-                    read_charge(
-                        budget,
-                        NativeJoinChargeKind::Storage,
-                        if pending.capacity() == 0 { 2 } else { 1 },
-                    )
-                    .map_err(|_| native_error(budget))?;
-                    pending.push(child.as_ref());
+                    pending.push(child.as_ref()).map_err(|stop| stopped(budget, stop))?;
                 }
                 CheckedNodePathSegment::Dependency { package, .. } => {
                     read_charge(budget, NativeJoinChargeKind::Work, package.len() as u128)
@@ -285,18 +251,23 @@ fn same_clause(
 ) -> Result<bool, SelectedMonitorTypeClosureError> {
     identity_work(left, budget)?;
     identity_work(right, budget)?;
-    left.cmp_growing(right, &mut |bytes| {
-        // The shared seam supplies a whole scratch block's size. Its byte
-        // width conservatively bounds all owned continuation handles, plus
-        // one container, without duplicating the private frame layout.
-        read_charge(
-            budget,
-            NativeJoinChargeKind::Storage,
-            (bytes as u128).saturating_add(1),
-        )
-        .map_err(|_| native_error(budget))
+    use crate::checked_package::shared::{NodeComparisonEvent, NodeComparisonFailure};
+    let mut current = budget.storage().reserve(0).map_err(|stop| stopped(budget, stop))?;
+    let mut old = None;
+    left.cmp_charged(right, &mut |event| {
+        budget.bounds().poll().map_err(|stop| stopped(budget, stop))?;
+        if let NodeComparisonEvent::Reserve(bytes) = event {
+            drop(old.take());
+            let next = budget.storage().reserve(bytes as u64).map_err(|stop| stopped(budget, stop))?;
+            old = Some(std::mem::replace(&mut current, next));
+        }
+        Ok(())
     })
     .map(|order| order.is_eq())
+    .map_err(|error| match error {
+        NodeComparisonFailure::Caller(error) => error,
+        NodeComparisonFailure::Allocation { requested, .. } => stopped(budget, Stop::Physical(filament_exact::PhysicalStop::Allocation { requested_bytes: requested })),
+    })
 }
 
 impl<'a> CheckedMonitorPlanRef<'a> {
@@ -370,7 +341,6 @@ impl<'a> CheckedMonitorPlanRef<'a> {
         if !agrees {
             return Err(mismatch(budget));
         }
-        read_charge(budget, NativeJoinChargeKind::Storage, 1).map_err(|_| native_error(budget))?;
         Ok((
             SelectedMonitorAuthorityReceipt {
                 clause: self.clause(),

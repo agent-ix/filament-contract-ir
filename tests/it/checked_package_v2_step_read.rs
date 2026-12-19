@@ -911,7 +911,13 @@ fn a_bare_identity_equality_decision_reads_at_its_identity_type_node() {
         occurrence.clone(),
         source_map_entry,
         original.clone(),
-        filament_contract_model::exact_fixture::location(original.clone(), filament_contract_model::exact_fixture::origin(filament_contract_model::exact_fixture::role("expression"), 0)),
+        filament_contract_model::exact_fixture::location(
+            original.clone(),
+            filament_contract_model::exact_fixture::origin(
+                filament_contract_model::exact_fixture::role("expression"),
+                0,
+            ),
+        ),
     );
     let facts = |node: &Value| {
         let node: filament_contract_model::CheckedNodeId =

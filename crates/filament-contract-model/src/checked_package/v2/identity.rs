@@ -2348,7 +2348,11 @@ impl ExactRatio {
         let mut power = self.duplicate(meter)?;
         let mut result = Self::one();
         while !exponent.is_zero() {
-            meter.execution.bounds.poll().map_err(ValidationFailure::Stopped)?;
+            meter
+                .execution
+                .bounds
+                .poll()
+                .map_err(ValidationFailure::Stopped)?;
             if !exponent.is_even() {
                 result = result.multiply(&power, meter, at)?;
             }

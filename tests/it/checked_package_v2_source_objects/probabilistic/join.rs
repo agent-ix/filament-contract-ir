@@ -1446,10 +1446,7 @@ fn support_values_are_checked_against_the_entry_type_node() {
     );
     // Coefficient `-15`; and `1234567890123456789`, three limbs.
     assert_eq!(decimal_cost("-1.5"), (1 + 3) + (1 + 1));
-    assert_eq!(
-        decimal_cost("123456789.0123456789"),
-        (1 + 19) + (1 + 3)
-    );
+    assert_eq!(decimal_cost("123456789.0123456789"), (1 + 19) + (1 + 3));
     // An allowance one unit short of the parse, and of the copy, stops the
     // join as incomplete at the value; so does one work unit short of the
     // value's bytes, which are paid ahead of both.
@@ -1504,11 +1501,18 @@ fn enumeration(
         &[name],
     ));
     let key = |text: &str| {
-        filament_contract_model::exact_fixture::node_key("join-fixture", vec![PathSegment::Text(text.into())], 0).expect("key")
+        filament_contract_model::exact_fixture::node_key(
+            "join-fixture",
+            vec![PathSegment::Text(text.into())],
+            0,
+        )
+        .expect("key")
     };
     let variants: Vec<VariantId> = cases
         .iter()
-        .map(|case| filament_contract_model::exact_fixture::variant(key("owner"), *case).expect("variant"))
+        .map(|case| {
+            filament_contract_model::exact_fixture::variant(key("owner"), *case).expect("variant")
+        })
         .collect();
     let node = id(&label);
     let source = source_identity();

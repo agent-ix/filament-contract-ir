@@ -231,8 +231,10 @@ fn selected_source_tuple_requires_complete_ordered_position_rows() {
     assert_eq!(projected.value_type(), &ValueType::Composite(key));
     assert_eq!(projected.source_tuple_view(), Some(&row));
     assert_eq!(
-        projected.source_tuple_view().unwrap().positions[0].value_type,
-        Some(ValueType::Uuid)
+        projected.source_tuple_view().unwrap().positions[0]
+            .value_type
+            .as_deref(),
+        Some(&ValueType::Uuid)
     );
     let exact = projected.work();
     assert_eq!(
@@ -441,10 +443,13 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
             )
         });
     let mut dynamic = row.clone();
-    dynamic.members[1].value_type = Some(ValueType::Reference(filament_contract_model::exact_fixture::effective(
-        None,
-        filament_contract_model::exact_fixture::original("p".repeat(64), "n".repeat(64)),
-    )).into());
+    dynamic.members[1].value_type = Some(
+        ValueType::Reference(filament_contract_model::exact_fixture::effective(
+            None,
+            filament_contract_model::exact_fixture::original("p".repeat(64), "n".repeat(64)),
+        ))
+        .into(),
+    );
     let mut dynamic_budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX);
     let retained_dynamic = SelectedExactIdentities::empty()
         .with_source_record_rows(&package, [dynamic.clone()], &mut dynamic_budget)
@@ -557,12 +562,16 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
         )
         .expect("structural join does not invent a different Exact field type");
     assert_eq!(
-        opaque_projection.source_record_view().unwrap().members[0].value_type,
-        Some(ValueType::String)
+        opaque_projection.source_record_view().unwrap().members[0]
+            .value_type
+            .as_deref(),
+        Some(&ValueType::String)
     );
     assert_ne!(
-        opaque_projection.source_record_view().unwrap().members[0].value_type,
-        Some(ValueType::Boolean)
+        opaque_projection.source_record_view().unwrap().members[0]
+            .value_type
+            .as_deref(),
+        Some(&ValueType::Boolean)
     );
     let absent = package
         .project_exact_type(
@@ -2813,7 +2822,8 @@ fn native_source_family_fixture_with_authority(
             collections: Vec::new(),
         }],
     };
-    let variant = filament_contract_model::exact_fixture::variant(key("variant-owner"), "opaque-A").unwrap();
+    let variant =
+        filament_contract_model::exact_fixture::variant(key("variant-owner"), "opaque-A").unwrap();
     let source_enum = SelectedSourceEnumRow {
         declaration: SelectedEnumDeclarationRow {
             structural_node: enum_id.clone(),
@@ -2887,7 +2897,8 @@ fn native_source_family_fixture_with_authority(
             CollectionKind::Sequence,
             ValueType::Integer,
             None,
-        )).into(),
+        ))
+        .into(),
     };
     let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
     let mut deltas = Vec::new();

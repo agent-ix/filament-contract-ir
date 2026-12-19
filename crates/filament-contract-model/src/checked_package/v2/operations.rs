@@ -856,7 +856,7 @@ fn model_correspondence_literal_defect(
             return Ok(Some(mismatch(meter)));
         }
         if value_kind == LiteralKind::Text
-            && text_literal_membership(type_id, &member.value, graph)? == Some(false)
+            && text_literal_membership(type_id, &member.value, graph, meter)? == Some(false)
         {
             return Ok(Some(mismatch(meter)));
         }
@@ -950,7 +950,7 @@ fn literal_defect<'t>(
                 )));
             }
             if *kind == LiteralKind::Text {
-                match text_literal_membership(type_id, value, graph) {
+                match text_literal_membership(type_id, value, graph, meter) {
                     Ok(Some(false)) => {
                         return Ok(Some(ValidationFailure::refused_at(
                             CheckedPackageRefusalCode::IllTyped,
@@ -966,9 +966,7 @@ fn literal_defect<'t>(
             let valid_native =
                 match kind {
                     LiteralKind::String => Some(value.is_string()),
-                    LiteralKind::Bytes | LiteralKind::JsonObject => {
-                        Some(decoded.is_some())
-                    }
+                    LiteralKind::Bytes | LiteralKind::JsonObject => Some(decoded.is_some()),
                     LiteralKind::Uuid => Some(value.as_str().is_some_and(canonical_uuid)),
                     LiteralKind::Timestamp => Some(value.as_str().is_some_and(|text| {
                         text.parse::<i128>().is_ok_and(|n| displays_as(n, text))
@@ -1158,6 +1156,7 @@ fn text_literal_membership(
     type_id: &CheckedNodeId,
     value: &super::CheckedJson,
     graph: &Graph<'_>,
+    meter: &WorkMeter,
 ) -> Result<Option<bool>, ValidationFailure> {
     let Some(&position) = graph.index.get(type_id) else {
         return Ok(None);
@@ -1189,13 +1188,33 @@ fn text_literal_membership(
     let Some(retained) = value.as_str() else {
         return Ok(Some(false));
     };
-    let normalized = profile
-        .normalization()
-        .is_none_or(|form| retained.chars().eq(form.apply(retained)));
+    let text_type =
+        filament_exact::TextType::new(0, u64::MAX, profile).expect("unrestricted text domain");
+    let normalized = match filament_exact::text_from_str(
+        retained,
+        &text_type,
+        &meter.execution.bounds,
+        &meter.execution.storage,
+    ) {
+        filament_exact::Outcome::Completed(text) => text.retained() == retained,
+        filament_exact::Outcome::Stopped(stop) => return Err(ValidationFailure::Stopped(stop)),
+    };
     // u64::MAX has twenty digits; the length is printed on the stack.
     let mut digits = [0_u8; 20];
     let mut at = digits.len();
-    let mut rest = profile.length(retained);
+    let mut rest = 0_u64;
+    if profile == TextProfile::BinaryUtf8 {
+        rest = u64::try_from(retained.len()).unwrap_or(u64::MAX);
+    } else {
+        for _ in retained.chars() {
+            meter
+                .execution
+                .bounds
+                .poll()
+                .map_err(ValidationFailure::Stopped)?;
+            rest += 1;
+        }
+    }
     loop {
         at -= 1;
         digits[at] = b'0' + (rest % 10) as u8;
@@ -2211,7 +2230,8 @@ fn check_sequence_bounds(
     let Some((_, hi_max)) = range_text(upper) else {
         return Ok(Some(refuse()));
     };
-    let (Some(lo_min), Some(hi_max)) = (meter.exact_integer(lo_min)?, meter.exact_integer(hi_max)?) else {
+    let (Some(lo_min), Some(hi_max)) = (meter.exact_integer(lo_min)?, meter.exact_integer(hi_max)?)
+    else {
         return Ok(Some(refuse()));
     };
     let Some(member) = member_declaration(operation) else {
@@ -5209,15 +5229,26 @@ fn conforms_to_type(
 /// `expected`'s. Nothing else is contained: a rational, decimal, IEEE or
 /// quantity type, a constructor over a contained element and `Integer` at an
 /// `Int[..]` are not.
-fn integer_contains(expected: &CheckedNodeId, actual: &CheckedNodeId, graph: &Graph<'_>, meter: &mut WorkMeter) -> Result<bool, ValidationFailure> {
+fn integer_contains(
+    expected: &CheckedNodeId,
+    actual: &CheckedNodeId,
+    graph: &Graph<'_>,
+    meter: &mut WorkMeter,
+) -> Result<bool, ValidationFailure> {
     let (Some(&expected), Some(&actual)) = (graph.index.get(expected), graph.index.get(actual))
     else {
         return Ok(false);
     };
     let range = CheckedNodeKind::BoundedDomain(BoundedDomainForm::IntegerRange);
     let mut bounds = |position: usize| -> Result<Option<(Integer, Integer)>, ValidationFailure> {
-        let Some((lower, upper)) = graph.terms.get(position).and_then(Option::as_ref)
-            .and_then(super::extension::integer_range_bounds) else { return Ok(None) };
+        let Some((lower, upper)) = graph
+            .terms
+            .get(position)
+            .and_then(Option::as_ref)
+            .and_then(super::extension::integer_range_bounds)
+        else {
+            return Ok(None);
+        };
         Ok(meter.exact_integer(lower)?.zip(meter.exact_integer(upper)?))
     };
     if graph.kinds.get(actual) != Some(&range) {

@@ -1351,7 +1351,10 @@ fn tc_048_a_semantic_ir_document_reads_inherited_members_and_conformance() {
         panic!("a field");
     };
     assert_eq!(code.identity.as_ref(), "ix://acme/orders/Widget/code");
-    assert_eq!(model.field_type(code.declaration), Some(MemberType::Integer));
+    assert_eq!(
+        model.field_type(code.declaration),
+        Some(MemberType::Integer)
+    );
     let conforms = |a, b| {
         let mut meter = WorkMeter::new(u64::MAX);
         model
@@ -1716,6 +1719,7 @@ fn tc_048_reading_and_resolving_are_charged_to_the_work_limit() {
         ValidationFailure::Incomplete(record) => record.path.map(|path| path.to_string()),
         ValidationFailure::Refused(refusal) => panic!("a limit, not {refusal:?}"),
         ValidationFailure::Budget(stop) => panic!("a limit, not {stop:?}"),
+        ValidationFailure::Stopped(stop) => panic!("stage limit expected, got {stop:?}"),
         ValidationFailure::HostAllocation(failure) => panic!("a limit, not {failure:?}"),
     };
     // The read: exact work admits, one less is incomplete at the row.
@@ -2641,7 +2645,10 @@ fn native_target_object_kind_preserves_reference_and_fields() {
         panic!("field");
     };
     assert!(
-        matches!(model.field_type(g.declaration), Some(MemberType::Reference(_))),
+        matches!(
+            model.field_type(g.declaration),
+            Some(MemberType::Reference(_))
+        ),
         "object reference retained"
     );
     let Resolved::Field(n) =

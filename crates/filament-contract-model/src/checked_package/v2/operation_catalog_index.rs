@@ -9,8 +9,8 @@ use super::native_join_budget::NativeJoinBudget;
 use super::operation_catalog::{CatalogReadError, OperationCatalogEntry};
 use super::{CheckedArtifactRef, LawRole, OperationModeKind};
 use filament_canonical::Node;
-use serde::Deserialize;
 use serde::de::{Deserializer, MapAccess, Visitor};
+use serde::Deserialize;
 use std::borrow::Borrow;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -654,6 +654,7 @@ pub(super) fn read_catalog_budgeted(
         form: "operation_catalog",
     };
     budget.set_active_locus(Some(locus));
+    let before = budget.read_allocation_mark();
     let document = match filament_canonical::read_with_reservation(
         bytes.as_bytes(),
         u64::MAX,
@@ -663,8 +664,15 @@ pub(super) fn read_catalog_budgeted(
         Err(filament_canonical::ReadError::ReservationDenied { .. }) => {
             return Err(CatalogStop::Budget(budgeted_read::denial(budget)));
         }
+        Err(filament_canonical::ReadError::Allocation { requested }) => {
+            return Err(CatalogStop::Budget(read_charge::allocation_failed(
+                requested,
+            )));
+        }
         Err(error) => return Err(catalog_error(budget, &error)),
     };
+    let document_bytes = filament_exact::length_amount(document.retained_bytes());
+    budget.release_read_scratch(before.saturating_add(document_bytes));
     let (decoded, path) = {
         let mut reader = CatalogDecoder {
             budget,
@@ -690,6 +698,8 @@ pub(super) fn read_catalog_budgeted(
         return Err(CatalogStop::Budget(budgeted_read::denial(budget)));
     }
     let catalog = super::operation_catalog::CatalogRef(Arc::new(index_catalog(wire)));
+    drop(document);
+    budget.release_read_allocation(document_bytes);
     budget.set_active_locus(None);
     Ok(catalog)
 }

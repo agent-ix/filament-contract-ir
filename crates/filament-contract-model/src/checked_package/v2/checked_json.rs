@@ -113,14 +113,37 @@ pub(super) fn detach_payloads(
         }
     }
     budget.set_active_locus(Some(site.locus()));
+    let before = budget.read_allocation_mark();
     // The ids are the source's own, so the one failure left is a refused or
     // failed request.
     let (copy, copies) = source
         .extract_with_reservation(&roots, &mut Paid(budget))
-        .map_err(|_| super::budgeted_read::denial(budget))?;
+        .map_err(|error| match error {
+            filament_canonical::ExtractError::Allocation { requested } => {
+                read_charge::allocation_failed(requested)
+            }
+            _ => super::budgeted_read::denial(budget),
+        })?;
+    let roots_bytes = filament_exact::length_amount(
+        roots
+            .capacity()
+            .saturating_mul(std::mem::size_of::<NodeId>()),
+    );
+    let copies_bytes = filament_exact::length_amount(
+        copies
+            .capacity()
+            .saturating_mul(std::mem::size_of::<NodeId>()),
+    );
+    budget.release_read_scratch(
+        before
+            .saturating_add(filament_exact::length_amount(copy.retained_bytes()))
+            .saturating_add(copies_bytes),
+    );
+    drop(roots);
+    budget.release_read_allocation(roots_bytes);
     let copy = read_charge::new_arc(budget, site, copy)?;
     let mut copies = copies.into_iter();
-    walk(budget, &mut |_, handle| {
+    let result = walk(budget, &mut |_, handle| {
         if Arc::ptr_eq(&handle.document, source) {
             if let Some(node) = copies.next() {
                 handle.document = Arc::clone(&copy);
@@ -128,7 +151,10 @@ pub(super) fn detach_payloads(
             }
         }
         Ok(())
-    })
+    });
+    drop(copies);
+    budget.release_read_allocation(copies_bytes);
+    result
 }
 
 /// An outer semantic-node body retained only while admission validators read
