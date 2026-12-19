@@ -310,7 +310,6 @@ pub(in crate::checked_package) struct DecodeContext<'d> {
     document: &'d Arc<Document>,
     budget: RefCell<NativeJoinBudget>,
     denied: Cell<bool>,
-    denied_at: RefCell<Option<([Option<Segment<'d>>; TRACKED_DEPTH], usize)>>,
     schema_at: RefCell<Option<([Option<Segment<'d>>; TRACKED_DEPTH], usize)>>,
     schema_error: Cell<Option<Error>>,
     path: RefCell<([Option<Segment<'d>>; TRACKED_DEPTH], usize)>,
@@ -334,7 +333,6 @@ impl<'d> DecodeContext<'d> {
             document,
             budget: RefCell::new(std::mem::replace(budget, NativeJoinBudget::new(0, 0))),
             denied: Cell::new(false),
-            denied_at: RefCell::new(None),
             schema_at: RefCell::new(None),
             schema_error: Cell::new(None),
             path: RefCell::new(([None; TRACKED_DEPTH], 0)),
@@ -498,43 +496,6 @@ impl<'d> DecodeContext<'d> {
         classify(code, &steps[..length], &mut cx)
     }
 
-    /// The pointer of the value being decoded when the budget refused.
-    pub(in crate::checked_package) fn denied_at(&self) -> Option<JsonPointer> {
-        let (steps, count) = self.denied_at.borrow().as_ref().copied()?;
-        let mut length = 0_usize;
-        for step in steps.iter().take(count).flatten() {
-            let bytes = match step {
-                Segment::Key(key) => key.chars().fold(1_usize, |length, character| {
-                    length.saturating_add(match character {
-                        '~' | '/' => 2,
-                        other => other.len_utf8(),
-                    })
-                }),
-                Segment::Index(index) => {
-                    let mut value = *index;
-                    let mut digits = 1;
-                    while value >= 10 {
-                        value /= 10;
-                        digits += 1;
-                    }
-                    1 + digits
-                }
-            };
-            length = length.saturating_add(bytes);
-        }
-        if !self.budget.borrow_mut().reserve_read(length as u128) {
-            return None;
-        }
-        let mut text = String::with_capacity(length);
-        for step in steps.iter().take(count).flatten() {
-            match step {
-                Segment::Key(key) => push_key(&mut text, key),
-                Segment::Index(index) => push_index(&mut text, *index),
-            }
-        }
-        Some(JsonPointer::from_escaped(text))
-    }
-
     /// Whether the budget refused a charge during the decode.
     pub(in crate::checked_package) fn denied(&self) -> bool {
         self.denied.get()
@@ -615,9 +576,6 @@ impl<'d> DecodeContext<'d> {
             Ok(())
         } else {
             self.denied.set(true);
-            self.denied_at
-                .borrow_mut()
-                .get_or_insert(*self.path.borrow());
             Err(Error::Denied)
         }
     }

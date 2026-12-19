@@ -592,7 +592,7 @@ pub(super) fn decode_closed_document<'d, T: Deserialize<'d>>(
     )
 }
 
-/// Classify the decoder's borrowed first fault before its one prepaid
+/// Classify the decoder's borrowed first fault before its one leased
 /// diagnostic is materialized. The policy must use the actual caller's read context.
 pub(super) fn decode_closed_document_with_classifier<'d, T: Deserialize<'d>>(
     document: &'d std::sync::Arc<filament_canonical::Document>,
@@ -610,18 +610,11 @@ pub(super) fn decode_closed_document_with_classifier<'d, T: Deserialize<'d>>(
         Err(_) if context.denied() => Err(None),
         Err(_) => Err(Some(context.schema_failure_with_classifier(classify))),
     };
-    let at = context.denied_at();
     *budget = context.finish();
     match outcome {
         Ok(decoded) => Ok(decoded),
         Err(Some(failure)) => Err(failure),
-        Err(None) => Err(match crate::checked_package::v2::decode_denial(budget) {
-            ValidationFailure::Incomplete(mut incomplete) if incomplete.path.is_none() => {
-                incomplete.path = at;
-                ValidationFailure::Incomplete(incomplete)
-            }
-            other => other,
-        }),
+        Err(None) => Err(crate::checked_package::v2::decode_denial(budget)),
     }
 }
 
