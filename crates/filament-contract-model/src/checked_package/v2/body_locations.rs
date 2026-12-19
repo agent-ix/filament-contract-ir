@@ -97,7 +97,7 @@ fn selected_names<'w, Body>(
         stage_storage::work(
             cx,
             &data_site(row_index, here.key("name")),
-            super::count(row.name.len()),
+            1,
         )?;
         if row.name.is_empty() {
             return Err(fail(
@@ -453,7 +453,7 @@ pub(super) fn validate<Body>(
                         .key("origin")
                         .key("name"),
                 ),
-                u64::try_from(held_name.len()).unwrap_or(u64::MAX),
+                1,
             )?;
             if *held_name != name {
                 return Err(invalid(

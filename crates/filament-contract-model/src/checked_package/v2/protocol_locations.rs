@@ -361,12 +361,6 @@ fn intake_location_value<Row: LocationRow>(
         match ordinal {
             CheckedKeyOrdinal::Safe(value) if *value <= MAX_SAFE => {}
             CheckedKeyOrdinal::BeyondSafe(text) => {
-                work(
-                    cx,
-                    index,
-                    locus,
-                    u64::try_from(text.len()).unwrap_or(u64::MAX),
-                )?;
                 let beyond =
                     text.len() > 16 || (text.len() == 16 && text.as_ref() > "9007199254740991");
                 if !beyond || text.starts_with('0') || !text.bytes().all(|b| b.is_ascii_digit()) {
