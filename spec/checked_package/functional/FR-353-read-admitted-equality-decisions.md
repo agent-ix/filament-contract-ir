@@ -169,20 +169,21 @@ operation catalog, run semantic type checking, or treat a general FR-352
 `project_exact_type` call as a substitute for a missing witness. Mapping an
 admitted representation with joined producer identities is permitted; it
 does not select a new semantic type, conversion or comparison plan.
-The IR read SHALL include FSV descriptor materialization in the caller's shared
-work allowance, passing its remaining work through FSV's Exact meter and
-recording admitted FSV work in the same `NativeJoinBudget`.
+The IR read SHALL include FSV descriptor materialization in the caller's
+bounded execution context, passing the same immutable Exact `Bounds` and
+live `StorageBudget` to FSV. Native join visit limits count only inspections
+performed by Contract IR; they do not count or price Exact operations.
 It SHALL preserve FSV's stable typed materialization code and first failing
 locus on exhaustion, arithmetic failure or admitted `UnitId` form failure.
-Contract IR SHALL retain the full FSV cause, including an `Incomplete`
-record, only when it has charged the complete logical-storage footprint before
-ownership; otherwise it SHALL retain a fixed-size typed code and locus
-without the owned cause. No partial descriptor or opaque value is returned.
+Contract IR SHALL preserve a typed Exact `Stop` and the original FSV locus.
+Temporary diagnostic storage and retained decision storage SHALL be admitted
+before allocation, with the storage reservation following the retained result.
+No partial descriptor or opaque value is returned.
 FSV SHALL mechanically fold the sidecar's already selected ordered exact
 affine conversion-edge path with exact arithmetic when its private
 `Unit.canonical` representation requires a scalar. The fold SHALL preserve that
 path's order and result without selecting another root or conversion route.
-An arithmetic impossibility or exhausted work allowance SHALL return a typed
+An arithmetic impossibility, value limit, storage denial, or cancellation SHALL return a typed
 failure before minting; no identity or schedule is synthesized by the fold.
 
 FSV SHALL own `AdmittedEqualityDecision` with private fields and no public
@@ -197,8 +198,8 @@ raw-field constructors. The public read SHALL return the FSV value. FSV
 `CheckedEquality::from_admitted_decision(&AdmittedEqualityDecision)` SHALL
 construct the checked value from the retained decision without calling
 `TypeEnvironment::check_equality` or another checking pass. IR SHALL pass its
-joined `EqualityDecisionDescriptor`, FSV `ReaderSeal` and remaining Exact
-`Meter` to FSV's published
+joined `EqualityDecisionDescriptor`, FSV `ReaderSeal` and the caller's Exact
+`Bounds` and `StorageBudget` to FSV's published
 `reader_admission::mint_admitted_equality_decision` boundary and preserve
 FSV's typed materialization failure. This FR assigns no opaque wrapper to IR.
 

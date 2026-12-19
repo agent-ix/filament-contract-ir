@@ -6848,6 +6848,21 @@ FSpec FR-490's dependency set includes every scheduling environment
 
 ### Budget-charged strict read
 
+Every package read SHALL use a single caller-owned immutable Exact `Bounds`
+and live byte storage budget throughout strict, structural and nested reads.
+On entry the reader SHALL poll cancellation and check the raw byte bound.
+Before admitting each decoded node it SHALL check the node count. As each
+semantic operand or result is decoded, the reader SHALL check its applicable
+value bounds before retaining it. The reader SHALL admit storage before
+allocation or growth, poll cancellation throughout size-dependent work, and
+retain a lease with published owned storage for its lifetime. Failed and
+temporary allocations SHALL release their leases. The directly observed stop
+SHALL propagate without an invalidity verdict.
+When catalog-bound dispatch retries an unselected operation law as an opaque
+structural law, the retry SHALL use the same bounds and storage owner.
+A stopped strict read SHALL terminate dispatch. A stop encountered during
+the retry SHALL remain a stop.
+
 `CheckedPackageV2::read_with_budget(bytes, limits, evidence, budget)` SHALL be
 the one V2 read implementation. It takes the caller's `&mut NativeJoinBudget`
 of [FR-358](./FR-358-compose-native-identity-join-budget.md) and charges to it
