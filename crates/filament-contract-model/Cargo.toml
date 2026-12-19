@@ -76,7 +76,7 @@ filament-walk = { version = "0.1", git = "https://github.com/agent-ix/filament-w
 filament-exact = { version = "0.3", git = "https://github.com/agent-ix/filament-exact", rev = "0417d077" }
 # Default features off: `std` only turns on node-table sharing in
 # `node_table::scoped`, which this crate does not call.
-filament-semantic-value = { version = "0.1", git = "https://github.com/agent-ix/filament-semantic-value", rev = "2f7144b4deeb9e3c342b8609c0d36190b6c04582", default-features = false }
+filament-semantic-value = { version = "0.1", git = "https://github.com/agent-ix/filament-semantic-value", rev = "b5434b61bb50f4f1b9842adc27aa1a292dd1a4ca", default-features = false }
 # The Rust identifier syntax of an abstraction relation body (FR-346): the
 # Unicode identifier tables and the NFC check FR-450's "Rust spellings" name.
 unicode-ident = "=1.0.24"

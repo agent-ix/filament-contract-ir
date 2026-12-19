@@ -89,7 +89,7 @@ fn prepare_consumer(
     manifest.push_str(&format!(
         "filament-contract-model = {{ path = {:?}, features = [\"test-support\"] }}\n\
          filament-exact = {{ git = \"https://github.com/agent-ix/filament-exact\", rev = \"0417d077\" }}\n\
-         filament-semantic-value = {{ git = \"https://github.com/agent-ix/filament-semantic-value\", rev = \"2f7144b4deeb9e3c342b8609c0d36190b6c04582\" }}\n\
+         filament-semantic-value = {{ git = \"https://github.com/agent-ix/filament-semantic-value\", rev = \"b5434b61bb50f4f1b9842adc27aa1a292dd1a4ca\" }}\n\
          serde_json = \"1\"\n\n\
          [patch.\"https://github.com/agent-ix/filament-contract-ir\"]\n\
          filament-contract-model = {{ path = {:?} }}\n",
