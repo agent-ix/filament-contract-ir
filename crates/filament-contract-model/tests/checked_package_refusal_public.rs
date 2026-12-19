@@ -3,13 +3,15 @@
 //! Public bounded construction and take-back of a typed refusal.
 
 use filament_contract_model::{
-    CheckedPackageRefusal, CheckedPackageRefusalCode, CheckedPackageRefusalData,
-    CheckedPackageRefusalLocation, CheckedSourceRef, CheckedSourceRegion, JsonPointer,
+    CheckedExtensionRefusalDetail, CheckedNodeId, CheckedNodePathSegment, CheckedPackageRefusal,
+    CheckedPackageRefusalCode, CheckedPackageRefusalData, CheckedPackageRefusalLocation,
+    CheckedSourceRef, CheckedSourceRegion, JsonPointer,
 };
 use filament_exact::{
     Bounds, Cancel, CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass, ValueLimits,
 };
 use ix_trace_rs::trace;
+use std::sync::Arc;
 
 fn bounds() -> Bounds {
     Bounds::new(
@@ -38,20 +40,40 @@ fn location(path: &str) -> CheckedPackageRefusalLocation {
     }
 }
 
-fn data() -> CheckedPackageRefusalData {
+fn node(package: &Arc<str>, name: &str) -> CheckedNodeId {
+    CheckedNodeId {
+        package: Arc::clone(package),
+        path: vec![CheckedNodePathSegment::Name(Arc::from(name))],
+        ordinal: 0,
+    }
+}
+
+/// Refusal data whose text sizes the caller chooses: `function` is an owned
+/// text, `member` sits in a boxed detail and `package` in a shared node key.
+fn sized(function: &str, member: &str, package: &str) -> CheckedPackageRefusalData {
+    let package: Arc<str> = Arc::from(package);
     CheckedPackageRefusalData {
         code: CheckedPackageRefusalCode::MalformedWire,
         loci: vec![location("/semantic_graph/nodes/0")],
         cause: None,
-        locus: None,
+        locus: Some(node(&package, "offender")),
         contract_version: Some("filament.checked-package/v2".into()),
         document_pointer: Some(JsonPointer::parse("/lock").expect("a valid pointer")),
-        extension_detail: None,
+        extension_detail: Some(Box::new(CheckedExtensionRefusalDetail {
+            member: member.into(),
+            expected_type: None,
+            actual_type: None,
+            actual_semantic_type: Some(node(&package, "type")),
+        })),
         protocol_detail: None,
         type_argument_detail: None,
-        selected_function_name: Some("checker_function".into()),
+        selected_function_name: Some(function.into()),
         clause_occurrence: None,
     }
+}
+
+fn data() -> CheckedPackageRefusalData {
+    sized("checker_function", "member", "package")
 }
 
 fn located() -> Vec<CheckedPackageRefusalLocation> {
@@ -71,13 +93,24 @@ fn located() -> Vec<CheckedPackageRefusalLocation> {
     ]
 }
 
-/// Bytes the budget holds while one refusal built from `data()` is live.
-fn exact_fit() -> u64 {
+/// Bytes the budget holds while one refusal admitted from `data` is live.
+fn leased(data: CheckedPackageRefusalData) -> u64 {
     let probe = storage(1 << 20);
-    let refusal = CheckedPackageRefusal::from_data(data(), &bounds(), &probe).expect("fits");
+    let refusal = CheckedPackageRefusal::from_data(data, &bounds(), &probe).expect("fits");
     let live = probe.live();
     drop(refusal);
+    assert_eq!(probe.live(), 0);
     live
+}
+
+fn exact_fit() -> u64 {
+    leased(data())
+}
+
+fn rebuilt_data() -> CheckedPackageRefusalData {
+    let mut expected = data();
+    expected.loci = located();
+    expected
 }
 
 #[trace("TC-048", "FR-038-AC-686")]
@@ -117,6 +150,22 @@ fn with_loci_replaces_only_the_locations() {
 
 #[trace("TC-048", "FR-038-AC-686")]
 #[test]
+fn leased_bytes_grow_by_exactly_the_added_text() {
+    let base = leased(sized("f", "m", "p"));
+    let grown = 40;
+    let owned_text = leased(sized(&"f".repeat(1 + grown), "m", "p"));
+    let detail_text = leased(sized("f", &"m".repeat(1 + grown), "p"));
+    assert_eq!(owned_text - base, grown as u64, "owned text");
+    assert_eq!(detail_text - base, grown as u64, "boxed detail text");
+    // The package text is one allocation shared by both node keys, counted
+    // once; a multiple of eight keeps the allocation's padding out of it.
+    let shared_text = leased(sized("f", "m", &"p".repeat(1 + grown)));
+    assert_eq!(shared_text - base, grown as u64, "shared key text");
+    assert!(base > 4 * std::mem::size_of::<usize>() as u64);
+}
+
+#[trace("TC-048", "FR-038-AC-686")]
+#[test]
 fn one_byte_short_storage_refuses_and_retains_nothing() {
     let fit = exact_fit();
     let owner = storage(fit - 1);
@@ -127,21 +176,37 @@ fn one_byte_short_storage_refuses_and_retains_nothing() {
         "{stop:?}"
     );
     assert_eq!(owner.live(), 0);
+}
 
-    let roomy = storage(1 << 20);
-    let refusal = CheckedPackageRefusal::from_data(data(), &bounds(), &roomy).expect("admits");
-    let held = roomy.live();
-    let tight = storage(held);
-    let seed = CheckedPackageRefusal::from_data(data(), &bounds(), &tight).expect("fits");
-    let stop = seed
-        .with_loci(located(), &bounds(), &tight)
-        .expect_err("the rebuilt refusal does not fit beside the old one");
+#[trace("TC-048", "FR-038-AC-686")]
+#[test]
+fn with_loci_boundary_is_the_old_plus_the_new_lease() {
+    let old = exact_fit();
+    let new = leased(rebuilt_data());
+    let exact = storage(old + new);
+    let refusal = CheckedPackageRefusal::from_data(data(), &bounds(), &exact).expect("admits");
+    let rebuilt = refusal
+        .with_loci(located(), &bounds(), &exact)
+        .expect("old plus new fits");
+    assert_eq!(exact.live(), new, "only the rebuilt refusal stays leased");
+    assert_eq!(*rebuilt, rebuilt_data());
+    drop(rebuilt);
+    assert_eq!(exact.live(), 0);
+
+    let short = storage(old + new - 1);
+    let refusal = CheckedPackageRefusal::from_data(data(), &bounds(), &short).expect("admits");
+    let stop = refusal
+        .with_loci(located(), &bounds(), &short)
+        .expect_err("one byte short refuses");
     assert!(matches!(
         stop,
         Stop::Physical(PhysicalStop::WorkspaceLimit { .. })
     ));
-    assert_eq!(tight.live(), 0, "the consumed refusal's lease is released");
-    drop(refusal);
+    assert_eq!(
+        short.live(),
+        0,
+        "nothing new stays; the consumed lease drops"
+    );
 }
 
 #[trace("TC-048", "FR-038-AC-686")]
@@ -176,15 +241,7 @@ fn take_back_releases_the_old_lease() {
     let rebuilt = refusal
         .with_loci(located(), &bounds(), &owner)
         .expect("rebuilds");
-    let alone = {
-        let probe = storage(1 << 20);
-        let mut expected = data();
-        expected.loci = located();
-        let value = CheckedPackageRefusal::from_data(expected, &bounds(), &probe).expect("fits");
-        let live = probe.live();
-        drop(value);
-        live
-    };
+    let alone = leased(rebuilt_data());
     assert_eq!(owner.live(), alone, "only the rebuilt refusal stays leased");
     drop(rebuilt);
     assert_eq!(owner.live(), 0);

@@ -880,12 +880,13 @@ impl CheckedPackageRefusal {
     /// Admit caller-built refusal data under the caller's bounds and storage
     /// owner. The retained bytes of `data`, the keys and texts it shares and
     /// the shared allocation are leased from `storage` and follow the last
-    /// clone. `data.loci` should be nonempty; its first location is primary.
+    /// clone. The caller supplies nonempty `data.loci`; the first is primary.
     ///
     /// # Errors
     /// Returns the cancellation, storage-limit or allocation stop that denied
     /// the admission. A denied admission retains nothing: `storage` holds the
     /// bytes it held before the call.
+    #[implements("FR-038-AC-686")]
     pub fn from_data(
         data: CheckedPackageRefusalData,
         bounds: &filament_exact::Bounds,
@@ -901,15 +902,17 @@ impl CheckedPackageRefusal {
     /// Rebuild this refusal with `loci` in place of its locations, leaving
     /// every other field as it was.
     ///
-    /// The admitted data may be shared by clones, so it cannot move out; the
-    /// other fields are copied into the new refusal, whose bytes are leased
-    /// like those of [`Self::from_data`]. The copy is bounded by the bytes
-    /// this refusal still holds leased until it drops on return. The old
-    /// lease is released when its last clone drops.
+    /// The admitted data may be shared by clones, so it cannot move out. The
+    /// new refusal's bytes, computed from the old fields and the new
+    /// locations, are leased like those of [`Self::from_data`] before the
+    /// other fields are copied into it. The old lease is released when its last
+    /// clone drops. The lease counts the old key paths at their capacity, which
+    /// the copy may shrink, so it can exceed the copy's exact size.
     ///
     /// # Errors
     /// Returns the stop that denied the admission, as [`Self::from_data`] does;
     /// nothing is retained and `self` drops.
+    #[implements("FR-038-AC-686")]
     pub fn with_loci(
         self,
         loci: Vec<CheckedPackageRefusalLocation>,
@@ -917,7 +920,14 @@ impl CheckedPackageRefusal {
         storage: &filament_exact::StorageBudget,
     ) -> Result<Self, filament_exact::Stop> {
         bounds.poll()?;
-        Self::from_data(self.cloned_with_loci(loci), bounds, storage)
+        let shared = self.shared_bytes(bounds, storage)?;
+        let bytes = self
+            .owned_bytes_without_loci()
+            .saturating_add(Self::loci_bytes(&loci))
+            .saturating_add(shared);
+        let lease = storage.reserve(bytes)?;
+        Self(RefusalBacking::Building(self.cloned_with_loci(loci)))
+            .retain_storage(lease, bounds, storage)
     }
 
     /// Stable typed refusal code.
@@ -985,6 +995,27 @@ impl CheckedPackageRefusal {
     /// The backing buffers that move into the completed refusal. Pointers
     /// with their own live owners are excluded from this group.
     pub(crate) fn owned_bytes(&self) -> u64 {
+        self.owned_bytes_without_loci()
+            .saturating_add(Self::loci_bytes(&self.loci))
+    }
+
+    /// The backing buffers of the locations, the vector and what each holds.
+    fn loci_bytes(loci: &Vec<CheckedPackageRefusalLocation>) -> u64 {
+        loci.iter().fold(
+            (loci.capacity() as u64)
+                .saturating_mul(std::mem::size_of::<CheckedPackageRefusalLocation>() as u64),
+            |bytes, location| {
+                let path = location.path.as_ref().map_or(0, JsonPointer::unowned_bytes);
+                let region = location.source_region.as_ref().map_or(0, |region| {
+                    (region.source.authority.len() as u64)
+                        .saturating_add(region.source.identity.len() as u64)
+                });
+                bytes.saturating_add(path).saturating_add(region)
+            },
+        )
+    }
+
+    fn owned_bytes_without_loci(&self) -> u64 {
         fn text(value: Option<&str>) -> u64 {
             value.map_or(0, |value| value.len() as u64)
         }
@@ -1000,22 +1031,6 @@ impl CheckedPackageRefusal {
         fn sum(parts: &[u64]) -> u64 {
             parts.iter().copied().fold(0, u64::saturating_add)
         }
-        let locations = self.loci.iter().fold(
-            (self.loci.capacity() as u64)
-                .saturating_mul(std::mem::size_of::<CheckedPackageRefusalLocation>() as u64),
-            |bytes, location| {
-                sum(&[
-                    bytes,
-                    location.path.as_ref().map_or(0, JsonPointer::unowned_bytes),
-                    location.source_region.as_ref().map_or(0, |region| {
-                        sum(&[
-                            text(Some(&region.source.authority)),
-                            text(Some(&region.source.identity)),
-                        ])
-                    }),
-                ])
-            },
-        );
         let extension = self.extension_detail.as_ref().map_or(0, |detail| {
             sum(&[
                 std::mem::size_of::<CheckedExtensionRefusalDetail>() as u64,
@@ -1121,7 +1136,6 @@ impl CheckedPackageRefusal {
             payload.saturating_add(std::mem::size_of::<CheckedProtocolRefusalDetail>() as u64)
         });
         sum(&[
-            locations,
             node(self.locus.as_ref()),
             text(self.contract_version.as_deref()),
             self.document_pointer
