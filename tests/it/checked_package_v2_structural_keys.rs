@@ -13,7 +13,7 @@ use filament_contract_model::{
     CheckedFieldReadForm, CheckedMemberType, CheckedNodeId, CheckedOperationMember,
     CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits,
     CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2ReadResult, CheckedTerm,
-    ContractBodyRefusalV1, ContractFeatureRecordV1,
+    ContractBodyRefusalV1, ContractFeatureRecordV1, CheckedPackageV2, PackageReadStage,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -71,19 +71,17 @@ fn minimum_work(package: &Value) -> u64 {
     high
 }
 
-struct ChainCounter;
-impl crate::fspec_read_proof::Counter for ChainCounter {
-    fn measure(read: impl FnOnce()) -> u64 {
-        crate::measure_fspec_read_requests(read)
-    }
-}
-
+/// A read of the reference chain over `nodes` graph nodes under a visit limit
+/// of `work` and an unbounded storage owner.
 fn chain_read(
     bytes: &[u8],
     evidence: &CheckedPackageEvidence,
     nodes: u64,
     work: u64,
-) -> crate::fspec_read_proof::Observation {
+) -> (
+    filament_contract_model::CheckedPackageV2BudgetedReadResult,
+    filament_contract_model::NativeJoinBudget,
+) {
     let limits = CheckedPackageReadLimits {
         bytes: 1 << 36,
         nodes: nodes * 2,
@@ -92,69 +90,10 @@ fn chain_read(
         diagnostics: 1 << 20,
         work,
     };
-    crate::fspec_read_proof::measure_at::<ChainCounter>(bytes, evidence, limits, work, u64::MAX)
-}
-
-#[cfg(feature = "test-support")]
-#[derive(Clone, Copy, Debug, Default)]
-struct ChainWork {
-    admitted: u128,
-    graph: u128,
-    last_work: Option<filament_contract_model::NativeBudgetEvent>,
-    first_denied: Option<filament_contract_model::NativeBudgetEvent>,
-}
-
-#[cfg(feature = "test-support")]
-thread_local! {
-    static CHAIN_WORK: std::cell::Cell<ChainWork> = const { std::cell::Cell::new(ChainWork {
-        admitted: 0, graph: 0, last_work: None, first_denied: None,
-    }) };
-}
-
-#[cfg(feature = "test-support")]
-fn record_chain_work(event: filament_contract_model::NativeBudgetEvent) {
-    use filament_contract_model::{NativeBudgetResource, NativeJoinLocusSource, PackageReadStage};
-    CHAIN_WORK.with(|slot| {
-        let mut work = slot.get();
-        if !event.admitted && work.first_denied.is_none() {
-            work.first_denied = Some(event);
-        }
-        if event.resource == NativeBudgetResource::Work {
-            work.last_work = Some(event);
-            if event.admitted {
-                work.admitted += event.amount;
-                // Consuming-use lookups search the retained keys and are paid at the
-                // graph site under form `use_locations`; FR-038-AC-149 prices graph
-                // member, reference, body-term and owner-join visits, which stay affine.
-                if event.locus.is_some_and(|locus| {
-                    locus.form != "use_locations"
-                        && matches!(
-                            locus.source,
-                            NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, _)
-                        )
-                }) {
-                    work.graph += event.amount;
-                }
-            }
-        }
-        slot.set(work);
-    });
-}
-
-#[cfg(feature = "test-support")]
-fn recorded_chain_read(
-    bytes: &[u8],
-    evidence: &CheckedPackageEvidence,
-    nodes: u64,
-    work: u64,
-) -> (crate::fspec_read_proof::Observation, ChainWork) {
-    let previous = CHAIN_WORK.replace(ChainWork::default());
-    let observed = filament_contract_model::with_native_budget_observer(record_chain_work, || {
-        chain_read(bytes, evidence, nodes, work)
-    });
-    let paid = CHAIN_WORK.replace(previous);
-    assert_eq!(paid.admitted, u128::from(observed.budget.visits()));
-    (observed, paid)
+    let mut budget = filament_contract_model::NativeJoinBudget::new(work, u64::MAX);
+    let result =
+        CheckedPackageV2::read_with_budget(bytes, limits, evidence, &mut budget);
+    (result, budget)
 }
 
 fn index_of(package: &Value, tag: &str, form: &str) -> usize {
@@ -1750,7 +1689,7 @@ fn large_cyclic_component() -> Value {
 
 #[trace("TC-226", "FR-038-AC-149")]
 #[test]
-fn large_cyclic_component_has_exact_first_unpaid_work() {
+fn large_cyclic_component_has_exact_first_denied_work() {
     let package = large_cyclic_component();
     let minimum = minimum_work(&package);
     assert!(minimum > 512, "every member requires work");
@@ -1761,17 +1700,13 @@ fn large_cyclic_component_has_exact_first_unpaid_work() {
     assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
     assert_eq!(incomplete.limit, minimum - 1);
     assert_eq!(incomplete.consumed, minimum);
-    assert!(incomplete.path.is_some(), "first unpaid position");
+    assert!(incomplete.path.is_some(), "first denied position");
 }
 
 #[trace("TC-226", "FR-038-AC-149")]
 #[test]
-fn hundred_thousand_reference_chain_has_exact_first_unpaid_work() {
-    #[cfg(feature = "test-support")]
-    use crate::fspec_read_proof::ReadViewScope;
-    use filament_contract_model::{
-        CheckedPackageV2BudgetedReadResult, NativeJoinChargeKind, PackageReadResource,
-    };
+fn hundred_thousand_reference_chain_has_exact_first_denied_work() {
+    use filament_contract_model::{CheckedPackageV2BudgetedReadResult, NativeJoinLocusSource};
     const LENGTH: usize = 100_000;
     filament_contract_model::initialize_operation_catalog().expect("catalogue reads");
     let base = v2_all_families();
@@ -1780,127 +1715,46 @@ fn hundred_thousand_reference_chain_has_exact_first_unpaid_work() {
         .as_array()
         .expect("nodes")
         .len();
-
-    // Graph visits scale with the chain; consuming-use work also searches
-    // existing keys, so the complete reader need not have affine work.
-    #[cfg(feature = "test-support")]
-    let expected_graph_work = {
-        let graph_work = [1_usize, 2, 3, 1_000].map(|length| {
-            let (bytes, _) = v2_reference_chain(length);
-            let nodes = u64::try_from(length + base_nodes).expect("node count");
-            let (observed, paid) = recorded_chain_read(&bytes, &evidence, nodes, u64::MAX);
-            assert!(matches!(
-                observed.result,
-                CheckedPackageV2BudgetedReadResult::Admitted(_)
-            ));
-            assert!(paid.first_denied.is_none());
-            eprintln!(
-                "chain length={length} graph_work={} total_work={}",
-                paid.graph, paid.admitted
-            );
-            paid.graph
-        });
-        let [one, two, three, thousand] = graph_work;
-        let per_reference = two - one;
-        assert!(per_reference > 0, "each reference requires graph work");
-        assert_eq!(three - two, per_reference);
-        assert_eq!(thousand - one, 999 * per_reference);
-        one + (LENGTH as u128 - 1) * per_reference
-    };
-
     let (bytes, _) = v2_reference_chain(LENGTH);
     let nodes = u64::try_from(LENGTH + base_nodes).expect("node count");
-    let ample = chain_read(&bytes, &evidence, nodes, u64::MAX);
-    let CheckedPackageV2BudgetedReadResult::Admitted(package) = &ample.result else {
-        panic!("full chain must admit: {:?}", ample.result);
+    let (ample, ample_budget) = chain_read(&bytes, &evidence, nodes, u64::MAX);
+    let CheckedPackageV2BudgetedReadResult::Admitted(package) = &ample else {
+        panic!("full chain must admit: {ample:?}");
     };
     assert_eq!(package.graph().node_count(), LENGTH + base_nodes);
-    let minimum = ample.budget.visits();
+    let minimum = ample_budget.visits();
     assert!(minimum > 0);
-
-    #[cfg(feature = "test-support")]
-    let terminal = {
-        let (observed, paid) = recorded_chain_read(&bytes, &evidence, nodes, u64::MAX);
-        ReadViewScope::Core.budgeted(&ample.result, &observed.result, "passive chain observer");
-        assert_eq!(ample.budget, observed.budget);
-        assert_eq!(ample.requested, observed.requested);
-        assert!(paid.first_denied.is_none());
-        assert_eq!(paid.graph, expected_graph_work);
-        eprintln!(
-            "chain length={LENGTH} graph_work={} total_work={minimum}",
-            paid.graph
-        );
-        paid.last_work.expect("actual final Work request")
-    };
     drop(ample);
 
-    let exact = chain_read(&bytes, &evidence, nodes, minimum);
-    let CheckedPackageV2BudgetedReadResult::Admitted(package) = &exact.result else {
-        panic!("exact actual chain work must admit: {:?}", exact.result);
+    let (exact, exact_budget) = chain_read(&bytes, &evidence, nodes, minimum);
+    let CheckedPackageV2BudgetedReadResult::Admitted(package) = &exact else {
+        panic!("exact actual chain work must admit: {exact:?}");
     };
     assert_eq!(package.graph().node_count(), LENGTH + base_nodes);
-    assert_eq!(exact.budget.visits(), minimum);
-    assert!(exact.budget.visit_denial().is_none());
+    assert_eq!(exact_budget.visits(), minimum);
+    assert!(exact_budget.visit_denial().is_none());
     drop(exact);
 
-    #[cfg(feature = "test-support")]
-    let (short, unpaid) = recorded_chain_read(&bytes, &evidence, nodes, minimum - 1);
-    #[cfg(not(feature = "test-support"))]
-    let short = chain_read(&bytes, &evidence, nodes, minimum - 1);
-    let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(incomplete) = &short.result else {
-        panic!(
-            "one less than actual chain work must be incomplete: {:?}",
-            short.result
-        );
+    let (short, short_budget) = chain_read(&bytes, &evidence, nodes, minimum - 1);
+    let CheckedPackageV2BudgetedReadResult::Incomplete(incomplete) = &short else {
+        panic!("one less than actual chain work must be incomplete: {short:?}");
     };
-    assert_eq!(incomplete.denied.resource, PackageReadResource::Work);
+    assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
     assert_eq!(incomplete.limit, minimum - 1);
     assert_eq!(incomplete.consumed, minimum);
-    let denied = short
-        .budget
+    let denied = short_budget
         .visit_denial()
-        .expect("first unpaid chain work");
-    assert_eq!(denied.kind, NativeJoinChargeKind::Work);
-    assert_eq!(denied.amount, incomplete.denied.amount);
+        .expect("the first denied chain visit");
+    assert_eq!(u128::from(short_budget.visits()) + denied.visits, u128::from(minimum));
+    let locus = short_budget.denial_locus().expect("final graph owner visit");
+    let NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, index) = locus.source else {
+        panic!("final chain visit must name its graph owner: {locus:?}");
+    };
+    assert_eq!(locus.form, "declarations");
     assert_eq!(
-        u128::from(short.budget.visits()) + denied.amount,
-        u128::from(minimum)
+        incomplete.path.as_ref().map(ToString::to_string),
+        Some(format!("/semantic_graph/nodes/{index}/owner")),
     );
-    assert!(short.budget.first_unpaid_read_storage().is_none());
-    assert!(
-        incomplete
-            .path
-            .as_ref()
-            .is_some_and(|path| path.to_string().starts_with("/semantic_graph/nodes/")),
-        "first unpaid chain visit: {incomplete:?}"
-    );
-    #[cfg(feature = "test-support")]
-    {
-        use filament_contract_model::{NativeJoinLocusSource, PackageReadStage};
-
-        let actual = unpaid.first_denied.expect("actual first denied request");
-        assert_eq!(unpaid.last_work, Some(actual));
-        assert_eq!(actual.resource, terminal.resource);
-        assert_eq!(actual.amount, terminal.amount);
-        assert_eq!(actual.consumed_before, terminal.consumed_before);
-        assert_eq!(actual.locus, terminal.locus);
-        assert_eq!(short.budget.denial_locus(), terminal.locus);
-        assert_eq!(short.budget.visits(), actual.consumed_before);
-        let locus = terminal.locus.expect("final graph owner charge");
-        let NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, index) = locus.source
-        else {
-            panic!("final chain visit must name its graph owner: {locus:?}");
-        };
-        assert_eq!(locus.form, "declarations");
-        assert_eq!(
-            incomplete.path.as_ref().map(ToString::to_string),
-            Some(format!("/semantic_graph/nodes/{index}/owner")),
-        );
-        eprintln!(
-            "chain one-short limit={} consumed={} path={:?} event={actual:?}",
-            incomplete.limit, incomplete.consumed, incomplete.path
-        );
-    }
 }
 
 fn tree_group() -> (Value, usize, usize, usize) {

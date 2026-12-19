@@ -333,7 +333,8 @@ fn charge_work(
 mod tests {
     use super::super::native_join_budget::{NativeJoinBudget, NativeJoinLocus, PackageReadStage};
     use super::super::read_charge::Denied;
-    use super::super::{CheckedJson, PackageReadResource, TermNode};
+    use filament_exact::{PhysicalStop, Stop};
+    use super::super::{CheckedJson, TermNode};
     use super::*;
     use crate::checked_package::shared::JsonPointer;
     use ix_trace_rs::trace;
@@ -347,10 +348,6 @@ mod tests {
     }
 
     impl ReadStorage for Requests {
-        fn read_storage_consumed(&self) -> u64 {
-            self.budget.read_storage_consumed()
-        }
-
         fn reserve(&mut self, bytes: u128, site: Site) -> Result<(), Denied> {
             if bytes != 0 {
                 let slot = self
@@ -361,6 +358,10 @@ mod tests {
                 self.count += 1;
             }
             self.budget.reserve(bytes, site)
+        }
+
+        fn release(&mut self, bytes: u64) {
+            self.budget.release_read_allocation(bytes);
         }
 
         fn charge_work(
@@ -422,34 +423,40 @@ mod tests {
 
     #[test]
     #[trace("TC-472", "FR-358-AC-12", "FR-358-AC-13")]
-    fn model_correspondence_storage_matches_allocator_requests() {
+    fn model_correspondence_reserves_every_allocator_request() {
         let body = body();
-        let (result, allocated, requests) = run(&body, 1_048_576);
+        let (result, _, requests) = run(&body, 1_048_576);
         result.unwrap();
-        assert_eq!(allocated, requests.budget.read_storage_consumed());
-        let required = requests.budget.read_storage_consumed();
-        assert!(run(&body, required).0.is_ok());
-        let mut admitted = 0_u128;
-        for (bytes, locus) in requests.blocks[..requests.count].iter().flatten() {
-            let limit = u64::try_from(admitted + bytes - 1).unwrap();
-            let (result, allocated, denied) = run(&body, limit);
-            let Err(ValidationFailure::Budget(stop)) = result else {
-                panic!("one short of an allocator request must remain a budget stop");
-            };
-            assert_eq!(stop.resource, PackageReadResource::ReadStorage);
-            assert_eq!(stop.amount, *bytes);
-            assert_eq!(denied.budget.first_unpaid_read_storage(), Some(*bytes));
-            assert_eq!(denied.budget.denial_locus(), Some(*locus));
-            assert_eq!(
-                u128::from(allocated),
-                admitted,
-                "denied block allocated at {locus:?}"
+        assert!(requests.count > 0, "the scan requests storage");
+        let storage = requests.budget.storage().clone();
+        let loci: Vec<NativeJoinLocus> = requests.blocks[..requests.count]
+            .iter()
+            .flatten()
+            .map(|(_, locus)| *locus)
+            .collect();
+        drop(requests);
+        assert_eq!(storage.live(), 0);
+        let needed = (0..)
+            .find(|&bound| run(&body, bound).0.is_ok())
+            .expect("some bound admits the scan");
+        assert!(needed > 0);
+        for bound in 0..needed {
+            let (result, _, denied) = run(&body, bound);
+            assert!(
+                matches!(
+                    result,
+                    Err(ValidationFailure::Stopped(Stop::Physical(
+                        PhysicalStop::WorkspaceLimit { .. }
+                    )))
+                ),
+                "a bound of {bound} below the need is the live storage stop"
             );
-            assert_eq!(u128::from(denied.budget.read_storage_consumed()), admitted);
-            admitted += bytes;
+            let locus = denied.budget.denial_locus().expect("the denial is located");
+            assert!(loci.contains(&locus), "denied at {locus:?}");
+            let storage = denied.budget.storage().clone();
+            drop(denied);
+            assert_eq!(storage.live(), 0);
         }
-        assert_eq!(admitted, u128::from(required));
-        assert_eq!(requests.budget.consumed().storage, 0);
     }
 
     #[test]
@@ -459,50 +466,21 @@ mod tests {
         // Inject at the fallible output allocation boundary after admission;
         // this does not simulate physical memory exhaustion.
         FAIL_OUTPUT_ALLOCATION.with(|fail| fail.set(true));
-        let (result, allocated, requests) = run(&body, 1_048_576);
+        let (result, _, requests) = run(&body, 1_048_576);
         assert!(!FAIL_OUTPUT_ALLOCATION.with(Cell::get));
-        let Err(ValidationFailure::HostAllocation(
-            super::super::CheckedPackageHostAllocationFailed {
-                stage,
-                locus,
-                requested,
-                consumed,
-            },
-        )) = result
-        else {
-            panic!("an admitted allocation failure must remain a host failure");
+        let Err(ValidationFailure::Stopped(stop)) = result else {
+            panic!("an admitted allocation failure must stay the allocator's stop");
         };
-        assert_eq!(stage, PackageReadStage::Graph);
-        assert_eq!(
-            locus,
-            Site::new(
-                PackageReadStage::Graph,
-                7,
-                "model_correspondence_node_ref_order"
-            )
-            .locus()
-        );
-        assert_eq!(
-            requests.blocks[requests.count - 1],
-            Some((requested as u128, locus))
-        );
-        assert_eq!(
-            allocated + requested,
-            requests.budget.read_storage_consumed()
-        );
-        assert_eq!(consumed, requests.budget.read_storage_consumed());
-        assert_eq!(requests.budget.first_unpaid_read_storage(), None);
-        let failure = super::super::CheckedPackageHostAllocationFailed {
-            stage,
-            locus,
-            requested,
-            consumed,
+        let Stop::Physical(PhysicalStop::Allocation { requested_bytes }) = stop.clone() else {
+            panic!("the stop is the allocation failure, not a storage denial: {stop:?}");
         };
+        let (bytes, _) = requests.blocks[requests.count - 1].expect("the failed block was reserved");
+        assert_eq!(bytes, requested_bytes as u128);
         assert_eq!(
             super::super::contract_package::ContractRootViewError::from(
-                ValidationFailure::HostAllocation(failure)
+                ValidationFailure::Stopped(stop.clone())
             ),
-            super::super::contract_package::ContractRootViewError::HostAllocationFailed(failure)
+            super::super::contract_package::ContractRootViewError::Stopped(stop)
         );
     }
 

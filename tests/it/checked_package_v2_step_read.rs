@@ -858,7 +858,7 @@ fn a_bare_identity_equality_decision_reads_at_its_identity_type_node() {
         EqualityFactWitness, EqualityOperandTypeRole, NativeJoinBudget,
         SelectedEqualityApplicationRow, SelectedEqualityFactRow,
     };
-    use filament_exact::{Location, NodeKey, Origin, PathSegment, Role, ValueType};
+    use filament_exact::{PathSegment, ValueType};
 
     let mut package = step_identity_equality_control("filament.op.step_identity.eq");
     let kind = {

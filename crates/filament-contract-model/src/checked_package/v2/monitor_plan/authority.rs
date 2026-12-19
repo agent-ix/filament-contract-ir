@@ -387,39 +387,23 @@ mod tests {
 
     #[trace("TC-471", "FR-361-AC-4")]
     #[test]
-    fn exact_period_comparison_reserves_work_and_scratch_at_the_authority_locus() {
+    fn exact_period_comparison_leases_scratch_from_the_caller_storage_owner() {
         let row = period(
             "40000000000000000000000000000000000000000000000000",
             "20000000000000000000000000000000000000000000000000",
         );
-        let location = NativeJoinLocus {
-            source: NativeJoinLocusSource::MonitorSeed(1),
-            form: FORM,
-        };
-        let read = |budget: &mut NativeJoinBudget| {
-            budget.set_active_locus(Some(location));
-            same_period("2", &row, budget)
-        };
-        let mut measured = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        assert!(read(&mut measured).unwrap());
-        let spent = measured.consumed();
-        assert!(read(&mut NativeJoinBudget::new(spent.work, spent.storage)).unwrap());
-        for (budget, expected) in [
-            (
-                NativeJoinBudget::new(spent.work - 1, spent.storage),
-                SelectedMonitorTypeClosureErrorCode::WorkLimit,
-            ),
-            (
-                NativeJoinBudget::new(spent.work, spent.storage - 1),
-                SelectedMonitorTypeClosureErrorCode::StorageLimit,
-            ),
-        ] {
-            let mut budget = budget;
-            let error = read(&mut budget).expect_err("one below refuses before arithmetic");
-            assert_eq!(error.code, expected);
-            assert_eq!(error.denied_locus, Some(location));
-            assert!(error.denied.is_some());
-        }
+        let read = |budget: &mut NativeJoinBudget| same_period("2", &row, budget);
+        let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        assert!(read(&mut ample).unwrap());
+        assert_eq!(ample.storage().live(), 0, "scratch is released with the comparison");
+        let mut starved = NativeJoinBudget::new(u64::MAX, 0);
+        let error = read(&mut starved).expect_err("no storage admits no arithmetic");
+        assert_eq!(error.code, SelectedMonitorTypeClosureErrorCode::Stopped);
+        assert!(matches!(
+            error.stop,
+            Some(Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. }))
+        ));
+        assert_eq!(starved.storage().live(), 0);
     }
 
     fn identity(text: &str, ordinal: u64) -> CheckedNodeId {
@@ -432,19 +416,20 @@ mod tests {
 
     #[trace("TC-471", "FR-361-AC-4")]
     #[test]
-    fn clause_comparison_prepays_large_equal_prefixes_and_nested_components() {
+    fn clause_comparison_visits_each_component_and_leases_comparator_scratch() {
         let prefix = "prefix".repeat(2048);
         let left = identity(&format!("{prefix}a"), 0);
         let right = identity(&format!("{prefix}b"), 0);
         let mut measured = NativeJoinBudget::new(u64::MAX, u64::MAX);
         locus(NativeJoinLocusSource::MonitorAuthority, &mut measured);
         assert!(!same_clause(&left, &right, &mut measured).unwrap());
-        let spent = measured.consumed();
-        assert!(spent.work > 2 * prefix.len() as u64);
-        assert_eq!(spent.storage, 0, "flat borrowed comparisons own no scratch");
-        let mut exact = NativeJoinBudget::new(spent.work, 0);
+        let needed = measured.visits();
+        assert!(needed > 0);
+        assert_eq!(measured.storage().live(), 0, "flat borrowed comparisons keep no scratch");
+        let mut exact = NativeJoinBudget::new(needed, 0);
         assert!(!same_clause(&left, &right, &mut exact).unwrap());
-        let mut below = NativeJoinBudget::new(spent.work - 1, 0);
+        assert_eq!(exact.visits(), needed);
+        let mut below = NativeJoinBudget::new(needed - 1, 0);
         locus(NativeJoinLocusSource::MonitorAuthority, &mut below);
         let error = same_clause(&left, &right, &mut below).unwrap_err();
         assert_eq!(error.code, SelectedMonitorTypeClosureErrorCode::WorkLimit);
@@ -455,7 +440,7 @@ mod tests {
                 form: FORM
             })
         );
-        assert!(error.denied.unwrap().amount > 1);
+        assert!(below.visits() <= below.visit_limit());
 
         let wrap = |child| CheckedNodeId {
             package: "nested".into(),
@@ -469,35 +454,30 @@ mod tests {
         let full_allocation =
             allocation_counter::measure(|| equal = Some(same_clause(&left, &right, &mut measured)));
         assert!(equal.unwrap().unwrap());
-        let spent = measured.consumed();
-        assert!(spent.work > 2 * prefix.len() as u64);
-        assert!(
-            spent.storage > 4,
-            "the shared comparator's scratch is prepaid after both identity walks"
-        );
+        assert_eq!(measured.storage().live(), 0, "comparator scratch is released");
         assert!(
             same_clause(
                 &left,
                 &right,
-                &mut NativeJoinBudget::new(spent.work, spent.storage)
+                &mut NativeJoinBudget::new(measured.visits(), u64::MAX)
             )
             .unwrap()
         );
-        let mut below = NativeJoinBudget::new(spent.work, spent.storage - 1);
+        let mut starved = NativeJoinBudget::new(u64::MAX, 0);
         let mut result = None;
         let allocated =
-            allocation_counter::measure(|| result = Some(same_clause(&left, &right, &mut below)));
-        assert_eq!(
-            allocated.count_total + 1,
-            full_allocation.count_total,
-            "the unpaid comparator scratch block must not allocate"
+            allocation_counter::measure(|| result = Some(same_clause(&left, &right, &mut starved)));
+        assert!(
+            allocated.count_total < full_allocation.count_total,
+            "the unleased comparator scratch block must not allocate"
         );
         let error = result.unwrap().unwrap_err();
-        assert_eq!(
-            error.code,
-            SelectedMonitorTypeClosureErrorCode::StorageLimit
-        );
-        assert!(error.denied.unwrap().amount > 1);
+        assert_eq!(error.code, SelectedMonitorTypeClosureErrorCode::Stopped);
+        assert!(matches!(
+            error.stop,
+            Some(Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. }))
+        ));
+        assert_eq!(starved.storage().live(), 0);
         let dependent = |package: &str, node| CheckedNodeId {
             package: "nested-dependency".into(),
             path: vec![CheckedNodePathSegment::Node(std::sync::Arc::new(
@@ -531,63 +511,19 @@ mod tests {
         }
     }
 
-    #[trace("TC-471", "FR-361-AC-4")]
-    #[test]
-    fn period_scan_is_prepaid_before_searching_for_a_separator() {
-        let digits = "7".repeat(4096);
-        let row = period("2", "1");
-        for admitted in [digits.clone(), format!("{digits}/1")] {
-            let width = admitted.len() as u128
-                + row.numerator.len() as u128
-                + row.denominator.len() as u128
-                + 1;
-            let charge = width * width + width;
-            for allowance in [0, u64::try_from(charge).unwrap() - 1] {
-                let mut budget = NativeJoinBudget::new(allowance, u64::MAX);
-                locus(NativeJoinLocusSource::MonitorSeed(0), &mut budget);
-                let mut result = None;
-                let allocated = allocation_counter::measure(|| {
-                    result = Some(same_period(&admitted, &row, &mut budget))
-                });
-                assert_eq!(allocated.count_total, 0);
-                let error = result.unwrap().unwrap_err();
-                assert_eq!(error.code, SelectedMonitorTypeClosureErrorCode::WorkLimit);
-                assert_eq!(
-                    error.work, 0,
-                    "the scan reservation is the first inspection"
-                );
-                assert_eq!(
-                    error.denied,
-                    Some(crate::NativeJoinDeniedCharge {
-                        kind: NativeJoinChargeKind::Work,
-                        amount: charge
-                    })
-                );
-                assert_eq!(
-                    error.denied_locus,
-                    Some(NativeJoinLocus {
-                        source: NativeJoinLocusSource::MonitorSeed(0),
-                        form: FORM
-                    })
-                );
-            }
-        }
-    }
-
     #[trace("TC-471", "FR-358-AC-3")]
     #[test]
-    fn authority_refusal_prepays_its_complete_owned_diagnostic_or_stays_compact() {
+    fn authority_refusal_leases_its_owned_diagnostic_or_reports_the_storage_stop() {
         let mut at = identity(&"diagnostic".repeat(128), 4);
         let dependency = "diagnostic-selected-dependency".repeat(64);
         at.path.push(CheckedNodePathSegment::Dependency {
-            package: dependency.clone().into(),
+            package: dependency.into(),
             node: 3,
         });
         let occurrence = CheckedOccurrence {
             role: CheckedOccurrenceRole::Claim,
             ordinal: 7,
         };
-        let floor = storage::node(&at) + 2 + 1 + dependency.len() as u128;
         let code = SelectedMonitorAuthorityErrorCode::OccurrenceMismatch;
         let mut measured = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let full = refusal(code, &at, Some(&occurrence), &mut measured);
@@ -597,44 +533,31 @@ mod tests {
         );
         assert_eq!(full.at.as_deref(), Some(&at));
         assert_eq!(full.occurrence, Some(occurrence.clone()));
-        assert_eq!(measured.consumed().storage as u128, floor);
-        let mut exact =
-            NativeJoinBudget::new(measured.visits(), u64::try_from(floor).unwrap());
+        assert!(measured.storage().live() > 0, "the held diagnostic owns a lease");
+        let mut exact = NativeJoinBudget::new(measured.visits(), u64::MAX);
         assert_eq!(refusal(code, &at, Some(&occurrence), &mut exact), full);
-        for storage in [0, u64::try_from(floor).unwrap() - 1] {
-            let mut budget = NativeJoinBudget::new(u64::MAX, storage);
-            locus(NativeJoinLocusSource::MonitorAuthority, &mut budget);
-            let mut result = None;
-            let allocated = allocation_counter::measure(|| {
-                result = Some(refusal(code, &at, Some(&occurrence), &mut budget))
-            });
-            assert_eq!(
-                allocated.count_total, 0,
-                "an unaffordable diagnostic owns nothing"
-            );
-            let compact = result.unwrap();
-            assert_eq!(
-                compact.code,
-                SelectedMonitorTypeClosureErrorCode::StorageLimit
-            );
-            assert_eq!(compact.at, None);
-            assert_eq!(compact.occurrence, None);
-            assert_eq!(compact.work, full.work);
-            assert_eq!(
-                compact.denied,
-                Some(crate::NativeJoinDeniedCharge {
-                    kind: NativeJoinChargeKind::Storage,
-                    amount: floor
-                })
-            );
-            assert_eq!(
-                compact.denied_locus,
-                Some(NativeJoinLocus {
-                    source: NativeJoinLocusSource::MonitorAuthority,
-                    form: FORM
-                })
-            );
-            assert_eq!(budget.consumed().storage, 0);
-        }
+        drop(exact);
+        drop(full);
+        assert_eq!(measured.storage().live(), 0, "the lease is released with the diagnostic");
+
+        let mut budget = NativeJoinBudget::new(u64::MAX, 0);
+        locus(NativeJoinLocusSource::MonitorAuthority, &mut budget);
+        let mut result = None;
+        let allocated = allocation_counter::measure(|| {
+            result = Some(refusal(code, &at, Some(&occurrence), &mut budget))
+        });
+        assert_eq!(
+            allocated.count_total, 0,
+            "an unaffordable diagnostic owns nothing"
+        );
+        let stopped = result.unwrap();
+        assert_eq!(stopped.code, SelectedMonitorTypeClosureErrorCode::Stopped);
+        assert!(matches!(
+            stopped.stop,
+            Some(Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. }))
+        ));
+        assert_eq!(stopped.at, None);
+        assert_eq!(stopped.occurrence, None);
+        assert_eq!(budget.storage().live(), 0);
     }
 }

@@ -801,7 +801,7 @@ fn inherited_operation_binders_use_named_receiver_and_retained_result() {
         (
             result.expect("ran"),
             measured.bytes_total,
-            native.read_storage_consumed(),
+            native.read_allocation_mark(),
         )
     };
     let (actual, allocated, charged) = run(u64::MAX);
@@ -1718,9 +1718,7 @@ fn tc_048_reading_and_resolving_are_charged_to_the_work_limit() {
     let incomplete_at = |failure: ValidationFailure| match failure {
         ValidationFailure::Incomplete(record) => record.path.map(|path| path.to_string()),
         ValidationFailure::Refused(refusal) => panic!("a limit, not {refusal:?}"),
-        ValidationFailure::Budget(stop) => panic!("a limit, not {stop:?}"),
         ValidationFailure::Stopped(stop) => panic!("stage limit expected, got {stop:?}"),
-        ValidationFailure::HostAllocation(failure) => panic!("a limit, not {failure:?}"),
     };
     // The read: exact work admits, one less is incomplete at the row.
     let document = document(types());
@@ -1997,12 +1995,13 @@ fn runtime_member_helpers_precharge_each_owned_layer_and_unit_handle() {
         let live = ample.storage().live();
         drop(result);
         assert_eq!(ample.storage().live(), 0);
-        let measured = ample.consumed();
-        let mut exact = NativeJoinBudget::new(measured.work, u64::MAX);
+        let visits = ample.visits();
+        assert!(visits > 0);
+        let mut exact = NativeJoinBudget::new(visits, u64::MAX);
         assert_eq!(read(&mut exact).unwrap().as_deref(), Some(&expected));
-        assert_eq!(exact.consumed(), measured);
+        assert_eq!(exact.visits(), visits);
         for storage in 0..live {
-            let mut short = NativeJoinBudget::new(measured.work, storage);
+            let mut short = NativeJoinBudget::new(visits, storage);
             assert!(
                 read(&mut short).is_err(),
                 "storage {storage} must refuse before ownership"
@@ -2010,12 +2009,10 @@ fn runtime_member_helpers_precharge_each_owned_layer_and_unit_handle() {
             assert!(matches!(short.read_stop(), Some(filament_exact::Stop::Physical(_))));
             assert_eq!(short.storage().live(), 0);
         }
-        let mut short = NativeJoinBudget::new(measured.work - 1, u64::MAX);
+        let mut short = NativeJoinBudget::new(visits - 1, u64::MAX);
         assert!(read(&mut short).is_err());
-        assert_eq!(
-            short.visit_denial().unwrap().kind,
-            NativeJoinChargeKind::Work
-        );
+        assert!(short.visit_denial().is_some());
+        assert_eq!(short.storage().live(), 0);
     }
 
     let unit_node = |name: &str| CheckedNodeId {
@@ -2171,10 +2168,10 @@ fn runtime_and_ordinary_slots_share_all_multiplicity_decisions() {
             model.slot_type_runtime(slot, &mut budget).unwrap().as_deref(),
             expected.as_ref()
         );
-        let measured = budget.consumed();
-        let mut exact = NativeJoinBudget::new(measured.work, u64::MAX);
+        let visits = budget.visits();
+        let mut exact = NativeJoinBudget::new(visits, u64::MAX);
         assert_eq!(model.slot_type_runtime(slot, &mut exact).unwrap().as_deref(), expected.as_ref());
-        assert_eq!(exact.consumed(), measured);
+        assert_eq!(exact.visits(), visits);
     }
 }
 
@@ -2277,7 +2274,7 @@ fn selected_member_type_parsers_reserve_every_owned_byte() {
             (
                 result.expect("ran"),
                 measured.bytes_total,
-                native.read_storage_consumed(),
+                native.read_allocation_mark(),
             )
         };
         let (actual, allocated, charged) = run(u64::MAX);
@@ -2344,7 +2341,7 @@ fn selected_type_bounds_allocate_only_reserved_storage() {
         (
             result.expect("ran"),
             measured.bytes_total,
-            native.read_storage_consumed(),
+            native.read_allocation_mark(),
         )
     };
     let (actual, allocated, charged) = run(u64::MAX);
@@ -2400,7 +2397,7 @@ fn selected_clock_rendering_and_duration_lookup_reserve_owned_storage() {
             (
                 outcome.expect("ran"),
                 measured.bytes_total,
-                native.read_storage_consumed(),
+                native.read_allocation_mark(),
             )
         };
         let (actual, allocated, charged) = run(u64::MAX);

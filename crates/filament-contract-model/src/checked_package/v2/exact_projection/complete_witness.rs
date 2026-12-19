@@ -1217,10 +1217,8 @@ impl SelectedExactIdentities {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use super::super::super::NativeJoinCharge;
     use super::super::{SelectedExactDeclarationForm, SelectedExactDeclarationRow};
     use super::*;
-    use filament_exact::{EffectiveId, OriginalDeclarationKey};
     use ix_trace_rs::trace;
 
     #[trace("TC-467", "FR-352-AC-24", "FR-352-AC-26")]
@@ -1308,14 +1306,11 @@ mod tests {
                     ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
                     "buffer {changed}"
                 );
-                assert_eq!(
-                    budget.consumed(),
-                    NativeJoinCharge {
-                        work: 8,
-                        storage: 0
-                    }
-                );
-                assert_eq!(budget.last_success_delta(), None);
+                // The binding and the seven admitted buffers are visited before the
+                // mismatch is reported.
+                assert_eq!(budget.visits(), 8);
+                drop(error);
+                assert_eq!(budget.storage().live(), 0);
                 assert_eq!(
                     witness
                         .with_admitted_type_rows(
@@ -1390,7 +1385,8 @@ mod tests {
             "supplied foreign row precedes missing admitted object"
         );
         assert_eq!(error.at.as_deref(), Some(&at));
-        assert_eq!(budget.last_success_delta(), None);
+        drop(error);
+        assert_eq!(budget.storage().live(), 0);
         assert_eq!(two_defects, before);
     }
 }

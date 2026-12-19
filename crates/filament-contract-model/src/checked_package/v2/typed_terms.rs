@@ -5349,16 +5349,15 @@ mod tests {
     };
     use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment};
     use filament_canonical::{to_vec, Limits};
-    use filament_exact::Integer;
     use ix_trace_rs::trace;
     use serde_json::Value;
     use serde_json::{error::Category, json};
 
     /// The record and its member keys are decoded from retained views; every
-    /// requested string and vector block is paid for before allocation.
+    /// requested string and vector block is reserved before allocation.
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn operation_document_decode_allocates_only_charged_storage() {
+    fn operation_document_decode_allocates_only_reserved_storage() {
         use super::super::read_charge::Site;
         use super::super::{CheckedJson, NativeJoinBudget, PackageReadStage, TermNode};
         let id = json!({"package":"record-test", "path":["decl", {"operand":0}], "ordinal":0});
@@ -5394,7 +5393,7 @@ mod tests {
                 (
                     result.expect("decode ran"),
                     allocated,
-                    budget.read_storage_consumed(),
+                    budget.read_allocation_mark(),
                 )
             };
             let (result, allocated, charged) = run(u64::MAX);
@@ -5415,7 +5414,7 @@ mod tests {
             assert!(charged > 0);
             assert_eq!(
                 allocated, charged,
-                "{identity}: every owned record field was charged"
+                "{identity}: every owned record field was reserved"
             );
             assert!(matches!(run(charged).0, Ok(Ok(_))));
             assert!(
@@ -6216,15 +6215,14 @@ mod tests {
 
 #[cfg(test)]
 mod selected_edge_budget_tests {
-    use super::{CheckedTerm, SelectedTermTraversal, SelectedTermVisit};
-    use crate::checked_package::v2::native_join_budget::{read_visit, NativeReadDenied};
-    use crate::checked_package::v2::{
-        CheckedNodeId, CheckedNodePathSegment, NativeJoinBudget, NativeJoinChargeKind,
-    };
+    use super::{CheckedTerm, SelectedTermVisit};
+    use crate::checked_package::v2::{CheckedNodeId, CheckedNodePathSegment};
 
+    /// A deeply nested aggregate is walked on an explicit worklist: every
+    /// nested term and the reference at its centre are visited in order.
     #[ix_trace_rs::trace("TC-470", "FR-360-AC-2", "FR-360-AC-3")]
     #[test]
-    fn runtime_term_stack_storage_stops_before_nested_aggregate_growth() {
+    fn selected_edge_walk_visits_every_nested_term_without_recursion() {
         let id = CheckedNodeId {
             package: "test/package".into(),
             path: vec![CheckedNodePathSegment::Name("nested".into())],
@@ -6234,45 +6232,15 @@ mod selected_edge_budget_tests {
         for _ in 0..64 {
             term = CheckedTerm::aggregate(vec![term]);
         }
-        for (storage, expected_terms) in [(0, 0), (3, 1)] {
-            let mut budget = NativeJoinBudget::new(u64::MAX, storage);
-            let mut terms = 0;
-            let result =
-                term.visit_selected_edges_charged(&id, |event| -> Result<(), NativeReadDenied> {
-                    match event {
-                        SelectedTermTraversal::StackStorage(amount) => {
-                            read_charge(&mut budget, NativeJoinChargeKind::Storage, amount)
-                        }
-                        SelectedTermTraversal::Step => {
-                            read_visit(&mut budget, 1)
-                        }
-                        SelectedTermTraversal::Visit(event) => {
-                            read_visit(&mut budget, 1)?;
-                            if matches!(event, SelectedTermVisit::Term) {
-                                terms += 1;
-                            }
-                            Ok(())
-                        }
-                    }
-                });
-            assert_eq!(result, Err(NativeReadDenied));
-            assert_eq!(terms, expected_terms);
-            assert_eq!(budget.consumed().storage, storage);
-            assert_eq!(
-                budget.visit_denial().unwrap().kind,
-                NativeJoinChargeKind::Storage
-            );
-            assert_eq!(budget.visit_denial().unwrap().amount, 2);
-        }
-        let mut legacy_terms = 0;
+        let mut terms = 0;
         term.visit_selected_edges(&id, |event| {
             if matches!(event, SelectedTermVisit::Term) {
-                legacy_terms += 1;
+                terms += 1;
             }
             Ok::<_, ()>(())
         })
         .unwrap();
-        assert_eq!(legacy_terms, 65);
+        assert_eq!(terms, 65);
     }
 }
 

@@ -1073,43 +1073,47 @@ fn conjoined_package() -> (Value, Value, Value, usize) {
     (package, own, other, conjoined)
 }
 
-// Passive observations of the actual original caller ledger. No callback
-// allocates, constructs another budget or reconstructs an operation tariff.
-#[cfg(feature = "test-support")]
-fn own_node_work(package: &Value) -> [u128; 3] {
-    use filament_contract_model::{
-        with_native_budget_observer, NativeBudgetEvent, NativeBudgetResource,
-    };
-    thread_local! { static PAID: std::cell::Cell<[u128; 3]> = const { std::cell::Cell::new([0;3]) }; }
-    fn observe(event: NativeBudgetEvent) {
-        if event.resource != NativeBudgetResource::Work || !event.admitted {
-            return;
-        }
-        let index = match event.allocation_class {
-            Some("claim_own_extract") => 0,
-            Some("claim_own_subset") => 1,
-            Some("claim_use_eligibility") => 2,
-            _ => return,
-        };
-        PAID.with(|paid| {
-            let mut values = paid.get();
-            values[index] += event.amount;
-            paid.set(values);
-        });
-    }
-    PAID.with(|paid| paid.set([0; 3]));
+/// The discrete visits an admitted read of `package` makes under one caller
+/// context, and that a visit limit one below them is an incomplete for work.
+fn read_visits(package: &Value) -> u64 {
     let bytes = canonical(package);
     let evidence = evidence_for(package);
-    let read = with_native_budget_observer(observe, || {
-        CheckedPackageV2::read(&bytes, CheckedPackageReadLimits::bounded(), &evidence)
-    });
-    admitted(read);
-    PAID.with(std::cell::Cell::get)
+    let mut budget = filament_contract_model::NativeJoinBudget::unlimited();
+    admitted_budgeted(CheckedPackageV2::read_with_budget(
+        &bytes,
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+        &mut budget,
+    ));
+    let visits = budget.visits();
+    let mut short = filament_contract_model::NativeJoinBudget::new(visits - 1, u64::MAX);
+    assert!(
+        matches!(
+            CheckedPackageV2::read_with_budget(
+                &bytes,
+                CheckedPackageReadLimits::bounded(),
+                &evidence,
+                &mut short,
+            ),
+            filament_contract_model::CheckedPackageV2BudgetedReadResult::Incomplete(_)
+        ),
+        "a visit limit one below the read's visits is incomplete"
+    );
+    visits
+}
+
+fn admitted_budgeted(result: filament_contract_model::CheckedPackageV2BudgetedReadResult) {
+    assert!(
+        matches!(
+            result,
+            filament_contract_model::CheckedPackageV2BudgetedReadResult::Admitted(_)
+        ),
+        "expected admission, got {result:?}"
+    );
 }
 
 #[trace("TC-477", "FR-371-AC-6")]
 #[test]
-#[cfg(feature = "test-support")]
 fn the_own_node_check_costs_the_declaration_set_elements_it_compares() {
     let (package, own, other, conjoined) = conjoined_package();
     // `own`'s set is its one declaration; `other`'s set holds its own
@@ -1126,9 +1130,7 @@ fn the_own_node_check_costs_the_declaration_set_elements_it_compares() {
     };
     let (inner, outer) = (set(&own), set(&other));
     assert!(inner < outer);
-    let shared = own_node_work(&package);
-    assert_eq!(shared[0], 2 * rows(&package).len() as u128);
-    assert_eq!(shared[2], 2 * rows(&package).len() as u128);
+    let shared = read_visits(&package);
     // The same package with the conjoined row a declaration and name of its
     // own has no name on two nodes and compares no sets.
     let mut apart = package.clone();
@@ -1136,19 +1138,18 @@ fn the_own_node_check_costs_the_declaration_set_elements_it_compares() {
     region["end"] = json!(region["end"].as_u64().expect("end") + 1);
     rename_row(&mut apart, conjoined, "Alone", json!(["Alone"]));
     admitted(read_all(&apart));
-    assert_eq!(
-        shared[1] - own_node_work(&apart)[1],
-        (inner + outer) as u128
+    assert!(
+        shared >= read_visits(&apart) + (inner + outer) as u64,
+        "the comparison visits each element of both sets"
     );
 }
 
 #[trace("TC-477", "FR-371-AC-6")]
 #[test]
-#[cfg(feature = "test-support")]
 fn the_own_node_check_costs_two_work_visits_for_each_row() {
-    // Add a genuine occurrence of the same authored declaration. Observe the
-    // resolver's two extraction visits separately from the subsequent
-    // eligibility retention; unrelated reader phases cannot hide either fee.
+    // Add a genuine occurrence of the same authored declaration: its row adds
+    // at least the resolver's two extraction visits and the two eligibility
+    // retention visits.
     let build = |extra: usize| {
         let mut package = StatePackage::new().value;
         let invariant = nodes(&package)
@@ -1183,26 +1184,14 @@ fn the_own_node_check_costs_two_work_visits_for_each_row() {
             held.push(entry);
             refresh_identity(&mut package);
         }
-        let node = nodes(&package)[invariant]["node_id"].clone();
-        let regions = regions_of(&package, &node, "claim", 0);
-        (package, node, regions)
+        package
     };
-    let (two, _, _) = build(1);
-    let (one, _, _) = build(0);
-    let one_work = own_node_work(&one);
-    let two_work = own_node_work(&two);
-    assert_eq!(
-        two_work[0] - one_work[0],
-        2,
-        "two real extraction visits, independent from later read stages"
+    let (two, one) = (build(1), build(0));
+    assert_eq!(rows(&two).len(), rows(&one).len() + 1);
+    assert!(
+        read_visits(&two) >= read_visits(&one) + 4,
+        "the added row costs its extraction and eligibility visits"
     );
-    assert_eq!(
-        two_work[2] - one_work[2],
-        2,
-        "the new eligibility retention is separately paid and observed"
-    );
-    assert_eq!(one_work[0], 2 * rows(&one).len() as u128);
-    assert_eq!(two_work[0], 2 * rows(&two).len() as u128);
 }
 
 #[trace("TC-477", "FR-371-AC-10")]
@@ -1929,7 +1918,8 @@ fn tc495_state_condition_locations_join_each_exact_claim_occurrence() {
             occurrence: name.occurrence.ordinal,
             slot: Slot::StateCondition,
         };
-        let mut cursor = read.use_locations(&root, u64::MAX).unwrap();
+        let mut budget = filament_contract_model::NativeJoinBudget::unlimited();
+        let mut cursor = read.use_locations_with_budget(&root, &mut budget).unwrap();
         while let Some(view) = cursor.next_location().unwrap() {
             assert_eq!(view.row.root, root);
         }

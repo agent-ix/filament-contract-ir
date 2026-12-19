@@ -1448,8 +1448,8 @@ mod tests {
     use super::*;
     use crate::CheckedPackageEvidence;
     use filament_exact::{
-        CardinalityBound, CollectionKind, CollectionType, DecimalType, FloatType, IeeeWidth,
-        Integer, IntegerInterval, RationalDomain, RoundingMode, TextProfile, TextType,
+        CardinalityBound, CollectionKind, CollectionType, FloatType, IeeeWidth, Integer,
+        RoundingMode, TextProfile, TextType,
     };
     use ix_trace_rs::trace;
 
@@ -1596,17 +1596,14 @@ mod tests {
         );
     }
 
-    /// Each id is paid for before it is built: a zero allowance builds nothing.
+    /// Each id is admitted before it is built: a zero allowance builds nothing.
     #[trace("FR-358-AC-20")]
     #[test]
     fn payload_node_allocations_are_charged_before_they_are_made() {
         let package = package();
         let here = at(&package);
         let member = MemberType::Option(Box::new(MemberType::Integer));
-        for (work, storage, code) in [
-            (0, u64::MAX, "exhausted_work"),
-            (u64::MAX, 0, "exhausted_storage"),
-        ] {
+        for (work, storage) in [(0, u64::MAX), (u64::MAX, 0)] {
             let mut budget = NativeJoinBudget::new(work, storage);
             let error = SelectedExactIdentities::model_union_payload_node(
                 &member,
@@ -1614,16 +1611,23 @@ mod tests {
                 &here,
                 &mut budget,
             )
-            .expect_err("the first charge is denied");
-            assert_eq!(error.code.as_str(), code);
-            // The denied charge consumed nothing of its own resource (a refusal
-            // diagnostic is prepaid afterwards, on the other counter).
-            let used = if work == 0 {
-                budget.visits()
+            .expect_err("the first allocation is denied");
+            if work == 0 {
+                assert_eq!(error.code, ExactTypeProjectionErrorCode::ExhaustedWork);
+                assert_eq!(budget.visits(), 0, "a denied visit is not admitted");
             } else {
-                budget.consumed().storage
-            };
-            assert_eq!(used, 0, "a denied charge consumes nothing");
+                assert_eq!(error.code, ExactTypeProjectionErrorCode::Stopped);
+                assert!(matches!(
+                    error.stop,
+                    Some(Stop::Physical(PhysicalStop::WorkspaceLimit { bound: 0, .. }))
+                ));
+            }
+            drop(error);
+            assert_eq!(
+                budget.storage().live(),
+                0,
+                "a denied allocation leaves nothing live"
+            );
         }
     }
 
@@ -1783,7 +1787,6 @@ mod tests {
                 &here,
                 &member,
                 &mut ample(),
-                u64::MAX,
             );
             match (payload, field) {
                 (Ok(payload), Ok(field)) => {

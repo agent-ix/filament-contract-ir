@@ -18,7 +18,7 @@ use filament_contract_model::{
     CheckedPackageRefusalCode, CheckedPackageV2, CheckedPackageV2ReadResult, CheckedSelectionRole,
     ExactTypeProjectionErrorCode, ExpressionForm, SelectedExactIdentities,
 };
-use filament_exact::{IntegerInterval, ValueType};
+use filament_exact::ValueType;
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 

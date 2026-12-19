@@ -1423,28 +1423,6 @@ fn required_codes() -> BTreeSet<String> {
         .collect()
 }
 
-fn required_codes() -> BTreeSet<String> {
-    let source = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/crates/filament-contract-model/src/checked_package/shared.rs"
-    ))
-    .expect("public refusal source");
-    let syntax = syn::parse_file(&source).expect("public refusal enum syntax");
-    let enumeration = syntax
-        .items
-        .iter()
-        .find_map(|i| match i {
-            syn::Item::Enum(e) if e.ident == "CheckedPackageRefusalCode" => Some(e),
-            _ => None,
-        })
-        .expect("actual public code enum");
-    enumeration
-        .variants
-        .iter()
-        .map(|v| v.ident.to_string())
-        .collect()
-}
-
 #[trace("TC-472", "FR-038-AC-511")]
 #[test]
 fn every_registered_positive_and_refusal_is_a_genuine_public_input() {

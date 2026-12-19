@@ -2,9 +2,12 @@
 //! Public native acquisition and rebinding without optional model features.
 
 use filament_contract_model::{
-    CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult,
-    ExactTypeProjectionErrorCode, NativeJoinBudget, SelectedExactIdentities,
+    compare_checked_node_ids, read_checked_node_id_with_budget, CheckedNodeComparisonError,
+    CheckedNodeId, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
+    CheckedPackageV2ReadResult, CheckedTraversalBudget, ExactTypeProjectionErrorCode,
+    NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, SelectedExactIdentities,
 };
+use filament_exact::{Bounds, CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass};
 use ix_trace_rs::trace;
 use serde_json::json;
 
@@ -36,10 +39,14 @@ fn admitted() -> CheckedPackageV2 {
 #[test]
 fn complete_witness_public_default_feature_consumer_uses_the_shared_budget() {
     let package = admitted();
-    let mut budget = NativeJoinBudget::new(10_000, 10_000);
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 20);
+    let mut budget = NativeJoinBudget::new(10_000, u64::MAX).with_execution(&bounds, &storage);
     let stage = SelectedExactIdentities::from_stage_rows(&package, [], [], &mut budget).unwrap();
-    assert_eq!(budget.consumed().storage, 24,
-        "nine owned containers plus nine Arc handles, five uniqueness containers, one binding handle");
+    assert!(
+        budget.visits() > 0,
+        "the stage join visits the package binding"
+    );
     let selected = stage
         .with_admitted_type_rows(&package, &[], &[], &mut budget)
         .unwrap()
@@ -53,60 +60,77 @@ fn complete_witness_public_default_feature_consumer_uses_the_shared_budget() {
         .unwrap()
         .with_source_collection_rows(&package, [], &mut budget)
         .unwrap();
-    let before = budget.consumed();
+    let before = budget.visits();
     let rebound = selected.validate_and_rebind(&package, &mut budget).unwrap();
     assert_eq!(rebound, selected);
-    assert!(budget.visits() > before.work && budget.consumed().storage > before.storage);
+    assert!(budget.visits() > before);
+    assert!(budget.visits() <= budget.visit_limit());
     assert_eq!(
         selected.validate_and_rebind(&package.clone(), &mut budget),
         Ok(selected.clone())
     );
+    let foreign = selected
+        .validate_and_rebind(&admitted(), &mut budget)
+        .unwrap_err();
+    assert_eq!(foreign.code, ExactTypeProjectionErrorCode::ForeignNode);
+    drop((foreign, rebound, selected));
     assert_eq!(
-        selected
-            .validate_and_rebind(&admitted(), &mut budget)
-            .unwrap_err()
-            .code,
-        ExactTypeProjectionErrorCode::ForeignNode
+        storage.live(),
+        0,
+        "every result releases its storage on drop"
     );
+
+    bounds.cancel().cancel(CancelCause::Deadline);
+    let cancelled = SelectedExactIdentities::from_stage_rows(&package, [], [], &mut budget)
+        .expect_err("a cancelled caller stops the join");
+    assert_eq!(cancelled.code, ExactTypeProjectionErrorCode::Stopped);
+    assert_eq!(
+        cancelled.stop,
+        Some(Stop::Cancelled {
+            cause: CancelCause::Deadline
+        })
+    );
+    drop(cancelled);
+    assert_eq!(storage.live(), 0);
+}
+
+/// The caller's own error type, built from the original kernel stop.
+#[derive(Debug, PartialEq)]
+struct CallerDenied(Stop);
+
+impl From<Stop> for CallerDenied {
+    fn from(stop: Stop) -> Self {
+        Self(stop)
+    }
+}
+
+struct Caller {
+    bounds: Bounds,
+    storage: StorageBudget,
+}
+
+impl Caller {
+    fn new(bound: u64) -> Self {
+        Self {
+            bounds: filament_contract_model::exact_fixture::bounds(),
+            storage: StorageBudget::new(StorageClass::Workspace, bound),
+        }
+    }
+}
+
+impl CheckedTraversalBudget for Caller {
+    type Error = CallerDenied;
+    fn bounds(&self) -> &Bounds {
+        &self.bounds
+    }
+    fn storage(&self) -> &StorageBudget {
+        &self.storage
+    }
 }
 
 #[test]
 #[trace("FR-038-AC-666", "FR-038-AC-669")]
 fn public_checked_node_comparison_retains_original_caller_denial() {
-    use filament_contract_model::{
-        compare_checked_node_ids, read_checked_node_id_with_budget, CheckedNodeComparisonError,
-        CheckedNodeId, CheckedTraversalBudget, CheckedTraversalCharge, NativeJoinLocus,
-        NativeJoinLocusSource,
-    };
-    #[derive(Default)]
-    struct Caller {
-        calls: usize,
-        deny_at: usize,
-        logical: u128,
-        owned: u128,
-        reserved: usize,
-    }
-    impl CheckedTraversalBudget for Caller {
-        type Error = usize;
-        fn charge(&mut self, event: CheckedTraversalCharge) -> Result<(), usize> {
-            match event {
-                CheckedTraversalCharge::Storage { footprint, .. } => {
-                    self.logical += footprint.logical_units;
-                    self.owned += footprint.owned_bytes;
-                }
-                CheckedTraversalCharge::AllocationReservation { bytes, .. } => {
-                    self.reserved += bytes
-                }
-                _ => {}
-            }
-            self.calls += 1;
-            if self.calls == self.deny_at {
-                Err(73)
-            } else {
-                Ok(())
-            }
-        }
-    }
     let left: CheckedNodeId =
         serde_json::from_str(r#"{"package":"p","path":["a",{"node":1}],"ordinal":0}"#).unwrap();
     let right: CheckedNodeId =
@@ -115,72 +139,48 @@ fn public_checked_node_comparison_retains_original_caller_denial() {
         source: NativeJoinLocusSource::PreparationSelection(0),
         form: "public_id_comparison",
     };
-    let mut caller = Caller {
-        calls: 0,
-        deny_at: usize::MAX,
-        ..Default::default()
-    };
+    let mut caller = Caller::new(u64::MAX);
     assert_eq!(
         compare_checked_node_ids(&left, &right, &mut caller, locus).unwrap(),
         left.cmp(&right)
     );
-    assert!(caller.calls > 0);
     assert_eq!(
         compare_checked_node_ids(&left, &left, &mut caller, locus).unwrap(),
         std::cmp::Ordering::Equal
     );
+    assert_eq!(caller.storage.live(), 0, "comparison scratch is released");
+
     let text = br#"{"package":"p","path":["a",{"node":1}],"ordinal":0}"#;
     let document = filament_canonical::read(text, 10_000).unwrap();
-    let mut decode_owner = Caller {
-        calls: 0,
-        deny_at: usize::MAX,
-        ..Default::default()
-    };
+    let mut decode_owner = Caller::new(u64::MAX);
     let decoded = read_checked_node_id_with_budget(document.root(), &mut decode_owner, locus)
         .unwrap()
         .unwrap();
-    assert_eq!(decoded, left);
-    assert_eq!(decode_owner.logical, 6);
-    let arc_payload = 2 * std::mem::size_of::<usize>() + 1;
-    let path_payload = 2 * std::mem::size_of::<filament_contract_model::CheckedNodePathSegment>();
-    assert_eq!(
-        decode_owner.owned,
-        (2 * arc_payload
-            + path_payload
-            + std::mem::size_of::<Vec<filament_contract_model::CheckedNodePathSegment>>())
-            as u128
+    assert_eq!(*decoded, left);
+    assert!(
+        decode_owner.storage.live() > 0,
+        "the decoded ID holds its lease"
     );
-    assert_ne!(decode_owner.owned, decode_owner.reserved as u128);
-    let paid_calls = decode_owner.calls;
-    assert!(paid_calls > 1);
-    for denied_at in 1..=paid_calls {
-        let mut owner = Caller {
-            calls: 0,
-            deny_at: denied_at,
-            ..Default::default()
-        };
-        assert_eq!(
-            read_checked_node_id_with_budget(document.root(), &mut owner, locus),
-            Err(73)
-        );
-        assert_eq!(owner.calls, denied_at);
-    }
-    struct ReservationDenied;
-    impl CheckedTraversalBudget for ReservationDenied {
-        type Error = &'static str;
-        fn charge(&mut self, event: CheckedTraversalCharge) -> Result<(), Self::Error> {
-            match event {
-                CheckedTraversalCharge::AllocationReservation { .. } => {
-                    Err("original-reservation-denial")
-                }
-                _ => Ok(()),
-            }
-        }
-    }
-    assert_eq!(
-        read_checked_node_id_with_budget(document.root(), &mut ReservationDenied, locus),
-        Err("original-reservation-denial")
-    );
+    drop(decoded);
+    assert_eq!(decode_owner.storage.live(), 0);
+
+    // The smallest storage bound admitting the decode; every smaller bound
+    // returns the caller's own error carrying the original workspace stop.
+    let needed = (0..=1 << 16)
+        .find(|&bound| {
+            read_checked_node_id_with_budget(document.root(), &mut Caller::new(bound), locus)
+                .is_ok()
+        })
+        .expect("a finite storage bound admits the decode");
+    assert!(needed > 0);
+    let mut short = Caller::new(needed - 1);
+    assert!(matches!(
+        read_checked_node_id_with_budget(document.root(), &mut short, locus),
+        Err(CallerDenied(Stop::Physical(PhysicalStop::WorkspaceLimit { bound, .. })))
+            if bound == needed - 1
+    ));
+    assert_eq!(short.storage.live(), 0);
+
     let malformed =
         filament_canonical::read(br#"{"package":"p","path":[],"ordinal":0}"#, 10_000).unwrap();
     assert!(
@@ -188,14 +188,22 @@ fn public_checked_node_comparison_retains_original_caller_denial() {
             .unwrap()
             .is_none()
     );
-    let mut denied = Caller {
-        calls: 0,
-        deny_at: 1,
-        ..Default::default()
+
+    let mut denied = Caller::new(u64::MAX);
+    denied.bounds.cancel().cancel(CancelCause::Requested);
+    let cancelled = Stop::Cancelled {
+        cause: CancelCause::Requested,
     };
-    assert!(matches!(
+    assert_eq!(
         compare_checked_node_ids(&left, &right, &mut denied, locus),
-        Err(CheckedNodeComparisonError::Budget(73))
-    ));
-    assert_eq!(denied.calls, 1);
+        Err(CheckedNodeComparisonError::Budget(CallerDenied(
+            cancelled.clone()
+        )))
+    );
+    assert_eq!(
+        read_checked_node_id_with_budget(document.root(), &mut denied, locus)
+            .map(|id| id.is_some()),
+        Err(CallerDenied(cancelled))
+    );
+    assert_eq!(denied.storage.live(), 0);
 }

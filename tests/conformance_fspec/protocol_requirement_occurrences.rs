@@ -3,10 +3,9 @@
 
 use super::{fixtures_dir, read_json_wire};
 use filament_contract_model::{
-    with_native_budget_observer, CheckedPackageEvidence, CheckedPackageReadLimits,
-    CheckedPackageRefusal, CheckedPackageV2, CheckedPackageV2BudgetedReadResult,
-    CheckedPackageV2ReadResult, CheckedProtocolRefusalDetail, NativeBudgetEvent,
-    NativeBudgetResource, NativeJoinBudget, NativeJoinLocusSource, PackageReadStage,
+    CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
+    CheckedPackageV2, CheckedPackageV2BudgetedReadResult, CheckedPackageV2ReadResult,
+    CheckedProtocolRefusalDetail, NativeJoinBudget, NativeJoinLocusSource, PackageReadStage,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -293,23 +292,7 @@ fn protocol_requirement_occurrences_retain_the_package_canonical_number_limit() 
 
 #[test]
 #[trace("FSpec-FR-464-AC-30")]
-fn protocol_requirement_occurrences_keep_the_first_unpaid_carrier_visit() {
-    use std::cell::Cell;
-    thread_local! {
-        static FIRST_WORK: Cell<Option<NativeBudgetEvent>> = const { Cell::new(None) };
-    }
-    fn observe(event: NativeBudgetEvent) {
-        if event.resource == NativeBudgetResource::Work
-            && event.locus.is_some_and(|locus| {
-                locus.form == MEMBER
-                    && locus.source
-                        == NativeJoinLocusSource::PackageRead(PackageReadStage::Retained, 0)
-            })
-            && FIRST_WORK.get().is_none()
-        {
-            FIRST_WORK.set(Some(event));
-        }
-    }
+fn protocol_requirement_occurrences_keep_the_first_denied_carrier_visit() {
     let mut package = legacy_package();
     let evidence = evidence(&package);
     package[MEMBER] = fixture("vectors.json")["valid"]["rows"].clone();
@@ -322,23 +305,32 @@ fn protocol_requirement_occurrences_keep_the_first_unpaid_carrier_visit() {
             budget,
         )
     };
-    FIRST_WORK.set(None);
-    let admitted =
-        with_native_budget_observer(observe, || read(&mut NativeJoinBudget::unlimited()));
+    let admitted = read(&mut NativeJoinBudget::unlimited());
     assert!(matches!(
         admitted,
         CheckedPackageV2BudgetedReadResult::Admitted(_)
     ));
-    let event = FIRST_WORK.take().expect("work spent on the first row");
-    let mut short =
-        NativeJoinBudget::new(event.consumed_before, u64::MAX);
-    let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(stop) = read(&mut short) else {
-        panic!("reader must stop at the unaffordable row");
-    };
-    assert_eq!(short.denial_locus(), event.locus);
-    assert_eq!(stop.denied.amount, event.amount);
-    assert_eq!(
-        stop.path.as_ref().unwrap().as_str(),
-        "/protocol_requirement_occurrences/0"
-    );
+    // Raising the visit limit to exactly admit each denied visit walks the
+    // read's visits in order until one is the first requirement row's.
+    let mut limit = 0;
+    loop {
+        let mut short = NativeJoinBudget::new(limit, u64::MAX);
+        let CheckedPackageV2BudgetedReadResult::Incomplete(stop) = read(&mut short) else {
+            panic!("the reader must stop at the unaffordable row, not admit at {limit}");
+        };
+        assert_eq!(stop.limit_kind, CheckedPackageLimit::Work);
+        let locus = short.denial_locus().expect("a visit denial has a locus");
+        if locus.form == MEMBER
+            && locus.source == NativeJoinLocusSource::PackageRead(PackageReadStage::Retained, 0)
+        {
+            assert!(short.visit_denial().is_some());
+            assert_eq!(
+                stop.path.as_ref().unwrap().as_str(),
+                "/protocol_requirement_occurrences/0"
+            );
+            break;
+        }
+        assert!(stop.consumed > limit, "each step advances the limit");
+        limit = stop.consumed;
+    }
 }

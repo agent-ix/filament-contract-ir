@@ -1,306 +1,192 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Shared exact-limit assertion for the six admitted native join families.
+//! Shared bounded-execution assertion for the admitted native join families.
 
 use filament_contract_model::{
     CheckedNodeId, ExactTypeProjectionError, ExactTypeProjectionErrorCode, NativeJoinBudget,
-    NativeJoinCharge, NativeJoinChargeKind, NativeJoinDeniedCharge, NativeJoinLocus,
-    NativeJoinLocusSource, SelectedExactIdentities,
+    SelectedExactIdentities,
 };
+use filament_exact::{CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass};
 use ix_trace_rs::trace;
 
-fn charge_selection(budget: &mut NativeJoinBudget) -> Result<(), NativeJoinDeniedCharge> {
-    budget.accounted_charge(
-        NativeJoinChargeKind::Work,
-        3,
-        NativeJoinLocus {
-            source: NativeJoinLocusSource::Package,
-            form: "driver selection",
-        },
-    )
-}
-
-fn charge_adapter(budget: &mut NativeJoinBudget) -> Result<(), NativeJoinDeniedCharge> {
-    budget.accounted_charge(
-        NativeJoinChargeKind::Work,
-        5,
-        NativeJoinLocus {
-            source: NativeJoinLocusSource::TupleRow(2),
-            form: "adapter row",
-        },
-    )
-}
-
-/// Trace: FR-358-AC-9, FR-357-AC-15.
 #[trace("TC-467", "FR-358-AC-9", "FR-357-AC-15")]
 #[test]
-fn public_call_sites_share_finite_accounting_and_first_denial() {
-    let mut exact = NativeJoinBudget::new(8, 0);
-    exact.resume();
-    assert_eq!(charge_selection(&mut exact), Ok(()));
-    assert_eq!(charge_adapter(&mut exact), Ok(()));
+fn public_call_sites_share_the_caller_bounds_and_storage_owner() {
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage = StorageBudget::new(StorageClass::Workspace, 64);
+    let budget = NativeJoinBudget::new(8, 64).with_execution(&bounds, &storage);
+    assert_eq!(budget.visit_limit(), 8);
+    assert_eq!(budget.visits(), 0);
+    assert_eq!(budget.visit_denial(), None);
+    assert_eq!(budget.denial_locus(), None);
+    assert_eq!(budget.storage().bound(), 64);
+
+    // A live adapter allocation consumes the owner's room seen by the join.
+    let adapter = storage.reserve(40).expect("adapter room");
+    assert_eq!(budget.storage().live(), 40);
+    assert!(matches!(
+        budget.storage().reserve(25),
+        Err(Stop::Physical(PhysicalStop::WorkspaceLimit {
+            bound: 64,
+            ..
+        }))
+    ));
     assert_eq!(
-        exact.consumed(),
-        NativeJoinCharge {
-            work: 8,
-            storage: 0
-        }
+        storage.live(),
+        40,
+        "a refused reservation adds nothing live"
     );
-    assert_eq!((exact.visit_limit(), exact.storage_limit()), (8, 0));
-    exact.resume();
-    assert_eq!(exact.visits(), 8);
+    // Dropping it restores the room without touching the visit count.
+    drop(adapter);
+    assert_eq!(storage.live(), 0);
+    let join = budget.storage().reserve(64).expect("restored room");
+    assert_eq!(storage.live(), 64);
+    drop(join);
+    assert_eq!(budget.visits(), 0);
+
+    // Cancellation through the caller's handle is observed by the context.
+    bounds.cancel().cancel(CancelCause::Requested);
     assert_eq!(
-        charge_selection(&mut exact),
-        Err(NativeJoinDeniedCharge {
-            kind: NativeJoinChargeKind::Work,
-            amount: 3,
-        })
-    );
-    assert_eq!(exact.visits(), 8);
-    assert_eq!(
-        exact.denial_locus(),
-        Some(NativeJoinLocus {
-            source: NativeJoinLocusSource::Package,
-            form: "driver selection",
+        budget.bounds().poll(),
+        Err(Stop::Cancelled {
+            cause: CancelCause::Requested
         })
     );
 
-    let mut one_below = NativeJoinBudget::new(7, 0);
-    one_below.resume();
-    assert_eq!(charge_selection(&mut one_below), Ok(()));
-    assert_eq!(
-        charge_adapter(&mut one_below),
-        Err(NativeJoinDeniedCharge {
-            kind: NativeJoinChargeKind::Work,
-            amount: 5,
-        })
-    );
-    assert_eq!(
-        one_below.consumed(),
-        NativeJoinCharge {
-            work: 3,
-            storage: 0
-        }
-    );
-    assert_eq!(
-        one_below.denial_locus(),
-        Some(NativeJoinLocus {
-            source: NativeJoinLocusSource::TupleRow(2),
-            form: "adapter row",
-        })
-    );
-    assert_eq!(one_below.last_success_delta(), None);
-    assert_eq!((one_below.visit_limit(), one_below.storage_limit()), (7, 0));
-    assert_eq!(
-        one_below.accounted_charge(
-            NativeJoinChargeKind::Storage,
-            1,
-            NativeJoinLocus {
-                source: NativeJoinLocusSource::Package,
-                form: "adapter allocation",
-            }
-        ),
-        Err(NativeJoinDeniedCharge {
-            kind: NativeJoinChargeKind::Work,
-            amount: 5
-        })
-    );
-    assert_eq!(one_below.consumed().storage, 0);
-    assert_eq!(
-        one_below.accounted_charge(
-            NativeJoinChargeKind::Work,
-            1,
-            NativeJoinLocus {
-                source: NativeJoinLocusSource::Package,
-                form: "later selection",
-            },
-        ),
-        Err(NativeJoinDeniedCharge {
-            kind: NativeJoinChargeKind::Work,
-            amount: 5,
-        })
-    );
-    assert_eq!(one_below.visits(), 3);
-    assert_eq!(
-        one_below.denial_locus(),
-        Some(NativeJoinLocus {
-            source: NativeJoinLocusSource::TupleRow(2),
-            form: "adapter row",
-        })
-    );
-
-    let mut zero_storage = NativeJoinBudget::new(8, 0);
-    zero_storage.resume();
-    let allocation_locus = NativeJoinLocus {
-        source: NativeJoinLocusSource::TupleRow(2),
-        form: "adapter allocation",
-    };
-    let mut allocation_ran = false;
-    let allocation = zero_storage
-        .accounted_charge(NativeJoinChargeKind::Storage, 1, allocation_locus)
-        .map(|()| {
-            allocation_ran = true;
-            vec![42_u8]
-        });
-    assert_eq!(
-        allocation,
-        Err(NativeJoinDeniedCharge {
-            kind: NativeJoinChargeKind::Storage,
-            amount: 1,
-        })
-    );
-    assert!(!allocation_ran, "allocation must follow an admitted charge");
-    assert_eq!(zero_storage.consumed(), NativeJoinCharge::default());
-    assert_eq!(zero_storage.denial_locus(), Some(allocation_locus));
-    assert_eq!(
-        (zero_storage.visit_limit(), zero_storage.storage_limit()),
-        (8, 0)
-    );
+    let unlimited = NativeJoinBudget::unlimited();
+    assert_eq!(unlimited.visit_limit(), u64::MAX);
+    assert_eq!(unlimited.storage().bound(), u64::MAX);
 }
 
+fn workspace_stop(denied: &ExactTypeProjectionError, bound: u64) -> bool {
+    denied.code == ExactTypeProjectionErrorCode::Stopped
+        && denied.requested.is_none()
+        && matches!(
+            denied.stop,
+            Some(Stop::Physical(PhysicalStop::WorkspaceLimit { bound: denied_bound, .. }))
+                if denied_bound == bound
+        )
+}
+
+/// The smallest bound `admits` accepts, for a monotone `admits` that accepts
+/// some finite bound. The search starts its doubling at `hint`.
+pub(crate) fn least_admitting_bound(hint: u64, mut admits: impl FnMut(u64) -> bool) -> u64 {
+    if admits(0) {
+        return 0;
+    }
+    let (mut low, mut high) = (0_u64, hint.max(1));
+    while !admits(high) {
+        low = high;
+        high = high.checked_mul(2).expect("a finite bound admits");
+    }
+    while high - low > 1 {
+        let middle = low + (high - low) / 2;
+        if admits(middle) {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    high
+}
+
+pub(crate) fn with_storage(visit_limit: u64, storage: &StorageBudget) -> NativeJoinBudget {
+    NativeJoinBudget::new(visit_limit, storage.bound())
+        .with_execution(&filament_contract_model::exact_fixture::bounds(), storage)
+}
+
+/// Asserts the bounded-execution contract of one native join and returns its
+/// admitted result with the visits it needs.
+///
+/// At an unlimited budget the result holds live storage until dropped. The
+/// measured visit count admits the same result and one visit fewer refuses
+/// with `ExhaustedWork` at the join's locus. The smallest admitting storage
+/// bound is measured; one byte less, a zero bound, or the same bound shared
+/// with a live adapter allocation stops with `WorkspaceLimit` and leaves
+/// nothing live. Cancellation stops with nothing live.
 pub(crate) fn assert_exact_join(
     locus: &CheckedNodeId,
     work_locus: &CheckedNodeId,
     mut run: impl FnMut(
         &mut NativeJoinBudget,
     ) -> Result<SelectedExactIdentities, ExactTypeProjectionError>,
-) -> (SelectedExactIdentities, NativeJoinCharge) {
-    let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
+) -> (SelectedExactIdentities, u64) {
+    let mut ample = NativeJoinBudget::unlimited();
     let expected = run(&mut ample).expect("admitted native join succeeds");
-    let required = ample.consumed();
-    assert!(required.work > 0, "join must charge work");
-    assert!(required.storage > 0, "join must charge storage");
-    assert_eq!(ample.last_success_delta(), Some(required));
+    let needed = ample.visits();
+    assert!(needed > 0, "join must visit its rows");
     assert_eq!(ample.visit_denial(), None);
+    assert!(
+        ample.storage().live() > 0,
+        "the retained result holds storage"
+    );
 
-    for kind in [NativeJoinChargeKind::Work, NativeJoinChargeKind::Storage] {
-        let (work, storage) = match kind {
-            NativeJoinChargeKind::Work => (required.work, u64::MAX),
-            NativeJoinChargeKind::Storage => (u64::MAX, required.storage),
-        };
-        let mut exact = NativeJoinBudget::new(work, storage);
-        assert_eq!(run(&mut exact), Ok(expected.clone()));
-        assert_eq!(exact.consumed(), required);
-        assert_eq!(exact.last_success_delta(), Some(required));
-        assert_eq!(exact.visit_denial(), None);
+    let mut exact = NativeJoinBudget::new(needed, u64::MAX);
+    let admitted = run(&mut exact);
+    assert_eq!(admitted, Ok(expected.clone()));
+    assert_eq!(exact.visits(), needed);
+    assert_eq!(exact.visit_denial(), None);
+    drop(admitted);
+    assert_eq!(exact.storage().live(), 0, "dropping the result releases it");
 
-        let (work, storage) = match kind {
-            NativeJoinChargeKind::Work => (required.work - 1, u64::MAX),
-            NativeJoinChargeKind::Storage => (u64::MAX, required.storage - 1),
-        };
-        let mut short = NativeJoinBudget::new(work, storage);
-        let denied = run(&mut short).expect_err("one below exact allowance refuses");
-        assert_eq!(
-            denied.code,
-            match kind {
-                NativeJoinChargeKind::Work => ExactTypeProjectionErrorCode::ExhaustedWork,
-                NativeJoinChargeKind::Storage => ExactTypeProjectionErrorCode::ExhaustedStorage,
-            }
-        );
-        if kind == NativeJoinChargeKind::Work {
-            assert!(
-                denied.requested.is_some(),
-                "ample storage admits first locus"
-            );
-        }
-        if denied.requested.is_some() {
-            assert_eq!(denied.requested.as_deref(), Some(locus));
-            assert_eq!(
-                denied.at.as_deref(),
-                Some(match kind {
-                    NativeJoinChargeKind::Work => work_locus,
-                    NativeJoinChargeKind::Storage => locus,
-                })
-            );
-            assert!(denied.form.is_some());
-        } else {
-            assert_eq!(denied.at, None);
-            assert_eq!(denied.form, None);
-        }
-        let attempted = short.visit_denial().expect("first unpaid charge recorded");
-        assert_eq!(attempted.kind, kind);
-        assert!(attempted.amount > 0);
-        assert_eq!(denied.denied, Some(attempted));
-        assert_eq!(short.last_success_delta(), None);
-        match kind {
-            NativeJoinChargeKind::Work => {
-                assert!(short.visits() <= work);
-            }
-            NativeJoinChargeKind::Storage => {
-                assert!(short.consumed().storage <= storage);
-                assert!(short.visits() <= required.work);
-            }
-        }
+    let mut short = NativeJoinBudget::new(needed - 1, u64::MAX);
+    let denied = run(&mut short).expect_err("one visit below the need refuses");
+    assert_eq!(denied.code, ExactTypeProjectionErrorCode::ExhaustedWork);
+    assert!(denied.requested.is_some(), "ample storage admits the locus");
+    assert_eq!(denied.requested.as_deref(), Some(locus));
+    assert_eq!(denied.at.as_deref(), Some(work_locus));
+    assert!(denied.form.is_some());
+    assert!(short.visit_denial().is_some());
+    assert!(short.visits() <= short.visit_limit());
+    drop(denied);
+    assert_eq!(
+        short.storage().live(),
+        0,
+        "a refusal publishes no partial result"
+    );
+
+    let storage_needed = least_admitting_bound(ample.storage().live(), |bound| {
+        let storage = StorageBudget::new(StorageClass::Workspace, bound);
+        run(&mut with_storage(u64::MAX, &storage)).is_ok()
+    });
+    assert!(storage_needed > 0);
+    for bound in [0, storage_needed - 1] {
+        let storage = StorageBudget::new(StorageClass::Workspace, bound);
+        let denied = run(&mut with_storage(u64::MAX, &storage))
+            .expect_err("a storage bound below the need stops");
+        assert!(workspace_stop(&denied, bound), "{denied:?}");
+        drop(denied);
+        assert_eq!(storage.live(), 0);
     }
 
-    let mut zero_storage = NativeJoinBudget::new(u64::MAX, 0);
-    let denied = run(&mut zero_storage).expect_err("zero storage refuses");
-    assert_eq!(denied.code, ExactTypeProjectionErrorCode::ExhaustedStorage);
-    assert_eq!(denied.requested, None);
-    assert_eq!(denied.at, None);
-    assert_eq!(denied.form, None);
-    assert_eq!(zero_storage.consumed().storage, 0);
-    assert_eq!(denied.denied, zero_storage.visit_denial());
-    (expected, required)
-}
+    // A still-live adapter allocation consumes the same owner's room; dropping
+    // it restores the room without resetting the join's visit count.
+    let storage = StorageBudget::new(StorageClass::Workspace, storage_needed);
+    let mut shared = with_storage(u64::MAX, &storage);
+    let adapter = storage.reserve(1).expect("adapter room");
+    let denied = run(&mut shared).expect_err("the adapter lease leaves too little room");
+    assert!(workspace_stop(&denied, storage_needed), "{denied:?}");
+    drop(denied);
+    assert_eq!(storage.live(), 1);
+    let visits_before = shared.visits();
+    drop(adapter);
+    let admitted = run(&mut shared).expect("the restored room admits the join");
+    assert_eq!(admitted, expected);
+    assert!(shared.visits() >= visits_before);
+    drop(admitted);
+    assert_eq!(storage.live(), 0);
 
-/// Each external locus source is admitted at the exact cumulative allowance and, one
-/// unit below, is reported unchanged as the first unpaid locus without consuming.
-#[trace("TC-471", "FR-358-AC-10")]
-#[test]
-fn external_loci_report_their_exact_source_at_the_allowance_edge() {
-    let sources = [
-        NativeJoinLocusSource::AdapterRow(4),
-        NativeJoinLocusSource::AuthorityRow,
-        NativeJoinLocusSource::PreparationSelection(7),
-        NativeJoinLocusSource::PreparationOutput(9),
-        NativeJoinLocusSource::MonitorAuthority,
-    ];
-    for source in sources {
-        let locus = NativeJoinLocus {
-            source,
-            form: "external form",
-        };
-        let mut exact = NativeJoinBudget::new(2 + 5, 0);
-        exact.resume();
-        assert_eq!(
-            exact.accounted_charge(NativeJoinChargeKind::Work, 2, locus),
-            Ok(())
-        );
-        assert_eq!(
-            exact.accounted_charge(NativeJoinChargeKind::Work, 5, locus),
-            Ok(())
-        );
-        assert_eq!(
-            exact.consumed(),
-            NativeJoinCharge {
-                work: 7,
-                storage: 0
-            }
-        );
-        assert_eq!(exact.denial_locus(), None);
+    let mut cancelled = NativeJoinBudget::unlimited();
+    cancelled.bounds().cancel().cancel(CancelCause::Deadline);
+    let denied = run(&mut cancelled).expect_err("a cancelled caller stops");
+    assert_eq!(denied.code, ExactTypeProjectionErrorCode::Stopped);
+    assert_eq!(
+        denied.stop,
+        Some(Stop::Cancelled {
+            cause: CancelCause::Deadline
+        })
+    );
+    drop(denied);
+    assert_eq!(cancelled.storage().live(), 0);
 
-        let mut short = NativeJoinBudget::new(2 + 5 - 1, 0);
-        short.resume();
-        assert_eq!(
-            short.accounted_charge(NativeJoinChargeKind::Work, 2, locus),
-            Ok(())
-        );
-        let denied = NativeJoinDeniedCharge {
-            kind: NativeJoinChargeKind::Work,
-            amount: 5,
-        };
-        assert_eq!(
-            short.accounted_charge(NativeJoinChargeKind::Work, 5, locus),
-            Err(denied)
-        );
-        assert_eq!(
-            short.consumed(),
-            NativeJoinCharge {
-                work: 2,
-                storage: 0
-            }
-        );
-        assert_eq!(short.visit_denial(), Some(denied));
-        assert_eq!(short.denial_locus(), Some(locus));
-    }
+    (expected, needed)
 }

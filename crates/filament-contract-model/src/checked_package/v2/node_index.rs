@@ -1856,21 +1856,18 @@ mod tests {
 
     #[trace("TC-472", "FR-038-AC-501", "FR-038-AC-510", "FR-038-AC-511")]
     #[test]
-    fn located_faults_pay_exact_pointer_record_and_location_before_allocating() {
+    fn located_faults_reserve_pointer_record_and_location_before_allocating() {
         use super::super::super::common::ValidationFailure;
-        use super::super::CheckedPackagePendingOutcome;
+        use super::super::{smallest_allowance, workspace_limited};
         let document = pointer_document();
         let mut pending = vec![document.root()];
         while let Some(value) = pending.pop() {
             let run = |limit| {
                 let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-                let mut result = None;
-                let actual = allocation_counter::measure(|| {
-                    result = Some(malformed_at(&document, value, &mut budget));
-                });
-                (result.unwrap(), actual.bytes_total, budget)
+                let result = malformed_at(&document, value, &mut budget);
+                (result, budget)
             };
-            let (result, actual, mut budget) = run(u64::MAX);
+            let (result, budget) = run(u64::MAX);
             let ValidationFailure::Refused(refusal) = &result else {
                 panic!("located fault")
             };
@@ -1880,21 +1877,14 @@ mod tests {
             );
             assert_eq!(refusal.cause, None);
             assert_eq!(refusal.locus, None);
-            let required = budget.read_storage_consumed();
-            assert_eq!(actual, required);
-            assert_eq!(
-                budget.take_paid(),
-                Some(CheckedPackagePendingOutcome::Refused(
-                    super::CheckedPackageRefusalCode::MalformedWire
-                ))
-            );
-            assert_eq!(run(required).0, result);
-            for limit in [0, required - 1] {
-                let (result, actual, budget) = run(limit);
-                assert!(matches!(result, ValidationFailure::Budget(_)));
-                assert_eq!(actual, 0, "no part of a denied diagnostic is allocated");
-                assert_eq!(budget.read_storage_consumed(), 0);
-                assert_eq!(budget.first_unpaid_read_storage(), Some(required as u128));
+            assert!(budget.read_allocation_mark() > 0);
+            let needed = smallest_allowance(|limit| run(limit).0 == result);
+            assert_eq!(needed, budget.read_allocation_mark());
+            assert_eq!(run(needed).0, result);
+            for limit in [0, needed - 1] {
+                let (result, budget) = run(limit);
+                assert!(workspace_limited(&result));
+                assert_eq!(budget.read_allocation_mark(), 0);
                 assert_eq!(
                     budget.denial_locus(),
                     Some(NativeJoinLocus {
@@ -1911,11 +1901,10 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "test-support")]
     #[trace("TC-472", "FR-038-AC-496", "FR-038-AC-501")]
     #[test]
-    fn located_fault_replays_keep_all_prior_caller_counters_and_first_denial() {
-        use super::super::native_join_budget::NativeJoinChargeKind;
+    fn located_fault_replays_keep_the_caller_visits_and_the_first_stop() {
+        use super::super::workspace_limited;
         let document = pointer_document();
         let Node::Object(mut root) = document.root().node() else {
             panic!("object fixture")
@@ -1927,60 +1916,31 @@ mod tests {
         let target = items.next().unwrap();
         let mut measured = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let _ = malformed_at(&document, target, &mut measured);
-        let required = measured.read_storage_consumed();
-        let mut caller = NativeJoinBudget::new(100, 7 + 2 * required);
-        let before = caller.begin();
+        let required = measured.read_allocation_mark();
+        assert!(required > 0);
+        let mut caller = NativeJoinBudget::new(100, 2 * required);
         assert!(caller.visit(3));
-        assert!(caller.charge(NativeJoinChargeKind::Storage, 2));
-        super::read_charge::charge(&mut caller, super::site(9), 7).unwrap();
-        caller.finish_read(before, 0);
-        let original_work_storage = caller.consumed();
-        let original_delta = caller.last_success_delta();
-        let original_read_delta = caller.last_success_read_storage_delta();
-        let mut replay = caller.read_proof_snapshot();
         for step in 1..=2 {
-            let mut result = None;
-            let actual = allocation_counter::measure(|| {
-                result = Some(malformed_at(&document, target, &mut caller));
-            });
-            let other = malformed_at(&document, target, &mut replay);
-            assert_eq!(result.unwrap(), other);
-            assert_eq!(
-                caller, replay,
-                "every captured budget field replays equally"
-            );
-            assert_eq!(actual.bytes_total, required);
-            assert_eq!(caller.read_storage_consumed(), 7 + step * required);
-            assert_eq!(caller.consumed(), original_work_storage);
-            assert_eq!(caller.last_success_delta(), original_delta);
-            assert_eq!(
-                caller.last_success_read_storage_delta(),
-                original_read_delta
-            );
-            assert_eq!(caller.first_unpaid_read_storage(), None);
-            assert_eq!(caller.take_paid(), replay.take_paid());
+            let result = malformed_at(&document, target, &mut caller);
+            assert!(matches!(result, super::ValidationFailure::Refused(_)));
+            assert_eq!(caller.visits(), 3, "a diagnostic adds no visits");
+            assert_eq!(caller.read_allocation_mark(), step * required);
+            assert_eq!(caller.read_stop(), None);
         }
-        let mut result = None;
-        let actual = allocation_counter::measure(|| {
-            result = Some(malformed_at(&document, target, &mut caller));
-        });
-        assert!(matches!(
-            result.unwrap(),
-            super::ValidationFailure::Budget(_)
-        ));
-        assert_eq!(actual.bytes_total, 0);
-        assert_eq!(caller.first_unpaid_read_storage(), Some(required as u128));
-        let denied = caller.read_proof_snapshot();
-        let _ = malformed_at(&document, target, &mut caller);
-        assert_eq!(
-            caller, denied,
-            "retry cannot replace the first unpaid charge or clear counters"
-        );
+        let denied = malformed_at(&document, target, &mut caller);
+        assert!(workspace_limited(&denied));
+        assert_eq!(caller.visits(), 3);
+        let first = caller.read_stop().cloned();
+        assert!(first.is_some());
+        let retry = malformed_at(&document, target, &mut caller);
+        assert_eq!(retry, denied, "a retry keeps the first stop");
+        assert_eq!(caller.read_stop().cloned(), first);
+        assert_eq!(caller.visits(), 3);
     }
 
     #[trace("TC-472", "FR-038-AC-501", "FR-038-AC-511")]
     #[test]
-    fn key_range_and_cycle_faults_keep_the_first_operand_and_pay_their_diagnostic() {
+    fn key_range_and_cycle_faults_keep_the_first_operand_and_reserve_their_diagnostic() {
         use super::super::stage_storage::Path;
         for paths in [
             vec![vec![CheckedNodePathSegment::Index(1)]],
@@ -1999,31 +1959,28 @@ mod tests {
                 .collect();
             let run = |limit| {
                 let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-                let mut result = None;
-                let actual = allocation_counter::measure(|| {
-                    result = Some(super::rebuild_keys_with_failure(
-                        ids.len(),
-                        |position| &ids[position],
-                        |position, slot, budget| {
-                            super::malformed_path(
-                                budget,
-                                position,
-                                Path::root()
-                                    .key("semantic_graph")
-                                    .key("nodes")
-                                    .index(position)
-                                    .key("node_id")
-                                    .key("path")
-                                    .index(slot)
-                                    .key("operand"),
-                            )
-                        },
-                        &mut budget,
-                    ));
-                });
-                (result.unwrap(), actual.bytes_total, budget)
+                let result = super::rebuild_keys_with_failure(
+                    ids.len(),
+                    |position| &ids[position],
+                    |position, slot, budget| {
+                        super::malformed_path(
+                            budget,
+                            position,
+                            Path::root()
+                                .key("semantic_graph")
+                                .key("nodes")
+                                .index(position)
+                                .key("node_id")
+                                .key("path")
+                                .index(slot)
+                                .key("operand"),
+                        )
+                    },
+                    &mut budget,
+                );
+                (result, budget)
             };
-            let (result, actual, budget) = run(u64::MAX);
+            let (result, _) = run(u64::MAX);
             let Err(super::ValidationFailure::Refused(refusal)) = &result else {
                 panic!("bad operand")
             };
@@ -2035,12 +1992,15 @@ mod tests {
                 refusal.loci[0].path.as_ref().unwrap().as_str(),
                 "/semantic_graph/nodes/0/node_id/path/0/operand"
             );
-            assert_eq!(actual, budget.read_storage_consumed());
-            assert_eq!(run(actual).0, result);
-            let (result, actual, budget) = run(actual - 1);
-            assert!(matches!(result, Err(super::ValidationFailure::Budget(_))));
-            assert_eq!(actual, budget.read_storage_consumed());
-            assert_eq!(budget.denial_locus().unwrap().form, "diagnostic");
+            let needed = super::super::smallest_allowance(|limit| run(limit).0 == result);
+            assert!(needed > 0);
+            assert_eq!(run(needed).0, result);
+            let (result, budget) = run(needed - 1);
+            assert!(matches!(
+                result,
+                Err(ref failure) if super::super::workspace_limited(failure)
+            ));
+            assert!(budget.denial_locus().is_some());
         }
     }
 
@@ -2098,7 +2058,7 @@ mod imported_body_storage_tests {
     use ix_trace_rs::trace;
     #[test]
     #[trace("TC-472", "FR-038-AC-511")]
-    fn imported_document_comparison_prepays_operand_and_scratch_storage() {
+    fn imported_document_comparison_reserves_operand_and_scratch_storage() {
         let body = serde_json::json!({"term":"aggregate","members":[{"term":"reference","target":{"package":"p","path":[{"operand":0}],"ordinal":0}}]});
         let left = CheckedJson::from_value(&body).expect("document");
         let right = CheckedJson::from_value(&body).expect("document");
@@ -2122,11 +2082,10 @@ mod imported_body_storage_tests {
         assert!(!Arc::ptr_eq(&left_keys[0], &right_keys[0]));
         let run = |limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut result = None;
-            let allocated = allocation_counter::measure(|| {
+            let result = {
                 let mut meter = WorkMeter::over(&mut budget);
                 meter.at_node(0, "import_body");
-                result = Some(equivalent_values(
+                equivalent_values(
                     TermNode::of(&left),
                     TermNode::of(&right),
                     &left_keys,
@@ -2134,22 +2093,24 @@ mod imported_body_storage_tests {
                     &[crate::CheckedOperandEntry::Node(0)],
                     &[crate::CheckedOperandEntry::Node(0)],
                     &mut meter,
-                ));
-            });
-            (result.expect("comparison"), budget, allocated.bytes_total)
+                )
+            };
+            (result, budget)
         };
-        let (result, budget, allocated) = run(u64::MAX);
+        let (result, _) = run(u64::MAX);
         assert_eq!(result.ok(), Some(true));
-        assert_eq!(allocated, budget.read_storage_consumed());
-        let exact = budget.read_storage_consumed();
-        let (result, budget, allocated) = run(exact);
+        let needed = crate::checked_package::v2::smallest_allowance(|limit| run(limit).0.is_ok());
+        assert!(needed > 0);
+        let (result, _) = run(needed);
         assert_eq!(result.ok(), Some(true));
-        assert_eq!(allocated, exact);
-        assert_eq!(budget.read_storage_consumed(), exact);
-        let (result, budget, allocated) = run(exact - 1);
-        assert!(result.is_err());
-        assert!(budget.first_unpaid_read_storage().is_some());
-        assert_eq!(allocated, budget.read_storage_consumed());
+        let (result, budget) = run(needed - 1);
+        assert!(matches!(
+            result,
+            Err(ref failure) if crate::checked_package::v2::workspace_limited(failure)
+        ));
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0);
     }
 }
 

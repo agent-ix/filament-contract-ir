@@ -1129,10 +1129,11 @@ mod count_tests {
     #[trace("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     #[test]
     fn interval_admission_native_denials_keep_nonzero_source_row_and_path_sites() {
+        use super::super::CheckedPackageLimit;
         use super::super::{
-            NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
-            PackageReadResource, PackageReadStage,
+            NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
         };
+        use filament_exact::{PhysicalStop, Stop};
         for (at, stage, index, form) in [
             (
                 Locus::Source(7),
@@ -1160,92 +1161,124 @@ mod count_tests {
                 "checked_term_data",
             ),
         ] {
+            let site = NativeJoinLocus {
+                source: NativeJoinLocusSource::PackageRead(stage, index),
+                form,
+            };
             for storage in [false, true] {
                 for short in [false, true] {
-                    let mut budget = NativeJoinBudget::new(
-                        if storage {
-                            u64::MAX
-                        } else {
-                            14 - u64::from(short)
-                        },
-                        0,
-                    )
-                    .with_read_storage_limit(if storage {
-                        71 - u64::from(short)
+                    // A caller prefix of 11 visits and 7 live bytes, then one
+                    // step of 3 visits or 64 bytes at `at`.
+                    let mut budget = if storage {
+                        NativeJoinBudget::new(u64::MAX, 71 - u64::from(short))
                     } else {
-                        u64::MAX
-                    });
-                    budget
-                        .accounted_charge(
-                            NativeJoinChargeKind::Work,
-                            11,
-                            NativeJoinLocus {
-                                source: NativeJoinLocusSource::Package,
-                                form: "caller prefix",
-                            },
-                        )
-                        .unwrap();
+                        NativeJoinBudget::new(14 - u64::from(short), 1 << 20)
+                    };
+                    assert!(budget.visit(11));
                     assert!(budget.reserve_read(7));
+                    let owner = budget.storage().clone();
                     let result = {
                         let mut meter = WorkMeter::over(&mut budget);
                         let mut admission = Admission { meter: &mut meter };
                         if storage {
                             admission.storage(at, 64)
                         } else {
-                            admission.work(at, 3)
+                            admission.visit(at, 3)
                         }
                     };
-                    if short {
-                        let ValidationFailure::Budget(stop) = result.unwrap_err() else {
-                            panic!("original native budget denial")
+                    if short && storage {
+                        let Err(ValidationFailure::Stopped(Stop::Physical(
+                            PhysicalStop::WorkspaceLimit { bound, .. },
+                        ))) = result
+                        else {
+                            panic!("a storage bound below the need is a typed workspace stop")
                         };
-                        assert_eq!(
-                            stop.resource,
-                            if storage {
-                                PackageReadResource::ReadStorage
-                            } else {
-                                PackageReadResource::Work
-                            }
-                        );
-                        assert_eq!(stop.amount, if storage { 64 } else { 3 });
-                        assert_eq!(
-                            budget.denial_locus(),
-                            Some(NativeJoinLocus {
-                                source: NativeJoinLocusSource::PackageRead(stage, index),
-                                form
-                            })
-                        );
-                        if storage {
-                            assert_eq!(budget.first_unpaid_read_storage(), Some(64));
-                        } else {
-                            assert_eq!(budget.visits(), 11);
-                        }
-                        assert!(budget.read_storage_consumed() >= 7);
+                        assert_eq!(bound, 70);
+                        assert_eq!(budget.denial_locus(), Some(site));
+                        assert_eq!(owner.live(), 7, "the denied reservation adds nothing");
+                    } else if short {
+                        let Err(ValidationFailure::Incomplete(incomplete)) = result else {
+                            panic!("a visit limit below the need is the work limit")
+                        };
+                        assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
+                        assert_eq!(incomplete.limit, 13);
+                        assert!(incomplete.path.is_some());
+                        assert_eq!(budget.denial_locus(), Some(site));
+                        assert_eq!(budget.visits(), 11);
+                        assert_eq!(owner.live(), 7);
                     } else {
                         result.unwrap();
                         assert_eq!(budget.visits(), if storage { 11 } else { 14 });
-                        assert_eq!(budget.read_storage_consumed(), if storage { 71 } else { 7 });
+                        assert_eq!(owner.live(), if storage { 71 } else { 7 });
                         assert_eq!(budget.denial_locus(), None);
                     }
-                    assert_eq!(budget.consumed().storage, 0);
+                    assert!(budget.visits() <= budget.visit_limit());
+                    drop(budget);
+                    assert_eq!(owner.live(), 0, "dropping the read returns its storage");
                 }
             }
         }
     }
 
+    #[trace("FR-038-AC-678", "FSpec-FR-322-AC-666")]
+    #[test]
+    fn interval_admission_stops_on_cancellation_at_every_site() {
+        use super::super::NativeJoinBudget;
+        use filament_exact::{CancelCause, Stop};
+        for at in [
+            Locus::Source(7),
+            Locus::Row(9),
+            Locus::Path(9),
+            Locus::Node(5),
+            Locus::Root,
+        ] {
+            for storage in [false, true] {
+                let mut budget = NativeJoinBudget::new(u64::MAX, 1 << 20);
+                let owner = budget.storage().clone();
+                budget.bounds().cancel().cancel(CancelCause::Deadline);
+                let result = {
+                    let mut meter = WorkMeter::over(&mut budget);
+                    let mut admission = Admission { meter: &mut meter };
+                    if storage {
+                        admission.storage(at, 64)
+                    } else {
+                        admission.visit(at, 3)
+                    }
+                };
+                assert!(
+                    matches!(
+                        result,
+                        Err(ValidationFailure::Stopped(Stop::Cancelled {
+                            cause: CancelCause::Deadline
+                        }))
+                    ),
+                    "{at:?} storage={storage}"
+                );
+                assert_eq!(budget.visits(), 0);
+                assert_eq!(owner.live(), 0);
+            }
+        }
+    }
+
+    /// Records the visits, reservations and live storage of a walk and refuses
+    /// the step that would pass its visit limit or its live-storage bound.
     struct Paid {
-        work: u128,
-        storage: u128,
-        work_limit: u128,
+        visits: u128,
+        reserved: u128,
+        live: u128,
+        peak: u128,
+        visit_limit: u128,
         storage_limit: u128,
         denied: bool,
     }
     impl Paid {
         fn unlimited() -> Self {
             Self {
-                work: 0,
-                storage: 0,
-                work_limit: u128::MAX,
+                visits: 0,
+                reserved: 0,
+                live: 0,
+                peak: 0,
+                visit_limit: u128::MAX,
                 storage_limit: u128::MAX,
                 denied: false,
             }
@@ -1253,21 +1286,29 @@ mod count_tests {
     }
     impl Charge for Paid {
         type Error = &'static Original;
-        fn work(&mut self, _: Locus, amount: u64) -> Result<(), Self::Error> {
-            if self.denied || u128::from(amount) > self.work_limit - self.work {
+        fn visit(&mut self, _: Locus, visits: u64) -> Result<(), Self::Error> {
+            if self.denied || u128::from(visits) > self.visit_limit - self.visits {
                 self.denied = true;
                 return Err(&ORIGINAL);
             }
-            self.work += u128::from(amount);
+            self.visits += u128::from(visits);
             Ok(())
         }
         fn storage(&mut self, _: Locus, bytes: usize) -> Result<(), Self::Error> {
-            if self.denied || bytes as u128 > self.storage_limit - self.storage {
+            if self.denied || bytes as u128 > self.storage_limit - self.live {
                 self.denied = true;
                 return Err(&ORIGINAL);
             }
-            self.storage += bytes as u128;
+            self.reserved += bytes as u128;
+            self.live += bytes as u128;
+            self.peak = self.peak.max(self.live);
             Ok(())
+        }
+        fn release(&mut self, bytes: usize) {
+            self.live = self.live.saturating_sub(bytes as u128);
+        }
+        fn unavailable(&mut self, _: usize) -> Self::Error {
+            &ORIGINAL
         }
     }
 
@@ -1334,8 +1375,8 @@ mod count_tests {
             "unknown IDs stay metadata until the original validation point"
         );
         let mut exact = Paid {
-            work_limit: measured.work,
-            storage_limit: measured.storage,
+            visit_limit: measured.visits,
+            storage_limit: measured.peak,
             ..Paid::unlimited()
         };
         assert_eq!(
@@ -1344,37 +1385,37 @@ mod count_tests {
         );
         for storage in [false, true] {
             let mut short = Paid {
-                work_limit: if storage {
-                    measured.work
+                visit_limit: if storage {
+                    measured.visits
                 } else {
-                    measured.work - 1
+                    measured.visits - 1
                 },
                 storage_limit: if storage {
-                    measured.storage - 1
+                    measured.peak - 1
                 } else {
-                    measured.storage
+                    measured.peak
                 },
                 ..Paid::unlimited()
             };
             let error = expected_ordinals(&rows, &resolved, &mut short).unwrap_err();
             assert!(std::ptr::eq(error, &ORIGINAL));
-            let paid = (short.work, short.storage);
-            assert!(short.work <= short.work_limit && short.storage <= short.storage_limit);
+            let paid = (short.visits, short.reserved);
+            assert!(short.visits <= short.visit_limit && short.live <= short.storage_limit);
             assert!(std::ptr::eq(
                 expected_ordinals(&rows, &resolved, &mut short).unwrap_err(),
                 &ORIGINAL
             ));
             assert_eq!(
-                (short.work, short.storage),
+                (short.visits, short.reserved),
                 paid,
-                "a failed setup never refunds or resets payment"
+                "a failed setup admits nothing further"
             );
         }
     }
 
     #[trace("FR-038-AC-657", "FR-038-AC-659", "FR-038-AC-663")]
     #[test]
-    fn count_setup_pays_real_scalar_vector_requests_without_opaque_map_layout_fees() {
+    fn count_setup_reserves_real_scalar_vector_requests_without_opaque_map_layout_fees() {
         let rows: Vec<_> = (0..17)
             .map(|visit| row(0, Slot::Formula, 0, visit))
             .collect();
@@ -1391,9 +1432,9 @@ mod count_tests {
             result = Some(expected_ordinals(&rows, &resolved, &mut cost).unwrap());
         });
         assert_eq!(result.unwrap(), (0..17).collect::<Vec<_>>());
-        assert_eq!(cost.storage, allocated.bytes_total as u128);
+        assert_eq!(cost.reserved, allocated.bytes_total as u128);
         assert_eq!(
-            cost.storage,
+            cost.reserved,
             (rows.len() * (2 * std::mem::size_of::<usize>() + std::mem::size_of::<u64>())) as u128,
             "two original scalar sort buffers and one row-aligned ordinal buffer"
         );
@@ -1401,7 +1442,7 @@ mod count_tests {
 
     #[trace("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     #[test]
-    fn every_count_work_cut_charges_only_storage_actually_requested() {
+    fn every_count_visit_cut_reserves_only_storage_actually_requested() {
         let rows = [row(0, Slot::Formula, 0, 0), row(0, Slot::Formula, 0, 1)];
         let resolved = [ResolvedRow {
             owner: Some(0),
@@ -1409,11 +1450,12 @@ mod count_tests {
         }; 2];
         let mut measured = Paid::unlimited();
         expected_ordinals(&rows, &resolved, &mut measured).unwrap();
-        for allowance in 0..=measured.work {
+        for allowance in 0..=measured.visits {
             let mut paid = Paid {
-                work_limit: allowance + 11,
-                work: 11,
-                storage: 7,
+                visit_limit: allowance + 11,
+                visits: 11,
+                reserved: 7,
+                live: 7,
                 ..Paid::unlimited()
             };
             let mut result = None;
@@ -1421,17 +1463,17 @@ mod count_tests {
                 result = Some(expected_ordinals(&rows, &resolved, &mut paid));
             });
             assert_eq!(
-                paid.storage - 7,
+                paid.reserved - 7,
                 allocated.bytes_total as u128,
-                "work allowance {allowance}"
+                "visit allowance {allowance}"
             );
-            assert_eq!(result.unwrap().is_ok(), allowance == measured.work);
+            assert_eq!(result.unwrap().is_ok(), allowance == measured.visits);
         }
     }
 
     #[trace("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     #[test]
-    fn every_wide_path_cut_charges_only_storage_actually_requested() {
+    fn every_wide_path_cut_reserves_only_storage_actually_requested() {
         let location = CheckedUseLocation {
             up: 0,
             down: vec![
@@ -1444,15 +1486,16 @@ mod count_tests {
         delta(&mut Vec::new(), &location, 0, &mut measured).unwrap();
         for storage in [false, true] {
             let maximum = if storage {
-                measured.storage
+                measured.peak
             } else {
-                measured.work
+                measured.visits
             };
             for allowance in 0..=maximum {
                 let mut paid = Paid {
-                    work: 11,
-                    storage: 7,
-                    work_limit: if storage { u128::MAX } else { allowance + 11 },
+                    visits: 11,
+                    reserved: 7,
+                    live: 7,
+                    visit_limit: if storage { u128::MAX } else { allowance + 11 },
                     storage_limit: if storage { allowance + 7 } else { u128::MAX },
                     ..Paid::unlimited()
                 };
@@ -1462,7 +1505,7 @@ mod count_tests {
                     result = Some(delta(&mut path, &location, 0, &mut paid));
                 });
                 assert_eq!(
-                    paid.storage - 7,
+                    paid.reserved - 7,
                     allocated.bytes_total as u128,
                     "storage={storage} allowance={allowance}"
                 );
@@ -1473,7 +1516,7 @@ mod count_tests {
 
     #[trace("FR-038-AC-659", "FR-358-AC-12")]
     #[test]
-    fn delta_growth_pays_full_original_blocks_and_stops_before_unpaid_reallocation() {
+    fn delta_growth_reserves_full_blocks_and_stops_before_an_unreserved_reallocation() {
         let first = CheckedUseLocation {
             up: 0,
             down: (1..=4).map(CheckedKeyOrdinal::Safe).collect(),
@@ -1493,8 +1536,17 @@ mod count_tests {
             (1..=9).map(CheckedKeyOrdinal::Safe).collect::<Vec<_>>()
         );
         let full_blocks = ((4 + 9) * std::mem::size_of::<CheckedKeyOrdinal>()) as u128;
-        assert_eq!(paid.storage, full_blocks);
-        assert_eq!(paid.storage, allocated.bytes_total as u128);
+        assert_eq!(paid.reserved, full_blocks);
+        assert_eq!(paid.reserved, allocated.bytes_total as u128);
+        assert_eq!(
+            paid.live,
+            (9 * std::mem::size_of::<CheckedKeyOrdinal>()) as u128,
+            "the former block's reservation is returned after the move"
+        );
+        assert_eq!(
+            paid.peak, full_blocks,
+            "both blocks are live during the move"
+        );
         let mut short = Paid {
             storage_limit: full_blocks - 1,
             ..Paid::unlimited()
@@ -1505,10 +1557,10 @@ mod count_tests {
         assert!(std::ptr::eq(error, &ORIGINAL));
         assert_eq!(
             prefix, first.down,
-            "denied growth cannot publish the unpaid suffix"
+            "denied growth cannot publish the unreserved suffix"
         );
         assert_eq!(
-            short.storage,
+            short.live,
             (4 * std::mem::size_of::<CheckedKeyOrdinal>()) as u128
         );
     }

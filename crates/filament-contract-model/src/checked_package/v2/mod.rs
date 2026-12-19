@@ -2090,6 +2090,40 @@ mod work_probe {
     }
 }
 
+/// The smallest live-storage allowance under which `succeeds` holds, assuming
+/// it holds for every larger allowance.
+#[cfg(test)]
+fn smallest_allowance(succeeds: impl Fn(u64) -> bool) -> u64 {
+    if succeeds(0) {
+        return 0;
+    }
+    let mut high = 1_u64;
+    while !succeeds(high) {
+        high = high.checked_mul(2).expect("the run fits some allowance");
+    }
+    let mut low = high / 2;
+    while high - low > 1 {
+        let middle = low + (high - low) / 2;
+        if succeeds(middle) {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    high
+}
+
+/// Whether `failure` is the typed stop at the live storage bound.
+#[cfg(test)]
+fn workspace_limited(failure: &ValidationFailure) -> bool {
+    matches!(
+        failure,
+        ValidationFailure::Stopped(filament_exact::Stop::Physical(
+            filament_exact::PhysicalStop::WorkspaceLimit { .. }
+        ))
+    )
+}
+
 fn refuse(code: CheckedPackageRefusalCode, path: JsonPointer) -> ValidationFailure {
     ValidationFailure::refused(code, path)
 }
@@ -6405,7 +6439,8 @@ mod tests {
         validate_recursion_group_paths, validate_value_body, BodyGrammar,
         CheckedDependencySelection, CheckedNodeKind, CheckedPackageRefusalCode,
         CheckedSemanticNodeV2, CorrespondenceForm, EdgeSite, ExpressionForm, ReferenceMember,
-        ReferenceSite, StateForm, Step, Trail, ValidationFailure, WorkMeter,
+        ReferenceSite, smallest_allowance, StateForm, Step, Trail, ValidationFailure, WorkMeter,
+        workspace_limited,
         DEPENDENCY_SELECTION_MEMBERS,
     };
     use ix_trace_rs::trace;
@@ -6755,7 +6790,7 @@ mod tests {
 
     #[trace("TC-472", "FR-038-AC-511")]
     #[test]
-    fn recursion_group_join_prepays_its_table_and_refusal() {
+    fn recursion_group_join_reserves_its_table_and_refusal() {
         let mut declared = recursion_test_node('a', Some("group"));
         declared.declaration = Some(super::CheckedDeclaration {
             qualified_name: vec!["group".into()],
@@ -6768,38 +6803,31 @@ mod tests {
                 nodes[1].node_id.path = vec![super::CheckedNodePathSegment::Name("other".into())];
             }
             let run = |limit| {
-                let mut budget =
-                    super::NativeJoinBudget::new(u64::MAX, limit);
-                let mut result = None;
-                let measured = allocation_counter::measure(|| {
+                let mut budget = super::NativeJoinBudget::new(u64::MAX, limit);
+                let result = {
                     let mut meter = super::WorkMeter::over(&mut budget);
-                    result = Some(validate_recursion_group_paths(&nodes, &mut meter));
-                });
-                (
-                    result.expect("ran"),
-                    measured.bytes_total,
-                    budget.read_storage_consumed(),
-                )
+                    validate_recursion_group_paths(&nodes, &mut meter)
+                };
+                let storage = budget.storage().clone();
+                drop(budget);
+                assert_eq!(storage.live(), 0);
+                result
             };
-            let (result, allocated, charged) = run(u64::MAX);
-            assert_eq!(allocated, charged);
+            let result = run(u64::MAX);
             assert_eq!(result.is_err(), malformed);
-            assert!(charged > 0);
-            let (exact, allocated, consumed) = run(charged);
-            assert_eq!(allocated, consumed);
-            assert_eq!(exact, result);
-            let (short, allocated, consumed) = run(charged - 1);
-            assert_eq!(allocated, consumed);
-            assert!(short.is_err());
+            let needed = smallest_allowance(|limit| run(limit) == result);
+            assert!(needed > 0);
+            assert_eq!(run(needed), result);
+            assert!(workspace_limited(&run(needed - 1).unwrap_err()));
         }
     }
 
-    /// The recursion-group join charges its declared-member table to the caller's
-    /// read storage before requesting it: the exact allowance admits and one
-    /// byte under is denied at that table's size.
+    /// The recursion-group join reserves its declared-member table from the
+    /// caller's live storage before requesting it: the table's size admits and
+    /// one byte under stops at the storage bound.
     #[trace("FR-038-AC-511", "TC-472")]
     #[test]
-    fn recursion_group_join_charges_its_table_before_requesting_it() {
+    fn recursion_group_join_reserves_its_table_before_requesting_it() {
         let mut declared = recursion_test_node('a', Some("group"));
         declared.declaration = Some(super::CheckedDeclaration {
             qualified_name: vec!["a".into()],
@@ -6807,29 +6835,21 @@ mod tests {
         let mut anonymous = recursion_test_node('b', Some("group"));
         anonymous.node_id.path = declared.node_id.path.clone();
         let nodes = [declared, anonymous];
-        let table = std::mem::size_of::<(&str, &super::CheckedNodeId)>() as u128;
-        let run = |limit: u128| {
-            let mut budget = super::NativeJoinBudget::new(u64::MAX, 0)
-                .with_read_storage_limit(u64::try_from(limit).unwrap());
-            let result =
-                super::validate_recursion_group_paths(&nodes, &mut WorkMeter::over(&mut budget));
-            (result, budget.read_storage_consumed())
+        let table = std::mem::size_of::<(&str, &super::CheckedNodeId)>() as u64;
+        let run = |limit: u64| {
+            let mut budget = super::NativeJoinBudget::new(u64::MAX, limit);
+            super::validate_recursion_group_paths(&nodes, &mut WorkMeter::over(&mut budget))
         };
-        let (admitted, consumed) = run(table);
-        assert!(admitted.is_ok());
-        assert_eq!(u128::from(consumed), table);
-        let (denied, _) = run(table - 1);
-        let Err(ValidationFailure::Budget(stop)) = denied else {
-            panic!("one byte under refuses at the table")
-        };
-        assert_eq!(stop.amount, table);
+        assert!(run(table).is_ok());
+        assert_eq!(smallest_allowance(|limit| run(limit).is_ok()), table);
+        assert!(workspace_limited(&run(table - 1).unwrap_err()));
     }
 
     /// The declaration-name check holds one entry per indexed node in a table it
-    /// charges first, and a duplicate declaration still refuses.
+    /// reserves first, and a duplicate declaration still refuses.
     #[trace("FR-038-AC-511", "TC-472")]
     #[test]
-    fn declaration_names_charge_their_holder_table_before_requesting_it() {
+    fn declaration_names_reserve_their_holder_table_before_requesting_it() {
         let declare = |digit: char| {
             let mut node = recursion_test_node(digit, None);
             node.node_tag = "scalar_type".into();
@@ -6851,30 +6871,23 @@ mod tests {
         }
         let entry = std::mem::size_of::<(u8, super::DeclarationName<'_>)>() as u64;
         let run = |nodes: &[super::RawSemanticNodeV2], limit: u64| {
-            let mut budget =
-                super::NativeJoinBudget::new(u64::MAX, limit);
-            let result = super::validate_declaration_names(
+            let mut budget = super::NativeJoinBudget::new(u64::MAX, limit);
+            super::validate_declaration_names(
                 nodes,
                 &kinds,
                 &index(nodes),
                 &mut WorkMeter::over(&mut budget),
-            );
-            (result, budget.read_storage_consumed())
+            )
         };
-        let (admitted, consumed) = run(&one, entry);
-        assert!(admitted.is_ok());
-        assert_eq!(consumed, entry);
-        let (denied, _) = run(&one, entry - 1);
-        let Err(ValidationFailure::Budget(stop)) = denied else {
-            panic!("one byte under refuses at the table")
-        };
-        assert_eq!(stop.amount, u128::from(entry));
+        assert!(run(&one, entry).is_ok());
+        assert_eq!(smallest_allowance(|limit| run(&one, limit).is_ok()), entry);
+        assert!(workspace_limited(&run(&one, entry - 1).unwrap_err()));
         // Two nodes of equal graph package and one name: the second holder
         // conflicts, whatever the table held.
         let mut second = declare('b');
         second.node_id.path = one[0].node_id.path.clone();
         let pair = [one[0].clone(), second];
-        let (conflict, _) = run(&pair, u64::MAX);
+        let conflict = run(&pair, u64::MAX);
         let Err(ValidationFailure::Refused(refusal)) = conflict else {
             panic!("a repeated declaration name refuses")
         };
@@ -7879,7 +7892,7 @@ mod admitted_document_bridge_tests {
 
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn admitted_document_bridge_prepays_retention_and_preserves_operand_rows() {
+    fn admitted_document_bridge_reserves_retention_and_preserves_operand_rows() {
         let cases = [
             (
                 CheckedNodeKind::Expression(ExpressionForm::Reference),
@@ -7913,28 +7926,17 @@ mod admitted_document_bridge_tests {
             let body = CheckedJson::from_value(&wire).expect("fixture document");
             let run = |limit| {
                 let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-                let mut outcome = None;
-                let measured = allocation_counter::measure(|| {
-                    let mut meter = WorkMeter::over(&mut budget);
-                    meter.at_node(7, "body");
-                    outcome = Some(decode_admitted_body(
-                        kind,
-                        &body,
-                        &[CheckedOperandEntry::Node(19)],
-                        7,
-                        &mut meter,
-                    ));
-                });
-                (
-                    outcome.expect("ran"),
-                    measured.bytes_total,
-                    budget.read_storage_consumed(),
+                let mut meter = WorkMeter::over(&mut budget);
+                meter.at_node(7, "body");
+                decode_admitted_body(
+                    kind,
+                    &body,
+                    &[CheckedOperandEntry::Node(19)],
+                    7,
+                    &mut meter,
                 )
             };
-            let (term, allocated, charged) = run(u64::MAX);
-            let term = term.expect("closed body");
-            assert!(charged > 0);
-            assert_eq!(allocated, charged, "{kind:?}");
+            let term = run(u64::MAX).expect("closed body");
             match kind {
                 CheckedNodeKind::Expression(ExpressionForm::Reference) => {
                     let CheckedTerm::Reference { target } = &term else {
@@ -8013,9 +8015,11 @@ mod admitted_document_bridge_tests {
                 }
                 _ => panic!("unexpected test kind"),
             }
-            assert_eq!(run(charged).0.expect("exact allowance"), term);
+            let needed = smallest_allowance(|limit| run(limit).is_ok());
+            assert!(needed > 0, "{kind:?}");
+            assert_eq!(run(needed).expect("smallest allowance"), term);
             assert!(
-                matches!(run(charged - 1).0, Err(ValidationFailure::Budget(_))),
+                workspace_limited(&run(needed - 1).unwrap_err()),
                 "one short: {kind:?}"
             );
         }
@@ -8042,7 +8046,7 @@ mod admitted_document_bridge_tests {
     }
     #[trace("TC-472", "FR-038-AC-512")]
     #[test]
-    fn lock_duration_partial_defers_shape_refusal_but_propagates_reservation_denial() {
+    fn lock_duration_partial_defers_shape_refusal_but_propagates_storage_stop() {
         let malformed = serde_json::json!({"term":"unit","dimension_node_id":{},"target_unit_node_id":null,
             "scale":{"numerator":"1","denominator":"1"},"offset":{"numerator":"0","denominator":"1"}});
         let id = test_support::node_id('1');
@@ -8070,7 +8074,7 @@ mod admitted_document_bridge_tests {
             identity::duration_terms(&nodes, &mut meter)
         };
         assert!(run(u64::MAX).expect("shape is deferred")[0].is_none());
-        assert!(matches!(run(0), Err(ValidationFailure::Budget(_))));
+        assert!(matches!(run(0), Err(ref failure) if workspace_limited(failure)));
         let handle = CheckedJson::from_value(&malformed).expect("document");
         assert!(
             matches!(decode_admitted_body(CheckedNodeKind::ScalarType(ScalarTypeForm::Unit),&handle,&[],0,&mut WorkMeter::new(u64::MAX)),
@@ -8134,37 +8138,31 @@ mod missing_claim_sidecar_tests {
 
     #[trace("TC-472", "FR-038-AC-511")]
     #[test]
-    fn missing_claim_sidecar_prepays_refusal_and_denies_before_allocation() {
+    fn missing_claim_sidecar_reserves_its_refusal_and_stops_before_allocation() {
         let claim = [CheckedNodeKind::Claim(ClaimForm::ProbabilisticClaim)];
         let run = |kinds: &[CheckedNodeKind], limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut result = None;
-            let measured = allocation_counter::measure(|| {
+            let result = {
                 let mut meter = WorkMeter::over(&mut budget);
-                result = Some(require_probabilistic_sidecar(kinds, &mut meter));
-            });
-            (result.expect("ran"), measured.bytes_total, budget)
+                require_probabilistic_sidecar(kinds, &mut meter)
+            };
+            (result, budget)
         };
-        let (ordinary, allocated, budget) = run(&[], 0);
+        let (ordinary, budget) = run(&[], 0);
         assert_eq!(ordinary, Ok(()));
-        assert_eq!((allocated, budget.read_storage_consumed()), (0, 0));
-        let (missing, allocated, budget) = run(&claim, u64::MAX);
-        let charged = budget.read_storage_consumed();
-        assert_eq!(allocated, charged);
+        assert_eq!(budget.read_allocation_mark(), 0);
+        let (missing, _) = run(&claim, u64::MAX);
         assert!(matches!(&missing, Err(ValidationFailure::Refused(refusal))
             if refusal.code == CheckedPackageRefusalCode::InvalidPackage
                 && refusal.cause == Some(CheckedPackageRefusalCause::InvalidValue)
                 && refusal.primary_path().is_some_and(|path| path.as_str() == "/checked_term_data")));
-        let (exact, allocated, budget) = run(&claim, charged);
+        let needed = smallest_allowance(|limit| run(&claim, limit).0 == missing);
+        assert!(needed > 0);
+        let (exact, _) = run(&claim, needed);
         assert_eq!(exact, missing);
-        assert_eq!(allocated, budget.read_storage_consumed());
-        let (short, allocated, budget) = run(&claim, charged - 1);
-        assert!(matches!(short, Err(ValidationFailure::Budget(_))));
-        assert_eq!((allocated, budget.read_storage_consumed()), (0, 0));
-        assert_eq!(
-            budget.first_unpaid_read_storage(),
-            Some(u128::from(charged))
-        );
+        let (short, budget) = run(&claim, needed - 1);
+        assert!(workspace_limited(&short.unwrap_err()));
+        assert_eq!(budget.read_allocation_mark(), 0);
         assert_eq!(
             budget.denial_locus(),
             Some(NativeJoinLocus {
@@ -8172,7 +8170,6 @@ mod missing_claim_sidecar_tests {
                 form: "diagnostic",
             })
         );
-        assert_eq!(budget.consumed().storage, 0);
         assert_eq!(budget.visits(), 0);
     }
 }
@@ -8190,17 +8187,17 @@ mod namespace_fault_storage_tests {
 
     #[trace("TC-472", "FR-038-AC-504", "FR-038-AC-510", "FR-038-AC-511")]
     #[test]
-    fn foreign_namespace_fault_is_paid_before_materialization_and_keeps_work_order() {
-        paid_graph_fault(false);
+    fn foreign_namespace_fault_is_reserved_before_materialization_and_keeps_work_order() {
+        reserved_graph_fault(false);
     }
 
     #[trace("TC-472", "FR-038-AC-510", "FR-038-AC-511")]
     #[test]
-    fn duplicate_id_fault_is_paid_after_the_graph_visit() {
-        paid_graph_fault(true);
+    fn duplicate_id_fault_is_reserved_after_the_graph_visit() {
+        reserved_graph_fault(true);
     }
 
-    fn paid_graph_fault(duplicate: bool) {
+    fn reserved_graph_fault(duplicate: bool) {
         let id = test_support::id('a');
         let definition = json!({"authority":"test", "identity":"edition"});
         // No selected dependency owns this otherwise well-formed foreign ID.
@@ -8238,31 +8235,25 @@ mod namespace_fault_storage_tests {
             .map(|node| node.body.clone())
             .collect();
         let run = |budget: &mut NativeJoinBudget| {
-            let mut result = None;
-            let actual = allocation_counter::measure(|| {
-                result = Some(
-                    match validate_graph(
-                        &catalog,
-                        &wire,
-                        &bodies,
-                        CheckedPackageReadLimits::bounded(),
-                        &mut WorkMeter::over(budget),
-                        &[],
-                        &dependencies,
-                        &evidence,
-                        &[],
-                        false,
-                        false,
-                    ) {
-                        Err(failure) => failure,
-                        Ok(_) => panic!("foreign unselected namespace must refuse"),
-                    },
-                );
-            });
-            (result.unwrap(), actual.bytes_total)
+            match validate_graph(
+                &catalog,
+                &wire,
+                &bodies,
+                CheckedPackageReadLimits::bounded(),
+                &mut WorkMeter::over(budget),
+                &[],
+                &dependencies,
+                &evidence,
+                &[],
+                false,
+                false,
+            ) {
+                Err(failure) => failure,
+                Ok(_) => panic!("foreign unselected namespace must refuse"),
+            }
         };
         let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let (expected, actual) = run(&mut ample);
+        let expected = run(&mut ample);
         let ValidationFailure::Refused(refusal) = &expected else {
             panic!("namespace fault")
         };
@@ -8280,37 +8271,31 @@ mod namespace_fault_storage_tests {
                 "/semantic_graph/nodes/0/node_id/package"
             }
         );
-        let required = ample.read_storage_consumed();
-        assert_eq!(actual, required);
+        assert!(ample.read_allocation_mark() > 0);
         assert_eq!(
             ample.visits(),
             expected_work,
             "namespace rejection precedes visits; duplicate rejection follows its visit"
         );
-        let mut exact = NativeJoinBudget::new(u64::MAX, required);
-        assert_eq!(run(&mut exact), (expected.clone(), required));
-        let mut short = NativeJoinBudget::new(u64::MAX, required - 1);
-        let (failure, actual) = run(&mut short);
-        assert!(matches!(failure, ValidationFailure::Budget(_)));
-        assert_eq!(actual, short.read_storage_consumed());
-        assert_eq!(
-            short.denial_locus(),
-            Some(NativeJoinLocus {
-                source: NativeJoinLocusSource::PackageRead(
-                    PackageReadStage::Graph,
-                    if duplicate { 1 } else { 0 }
-                ),
-                form: "diagnostic",
-            })
-        );
+        let needed = smallest_allowance(|limit| {
+            run(&mut NativeJoinBudget::new(u64::MAX, limit)) == expected
+        });
+        assert!(needed > 0);
+        let mut exact = NativeJoinBudget::new(u64::MAX, needed);
+        assert_eq!(run(&mut exact), expected);
+        let mut short = NativeJoinBudget::new(u64::MAX, needed - 1);
+        assert!(workspace_limited(&run(&mut short)));
+        assert!(matches!(
+            short.denial_locus().map(|locus| locus.source),
+            Some(NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, _))
+        ));
         let mut zero = NativeJoinBudget::new(u64::MAX, 0);
-        assert!(matches!(run(&mut zero), (ValidationFailure::Budget(_), 0)));
-        let mut repeated = NativeJoinBudget::new(u64::MAX, 2 * required);
-        assert_eq!(run(&mut repeated), (expected.clone(), required));
-        assert_eq!(run(&mut repeated), (expected, required));
-        assert_eq!(repeated.read_storage_consumed(), 2 * required);
-        assert_eq!(repeated.visits(), 2 * expected_work);
-        assert_eq!(repeated.first_unpaid_read_storage(), None);
+        assert!(workspace_limited(&run(&mut zero)));
+        for budget in [ample, exact, short, zero] {
+            let storage = budget.storage().clone();
+            drop(budget);
+            assert_eq!(storage.live(), 0);
+        }
     }
 }
 
@@ -8322,7 +8307,7 @@ mod header_fault_storage_tests {
 
     #[trace("TC-451", "TC-472", "FR-038-AC-510", "FR-038-AC-511")]
     #[test]
-    fn empty_name_diagnostic_is_paid_before_allocation_and_keeps_header_order() {
+    fn empty_name_diagnostic_is_reserved_before_allocation_and_keeps_header_order() {
         let mut value = fixture::v2_all_families();
         value["name"] = serde_json::json!("");
         let bytes = fixture::canonical(&value);
@@ -8340,15 +8325,10 @@ mod header_fault_storage_tests {
         wire.contract_version = version;
 
         let run = |budget: &mut NativeJoinBudget| {
-            let mut result = None;
-            let allocated = allocation_counter::measure(|| {
-                result = Some(check_package_header(&wire, &mut WorkMeter::over(budget)));
-            })
-            .bytes_total;
-            (result.unwrap(), allocated)
+            check_package_header(&wire, &mut WorkMeter::over(budget))
         };
         let mut ample = NativeJoinBudget::new(0, u64::MAX);
-        let (expected, allocated) = run(&mut ample);
+        let expected = run(&mut ample);
         let Err(ValidationFailure::Refused(refusal)) = &expected else {
             panic!("empty package name must refuse");
         };
@@ -8356,28 +8336,18 @@ mod header_fault_storage_tests {
         assert_eq!(refusal.cause, None);
         assert_eq!(refusal.locus, None);
         assert_eq!(refusal.primary_path().unwrap().as_str(), "/name");
-        let required = ample.read_storage_consumed();
-        assert_eq!(allocated, required);
+        assert!(ample.read_allocation_mark() > 0);
         assert_eq!(ample.visits(), 0);
-        assert_eq!(
-            ample.take_paid(),
-            Some(CheckedPackagePendingOutcome::Refused(
-                CheckedPackageRefusalCode::MalformedWire
-            ))
-        );
-        let mut exact = NativeJoinBudget::new(0, required);
-        assert_eq!(run(&mut exact), (expected.clone(), required));
-        for limit in [0, required - 1] {
+        let needed = smallest_allowance(|limit| {
+            run(&mut NativeJoinBudget::new(0, limit)) == expected
+        });
+        assert!(needed > 0);
+        let mut exact = NativeJoinBudget::new(0, needed);
+        assert_eq!(run(&mut exact), expected);
+        for limit in [0, needed - 1] {
             let mut short = NativeJoinBudget::new(0, limit);
-            assert!(matches!(
-                run(&mut short),
-                (Err(ValidationFailure::Budget(_)), 0)
-            ));
-            assert_eq!(short.read_storage_consumed(), 0);
-            assert_eq!(
-                short.first_unpaid_read_storage(),
-                Some(u128::from(required))
-            );
+            assert!(workspace_limited(&run(&mut short).unwrap_err()));
+            assert_eq!(short.read_allocation_mark(), 0);
             assert_eq!(
                 short.denial_locus(),
                 Some(NativeJoinLocus {
@@ -8385,20 +8355,11 @@ mod header_fault_storage_tests {
                     form: "diagnostic",
                 })
             );
-            assert_eq!(
-                short.take_pending(),
-                Some(CheckedPackagePendingOutcome::Refused(
-                    CheckedPackageRefusalCode::MalformedWire
-                ))
-            );
             assert_eq!(short.visits(), 0);
+            let storage = short.storage().clone();
+            drop(short);
+            assert_eq!(storage.live(), 0);
         }
-        let mut repeated = NativeJoinBudget::new(0, 2 * required);
-        assert_eq!(run(&mut repeated), (expected.clone(), required));
-        assert_eq!(run(&mut repeated), (expected, required));
-        assert_eq!(repeated.read_storage_consumed(), 2 * required);
-        assert_eq!(repeated.visits(), 0);
-        assert_eq!(repeated.first_unpaid_read_storage(), None);
     }
 }
 
@@ -8528,12 +8489,12 @@ mod imported_body_document_tests {
         assert_eq!(decide(&slots, &row(3, 5), &off, &row(3, 5)), (false, false));
     }
 
-    /// The encoding and the parse charge exactly what they request, charge no
-    /// work, stop before a request one byte short, and do not recurse on a
-    /// deep body.
+    /// The encoding and the parse reserve live storage before they request
+    /// it, count no visits, stop at the storage bound one byte short, and do
+    /// not recurse on a deep body.
     #[trace("TC-472", "FR-038-AC-650", "FR-038-AC-511")]
     #[test]
-    fn the_selected_body_document_is_paid_for_before_it_is_built() {
+    fn the_selected_body_document_is_reserved_before_it_is_built() {
         let mut body = CheckedTerm::Reference {
             target: test_support::node_id('1'),
         };
@@ -8557,16 +8518,18 @@ mod imported_body_document_tests {
             std::thread::Builder::new()
                 .stack_size(256 * 1024)
                 .spawn_scoped(scope, || {
-                    let (result, budget, allocated) = run(u64::MAX);
+                    let (result, budget, _) = run(u64::MAX);
                     let document = result.expect("document");
-                    let required = budget.read_storage_consumed();
-                    assert_eq!(allocated, required);
+                    assert!(budget.read_allocation_mark() > 0);
                     assert_eq!(budget.visits(), 0);
                     drop(document);
-                    let (result, budget, allocated) = run(required - 1);
-                    assert!(matches!(result, Err(ValidationFailure::Budget(_))));
-                    assert!(budget.first_unpaid_read_storage().is_some());
-                    assert!(allocated <= required - 1 + 4096);
+                    drop(budget);
+                    let needed = smallest_allowance(|limit| run(limit).0.is_ok());
+                    assert!(needed > 0);
+                    let (result, budget, allocated) = run(needed - 1);
+                    assert!(matches!(result, Err(ref failure) if workspace_limited(failure)));
+                    assert!(budget.read_allocation_mark() < needed);
+                    assert!(allocated <= needed - 1 + 4096);
                 })
                 .expect("small-stack thread")
                 .join()

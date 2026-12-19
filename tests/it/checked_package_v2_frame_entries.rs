@@ -30,7 +30,6 @@ use filament_contract_model::{
     SelectedOperationIdentity, SelectedOperationMemberErrorCode, SelectedOperationMemberRow,
     SelectedOperationMembers, StateClauseKind,
 };
-use filament_exact::{EffectiveId, OriginalDeclarationKey};
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 use std::sync::LazyLock;

@@ -741,9 +741,15 @@ mod tests {
         let package = fixture_package();
         let function = super::super::test_support::node_id('c');
         let expected_application = super::super::test_support::node_id('a');
+        let bounds = crate::exact_fixture::bounds();
+        let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
         let mut cursor = package
-            .body_locations(&function, 1_000)
+            .body_locations_with_native_budget(&function, &bounds, &storage)
             .expect("function body cursor");
+        assert!(
+            storage.live() > 0,
+            "the cursor's blocks are leased while it is live"
+        );
         let location = cursor
             .next_location()
             .expect("cursor step")
@@ -754,5 +760,78 @@ mod tests {
         assert_eq!(location.row.term_ordinal, 0);
         assert_eq!(location.path, [CheckedKeyOrdinal::Safe(0)]);
         assert!(cursor.next_location().expect("cursor exhaustion").is_none());
+        drop(cursor);
+        assert_eq!(storage.live(), 0, "the cursor returns every lease");
+    }
+
+    #[trace("FR-038-AC-665", "FR-038-AC-669")]
+    #[test]
+    fn body_cursor_stops_on_cancellation_and_below_the_live_storage_need() {
+        let package = fixture_package();
+        let function = super::super::test_support::node_id('c');
+        let bounds = crate::exact_fixture::bounds();
+        let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+        drop(
+            package
+                .body_locations_with_native_budget(&function, &bounds, &storage)
+                .expect("cursor"),
+        );
+
+        // The least storage bound that admits the cursor setup.
+        let mut needed = 0;
+        while {
+            let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, needed);
+            let admitted = package
+                .body_locations_with_native_budget(&function, &bounds, &storage)
+                .is_ok();
+            assert_eq!(storage.live(), 0);
+            !admitted
+        } {
+            needed += 1;
+        }
+        assert!(needed > 0);
+        let short = StorageBudget::new(filament_exact::StorageClass::Workspace, needed - 1);
+        let Err(error) = package.body_locations_with_native_budget(&function, &bounds, &short)
+        else {
+            panic!("a storage bound below the need must stop the cursor");
+        };
+        assert!(matches!(
+            error,
+            CheckedBodyLocationCursorError::Budget(Stop::Physical(
+                PhysicalStop::WorkspaceLimit { .. }
+            ))
+        ));
+        assert_eq!(short.live(), 0);
+
+        let cancelled = crate::exact_fixture::bounds();
+        cancelled
+            .cancel()
+            .cancel(filament_exact::CancelCause::Deadline);
+        let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+        let Err(error) = package.body_locations_with_native_budget(&function, &cancelled, &storage)
+        else {
+            panic!("a cancelled caller must stop the cursor");
+        };
+        assert!(matches!(
+            error,
+            CheckedBodyLocationCursorError::Budget(Stop::Cancelled { .. })
+        ));
+        assert_eq!(storage.live(), 0);
+
+        // Cancelling after setup stops the next step and returns the leases.
+        let live = crate::exact_fixture::bounds();
+        let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+        let mut cursor = package
+            .body_locations_with_native_budget(&function, &live, &storage)
+            .expect("cursor");
+        live.cancel().cancel(filament_exact::CancelCause::Deadline);
+        assert!(matches!(
+            cursor.next_location(),
+            Err(CheckedBodyLocationCursorError::Budget(
+                Stop::Cancelled { .. }
+            ))
+        ));
+        assert_eq!(storage.live(), 0);
+        assert!(cursor.next_location().expect("fused cursor").is_none());
     }
 }

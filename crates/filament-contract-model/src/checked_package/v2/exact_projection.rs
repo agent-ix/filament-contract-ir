@@ -2668,7 +2668,7 @@ fn exact_diagnostic(
             None => None,
         };
         let form = form.copy(budget)?;
-        Ok((requested, at, form))
+        Ok::<_, filament_exact::Stop>((requested, at, form))
     })();
     match admitted {
         Ok((requested, at, form)) => ExactTypeProjectionError {
@@ -2678,7 +2678,15 @@ fn exact_diagnostic(
             form: Some(form),
             stop: None,
         },
-        Err(stop) => ExactTypeProjectionError::stopped(budget, stop),
+        // A locus the storage bound cannot hold is left out: the outcome
+        // keeps its own code rather than becoming the diagnostic's stop.
+        Err(_) => ExactTypeProjectionError {
+            code,
+            requested: None,
+            at: None,
+            form: None,
+            stop: None,
+        },
     }
 }
 
@@ -4129,25 +4137,27 @@ mod tests {
                 caller,
                 "restore the caller context after refusal"
             );
-            assert_eq!(error.configured_bound, Some(1));
-            let denied = NativeJoinDeniedCharge {
-                kind: NativeJoinChargeKind::Work,
-                amount: 1,
-            };
-            assert_eq!(error.denied, Some(denied));
-            assert_eq!(
-                budget.accounted_charge(
-                    NativeJoinChargeKind::Storage,
-                    99,
-                    NativeJoinLocus {
-                        source: NativeJoinLocusSource::Package,
-                        form: "later"
-                    }
-                ),
-                Err(denied)
-            );
+            let denied = super::super::NativeJoinVisitDenial { visits: 1 };
+            assert_eq!(budget.visit_denial(), Some(denied));
+            assert_eq!(budget.visits(), 1);
+            // A zero storage bound cannot hold the owned diagnostic.
+            assert_eq!(error.code, ExactTypeProjectionErrorCode::Stopped);
+            assert!(matches!(
+                error.stop,
+                Some(filament_exact::Stop::Physical(
+                    filament_exact::PhysicalStop::WorkspaceLimit { bound: 0, .. }
+                ))
+            ));
+            drop(error);
+            assert_eq!(budget.storage().live(), 0);
+            // A later refused step keeps the first denial and its locus.
+            budget.set_active_locus(Some(NativeJoinLocus {
+                source: NativeJoinLocusSource::Package,
+                form: "later",
+            }));
+            assert!(!budget.visit(99));
+            assert_eq!(budget.visit_denial(), Some(denied));
             assert_eq!(budget.denial_locus(), Some(expected));
-            assert_eq!(budget.last_success_delta(), None);
         }
         let mut unpaid = NativeJoinBudget::new(0, 0);
         package
@@ -4339,89 +4349,68 @@ mod tests {
 
     #[trace("FR-358-AC-2", "FR-358-AC-3")]
     #[test]
-    fn source_join_denial_charges_complete_first_locus_or_returns_compact() {
+    fn source_join_visit_denial_owns_its_first_locus_or_stays_compact() {
         let requested = checked_id("receipt");
         let at = checked_id("range9");
-        // requested: 20, at: 19, form: 11 bytes plus one owned unit,
-        // and one envelope unit.
-        let diagnostic_floor = 52;
-        for storage_limit in [0, diagnostic_floor - 1, diagnostic_floor] {
-            let mut budget = NativeJoinBudget::new(0, storage_limit);
-            let denied = charge_native_work(&mut budget, &requested, &at, "native_test", 1)
-                .expect_err("zero work denies first native step");
-            assert_eq!(denied.code, ExactTypeProjectionErrorCode::ExhaustedWork);
-            assert_eq!(
-                denied.denied,
-                Some(NativeJoinDeniedCharge {
-                    kind: NativeJoinChargeKind::Work,
-                    amount: 1,
-                })
-            );
-            assert_eq!(denied.denied, budget.visit_denial());
-            assert_eq!(budget.visits(), 0);
-            if storage_limit < diagnostic_floor {
-                assert_eq!(budget.consumed().storage, 0);
-                assert_eq!(denied.requested, None);
-                assert_eq!(denied.at, None);
-                assert_eq!(denied.form, None);
-            } else {
-                assert_eq!(budget.consumed().storage, diagnostic_floor);
-                assert_eq!(denied.requested.as_deref(), Some(&requested));
-                assert_eq!(denied.at.as_deref(), Some(&at));
-                assert_eq!(denied.form.as_deref(), Some("native_test"));
-            }
-        }
+        let first = super::super::NativeJoinVisitDenial { visits: 1 };
+        // A zero storage bound cannot hold the owned locus: the denial keeps
+        // its code and leaves the locus out.
+        let mut budget = NativeJoinBudget::new(0, 0);
+        let compact = charge_native_work(&mut budget, &requested, &at, "native_test", 1)
+            .expect_err("zero visits deny the first native step");
+        assert_eq!(compact, ExactTypeProjectionError::exhausted_work());
+        assert_eq!(budget.visit_denial(), Some(first));
+        assert_eq!(budget.visits(), 0);
+        assert_eq!(budget.storage().live(), 0);
+
+        // With room the refusal owns its complete first locus while it is held.
+        let mut budget = NativeJoinBudget::new(0, u64::MAX);
+        let denied = charge_native_work(&mut budget, &requested, &at, "native_test", 1)
+            .expect_err("zero visits deny the first native step");
+        assert_eq!(denied.code, ExactTypeProjectionErrorCode::ExhaustedWork);
+        assert_eq!(denied.stop, None);
+        assert_eq!(denied.requested.as_deref(), Some(&requested));
+        assert_eq!(denied.at.as_deref(), Some(&at));
+        assert_eq!(denied.form.as_deref(), Some("native_test"));
+        assert_eq!(budget.visit_denial(), Some(first));
+        assert_eq!(budget.visits(), 0);
+        assert!(budget.storage().live() > 0);
+        drop(denied);
+        assert_eq!(budget.storage().live(), 0);
     }
 
     #[trace("TC-467", "FR-358-AC-8")]
     #[test]
-    fn owned_and_compact_denials_keep_the_original_resource_bound() {
+    fn owned_and_compact_denials_keep_the_original_configured_bounds() {
         let requested = checked_id("receipt");
         let at = checked_id("range9");
-        for (kind, storage, owns_locus) in [
-            (NativeJoinChargeKind::Work, 100, true),
-            (NativeJoinChargeKind::Work, 8, false),
-            (NativeJoinChargeKind::Storage, 100, true),
-            (NativeJoinChargeKind::Storage, 8, false),
-        ] {
+        for (storage, owns_locus) in [(1_u64 << 20, true), (8, false)] {
             let mut budget = NativeJoinBudget::new(9, storage);
             assert!(budget.visit(5));
-            assert!(budget.charge(NativeJoinChargeKind::Storage, 7));
-            let amount = match kind {
-                NativeJoinChargeKind::Work => 10,
-                NativeJoinChargeKind::Storage => 200,
-            };
-            let error = charge_native(&mut budget, &requested, &at, "native_test", kind, amount)
-                .expect_err("next charge exceeds the original resource limit");
+            let held = budget.storage().reserve(7).expect("room for the held lease");
+            let error = charge_native_work(&mut budget, &requested, &at, "native_test", 10)
+                .expect_err("the next step exceeds the original visit limit");
             assert_eq!(
-                error.configured_bound,
-                Some(match kind {
-                    NativeJoinChargeKind::Work => 9,
-                    NativeJoinChargeKind::Storage => storage,
-                })
+                budget.visit_denial(),
+                Some(super::super::NativeJoinVisitDenial { visits: 10 })
             );
-            assert_eq!(error.denied, budget.visit_denial());
-            assert_eq!(error.denied.expect("first denial").kind, kind);
-            assert_eq!(error.requested.is_some(), owns_locus);
-            assert_eq!((budget.visit_limit(), budget.storage_limit()), (9, storage));
+            if owns_locus {
+                assert_eq!(error.code, ExactTypeProjectionErrorCode::ExhaustedWork);
+                assert_eq!(error.stop, None);
+                assert!(error.requested.is_some());
+            } else {
+                assert_eq!(error, ExactTypeProjectionError::exhausted_work());
+            }
+            assert_eq!(
+                (budget.visit_limit(), budget.storage().bound()),
+                (9, storage)
+            );
             assert_eq!(budget.visits(), 5);
+            drop(error);
+            assert_eq!(budget.storage().live(), 7);
+            drop(held);
+            assert_eq!(budget.storage().live(), 0);
         }
-
-        let mut budget = NativeJoinBudget::new(9, 60);
-        assert!(budget.visit(5));
-        assert!(budget.charge(NativeJoinChargeKind::Storage, 7));
-        let owned = charge_native_work(&mut budget, &requested, &at, "native_test", 10)
-            .expect_err("original work denial has an affordable owned diagnostic");
-        assert!(owned.requested.is_some());
-        assert_eq!(budget.consumed().storage, 59);
-        assert!(!budget.charge(NativeJoinChargeKind::Storage, 2));
-        let retargeted =
-            ExactTypeProjectionError::compact_native(&budget, NativeJoinChargeKind::Storage, 2);
-        assert_eq!(retargeted.code, ExactTypeProjectionErrorCode::ExhaustedWork);
-        assert_eq!(retargeted.configured_bound, Some(9));
-        assert_eq!(retargeted.denied, owned.denied);
-        assert_eq!(retargeted.work, 5);
-        assert_eq!(retargeted.requested, None);
     }
 
     #[test]
@@ -4502,12 +4491,16 @@ mod tests {
             .project_exact_type(&checked_id("total"), &identities, &mut exhausted_budget)
             .expect_err("bounded work refuses");
         assert_eq!(exhausted.code, ExactTypeProjectionErrorCode::ExhaustedWork);
-        assert_eq!(exhausted.work, 1);
-        assert_eq!(exhausted.requested, None);
-        assert_eq!(exhausted.at, None);
-        assert_eq!(exhausted.form, None);
-        assert_eq!(exhausted.denied, exhausted_budget.visit_denial());
-        assert_eq!(exhausted.denied.unwrap().kind, NativeJoinChargeKind::Work);
+        assert_eq!(exhausted.stop, None);
+        assert_eq!(exhausted_budget.visits(), 1);
+        assert_eq!(
+            exhausted_budget.visit_denial(),
+            Some(super::super::NativeJoinVisitDenial { visits: 1 })
+        );
+        // The lookup was admitted; the refused semantic-type step owns its locus.
+        assert_eq!(exhausted.requested.as_deref(), Some(&checked_id("total")));
+        assert_eq!(exhausted.at.as_deref(), Some(&checked_id("range1000")));
+        assert_eq!(exhausted.form.as_deref(), Some("semantic_type"));
         assert_eq!(
             package.project_exact_type(
                 &checked_id("total"),

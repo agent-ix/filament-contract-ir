@@ -4,12 +4,11 @@
 
 use super::*;
 use filament_contract_model::{
-    CheckedBorrowedModelField, CheckedBorrowedModelRecordField, CheckedMemberTypeView,
-    CheckedModelFieldReadError, CheckedNativeTraversalBudget, CheckedNodeComparisonError,
-    CheckedTraversalBudget, CheckedTraversalBudgetError, CheckedTraversalCharge, NativeJoinBudget,
-    NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource,
+    CheckedMemberTypeView, CheckedModelFieldReadError, CheckedNativeTraversalBudget,
+    CheckedNodeComparisonError, CheckedTraversalBudget, NativeJoinBudget, NativeJoinLocus,
+    NativeJoinLocusSource,
 };
-use std::mem::size_of;
+use filament_exact::{Bounds, Cancel, CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass};
 
 fn at() -> NativeJoinLocus {
     NativeJoinLocus {
@@ -18,69 +17,75 @@ fn at() -> NativeJoinLocus {
     }
 }
 
-#[derive(Debug)]
-struct Original;
-static ORIGINAL: Original = Original;
+/// The caller's own error type: every stop the SDK reports reaches the caller
+/// wrapped in it, unchanged.
+#[derive(Debug, PartialEq)]
+struct Original(Stop);
+impl From<Stop> for Original {
+    fn from(stop: Stop) -> Self {
+        Self(stop)
+    }
+}
 
+/// A caller budget: its own value bounds with cancellation and its own live
+/// storage owner.
 struct Ledger {
-    limits: [u128; 3],
-    paid: [u128; 3],
-    events: Vec<CheckedTraversalCharge>,
-    denied: Option<CheckedTraversalCharge>,
-    deny_at: Option<usize>,
+    bounds: Bounds,
+    storage: StorageBudget,
 }
 impl Ledger {
-    fn new(limits: [u128; 3]) -> Self {
+    fn bounded(storage_bound: u64) -> Self {
         Self {
-            limits,
-            paid: [0; 3],
-            events: vec![],
-            denied: None,
-            deny_at: None,
+            bounds: filament_contract_model::exact_fixture::bounds(),
+            storage: StorageBudget::new(StorageClass::Workspace, storage_bound),
         }
     }
     fn unlimited() -> Self {
-        Self::new([u128::MAX; 3])
+        Self::bounded(1 << 30)
+    }
+    fn with_text_limit(text_input_bytes: u64) -> Self {
+        let mut limits = *filament_contract_model::exact_fixture::bounds().limits();
+        limits.text_input_bytes = text_input_bytes;
+        Self {
+            bounds: Bounds::new(limits, Cancel::new()),
+            storage: StorageBudget::new(StorageClass::Workspace, 1 << 30),
+        }
+    }
+    fn cancelled(cause: CancelCause) -> Self {
+        let ledger = Self::unlimited();
+        ledger.bounds.cancel().cancel(cause);
+        ledger
     }
 }
 impl CheckedTraversalBudget for Ledger {
-    type Error = &'static Original;
-    fn charge(&mut self, event: CheckedTraversalCharge) -> Result<(), Self::Error> {
-        let amounts = match event {
-            CheckedTraversalCharge::Work { units, locus } => {
-                assert_eq!(locus, at());
-                [units, 0, 0]
-            }
-            CheckedTraversalCharge::Storage { footprint, locus } => {
-                assert_eq!(locus, at());
-                [0, footprint.logical_units, footprint.owned_bytes]
-            }
-            CheckedTraversalCharge::AllocationReservation { locus, .. } => {
-                assert_eq!(locus, at());
-                [0; 3]
-            }
-        };
-        if self.denied.is_some()
-            || self.deny_at == Some(self.events.len())
-            || (0..3).any(|index| amounts[index] > self.limits[index] - self.paid[index])
-        {
-            self.denied.get_or_insert(event);
-            return Err(&ORIGINAL);
-        }
-        for (paid, amount) in self.paid.iter_mut().zip(amounts) {
-            *paid += amount;
-        }
-        self.events.push(event);
-        Ok(())
+    type Error = Original;
+    fn bounds(&self) -> &Bounds {
+        &self.bounds
+    }
+    fn storage(&self) -> &StorageBudget {
+        &self.storage
     }
 }
-fn original(error: CheckedModelFieldReadError<&Original>) {
-    let caller = match error {
-        CheckedModelFieldReadError::Budget(caller)
-        | CheckedModelFieldReadError::Compare(CheckedNodeComparisonError::Budget(caller)) => caller,
-        other => panic!("expected original caller error, got {other:?}"),
-    };
-    assert!(std::ptr::eq(caller, &ORIGINAL));
+
+fn caller_stop(error: CheckedModelFieldReadError<Original>) -> Stop {
+    match error {
+        CheckedModelFieldReadError::Budget(Original(stop))
+        | CheckedModelFieldReadError::Compare(CheckedNodeComparisonError::Budget(Original(stop))) => {
+            stop
+        }
+        other => panic!("expected the caller's own stop, got {other:?}"),
+    }
+}
+
+fn comparison_stop(error: CheckedNodeComparisonError<Original>) -> Stop {
+    match error {
+        CheckedNodeComparisonError::Budget(Original(stop)) => stop,
+        other => panic!("expected the caller's own stop, got {other:?}"),
+    }
+}
+
+fn workspace_limit(stop: &Stop, bound: u64) -> bool {
+    matches!(stop, Stop::Physical(PhysicalStop::WorkspaceLimit { bound: limit, .. }) if *limit == bound)
 }
 
 fn object_fixture() -> CheckedPackageV2 {
@@ -301,14 +306,20 @@ fn funded_record_fields_borrow_presence_nested_types_profiles_and_target_ids() {
     };
     assert!(std::ptr::eq(profile, again));
     assert!(view.fields()[4].member_type().is_none());
-    let before = ledger.paid;
-    let mut denied = Ledger::new([0, u128::MAX, u128::MAX]);
-    assert!(std::ptr::eq(
-        integer.read(&mut denied, at()).unwrap_err(),
-        &ORIGINAL
-    ));
-    assert_eq!(denied.paid, [0; 3]);
-    assert_eq!(ledger.paid, before);
+    assert!(
+        ledger.storage.live() > 0,
+        "the borrowed field rows hold live storage while the view is held"
+    );
+    let mut cancelled_budget = Ledger::cancelled(CancelCause::Deadline);
+    assert_eq!(
+        integer.read(&mut cancelled_budget, at()).unwrap_err(),
+        Original(Stop::Cancelled {
+            cause: CancelCause::Deadline
+        })
+    );
+    assert_eq!(cancelled_budget.storage.live(), 0);
+    drop(view);
+    assert_eq!(ledger.storage.live(), 0);
 }
 
 #[trace(
@@ -320,93 +331,91 @@ fn funded_record_fields_borrow_presence_nested_types_profiles_and_target_ids() {
     "FR-358-AC-22"
 )]
 #[test]
-fn funded_field_ownership_is_only_vector_header_and_initialized_borrowed_rows() {
+fn funded_field_views_hold_live_storage_until_dropped_and_release_scratch() {
     let package = object_fixture();
     let mut ledger = Ledger::unlimited();
     let view = package
         .model_object_fields_with_budget(&declaration_id("Leaf"), &mut ledger, at())
         .unwrap();
     assert_eq!(view.fields().len(), 2);
-    assert_eq!(
-        ledger.paid[1], 3,
-        "one vector and two borrowed rows; no copied text/IDs/types"
+    let held = ledger.storage.live();
+    assert!(
+        held > 0,
+        "the borrowed rows hold live storage while the view is held"
     );
+    let second = package
+        .model_object_fields_with_budget(&declaration_id("Leaf"), &mut ledger, at())
+        .unwrap();
     assert_eq!(
-        ledger.paid[2],
-        (size_of::<Vec<CheckedBorrowedModelField<'_>>>()
-            + 2 * size_of::<CheckedBorrowedModelField<'_>>()) as u128
+        ledger.storage.live(),
+        2 * held,
+        "each view holds its own rows and no scratch survives the read"
     );
-    let requests: Vec<_> = ledger
-        .events
-        .iter()
-        .filter_map(|event| match event {
-            CheckedTraversalCharge::AllocationReservation { bytes, .. } => Some(*bytes),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(requests, [2 * size_of::<CheckedBorrowedModelField<'_>>()]);
+    drop(second);
+    assert_eq!(ledger.storage.live(), held);
+    drop(view);
+    assert_eq!(ledger.storage.live(), 0);
 
     let (package, id) = record_fixture();
     let mut ledger = Ledger::unlimited();
     let view = package
         .model_record_fields_with_budget(&id, &mut ledger, at())
         .unwrap();
-    assert_eq!(ledger.paid[1], 1 + view.fields().len() as u128);
-    assert_eq!(
-        ledger.paid[2],
-        (size_of::<Vec<CheckedBorrowedModelRecordField<'_>>>()
-            + std::mem::size_of_val(view.fields())) as u128
-    );
+    assert_eq!(view.fields().len(), 5);
+    assert!(ledger.storage.live() > 0);
+    drop(view);
+    assert_eq!(ledger.storage.live(), 0);
 }
 
 #[trace("FR-038-AC-669", "FR-038-AC-670", "FR-358-AC-2", "FR-358-AC-3")]
 #[test]
-fn funded_fields_keep_exact_original_remaining_bounds_and_every_denied_prefix() {
+fn funded_fields_stop_on_every_storage_bound_below_the_need_and_on_cancellation() {
     let package = object_fixture();
     let node = declaration_id("Leaf");
-    let preconsumed = [7, 11, 13];
     let mut measured = Ledger::unlimited();
-    measured.paid = preconsumed;
     let expected = package
         .model_object_fields_with_budget(&node, &mut measured, at())
         .unwrap();
-    let mut exact = Ledger::new(measured.paid);
-    exact.paid = preconsumed;
-    assert_eq!(
-        package
-            .model_object_fields_with_budget(&node, &mut exact, at())
-            .unwrap(),
-        expected
-    );
-    assert_eq!(exact.paid, measured.paid);
-    for resource in 0..3 {
-        for cap in [preconsumed[resource], measured.paid[resource] - 1] {
-            let mut limits = measured.paid;
-            limits[resource] = cap;
-            let mut denied = Ledger::new(limits);
-            denied.paid = preconsumed;
-            original(
-                package
-                    .model_object_fields_with_budget(&node, &mut denied, at())
-                    .unwrap_err(),
-            );
-            assert_eq!(denied.events, measured.events[..denied.events.len()]);
-            let paid = denied.paid;
-            let first = denied.denied;
-            original(
-                package
-                    .model_object_fields_with_budget(&node, &mut denied, at())
-                    .unwrap_err(),
-            );
-            assert_eq!(denied.paid, paid);
-            assert_eq!(denied.denied, first);
+    let held = measured.storage.live();
+    assert!(held > 0);
+    let mut sufficient = None;
+    for bound in 0..=(1u64 << 16) {
+        let mut ledger = Ledger::bounded(bound);
+        match package.model_object_fields_with_budget(&node, &mut ledger, at()) {
+            Ok(view) => {
+                assert_eq!(view, expected);
+                assert!(bound >= held, "a result needs its rows live");
+                drop(view);
+                assert_eq!(ledger.storage.live(), 0);
+                sufficient = Some(bound);
+                break;
+            }
+            Err(error) => {
+                assert!(workspace_limit(&caller_stop(error), bound));
+                assert_eq!(ledger.storage.live(), 0, "a stop leaves nothing live");
+            }
         }
     }
+    assert!(sufficient.is_some(), "some bound admits the read");
+
+    let mut cancelled = Ledger::cancelled(CancelCause::Deadline);
+    let stop = caller_stop(
+        package
+            .model_object_fields_with_budget(&node, &mut cancelled, at())
+            .unwrap_err(),
+    );
+    assert_eq!(
+        stop,
+        Stop::Cancelled {
+            cause: CancelCause::Deadline
+        }
+    );
+    assert_eq!(cancelled.storage.live(), 0);
 }
 
 #[trace("FR-038-AC-669", "FR-038-AC-670", "FR-038-AC-372")]
 #[test]
-fn funded_field_semantic_refusals_preserve_original_order_and_pay_diagnostic_copies() {
+fn funded_field_semantic_refusals_preserve_original_order_and_lease_diagnostic_copies() {
     for supers in [["Base", "Other"], ["Other", "Base"]] {
         let selected = document(vec![
             thousand_type(),
@@ -435,30 +444,50 @@ fn funded_field_semantic_refusals_preserve_original_order_and_pay_diagnostic_cop
         let error = package
             .model_object_fields_with_budget(&node, &mut ledger, at())
             .unwrap_err();
-        let CheckedModelFieldReadError::Object(error) = error else {
-            panic!("original semantic error")
-        };
-        assert_eq!(Err(error), package.model_object_fields(&node));
+        let legacy = package.model_object_fields(&node).unwrap_err();
+        match (&error, legacy) {
+            (
+                CheckedModelFieldReadError::MissingDeclaringNode { field_identity },
+                CheckedModelFieldsError::MissingDeclaringNode {
+                    field_identity: plain,
+                },
+            )
+            | (
+                CheckedModelFieldReadError::AmbiguousDeclaringNode { field_identity },
+                CheckedModelFieldsError::AmbiguousDeclaringNode {
+                    field_identity: plain,
+                },
+            ) => assert_eq!(&**field_identity, &*plain),
+            (error, legacy) => panic!("semantic error {error:?} differs from plain {legacy:?}"),
+        }
         assert!(
-            ledger.paid[1] > 1,
-            "diagnostic string owns its copied field identity"
+            ledger.storage.live() > 0,
+            "the diagnostic text holds the copied field identity while the error is held"
         );
-        let diagnostic_at = ledger
-            .events
-            .iter()
-            .position(|event| {
-                matches!(event,
-            CheckedTraversalCharge::Storage { footprint, .. } if footprint.logical_units > 1)
-            })
-            .unwrap();
-        let mut denied = Ledger::unlimited();
-        denied.deny_at = Some(diagnostic_at);
-        original(
-            package
-                .model_object_fields_with_budget(&node, &mut denied, at())
-                .unwrap_err(),
+        drop(error);
+        assert_eq!(ledger.storage.live(), 0);
+        let mut first_publishing = None;
+        for bound in 0..=(1u64 << 16) {
+            let mut bounded = Ledger::bounded(bound);
+            match package.model_object_fields_with_budget(&node, &mut bounded, at()) {
+                Err(CheckedModelFieldReadError::Budget(Original(stop)))
+                | Err(CheckedModelFieldReadError::Compare(CheckedNodeComparisonError::Budget(
+                    Original(stop),
+                ))) => {
+                    assert!(workspace_limit(&stop, bound));
+                    assert_eq!(bounded.storage.live(), 0);
+                }
+                Err(_) => {
+                    first_publishing = Some(bound);
+                    break;
+                }
+                Ok(_) => panic!("duplicate declaring nodes refuse"),
+            }
+        }
+        assert!(
+            first_publishing.is_some_and(|bound| bound > 0),
+            "the semantic error appears only after its diagnostic copy is admitted"
         );
-        assert_eq!(denied.events, ledger.events[..diagnostic_at]);
     }
     let selected = document(vec![
         thousand_type(),
@@ -469,7 +498,7 @@ fn funded_field_semantic_refusals_preserve_original_order_and_pay_diagnostic_cop
     let mut ledger = Ledger::unlimited();
     assert!(
         matches!(package.model_object_fields_with_budget(&declaration_id("Leaf"), &mut ledger, at()),
-        Err(CheckedModelFieldReadError::Object(CheckedModelFieldsError::AmbiguousField(name))) if name.as_ref() == "x")
+        Err(CheckedModelFieldReadError::AmbiguousObjectField(name)) if name.as_ref() == "x")
     );
     assert!(matches!(
         package.model_object_fields_with_budget(&declaration_id("Absent"), &mut ledger, at()),
@@ -487,19 +516,16 @@ fn funded_field_semantic_refusals_preserve_original_order_and_pay_diagnostic_cop
 
 #[trace("FR-038-AC-669", "FR-038-AC-670", "FR-358-AC-2", "FR-358-AC-3")]
 #[test]
-fn funded_field_native_adapter_preserves_cancellation_cause_and_paid_prefix() {
+fn funded_field_native_adapter_returns_cancellation_as_the_stop() {
     let package = object_fixture();
     let node = declaration_id("Leaf");
-    let cancel = filament_exact::Cancel::new();
-    cancel.cancel(filament_exact::CancelCause::Deadline);
-    let mut budget = NativeJoinBudget::new(1_000_000, 1_000_000);
-    budget
-        .accounted_charge(NativeJoinChargeKind::Work, 7, at())
-        .unwrap();
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage = StorageBudget::new(StorageClass::Workspace, 1_000_000);
+    bounds.cancel().cancel(CancelCause::Deadline);
     let error = package
         .model_object_fields_with_budget(
             &node,
-            &mut CheckedNativeTraversalBudget::new(&mut budget, &cancel),
+            &mut CheckedNativeTraversalBudget::new(&bounds, &storage),
             at(),
         )
         .unwrap_err();
@@ -508,101 +534,78 @@ fn funded_field_native_adapter_preserves_cancellation_cause_and_paid_prefix() {
         | CheckedModelFieldReadError::Compare(CheckedNodeComparisonError::Budget(native)) => native,
         other => panic!("original cancellation required: {other:?}"),
     };
-    let CheckedTraversalBudgetError::Cancelled { cause, paid, locus } = native else {
-        panic!("cancellation must not become exhaustion")
-    };
-    assert_eq!(cause, filament_exact::CancelCause::Deadline);
-    assert_eq!(paid, budget.consumed());
-    assert_eq!(locus, at());
-    assert_eq!(paid.work, 7);
-    assert_eq!(budget.visit_denial(), None);
+    assert_eq!(
+        native,
+        Stop::Cancelled {
+            cause: CancelCause::Deadline
+        }
+    );
+    assert_eq!(storage.live(), 0);
+    let mut join = NativeJoinBudget::new(1_000_000, 1_000_000);
+    join.bounds().cancel().cancel(CancelCause::Requested);
+    let error = package
+        .model_object_fields_with_budget(&node, &mut join, at())
+        .unwrap_err();
+    assert_eq!(
+        caller_native(error),
+        Stop::Cancelled {
+            cause: CancelCause::Requested
+        }
+    );
+    assert_eq!(join.visit_denial(), None);
+    assert_eq!(join.storage().live(), 0);
+}
+
+fn caller_native(error: CheckedModelFieldReadError<Stop>) -> Stop {
+    match error {
+        CheckedModelFieldReadError::Budget(stop)
+        | CheckedModelFieldReadError::Compare(CheckedNodeComparisonError::Budget(stop)) => stop,
+        other => panic!("original native stop required: {other:?}"),
+    }
 }
 
 #[trace("FR-038-AC-669", "FR-038-AC-670", "FR-358-AC-2", "FR-358-AC-3")]
 #[test]
-fn funded_field_native_adapter_uses_exact_remaining_work_and_logical_storage() {
+fn funded_field_native_adapter_stops_on_a_small_storage_bound_and_matches_plain_otherwise() {
     let package = object_fixture();
     let node = declaration_id("Leaf");
-    let cancel = filament_exact::Cancel::new();
-    let prepay = |budget: &mut NativeJoinBudget| {
-        budget
-            .accounted_charge(NativeJoinChargeKind::Work, 7, at())
-            .unwrap();
-        budget
-            .accounted_charge(NativeJoinChargeKind::Storage, 11, at())
-            .unwrap();
-    };
-    let mut measured = NativeJoinBudget::new(1_000_000, 1_000_000);
-    prepay(&mut measured);
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let measured_storage = StorageBudget::new(StorageClass::Workspace, 1_000_000);
     let expected = package
         .model_object_fields_with_budget(
             &node,
-            &mut CheckedNativeTraversalBudget::new(&mut measured, &cancel),
+            &mut CheckedNativeTraversalBudget::new(&bounds, &measured_storage),
             at(),
         )
         .unwrap();
-    let paid = measured.consumed();
-    let mut exact = NativeJoinBudget::new(paid.work, paid.storage);
-    prepay(&mut exact);
-    assert_eq!(
-        package
+    let held = measured_storage.live();
+    assert!(held > 0);
+    for bound in [0, held - 1] {
+        let storage = StorageBudget::new(StorageClass::Workspace, bound);
+        let error = package
             .model_object_fields_with_budget(
                 &node,
-                &mut CheckedNativeTraversalBudget::new(&mut exact, &cancel),
-                at()
+                &mut CheckedNativeTraversalBudget::new(&bounds, &storage),
+                at(),
             )
+            .unwrap_err();
+        assert!(workspace_limit(&caller_native(error), bound));
+        assert_eq!(storage.live(), 0);
+    }
+    let mut join = NativeJoinBudget::new(1_000_000, 1_000_000);
+    assert_eq!(
+        package
+            .model_object_fields_with_budget(&node, &mut join, at())
             .unwrap(),
         expected
     );
-    assert_eq!(exact.consumed(), paid);
-    assert_eq!(exact.read_storage_consumed(), 0);
-    for kind in [NativeJoinChargeKind::Work, NativeJoinChargeKind::Storage] {
-        for zero in [false, true] {
-            let (work, storage) = match kind {
-                NativeJoinChargeKind::Work => (if zero { 7 } else { paid.work - 1 }, paid.storage),
-                NativeJoinChargeKind::Storage => {
-                    (paid.work, if zero { 11 } else { paid.storage - 1 })
-                }
-            };
-            let mut budget = NativeJoinBudget::new(work, storage);
-            prepay(&mut budget);
-            let error = package
-                .model_object_fields_with_budget(
-                    &node,
-                    &mut CheckedNativeTraversalBudget::new(&mut budget, &cancel),
-                    at(),
-                )
-                .unwrap_err();
-            let native = match error {
-                CheckedModelFieldReadError::Budget(native)
-                | CheckedModelFieldReadError::Compare(CheckedNodeComparisonError::Budget(native)) => {
-                    native
-                }
-                other => panic!("original native denial required: {other:?}"),
-            };
-            let CheckedTraversalBudgetError::Exhausted {
-                denied,
-                bound,
-                paid,
-                locus,
-            } = native
-            else {
-                panic!("original work/logical exhaustion")
-            };
-            assert_eq!(denied.kind, kind);
-            assert_eq!(
-                bound,
-                if kind == NativeJoinChargeKind::Work {
-                    work
-                } else {
-                    storage
-                }
-            );
-            assert_eq!(paid, budget.consumed());
-            assert_eq!(locus, at());
-            assert_eq!(budget.visit_denial(), Some(denied));
-        }
-    }
+    let mut small = NativeJoinBudget::new(1_000_000, held - 1);
+    let error = package
+        .model_object_fields_with_budget(&node, &mut small, at())
+        .unwrap_err();
+    assert!(workspace_limit(&caller_native(error), held - 1));
+    assert_eq!(small.storage().live(), 0);
+    assert_eq!(small.visit_denial(), None);
 }
 
 #[trace("FR-038-AC-669", "FR-038-AC-670")]
@@ -656,8 +659,8 @@ fn funded_field_queries_keep_wire_slot_unknown_and_wrong_kind_precedence() {
 
 #[trace("FR-038-AC-669", "FR-038-AC-670", "FR-358-AC-2", "FR-358-AC-3")]
 #[test]
-fn funded_fields_borrow_wide_declaring_ids_without_charging_copied_payloads() {
-    let mut measures = Vec::new();
+fn funded_fields_borrow_wide_declaring_ids_without_copying_payloads() {
+    let mut held = Vec::new();
     for short in ["Base".to_owned(), format!("Base{}", "x".repeat(2048))] {
         let selected = document(vec![
             object(
@@ -677,17 +680,25 @@ fn funded_fields_borrow_wide_declaring_ids_without_charging_copied_payloads() {
             &declaration_id(&short)
         );
         assert_eq!(view.fields()[0].name(), "value");
-        measures.push(ledger.paid);
+        held.push(ledger.storage.live());
+        drop(view);
+        assert_eq!(ledger.storage.live(), 0);
+        if short.len() > 1024 {
+            let mut narrow = Ledger::with_text_limit(1024);
+            let stop = caller_stop(
+                package
+                    .model_object_fields_with_budget(&declaration_id("Leaf"), &mut narrow, at())
+                    .unwrap_err(),
+            );
+            assert!(
+                matches!(stop, Stop::ValueLimit { .. }),
+                "the caller's text bound applies to the wider identity bytes: {stop:?}"
+            );
+            assert_eq!(narrow.storage.live(), 0);
+        }
     }
-    assert_eq!(
-        measures[0][1..],
-        measures[1][1..],
-        "wide identities remain borrowed"
-    );
-    assert!(
-        measures[1][0] > measures[0][0],
-        "original owner-name comparisons still inspect and fund the wider bytes"
-    );
+    assert!(held[0] > 0);
+    assert_eq!(held[0], held[1], "wide identities remain borrowed");
 }
 
 fn getter_fixture() -> CheckedPackageV2 {
@@ -725,12 +736,6 @@ fn getter_values<'a, B: CheckedTraversalBudget + ?Sized>(
             ))
         })
         .collect()
-}
-
-fn original_comparison(error: CheckedNodeComparisonError<&Original>) {
-    assert!(
-        matches!(error, CheckedNodeComparisonError::Budget(original) if std::ptr::eq(original, &ORIGINAL))
-    );
 }
 
 #[trace("FR-038-AC-666", "FR-038-AC-669")]
@@ -813,7 +818,7 @@ fn funded_native_getters_match_actual_admitted_coordinates_and_borrow_original_k
     wrong_package.package = package.name().into();
     assert_eq!(package.node_kind(&wrong_package), None);
     queries.push(wrong_package);
-    let mut ledger = Ledger::new([u128::MAX, 0, 0]);
+    let mut ledger = Ledger::bounded(0);
     for query in queries {
         let kind = package
             .node_kind_with_budget(&query, &mut ledger, at())
@@ -838,16 +843,9 @@ fn funded_native_getters_match_actual_admitted_coordinates_and_borrow_original_k
         }
     }
     assert_eq!(
-        ledger.paid[1..],
-        [0, 0],
+        ledger.storage.live(),
+        0,
         "flat borrowed coordinate comparisons own no scratch container"
-    );
-    assert!(
-        ledger
-            .events
-            .iter()
-            .all(|event| matches!(event, CheckedTraversalCharge::Work { .. })),
-        "a flat lookup must not reserve a temporary Vec"
     );
 }
 
@@ -859,102 +857,65 @@ fn funded_native_getters_match_actual_admitted_coordinates_and_borrow_original_k
     "FR-358-AC-21"
 )]
 #[test]
-fn funded_native_getters_compose_on_exact_original_allowance_and_keep_denied_prefixes() {
+fn funded_native_getters_repeat_plain_results_hold_no_storage_and_stop_on_cancellation() {
     let package = getter_fixture();
     let query = declaration_id("Leaf");
     let queries = [query.clone(), query];
-    let preconsumed = [7, 11, 13];
     let mut measured = Ledger::unlimited();
-    measured.paid = preconsumed;
     let expected = getter_values(&package, &queries, &mut measured).unwrap();
     assert_eq!(
-        measured.paid[1..],
-        preconsumed[1..],
-        "borrowed reads must not own temporary empty Vec headers"
+        measured.storage.live(),
+        0,
+        "borrowed reads own no temporary container"
     );
-    let mut exact = Ledger::new(measured.paid);
-    exact.paid = preconsumed;
+    let mut again = Ledger::bounded(0);
     assert_eq!(
-        getter_values(&package, &queries, &mut exact).unwrap(),
+        getter_values(&package, &queries, &mut again).unwrap(),
         expected
     );
-    assert_eq!(exact.paid, measured.paid);
-    assert_eq!(exact.events, measured.events);
-    for limit in [preconsumed[0], measured.paid[0] - 1] {
-        let mut limits = measured.paid;
-        limits[0] = limit;
-        let mut denied = Ledger::new(limits);
-        denied.paid = preconsumed;
-        original_comparison(getter_values(&package, &queries, &mut denied).unwrap_err());
-        assert_eq!(denied.events, measured.events[..denied.events.len()]);
-        let paid = denied.paid;
-        let first = denied.denied;
-        original_comparison(getter_values(&package, &queries, &mut denied).unwrap_err());
-        assert_eq!(denied.paid, paid);
-        assert_eq!(denied.denied, first);
+    assert_eq!(again.storage.live(), 0);
+    for (kind, key) in &expected {
+        assert_eq!(*kind, package.node_kind(&queries[0]));
+        assert_eq!(*key, package.structural_key(&queries[0]));
     }
+    let mut cancelled = Ledger::cancelled(CancelCause::Deadline);
+    assert_eq!(
+        comparison_stop(getter_values(&package, &queries, &mut cancelled).unwrap_err()),
+        Stop::Cancelled {
+            cause: CancelCause::Deadline
+        }
+    );
+    assert_eq!(cancelled.storage.live(), 0);
 }
 
 #[trace("FR-038-AC-666", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]
 #[test]
-fn funded_native_getters_preserve_native_remaining_budget_and_original_cancellation() {
+fn funded_native_getters_use_the_native_budget_and_return_original_cancellation() {
     let package = getter_fixture();
     let query = declaration_id("Leaf");
-    let cancel = filament_exact::Cancel::new();
-    let prepay = |budget: &mut NativeJoinBudget| {
-        budget
-            .accounted_charge(NativeJoinChargeKind::Work, 7, at())
-            .unwrap();
-        budget
-            .accounted_charge(NativeJoinChargeKind::Storage, 11, at())
-            .unwrap();
-    };
-    let run = |budget: &mut NativeJoinBudget| -> Result<_, CheckedNodeComparisonError<CheckedTraversalBudgetError>> {
-        let mut original = CheckedNativeTraversalBudget::new(budget, &cancel);
-        let kind = package.node_kind_with_budget(&query, &mut original, at())?;
-        let key = package.structural_key_with_budget(&query, &mut original, at())?;
+    let run = |budget: &mut NativeJoinBudget| -> Result<_, CheckedNodeComparisonError<Stop>> {
+        let kind = package.node_kind_with_budget(&query, budget, at())?;
+        let key = package.structural_key_with_budget(&query, budget, at())?;
         Ok((kind, key))
     };
-    let mut measured = NativeJoinBudget::new(1_000_000, 11);
-    prepay(&mut measured);
-    let expected = run(&mut measured).unwrap();
-    let paid = measured.consumed();
-    assert_eq!(paid.storage, 11);
-    let mut exact = NativeJoinBudget::new(paid.work, paid.storage);
-    prepay(&mut exact);
-    assert_eq!(run(&mut exact).unwrap(), expected);
-    assert_eq!(exact.consumed(), paid);
-    for work in [7, paid.work - 1] {
-        let mut budget = NativeJoinBudget::new(work, 11);
-        prepay(&mut budget);
-        let CheckedNodeComparisonError::Budget(CheckedTraversalBudgetError::Exhausted {
-            denied,
-            bound,
-            paid,
-            locus,
-        }) = run(&mut budget).unwrap_err()
-        else {
-            panic!("original native work denial")
-        };
-        assert_eq!(denied.kind, NativeJoinChargeKind::Work);
-        assert_eq!(bound, work);
-        assert_eq!(paid, budget.consumed());
-        assert_eq!(locus, at());
-        assert_eq!(budget.visit_denial(), Some(denied));
-    }
-    let during = filament_exact::Cancel::new();
-    during.cancel(filament_exact::CancelCause::Deadline);
+    let mut budget = NativeJoinBudget::new(1_000_000, 11);
+    let expected = run(&mut budget).unwrap();
+    assert_eq!(expected.0, package.node_kind(&query));
+    assert_eq!(expected.1, package.structural_key(&query));
+    assert_eq!(budget.storage().live(), 0);
+    assert_eq!(budget.visit_denial(), None);
+    assert_eq!(run(&mut NativeJoinBudget::new(1_000_000, 11)).unwrap(), expected);
+
     for structural in [false, true] {
-        let cancel = if structural {
-            let cancel = filament_exact::Cancel::new();
-            cancel.cancel(filament_exact::CancelCause::Requested);
-            cancel
+        let cause = if structural {
+            CancelCause::Requested
         } else {
-            during.clone()
+            CancelCause::Deadline
         };
-        let mut budget = NativeJoinBudget::new(1_000_000, 11);
-        prepay(&mut budget);
-        let mut original = CheckedNativeTraversalBudget::new(&mut budget, &cancel);
+        let bounds = filament_contract_model::exact_fixture::bounds();
+        bounds.cancel().cancel(cause);
+        let storage = StorageBudget::new(StorageClass::Workspace, 11);
+        let mut original = CheckedNativeTraversalBudget::new(&bounds, &storage);
         let error = if structural {
             package
                 .structural_key_with_budget(&query, &mut original, at())
@@ -964,29 +925,10 @@ fn funded_native_getters_preserve_native_remaining_budget_and_original_cancellat
                 .node_kind_with_budget(&query, &mut original, at())
                 .unwrap_err()
         };
-        let CheckedNodeComparisonError::Budget(CheckedTraversalBudgetError::Cancelled {
-            cause,
-            paid,
-            locus,
-        }) = error
-        else {
+        let CheckedNodeComparisonError::Budget(stop) = error else {
             panic!("original native cancellation")
         };
-        assert_eq!(
-            cause,
-            if structural {
-                filament_exact::CancelCause::Requested
-            } else {
-                filament_exact::CancelCause::Deadline
-            }
-        );
-        assert_eq!(paid, budget.consumed());
-        assert_eq!(locus, at());
-        assert_eq!(budget.visit_denial(), None);
-        assert_eq!(paid.storage, 11);
-        assert_eq!(
-            paid.work, 7,
-            "cancelled lookup keeps its original paid prefix"
-        );
+        assert_eq!(stop, Stop::Cancelled { cause });
+        assert_eq!(storage.live(), 0);
     }
 }

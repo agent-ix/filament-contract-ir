@@ -11,9 +11,9 @@ use crate::support::checked_package::{
 use filament_contract_model::{
     CheckedNativeTraversalBudget, CheckedPackageReadLimits, CheckedPackageV2,
     CheckedPackageV2ReadResult, CheckedScalarClaimError, CheckedScalarClaimErrorCode,
-    CheckedScalarClaimSelection, CheckedTerm, NativeJoinBudget,
+    CheckedScalarClaimSelection, CheckedTerm,
 };
-use filament_exact::Cancel;
+use filament_exact::{StorageBudget, StorageClass};
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 
@@ -284,9 +284,9 @@ fn public_div14_scalar_claim_view_preserves_exact_terms_and_rejects_swapped_sele
     assert_eq!(rows[0].claim, rows[1].claim);
     assert_ne!(rows[0].occurrence, rows[1].occurrence);
 
-    let mut native = NativeJoinBudget::new(u64::MAX, u64::MAX);
-    let cancel = Cancel::new();
-    let mut original = CheckedNativeTraversalBudget::new(&mut native, &cancel);
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage = StorageBudget::new(StorageClass::Workspace, 1 << 30);
+    let mut original = CheckedNativeTraversalBudget::new(&bounds, &storage);
     let view = admitted
         .scalar_claim(
             CheckedScalarClaimSelection {

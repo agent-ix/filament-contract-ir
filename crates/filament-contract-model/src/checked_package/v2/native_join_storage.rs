@@ -1056,12 +1056,12 @@ pub(super) fn preflight_unit(
 #[cfg(test)]
 mod map_copy_tests {
     use super::*;
-    use filament_exact::{Integer, IntegerInterval, MapType};
+    use filament_exact::MapType;
     use ix_trace_rs::trace;
 
     #[trace("TC-473", "FR-357-AC-20")]
     #[test]
-    fn cold_map_integer_logical_inspection_allocates_nothing_and_distinguishes_owned_copy() {
+    fn cold_map_integer_inspection_allocates_nothing_and_distinguishes_owned_copy() {
         for lower in [
             "170141183460469231731687303715884105728",
             "-170141183460469231731687303715884105729",
@@ -1085,8 +1085,16 @@ mod map_copy_tests {
             let payload =
                 interval.lower().copy_footprint().bytes + interval.upper().copy_footprint().bytes;
             assert!(payload > 0);
-            let mut units = 0;
-            let inspection = allocation_counter::measure(|| units = value_type(&cold));
+            let at: CheckedNodeId = serde_json::from_value(serde_json::json!({
+                "package": "exact-test", "path": ["map"], "ordinal": 0,
+            }))
+            .expect("node");
+            let mut budget = NativeJoinBudget::unlimited();
+            let mut inspected = Ok(());
+            let inspection = allocation_counter::measure(|| {
+                inspected = preflight_value_type(&cold, &mut budget, &at);
+            });
+            assert_eq!(inspected, Ok(()));
             assert_eq!(
                 inspection.count_total, 0,
                 "cold storage inspection must not materialize integer caches"
@@ -1100,9 +1108,9 @@ mod map_copy_tests {
             drop(copied);
             assert_eq!(owner.live(), 0);
             assert_eq!(
-                units,
-                6 + 16 + 19,
-                "map, interval and endpoint slots plus logical magnitude bytes"
+                budget.visits(),
+                1 + 1 + 2,
+                "the map and interval slots plus the two interval endpoints"
             );
             assert_eq!(interval.lower().magnitude_bits(), 128);
             assert_eq!(interval.upper().magnitude_bits(), 150);

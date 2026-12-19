@@ -354,20 +354,22 @@ mod tests {
     fn selected_walk_is_bounded_deduplicated_and_clone_stable() {
         let package = admitted_seeded_package(false);
         let plan = package.monitor_plans().next().expect("internal seed plan");
+        let mut measured = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let complete = plan
-            .selected_graph_walk(&mut NativeJoinBudget::new(u64::MAX, u64::MAX))
+            .selected_graph_walk(&mut measured)
             .expect("selected walk");
+        let needed = measured.visits();
         let application = plan.init().node_id().clone();
         let frame = id_for(&package, "state", "frame");
         assert!(complete.nodes.contains(&application));
         assert!(!complete.nodes.contains(&frame));
-        assert!(complete.work > complete.nodes.len() as u64);
+        assert!(needed > complete.nodes.len() as u64);
         assert_eq!(
-            &plan.selected_graph_walk(&mut NativeJoinBudget::new(complete.work, u64::MAX)).unwrap(),
+            &plan.selected_graph_walk(&mut NativeJoinBudget::new(needed, u64::MAX)).unwrap(),
             &complete
         );
         let denied = plan
-            .selected_graph_walk(&mut NativeJoinBudget::new(complete.work - 1, u64::MAX))
+            .selected_graph_walk(&mut NativeJoinBudget::new(needed - 1, u64::MAX))
             .unwrap_err();
         assert!(matches!(denied, RuntimeWalkError::Native(_)));
         assert_eq!(
@@ -376,7 +378,7 @@ mod tests {
                 .monitor_plans()
                 .next()
                 .unwrap()
-                .selected_graph_walk(&mut NativeJoinBudget::new(complete.work, u64::MAX)),
+                .selected_graph_walk(&mut NativeJoinBudget::new(needed, u64::MAX)),
             Ok(complete)
         );
         let extra = admitted_seeded_package(true);
@@ -434,7 +436,6 @@ mod tests {
         };
         assert_eq!(error.code, SelectedGraphWalkErrorCode::ForeignDependency);
         assert_eq!(*error.at, foreign);
-        assert_eq!(error.attempted_work, 0);
     }
 
     /// Trace: FR-357-AC-12. Specialized frames remain a typed stop for this
@@ -480,7 +481,7 @@ mod tests {
     }
 
     /// Trace: FR-357-AC-12. A second identical reference visits one more
-    /// term, while the already visited graph edge costs no additional work.
+    /// term, while the already visited graph edge adds no further visit.
     #[cfg(feature = "fspec-conformance")]
     #[test]
     #[ignore = "requires FILAMENT_SPECIFICATION_DIR checkout; run in FSpec conformance lane"]
@@ -512,20 +513,22 @@ mod tests {
             CheckedTerm::reference(target.clone()),
             CheckedTerm::reference(target),
         ]);
+        let mut once_budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let once = single
             .monitor_plans()
             .next()
             .unwrap()
-            .selected_graph_walk(&mut NativeJoinBudget::new(u64::MAX, u64::MAX))
+            .selected_graph_walk(&mut once_budget)
             .unwrap();
+        let mut twice_budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let twice = repeated
             .monitor_plans()
             .next()
             .unwrap()
-            .selected_graph_walk(&mut NativeJoinBudget::new(u64::MAX, u64::MAX))
+            .selected_graph_walk(&mut twice_budget)
             .unwrap();
         assert_eq!(twice.nodes, once.nodes);
-        assert_eq!(twice.work, once.work + 1);
+        assert_eq!(twice_budget.visits(), once_budget.visits() + 1);
     }
 
     /// Trace: FR-357-AC-12. A wide ordinary body stops on its first

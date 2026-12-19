@@ -15,6 +15,8 @@
 //! - cancellation before the read stops with the cancellation cause;
 //! - a visit limit below the read's need is an incomplete for `work`.
 
+// Shared with the allocation-counter binary, which uses a different subset.
+#[allow(dead_code)]
 #[path = "read_equivalence.rs"]
 pub(crate) mod equivalence;
 #[path = "read_observation.rs"]
@@ -30,8 +32,10 @@ use filament_contract_model::{
 use filament_exact::{
     Bounds, Cancel, CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass, ValueLimits,
 };
+#[allow(unused_imports)]
 pub(crate) use observation::{measure_at, Counter, Observation};
 
+#[allow(dead_code)]
 pub(crate) struct DriverCounter;
 impl Counter for DriverCounter {
     fn measure(read: impl FnOnce()) -> u64 {
@@ -89,10 +93,12 @@ impl Execution {
 }
 
 /// What a read left behind at the plain read's bounds.
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct LeaseReport {
     /// Live bytes held by the result of the read.
     pub(crate) live: u64,
     /// Discrete visits the read made.
+    #[allow(dead_code)]
     pub(crate) visits: u64,
 }
 

@@ -7939,15 +7939,15 @@ mod structural_member_type_tests {
                 (
                     result.expect("ran"),
                     measured.bytes_total,
-                    native.read_storage_consumed(),
+                    native.read_allocation_mark(),
                 )
             };
-            let (actual, allocated, charged) = run(u64::MAX);
+            let (actual, allocated, reserved) = run(u64::MAX);
             assert_eq!(actual.expect("unlimited"), expected);
-            assert!(charged > 0);
-            assert_eq!(allocated, charged, "{member:?}");
-            assert_eq!(run(charged).0.expect("exact limit"), expected);
-            assert!(run(charged - 1).0.is_err(), "one short: {member:?}");
+            assert!(reserved > 0);
+            assert_eq!(allocated, reserved, "{member:?}");
+            assert_eq!(run(reserved).0.expect("exact limit"), expected);
+            assert!(run(reserved - 1).0.is_err(), "one short: {member:?}");
         }
     }
 
@@ -8315,15 +8315,14 @@ mod model_work_position_tests {
     use ix_trace_rs::trace;
     #[test]
     #[trace("TC-472", "FR-038-AC-511")]
-    fn model_owner_work_denial_prepays_exact_pointer_before_construction() {
+    fn model_owner_visit_denial_names_pointer_and_locus() {
         let path = super::super::stage_storage::Path::root()
             .key("semantic_graph")
             .key("nodes")
             .index(4)
             .key("owner");
-        let length = "/semantic_graph/nodes/4/owner".len() as u64;
-        let run = |work, storage| {
-            let mut caller = NativeJoinBudget::new(work, storage);
+        let run = |visits, storage| {
+            let mut caller = NativeJoinBudget::new(visits, storage);
             let mut stop = None;
             let allocated = allocation_counter::measure(|| {
                 let mut meter = WorkMeter::over(&mut caller);
@@ -8335,18 +8334,19 @@ mod model_work_position_tests {
         assert!(result.is_ok());
         assert_eq!(allocated, 0);
         assert_eq!(caller.visits(), 1);
-        let (result, mut caller, allocated) = run(0, length);
-        let Err(ValidationFailure::Budget(stop)) = result else {
-            panic!("work denial");
+        let (result, caller, _) = run(0, u64::MAX);
+        let Err(ValidationFailure::Incomplete(incomplete)) = result else {
+            panic!("visit denial");
         };
-        assert_eq!(stop.resource, super::super::PackageReadResource::Work);
-        assert_eq!(stop.amount, 1);
         assert_eq!(
-            stop.path.as_ref().map(JsonPointer::as_str),
+            incomplete.limit_kind,
+            crate::checked_package::shared::CheckedPackageLimit::Work
+        );
+        assert_eq!(
+            incomplete.path.as_ref().map(JsonPointer::as_str),
             Some("/semantic_graph/nodes/4/owner")
         );
-        assert_eq!(allocated, length);
-        assert_eq!(caller.read_storage_consumed(), length);
+        assert_eq!(caller.visits(), 0);
         assert_eq!(
             caller.denial_locus(),
             Some(NativeJoinLocus {
@@ -8354,16 +8354,6 @@ mod model_work_position_tests {
                 form: "model"
             })
         );
-        assert_eq!(caller.take_prepaid_diagnostic(), Some(true));
-        let (result, mut caller, allocated) = run(0, length - 1);
-        let Err(ValidationFailure::Budget(stop)) = result else {
-            panic!("work denial without affordable pointer");
-        };
-        assert!(stop.path.is_none());
-        assert_eq!(stop.amount, 1);
-        assert_eq!(allocated, 0);
-        assert_eq!(caller.read_storage_consumed(), 0);
-        assert_eq!(caller.take_prepaid_diagnostic(), Some(false));
     }
 }
 

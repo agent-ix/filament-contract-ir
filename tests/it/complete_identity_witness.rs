@@ -3,9 +3,9 @@
 
 use crate::checked_package_v2_owners::{complete_witness_fixture, CompleteWitnessFixture};
 use filament_contract_model::{
-    ExactTypeProjectionErrorCode as Code, NativeJoinBudget, NativeJoinCharge, NativeJoinChargeKind,
-    SelectedExactIdentities,
+    ExactTypeProjectionErrorCode as Code, NativeJoinBudget, SelectedExactIdentities,
 };
+use filament_exact::{PhysicalStop, Stop};
 use ix_trace_rs::trace;
 
 fn ample() -> NativeJoinBudget {
@@ -119,8 +119,9 @@ fn complete_identity_witness_preserves_every_family_and_cloned_admission() {
         Ok(rebound)
     );
     assert_eq!(
-        budget, cloned_budget,
-        "clone preserves binding, decisions, and exact charges"
+        (budget.visits(), budget.visit_denial()),
+        (cloned_budget.visits(), cloned_budget.visit_denial()),
+        "clone preserves binding, decisions, and exact visits"
     );
     assert_eq!(original, fixture.identities, "input remains immutable");
 }
@@ -221,14 +222,19 @@ fn complete_identity_witness_refuses_each_missing_family_and_private_channel() {
         };
         assert_eq!(refusal.at.as_deref(), Some(expected));
         assert_eq!(
-            budget.last_success_delta(),
-            None,
-            "late census refusal clears nested join success"
+            refusal.stop, None,
+            "structural refusal is not an execution stop"
         );
         assert_eq!(
             budget.visit_denial(),
             None,
             "structural refusal is not budget exhaustion"
+        );
+        drop(refusal);
+        assert_eq!(
+            budget.storage().live(),
+            0,
+            "a refusal publishes no partial result"
         );
         assert_eq!(partial, before);
     }
@@ -250,15 +256,10 @@ fn complete_identity_witness_binding_precedes_content_and_missing_families() {
         .expect_err("foreign binding wins over missing record");
     assert_eq!(refusal.code, Code::ForeignNode);
     assert_eq!(refusal.form.as_deref(), Some("selected_identity"));
-    assert_eq!(
-        budget.consumed(),
-        NativeJoinCharge {
-            work: 1,
-            storage: 0
-        }
-    );
-    assert_eq!(budget.last_success_delta(), None);
+    assert_eq!(budget.visits(), 1, "binding check precedes any row");
     assert_eq!(budget.visit_denial(), None);
+    drop(refusal);
+    assert_eq!(budget.storage().live(), 0);
     macro_rules! refuses_empty_join {
         ($method:ident) => {{
             let mut budget = ample();
@@ -266,12 +267,13 @@ fn complete_identity_witness_binding_precedes_content_and_missing_families() {
                 .$method(&foreign.package, [], &mut budget)
                 .unwrap_err();
             assert_eq!(error.code, Code::ForeignNode);
-            assert_eq!(error.work, budget.visits());
             assert_eq!(
-                error.work, 1,
+                budget.visits(),
+                1,
                 "binding check precedes any row or ownership copy"
             );
-            assert_eq!(budget.last_success_delta(), None);
+            drop(error);
+            assert_eq!(budget.storage().live(), 0);
         }};
     }
     refuses_empty_join!(with_source_union_rows);
@@ -305,72 +307,78 @@ fn complete_identity_witness_exact_limits_cumulative_charges_and_atomic_refusals
     let expected = original
         .validate_and_rebind(&fixture.package, &mut ample_budget)
         .unwrap();
-    let required = ample_budget.consumed();
-    assert_eq!(ample_budget.last_success_delta(), Some(required));
-    assert!(required.work > 0 && required.storage >= 10);
-    for kind in [NativeJoinChargeKind::Work, NativeJoinChargeKind::Storage] {
-        let limits = match kind {
-            NativeJoinChargeKind::Work => (required.work, u64::MAX),
-            NativeJoinChargeKind::Storage => (u64::MAX, required.storage),
-        };
-        let mut exact = NativeJoinBudget::new(limits.0, limits.1);
-        assert_eq!(
-            original.validate_and_rebind(&fixture.package, &mut exact),
-            Ok(expected.clone())
-        );
-        assert_eq!(exact.consumed(), required);
-        let limits = match kind {
-            NativeJoinChargeKind::Work => (required.work - 1, u64::MAX),
-            NativeJoinChargeKind::Storage => (u64::MAX, required.storage - 1),
-        };
-        let mut short = NativeJoinBudget::new(limits.0, limits.1);
-        let refusal = original
-            .validate_and_rebind(&fixture.package, &mut short)
-            .unwrap_err();
-        assert_eq!(
-            refusal.code,
-            match kind {
-                NativeJoinChargeKind::Work => Code::ExhaustedWork,
-                NativeJoinChargeKind::Storage => Code::ExhaustedStorage,
-            }
-        );
-        assert_eq!(short.visit_denial().unwrap().kind, kind);
-        assert!(short.visit_denial().unwrap().amount > 0);
-        assert_eq!(short.last_success_delta(), None);
-        assert_eq!(refusal.work, short.visits());
-        assert_eq!(original, fixture.identities);
-        let mut repeated = NativeJoinBudget::new(limits.0, limits.1);
-        assert_eq!(
-            original.validate_and_rebind(&fixture.package.clone(), &mut repeated),
-            Err(refusal)
-        );
-        assert_eq!(repeated, short, "same first native stop and unpaid amount");
-        if kind == NativeJoinChargeKind::Storage {
-            assert_eq!(
-                short.visit_denial().unwrap().amount,
-                10,
-                "last returned-handle copy is precharged atomically"
-            );
-        }
-    }
-    let acquisition = fixture.budget.consumed();
+    let required = ample_budget.visits();
+    assert!(required > 0);
+    assert_eq!(
+        ample_budget.storage().live(),
+        0,
+        "the rebound witness shares its rows and releases its scratch"
+    );
+
+    let mut exact = NativeJoinBudget::new(required, u64::MAX);
+    assert_eq!(
+        original.validate_and_rebind(&fixture.package, &mut exact),
+        Ok(expected.clone())
+    );
+    assert_eq!(exact.visits(), required);
+    let mut short = NativeJoinBudget::new(required - 1, u64::MAX);
+    let refusal = original
+        .validate_and_rebind(&fixture.package, &mut short)
+        .unwrap_err();
+    assert_eq!(refusal.code, Code::ExhaustedWork);
+    assert!(short.visit_denial().is_some());
+    assert!(short.visits() <= short.visit_limit());
+    assert_eq!(original, fixture.identities);
+    let mut repeated = NativeJoinBudget::new(required - 1, u64::MAX);
+    assert_eq!(
+        original.validate_and_rebind(&fixture.package.clone(), &mut repeated),
+        Err(refusal)
+    );
+    assert_eq!(
+        (
+            repeated.visits(),
+            repeated.visit_denial(),
+            repeated.denial_locus()
+        ),
+        (short.visits(), short.visit_denial(), short.denial_locus()),
+        "same first native refusal"
+    );
+    assert_eq!(short.storage().live(), 0);
+
+    let storage_need = crate::native_join_budget::least_admitting_bound(1, |bound| {
+        original
+            .validate_and_rebind(
+                &fixture.package,
+                &mut NativeJoinBudget::new(u64::MAX, bound),
+            )
+            .is_ok()
+    });
+    assert!(storage_need > 0, "rebinding leases its scratch");
+    let mut short_storage = NativeJoinBudget::new(u64::MAX, storage_need - 1);
+    let refusal = original
+        .validate_and_rebind(&fixture.package, &mut short_storage)
+        .unwrap_err();
+    assert_eq!(refusal.code, Code::Stopped);
+    assert!(matches!(
+        refusal.stop,
+        Some(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
+    ));
+    drop(refusal);
+    assert_eq!(short_storage.storage().live(), 0);
+    assert_eq!(original, fixture.identities);
+
+    let acquisition = fixture.budget.visits();
     let mut shared = NativeJoinBudget::new(u64::MAX, u64::MAX);
     assert_eq!(acquire(&fixture, None, &mut shared), fixture.identities);
+    assert_eq!(shared.visits(), acquisition);
     assert_eq!(
         original.validate_and_rebind(&fixture.package, &mut shared),
         Ok(expected)
     );
-    assert_eq!(shared.last_success_delta(), Some(required));
-    assert_eq!(
-        shared.consumed(),
-        NativeJoinCharge {
-            work: acquisition.work + required.work,
-            storage: acquisition.storage + required.storage
-        }
-    );
-    let mut short = NativeJoinBudget::new(acquisition.work + required.work - 1, u64::MAX);
+    assert_eq!(shared.visits(), acquisition + required);
+    let mut short = NativeJoinBudget::new(acquisition + required - 1, u64::MAX);
     let acquired = acquire(&fixture, None, &mut short);
-    let before = short.consumed();
+    let before = short.visits();
     assert_eq!(
         acquired
             .validate_and_rebind(&fixture.package, &mut short)
@@ -378,13 +386,8 @@ fn complete_identity_witness_exact_limits_cumulative_charges_and_atomic_refusals
             .code,
         Code::ExhaustedWork
     );
-    assert!(short.visits() >= before.work);
-    assert!(short.consumed().storage >= before.storage);
-    assert_eq!(short.last_success_delta(), None);
-    assert_eq!(
-        short.visit_denial().unwrap().kind,
-        NativeJoinChargeKind::Work
-    );
+    assert!(short.visits() >= before);
+    assert!(short.visit_denial().is_some());
 }
 
 #[trace("TC-467", "FR-352-AC-29", "FR-352-AC-24")]
@@ -402,13 +405,14 @@ fn complete_identity_witness_private_acquisition_is_checked_incremental_and_boun
     let first = stage
         .with_admitted_type_rows(&fixture.package, &fixture.tuples, &[], &mut budget)
         .unwrap();
-    let first_charge = budget.consumed();
+    let (first_visits, first_live) = (budget.visits(), budget.storage().live());
     let both = first
         .with_admitted_type_rows(&fixture.package, &[], &fixture.units, &mut budget)
         .unwrap();
+    assert!(budget.visits() > first_visits);
     assert!(
-        budget.visits() > first_charge.work
-            && budget.consumed().storage > first_charge.storage
+        budget.storage().live() > first_live,
+        "the extension retains its rows"
     );
     assert_eq!(
         both.declaration_rows().count(),
@@ -448,28 +452,33 @@ fn complete_identity_witness_private_acquisition_is_checked_incremental_and_boun
             &mut all_budget,
         )
         .unwrap();
-    let required = all_budget.consumed();
-    for (work, storage, code) in [
-        (required.work - 1, u64::MAX, Code::ExhaustedWork),
-        (u64::MAX, required.storage - 1, Code::ExhaustedStorage),
-    ] {
+    let required = all_budget.visits();
+    let required_live = all_budget.storage().live();
+    assert!(required_live > 0, "the retained rows hold live storage");
+    for (work, storage) in [(required - 1, u64::MAX), (u64::MAX, required_live - 1)] {
         let mut short = NativeJoinBudget::new(work, storage);
-        assert_eq!(
-            stage
-                .with_admitted_type_rows(
-                    &fixture.package,
-                    &fixture.tuples,
-                    &fixture.units,
-                    &mut short
-                )
-                .unwrap_err()
-                .code,
-            code
-        );
-        assert_eq!(short.last_success_delta(), None);
-        assert!(short.visit_denial().is_some());
+        let error = stage
+            .with_admitted_type_rows(
+                &fixture.package,
+                &fixture.tuples,
+                &fixture.units,
+                &mut short,
+            )
+            .unwrap_err();
+        if work == u64::MAX {
+            assert_eq!(error.code, Code::Stopped);
+            assert!(matches!(
+                error.stop,
+                Some(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
+            ));
+        } else {
+            assert_eq!(error.code, Code::ExhaustedWork);
+            assert!(short.visit_denial().is_some());
+        }
+        drop(error);
+        assert_eq!(short.storage().live(), 0);
     }
-    let mut exact = NativeJoinBudget::new(required.work, required.storage);
+    let mut exact = NativeJoinBudget::new(required, u64::MAX);
     assert_eq!(
         stage.with_admitted_type_rows(
             &fixture.package,
@@ -487,28 +496,41 @@ fn complete_identity_witness_private_acquisition_is_checked_incremental_and_boun
     let expected_extension = first_unit
         .with_admitted_type_rows(&fixture.package, &[], &fixture.units[1..], &mut exact)
         .unwrap();
-    let required_storage = exact.consumed().storage;
+    let required_storage = exact.storage().live();
+    assert!(
+        required_storage > 0,
+        "the extension retains its copied rows"
+    );
     let mut short = NativeJoinBudget::new(u64::MAX, required_storage - 1);
     let error = first_unit
         .with_admitted_type_rows(&fixture.package, &[], &fixture.units[1..], &mut short)
         .unwrap_err();
-    let denied = short.visit_denial().expect("copy charge is first unpaid");
-    assert_eq!(error.code, Code::ExhaustedStorage);
-    assert_eq!(denied.kind, NativeJoinChargeKind::Storage);
-    assert!(
-        denied.amount > 2,
-        "nonempty map keys/entries/handles are charged before COW"
-    );
-    assert_eq!(
-        u128::from(short.consumed().storage) + denied.amount,
-        u128::from(required_storage)
-    );
-    assert_eq!(error.denied, Some(denied));
+    assert_eq!(error.code, Code::Stopped);
+    assert!(matches!(
+        error.stop,
+        Some(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
+    ));
     assert_eq!(error.requested, None);
     assert_eq!(error.at, None);
     assert_eq!(error.form, None);
-    assert_eq!(short.last_success_delta(), None);
-    let mut at_limit = NativeJoinBudget::new(u64::MAX, required_storage);
+    drop(error);
+    assert_eq!(
+        short.storage().live(),
+        0,
+        "a failed extension holds nothing"
+    );
+    let storage_need =
+        crate::native_join_budget::least_admitting_bound(required_storage, |bound| {
+            first_unit
+                .with_admitted_type_rows(
+                    &fixture.package,
+                    &[],
+                    &fixture.units[1..],
+                    &mut NativeJoinBudget::new(u64::MAX, bound),
+                )
+                .is_ok()
+        });
+    let mut at_limit = NativeJoinBudget::new(u64::MAX, storage_need);
     assert_eq!(
         first_unit.with_admitted_type_rows(
             &fixture.package,
@@ -518,7 +540,7 @@ fn complete_identity_witness_private_acquisition_is_checked_incremental_and_boun
         ),
         Ok(expected_extension)
     );
-    assert_eq!(at_limit.consumed().storage, required_storage);
+    assert_eq!(at_limit.storage().live(), 0);
     assert_eq!(
         first_unit, original_first,
         "failed COW publishes no extension"
@@ -775,30 +797,23 @@ fn complete_identity_witness_precharges_long_source_owner_comparison() {
     let fixture = crate::checked_package_v2_owners::complete_witness_long_source_fixture();
     let row = &fixture.units[0];
     assert!(row.source_authority.len() > 4096);
-    // Fixed FR-358 ledger: binding (1+7), row, each selected source and
-    // its two compared text pairs, followed by the qualified declaration.
-    // No amount is obtained from running the implementation.
-    let prefix = 8
-        + 1
-        + fixture
-            .package
-            .lock()
-            .sources
-            .iter()
-            .map(|source| {
-                1 + source.authority.len()
-                    + row.source_authority.len()
-                    + source.identity.len()
-                    + row.source_identity.len()
-            })
-            .sum::<usize>()
-        + row
-            .qualified_declaration
-            .iter()
-            .map(|part| 2 * part.len())
-            .sum::<usize>();
-    let mut budget = NativeJoinBudget::new(prefix as u64, u64::MAX);
     let empty = SelectedExactIdentities::empty();
+    // At the caller's ordinary bounds the long owner comparison is admitted.
+    assert!(empty
+        .with_admitted_type_rows(
+            &fixture.package,
+            &[],
+            std::slice::from_ref(row),
+            &mut ample()
+        )
+        .is_ok());
+    // A text bound below the owner text stops before the comparison.
+    let mut limits = *filament_contract_model::exact_fixture::bounds().limits();
+    limits.text_input_bytes = 4096;
+    let bounds = filament_exact::Bounds::new(limits, filament_exact::Cancel::new());
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    let mut budget = ample().with_execution(&bounds, &storage);
     let error = empty
         .with_admitted_type_rows(
             &fixture.package,
@@ -807,13 +822,16 @@ fn complete_identity_witness_precharges_long_source_owner_comparison() {
             &mut budget,
         )
         .unwrap_err();
-    assert_eq!(error.code, Code::ExhaustedWork);
-    assert_eq!(error.form.as_deref(), Some("admitted_source_unit_owner"));
-    assert_eq!(budget.visits(), prefix as u64);
-    assert_eq!(
-        budget.visit_denial().unwrap().amount,
-        (2 * row.source_authority.len()) as u128
-    );
-    assert_eq!(budget.last_success_delta(), None);
+    assert_eq!(error.code, Code::Stopped);
+    assert!(matches!(
+        error.stop,
+        Some(Stop::ValueLimit {
+            limit: filament_exact::LimitKind::TextInputBytes,
+            bound: 4096,
+            ..
+        })
+    ));
+    drop(error);
+    assert_eq!(storage.live(), 0);
     assert_eq!(empty, SelectedExactIdentities::empty());
 }

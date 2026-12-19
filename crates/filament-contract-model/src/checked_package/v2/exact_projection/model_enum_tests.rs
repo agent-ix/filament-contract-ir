@@ -204,21 +204,18 @@ fn genuine_tier_projects_the_authenticated_installed_producer_shape() {
             .collect::<Vec<_>>(),
         [&row.node_key, &row.node_key]
     );
-    let used = budget.consumed();
-    let mut exact = NativeJoinBudget::new(used.work, used.storage);
+    let needed = budget.visits();
+    let mut exact = NativeJoinBudget::new(needed, u64::MAX);
     assert_eq!(project(&mut exact), Ok(projected));
-    assert_eq!(exact.consumed(), used);
-    for (work, storage, kind) in [
-        (used.work - 1, u64::MAX, NativeJoinChargeKind::Work),
-        (u64::MAX, used.storage - 1, NativeJoinChargeKind::Storage),
-    ] {
-        let mut short = NativeJoinBudget::new(work, storage);
-        let error = project(&mut short).expect_err("one-short budget denies the final projection");
-        assert_eq!(error.denied, short.visit_denial());
-        assert_eq!(error.denied.unwrap().kind, kind);
-        assert!(short.denial_locus().is_some());
-        assert_eq!(short.last_success_delta(), None);
-    }
+    assert_eq!(exact.visits(), needed);
+    let mut short = NativeJoinBudget::new(needed - 1, u64::MAX);
+    let error = project(&mut short).expect_err("one visit short denies the final projection");
+    assert_eq!(error.code, ExactTypeProjectionErrorCode::ExhaustedWork);
+    assert!(short.visit_denial().is_some());
+    assert!(short.visits() < needed);
+    assert!(short.denial_locus().is_some());
+    drop(error);
+    assert_eq!(short.storage().live(), 0);
 }
 
 fn runtime_fixture() -> (
@@ -268,7 +265,6 @@ fn runtime_identities(
     package: &CheckedPackageV2,
     budget: &mut NativeJoinBudget,
 ) -> SelectedExactIdentities {
-    use filament_exact::OriginalDeclarationKey;
     let object = package
         .resolved_graph()
         .nodes
@@ -384,10 +380,7 @@ fn model_enum_runtime_full_view_matches_direct_field_and_literal_types_with_cumu
                 requested: error.at.clone(),
                 at: error.at,
                 form: error.form,
-                work: error.work,
-                denied: error.denied,
-                configured_bound: None,
-                stop: None,
+                stop: error.stop,
             })?;
         let literal =
             package.project_exact_type(&members[0].structural_node, &identities, budget)?;
@@ -416,30 +409,24 @@ fn model_enum_runtime_full_view_matches_direct_field_and_literal_types_with_cumu
             assert_eq!(field.value_type(), literal.value_type());
         }
     }
-    let used = ample.consumed();
-    let mut exact = NativeJoinBudget::new(used.work, used.storage);
+    let needed = ample.visits();
+    let mut exact = NativeJoinBudget::new(needed, u64::MAX);
     assert_eq!(
         read(&package, &mut exact).unwrap(),
         (types.clone(), literal.clone())
     );
     assert_eq!(
-        read(
-            &package.clone(),
-            &mut NativeJoinBudget::new(used.work, used.storage)
-        )
-        .unwrap(),
+        read(&package.clone(), &mut NativeJoinBudget::new(needed, u64::MAX)).unwrap(),
         (types, literal)
     );
-    for (work, storage, kind) in [
-        (used.work - 1, u64::MAX, NativeJoinChargeKind::Work),
-        (u64::MAX, used.storage - 1, NativeJoinChargeKind::Storage),
-    ] {
-        let mut short = NativeJoinBudget::new(work, storage);
-        let error = read(&package, &mut short).expect_err("one-short cumulative read is atomic");
-        assert_eq!(error.denied.unwrap().kind, kind);
-        assert!(short.denial_locus().is_some());
-        assert_eq!(short.last_success_delta(), None);
-    }
+    assert_eq!(ample.storage().live(), 0);
+    let mut short = NativeJoinBudget::new(needed - 1, u64::MAX);
+    let error = read(&package, &mut short).expect_err("one visit short, the read is atomic");
+    assert_eq!(error.code, ExactTypeProjectionErrorCode::ExhaustedWork);
+    assert!(short.visit_denial().is_some());
+    assert!(short.denial_locus().is_some());
+    drop(error);
+    assert_eq!(short.storage().live(), 0);
 }
 
 #[trace("FR-354-AC-2", "FR-354-AC-6", "FR-352-AC-30")]
@@ -501,7 +488,6 @@ fn model_enum_runtime_rejects_missing_conflicting_foreign_and_incomplete_witness
             )
             .expect_err("incomplete or foreign evidence cannot expose any table");
         assert_eq!(error.code, expected);
-        assert_eq!(budget.last_success_delta(), None);
     }
     let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
     let error = package
@@ -541,7 +527,6 @@ fn model_enum_runtime_rejects_missing_conflicting_foreign_and_incomplete_witness
             )
             .unwrap_err();
         assert_eq!(error.code, expected);
-        assert_eq!(budget.last_success_delta(), None);
     }
     let rows = SelectedModelEnumRows {
         declarations: &declarations,
@@ -574,7 +559,6 @@ fn model_enum_runtime_rejects_missing_conflicting_foreign_and_incomplete_witness
         error.code,
         ExactTypeProjectionErrorCode::ConflictingIdentityWitness
     );
-    assert_eq!(budget.last_success_delta(), None);
 }
 
 #[trace("FR-354-AC-1", "FR-354-AC-2", "FR-354-AC-6", "FR-352-AC-30")]
@@ -804,7 +788,6 @@ fn model_enum_runtime_payload_variant_refuses_without_becoming_an_enum() {
         ExactTypeProjectionErrorCode::UnavailableIdentityWitness
     );
     assert_eq!(refusal.form.as_deref(), Some("selected_union"));
-    assert_eq!(budget.last_success_delta(), None);
     let node = package.resolved_graph().nodes.iter().find(|node|
         matches!(&node.owner, Some(CheckedNodeOwner::Model {node, ..}) if node.as_ref() == union)).unwrap().node_id.clone();
     let mut false_declarations = declarations;
@@ -872,7 +855,6 @@ fn model_enum_runtime_authenticates_case_order_against_selected_declaration() {
             ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
             "ordered={ordered}"
         );
-        assert_eq!(budget.last_success_delta(), None);
     }
 
     let (package, mut row, declarations, members) = runtime_fixture_with(|_, domain| {
@@ -956,9 +938,8 @@ fn model_enum_runtime_field_copies_pay_for_every_variant_and_case_byte() {
             })
             .collect::<Result<Vec<_>, _>>()
     };
-    // Each copy inspects two variants and 12 case bytes: 16 work units.
-    // Storage owns one ValueType, one vector, two variant slots, two strings
-    // and 12 string bytes: 18 units. Three fields must pay this three times.
+    // Each copy visits every variant of the shape once; three fields pay
+    // this three times.
     let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
     let values = read(&mut ample).unwrap();
     assert_eq!(
@@ -967,36 +948,23 @@ fn model_enum_runtime_field_copies_pay_for_every_variant_and_case_byte() {
             .map(|_| ValueType::Enum(row.shape.clone()))
             .collect::<Vec<_>>()
     );
-    assert_eq!(
-        ample.consumed(),
-        NativeJoinCharge {
-            work: 48,
-            storage: 54
-        }
-    );
-    let paid = ample.consumed();
-    let mut exact = NativeJoinBudget::new(paid.work, paid.storage);
+    let variants = u64::try_from(row.shape.variants().count()).unwrap();
+    assert_eq!(variants, 2);
+    assert_eq!(ample.visits(), 3 * variants);
+    let needed = ample.visits();
+    let mut exact = NativeJoinBudget::new(needed, u64::MAX);
     assert_eq!(read(&mut exact).unwrap(), values);
-    for (work, storage, kind) in [
-        (paid.work - 1, paid.storage, NativeJoinChargeKind::Work),
-        (paid.work, paid.storage - 1, NativeJoinChargeKind::Storage),
-    ] {
-        let mut short = NativeJoinBudget::new(work, storage);
-        let error =
-            read(&mut short).expect_err("a one-short budget cannot return all three field types");
-        assert_eq!(error.denied.unwrap().kind, kind);
-        assert_eq!(short.last_success_delta(), None);
-        let locus = short.denial_locus().unwrap();
-        assert_eq!(
-            locus.source,
-            crate::NativeJoinLocusSource::GraphNode(position)
-        );
-        assert_eq!(
-            locus.form,
-            match kind {
-                NativeJoinChargeKind::Work => "native_enum_footprint",
-                NativeJoinChargeKind::Storage => "record_field_variant",
-            }
-        );
-    }
+    let mut short = NativeJoinBudget::new(needed - 1, u64::MAX);
+    let error = read(&mut short).expect_err("one visit short cannot return all three field types");
+    assert_eq!(error.code, ExactTypeProjectionErrorCode::ExhaustedWork);
+    assert_eq!(
+        short.visit_denial(),
+        Some(crate::NativeJoinVisitDenial { visits: 1 })
+    );
+    let locus = short.denial_locus().unwrap();
+    assert_eq!(
+        locus.source,
+        crate::NativeJoinLocusSource::GraphNode(position)
+    );
+    assert_eq!(locus.form, "native_enum_footprint");
 }

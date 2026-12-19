@@ -1347,7 +1347,7 @@ mod admission_storage_tests {
 
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn monitor_shape_refusal_prepays_actual_tables_and_held_diagnostic() {
+    fn monitor_shape_refusal_leases_actual_tables_and_held_diagnostic() {
         let nodes = [node('a')];
         let kinds = [CheckedNodeKind::Temporal(TemporalForm::MonitorPlan)];
         let terms = [Some(CheckedTerm::Aggregate {
@@ -1392,16 +1392,20 @@ mod admission_storage_tests {
                 "/semantic_graph/nodes/0/body/members/0"
             );
         };
-        let (result, allocated, budget) = run(u64::MAX);
+        let (result, _, budget) = run(u64::MAX);
         check(result);
-        let required = budget.read_storage_consumed();
-        assert!(required > 0);
-        assert_eq!(allocated, required);
-        check(run(required).0);
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0, "every lease is released with the read");
+        let (denied, allocated, budget) = run(0);
         assert!(matches!(
-            run(required - 1).0,
-            Err(ValidationFailure::Budget(_))
+            denied,
+            Err(ValidationFailure::Stopped(filament_exact::Stop::Physical(
+                filament_exact::PhysicalStop::WorkspaceLimit { .. }
+            )))
         ));
+        assert_eq!(allocated, 0, "a denied request allocates nothing");
+        assert_eq!(budget.storage().live(), 0);
     }
 
     #[trace("TC-472", "FR-038-AC-504")]
@@ -1458,18 +1462,20 @@ mod admission_storage_tests {
                 budget,
             )
         };
-        let (result, allocated, budget) = run(&nodes, u64::MAX);
+        let (result, _, budget) = run(&nodes, u64::MAX);
         assert!(result.is_ok());
-        let required = budget.read_storage_consumed();
-        assert!(required > 0);
-        assert_eq!(allocated, required);
-        assert!(run(&nodes, required).0.is_ok());
-        let (short, allocated, budget) = run(&nodes, required - 1);
-        assert!(matches!(short, Err(ValidationFailure::Budget(_))));
-        assert!(
-            allocated <= budget.read_storage_consumed(),
-            "a denied request cannot allocate an unpaid pointer"
-        );
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0, "every lease is released with the read");
+        let (short, allocated, budget) = run(&nodes, 0);
+        assert!(matches!(
+            short,
+            Err(ValidationFailure::Stopped(filament_exact::Stop::Physical(
+                filament_exact::PhysicalStop::WorkspaceLimit { .. }
+            )))
+        ));
+        assert_eq!(allocated, 0, "a denied request cannot allocate an unleased pointer");
+        assert_eq!(budget.storage().live(), 0);
         for duplicate in [false, true] {
             let mut changed = nodes.clone();
             if duplicate {

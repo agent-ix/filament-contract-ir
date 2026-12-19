@@ -8,9 +8,10 @@ use crate::support::checked_package::{
 use filament_contract_model::{
     CheckedKeyOrdinal, CheckedPackageReadLimits, CheckedPackageRefusalCause as Cause,
     CheckedPackageRefusalCode as Code, CheckedPackageV2, CheckedPackageV2ReadResult,
-    CheckedUseLocationReadError, CheckedUseLocationRoot, CheckedUseLocationSetupError,
-    CheckedUseLocationSlot,
+    CheckedUseLocationLocus as Locus, CheckedUseLocationReadError, CheckedUseLocationRoot,
+    CheckedUseLocationSlot, NativeJoinBudget,
 };
+use filament_exact::{CancelCause, PhysicalStop, Stop};
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 
@@ -53,6 +54,23 @@ fn formula_root(value: &Value) -> CheckedUseLocationRoot {
             .clone(),
     )
     .unwrap()
+}
+/// A context admitting `visits` discrete visits over ample live storage.
+fn limited(visits: u64) -> NativeJoinBudget {
+    NativeJoinBudget::new(visits, 1 << 24)
+}
+/// Reads every location of `root` under `budget`, returning each row's visit.
+fn drain(
+    package: &CheckedPackageV2,
+    root: &CheckedUseLocationRoot,
+    budget: &mut NativeJoinBudget,
+) -> Result<Vec<u64>, CheckedUseLocationReadError> {
+    let mut cursor = package.use_locations_with_budget(root, budget)?;
+    let mut visits = Vec::new();
+    while let Some(view) = cursor.next_location()? {
+        visits.push(view.row.visit);
+    }
+    Ok(visits)
 }
 
 /// A real package with one Holds node reached twice. Selected source facts
@@ -127,7 +145,10 @@ fn tc495_explicit_formula_visits_keep_descending_occurrences_and_selected_region
     let value = repeated_formula();
     let package = admitted(&value);
     let root = formula_root(&value);
-    let mut cursor = package.use_locations(&root, u64::MAX).unwrap();
+    let mut budget = NativeJoinBudget::unlimited();
+    let mut cursor = package
+        .use_locations_with_budget(&root, &mut budget)
+        .unwrap();
     let mut got = Vec::new();
     let mut paths = Vec::new();
     while let Some(view) = cursor.next_location().unwrap() {
@@ -469,155 +490,189 @@ fn tc495_closed_slot_and_row_grammar_rejects_missing_extra_and_unsafe_members() 
 
 #[test]
 #[trace("TC-495", "FR-038-AC-659")]
-fn tc495_lending_cursor_exact_work_one_short_fuses_and_drop_restart_preserves_facts() {
+fn tc495_lending_cursor_exact_visits_one_short_fuses_and_drop_restart_preserves_facts() {
     let value = repeated_formula();
     let package = admitted(&value);
     let root = formula_root(&value);
     assert!(matches!(
-        package.use_locations(&root, 0),
-        Err(CheckedUseLocationReadError::WorkExhausted {
-            limit: 0,
-            consumed: 1,
-            locus: filament_contract_model::CheckedUseLocationLocus::Root,
-        })
+        package.use_locations_with_budget(&root, &mut limited(0)),
+        Err(CheckedUseLocationReadError::VisitLimit { locus: Locus::Root })
     ));
     let first_row = rows(&value)
         .iter()
         .position(|row| row["root"] == serde_json::to_value(&root).unwrap())
         .unwrap();
-    let mut first = package.use_locations(&root, u64::MAX).unwrap();
-    assert_eq!(first.next_location().unwrap().unwrap().row.visit, 0);
-    let first_paid = first.consumed_work();
-    let mut first_short = package.use_locations(&root, first_paid - 1).unwrap();
-    assert!(matches!(
-        first_short.next_location(),
-        Err(CheckedUseLocationReadError::WorkExhausted { limit, consumed, locus })
-            if limit == first_paid - 1 && consumed == first_paid
-                && locus == filament_contract_model::CheckedUseLocationLocus::Path(first_row)
-    ));
-    assert!(first_short.next_location().unwrap().is_none());
-    let mut ample = package.use_locations(&root, u64::MAX).unwrap();
-    let mut count = 0;
-    while ample.next_location().unwrap().is_some() {
-        count += 1;
+    let mut measured = NativeJoinBudget::unlimited();
+    {
+        let mut first = package
+            .use_locations_with_budget(&root, &mut measured)
+            .unwrap();
+        assert_eq!(first.next_location().unwrap().unwrap().row.visit, 0);
     }
-    let exact = ample.consumed_work();
+    let first_paid = measured.visits();
+    let mut first_limit = limited(first_paid - 1);
+    {
+        let mut first_short = package
+            .use_locations_with_budget(&root, &mut first_limit)
+            .unwrap();
+        assert!(matches!(
+            first_short.next_location(),
+            Err(CheckedUseLocationReadError::VisitLimit { locus })
+                if locus == Locus::Path(first_row)
+        ));
+        assert!(first_short.next_location().unwrap().is_none());
+    }
+    assert!(first_limit.visits() < first_paid);
+    assert_eq!(
+        first_limit.visit_denial().map(|denial| denial.visits),
+        Some(1)
+    );
+
+    let mut ample = NativeJoinBudget::unlimited();
+    let count = drain(&package, &root, &mut ample).unwrap().len();
+    let exact = ample.visits();
     assert_eq!(count, 3);
-    let mut cursor = package.use_locations(&root, exact).unwrap();
-    let mut seen = 0;
-    while cursor.next_location().unwrap().is_some() {
-        seen += 1;
-    }
-    assert_eq!(seen, 3);
-    assert_eq!(cursor.consumed_work(), exact);
-    let mut short = package.use_locations(&root, exact - 1).unwrap();
-    loop {
-        match short.next_location() {
-            Ok(Some(_)) => {}
-            Err(CheckedUseLocationReadError::WorkExhausted {
-                limit,
-                consumed,
-                locus,
-            }) => {
-                assert_eq!(limit, exact - 1);
-                assert_eq!(consumed, exact);
-                assert_eq!(
-                    locus,
-                    filament_contract_model::CheckedUseLocationLocus::Root
-                );
-                break;
+    let mut at_limit = limited(exact);
+    assert_eq!(drain(&package, &root, &mut at_limit).unwrap().len(), 3);
+    assert_eq!(at_limit.visits(), exact);
+    assert_eq!(at_limit.visit_denial(), None);
+
+    let mut one_short = limited(exact - 1);
+    {
+        let mut short = package
+            .use_locations_with_budget(&root, &mut one_short)
+            .unwrap();
+        loop {
+            match short.next_location() {
+                Ok(Some(_)) => {}
+                Err(CheckedUseLocationReadError::VisitLimit { locus }) => {
+                    assert_eq!(locus, Locus::Root);
+                    break;
+                }
+                other => panic!("must stop at the first refused step: {other:?}"),
             }
-            other => panic!("must exhaust at first unpaid step: {other:?}"),
         }
+        assert!(short.next_location().unwrap().is_none());
     }
-    assert!(short.next_location().unwrap().is_none());
+    assert_eq!(one_short.visits(), exact - 1);
+    assert!(one_short.visits() <= one_short.visit_limit());
+
     let before = package.checked_term_data().unwrap().clone();
-    let mut cancelled = package.use_locations(&root, u64::MAX).unwrap();
+    let mut abandoned = NativeJoinBudget::unlimited();
+    let mut cancelled = package
+        .use_locations_with_budget(&root, &mut abandoned)
+        .unwrap();
     assert!(cancelled.next_location().unwrap().is_some());
     drop(cancelled);
-    let mut restarted = package.use_locations(&root, u64::MAX).unwrap();
+    let mut restart = NativeJoinBudget::unlimited();
+    let mut restarted = package
+        .use_locations_with_budget(&root, &mut restart)
+        .unwrap();
     assert_eq!(restarted.next_location().unwrap().unwrap().row.visit, 0);
     assert_eq!(package.checked_term_data().unwrap(), &before);
 }
 
-fn setup_failure(
-    package: &CheckedPackageV2,
-    root: &CheckedUseLocationRoot,
-    limit: u64,
-) -> CheckedUseLocationSetupError {
-    match package.use_locations_with_work(root, limit) {
-        Err(failure) => failure,
-        Ok(_) => panic!("setup unexpectedly succeeded at work limit {limit}"),
-    }
-}
-
 #[test]
-#[trace("FR-038-AC-660")]
-fn tc495_setup_multiunit_denial_retains_paid_prefix_and_original_error() {
+#[trace("TC-495", "FR-038-AC-659", "FR-038-AC-678")]
+fn tc495_lending_cursor_leases_path_storage_and_stops_on_cancellation_or_storage_bound() {
     let value = repeated_formula();
     let package = admitted(&value);
     let root = formula_root(&value);
-    // Each previous attempted amount is an independent admission boundary:
-    // at that exact limit the previously denied operation becomes payable.
-    let mut boundary = 0;
-    for _ in 0..100 {
-        let failure = setup_failure(&package, &root, boundary);
-        assert_eq!(failure.consumed_work, boundary);
-        let CheckedUseLocationReadError::WorkExhausted {
-            consumed, locus, ..
-        } = failure.error
-        else {
-            panic!("expected setup work denial: {failure:?}");
-        };
-        assert!(consumed > boundary);
-        if consumed > boundary + 1 {
-            let limit = consumed - 1;
-            let denied = setup_failure(&package, &root, limit);
-            assert_eq!(denied.consumed_work, boundary);
-            assert!(denied.consumed_work < limit);
-            assert_eq!(
-                denied.error,
-                CheckedUseLocationReadError::WorkExhausted {
-                    limit,
-                    consumed,
-                    locus
-                }
-            );
-            assert_eq!(
-                package.use_locations(&root, limit).err(),
-                Some(denied.error)
-            );
-            return;
+    let run = |bound: u64| -> Result<(usize, bool), CheckedUseLocationReadError> {
+        let mut budget = NativeJoinBudget::new(u64::MAX, bound);
+        let owner = budget.storage().clone();
+        let outcome = (|| -> Result<(usize, bool), CheckedUseLocationReadError> {
+            let mut cursor = package.use_locations_with_budget(&root, &mut budget)?;
+            let (mut rows, mut leased) = (0, false);
+            while let Some(view) = cursor.next_location()? {
+                rows += 1;
+                leased |= !view.path.is_empty() && owner.live() > 0;
+            }
+            Ok((rows, leased))
+        })();
+        assert_eq!(
+            owner.live(),
+            0,
+            "a finished or dropped cursor holds nothing"
+        );
+        outcome
+    };
+    let (rows, leased) = run(1 << 24).unwrap();
+    assert_eq!(rows, 3);
+    assert!(leased, "the rebuilt path is leased while it is lent");
+
+    // The least storage bound that admits the whole read.
+    let (mut low, mut high) = (0, 1_u64 << 24);
+    while low + 1 < high {
+        let middle = low + (high - low) / 2;
+        if run(middle).is_ok() {
+            high = middle;
+        } else {
+            low = middle;
         }
-        boundary = consumed;
     }
-    panic!("fixture must encounter a multi-unit setup operation");
+    assert!(high > 0);
+    assert_eq!(run(high).unwrap().0, 3);
+    assert!(matches!(
+        run(high - 1),
+        Err(CheckedUseLocationReadError::Stopped(Stop::Physical(
+            PhysicalStop::WorkspaceLimit { .. }
+        )))
+    ));
+
+    let mut budget = NativeJoinBudget::new(u64::MAX, 1 << 24);
+    let owner = budget.storage().clone();
+    budget.bounds().cancel().cancel(CancelCause::Deadline);
+    assert!(matches!(
+        package.use_locations_with_budget(&root, &mut budget),
+        Err(CheckedUseLocationReadError::Stopped(Stop::Cancelled {
+            cause: CancelCause::Deadline
+        }))
+    ));
+    assert_eq!(owner.live(), 0);
+
+    let mut budget = NativeJoinBudget::new(u64::MAX, 1 << 24);
+    let owner = budget.storage().clone();
+    let bounds = budget.bounds().clone();
+    {
+        let mut cursor = package
+            .use_locations_with_budget(&root, &mut budget)
+            .unwrap();
+        assert!(cursor.next_location().unwrap().is_some());
+        bounds.cancel().cancel(CancelCause::Deadline);
+        assert!(matches!(
+            cursor.next_location(),
+            Err(CheckedUseLocationReadError::Stopped(Stop::Cancelled { .. }))
+        ));
+        assert_eq!(owner.live(), 0, "the stopped cursor returns its leases");
+        assert!(cursor.next_location().unwrap().is_none());
+    }
 }
 
-// Find the minimum allowance that reaches a non-budget error using only the
-// original factory. This oracle does not read the new paid-work report or tariff.
-fn minimum_setup_failure_work(
-    package: &CheckedPackageV2,
-    root: &CheckedUseLocationRoot,
-    expected: CheckedUseLocationReadError,
-) -> u64 {
-    let reaches_error = |limit| match package.use_locations(root, limit) {
-        Err(error) if error == expected => true,
-        Err(CheckedUseLocationReadError::WorkExhausted { .. }) => false,
-        Err(other) => panic!("unexpected setup error: {other:?}"),
-        Ok(_) => panic!("missing setup must fail"),
-    };
+/// The visits that `root`'s setup needs: the least visit limit at which the
+/// cursor, or its typed non-limit failure, is reached.
+fn setup_visits(package: &CheckedPackageV2, root: &CheckedUseLocationRoot) -> u64 {
     let mut high = 1_u64;
-    while !reaches_error(high) {
-        high = high.checked_mul(2).expect("finite fixture setup work");
+    while matches!(
+        package
+            .use_locations_with_budget(root, &mut limited(high))
+            .err(),
+        Some(CheckedUseLocationReadError::VisitLimit { .. })
+    ) {
+        high = high.checked_mul(2).expect("finite fixture setup visits");
     }
     let mut low = 0;
     while low + 1 < high {
         let middle = low + (high - low) / 2;
-        if reaches_error(middle) {
-            high = middle;
-        } else {
+        if matches!(
+            package
+                .use_locations_with_budget(root, &mut limited(middle))
+                .err(),
+            Some(CheckedUseLocationReadError::VisitLimit { .. })
+        ) {
             low = middle;
+        } else {
+            high = middle;
         }
     }
     high
@@ -625,7 +680,47 @@ fn minimum_setup_failure_work(
 
 #[test]
 #[trace("FR-038-AC-660")]
-fn tc495_setup_nonbudget_failures_report_independently_paid_work() {
+fn tc495_setup_visit_denial_admits_the_prefix_and_names_the_refused_step() {
+    let value = repeated_formula();
+    let package = admitted(&value);
+    let root = formula_root(&value);
+    let needed = setup_visits(&package, &root);
+    assert!(needed > 1, "setup is several discrete steps");
+    for limit in 0..needed {
+        let mut bounded = limited(limit);
+        let error = package
+            .use_locations_with_budget(&root, &mut bounded)
+            .err()
+            .expect("setup below its need is refused");
+        assert!(matches!(
+            error,
+            CheckedUseLocationReadError::VisitLimit { .. }
+        ));
+        assert_eq!(bounded.visits(), limit, "every admitted step is kept");
+        assert_eq!(
+            bounded.visit_denial().map(|denial| denial.visits),
+            Some(1),
+            "the refused step is one visit"
+        );
+        assert!(bounded.denial_locus().is_some());
+        assert_eq!(
+            package
+                .use_locations_with_budget(&root, &mut limited(limit))
+                .err(),
+            Some(error),
+            "the same limit refuses at the same step"
+        );
+    }
+    let mut enough = limited(needed);
+    assert!(package
+        .use_locations_with_budget(&root, &mut enough)
+        .is_ok());
+    assert_eq!(enough.visits(), needed);
+}
+
+#[test]
+#[trace("FR-038-AC-660")]
+fn tc495_setup_nonbudget_failures_are_typed_and_independent_of_the_visit_limit() {
     let value = repeated_formula();
     let package = admitted(&value);
     let mut root = formula_root(&value);
@@ -638,67 +733,24 @@ fn tc495_setup_nonbudget_failures_report_independently_paid_work() {
             CheckedUseLocationReadError::Unavailable,
         ),
     ] {
-        let paid = minimum_setup_failure_work(package, &root, error);
-        assert!(paid > 0);
-        for limit in [paid, u64::MAX] {
-            let failure = setup_failure(package, &root, limit);
-            assert_eq!(failure.error, error);
-            assert_eq!(failure.consumed_work, paid);
+        let needed = setup_visits(package, &root);
+        assert!(needed > 0);
+        for limit in [needed, u64::MAX] {
+            let mut bounded = limited(limit);
             assert_eq!(
-                std::error::Error::source(&failure).unwrap().to_string(),
-                error.to_string()
+                package.use_locations_with_budget(&root, &mut bounded).err(),
+                Some(error.clone())
             );
+            assert_eq!(bounded.visits(), needed);
+            assert_eq!(bounded.visit_denial(), None);
         }
         assert!(matches!(
-            setup_failure(package, &root, paid - 1).error,
-            CheckedUseLocationReadError::WorkExhausted { .. }
+            package
+                .use_locations_with_budget(&root, &mut limited(needed - 1))
+                .err(),
+            Some(CheckedUseLocationReadError::VisitLimit { .. })
         ));
     }
-}
-
-#[test]
-#[trace("FR-038-AC-657", "FR-038-AC-659", "FR-038-AC-660")]
-fn tc495_work_reporting_factory_preserves_lending_paid_work_and_fused_denial() {
-    let value = repeated_formula();
-    let package = admitted(&value);
-    let root = formula_root(&value);
-    let mut original = package.use_locations(&root, u64::MAX).unwrap();
-    let mut reporting = package.use_locations_with_work(&root, u64::MAX).unwrap();
-    assert_eq!(reporting.consumed_work(), original.consumed_work());
-    let mut first_paid = None;
-    let mut count = 0;
-    loop {
-        match (
-            original.next_location().unwrap(),
-            reporting.next_location().unwrap(),
-        ) {
-            (Some(expected), Some(actual)) => {
-                assert_eq!(actual.row, expected.row);
-                assert_eq!(actual.path, expected.path);
-                count += 1;
-            }
-            (None, None) => break,
-            _ => panic!("factories must lend the same visits"),
-        }
-        assert_eq!(reporting.consumed_work(), original.consumed_work());
-        first_paid.get_or_insert(original.consumed_work());
-    }
-    assert_eq!(count, 3);
-    assert_eq!(reporting.consumed_work(), original.consumed_work());
-    let limit = first_paid.unwrap() - 1;
-    let mut original = package.use_locations(&root, limit).unwrap();
-    let mut reporting = package.use_locations_with_work(&root, limit).unwrap();
-    let expected = original.next_location().unwrap_err();
-    assert!(matches!(
-        expected,
-        CheckedUseLocationReadError::WorkExhausted { .. }
-    ));
-    assert_eq!(reporting.next_location().unwrap_err(), expected);
-    assert_eq!(reporting.consumed_work(), original.consumed_work());
-    let paid = reporting.consumed_work();
-    assert!(reporting.next_location().unwrap().is_none());
-    assert!(reporting.next_location().unwrap().is_none());
-    assert_eq!(reporting.consumed_work(), paid);
 }
 
 pub(super) fn boolean_expression(
@@ -779,7 +831,10 @@ fn tc495_repeated_expression_edges_have_distinct_visits_and_per_occurrence_ordin
         .unwrap()
         .root
         .clone();
-    let mut cursor = package.use_locations(&root, u64::MAX).unwrap();
+    let mut budget = NativeJoinBudget::unlimited();
+    let mut cursor = package
+        .use_locations_with_budget(&root, &mut budget)
+        .unwrap();
     let mut got = Vec::new();
     while let Some(view) = cursor.next_location().unwrap() {
         got.push((
@@ -839,7 +894,10 @@ fn tc495_a_deep_expression_walk_is_iterative_and_keeps_only_its_current_path() {
             .clone(),
     )
     .unwrap();
-    let mut cursor = package.use_locations(&root, u64::MAX).unwrap();
+    let mut budget = NativeJoinBudget::unlimited();
+    let mut cursor = package
+        .use_locations_with_budget(&root, &mut budget)
+        .unwrap();
     let mut count = 0;
     while let Some(view) = cursor.next_location().unwrap() {
         assert!(view.path.is_empty());
@@ -961,7 +1019,10 @@ fn tc495_two_claim_occurrences_keep_their_separate_selected_expression_facts() {
             occurrence,
             ..root.clone()
         };
-        let mut cursor = package.use_locations(&root, u64::MAX).unwrap();
+        let mut budget = NativeJoinBudget::unlimited();
+        let mut cursor = package
+            .use_locations_with_budget(&root, &mut budget)
+            .unwrap();
         let mut selected = Vec::new();
         while let Some(view) = cursor.next_location().unwrap() {
             if view.row.visit > 0 {
@@ -1000,31 +1061,46 @@ fn interval_source(value: &Value, row: usize) -> usize {
     "FSpec-FR-322-AC-664",
     "FSpec-FR-322-AC-666"
 )]
-fn tc495_interval_lends_original_pair_outside_identity_with_exact_and_one_short_work() {
+fn tc495_interval_lends_original_pair_outside_identity_with_exact_and_one_short_visits() {
     let value = v2_all_families();
     let i = interval_row(&value);
     let j = interval_source(&value, i);
     let root: CheckedUseLocationRoot =
         serde_json::from_value(rows(&value)[i]["root"].clone()).unwrap();
     let package = admitted(&value);
-    let mut cursor = package.use_locations(&root, u64::MAX).unwrap();
-    let setup = cursor.consumed_work();
-    let view = cursor.next_location().unwrap().unwrap();
-    let pair = view
-        .temporal_interval
-        .expect("explicit pair is lent")
-        .clone();
-    assert_eq!(view.row.region, pair.region);
-    assert_ne!(pair.region, pair.operator_region);
-    assert_eq!(
-        serde_json::to_value(&pair).unwrap(),
-        value["source_map"][j]["temporal_intervals"][0]
+    let mut setup_only = NativeJoinBudget::unlimited();
+    drop(
+        package
+            .use_locations_with_budget(&root, &mut setup_only)
+            .unwrap(),
     );
-    assert!(view.path.is_empty());
-    let paid = cursor.consumed_work();
-    let mut exact = package.use_locations(&root, paid).unwrap();
+    let setup = setup_only.visits();
+    let mut measured = NativeJoinBudget::unlimited();
+    let pair = {
+        let mut cursor = package
+            .use_locations_with_budget(&root, &mut measured)
+            .unwrap();
+        let view = cursor.next_location().unwrap().unwrap();
+        let pair = view
+            .temporal_interval
+            .expect("explicit pair is lent")
+            .clone();
+        assert_eq!(view.row.region, pair.region);
+        assert_ne!(pair.region, pair.operator_region);
+        assert_eq!(
+            serde_json::to_value(&pair).unwrap(),
+            value["source_map"][j]["temporal_intervals"][0]
+        );
+        assert!(view.path.is_empty());
+        pair
+    };
+    let paid = measured.visits();
+    assert!(paid > setup, "the pair's join admits visits of its own");
+    let mut at_limit = limited(paid);
     assert_eq!(
-        exact
+        package
+            .use_locations_with_budget(&root, &mut at_limit)
+            .unwrap()
             .next_location()
             .unwrap()
             .unwrap()
@@ -1033,17 +1109,29 @@ fn tc495_interval_lends_original_pair_outside_identity_with_exact_and_one_short_
             .source_ordinal,
         pair.source_ordinal
     );
-    let mut short = package.use_locations(&root, paid - 1).unwrap();
-    assert!(matches!(
-        short.next_location(),
-        Err(CheckedUseLocationReadError::WorkExhausted { .. })
-    ));
-    assert!(short.consumed_work() >= setup);
-    assert!(short.next_location().unwrap().is_none());
-    drop(short);
-    let mut retry = package.use_locations(&root, paid).unwrap();
+    let mut one_short = limited(paid - 1);
+    {
+        let mut short = package
+            .use_locations_with_budget(&root, &mut one_short)
+            .unwrap();
+        assert!(matches!(
+            short.next_location(),
+            Err(CheckedUseLocationReadError::VisitLimit { .. })
+        ));
+        assert!(short.next_location().unwrap().is_none());
+    }
+    assert!(one_short.visits() >= setup);
+    assert!(one_short.visits() <= one_short.visit_limit());
+    let mut retry = limited(paid);
     assert_eq!(
-        retry.next_location().unwrap().unwrap().row.region,
+        package
+            .use_locations_with_budget(&root, &mut retry)
+            .unwrap()
+            .next_location()
+            .unwrap()
+            .unwrap()
+            .row
+            .region,
         pair.region
     );
     let mut changed = value.clone();
@@ -1204,10 +1292,8 @@ fn tc495_interval_member_maps_and_rows_refuse_at_the_published_native_loci() {
 
 #[test]
 #[trace("TC-495", "FR-038-AC-678", "FSpec-FR-322-AC-666")]
-fn tc495_interval_native_ledger_preserves_read_prefix_and_denies_work_or_path_storage() {
-    use filament_contract_model::{
-        CheckedPackageV2BudgetedReadResult as Result, NativeJoinBudget, PackageReadResource,
-    };
+fn tc495_interval_cursor_keeps_the_read_prefix_and_stops_on_visit_or_path_storage_limits() {
+    use filament_contract_model::CheckedPackageV2BudgetedReadResult as Read;
     let mut value = v2_all_families();
     let i = interval_row(&value);
     value["checked_term_data"]["use_locations"][i]["location"] =
@@ -1217,7 +1303,7 @@ fn tc495_interval_native_ledger_preserves_read_prefix_and_denies_work_or_path_st
     let bytes = canonical(&value);
     let evidence = evidence_for(&value);
     let read = |budget: &mut NativeJoinBudget| {
-        let Result::Admitted(package) = CheckedPackageV2::read_with_budget(
+        let Read::Admitted(package) = CheckedPackageV2::read_with_budget(
             &bytes,
             CheckedPackageReadLimits::bounded(),
             &evidence,
@@ -1228,76 +1314,88 @@ fn tc495_interval_native_ledger_preserves_read_prefix_and_denies_work_or_path_st
         package
     };
     let mut measured = NativeJoinBudget::unlimited();
+    let owner = measured.storage().clone();
     let package = read(&mut measured);
     let prefix_work = measured.visits();
-    let prefix_storage = measured.read_storage_consumed();
+    let retained = owner.live();
+    assert!(
+        prefix_work > 0 && retained > 0,
+        "the admitted package holds a live lease"
+    );
     let pair = {
         let mut cursor = package
             .use_locations_with_budget(&root, &mut measured)
             .unwrap();
         let view = cursor.next_location().unwrap().unwrap();
         assert_eq!(view.path.len(), 2);
+        assert!(owner.live() > retained, "the lent path is leased");
         view.temporal_interval.unwrap().clone()
     };
+    assert_eq!(owner.live(), retained, "the cursor returns its lease");
     let total_work = measured.visits();
-    let total_storage = measured.read_storage_consumed();
-    assert!(prefix_work > 0 && prefix_storage > 0);
-    assert!(total_work > prefix_work && total_storage > prefix_storage);
-    for (work, storage, expected) in [
-        (total_work, total_storage, None),
-        (
-            total_work - 1,
-            total_storage,
-            Some(PackageReadResource::Work),
-        ),
-        (
-            total_work,
-            total_storage - 1,
-            Some(PackageReadResource::ReadStorage),
-        ),
-    ] {
-        let mut budget = NativeJoinBudget::new(work, storage);
+    assert!(total_work > prefix_work);
+
+    // One ledger for the read and the cursor: the read's prefix is unchanged
+    // and one visit short stops the interval join.
+    for (work, enough) in [(total_work, true), (total_work - 1, false)] {
+        let mut budget = NativeJoinBudget::new(work, 1 << 30);
         let package = read(&mut budget);
-        assert_eq!(
-            (budget.visits(), budget.read_storage_consumed()),
-            (prefix_work, prefix_storage)
-        );
-        let mut cursor = package
-            .use_locations_with_budget(&root, &mut budget)
-            .unwrap();
-        match expected {
-            None => assert_eq!(
-                cursor.next_location().unwrap().unwrap().temporal_interval,
-                Some(&pair)
-            ),
-            Some(resource) => {
-                let Err(CheckedUseLocationReadError::NativeBudgetDenied { charge, .. }) =
-                    cursor.next_location()
-                else {
-                    panic!("one-short native allowance exposes no interval")
-                };
-                assert_eq!(charge.resource, resource);
+        assert_eq!(budget.visits(), prefix_work);
+        {
+            let mut cursor = package
+                .use_locations_with_budget(&root, &mut budget)
+                .unwrap();
+            if enough {
+                assert_eq!(
+                    cursor.next_location().unwrap().unwrap().temporal_interval,
+                    Some(&pair)
+                );
+            } else {
+                assert!(matches!(
+                    cursor.next_location(),
+                    Err(CheckedUseLocationReadError::VisitLimit { .. })
+                ));
                 assert!(cursor.next_location().unwrap().is_none());
             }
         }
-        drop(cursor);
-        if expected.is_some() {
-            assert!(budget.denial_locus().is_some())
+        if enough {
+            assert_eq!(budget.visits(), total_work);
+            assert_eq!(budget.visit_denial(), None);
         } else {
-            assert_eq!(
-                (budget.visits(), budget.read_storage_consumed()),
-                (total_work, total_storage)
-            )
+            assert!(budget.visits() <= work);
+            assert!(budget.denial_locus().is_some());
         }
     }
-    let mut retry = NativeJoinBudget::new(total_work, total_storage);
-    let mut cursor = package
-        .use_locations_with_budget(&root, &mut retry)
-        .unwrap();
-    assert_eq!(
-        cursor.next_location().unwrap().unwrap().temporal_interval,
-        Some(&pair)
-    );
+
+    // The cursor alone under its own storage owner.
+    let attempt = |bound: u64| -> Result<_, CheckedUseLocationReadError> {
+        let mut budget = NativeJoinBudget::new(u64::MAX, bound);
+        let owner = budget.storage().clone();
+        let outcome = (|| -> Result<_, CheckedUseLocationReadError> {
+            let mut cursor = package.use_locations_with_budget(&root, &mut budget)?;
+            let view = cursor.next_location()?.expect("the interval row");
+            Ok(view.temporal_interval.cloned())
+        })();
+        assert_eq!(owner.live(), 0, "nothing stays leased after the read");
+        outcome
+    };
+    let (mut low, mut high) = (0, 1_u64 << 24);
+    while low + 1 < high {
+        let middle = low + (high - low) / 2;
+        if attempt(middle).is_ok() {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    assert!(high > 0);
+    assert_eq!(attempt(high).unwrap().as_ref(), Some(&pair));
+    assert!(matches!(
+        attempt(high - 1),
+        Err(CheckedUseLocationReadError::Stopped(Stop::Physical(
+            PhysicalStop::WorkspaceLimit { .. }
+        )))
+    ));
 }
 
 fn shared_intervals() -> Value {
@@ -1346,7 +1444,10 @@ fn tc495_interval_repeated_reaches_retain_site_ordinals_and_distinct_sites_canno
     let mut got = Vec::new();
     for &i in &interval_rows {
         let root = serde_json::from_value(rows(&value)[i]["root"].clone()).unwrap();
-        let mut cursor = package.use_locations(&root, u64::MAX).unwrap();
+        let mut budget = NativeJoinBudget::unlimited();
+        let mut cursor = package
+            .use_locations_with_budget(&root, &mut budget)
+            .unwrap();
         got.push(
             cursor
                 .next_location()
@@ -1403,7 +1504,10 @@ fn tc495_interval_repeated_reaches_retain_site_ordinals_and_distinct_sites_canno
     );
     for (reach, &i) in interval_rows.iter().enumerate() {
         let root = serde_json::from_value(rows(&value)[i]["root"].clone()).unwrap();
-        let mut cursor = distinct.use_locations(&root, u64::MAX).unwrap();
+        let mut budget = NativeJoinBudget::unlimited();
+        let mut cursor = distinct
+            .use_locations_with_budget(&root, &mut budget)
+            .unwrap();
         assert_eq!(
             cursor
                 .next_location()
@@ -1480,8 +1584,9 @@ fn tc495_interval_authored_pair_survives_normalized_unbounded_semantics() {
     let package = admitted(&value);
     let i = interval_row(&value);
     let root = serde_json::from_value(rows(&value)[i]["root"].clone()).unwrap();
+    let mut budget = NativeJoinBudget::unlimited();
     assert!(package
-        .use_locations(&root, u64::MAX)
+        .use_locations_with_budget(&root, &mut budget)
         .unwrap()
         .next_location()
         .unwrap()

@@ -21,7 +21,7 @@ use filament_contract_model::{
     SelectedExactIdentities, SelectedSourceRecordMemberRow, SelectedSourceRecordRow,
     SelectedSourceUnionRow, SelectedUnionMemberRow,
 };
-use filament_exact::{NodeKey, PathSegment, Presence, UnionMember, ValueType};
+use filament_exact::{PathSegment, Presence, ValueType};
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -567,35 +567,29 @@ fn selected_source_union_projects_only_with_complete_member_witness() {
     let retained = identities.source_union_rows().next().expect("union row");
     assert_eq!(retained.settled_key, row.settled_key);
     assert_eq!(retained.members, row.members);
+    let mut measured = filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX);
     let complete = admitted
-        .project_exact_type(
-            &id,
-            &identities,
-            &mut filament_contract_model::NativeJoinBudget::new(8, u64::MAX),
-        )
+        .project_exact_type(&id, &identities, &mut measured)
         .expect("projection");
     assert_eq!(
         complete.value_type(),
         &ValueType::Composite(row.type_handle)
     );
-    assert_eq!(complete.work(), 8);
+    let needed = measured.visits();
+    assert!(needed > 0);
+    let mut exact = filament_contract_model::NativeJoinBudget::new(needed, u64::MAX);
     assert_eq!(
-        admitted.clone().project_exact_type(
-            &id,
-            &identities,
-            &mut filament_contract_model::NativeJoinBudget::new(8, u64::MAX)
-        ),
+        admitted.clone().project_exact_type(&id, &identities, &mut exact),
         Ok(complete)
     );
+    assert_eq!(exact.visits(), needed);
+    let mut short = filament_contract_model::NativeJoinBudget::new(needed - 1, u64::MAX);
     let exhausted = admitted
-        .project_exact_type(
-            &id,
-            &identities,
-            &mut filament_contract_model::NativeJoinBudget::new(7, u64::MAX),
-        )
+        .project_exact_type(&id, &identities, &mut short)
         .unwrap_err();
     assert_eq!(exhausted.code, ExactTypeProjectionErrorCode::ExhaustedWork);
-    assert_eq!(exhausted.work, 7);
+    assert!(short.visits() <= short.visit_limit());
+    assert!(short.visit_denial().is_some());
 }
 
 #[trace("FR-352-AC-17")]

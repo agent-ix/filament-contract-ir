@@ -2810,7 +2810,6 @@ fn node_anchor(package: &CheckedPackageV2, label: &str) -> CheckedNodeId {
 }
 
 fn model_row(anchor: CheckedNodeId) -> SelectedOperationMemberRow {
-    use filament_exact::{EffectiveId, OriginalDeclarationKey};
     SelectedOperationMemberRow {
         anchor,
         selected_document: "test/families".into(),

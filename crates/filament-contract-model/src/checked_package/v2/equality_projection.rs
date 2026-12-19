@@ -584,9 +584,6 @@ pub enum AdmittedEqualityReadErrorCode {
     /// A read charge exceeded the finite work limit.
     #[error("equality read work limit exhausted")]
     WorkLimit,
-    /// A logical storage charge could not be admitted.
-    #[error("equality read storage limit exhausted")]
-    StorageLimit,
     /// Bounded execution stopped without a decision.
     #[error("equality read stopped")]
     Stopped,
@@ -607,9 +604,9 @@ pub struct AdmittedEqualityReadError {
     pub at: Option<super::DiagnosticNode>,
     /// Missing witness kind, when a witness is unavailable.
     pub witness: Option<EqualityWitnessKind>,
-    /// Cumulative work admitted by the caller's shared budget.
+    /// Visits the caller's context had admitted when the read refused.
     pub consumed_work: u64,
-    /// First refused work charge; storage denial details live in the budget.
+    /// Visits of the refused step; zero for a refusal that is not a visit limit.
     pub attempted_work: u64,
     /// FSV's stable typed materialization cause, including compact refusals.
     pub materialization_code: Option<EqualityMaterializationCode>,
@@ -689,11 +686,13 @@ fn read_error(
         } else {
             super::DiagnosticNode::copy(at, budget.bounds(), budget.storage())?
         };
-        Ok((application, at))
+        Ok::<_, Stop>((application, at))
     })();
+    // A locus the storage bound cannot hold is left out: the refusal keeps
+    // its own code rather than becoming the diagnostic's stop.
     let (application, at) = match owned {
         Ok((application, at)) => (Some(application), Some(at)),
-        Err(stop) => return AdmittedEqualityReadError::stopped(budget, stop),
+        Err(_) => (None, None),
     };
     AdmittedEqualityReadError {
         code,

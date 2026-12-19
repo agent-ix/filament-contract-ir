@@ -16,7 +16,7 @@ use filament_contract_model::{
     SelectedSourceUnionRow, SelectedTuplePositionRow, SelectedUnionClockPayloadRow,
     SelectedUnionMemberRow,
 };
-use filament_exact::{NodeKey, PathSegment, Presence, UnionMember, ValueType};
+use filament_exact::{NodeKey, PathSegment, Presence, ValueType};
 
 type EntryLayerEdit = fn(&mut Vec<SelectedClockCollectionLayer>);
 type EntryEdit = fn(&mut SelectedSourceObjectRow, CheckedNodeId);

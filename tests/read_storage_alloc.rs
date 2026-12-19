@@ -35,6 +35,7 @@ use fspec_read_proof::{
     is_workspace_stop, read_and_account, Execution, ReadViewScope,
 };
 use ix_trace_rs::trace;
+use read_and_account as fixture_read;
 
 fn measure_fspec_read_requests(read: impl FnOnce()) -> u64 {
     allocation_counter::measure(read).bytes_total

@@ -2701,7 +2701,6 @@ fn a_member_ending_at_the_declaration_end_refuses_at_its_entry() {
 }
 
 /// Moves every structural node id of the importer to package `name`.
-#[cfg(feature = "test-support")]
 fn rehome(value: &mut Value, name: &str) {
     match value {
         Value::Object(object) => {
@@ -2722,7 +2721,6 @@ fn rehome(value: &mut Value, name: &str) {
 /// refinement, in the refinement fixture's package: the phases that need the
 /// package-wide source-map check meet in one read. Returns the package, its
 /// evidence and the number of `source_map` entries.
-#[cfg(feature = "test-support")]
 fn hosted() -> (Value, filament_contract_model::CheckedPackageEvidence) {
     let (mut host, mut evidence) = crate::checked_package_v2_refinement::machine_package();
     crate::checked_package_v2_refinement::row_empty_refinement(&mut host);
@@ -2764,92 +2762,31 @@ fn hosted() -> (Value, filament_contract_model::CheckedPackageEvidence) {
     (host, evidence)
 }
 
-#[cfg(feature = "test-support")]
-mod charge_events {
+mod source_map_check_lease {
     use super::*;
-    use filament_contract_model::{
-        with_native_budget_observer, NativeBudgetEvent, NativeBudgetResource,
-        NativeJoinLocusSource, PackageReadStage,
-    };
-    use std::cell::RefCell;
+    use crate::fspec_read_proof::{assert_lease_properties, ReadViewScope};
 
-    thread_local! {
-        static AMOUNTS: RefCell<Vec<u128>> = const { RefCell::new(Vec::new()) };
-    }
-
-    /// Records the read-storage requests of the package-wide source-map check.
-    /// The buffer is reserved before the read: the observer must not allocate.
-    fn record(event: NativeBudgetEvent) {
-        let source_map = event.resource == NativeBudgetResource::ReadStorage
-            && event.admitted
-            && event.amount > 0
-            && event.locus.is_some_and(|locus| {
-                locus.form == "source_map"
-                    && matches!(
-                        locus.source,
-                        NativeJoinLocusSource::PackageRead(PackageReadStage::SourceMap, _)
-                    )
-            });
-        if source_map {
-            AMOUNTS.with(|amounts| amounts.borrow_mut().push(event.amount));
-        }
-    }
-
-    /// The sizes, ascending, of the tables one run of the check requests,
-    /// from the package alone: the graph's occurrence keys (a node, a role
-    /// and an ordinal: three words), the entries' keys with positions (four
-    /// words), the locked sources (one word) and, per entry, its regions with
-    /// their source, bounds and position (four words each).
-    fn one_pass(package: &Value) -> Vec<u128> {
-        let word = size_of::<usize>() as u128;
-        let occurrences: usize = nodes(package)
-            .iter()
-            .map(|node| node["occurrences"].as_array().map_or(0, Vec::len))
-            .sum();
-        let entries = package["source_map"].as_array().expect("entries");
-        let mut sizes = vec![
-            occurrences as u128 * 3 * word,
-            entries.len() as u128 * 4 * word,
-            package["lock"]["sources"]
-                .as_array()
-                .expect("sources")
-                .len() as u128
-                * word,
-        ];
-        sizes.extend(
-            entries.iter().map(|entry| {
-                entry["regions"].as_array().expect("regions").len() as u128 * 4 * word
-            }),
-        );
-        sizes.sort_unstable();
-        sizes
-    }
-
-    /// The source-map check's requests during one admitting read of `bytes`.
-    fn requests(
+    /// The package admits; its read holds a lease until the package drops, a
+    /// bound below the lease is a workspace stop, and cancellation or a visit
+    /// limit below the read's need stops it with nothing live.
+    fn assert_leased(
+        label: &str,
         bytes: &[u8],
         evidence: &filament_contract_model::CheckedPackageEvidence,
-    ) -> Vec<u128> {
-        AMOUNTS.with(|amounts| {
-            let mut amounts = amounts.borrow_mut();
-            amounts.clear();
-            amounts.reserve(1 << 16);
-        });
-        let result = with_native_budget_observer(record, || {
-            CheckedPackageV2::read(bytes, CheckedPackageReadLimits::bounded(), evidence)
-        });
+    ) {
+        let limits = CheckedPackageReadLimits::bounded();
+        let plain = CheckedPackageV2::read(bytes, limits, evidence);
         assert!(
-            matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
-            "the package admits, read {result:?}"
+            matches!(plain, CheckedPackageV2ReadResult::Admitted(_)),
+            "{label}: the package admits, read {plain:?}"
         );
-        let mut amounts = AMOUNTS.with(|amounts| amounts.take());
-        amounts.sort_unstable();
-        amounts
+        let report = assert_lease_properties(label, bytes, limits, evidence, &plain, ReadViewScope::Core);
+        assert!(report.live > 0 && report.visits > 0, "{label}: the read leases and visits");
     }
 
-    #[trace("TC-474", "FR-038-AC-612")]
+    #[trace("TC-474", "FR-038-AC-496", "FR-038-AC-612")]
     #[test]
-    fn a_composition_read_requests_the_source_map_check_tables_once() {
+    fn a_composition_read_leases_the_source_map_check_and_releases_it() {
         // A composition alone: the check runs for the coordinates and the
         // package stage then reads the recorded success.
         let (package, _) = authored();
@@ -2861,22 +2798,16 @@ mod charge_events {
         evidence
             .insert_dependency_package(DEPENDENCY, dependency)
             .expect("dependency evidence");
-        assert_eq!(
-            requests(&canonical(&package), &evidence),
-            one_pass(&package)
-        );
+        assert_leased("composition", &canonical(&package), &evidence);
     }
 
-    #[trace("TC-474", "FR-038-AC-612")]
+    #[trace("TC-474", "FR-038-AC-496", "FR-038-AC-612")]
     #[test]
-    fn a_composition_beside_a_refinement_requests_the_source_map_check_tables_once() {
+    fn a_composition_beside_a_refinement_leases_the_source_map_check_and_releases_it() {
         // The refinement step and the composition both need the check, and the
-        // package stage follows them: three phases, one run.
+        // package stage follows them.
         let (host, evidence) = hosted();
         let indexed = crate::checked_package_v2_refinement::indexed_package(&host);
-        assert_eq!(
-            requests(&canonical(&indexed), &evidence),
-            one_pass(&indexed)
-        );
+        assert_leased("composition and refinement", &canonical(&indexed), &evidence);
     }
 }

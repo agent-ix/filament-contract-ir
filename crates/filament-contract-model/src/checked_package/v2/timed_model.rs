@@ -4619,6 +4619,7 @@ pub(super) fn validate_models<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checked_package::v2::{smallest_allowance, workspace_limited};
     use crate::NativeJoinBudget;
     use ix_trace_rs::trace;
     use serde_json::{json, Value};
@@ -4852,7 +4853,7 @@ mod tests {
 
     #[trace("TC-472", "FR-038-AC-511")]
     #[test]
-    fn published_timed_wire_allocations_are_prepaid_at_exact_and_short_allowances() {
+    fn published_timed_wire_reserves_live_storage_at_the_smallest_and_short_allowances() {
         if !crate::checked_package::v2::test_support::specification_dir_present() {
             return;
         }
@@ -4861,34 +4862,32 @@ mod tests {
         let run = |limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = Ok(());
-            let allocated = allocation_counter::measure(|| {
-                for (position, node, form) in &nodes {
-                    result = check_wire(node, *form, *position, &mut budget);
-                    if result.is_err() {
-                        break;
-                    }
+            for (position, node, form) in &nodes {
+                result = check_wire(node, *form, *position, &mut budget);
+                if result.is_err() {
+                    break;
                 }
-            });
-            (result, allocated.bytes_total, budget)
+            }
+            (result, budget)
         };
-        let (result, allocated, budget) = run(u64::MAX);
+        let (result, budget) = run(u64::MAX);
         assert!(result.is_ok(), "{result:?}");
-        assert_eq!(allocated, budget.read_storage_consumed());
-        assert!(allocated > 0);
-        let (result, exact, _) = run(allocated);
-        assert!(result.is_ok());
-        assert_eq!(exact, allocated);
-        for limit in [allocated - 1, 0] {
-            let (result, actual, budget) = run(limit);
-            assert!(matches!(result, Err(ValidationFailure::Budget(_))));
-            assert_eq!(actual, budget.read_storage_consumed());
-            assert!(budget.first_unpaid_read_storage().is_some());
+        assert!(budget.read_allocation_mark() > 0);
+        let needed = smallest_allowance(|limit| run(limit).0.is_ok());
+        assert!(needed > 0);
+        assert!(run(needed).0.is_ok());
+        for limit in [needed - 1, 0] {
+            let (result, budget) = run(limit);
+            assert!(workspace_limited(&result.unwrap_err()));
+            let storage = budget.storage().clone();
+            drop(budget);
+            assert_eq!(storage.live(), 0);
         }
     }
 
     #[trace("TC-472", "FR-038-AC-511")]
     #[test]
-    fn every_published_slot_wire_shape_prepays_its_actual_requests() {
+    fn every_published_slot_wire_shape_reserves_live_storage_before_allocating() {
         if !crate::checked_package::v2::test_support::specification_dir_present() {
             return;
         }
@@ -4915,42 +4914,37 @@ mod tests {
         for (position, node, form) in &nodes {
             let run = |limit| {
                 let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-                let mut result = None;
-                let allocated = allocation_counter::measure(|| {
-                    result = Some(check_wire(node, *form, *position, &mut budget))
-                });
-                (result.expect("ran"), allocated.bytes_total, budget)
+                let result = check_wire(node, *form, *position, &mut budget);
+                (result, budget)
             };
-            let (result, allocated, budget) = run(u64::MAX);
+            let (result, budget) = run(u64::MAX);
             assert!(
                 result.is_ok(),
                 "published node {position} {form:?}: {result:?}"
             );
-            assert_eq!(
-                allocated,
-                budget.read_storage_consumed(),
+            assert!(
+                budget.read_allocation_mark() > 0,
                 "wire node {position} {form:?}"
             );
-            assert!(allocated > 0);
-            assert!(run(allocated).0.is_ok(), "exact wire node {position}");
-            for limit in [allocated - 1, 0] {
-                let (result, actual, budget) = run(limit);
+            let needed = smallest_allowance(|limit| run(limit).0.is_ok());
+            assert!(needed > 0);
+            assert!(run(needed).0.is_ok(), "smallest wire node {position}");
+            for limit in [needed - 1, 0] {
+                let (result, budget) = run(limit);
                 assert!(
-                    matches!(result, Err(ValidationFailure::Budget(_))),
+                    workspace_limited(&result.unwrap_err()),
                     "short wire node {position}"
                 );
-                assert_eq!(
-                    actual,
-                    budget.read_storage_consumed(),
-                    "short wire node {position}"
-                );
+                let storage = budget.storage().clone();
+                drop(budget);
+                assert_eq!(storage.live(), 0, "short wire node {position}");
             }
         }
     }
 
     #[trace("TC-472", "FR-038-AC-511")]
     #[test]
-    fn published_clock_place_semantic_paths_prepay_every_actual_request() {
+    fn published_clock_place_semantic_paths_reserve_live_storage_before_allocating() {
         if !crate::checked_package::v2::test_support::specification_dir_present() {
             return;
         }
@@ -5041,23 +5035,15 @@ mod tests {
                 )
                 .expect("model node");
             let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-            let mut result = None;
-            let allocated = allocation_counter::measure(|| {
-                result = Some(check_resolved_path(
-                    &graph,
-                    position,
-                    place,
-                    model,
-                    &owners,
-                    &mut WorkMeter::over(&mut budget),
-                ))
-            });
-            assert!(result.expect("ran").is_ok(), "published place {position}");
-            assert_eq!(
-                allocated.bytes_total,
-                budget.read_storage_consumed(),
-                "semantic clock place {position}"
+            let result = check_resolved_path(
+                &graph,
+                position,
+                place,
+                model,
+                &owners,
+                &mut WorkMeter::over(&mut budget),
             );
+            assert!(result.is_ok(), "published place {position}");
         }
         assert!(checked > 1, "published nested and optional places");
         // The published family holds no `clock_predicate`, so these are unread.
@@ -5067,11 +5053,10 @@ mod tests {
             .collect();
         let run = |limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut result = None;
-            let allocated = allocation_counter::measure(|| {
+            let result = {
                 let mut meter = WorkMeter::over(&mut budget);
                 meter.attach_bodies(&bodies, &wire.semantic_graph.operand_rows);
-                result = Some(validate_models(
+                validate_models(
                     nodes,
                     &kinds,
                     &terms,
@@ -5081,23 +5066,22 @@ mod tests {
                     &owners,
                     &models,
                     &mut meter,
-                ));
-            });
-            (result.expect("ran"), allocated.bytes_total, budget)
+                )
+            };
+            (result, budget)
         };
-        let (result, allocated, budget) = run(u64::MAX);
+        let (result, budget) = run(u64::MAX);
         assert!(result.is_ok(), "published timed Graph family: {result:?}");
-        assert_eq!(
-            allocated,
-            budget.read_storage_consumed(),
-            "complete timed Graph family"
-        );
-        assert!(allocated > 0);
-        assert!(run(allocated).0.is_ok());
-        for limit in [allocated - 1, 0] {
-            let (result, allocated, budget) = run(limit);
-            assert!(matches!(result, Err(ValidationFailure::Budget(_))));
-            assert_eq!(allocated, budget.read_storage_consumed());
+        assert!(budget.read_allocation_mark() > 0);
+        let needed = smallest_allowance(|limit| run(limit).0.is_ok());
+        assert!(needed > 0);
+        assert!(run(needed).0.is_ok());
+        for limit in [needed - 1, 0] {
+            let (result, budget) = run(limit);
+            assert!(workspace_limited(&result.unwrap_err()));
+            let storage = budget.storage().clone();
+            drop(budget);
+            assert_eq!(storage.live(), 0);
         }
     }
 
@@ -5264,7 +5248,7 @@ mod tests {
 
     #[trace("TC-472", "FR-038-AC-511")]
     #[test]
-    fn timed_wire_first_defect_refusal_and_its_denial_are_paid() {
+    fn timed_wire_first_defect_refusal_reserves_its_diagnostic_at_the_storage_bound() {
         if !crate::checked_package::v2::test_support::specification_dir_present() {
             return;
         }
@@ -5277,13 +5261,10 @@ mod tests {
         node.occurrences.clear();
         let run = |limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut outcome = None;
-            let allocated = allocation_counter::measure(|| {
-                outcome = Some(check_wire(&node, form, position, &mut budget))
-            });
-            (outcome.expect("ran"), allocated.bytes_total, budget)
+            let outcome = check_wire(&node, form, position, &mut budget);
+            (outcome, budget)
         };
-        let (outcome, bytes, budget) = run(u64::MAX);
+        let (outcome, budget) = run(u64::MAX);
         let Err(ValidationFailure::Refused(refusal)) = outcome else {
             panic!("missing owner refuses");
         };
@@ -5295,12 +5276,17 @@ mod tests {
                 .map(crate::checked_package::shared::JsonPointer::as_str),
             Some("/semantic_graph/nodes/45")
         );
-        assert_eq!(bytes, budget.read_storage_consumed());
-        assert!(matches!(run(bytes).0, Err(ValidationFailure::Refused(_))));
-        for limit in [bytes - 1, 0] {
-            let (outcome, allocated, budget) = run(limit);
-            assert!(matches!(outcome, Err(ValidationFailure::Budget(_))));
-            assert_eq!(allocated, budget.read_storage_consumed());
+        assert!(budget.read_allocation_mark() > 0);
+        let needed = smallest_allowance(|limit| {
+            matches!(run(limit).0, Err(ValidationFailure::Refused(_)))
+        });
+        assert!(needed > 0);
+        for limit in [needed - 1, 0] {
+            let (outcome, budget) = run(limit);
+            assert!(workspace_limited(&outcome.unwrap_err()));
+            let storage = budget.storage().clone();
+            drop(budget);
+            assert_eq!(storage.live(), 0);
         }
     }
 
@@ -5318,66 +5304,61 @@ mod tests {
 
     #[trace("TC-472", "FR-038-AC-511")]
     #[test]
-    fn timed_sort_scratch_prepays_foreign_identity_depth_without_a_graph_bound() {
+    fn timed_sort_scratch_reserves_foreign_identity_depth_without_a_graph_bound() {
         let left = foreign_node("a");
         let right = foreign_node("b");
         assert!(left.is_well_formed() && right.is_well_formed());
         let run = |limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut outcome = Ok(());
-            let allocated = allocation_counter::measure(|| {
+            let outcome = {
                 let mut meter = WorkMeter::over(&mut budget);
                 let mut ids = [&right, &left];
-                outcome =
-                    paid_id_order(ids.iter().copied(), ids.len(), &mut meter).map(|mut order| {
-                        ids.sort_unstable_by(|left, right| order.compare_bounded(left, right));
-                        assert!(std::ptr::eq(ids[0], &left));
-                    });
-            });
-            (outcome, allocated.bytes_total, budget)
+                paid_id_order(ids.iter().copied(), ids.len(), &mut meter).map(|mut order| {
+                    ids.sort_unstable_by(|left, right| order.compare_bounded(left, right));
+                    assert!(std::ptr::eq(ids[0], &left));
+                })
+            };
+            (outcome, budget)
         };
-        let (result, allocated, budget) = run(u64::MAX);
+        let (result, _) = run(u64::MAX);
         assert!(result.is_ok());
+        let needed = smallest_allowance(|limit| run(limit).0.is_ok());
         assert!(
-            allocated > CheckedNodeIdOrder::bytes(65) as u64,
-            "discovery scratch is also charged"
+            needed >= CheckedNodeIdOrder::bytes(65) as u64,
+            "the order's own depth scratch is reserved"
         );
-        assert_eq!(allocated, budget.read_storage_consumed());
-        assert!(run(allocated).0.is_ok());
-        for limit in [allocated - 1, 0] {
-            let (result, allocated, budget) = run(limit);
-            assert!(matches!(result, Err(ValidationFailure::Budget(_))));
-            assert_eq!(allocated, budget.read_storage_consumed());
+        assert!(run(needed).0.is_ok());
+        for limit in [needed - 1, 0] {
+            let (result, budget) = run(limit);
+            assert!(workspace_limited(&result.unwrap_err()));
+            let storage = budget.storage().clone();
+            drop(budget);
+            assert_eq!(storage.live(), 0);
         }
     }
 
     #[trace("TC-472", "FR-038-AC-511")]
     #[test]
-    fn singleton_foreign_key_lookup_prepays_the_distinct_deep_needle() {
+    fn singleton_foreign_key_lookup_reserves_the_distinct_deep_needle() {
         let left = foreign_node("a");
         let needle = foreign_node("b");
         let rows = [&left];
         let run = |limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut result = None;
-            let allocated = allocation_counter::measure(|| {
-                result = Some(search_id_refs(
-                    &rows,
-                    &needle,
-                    &mut WorkMeter::over(&mut budget),
-                ))
-            });
-            (result.expect("ran"), allocated.bytes_total, budget)
+            let result = search_id_refs(&rows, &needle, &mut WorkMeter::over(&mut budget));
+            (result, budget)
         };
-        let (result, allocated, budget) = run(u64::MAX);
+        let (result, _) = run(u64::MAX);
         assert_eq!(result.unwrap(), Err(1), "the distinct deep key is absent");
-        assert!(allocated > 0);
-        assert_eq!(allocated, budget.read_storage_consumed());
-        assert_eq!(run(allocated).0.unwrap(), Err(1));
-        for limit in [allocated - 1, 0] {
-            let (result, allocated, budget) = run(limit);
-            assert!(matches!(result, Err(ValidationFailure::Budget(_))));
-            assert_eq!(allocated, budget.read_storage_consumed());
+        let needed = smallest_allowance(|limit| run(limit).0.is_ok());
+        assert!(needed > 0);
+        assert_eq!(run(needed).0.unwrap(), Err(1));
+        for limit in [needed - 1, 0] {
+            let (result, budget) = run(limit);
+            assert!(workspace_limited(&result.unwrap_err()));
+            let storage = budget.storage().clone();
+            drop(budget);
+            assert_eq!(storage.live(), 0);
         }
     }
 
@@ -5418,39 +5399,38 @@ mod tests {
             });
             assert_eq!(result.expect("ran").unwrap(), expected);
             assert_eq!(allocated.bytes_total, 0);
-            assert_eq!(budget.read_storage_consumed(), 0);
+            assert_eq!(budget.read_allocation_mark(), 0);
         }
     }
 
     #[trace("TC-472", "FR-038-AC-511")]
     #[test]
-    fn canonical_literal_fallback_prepays_arbitrary_depth_and_denials() {
+    fn canonical_literal_fallback_reserves_arbitrary_depth_and_stops_at_the_bound() {
         let raw = format!("{}1{}", "[".repeat(128), "]".repeat(128));
         let left = literal_handle(&raw);
         let right = literal_handle(&raw);
         assert!(left == right, "canonical oracle");
         let run = |limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut result = None;
-            let allocated = allocation_counter::measure(|| {
-                result = Some(same_literal_value(
-                    &left,
-                    &right,
-                    &mut WorkMeter::over(&mut budget),
-                    &node_path(17).key("body"),
-                ))
-            });
-            (result.expect("ran"), allocated.bytes_total, budget)
+            let result = same_literal_value(
+                &left,
+                &right,
+                &mut WorkMeter::over(&mut budget),
+                &node_path(17).key("body"),
+            );
+            (result, budget)
         };
-        let (result, allocated, budget) = run(u64::MAX);
+        let (result, _) = run(u64::MAX);
         assert!(result.unwrap());
-        assert!(allocated > 0);
-        assert_eq!(allocated, budget.read_storage_consumed());
-        assert!(run(allocated).0.unwrap());
-        for limit in [allocated - 1, 0] {
-            let (result, allocated, budget) = run(limit);
-            assert!(matches!(result, Err(ValidationFailure::Budget(_))));
-            assert_eq!(allocated, budget.read_storage_consumed());
+        let needed = smallest_allowance(|limit| run(limit).0.is_ok());
+        assert!(needed > 0);
+        assert!(run(needed).0.unwrap());
+        for limit in [needed - 1, 0] {
+            let (result, budget) = run(limit);
+            assert!(workspace_limited(&result.unwrap_err()));
+            let storage = budget.storage().clone();
+            drop(budget);
+            assert_eq!(storage.live(), 0);
         }
     }
 
@@ -5727,7 +5707,7 @@ mod tests {
 
     /// The structural key of a reference to a body holding a text and a
     /// numeric literal, read under `limit` bytes of read storage.
-    fn key_under(limit: u64) -> (Option<Vec<String>>, Option<u128>, u64) {
+    fn key_under(limit: u64) -> (Option<Vec<String>>, bool) {
         let (a, b) = (node("a"), node("b"));
         let nodes = [a.clone(), b.clone()];
         let index: GraphIndex<'_> = [(&nodes[0], 0), (&nodes[1], 1)].into_iter().collect();
@@ -5774,6 +5754,7 @@ mod tests {
             &mut meter,
             at.site().into(),
         );
+        let stopped = matches!(&key, Err(failure) if workspace_limited(failure));
         let words = key.ok().flatten().map(|key| {
             key.iter()
                 .map(|part| match part {
@@ -5782,32 +5763,30 @@ mod tests {
                 })
                 .collect()
         });
-        (
-            words,
-            budget.first_unpaid_read_storage(),
-            budget.read_storage_consumed(),
-        )
+        (words, stopped)
     }
 
-    /// A structural term key is built in blocks charged before they are
-    /// requested: it is admitted at exactly the storage it consumed and
-    /// denied one byte short (FR-038-AC-504).
+    /// A structural term key is built in blocks that reserve live storage
+    /// before they are requested: it is admitted at the smallest allowance
+    /// that holds them and stops at the storage bound one byte short
+    /// (FR-038-AC-504).
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn a_structural_term_key_charges_every_block_before_it_allocates() {
-        let (words, unpaid, spent) = key_under(u64::MAX);
+    fn a_structural_term_key_reserves_every_block_before_it_allocates() {
+        let (words, stopped) = key_under(u64::MAX);
         let words = words.expect("key");
-        assert!(unpaid.is_none());
-        assert!(spent > 0, "the key's vectors and words are charged");
+        assert!(!stopped);
         assert!(words.iter().any(|word| word.contains("Constraint")));
         assert!(words.iter().any(|word| word == "label" || word == "on"));
         assert!(words.iter().any(|word| word == "7"));
-        let (again, unpaid, _) = key_under(spent);
+        let needed = smallest_allowance(|limit| key_under(limit).0.is_some());
+        assert!(needed > 0, "the key's vectors and words hold live storage");
+        let (again, stopped) = key_under(needed);
         assert_eq!(again.as_ref(), Some(&words));
-        assert!(unpaid.is_none());
-        let (short, unpaid, _) = key_under(spent - 1);
+        assert!(!stopped);
+        let (short, stopped) = key_under(needed - 1);
         assert!(short.is_none());
-        assert!(unpaid.is_some(), "the short run was denied a request");
+        assert!(stopped, "the short run stopped at the storage bound");
     }
 
     #[trace("TC-472", "FR-038-AC-516", "FR-038-AC-511")]
@@ -5835,31 +5814,28 @@ mod tests {
                 value: super::super::CheckedJson::from_value(&json!(spelling)).unwrap(),
             };
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut result = None;
-            let allocated = allocation_counter::measure(|| {
+            let result = {
                 let mut meter = WorkMeter::over(&mut budget);
                 meter.at_node(0, "timed_model");
-                result =
-                    Some(graph.exact(0, Some(&term), true, node_path(0).key("body"), &mut meter));
-            });
-            (result.unwrap(), allocated.bytes_total, budget)
+                graph.exact(0, Some(&term), true, node_path(0).key("body"), &mut meter)
+            };
+            (result, budget)
         };
         let coprime =
             "340282366920938463463374607431768211457/340282366920938463463374607431768211459";
-        let (result, allocated, budget) = run(coprime, u64::MAX);
+        let (result, _) = run(coprime, u64::MAX);
         assert_eq!(result, Ok(()));
-        assert_eq!(allocated, budget.read_storage_consumed());
-        assert_eq!(run(coprime, allocated).0, Ok(()));
-        for limit in [23, 47, 71, 95] {
-            let (result, allocated, budget) = run(coprime, limit);
-            assert!(matches!(result, Err(ValidationFailure::Budget(_))));
-            assert_eq!(allocated, budget.read_storage_consumed());
-            assert_eq!(budget.first_unpaid_read_storage(), Some(24));
+        let needed = smallest_allowance(|limit| run(coprime, limit).0 == Ok(()));
+        assert!(needed > 0);
+        assert_eq!(run(coprime, needed).0, Ok(()));
+        for limit in [0, needed / 2, needed - 1] {
+            let (result, budget) = run(coprime, limit);
+            assert!(workspace_limited(&result.unwrap_err()));
             assert_eq!(budget.denial_locus().unwrap().form, "exact_number");
         }
         let noncoprime =
             "680564733841876926926749214863536422914/340282366920938463463374607431768211457";
-        let (result, allocated, budget) = run(noncoprime, u64::MAX);
+        let (result, _) = run(noncoprime, u64::MAX);
         let Err(ValidationFailure::Refused(refusal)) = result else {
             panic!("nonreduced quantity refuses")
         };
@@ -5872,13 +5848,18 @@ mod tests {
             refusal.loci[0].path.as_ref().unwrap().as_str(),
             "/semantic_graph/nodes/0/body"
         );
-        assert_eq!(allocated, budget.read_storage_consumed());
+        let needed = smallest_allowance(|limit| {
+            matches!(run(noncoprime, limit).0, Err(ValidationFailure::Refused(_)))
+        });
         assert!(matches!(
-            run(noncoprime, allocated).0,
+            run(noncoprime, needed).0,
             Err(ValidationFailure::Refused(_))
         ));
+        if needed > 0 {
+            assert!(workspace_limited(&run(noncoprime, needed - 1).0.unwrap_err()));
+        }
         assert_eq!(
-            run("0", u64::MAX).2.visits(),
+            run("0", u64::MAX).1.visits(),
             0,
             "positive-zero fault precedes parse and GCD work"
         );
@@ -5892,29 +5873,34 @@ mod tests {
     }
 
     /// Parses two ratios of `wide` digits and, when asked, compares them,
-    /// under `limit` bytes of read storage; the storage consumed with it.
-    fn compare_under(limit: u64, compare: bool) -> (Result<Ordering, ValidationFailure>, u64) {
+    /// under `limit` bytes of live storage.
+    fn compare_under(limit: u64, compare: bool) -> Result<Ordering, ValidationFailure> {
         let wide = "9".repeat(80);
         let mut budget = NativeJoinBudget::new(u64::MAX, limit);
         let mut meter = WorkMeter::over(&mut budget);
-        let outcome = {
-            let big = ratio(&mut meter, &wide, "1");
-            let bigger = ratio(&mut meter, &wide, "1");
-            if compare {
-                big.compare(&bigger, &mut meter)
-            } else {
-                Ok(Ordering::Equal)
+        let parse = |meter: &mut WorkMeter| -> Result<OrderPart<'static>, ValidationFailure> {
+            match (meter.exact_integer(&wide)?, meter.exact_integer("1")?) {
+                (Some(numerator), Some(denominator)) => {
+                    Ok(OrderPart::Ratio(numerator, denominator))
+                }
+                _ => panic!("canonical spellings"),
             }
         };
-        (outcome, budget.read_storage_consumed())
+        let big = parse(&mut meter)?;
+        let bigger = parse(&mut meter)?;
+        if compare {
+            big.compare(&bigger, &mut meter)
+        } else {
+            Ok(Ordering::Equal)
+        }
     }
 
     /// Two ratios compare by cross multiplication through the filament-exact
     /// reserved entries: equal fractions are equal, and the products' limb
-    /// blocks are charged to the budget (FR-038-AC-504, FR-038-AC-516).
+    /// blocks reserve live storage (FR-038-AC-504, FR-038-AC-516).
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn ratio_parts_compare_exactly_and_charge_the_products() {
+    fn ratio_parts_compare_exactly_and_reserve_the_products() {
         let mut budget = NativeJoinBudget::new(u64::MAX, 0);
         let mut meter = WorkMeter::over(&mut budget);
         let third = ratio(&mut meter, "1", "3");
@@ -5927,22 +5913,22 @@ mod tests {
         assert_eq!(third.compare(&half, &mut meter).unwrap(), Ordering::Less);
         assert_eq!(half.compare(&third, &mut meter).unwrap(), Ordering::Greater);
 
-        let (parsed, parse_only) = compare_under(u64::MAX, false);
-        assert!(parsed.is_ok());
-        let (compared, spent) = compare_under(u64::MAX, true);
-        assert_eq!(compared.unwrap(), Ordering::Equal);
-        assert!(spent > parse_only, "the products are charged");
-        assert!(compare_under(spent, true).0.is_ok());
-        let (denied, _) = compare_under(spent - 1, true);
-        assert!(matches!(denied, Err(ValidationFailure::Budget(_))));
+        assert!(compare_under(u64::MAX, false).is_ok());
+        assert_eq!(compare_under(u64::MAX, true).unwrap(), Ordering::Equal);
+        let parse_only = smallest_allowance(|limit| compare_under(limit, false).is_ok());
+        let needed = smallest_allowance(|limit| compare_under(limit, true).is_ok());
+        assert!(needed > parse_only, "the products reserve live storage");
+        assert!(compare_under(needed, true).is_ok());
+        let denied = compare_under(needed - 1, true);
+        assert!(workspace_limited(&denied.unwrap_err()));
     }
 
-    /// The wrappers of a declared field's type are written into blocks
-    /// charged first: denied one byte short, admitted at exactly what the
-    /// run consumed (FR-038-AC-504).
+    /// The wrappers of a declared field's type are written into blocks that
+    /// reserve live storage first: stopped one byte short of the smallest
+    /// admitting allowance (FR-038-AC-504).
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn declared_field_type_wrappers_are_charged_before_they_are_written() {
+    fn declared_field_type_wrappers_reserve_live_storage_before_they_are_written() {
         use super::super::model_members::{Multiplicity, NativeTypeRef, TypedSlot};
         let field = FieldDecl {
             identity: "ix://acme/orders/Order/v".into(),
@@ -5964,24 +5950,20 @@ mod tests {
         let run = |limit: u64| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut meter = WorkMeter::over(&mut budget);
-            let rendered = declared_field_type(
+            declared_field_type(
                 &field,
                 |_| Some("ix://filament/native/Clock".to_owned()),
                 &mut meter,
-            );
-            (rendered, budget.read_storage_consumed())
+            )
         };
-        let (rendered, spent) = run(u64::MAX);
         assert_eq!(
-            rendered.unwrap().as_deref(),
+            run(u64::MAX).unwrap().as_deref(),
             Some("Sequence<Option<ix://filament/native/Clock>>")
         );
-        assert!(spent > 0);
-        assert!(run(spent).0.is_ok());
-        assert!(matches!(
-            run(spent - 1).0,
-            Err(ValidationFailure::Budget(_))
-        ));
+        let needed = smallest_allowance(|limit| run(limit).is_ok());
+        assert!(needed > 0);
+        assert!(run(needed).is_ok());
+        assert!(workspace_limited(&run(needed - 1).unwrap_err()));
     }
 
     /// The comparisons that replaced rendering a string to compare with

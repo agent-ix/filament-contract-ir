@@ -575,7 +575,7 @@ mod tests {
         "FR-358-AC-13"
     )]
     #[test]
-    fn strict_reference_worklist_reserves_actual_growth_and_stops_before_unpaid_callbacks() {
+    fn strict_reference_worklist_reserves_growth_and_stops_before_unreserved_callbacks() {
         use super::super::super::{NativeJoinBudget, WorkMeter};
         let id = CheckedNodeId {
             package: "read".into(),
@@ -590,55 +590,52 @@ mod tests {
         let run = |limit| {
             let mut budget = NativeJoinBudget::new(0, limit);
             let mut calls = 0;
-            let mut result = Ok(());
-            let allocations = allocation_counter::measure(|| {
+            let result = {
                 let mut meter = WorkMeter::over(&mut budget);
                 meter.at_node(17, "refinement");
-                result = term.visit_reference_targets_in(&mut meter, |_, _| {
+                term.visit_reference_targets_in(&mut meter, |_, _| {
                     calls += 1;
                     Ok(())
-                });
-            })
-            .bytes_total;
+                })
+            };
             assert_eq!(budget.visits(), 0);
-            assert_eq!(budget.consumed().storage, 0);
-            assert!(allocations <= budget.read_storage_consumed());
-            (result, budget, calls, allocations)
+            (result, budget, calls)
         };
-        let (result, full, calls, allocations) = run(u64::MAX);
+        let (result, _, calls) = run(u64::MAX);
         result.unwrap();
         assert_eq!(calls, 2);
-        let total = full.read_storage_consumed();
-        assert_eq!(
-            allocations, total,
-            "every scratch allocation is paid exactly"
-        );
-        run(total).0.unwrap();
-        let mut bound = 0;
-        let mut saw_paid_callback = false;
-        while bound < total {
-            let (result, budget, calls, _) = run(bound);
-            assert!(result.is_err());
-            let request = budget.first_unpaid_read_storage().unwrap();
-            assert!(request > 0);
+        let needed = (0..)
+            .find(|&bound| run(bound).0.is_ok())
+            .expect("some bound admits the walk");
+        assert!(needed > 0, "the worklist holds live storage");
+        let mut saw_callback = false;
+        for bound in 0..needed {
+            let (result, budget, calls) = run(bound);
+            assert!(
+                matches!(
+                    result,
+                    Err(crate::checked_package::common::ValidationFailure::Stopped(
+                        filament_exact::Stop::Physical(
+                            filament_exact::PhysicalStop::WorkspaceLimit { .. }
+                        )
+                    ))
+                ),
+                "bound {bound}"
+            );
             assert_eq!(budget.denial_locus().unwrap().form, "refinement");
-            assert_eq!(budget.read_storage_consumed(), bound);
-            assert!(calls < 2, "unpaid growth cannot expose the final reference");
-            saw_paid_callback |= calls == 1;
-            let next = bound + u64::try_from(request).unwrap();
-            let (short, budget, short_calls, _) = run(next - 1);
-            assert!(short.is_err());
-            assert_eq!(budget.first_unpaid_read_storage(), Some(request));
-            assert_eq!(short_calls, calls);
-            bound = next;
+            assert!(budget.read_allocation_mark() <= bound);
+            assert!(calls < 2, "unreserved growth cannot expose the final reference");
+            saw_callback |= calls == 1;
+            let storage = budget.storage().clone();
+            drop(budget);
+            assert_eq!(storage.live(), 0);
         }
-        assert_eq!(bound, total);
-        assert!(saw_paid_callback);
+        assert!(saw_callback);
     }
 
     #[trace("FR-038-AC-511", "FR-038-AC-667", "FR-358-AC-13")]
     #[test]
-    fn strict_reference_callback_denial_preserves_original_failure_and_paid_prefix() {
+    fn strict_reference_callback_denial_preserves_original_failure_and_reserved_prefix() {
         use super::super::super::{NativeJoinBudget, WorkMeter};
         let id = CheckedNodeId {
             package: "read".into(),
@@ -660,18 +657,17 @@ mod tests {
             })
         });
         assert_eq!(calls, 1);
-        assert!(
-            matches!(result, Err(crate::checked_package::common::ValidationFailure::Budget(
-            super::super::super::BudgetStop { path: Some(ref path), amount: 1, .. }
-        )) if path.as_str() == "/callback")
-        );
-        assert_eq!(budget.visit_denial().unwrap().amount, 1);
-        assert_eq!(budget.consumed().storage, 0);
+        assert!(matches!(
+            result,
+            Err(crate::checked_package::common::ValidationFailure::Incomplete(ref incomplete))
+                if incomplete.path.as_ref().is_some_and(|path| path.as_str() == "/callback")
+        ));
+        assert_eq!(budget.visit_denial().unwrap().visits, 1);
     }
 
     #[trace("FR-038-AC-667", "FR-360-AC-2", "FR-360-AC-3")]
     #[test]
-    fn selected_mode_keeps_original_tariff_and_unsupported_precedence() {
+    fn selected_mode_keeps_original_order_and_unsupported_precedence() {
         let at = CheckedNodeId {
             package: "selected".into(),
             path: vec![],
@@ -691,17 +687,9 @@ mod tests {
         let mut events = Vec::new();
         selected(&term, &at, |event| {
             events.push(match event {
-                SelectedTermTraversal::StackStorage(2) => "initial-storage",
-                SelectedTermTraversal::Step => "step",
-                SelectedTermTraversal::Visit(SelectedTermVisit::Term) => "term",
-                SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
-                    SelectedTermEdge::Type,
-                    _,
-                )) => "type",
-                SelectedTermTraversal::Visit(SelectedTermVisit::Edge(
-                    SelectedTermEdge::Unsupported,
-                    id,
-                )) => {
+                SelectedTermVisit::Term => "term",
+                SelectedTermVisit::Edge(SelectedTermEdge::Type, _) => "type",
+                SelectedTermVisit::Edge(SelectedTermEdge::Unsupported, id) => {
                     assert!(std::ptr::eq(id, &at));
                     "unsupported"
                 }
@@ -710,9 +698,6 @@ mod tests {
             Ok::<_, Infallible>(())
         })
         .unwrap();
-        assert_eq!(
-            events,
-            ["initial-storage", "step", "term", "type", "unsupported"]
-        );
+        assert_eq!(events, ["term", "type", "unsupported"]);
     }
 }

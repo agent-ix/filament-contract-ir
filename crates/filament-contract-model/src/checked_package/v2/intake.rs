@@ -1059,19 +1059,20 @@ mod ordinal_locus_tests {
 
 #[cfg(test)]
 mod lossless_budget_tests {
+    use super::super::{smallest_allowance, workspace_limited};
     use super::*;
     use crate::checked_package::v2::monitor_plan::model_document_test_fixture as fixture;
 
-    /// The actual intake comparison borrows healthy paths, and pays its sole
-    /// malformed-field diagnostic before requesting any owned pointer bytes.
+    /// The actual intake comparison borrows healthy paths and reserves
+    /// nothing, and reserves its sole malformed-field diagnostic only when a
+    /// fault is found.
     #[ix_trace_rs::trace("TC-472", "FR-038-AC-511")]
     #[test]
-    fn lossless_intake_borrows_healthy_paths_and_prepays_first_fault() {
+    fn lossless_intake_borrows_healthy_paths_and_reserves_only_the_first_fault() {
         let value = fixture::v2_all_families();
         let bytes = fixture::canonical(&value);
         let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).unwrap());
-        let mut decode_budget =
-            NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let mut decode_budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let (mut wire, _bodies) = decode_borrowed_wire(&document, &mut decode_budget).unwrap();
         let run = |wire: &RawCheckedPackageWireV2, limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
@@ -1079,37 +1080,32 @@ mod lossless_budget_tests {
             let measured = allocation_counter::measure(|| {
                 result = Some(check_lossless_source(&document, wire, &mut budget));
             });
-            (
-                result.unwrap(),
-                measured.bytes_total,
-                budget.read_storage_consumed(),
-            )
+            (result.unwrap(), measured.bytes_total, budget)
         };
-        let (healthy, allocated, charged) = run(&wire, 0);
+        let (healthy, allocated, budget) = run(&wire, 0);
         healthy.expect("healthy original document agrees with its typed wire");
-        assert_eq!((allocated, charged), (0, 0));
+        assert_eq!((allocated, budget.read_allocation_mark()), (0, 0));
         wire.name = format!("{}-different", wire.name).into_boxed_str();
-        let (failure, allocated, required) = run(&wire, u64::MAX);
-        let ValidationFailure::Refused(refusal) = failure.unwrap_err() else {
+        let (failure, _, _) = run(&wire, u64::MAX);
+        let failure = failure.unwrap_err();
+        let ValidationFailure::Refused(refusal) = &failure else {
             panic!("the first changed name is malformed wire");
         };
         assert_eq!(refusal.code, CheckedPackageRefusalCode::MalformedWire);
         assert_eq!(refusal.primary_path().unwrap().as_str(), "/name");
-        assert_eq!(allocated, required);
-        assert_eq!(
-            required as usize,
-            std::mem::size_of::<crate::checked_package::shared::CheckedPackageRefusal>()
-                + std::mem::size_of::<crate::checked_package::shared::CheckedPackageRefusalLocation>(
-                )
-                + "/name".len()
-        );
-        let (exact, allocated, charged) = run(&wire, required);
+        let needed = smallest_allowance(|limit| run(&wire, limit).0.as_ref() == Err(&failure));
+        assert!(needed > 0, "the diagnostic holds live storage");
+        let (exact, _, exact_budget) = run(&wire, needed);
         assert!(matches!(exact, Err(ValidationFailure::Refused(_))));
-        assert_eq!((allocated, charged), (required, required));
-        for limit in [0, required - 1] {
-            let (short, allocated, charged) = run(&wire, limit);
-            assert!(matches!(short, Err(ValidationFailure::Budget(_))));
-            assert_eq!((allocated, charged), (0, 0));
+        let storage = exact_budget.storage().clone();
+        drop(exact_budget);
+        assert_eq!(storage.live(), 0);
+        for limit in [0, needed - 1] {
+            let (short, _, short_budget) = run(&wire, limit);
+            assert!(workspace_limited(&short.unwrap_err()));
+            let storage = short_budget.storage().clone();
+            drop(short_budget);
+            assert_eq!(storage.live(), 0);
         }
     }
 
@@ -1152,6 +1148,7 @@ mod lossless_budget_tests {
 
 #[cfg(test)]
 mod schema_policy_tests {
+    use super::super::{smallest_allowance, workspace_limited};
     use super::*;
     use CheckedPackageRefusalCode::{MalformedWire, UnknownMember};
 
@@ -1164,50 +1161,40 @@ mod schema_policy_tests {
     ) {
         let run = |limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut result = None;
-            let measured = allocation_counter::measure(|| {
-                result = Some(classify_wire_fault(
-                    document,
-                    code,
-                    steps,
-                    &mut super::super::WorkMeter::over(&mut budget),
-                ));
-            });
-            (result.unwrap(), measured.bytes_total, budget)
+            let failure = classify_wire_fault(
+                document,
+                code,
+                steps,
+                &mut super::super::WorkMeter::over(&mut budget),
+            );
+            (failure, budget)
         };
-        let (failure, allocated, budget) = run(u64::MAX);
-        let ValidationFailure::Refused(refusal) = failure else {
+        let (failure, budget) = run(u64::MAX);
+        let ValidationFailure::Refused(refusal) = &failure else {
             panic!("schema refusal")
         };
         assert_eq!(refusal.code, expected_code);
         assert_eq!(refusal.primary_path().unwrap().as_str(), expected_path);
-        let required = budget.read_storage_consumed();
-        assert_eq!(allocated, required);
-        assert_eq!(
-            required as usize,
-            std::mem::size_of::<crate::checked_package::shared::CheckedPackageRefusal>()
-                + std::mem::size_of::<crate::checked_package::shared::CheckedPackageRefusalLocation>(
-                )
-                + expected_path.len()
+        assert!(
+            budget.read_allocation_mark() > 0,
+            "the classified diagnostic holds live storage"
         );
-        let (exact, allocated, budget) = run(required);
+        let needed = smallest_allowance(|limit| run(limit).0 == failure);
+        assert!(needed > 0);
+        let (exact, _) = run(needed);
         assert!(matches!(exact, ValidationFailure::Refused(_)));
-        assert_eq!(allocated, required);
-        assert_eq!(budget.read_storage_consumed(), required);
-        for limit in [0, required - 1] {
-            let (short, allocated, budget) = run(limit);
-            assert!(matches!(short, ValidationFailure::Budget(_)));
-            assert_eq!((allocated, budget.read_storage_consumed()), (0, 0));
-            assert_eq!(
-                budget.first_unpaid_read_storage(),
-                Some(u128::from(required))
-            );
+        for limit in [0, needed - 1] {
+            let (short, short_budget) = run(limit);
+            assert!(workspace_limited(&short), "limit {limit}: {short:?}");
+            let storage = short_budget.storage().clone();
+            drop(short_budget);
+            assert_eq!(storage.live(), 0);
         }
     }
 
     #[ix_trace_rs::trace("TC-472", "FR-038-AC-511")]
     #[test]
-    fn schema_policy_prepays_only_the_final_classified_path() {
+    fn schema_policy_reserves_only_the_final_classified_path() {
         let empty = filament_canonical::read(b"{}", u64::MAX).unwrap();
         for (code, steps, expected_code, expected_path) in [
             (
@@ -1320,7 +1307,7 @@ mod schema_policy_tests {
 
     #[ix_trace_rs::trace("TC-472", "FR-038-AC-510", "FR-038-AC-511")]
     #[test]
-    fn owner_schema_classification_pays_only_the_final_owner_path() {
+    fn owner_schema_classification_reserves_only_the_final_owner_path() {
         let document = filament_canonical::read(br#"{"semantic_graph":{"nodes":[{"owner":{"package":"p","path":[false],"ordinal":0}}]}}"#, u64::MAX).unwrap();
         for member in ["owner", "owner_model"] {
             let steps = [
@@ -1333,21 +1320,13 @@ mod schema_policy_tests {
             let expected = format!("/semantic_graph/nodes/0/{member}");
             verify(&document, UnknownMember, &steps, MalformedWire, &expected);
             let mut budget = NativeJoinBudget::new(u64::MAX, 0);
-            assert!(matches!(
-                classify_wire_fault(
-                    &document,
-                    UnknownMember,
-                    &steps,
-                    &mut super::super::WorkMeter::over(&mut budget)
-                ),
-                ValidationFailure::Budget(_)
-            ));
-            assert_eq!(
-                budget.take_pending(),
-                Some(super::super::CheckedPackagePendingOutcome::Refused(
-                    MalformedWire
-                ))
+            let stopped = classify_wire_fault(
+                &document,
+                UnknownMember,
+                &steps,
+                &mut super::super::WorkMeter::over(&mut budget),
             );
+            assert!(workspace_limited(&stopped), "{stopped:?}");
         }
         for member in ["digest_domain", "revision"] {
             verify(
@@ -1367,7 +1346,7 @@ mod schema_policy_tests {
 
     #[ix_trace_rs::trace("TC-472", "FR-038-AC-511")]
     #[test]
-    fn schema_policy_maximum_snapshot_plus_two_steps_and_deep_siblings_are_exact() {
+    fn schema_policy_maximum_snapshot_plus_two_steps_and_deep_siblings_are_bounded() {
         let depth = super::super::document_de::TRACKED_DEPTH;
         let mut bytes = r#"{"package":"p","path":[false],"ordinal":0}"#.to_owned();
         for _ in 0..depth {
@@ -1391,18 +1370,16 @@ mod schema_policy_tests {
 
     #[ix_trace_rs::trace("TC-472", "FR-038-AC-511")]
     #[test]
-    fn schema_intake_actual_decode_pays_final_temporal_row_diagnostic_once() {
+    fn schema_intake_actual_decode_reserves_final_temporal_row_diagnostic() {
         use crate::checked_package::v2::monitor_plan::model_document_test_fixture as fixture;
         let mut wire = fixture::v2_all_families();
         wire["temporal_clause_names"] = serde_json::json!([{"unknown":false}]);
         let bytes = fixture::canonical(&wire);
         let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).unwrap());
         let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let mut result = None;
-        let measured = allocation_counter::measure(|| {
-            result = Some(decode_borrowed_wire(&document, &mut budget));
-        });
-        let ValidationFailure::Refused(refusal) = result.unwrap().unwrap_err() else {
+        let ValidationFailure::Refused(refusal) =
+            decode_borrowed_wire(&document, &mut budget).unwrap_err()
+        else {
             panic!("temporal row schema refusal")
         };
         assert_eq!(refusal.code, MalformedWire);
@@ -1410,12 +1387,15 @@ mod schema_policy_tests {
             refusal.primary_path().unwrap().as_str(),
             "/temporal_clause_names/0"
         );
-        assert_eq!(measured.bytes_total, budget.read_storage_consumed());
+        assert!(budget.read_allocation_mark() > 0);
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0);
     }
 
     #[ix_trace_rs::trace("TC-048", "FR-038-AC-53", "TC-472", "FR-038-AC-511")]
     #[test]
-    fn lock_source_unknown_member_public_reader_pays_every_request() {
+    fn lock_source_unknown_member_public_reader_stops_at_the_storage_bound() {
         use crate::checked_package::shared::CheckedPackageReadLimits;
         use crate::checked_package::v2::monitor_plan::model_document_test_fixture as fixture;
         use crate::checked_package::v2::{CheckedPackageV2, CheckedPackageV2BudgetedReadResult};
@@ -1434,22 +1414,19 @@ mod schema_policy_tests {
             wire["lock"]["sources"][0][member] = value;
             let evidence = fixture::evidence_for(&wire);
             let bytes = fixture::canonical(&wire);
-            let run = |budget: &mut NativeJoinBudget| {
-                let mut result = None;
-                let allocated = allocation_counter::measure(|| {
-                    result = Some(CheckedPackageV2::read_with_budget(
-                        &bytes,
-                        CheckedPackageReadLimits::bounded(),
-                        &evidence,
-                        budget,
-                    ));
-                })
-                .bytes_total;
-                (result.unwrap(), allocated)
+            let run = |limit| {
+                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+                let storage = budget.storage().clone();
+                let result = CheckedPackageV2::read_with_budget(
+                    &bytes,
+                    CheckedPackageReadLimits::bounded(),
+                    &evidence,
+                    &mut budget,
+                );
+                (result, storage)
             };
-            let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
-            let (result, allocated) = run(&mut ample);
-            let CheckedPackageV2BudgetedReadResult::Refused(refusal) = &result else {
+            let (ample, storage) = run(u64::MAX);
+            let CheckedPackageV2BudgetedReadResult::Refused(refusal) = &ample else {
                 panic!("unknown source member")
             };
             assert_eq!(refusal.code, UnknownMember);
@@ -1458,55 +1435,44 @@ mod schema_policy_tests {
                 refusal.primary_path().unwrap().as_str(),
                 format!("/lock/sources/0/{member}")
             );
-            let required = ample.read_storage_consumed();
-            assert_eq!(allocated, required);
-            let mut exact = NativeJoinBudget::new(u64::MAX, required);
-            assert_eq!(run(&mut exact), (result.clone(), required));
-            for limit in [0, required - 1] {
-                let mut short = NativeJoinBudget::new(u64::MAX, limit);
-                let (result, allocated) = run(&mut short);
-                if limit == 0 {
-                    let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(stop) = result else {
-                        panic!("the initial denial needs no owned pointer");
-                    };
-                    assert_eq!(
-                        stop.denied.resource,
-                        super::super::PackageReadResource::ReadStorage
-                    );
-                    assert_eq!(stop.path, None);
-                    assert_eq!(allocated, 0);
-                } else {
-                    let CheckedPackageV2BudgetedReadResult::Exhausted(stop) = result else {
-                        panic!("the final schema diagnostic cannot fit");
-                    };
-                    assert_eq!(
-                        stop.pending,
-                        Some(super::super::CheckedPackagePendingOutcome::Refused(
-                            UnknownMember
+            assert!(storage.live() > 0, "the retained refusal holds storage");
+            let needed = smallest_allowance(|limit| run(limit).0 == ample);
+            assert!(needed > 0);
+            drop(ample);
+            assert_eq!(storage.live(), 0, "dropping the refusal releases it");
+            let (exact, exact_storage) = run(needed);
+            assert!(matches!(
+                exact,
+                CheckedPackageV2BudgetedReadResult::Refused(_)
+            ));
+            drop(exact);
+            assert_eq!(exact_storage.live(), 0);
+            for limit in [0, needed - 1] {
+                let (short, short_storage) = run(limit);
+                assert!(
+                    matches!(
+                        short,
+                        CheckedPackageV2BudgetedReadResult::Stopped(filament_exact::Stop::Physical(
+                            filament_exact::PhysicalStop::WorkspaceLimit { .. }
                         ))
-                    );
-                }
-                assert_eq!(allocated, short.read_storage_consumed());
+                    ),
+                    "limit {limit}: {short:?}"
+                );
+                drop(short);
+                assert_eq!(short_storage.live(), 0);
             }
-            let mut repeated =
-                NativeJoinBudget::new(u64::MAX, 2 * required);
-            assert_eq!(run(&mut repeated), (result.clone(), required));
-            assert_eq!(run(&mut repeated), (result, required));
-            assert_eq!(repeated.read_storage_consumed(), 2 * required);
-            assert_eq!(repeated.visits(), 2 * ample.visits());
         }
     }
 
-    /// Paired identical public reads cancel unrelated earlier reader storage:
-    /// only the final classified diagnostic fits in the first allowance.
+    /// The public reader keeps its classified diagnostic live while the
+    /// result is held: the smallest allowance admits the refusal and one byte
+    /// less stops at the storage bound.
     #[ix_trace_rs::trace("TC-472", "FR-038-AC-511")]
     #[test]
-    fn schema_public_reader_final_diagnostic_is_paid_once_or_exhausted() {
+    fn schema_public_reader_final_diagnostic_is_admitted_or_stopped() {
         use crate::checked_package::shared::CheckedPackageReadLimits;
         use crate::checked_package::v2::monitor_plan::model_document_test_fixture as fixture;
-        use crate::checked_package::v2::{
-            CheckedPackagePendingOutcome, CheckedPackageV2, CheckedPackageV2BudgetedReadResult,
-        };
+        use crate::checked_package::v2::{CheckedPackageV2, CheckedPackageV2BudgetedReadResult};
         let mut wire = fixture::v2_all_families();
         let evidence = fixture::evidence_for(&wire);
         wire["temporal_clause_names"] = serde_json::json!([{"unknown":false}]);
@@ -1521,19 +1487,12 @@ mod schema_policy_tests {
         };
         let run = |storage| {
             let mut budget = NativeJoinBudget::new(u64::MAX, storage);
-            let mut result = None;
-            let measured = allocation_counter::measure(|| {
-                result = Some(CheckedPackageV2::read_with_budget(
-                    &bytes,
-                    limits,
-                    &evidence,
-                    &mut budget,
-                ));
-            });
-            (result.unwrap(), measured.bytes_total, budget)
+            let owner = budget.storage().clone();
+            let result = CheckedPackageV2::read_with_budget(&bytes, limits, &evidence, &mut budget);
+            (result, owner)
         };
-        let (unlimited, _, budget) = run(u64::MAX);
-        let CheckedPackageV2BudgetedReadResult::Refused(refusal) = unlimited else {
+        let (unlimited, owner) = run(u64::MAX);
+        let CheckedPackageV2BudgetedReadResult::Refused(refusal) = &unlimited else {
             panic!("classified temporal refusal")
         };
         assert_eq!(refusal.code, MalformedWire);
@@ -1541,33 +1500,28 @@ mod schema_policy_tests {
             refusal.primary_path().unwrap().as_str(),
             "/temporal_clause_names/0"
         );
-        let required = budget.read_storage_consumed();
-        let diagnostic = (std::mem::size_of::<crate::checked_package::shared::CheckedPackageRefusal>(
-        ) + std::mem::size_of::<
-            crate::checked_package::shared::CheckedPackageRefusalLocation,
-        >() + "/temporal_clause_names/0".len()) as u64;
-        let (exact, exact_allocated, exact_budget) = run(required);
+        assert!(owner.live() > 0);
+        let needed = smallest_allowance(|limit| run(limit).0 == unlimited);
+        drop(unlimited);
+        assert_eq!(owner.live(), 0);
+        let (exact, exact_owner) = run(needed);
         assert!(matches!(
             exact,
             CheckedPackageV2BudgetedReadResult::Refused(_)
         ));
-        assert_eq!(exact_budget.read_storage_consumed(), required);
-        let (short, short_allocated, short_budget) = run(required - 1);
-        let CheckedPackageV2BudgetedReadResult::Exhausted(exhausted) = short else {
-            panic!("the final schema diagnostic cannot fit")
-        };
-        assert_eq!(
-            exhausted.pending,
-            Some(CheckedPackagePendingOutcome::Refused(MalformedWire))
+        drop(exact);
+        assert_eq!(exact_owner.live(), 0);
+        let (short, short_owner) = run(needed - 1);
+        assert!(
+            matches!(
+                short,
+                CheckedPackageV2BudgetedReadResult::Stopped(filament_exact::Stop::Physical(
+                    filament_exact::PhysicalStop::WorkspaceLimit { .. }
+                ))
+            ),
+            "{short:?}"
         );
-        assert_eq!(
-            short_budget.first_unpaid_read_storage(),
-            Some(u128::from(diagnostic))
-        );
-        assert_eq!(exact_allocated - short_allocated, diagnostic);
-        assert_eq!(
-            exact_budget.read_storage_consumed() - short_budget.read_storage_consumed(),
-            diagnostic
-        );
+        drop(short);
+        assert_eq!(short_owner.live(), 0);
     }
 }
