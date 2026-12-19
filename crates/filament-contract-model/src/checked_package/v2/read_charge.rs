@@ -64,10 +64,8 @@ pub(in crate::checked_package) trait ReadStorage {
         Ok(())
     }
 
-    /// Optional standalone admission before initializing owned node-ID payload.
-    fn node_id_own(&mut self, _logical: u128, _bytes: u128) -> Result<(), Denied> {
-        Ok(())
-    }
+    /// Check a borrowed path spelling against the caller's value limits.
+    fn node_id_text(&mut self, _text: &str) -> Result<(), Denied> { Ok(()) }
 
     /// The read-storage bytes admitted so far, including temporary blocks.
     fn read_storage_consumed(&self) -> u64;
@@ -124,6 +122,15 @@ pub(super) fn shared_text<S: ReadStorage + ?Sized>(
 }
 
 impl ReadStorage for NativeJoinBudget {
+    fn node_id_work(&mut self, _units: u128) -> Result<(), Denied> {
+        if self.poll_read() { Ok(()) } else { Err(Denied) }
+    }
+
+    fn node_id_text(&mut self, text: &str) -> Result<(), Denied> {
+        super::native_join_storage::check_text_bytes(self.bounds(), text.len())
+            .map_err(|stop| { self.record_read_stop(stop); Denied })
+    }
+
     #[implements("FSpec-FR-330-AC-17")]
     fn read_storage_consumed(&self) -> u64 {
         NativeJoinBudget::read_storage_consumed(self)
@@ -578,7 +585,8 @@ pub(super) fn with_unmetered_walk<R>(walk: impl FnOnce(&mut WalkReservation<'_>)
     let mut budget = NativeJoinBudget::unlimited();
     let meter = Meter::new(&mut budget);
     let site = Site::new(PackageReadStage::Graph, 0, "walk");
-    walk(&mut meter.reservation(site))
+    let mut reservation = meter.reservation(site);
+    walk(&mut reservation)
 }
 
 /// An [`Ids`](crate::checked_package::common::Ids) charging `sink` at the

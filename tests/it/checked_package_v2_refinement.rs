@@ -3494,7 +3494,7 @@ fn refinement_history_round_trips_and_refuses_a_non_reference_operand() {
         Some(format!("/semantic_graph/nodes/{application}"))
     );
     assert_eq!(
-        serde_json::to_value(refusal.locus).expect("locus"),
+        serde_json::to_value(refusal.locus()).expect("locus"),
         package["semantic_graph"]["nodes"][application]["node_id"]
     );
 }

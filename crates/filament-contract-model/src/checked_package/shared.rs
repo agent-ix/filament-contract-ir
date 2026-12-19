@@ -342,12 +342,66 @@ pub enum CheckedPackageRefusalCause {
 /// returns resolves in that document: a refusal about a member the document
 /// lacks points at the object that lacks it. The empty pointer names the whole
 /// document.
-#[derive(Clone, Debug, Default, Eq, FixedShape, Hash, Ord, PartialEq, PartialOrd)]
-pub struct JsonPointer(Box<str>);
+#[derive(Clone)]
+pub struct JsonPointer(PointerText);
+
+#[derive(Clone, Debug)]
+enum PointerText {
+    Plain(Box<str>),
+    Admitted(filament_exact::StorageBox<PointerAllocation>),
+}
+
+#[derive(Debug)]
+struct PointerAllocation {
+    text: Box<str>,
+    _storage: filament_exact::StorageLease,
+}
+
+impl Default for JsonPointer {
+    fn default() -> Self {
+        Self(PointerText::Plain(Box::default()))
+    }
+}
+
+impl std::fmt::Debug for JsonPointer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_tuple("JsonPointer").field(&self.as_str()).finish()
+    }
+}
+
+impl Eq for JsonPointer {}
+
+impl PartialEq for JsonPointer {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Ord for JsonPointer {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.as_str().cmp(other.as_str())
+    }
+}
+
+impl PartialOrd for JsonPointer {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl std::hash::Hash for JsonPointer {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(self.as_str(), state);
+    }
+}
+
+impl FixedShape for JsonPointer {
+    const DEPTH: usize = 0;
+}
 
 impl Serialize for JsonPointer {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.0)
+        serializer.serialize_str(self.as_str())
     }
 }
 
@@ -377,31 +431,70 @@ impl JsonPointer {
                 return None;
             }
         }
-        Some(Self(pointer.into()))
+        Some(Self(PointerText::Plain(pointer.into())))
     }
 
     /// Wraps text the reader assembled with [`push_key`]/[`push_index`].
     pub(super) fn from_escaped(text: String) -> Self {
-        Self(text.into())
+        Self(PointerText::Plain(text.into()))
+    }
+
+    /// A bounded reader pointer whose backing allocation follows every clone.
+    pub(super) fn from_admitted_escaped(
+        text: String,
+        storage: filament_exact::StorageLease,
+        bounds: &filament_exact::Bounds,
+        owner: &filament_exact::StorageBudget,
+    ) -> Result<Self, filament_exact::Stop> {
+        let value = PointerAllocation { text: text.into_boxed_str(), _storage: storage };
+        filament_exact::StorageBox::admitted(value, bounds, owner)
+            .map(|value| Self(PointerText::Admitted(value)))
+    }
+
+    /// Transfer the already-admitted flat pointer into shared storage.
+    pub(super) fn retain_storage(
+        &mut self,
+        storage: filament_exact::StorageLease,
+        bounds: &filament_exact::Bounds,
+        owner: &filament_exact::StorageBudget,
+    ) -> Result<(), filament_exact::Stop> {
+        match std::mem::take(self).0 {
+            PointerText::Plain(text) => {
+                let value = PointerAllocation { text, _storage: storage };
+                self.0 = PointerText::Admitted(filament_exact::StorageBox::admitted(value, bounds, owner)?);
+            }
+            PointerText::Admitted(value) => self.0 = PointerText::Admitted(value),
+        }
+        Ok(())
+    }
+
+    pub(super) fn unowned_bytes(&self) -> u64 {
+        match &self.0 {
+            PointerText::Plain(text) => text.len() as u64,
+            PointerText::Admitted(_) => 0,
+        }
     }
 
     /// The pointer text.
     pub fn as_str(&self) -> &str {
-        &self.0
+        match &self.0 {
+            PointerText::Plain(text) => text,
+            PointerText::Admitted(value) => &value.text,
+        }
     }
 
     /// This pointer extended by one object member name, escaped per RFC 6901.
     pub fn key(self, key: &str) -> Self {
-        let mut text = String::from(self.0);
+        let mut text = String::from(self.as_str());
         push_key(&mut text, key);
-        Self(text.into())
+        Self::from_escaped(text)
     }
 
     /// This pointer extended by one array index.
     pub fn index(self, index: usize) -> Self {
-        let mut text = String::from(self.0);
+        let mut text = String::from(self.as_str());
         push_index(&mut text, index);
-        Self(text.into())
+        Self::from_escaped(text)
     }
 }
 
@@ -424,13 +517,13 @@ pub(super) fn push_index(text: &mut String, index: usize) {
 
 impl std::fmt::Display for JsonPointer {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.0)
+        formatter.write_str(self.as_str())
     }
 }
 
 impl AsRef<str> for JsonPointer {
     fn as_ref(&self) -> &str {
-        &self.0
+        self.as_str()
     }
 }
 
@@ -603,9 +696,9 @@ pub struct CheckedPackageRefusalLocation {
     pub source_region: Option<CheckedSourceRegion>,
 }
 
-/// A typed refusal with a stable code and one or more ordered locations.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct CheckedPackageRefusal {
+/// The immutable data of a typed refusal, borrowed from its owning result.
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub struct CheckedPackageRefusalData {
     /// The condition callers can distinguish without parsing prose.
     pub code: CheckedPackageRefusalCode,
     /// Nonempty locations in declaration order; the first is primary.
@@ -639,6 +732,71 @@ pub struct CheckedPackageRefusal {
     pub clause_occurrence: Option<CheckedOccurrence>,
 }
 
+/// A typed refusal whose admitted diagnostic remains live through its last copy.
+pub struct CheckedPackageRefusal(RefusalBacking);
+
+enum RefusalBacking {
+    Building(CheckedPackageRefusalData),
+    Admitted(filament_exact::StorageBox<RefusalAllocation>),
+}
+
+struct RefusalAllocation {
+    data: CheckedPackageRefusalData,
+    _storage: filament_exact::StorageLease,
+}
+
+impl std::ops::Deref for CheckedPackageRefusal {
+    type Target = CheckedPackageRefusalData;
+
+    fn deref(&self) -> &Self::Target {
+        match &self.0 {
+            RefusalBacking::Building(data) => data,
+            RefusalBacking::Admitted(value) => &value.data,
+        }
+    }
+}
+
+impl Clone for CheckedPackageRefusal {
+    fn clone(&self) -> Self {
+        match &self.0 {
+            RefusalBacking::Admitted(value) => Self(RefusalBacking::Admitted(value.clone())),
+            RefusalBacking::Building(data) => Self(RefusalBacking::Building(CheckedPackageRefusalData {
+                code: data.code,
+                loci: data.loci.clone(),
+                cause: data.cause,
+                locus: data.locus.clone(),
+                contract_version: data.contract_version.clone(),
+                document_pointer: data.document_pointer.clone(),
+                extension_detail: data.extension_detail.clone(),
+                protocol_detail: data.protocol_detail.clone(),
+                type_argument_detail: data.type_argument_detail.clone(),
+                selected_function_name: data.selected_function_name.clone(),
+                clause_occurrence: data.clause_occurrence.clone(),
+            })),
+        }
+    }
+}
+
+impl PartialEq for CheckedPackageRefusal {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl Eq for CheckedPackageRefusal {}
+
+impl std::fmt::Debug for CheckedPackageRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&**self, formatter)
+    }
+}
+
+impl Serialize for CheckedPackageRefusal {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        (**self).serialize(serializer)
+    }
+}
+
 impl std::fmt::Display for CheckedPackageRefusal {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         std::fmt::Debug::fmt(self, formatter)
@@ -657,12 +815,25 @@ pub(crate) struct RefusalFields {
 
 impl CheckedPackageRefusal {
     pub(crate) fn new(fields: RefusalFields) -> Self {
-        Self {
+        let mut loci = Vec::with_capacity(1);
+        Self::new_in(fields, &mut loci)
+    }
+
+    pub(crate) fn try_new(fields: RefusalFields) -> Result<Self, filament_exact::Stop> {
+        let mut loci = Vec::new();
+        loci.try_reserve_exact(1).map_err(|_| filament_exact::Stop::Physical(
+            filament_exact::PhysicalStop::Allocation {
+                requested_bytes: std::mem::size_of::<CheckedPackageRefusalLocation>(),
+            },
+        ))?;
+        Ok(Self::new_in(fields, &mut loci))
+    }
+
+    fn new_in(fields: RefusalFields, loci: &mut Vec<CheckedPackageRefusalLocation>) -> Self {
+        loci.push(CheckedPackageRefusalLocation { path: fields.path, source_region: None });
+        Self(RefusalBacking::Building(CheckedPackageRefusalData {
             code: fields.code,
-            loci: vec![CheckedPackageRefusalLocation {
-                path: fields.path,
-                source_region: None,
-            }],
+            loci: std::mem::take(loci),
             cause: fields.cause,
             locus: fields.locus,
             contract_version: fields.contract_version,
@@ -672,6 +843,243 @@ impl CheckedPackageRefusal {
             type_argument_detail: None,
             selected_function_name: None,
             clause_occurrence: None,
+        }))
+    }
+
+    /// Stable typed refusal code.
+    pub fn code(&self) -> CheckedPackageRefusalCode { self.code }
+
+    /// Ordered locations, borrowed from this diagnostic.
+    pub fn locations(&self) -> &[CheckedPackageRefusalLocation] { &self.loci }
+
+    /// The paired typed cause, when determined.
+    pub fn cause(&self) -> Option<CheckedPackageRefusalCause> { self.cause }
+
+    /// The offending node key, when the reader located one.
+    pub fn locus(&self) -> Option<&CheckedNodeId> { self.locus.as_ref() }
+
+    /// The unknown contract version, when present.
+    pub fn contract_version(&self) -> Option<&str> { self.contract_version.as_deref() }
+
+    /// The additional document pointer, when required.
+    pub fn document_pointer(&self) -> Option<&JsonPointer> { self.document_pointer.as_ref() }
+
+    /// The extension clause's typed detail.
+    pub fn extension_detail(&self) -> Option<&CheckedExtensionRefusalDetail> { self.extension_detail.as_deref() }
+
+    /// The protocol control's typed detail.
+    pub fn protocol_detail(&self) -> Option<&CheckedProtocolRefusalDetail> { self.protocol_detail.as_deref() }
+
+    /// The two named type argument nodes at a mismatch.
+    pub fn type_argument_detail(&self) -> Option<&CheckedTypeArgumentRefusalDetail> { self.type_argument_detail.as_deref() }
+
+    /// The selected function's checker name, when its body locations are missing.
+    pub fn selected_function_name(&self) -> Option<&str> { self.selected_function_name.as_deref() }
+
+    /// The exact missing clause population claim occurrence.
+    pub fn clause_occurrence(&self) -> Option<&CheckedOccurrence> { self.clause_occurrence.as_ref() }
+
+    pub(crate) fn building_mut(&mut self) -> &mut CheckedPackageRefusalData {
+        match &mut self.0 {
+            RefusalBacking::Building(data) => data,
+            RefusalBacking::Admitted(_) => unreachable!("a completed refusal is immutable"),
+        }
+    }
+
+    /// The backing buffers that move into the completed refusal. Pointers
+    /// with their own live owners are excluded from this group.
+    pub(crate) fn owned_bytes(&self) -> u64 {
+        fn text(value: Option<&str>) -> u64 {
+            value.map_or(0, |value| value.len() as u64)
+        }
+        fn node(value: Option<&CheckedNodeId>) -> u64 {
+            value.map_or(0, |value| {
+                (value.path.capacity() as u64).saturating_mul(std::mem::size_of::<CheckedNodePathSegment>() as u64)
+            })
+        }
+        fn profile(value: &CheckedArtifactRef) -> u64 {
+            text(Some(&value.authority)).saturating_add(text(Some(&value.identity)))
+        }
+        fn sum(parts: &[u64]) -> u64 {
+            parts.iter().copied().fold(0, u64::saturating_add)
+        }
+        let locations = self.loci.iter().fold(
+            (self.loci.capacity() as u64).saturating_mul(std::mem::size_of::<CheckedPackageRefusalLocation>() as u64),
+            |bytes, location| sum(&[
+                bytes,
+                location.path.as_ref().map_or(0, JsonPointer::unowned_bytes),
+                location.source_region.as_ref().map_or(0, |region| sum(&[
+                    text(Some(&region.source.authority)),
+                    text(Some(&region.source.identity)),
+                ])),
+            ]),
+        );
+        let extension = self.extension_detail.as_ref().map_or(0, |detail| sum(&[
+            std::mem::size_of::<CheckedExtensionRefusalDetail>() as u64,
+            text(Some(&detail.member)),
+            text(detail.expected_type.as_deref()),
+            text(detail.actual_type.as_deref()),
+            node(detail.actual_semantic_type.as_ref()),
+        ]));
+        let type_argument = self.type_argument_detail.as_ref().map_or(0, |detail| sum(&[
+            std::mem::size_of::<CheckedTypeArgumentRefusalDetail>() as u64,
+            node(detail.expected.as_ref()),
+            node(detail.actual.as_ref()),
+        ]));
+        let protocol = self.protocol_detail.as_ref().map_or(0, |detail| {
+            use CheckedProtocolRefusalDetail::*;
+            let payload = match detail.as_ref() {
+                ModelMember { package, node: original } => sum(&[text(Some(package)), text(Some(original))]),
+                BinderScope { name, stage, owner, read } => sum(&[text(Some(name)), text(Some(stage)), node(Some(owner)), text(Some(read))]),
+                ModelStateRead { slot } => text(Some(slot)),
+                DecisionFact { node: expression, owner, read, reason } => sum(&[node(Some(expression)), node(Some(owner)), node(Some(&read.binder)), text(Some(&read.field)), text(Some(reason))]),
+                CausalCycle { controls } => controls.iter().fold(
+                    (controls.capacity() as u64).saturating_mul(std::mem::size_of::<CheckedNodeId>() as u64),
+                    |bytes, control| bytes.saturating_add(node(Some(control))),
+                ),
+                RepeatProgress { control, profile: selected } => sum(&[node(Some(control)), profile(selected)]),
+                PayloadType { expected, actual } => sum(&[node(Some(expected)), node(Some(actual))]),
+                RelatedEndType { relationship, end, expected, actual } => sum(&[node(Some(relationship)), text(Some(end)), node(Some(expected)), node(actual.as_ref())]),
+                CorrelationCoverage { control, .. } => node(Some(control)),
+                RequirementCoverage { protocol, required_temporal, .. } => sum(&[node(Some(protocol)), node(Some(required_temporal))]),
+                AwaitedEvent { form, profile: selected } => sum(&[text(Some(form)), profile(selected)]),
+                CommitPosition { profile: selected, member, commit, effect, reason } => sum(&[profile(selected), text(Some(member)), node(Some(commit)), node(Some(effect)), text(Some(reason))]),
+                ObserveOnlyBoundary { action, boundary } => sum(&[text(Some(action)), node(Some(boundary))]),
+                Interval { member, expected, actual } => sum(&[text(Some(member)), text(Some(expected)), text(Some(actual))]),
+            };
+            payload.saturating_add(std::mem::size_of::<CheckedProtocolRefusalDetail>() as u64)
+        });
+        sum(&[
+            locations,
+            node(self.locus.as_ref()),
+            text(self.contract_version.as_deref()),
+            self.document_pointer.as_ref().map_or(0, JsonPointer::unowned_bytes),
+            extension,
+            type_argument,
+            protocol,
+            text(self.selected_function_name.as_deref()),
+        ])
+    }
+
+    /// Account for the shared keys and texts a retained diagnostic can keep
+    /// alive after the reader's graph and name table have dropped. Walk the
+    /// key DAG iteratively and count each shared allocation once.
+    pub(crate) fn shared_bytes(
+        &self,
+        bounds: &filament_exact::Bounds,
+        owner: &filament_exact::StorageBudget,
+    ) -> Result<u64, filament_exact::Stop> {
+        use super::v2::LeasedVec;
+        fn add_text<'a>(
+            text: &'a Arc<str>,
+            texts: &mut LeasedVec<&'a Arc<str>>,
+            bytes: &mut u64,
+            bounds: &filament_exact::Bounds,
+        ) -> Result<(), filament_exact::Stop> {
+            bounds.poll()?;
+            for held in &*texts {
+                bounds.poll()?;
+                if Arc::ptr_eq(held, text) { return Ok(()); }
+            }
+            *bytes = bytes.saturating_add(arc_str_bytes(text.len()) as u64);
+            texts.push(text)
+        }
+        let mut roots = LeasedVec::with_capacity(owner, 0)?;
+        if let Some(node) = &self.locus { roots.push(node)?; }
+        if let Some(detail) = &self.extension_detail {
+            if let Some(node) = &detail.actual_semantic_type { roots.push(node)?; }
+        }
+        if let Some(detail) = &self.type_argument_detail {
+            if let Some(node) = &detail.expected { roots.push(node)?; }
+            if let Some(node) = &detail.actual { roots.push(node)?; }
+        }
+        if let Some(detail) = &self.protocol_detail {
+            use CheckedProtocolRefusalDetail::*;
+            match detail.as_ref() {
+                BinderScope { owner, .. } => roots.push(owner)?,
+                DecisionFact { node, owner, read, .. } => {
+                    roots.push(node)?;
+                    roots.push(owner)?;
+                    roots.push(&read.binder)?;
+                }
+                CausalCycle { controls } => {
+                    for control in controls { roots.push(control)?; }
+                }
+                RepeatProgress { control, .. } | CorrelationCoverage { control, .. } => roots.push(control)?,
+                PayloadType { expected, actual } => {
+                    roots.push(expected)?;
+                    roots.push(actual)?;
+                }
+                RelatedEndType { relationship, expected, actual, .. } => {
+                    roots.push(relationship)?;
+                    roots.push(expected)?;
+                    if let Some(actual) = actual { roots.push(actual)?; }
+                }
+                RequirementCoverage { protocol, required_temporal, .. } => {
+                    roots.push(protocol)?;
+                    roots.push(required_temporal)?;
+                }
+                CommitPosition { commit, effect, .. } => {
+                    roots.push(commit)?;
+                    roots.push(effect)?;
+                }
+                ObserveOnlyBoundary { boundary, .. } => roots.push(boundary)?,
+                ModelMember { .. } | ModelStateRead { .. } | AwaitedEvent { .. } | Interval { .. } => {}
+            }
+        }
+        let mut texts = LeasedVec::<&Arc<str>>::with_capacity(owner, 0)?;
+        let mut nested = LeasedVec::<&Arc<CheckedNodeId>>::with_capacity(owner, 0)?;
+        let mut bytes = 0_u64;
+        let mut next = 0;
+        let mut current = roots.iter().copied();
+        loop {
+            let key = match current.next() {
+                Some(key) => key,
+                None => {
+                    let Some(shared) = nested.get(next).copied() else { break };
+                    next += 1;
+                    let header = (2 * std::mem::size_of::<usize>() + std::mem::size_of::<CheckedNodeId>()) as u64;
+                    let path = (shared.path.capacity() as u64).saturating_mul(std::mem::size_of::<CheckedNodePathSegment>() as u64);
+                    bytes = bytes.saturating_add(header).saturating_add(path);
+                    shared.as_ref()
+                }
+            };
+            add_text(&key.package, &mut texts, &mut bytes, bounds)?;
+            for segment in &key.path {
+                bounds.poll()?;
+                match segment {
+                    CheckedNodePathSegment::Name(text) => add_text(text, &mut texts, &mut bytes, bounds)?,
+                    CheckedNodePathSegment::Dependency { package, .. } => add_text(package, &mut texts, &mut bytes, bounds)?,
+                    CheckedNodePathSegment::Node(child) => {
+                        let mut seen = false;
+                        for held in &nested {
+                            bounds.poll()?;
+                            if Arc::ptr_eq(held, child) { seen = true; break; }
+                        }
+                        if !seen {
+                            nested.push(child)?;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(bytes)
+    }
+
+    pub(crate) fn retain_storage(
+        self,
+        storage: filament_exact::StorageLease,
+        bounds: &filament_exact::Bounds,
+        owner: &filament_exact::StorageBudget,
+    ) -> Result<Self, filament_exact::Stop> {
+        match self.0 {
+            RefusalBacking::Building(data) => {
+                let value = RefusalAllocation { data, _storage: storage };
+                filament_exact::StorageBox::admitted(value, bounds, owner)
+                    .map(|value| Self(RefusalBacking::Admitted(value)))
+            }
+            RefusalBacking::Admitted(value) => Ok(Self(RefusalBacking::Admitted(value))),
         }
     }
 
@@ -684,12 +1092,12 @@ impl CheckedPackageRefusal {
 
     /// Replace the primary value pointer after a more precise decode locates it.
     pub(crate) fn set_primary_path(&mut self, path: Option<JsonPointer>) {
-        self.loci[0].path = path;
+        self.building_mut().loci[0].path = path;
     }
 
     /// Add another independently identified refusal location in declaration order.
     pub(crate) fn push_path(&mut self, path: JsonPointer) {
-        self.loci.push(CheckedPackageRefusalLocation {
+        self.building_mut().loci.push(CheckedPackageRefusalLocation {
             path: Some(path),
             source_region: None,
         });

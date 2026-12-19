@@ -149,7 +149,7 @@ fn refusal_of(case: &str, package: &Value) -> (Outcome, Option<CheckedNodeId>) {
                     .clone()
                     .map(|path| path.as_str().to_owned()),
             ),
-            refusal.locus,
+            refusal.locus().cloned(),
         ),
         other => panic!("{case}: expected a refusal, read {other:?}"),
     }
@@ -2093,7 +2093,7 @@ fn tc_048_wrong_declaring_nodes_cannot_name_a_fairness_operation() {
         at_node(fair, "/body/operation/member/target/declaration")
     );
     assert_eq!(
-        serde_json::to_value(refusal.locus.expect("locus")).expect("locus"),
+        serde_json::to_value(refusal.locus().expect("locus")).expect("locus"),
         node_id(&interface_key)
     );
 
@@ -2147,7 +2147,7 @@ fn fairness_resolves_the_most_derived_operation_redefinition() {
             );
             assert_eq!(
                 refusal
-                    .locus
+                    .locus()
                     .map(|locus| serde_json::to_value(locus).expect("locus")),
                 Some(node_id(&declaration))
             );

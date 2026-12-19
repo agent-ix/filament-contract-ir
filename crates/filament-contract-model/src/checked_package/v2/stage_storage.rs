@@ -28,6 +28,7 @@ use crate::checked_package::shared::{
     CheckedPackageRefusalLocation, JsonPointer, push_index, push_key,
 };
 use std::mem::size_of;
+use filament_exact::{Needed, PhysicalStop, Stop, StorageLease};
 
 /// The locus form of an owned refusal or `incomplete` diagnostic.
 const DIAGNOSTIC_FORM: &str = "diagnostic";
@@ -103,6 +104,28 @@ impl<'a> Path<'a> {
         }
         debug_assert_eq!(text.capacity(), length);
         JsonPointer::from_escaped(text)
+    }
+
+    pub(super) fn build_bounded(
+        &self,
+        bounds: &filament_exact::Bounds,
+        owner: &filament_exact::StorageBudget,
+    ) -> Result<JsonPointer, Stop> {
+        let length = self.pointer_len();
+        super::native_join_storage::check_text_bytes(bounds, length)?;
+        let lease = owner.reserve(length as u64)?;
+        let mut text = String::new();
+        text.try_reserve_exact(length).map_err(|_| Stop::Physical(PhysicalStop::Allocation {
+            requested_bytes: length,
+        }))?;
+        for step in self.steps() {
+            bounds.poll()?;
+            match step {
+                Step::Key(key) => push_key(&mut text, key),
+                Step::Index(index) => push_index(&mut text, *index),
+            }
+        }
+        JsonPointer::from_admitted_escaped(text, lease, bounds, owner)
     }
 }
 
@@ -374,6 +397,107 @@ pub(super) fn vec<T>(
     Ok(Vec::with_capacity(capacity))
 }
 
+/// A fixed-capacity temporary reader table. The reservation follows its
+/// actual backing block, so repeated row-local checks return their storage.
+#[derive(Debug)]
+pub(super) struct ScratchVec<T> {
+    items: Vec<T>,
+    _lease: Option<StorageLease>,
+}
+
+impl<T: PartialEq> PartialEq for ScratchVec<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.items == other.items
+    }
+}
+
+impl<T: Eq> Eq for ScratchVec<T> {}
+
+impl<T: PartialEq> PartialEq<Vec<T>> for ScratchVec<T> {
+    fn eq(&self, other: &Vec<T>) -> bool {
+        self.items == *other
+    }
+}
+
+impl<T> std::ops::Deref for ScratchVec<T> {
+    type Target = Vec<T>;
+    fn deref(&self) -> &Vec<T> {
+        &self.items
+    }
+}
+
+impl<T> std::ops::DerefMut for ScratchVec<T> {
+    fn deref_mut(&mut self) -> &mut Vec<T> {
+        &mut self.items
+    }
+}
+
+impl<T> Default for ScratchVec<T> {
+    fn default() -> Self {
+        Self { items: Vec::new(), _lease: None }
+    }
+}
+
+impl<'a, T> IntoIterator for &'a ScratchVec<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter { self.items.iter() }
+}
+
+pub(super) struct ScratchIntoIter<T> {
+    items: std::vec::IntoIter<T>,
+    _lease: Option<StorageLease>,
+}
+
+impl<T> Iterator for ScratchIntoIter<T> {
+    type Item = T;
+    fn next(&mut self) -> Option<T> { self.items.next() }
+    fn size_hint(&self) -> (usize, Option<usize>) { self.items.size_hint() }
+}
+
+impl<T> DoubleEndedIterator for ScratchIntoIter<T> {
+    fn next_back(&mut self) -> Option<T> { self.items.next_back() }
+}
+
+impl<T> ExactSizeIterator for ScratchIntoIter<T> {}
+impl<T> std::iter::FusedIterator for ScratchIntoIter<T> {}
+
+impl<T> IntoIterator for ScratchVec<T> {
+    type Item = T;
+    type IntoIter = ScratchIntoIter<T>;
+    fn into_iter(self) -> Self::IntoIter {
+        ScratchIntoIter { items: self.items.into_iter(), _lease: self._lease }
+    }
+}
+
+impl<T> ScratchVec<T> {
+    pub(super) fn push(&mut self, item: T) {
+        assert!(self.items.len() < self.items.capacity(), "reader scratch was sized before use");
+        self.items.push(item);
+    }
+}
+
+pub(super) fn scratch_vec<T>(
+    meter: &mut WorkMeter<'_>,
+    site: &Site<'_>,
+    capacity: usize,
+) -> Result<ScratchVec<T>, ValidationFailure> {
+    let bytes = std::alloc::Layout::array::<T>(capacity)
+        .map_err(|_| ValidationFailure::Stopped(Stop::Physical(PhysicalStop::Capacity {
+            requested: Needed::from_size((capacity as u128).saturating_mul(size_of::<T>() as u128)),
+        })))?.size();
+    reserve(meter, site, bytes)?;
+    let lease = match budget(meter) {
+        Some(budget) => Some(budget.take_read_allocation(bytes as u64)),
+        None => None,
+    };
+    let mut items = Vec::new();
+    items.try_reserve_exact(capacity).map_err(|_| ValidationFailure::Stopped(Stop::Physical(PhysicalStop::Allocation {
+        requested_bytes: bytes,
+    })))?;
+    Ok(ScratchVec { items, _lease: lease })
+}
+
 /// The position of the first of `keys` that repeats an earlier one, found on a
 /// sorted table of exactly `keys.len()` entries charged at `site` first.
 pub(super) fn first_repeat<K: Ord>(
@@ -381,7 +505,7 @@ pub(super) fn first_repeat<K: Ord>(
     site: &Site<'_>,
     keys: impl ExactSizeIterator<Item = K>,
 ) -> Result<Option<usize>, ValidationFailure> {
-    let mut table: Vec<(K, usize)> = vec(meter, site, keys.len())?;
+    let mut table: ScratchVec<(K, usize)> = scratch_vec(meter, site, keys.len())?;
     table.extend(keys.enumerate().map(|(position, key)| (key, position)));
     table.sort_unstable();
     Ok(table
@@ -594,7 +718,7 @@ impl<'a> Refusal<'a> {
         if let (ValidationFailure::Refused(refusal), Some(pointer)) =
             (&mut failure, self.document_pointer)
         {
-            refusal.document_pointer = Some(pointer.build());
+            refusal.building_mut().document_pointer = Some(pointer.build());
         }
         failure
     }

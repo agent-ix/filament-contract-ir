@@ -52,6 +52,7 @@ use super::model_members::{
     Budget, MemberKind, MemberType, ModelOwners, ModelRefusal, Owner, Resolved,
 };
 use super::native_join_budget::PackageReadStage;
+use super::native_join_storage::{copy_node, Leased};
 use super::rust_spelling::{is_rust_field, is_rust_identifier, is_rust_path, is_rust_receiver};
 use super::stage_storage::{self, Path, Refusal, Site as ChargeSite};
 use super::state::resolve_operation;
@@ -1686,7 +1687,7 @@ fn selected_variant_member_type(
     type_id: &CheckedNodeId,
     case_name: &str,
     meter: &mut WorkMeter,
-) -> Result<Option<MemberType>, ValidationFailure> {
+) -> Result<Option<Leased<MemberType>>, ValidationFailure> {
     let case = owner
         .package
         .variant_types
@@ -1706,8 +1707,12 @@ fn selected_variant_member_type(
         }
         None => {
             let mut budget = Budget::new(meter, owner.package.root, owner.package.bytes);
-            let id = budget.clone_id(type_id, "member_type")?;
-            Ok(Some(MemberType::Variant(id)))
+            let Some(reader) = budget.reader_budget("member_type") else {
+                return Err(budget.reader_denial());
+            };
+            reader.bounds().poll().map_err(ValidationFailure::Stopped)?;
+            let (id, lease) = copy_node(type_id, reader.storage()).map_err(ValidationFailure::Stopped)?;
+            Ok(Some(Leased::new((MemberType::Variant(id), lease))))
         }
     }
 }
@@ -1717,7 +1722,7 @@ fn selected_tuple_member_type(
     owner: Owner<'_>,
     position_name: &str,
     meter: &mut WorkMeter,
-) -> Result<Option<MemberType>, ValidationFailure> {
+) -> Result<Option<Leased<MemberType>>, ValidationFailure> {
     let position_bytes = position_name.as_bytes();
     if position_bytes.is_empty()
         || (position_bytes.len() > 1 && position_bytes[0] == b'0')
@@ -2138,13 +2143,13 @@ mod document_storage_tests {
 
         assert_eq!(
             selected_variant_member_type(status_owner, &status_id, "Ready", &mut meter)
-                .expect("enum case type derivation is admitted"),
-            Some(MemberType::Variant(status_id.clone()))
+                .expect("enum case type derivation is admitted").as_deref(),
+            Some(&MemberType::Variant(status_id.clone()))
         );
         assert_eq!(
             selected_variant_member_type(result_owner, &result_id, "Pair", &mut meter)
-                .expect("union payload type derivation is admitted"),
-            Some(MemberType::Tuple(declaration_id(
+                .expect("union payload type derivation is admitted").as_deref(),
+            Some(&MemberType::Tuple(declaration_id(
                 "acme/orders",
                 DeclarationForm::TupleValueType,
                 PAIR,
@@ -2152,13 +2157,13 @@ mod document_storage_tests {
         );
         assert_eq!(
             selected_tuple_member_type(tuple_owner, "0", &mut meter)
-                .expect("tuple position type derivation is admitted"),
-            Some(MemberType::Boolean)
+                .expect("tuple position type derivation is admitted").as_deref(),
+            Some(&MemberType::Boolean)
         );
         assert_eq!(
             selected_tuple_member_type(tuple_owner, "1", &mut meter)
-                .expect("tuple position type derivation is admitted"),
-            Some(MemberType::Integer)
+                .expect("tuple position type derivation is admitted").as_deref(),
+            Some(&MemberType::Integer)
         );
         assert!(
             selected_variant_member_type(status_owner, &status_id, "Missing", &mut meter)

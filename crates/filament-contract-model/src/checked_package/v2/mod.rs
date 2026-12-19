@@ -104,7 +104,7 @@ pub use operation_catalog::{initialize_operation_catalog, CatalogReadError};
 mod body_location_read;
 mod node_id_read;
 mod traversal_budget;
-pub use node_id_read::read_checked_node_id_with_budget;
+pub use node_id_read::{read_checked_node_id_with_budget, CheckedOwnedNodeId};
 pub use traversal_budget::{
     compare_ids as compare_checked_node_ids, CheckedNativeTraversalBudget,
     CheckedNodeComparisonError, CheckedNodeComparisonErrorCode, CheckedTraversalBudget,
@@ -2054,6 +2054,20 @@ impl<'b> WorkMeter<'b> {
         }
     }
 
+    /// A pure validation phase may allocate temporary indexes and worklists.
+    /// When the phase succeeds, none of those buffers is returned.
+    fn with_validation_scratch(
+        &mut self,
+        validate: impl FnOnce(&mut Self) -> Result<(), ValidationFailure>,
+    ) -> Result<(), ValidationFailure> {
+        let mark = self.budget_mut().map(|budget| budget.read_allocation_mark());
+        validate(self)?;
+        if let (Some(mark), Some(budget)) = (mark, self.budget_mut()) {
+            budget.release_read_scratch(mark);
+        }
+        Ok(())
+    }
+
     /// A meter that charges the caller's budget work counter.
     pub(super) fn over(budget: &'b mut NativeJoinBudget) -> Self {
         let execution = budget.execution().clone();
@@ -2261,7 +2275,7 @@ fn classify_dependency_entry_shape_with<'d>(
                     .any(|member| object.get(member).is_none())
             });
         if lacks_member {
-            refusal.code = CheckedPackageRefusalCode::MalformedWire;
+            refusal.building_mut().code = CheckedPackageRefusalCode::MalformedWire;
             refusal.set_primary_path(JsonPointer::parse(&entry));
         }
     }
@@ -2397,7 +2411,7 @@ impl CheckedPackageV2 {
                     .with_extra(version.len()),
                 );
                 if let ValidationFailure::Refused(ref mut refusal) = failure {
-                    refusal.contract_version = Some(version.into());
+                    refusal.building_mut().contract_version = Some(version.into());
                 }
                 return Err(failure);
             }
@@ -3143,7 +3157,7 @@ struct ValidatedGraph<'w> {
     /// The source-map check's paid table, when a graph phase already needs it.
     source_map_index: Option<source_map::ValidatedSources<'w>>,
     /// Result of the one admitted declaration-set/own-node resolver, by row.
-    own_claim_rows: Vec<bool>,
+    own_claim_rows: stage_storage::ScratchVec<bool>,
 }
 
 struct ValidationArgs<'a> {
@@ -3189,6 +3203,9 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
     }
     let structural_keys = node_index::check(document, wire, evidence, budget)?;
     flat_wire::check_interval_bounds(wire, &flat_kinds, budget)?;
+    let flat_bytes = filament_exact::length_amount(flat_kinds.capacity().saturating_mul(std::mem::size_of::<CheckedNodeKind>()));
+    drop(flat_kinds);
+    budget.release_read_allocation(flat_bytes);
     let mut meter = WorkMeter::over(budget);
     meter.attach_bodies(bodies, &wire.semantic_graph.operand_rows);
     let LockAdmission {
@@ -3233,8 +3250,8 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             &mut meter,
         )?,
     };
-    identity::validate_equivalence_occurrences(wire, &kinds, &mut meter)?;
-    state::validate_imported_sources(
+    meter.with_validation_scratch(|meter| identity::validate_equivalence_occurrences(wire, &kinds, meter))?;
+    meter.with_validation_scratch(|meter| state::validate_imported_sources(
         &wire.semantic_graph.nodes,
         &wire.source_map,
         &source_map_index,
@@ -3243,35 +3260,35 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             data.use_locations.as_deref().unwrap_or_default()
         }),
         &graph_index,
-        &mut meter,
-    )?;
-    extension::validate_source_regions(wire, &kinds, &mut meter)?;
-    temporal_intervals::validate_maps(wire, &kinds, &terms, &graph_index, &mut meter)?;
-    validate_capabilities(wire, evidence, &mut meter)?;
+        meter,
+    ))?;
+    meter.with_validation_scratch(|meter| extension::validate_source_regions(wire, &kinds, meter))?;
+    meter.with_validation_scratch(|meter| temporal_intervals::validate_maps(wire, &kinds, &terms, &graph_index, meter))?;
+    meter.with_validation_scratch(|meter| validate_capabilities(wire, evidence, meter))?;
 
-    validate_diagnostics(wire, limits, &mut meter)?;
+    meter.with_validation_scratch(|meter| validate_diagnostics(wire, limits, meter))?;
     let models = RetainedModels::build(declarations, models, &mut Budget::node(&mut meter, 0))?;
-    operation_effects::validate(
+    meter.with_validation_scratch(|meter| operation_effects::validate(
         wire.operation_effects.as_deref(),
         wire,
         &kinds,
         &terms,
         &models,
-        &mut meter,
-    )?;
+        meter,
+    ))?;
     // Runs before `checked_term_data` validation (FR-322 check order).
     // Candidates whose receiver is outside the table's family are skipped here
     // and refused by dispatch validation.
-    operation_bodies::validate(
+    meter.with_validation_scratch(|meter| operation_bodies::validate(
         wire.operation_bodies.as_deref(),
         wire,
         &kinds,
         &terms,
         &models,
-        &mut meter,
-    )?;
-    probabilistic_join::validate(wire, &kinds, &terms, &models, &structural_keys, &mut meter)?;
-    requirement_records::validate(
+        meter,
+    ))?;
+    meter.with_validation_scratch(|meter| probabilistic_join::validate(wire, &kinds, &terms, &models, &structural_keys, meter))?;
+    meter.with_validation_scratch(|meter| requirement_records::validate(
         wire.requirement_items.as_deref(),
         wire.path_condition_frames.as_deref(),
         &wire.semantic_graph.nodes,
@@ -3282,9 +3299,9 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         &wire.semantic_graph.operand_rows,
         &wire.source_map,
         evidence,
-        &mut meter,
-    )?;
-    clause_populations::validate(
+        meter,
+    ))?;
+    meter.with_validation_scratch(|meter| clause_populations::validate(
         wire,
         &kinds,
         &terms,
@@ -3292,8 +3309,8 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         &structural_keys,
         &models,
         &own_claim_rows,
-        &mut meter,
-    )?;
+        meter,
+    ))?;
     let use_indexes = use_locations::AdmissionIndexes {
         graph: &graph_index,
         sources: &source_map_index,
@@ -3312,8 +3329,8 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             &mut meter,
         )?
     } else {
-        require_probabilistic_sidecar(&kinds, &mut meter)?;
-        body_locations::validate(wire, &kinds, &terms, &[], &mut meter)?;
+        meter.with_validation_scratch(|meter| require_probabilistic_sidecar(&kinds, meter))?;
+        meter.with_validation_scratch(|meter| body_locations::validate(wire, &kinds, &terms, &[], meter))?;
         use_locations::validate(
             use_locations::ValidationInput {
                 wire,
@@ -3328,7 +3345,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             &mut meter,
         )?
     };
-    type_invariants::validate(
+    meter.with_validation_scratch(|meter| type_invariants::validate(
         wire,
         &graph_index,
         catalog,
@@ -3336,8 +3353,8 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         &terms,
         &models,
         &documents,
-        &mut meter,
-    )?;
+        meter,
+    ))?;
     let protocol_requirement_joins = protocol_requirement_occurrences::admit(
         wire,
         &kinds,
@@ -3348,7 +3365,10 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         &mut meter,
     )?;
     drop(source_map_index);
-    models.charge_selected_owner_visits(&mut meter)?;
+    drop(graph_index);
+    drop(own_claim_rows);
+    state::release_imported_sources(imported_sources, &mut meter);
+    meter.with_validation_scratch(|meter| models.charge_selected_owner_visits(meter))?;
     Ok(ValidatedPackage {
         kinds,
         schedulability_claim_index,
@@ -4657,7 +4677,7 @@ fn with_node_locus(failure: ValidationFailure, node_id: &CheckedNodeId) -> Valid
                 )
             ) && refusal.locus.is_none() =>
         {
-            refusal.locus = Some(node_id.clone());
+            refusal.building_mut().locus = Some(node_id.clone());
             ValidationFailure::Refused(refusal)
         }
         other => other,

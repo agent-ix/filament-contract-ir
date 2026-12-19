@@ -178,7 +178,7 @@ fn tc_048_numeric_narrow_result_equals_type_argument() {
         Some(format!("/semantic_graph/nodes/{at}/body/result_type"))
     );
     assert_eq!(
-        serde_json::to_value(refusal.locus).expect("locus"),
+        serde_json::to_value(refusal.locus()).expect("locus"),
         wire["semantic_graph"]["nodes"][at]["node_id"]
     );
 }

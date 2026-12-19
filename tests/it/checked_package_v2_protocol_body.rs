@@ -2209,10 +2209,8 @@ fn protocol_capture_admits_population_query_in_the_protocol_state() {
     assert!(
         matches!(
             refusal,
-            CheckedPackageV2ReadResult::Refused(CheckedPackageRefusal {
-                code: CheckedPackageRefusalCode::MissingDeclaration,
-                ..
-            })
+            CheckedPackageV2ReadResult::Refused(ref refusal)
+                if refusal.code == CheckedPackageRefusalCode::MissingDeclaration
         ),
         "a direct out-of-scope read remains refused: {refusal:?}"
     );
@@ -2596,11 +2594,9 @@ fn protocol_reference_capture_stops_binder_closure_at_the_carrier() {
     assert!(
         matches!(
             read(&direct_finish_binder),
-            CheckedPackageV2ReadResult::Refused(CheckedPackageRefusal {
-                code: CheckedPackageRefusalCode::MissingDeclaration,
-                cause: Some(CheckedPackageRefusalCause::MissingName),
-                ..
-            })
+            CheckedPackageV2ReadResult::Refused(ref refusal)
+                if refusal.code == CheckedPackageRefusalCode::MissingDeclaration
+                    && refusal.cause == Some(CheckedPackageRefusalCause::MissingName)
         ),
         "the carrier does not expose the referenced clause's finish binder directly"
     );
@@ -3704,10 +3700,8 @@ fn ownerless_protocol_clause_over_a_bounded_integer_is_admitted() {
     assert!(
         matches!(
             &owner_on_non_object_result,
-            CheckedPackageV2ReadResult::Refused(CheckedPackageRefusal {
-                code: CheckedPackageRefusalCode::MalformedWire,
-                ..
-            })
+            CheckedPackageV2ReadResult::Refused(ref refusal)
+                if refusal.code == CheckedPackageRefusalCode::MalformedWire
         ),
         "owner_model on non-object over must refuse: {owner_on_non_object_result:?}"
     );
@@ -3753,11 +3747,9 @@ fn ownerless_protocol_clause_over_a_bounded_integer_is_admitted() {
     assert!(
         matches!(
             ownerless_bad_scope_result,
-            CheckedPackageV2ReadResult::Refused(CheckedPackageRefusal {
-                code: CheckedPackageRefusalCode::MissingDeclaration,
-                cause: Some(CheckedPackageRefusalCause::MissingName),
-                ..
-            })
+            CheckedPackageV2ReadResult::Refused(ref refusal)
+                if refusal.code == CheckedPackageRefusalCode::MissingDeclaration
+                    && refusal.cause == Some(CheckedPackageRefusalCause::MissingName)
         ),
         "ownerless admission still checks capture initializer scope: {ownerless_bad_scope_result:?}"
     );
@@ -3858,10 +3850,8 @@ fn ownerless_protocol_clause_over_a_bounded_integer_is_admitted() {
         assert!(
             matches!(
                 read(&package),
-                CheckedPackageV2ReadResult::Refused(CheckedPackageRefusal {
-                    code: CheckedPackageRefusalCode::MalformedWire,
-                    ..
-                })
+                CheckedPackageV2ReadResult::Refused(ref refusal)
+                    if refusal.code == CheckedPackageRefusalCode::MalformedWire
             ),
             "owner edge on non-object over type {form} must refuse"
         );
@@ -6605,11 +6595,9 @@ fn repeat_admits_post_test_and_refuses_an_unknown_test_mode() {
     assert!(
         matches!(
             read(&zero_maximum),
-            CheckedPackageV2ReadResult::Refused(CheckedPackageRefusal {
-                code: CheckedPackageRefusalCode::InvalidPackage,
-                cause: Some(CheckedPackageRefusalCause::InvalidValue),
-                ..
-            })
+            CheckedPackageV2ReadResult::Refused(ref refusal)
+                if refusal.code == CheckedPackageRefusalCode::InvalidPackage
+                    && refusal.cause == Some(CheckedPackageRefusalCause::InvalidValue)
         ),
         "post-test repeat with maximum zero refuses at the repeat node"
     );
@@ -6657,10 +6645,8 @@ fn repeat_admits_post_test_and_refuses_an_unknown_test_mode() {
     settle(&mut pre_test);
     assert!(matches!(
         read(&pre_test),
-        CheckedPackageV2ReadResult::Refused(CheckedPackageRefusal {
-            code: CheckedPackageRefusalCode::MalformedWire,
-            ..
-        })
+        CheckedPackageV2ReadResult::Refused(ref refusal)
+            if refusal.code == CheckedPackageRefusalCode::MalformedWire
     ));
 
     let (mut missing_test_binder, _) = protocol_holder_case("repeat");
@@ -6675,10 +6661,8 @@ fn repeat_admits_post_test_and_refuses_an_unknown_test_mode() {
     assert!(
         matches!(
             read(&missing_test_binder),
-            CheckedPackageV2ReadResult::Refused(CheckedPackageRefusal {
-                code: CheckedPackageRefusalCode::MissingDeclaration,
-                ..
-            })
+            CheckedPackageV2ReadResult::Refused(ref refusal)
+                if refusal.code == CheckedPackageRefusalCode::MissingDeclaration
         ),
         "a repeat guard without test must refuse a binder outside the repeat body"
     );
@@ -6688,10 +6672,8 @@ fn repeat_admits_post_test_and_refuses_an_unknown_test_mode() {
     settle(&mut post_test);
     assert!(matches!(
         read(&post_test),
-        CheckedPackageV2ReadResult::Refused(CheckedPackageRefusal {
-            code: CheckedPackageRefusalCode::MalformedWire,
-            ..
-        })
+        CheckedPackageV2ReadResult::Refused(ref refusal)
+            if refusal.code == CheckedPackageRefusalCode::MalformedWire
     ));
 }
 

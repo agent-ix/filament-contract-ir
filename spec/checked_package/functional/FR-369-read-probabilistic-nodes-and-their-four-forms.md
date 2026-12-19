@@ -194,10 +194,9 @@ whose declaration names another type, operation or reward, or whose `clause`
 is another kind, belongs to no reward and is refused at the `expression`
 that names it, as a selected reward's function owned by another operation is.
 
-`join_probabilistic` SHALL charge, ahead of the work, as FR-358 work on the
+`join_probabilistic` SHALL enforce the discrete FR-358 visit allowance on the
 caller's shared `NativeJoinBudget`
-([FR-358](./FR-358-compose-native-identity-join-budget.md)), the meter
-FR-352's post-admission joins charge (there is no second budget API): one
+([FR-358](./FR-358-compose-native-identity-join-budget.md)): one
 visit per node met in ascending node-id order, per operation reference joined,
 per operation entry read, per parameter entry of the operation read, per
 supertype edge read, per support value checked, per enumeration row met and per case compared
@@ -205,19 +204,17 @@ when a support value of an enumeration-typed entry is checked, and per reward
 function parameter compared, and for a workload one per element met by a lookup of its
 lineage, declared operations or named operations; for a workload on a selected
 package root, one per selected declaration and per direct operation entry
-enumerated to establish package-wide coverage; each visit that compares
-caller text (an entry identity, a parameter name, a literal's text) charges
-one more unit for each byte it compares. The join SHALL
-charge FR-358 logical storage units ahead of the work they cover: the pointer
-of the failure it may name once before it starts (a budget that cannot pay for
-it stops the join with `Incomplete` and no locus), one unit for each list the
-join keeps and for each element pushed, and for each exact number it parses one
-unit and one for each limb of its digits, and for a rational written as a
-numerator over a denominator one more for the divisor it computes. The join charges no read storage,
-which only the strict read of FR-038 uses. A denied charge SHALL stop the
+enumerated to establish package-wide coverage. Text admission follows the
+caller's value bounds. The join SHALL reserve the actual live backing bytes
+of its traversal lists, exact numbers and arithmetic scratch with the caller's
+`StorageBudget` before allocation. It SHALL release scratch on departure from
+the join. A diagnostic pointer SHALL be allocated only when needed and its
+lease SHALL follow the pointer through the last clone. A denied visit SHALL stop the
 join with `SelectedSourceObjectErrorCode::Incomplete` at the first uncharged
-member, the budget recording the FR-358 first unpaid kind, amount and locus,
-with no partial view. `Ok(())` SHALL mean the four typed reads of the package,
+member, the budget recording the FR-358 first unpaid kind, amount and locus.
+Bounded value, physical and cancellation stops SHALL return the original
+`Stop` with `SelectedSourceObjectErrorCode::Stopped` and no partial view.
+`Ok(())` SHALL mean the four typed reads of the package,
 `delay_distributions`, `random_parameters`, `rewards` and `workloads`, are
 joined, and the budget's last success delta SHALL be what the join charged.
 
@@ -283,12 +280,10 @@ literal spelling and not as FSpec FR-141 evaluates at run time:
   the coefficient at that scale is within the type's coefficient bounds. A
   misspelt or non-member decimal refuses at the literal. The digits of the
   normalised coefficient are copied once and parsed as an integer, and each
-  stage charges the copy ahead of it and the parse as it charges the parse of an
-  integer: the strict read charges one validation visit for the value (work) and
-  reserves the copy and the parse's limb block from its read storage, and the
-  identity-row join charges the literal's bytes as work ahead of the parse and
-  then, as logical storage, one unit and one unit for each byte of the copy, and
-  the parse's units. The copy is of the coefficient's digits, not of the text:
+  stage admits the value's one discrete visit and checks the caller's decimal
+  and integer value limits while decoding. Each stage reserves coefficient
+  scratch and Exact number backing storage under the original live owner.
+  The copy consists of the coefficient's digits:
   `0.000000001` copies one byte.
 
 The strict V2 reader SHALL refuse, with `invalid_package` and cause

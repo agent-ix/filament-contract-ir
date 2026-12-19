@@ -4,15 +4,14 @@
 //! FR-354: join FSL's model-owned enum identities to admitted selected cases.
 
 use super::model_members::DeclarationForm;
-use super::native_join_budget::{NativeReadDenied, read_charge, read_node_storage, read_node_work};
+use super::native_join_budget::{NativeReadDenied, read_charge};
 use super::native_join_storage as storage;
 use super::{
     CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2, CheckedTerm, LiteralKind,
     ModelForm, ValueForm,
 };
 use super::{NativeJoinBudget, NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource};
-use filament_exact::{EnumShape, NodeKey, VariantId};
-use std::collections::{BTreeMap, BTreeSet};
+use filament_exact::{EnumShape, NodeKey, Stop, VariantId};
 
 /// One model-owned enum declaration and the Exact key issued by FSL.
 ///
@@ -158,6 +157,9 @@ pub enum SelectedModelEnumErrorCode {
     /// The finite work allowance cannot pay the next charge.
     #[error("model enum witness work limit exhausted")]
     WorkLimit,
+    /// The original caller's value, cancellation or physical storage stop.
+    #[error("model enum read stopped")]
+    Stopped,
 }
 
 /// A typed refusal at the first rejected structural node or work charge.
@@ -167,11 +169,13 @@ pub struct SelectedModelEnumError {
     /// Stable refusal code.
     pub code: SelectedModelEnumErrorCode,
     /// Structural node being joined or read.
-    pub node: CheckedNodeId,
+    pub node: Option<super::DiagnosticNode>,
     /// Work charged before this outcome.
     pub consumed_work: u64,
     /// Work charge that could not be paid; zero for other refusals.
     pub attempted_work: u64,
+    /// Original value, storage or cancellation refusal.
+    pub stop: Option<Stop>,
 }
 
 /// Validated model enum stage rows for one admitted checked package instance.
@@ -181,8 +185,8 @@ pub struct SelectedModelEnumError {
 #[derive(Clone, Debug)]
 pub struct SelectedModelEnums<'a> {
     package: &'a CheckedPackageV2,
-    declarations: BTreeMap<CheckedNodeId, SelectedModelEnumDeclarationRow>,
-    members: BTreeMap<CheckedNodeId, SelectedModelEnumMemberRow>,
+    declarations: storage::IdentityRows<SelectedModelEnumDeclarationRow>,
+    members: storage::IdentityRows<SelectedModelEnumMemberRow>,
     joined_work: u64,
 }
 
@@ -190,62 +194,40 @@ pub struct SelectedModelEnums<'a> {
 pub(super) enum RuntimeEnumError {
     Semantic(SelectedModelEnumError),
     Native(NativeReadDenied),
+    Stopped(Stop),
 }
 impl From<NativeReadDenied> for RuntimeEnumError {
     fn from(error: NativeReadDenied) -> Self {
         Self::Native(error)
     }
 }
-impl RuntimeEnumError {
-    fn legacy(self) -> SelectedModelEnumError {
-        match self {
-            Self::Semantic(error) => error,
-            Self::Native(_) => unreachable!("the numeric enum reader has no native allowance"),
-        }
+impl From<Stop> for RuntimeEnumError {
+    fn from(stop: Stop) -> Self {
+        Self::Stopped(stop)
     }
 }
 struct EnumMeter<'b> {
-    native: Option<&'b mut NativeJoinBudget>,
+    native: &'b mut NativeJoinBudget,
     consumed: u64,
-    limit: u64,
 }
 impl EnumMeter<'_> {
     fn row(&mut self, index: usize, form: &'static str) {
-        if let Some(budget) = &mut self.native {
-            budget.set_active_locus(Some(NativeJoinLocus {
+            self.native.set_active_locus(Some(NativeJoinLocus {
                 source: NativeJoinLocusSource::ReachedRow(index),
                 form,
             }));
-        }
-    }
-    fn storage(&mut self, amount: u128) -> Result<(), RuntimeEnumError> {
-        if let Some(budget) = &mut self.native {
-            read_charge(budget, NativeJoinChargeKind::Storage, amount)?;
-        }
-        Ok(())
     }
     fn inspect(&mut self, node: &CheckedNodeId) -> Result<(), RuntimeEnumError> {
-        if let Some(budget) = &mut self.native {
-            read_node_work(budget, node)?;
-        }
-        Ok(())
+        self.native.bounds().poll()?;
+        self.text(&node.package)
     }
     fn text(&mut self, text: &str) -> Result<(), RuntimeEnumError> {
-        if let Some(budget) = &mut self.native {
-            read_charge(budget, NativeJoinChargeKind::Work, text.len() as u128)?;
-        }
+        storage::check_text_bytes(self.native.bounds(), text.len())?;
         Ok(())
     }
     fn charge(&mut self, node: &CheckedNodeId) -> Result<(), RuntimeEnumError> {
         self.inspect(node)?;
-        if self.consumed >= self.limit {
-            let mut error =
-                self.refusal(SelectedModelEnumErrorCode::WorkLimit, node, self.consumed);
-            if let RuntimeEnumError::Semantic(ref mut error) = error {
-                error.attempted_work = 1;
-            }
-            return Err(error);
-        }
+        read_charge(self.native, NativeJoinChargeKind::Work, 1)?;
         self.consumed += 1;
         Ok(())
     }
@@ -255,13 +237,36 @@ impl EnumMeter<'_> {
         node: &CheckedNodeId,
         consumed: u64,
     ) -> RuntimeEnumError {
-        if let Some(budget) = &mut self.native {
-            if let Err(error) = read_node_storage(budget, node) {
-                return error.into();
-            }
+        match super::DiagnosticNode::copy(node, self.native.bounds(), self.native.storage()) {
+            Ok(node) => RuntimeEnumError::Semantic(SelectedModelEnumError {
+                code,
+                node: Some(node),
+                consumed_work: consumed,
+                attempted_work: 0,
+                stop: None,
+            }),
+            Err(stop) => RuntimeEnumError::Stopped(stop),
         }
-        RuntimeEnumError::Semantic(refusal(code, node, consumed))
     }
+
+    fn public_error(&self, error: RuntimeEnumError) -> SelectedModelEnumError {
+        let (code, stop) = match error {
+            RuntimeEnumError::Semantic(error) => return error,
+            RuntimeEnumError::Native(_) => match self.native.read_stop() {
+                Some(stop) => (SelectedModelEnumErrorCode::Stopped, Some(stop.clone())),
+                None => (SelectedModelEnumErrorCode::WorkLimit, None),
+            },
+            RuntimeEnumError::Stopped(stop) => (SelectedModelEnumErrorCode::Stopped, Some(stop)),
+        };
+        SelectedModelEnumError {
+            code,
+            node: None,
+            consumed_work: self.consumed,
+            attempted_work: self.native.first_unpaid().map_or(0, |charge| charge.amount.min(u128::from(u64::MAX)) as u64),
+            stop,
+        }
+    }
+
 }
 
 impl<'a> SelectedModelEnums<'a> {
@@ -273,36 +278,22 @@ impl<'a> SelectedModelEnums<'a> {
         package: &'a CheckedPackageV2,
         declarations: impl IntoIterator<Item = SelectedModelEnumDeclarationRow>,
         members: impl IntoIterator<Item = SelectedModelEnumMemberRow>,
-        work_limit: u64,
+        budget: &mut NativeJoinBudget,
     ) -> Result<Self, SelectedModelEnumError> {
-        Self::from_stage_rows_inner(
-            package,
-            declarations,
-            members,
-            &mut EnumMeter {
-                native: None,
-                consumed: 0,
-                limit: work_limit,
-            },
-        )
-        .map_err(RuntimeEnumError::legacy)
+        let mut meter = EnumMeter { native: budget, consumed: 0 };
+        Self::from_stage_rows_inner(package, declarations.into_iter().map(storage::RowClaim::Owned), members.into_iter().map(storage::RowClaim::Owned), &mut meter)
+            .map_err(|error| meter.public_error(error))
     }
 
-    fn from_stage_rows_inner(
+    fn from_stage_rows_inner<'r>(
         package: &'a CheckedPackageV2,
-        declarations: impl IntoIterator<Item = SelectedModelEnumDeclarationRow>,
-        members: impl IntoIterator<Item = SelectedModelEnumMemberRow>,
+        declarations: impl IntoIterator<Item = storage::RowClaim<'r, SelectedModelEnumDeclarationRow>>,
+        members: impl IntoIterator<Item = storage::RowClaim<'r, SelectedModelEnumMemberRow>>,
         meter: &mut EnumMeter<'_>,
     ) -> Result<Self, RuntimeEnumError> {
-        meter.storage(5)?;
-        let mut selected = Self {
-            package,
-            declarations: BTreeMap::new(),
-            members: BTreeMap::new(),
-            joined_work: 0,
-        };
-        let mut original_declarations = BTreeSet::new();
-        let mut exact_keys = BTreeSet::new();
+        let mut selected_declarations = storage::IdentityRows::default().edit(meter.native).map_err(row_error)?;
+        let mut original_declarations = storage::LeasedVec::with_capacity(meter.native.storage(), 0)?;
+        let mut exact_keys = storage::LeasedVec::with_capacity(meter.native.storage(), 0)?;
         for (index, row) in declarations.into_iter().enumerate() {
             meter.row(index, "model_enum_declaration");
             let node = &row.structural_node;
@@ -359,16 +350,9 @@ impl<'a> SelectedModelEnums<'a> {
             }
             meter.text(&row.selected_document)?;
             meter.text(&row.original_identity)?;
-            meter.storage(
-                storage::text_parts(&[&row.selected_document])
-                    .saturating_add(storage::text_parts(&[&row.original_identity]))
-                    .saturating_add(storage::node(node))
-                    .saturating_add(4),
-            )?;
-            if selected.declarations.contains_key(node)
-                || !original_declarations
-                    .insert((row.selected_document.clone(), row.original_identity.clone()))
-                || !exact_keys.insert(row.node_key.clone())
+            if selected_declarations.contains_key(node)
+                || !original_declarations.insert_unique((document, original))?
+                || !exact_keys.insert_unique(row.node_key.clone())?
             {
                 return Err(meter.refusal(
                     SelectedModelEnumErrorCode::ConflictingWitness,
@@ -376,9 +360,11 @@ impl<'a> SelectedModelEnums<'a> {
                     meter.consumed,
                 ));
             }
-            selected.declarations.insert(node.clone(), row);
+            selected_declarations.insert_claim(row, meter.native).map_err(row_error)?;
         }
-        let mut original_members = BTreeSet::new();
+        let declarations = selected_declarations.publish(meter.native).map_err(row_error)?;
+        let mut selected_members = storage::IdentityRows::default().edit(meter.native).map_err(row_error)?;
+        let mut original_members = storage::LeasedVec::with_capacity(meter.native.storage(), 0)?;
         for (index, row) in members.into_iter().enumerate() {
             meter.row(index, "model_enum_member");
             let node = &row.structural_node;
@@ -403,7 +389,7 @@ impl<'a> SelectedModelEnums<'a> {
                 ));
             }
             meter.inspect(&row.declaration_node)?;
-            let Some(declaration) = selected.declarations.get(&row.declaration_node) else {
+            let Some(declaration) = declarations.get(&row.declaration_node) else {
                 return Err(meter.refusal(
                     SelectedModelEnumErrorCode::UnavailableWitness,
                     node,
@@ -450,18 +436,9 @@ impl<'a> SelectedModelEnums<'a> {
             }
             meter.text(&row.selected_document)?;
             meter.text(&row.member_original_identity)?;
-            meter.storage(
-                storage::text_parts(&[&row.selected_document])
-                    .saturating_add(storage::text_parts(&[&row.member_original_identity]))
-                    .saturating_add(storage::node(node))
-                    .saturating_add(4),
-            )?;
-            if selected.members.contains_key(node)
-                || !original_members.insert((
-                    row.selected_document.clone(),
-                    row.member_original_identity.clone(),
-                ))
-                || !exact_keys.insert(row.member_key.clone())
+            if selected_members.contains_key(node)
+                || !original_members.insert_unique((declaration.selected_document.as_ref(), case.identity.as_ref()))?
+                || !exact_keys.insert_unique(row.member_key.clone())?
             {
                 return Err(meter.refusal(
                     SelectedModelEnumErrorCode::ConflictingWitness,
@@ -469,10 +446,11 @@ impl<'a> SelectedModelEnums<'a> {
                     meter.consumed,
                 ));
             }
-            selected.members.insert(node.clone(), row);
+            selected_members.insert_claim(row, meter.native).map_err(row_error)?;
         }
-        selected.joined_work = meter.consumed;
-        Ok(selected)
+        let members = selected_members.publish(meter.native).map_err(row_error)?;
+        drop(original_members);
+        Ok(Self { package, declarations, members, joined_work: meter.consumed })
     }
 
     /// Work spent joining the selected producer identity rows.
@@ -485,17 +463,10 @@ impl<'a> SelectedModelEnums<'a> {
         &self,
         package: &CheckedPackageV2,
         node: &CheckedNodeId,
+        budget: &mut NativeJoinBudget,
     ) -> Result<&SelectedModelEnumDeclarationRow, SelectedModelEnumError> {
-        self.read_declaration_inner(
-            package,
-            node,
-            &mut EnumMeter {
-                native: None,
-                consumed: 0,
-                limit: u64::MAX,
-            },
-        )
-        .map_err(RuntimeEnumError::legacy)
+        let mut meter = EnumMeter { native: budget, consumed: 0 };
+        self.read_declaration_inner(package, node, &mut meter).map_err(|error| meter.public_error(error))
     }
 
     fn read_declaration_inner(
@@ -515,17 +486,10 @@ impl<'a> SelectedModelEnums<'a> {
         &self,
         package: &CheckedPackageV2,
         node: &CheckedNodeId,
+        budget: &mut NativeJoinBudget,
     ) -> Result<&SelectedModelEnumMemberRow, SelectedModelEnumError> {
-        self.read_member_inner(
-            package,
-            node,
-            &mut EnumMeter {
-                native: None,
-                consumed: 0,
-                limit: u64::MAX,
-            },
-        )
-        .map_err(RuntimeEnumError::legacy)
+        let mut meter = EnumMeter { native: budget, consumed: 0 };
+        self.read_member_inner(package, node, &mut meter).map_err(|error| meter.public_error(error))
     }
 
     fn read_member_inner(
@@ -545,18 +509,10 @@ impl<'a> SelectedModelEnums<'a> {
         &self,
         package: &CheckedPackageV2,
         row: &SelectedModelEnumShapeRow,
-        limit: u64,
+        budget: &mut NativeJoinBudget,
     ) -> Result<u64, SelectedModelEnumError> {
-        self.read_shape_inner(
-            package,
-            row,
-            &mut EnumMeter {
-                native: None,
-                consumed: 0,
-                limit,
-            },
-        )
-        .map_err(RuntimeEnumError::legacy)
+        let mut meter = EnumMeter { native: budget, consumed: 0 };
+        self.read_shape_inner(package, row, &mut meter).map_err(|error| meter.public_error(error))
     }
     fn read_shape_inner(
         &self,
@@ -614,8 +570,7 @@ impl<'a> SelectedModelEnums<'a> {
                 meter.consumed,
             ));
         }
-        meter.storage(1)?;
-        let mut cases = BTreeSet::new();
+        let mut cases = storage::LeasedVec::with_capacity(meter.native.storage(), 0)?;
         for (index, ((case, variant), canonical_name)) in row
             .cases
             .iter()
@@ -637,7 +592,6 @@ impl<'a> SelectedModelEnums<'a> {
             } else {
                 &case.case == canonical_name
             };
-            meter.storage(1)?;
             if !canonical_position
                 || member.declaration_node != *node
                 || member.case != case.case
@@ -646,7 +600,7 @@ impl<'a> SelectedModelEnums<'a> {
                 || &case.variant != variant
                 || variant.owner() != &row.node_key
                 || variant.case() != case.case.as_ref()
-                || !cases.insert(&case.case)
+                || !cases.insert_unique(&case.case)?
             {
                 return Err(meter.refusal(
                     SelectedModelEnumErrorCode::MismatchedWitness,
@@ -696,37 +650,13 @@ pub(super) fn join_shapes_runtime<'a>(
     rows: SelectedModelEnumRows<'_>,
     required: impl IntoIterator<Item = &'a CheckedNodeId>,
     budget: &mut NativeJoinBudget,
-) -> Result<Vec<SelectedModelEnumShapeRow>, RuntimeEnumError> {
+) -> Result<storage::LeasedVec<SelectedModelEnumShapeRow>, RuntimeEnumError> {
     let mut meter = EnumMeter {
-        native: Some(budget),
+        native: budget,
         consumed: 0,
-        limit: u64::MAX,
     };
-    meter.storage(3)?;
-    let mut declarations = Vec::new();
-    for (index, row) in rows.declarations.iter().enumerate() {
-        meter.row(index, "model_enum_declaration_copy");
-        meter.inspect(&row.structural_node)?;
-        meter.text(&row.selected_document)?;
-        meter.text(&row.original_identity)?;
-        meter.storage(storage::model_enum_declaration(row).saturating_add(1))?;
-        declarations.push(row.clone());
-    }
-    let mut members = Vec::new();
-    for (index, row) in rows.members.iter().enumerate() {
-        meter.row(index, "model_enum_member_copy");
-        meter.inspect(&row.structural_node)?;
-        meter.inspect(&row.declaration_node)?;
-        meter.text(&row.selected_document)?;
-        meter.text(&row.enum_original_identity)?;
-        meter.text(&row.member_original_identity)?;
-        meter.text(&row.case)?;
-        meter.storage(storage::model_enum_member(row).saturating_add(1))?;
-        members.push(row.clone());
-    }
-    let enums =
-        SelectedModelEnums::from_stage_rows_inner(package, declarations, members, &mut meter)?;
-    let mut selected = Vec::new();
+    let enums = SelectedModelEnums::from_stage_rows_inner(package, rows.declarations.iter().map(storage::RowClaim::Borrowed), rows.members.iter().map(storage::RowClaim::Borrowed), &mut meter)?;
+    let mut selected = storage::LeasedVec::with_capacity(meter.native.storage(), 0)?;
     for (index, row) in rows.shapes.iter().enumerate() {
         meter.row(index, "model_enum_shape_join");
         meter.charge(&row.structural_node)?;
@@ -752,8 +682,9 @@ pub(super) fn join_shapes_runtime<'a>(
             meter.text(&case.member_original_identity)?;
             meter.text(case.variant.case())?;
         }
-        meter.storage(storage::model_enum_shape(row).saturating_add(1))?;
-        selected.push(row.clone());
+        let (row, lease) = storage::RowCopy::new(meter.native.storage())?.model_enum(row)?;
+        selected.push(row)?;
+        selected.retain_payload(lease);
     }
     for (index, id) in required.into_iter().enumerate() {
         meter.row(index, "model_enum_required_shape");
@@ -804,15 +735,6 @@ fn is_enum_runtime(
     Ok(Some(is_enum))
 }
 
-fn refusal(
-    code: SelectedModelEnumErrorCode,
-    node: &CheckedNodeId,
-    consumed_work: u64,
-) -> SelectedModelEnumError {
-    SelectedModelEnumError {
-        code,
-        node: node.clone(),
-        consumed_work,
-        attempted_work: 0,
-    }
+fn row_error(error: super::ExactTypeProjectionError) -> RuntimeEnumError {
+    RuntimeEnumError::Stopped(error.stop.expect("selected enum row storage preserves its typed stop"))
 }

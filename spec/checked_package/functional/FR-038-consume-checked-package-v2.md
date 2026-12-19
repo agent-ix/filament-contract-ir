@@ -402,16 +402,18 @@ it admits in its own reader — `crates/filament-contract-model/src/checked_pack
 
 ### Locating refusals and limits
 
-The public `CheckedPackageRefusal` carries `loci`, an ordered, non-empty list
-of location records. Each record has `path: Option<JsonPointer>` and
+The public `CheckedPackageRefusal` exposes its immutable diagnostic through
+read-only accessors. Its `locations()` accessor borrows an ordered, non-empty
+list of location records. Each record has `path: Option<JsonPointer>` and
 `source_region: Option<CheckedSourceRegion>`; the first record is the primary
 location. A value refusal has its RFC 6901 pointer in `path`. A refusal about
 the byte stream has one record with no pointer or source region. A location
 has a source region only when the reader can attribute that exact value to one
 admitted source region; it never guesses a region from a graph-node id. The
 separate graph-node `locus`, `document_pointer`, code and cause retain their
-existing meanings. The former single `path` and `related_path` fields are
-absent; callers receive no parallel legacy location fields.
+existing meanings. Every admitted refusal clone shares the diagnostic backing
+and its live storage lease. The last owner releases those allocations. The
+wire and diagnostic serialization preserve the existing fields and meanings.
 
 For a repeated `lock.refinement_internals` row or spelling, the reader reports
 both entries as two locations, in their declaration order, at their exact
@@ -7882,7 +7884,7 @@ are unchanged.
 | FR-038-AC-650 | The selected imported-body comparison uses the retained typed term's canonical encoding, including operand slots and dependency segments. The encoding and document scratch use the original storage owner, are released after comparison, and preserve the first typed stop. | Test (TC-048, TC-472) |
 | FR-038-AC-651 | Equal package and path names share the original backing allocation. Reserve name-table backing storage before growth. Denied storage publishes no table; successful admission retains shared names, and temporary lookup storage releases when the read returns. | Test (TC-472) |
 | FR-038-AC-495 | CheckedPackageV2::read_with_budget and read_checked_package_with_budget use one read implementation and the caller's original Bounds and StorageBudget. The direct convenience entries use finite read defaults. Structural input size and discrete stage visits are checked independently. Typed Stops propagate through dispatch, including a stop during the catalog-only structural retry of an operation-law refusal. | Test, Inspection (TC-472) |
-| FR-038-AC-496 | A read preserves the caller's Bounds, configured stage visit limits and storage owner. Live storage acquired during a read is released for dropped temporaries and is retained with the admitted package. A second read on the same owner sees the memory still retained by the first. Refusal and cancellation release unpublished allocations. | Test (TC-472) |
+| FR-038-AC-496 | A read preserves the caller's Bounds, configured stage visit limits and storage owner. Live storage acquired during a read is released for dropped temporaries and is retained with the admitted package or published typed refusal and incomplete pointer. A second read on the same owner sees the memory still retained by the first. Cloned refusal diagnostics share their admitted backing and the last drop releases it. Cancellation releases unpublished allocations. | Test (TC-472) |
 | FR-038-AC-497 | Envelope stage. The document reader reserves its arena, child lists, decoded text, open-container stack, duplicate-name buffer and diagnostic backing allocations before allocation. A denied reservation returns its original physical stop without publishing a document or package; a malformed input at ample bounds retains its established structural refusal. | Test (TC-472) |
 | FR-038-AC-498 | Canonical stage. The canonical writer reserves its scratch against the original storage owner. The comparing sink retains its no-output-allocation behavior. Scratch leases release after comparison; a physical or cancellation stop is propagated directly and a noncanonical package retains its established refusal. | Test, Inspection (TC-472) |
 | FR-038-AC-499 | WireDecode stage. Node vectors, owned strings, structural paths, retained payload handles, dependencies and diagnostic backing allocations reserve prior to growth. Each denial stops decoding at the original cause and publishes no decoded graph. Decoding checks value and structural limits while reading. | Test (TC-472) |

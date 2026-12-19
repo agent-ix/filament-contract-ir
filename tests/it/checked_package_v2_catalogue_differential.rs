@@ -1941,7 +1941,7 @@ fn assert_result_refusal(package: &Value, position: usize, identity: &str) {
             refusal.code,
             refusal.cause,
             refusal.loci[0].path.as_ref().map(ToString::to_string),
-            serde_json::to_value(refusal.locus).expect("locus")
+            serde_json::to_value(refusal.locus()).expect("locus")
         ),
         (
             CheckedPackageRefusalCode::IllTyped,
@@ -1991,7 +1991,7 @@ fn assert_operand_refusal(package: &Value, position: usize, operand: usize, iden
         "{identity}"
     );
     assert_eq!(
-        serde_json::to_value(refusal.locus).expect("locus"),
+        serde_json::to_value(refusal.locus()).expect("locus"),
         package["semantic_graph"]["nodes"][position]["node_id"],
         "{identity}"
     );
@@ -2027,7 +2027,7 @@ fn tc_048_member_kind_mismatch_precedes_member_result_check() {
         ))
     );
     assert_eq!(
-        serde_json::to_value(refusal.locus).expect("locus"),
+        serde_json::to_value(refusal.locus()).expect("locus"),
         package["semantic_graph"]["nodes"][position]["node_id"]
     );
 }

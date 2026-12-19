@@ -305,8 +305,10 @@ impl NativeJoinBudget {
 
     /// Construct a caller-owned finite allowance.
     pub fn new(work_limit: u64, storage_limit: u64) -> Self {
+        let mut execution = JoinExecution::for_reader(super::CheckedPackageReadLimits::bounded());
+        execution.storage = StorageBudget::new(StorageClass::Workspace, storage_limit);
         Self {
-            execution: JoinExecution::for_reader(super::CheckedPackageReadLimits::bounded()),
+            execution,
             read_allocations: ReadAllocationGroup::default(),
             read_stop: None,
             work_limit,
@@ -405,6 +407,12 @@ impl NativeJoinBudget {
         self.read_stop.as_ref()
     }
 
+    pub(super) fn record_read_stop(&mut self, stop: Stop) {
+        if self.read_stop.is_none() {
+            self.read_stop = Some(stop);
+        }
+    }
+
     pub(super) fn poll_read(&mut self) -> bool {
         if self.read_stop.is_some() {
             return false;
@@ -468,6 +476,13 @@ impl NativeJoinBudget {
     #[must_use]
     pub fn storage_limit(&self) -> u64 {
         self.storage_limit
+    }
+
+    pub(super) fn configured_bound(&self, kind: NativeJoinChargeKind) -> Option<u64> {
+        Some(match kind {
+            NativeJoinChargeKind::Work => self.work_limit(),
+            NativeJoinChargeKind::Storage => self.storage_limit(),
+        })
     }
 
     /// Cumulative admitted work and storage, including a refused call's work.
@@ -749,36 +764,22 @@ pub(super) fn read_charge(
     }
 }
 
-/// Admit the identity walk before computing its shared footprint or using it as a key.
+/// Admit each structural-key visit before using the key in a native join.
 pub(super) fn read_node_work(
     budget: &mut NativeJoinBudget,
     node: &super::CheckedNodeId,
 ) -> Result<(), NativeReadDenied> {
     read_charge(budget, NativeJoinChargeKind::Work, 1)?;
-    read_charge(
-        budget,
-        NativeJoinChargeKind::Work,
-        node.package.len() as u128,
-    )?;
+    super::native_join_storage::check_text_bytes(budget.bounds(), node.package.len())
+        .map_err(|stop| { budget.record_read_stop(stop); NativeReadDenied })?;
     for segment in &node.path {
         read_charge(budget, NativeJoinChargeKind::Work, 1)?;
         if let super::CheckedNodePathSegment::Name(name) = segment {
-            read_charge(budget, NativeJoinChargeKind::Work, name.len() as u128)?;
+            super::native_join_storage::check_text_bytes(budget.bounds(), name.len())
+                .map_err(|stop| { budget.record_read_stop(stop); NativeReadDenied })?;
         }
     }
     Ok(())
-}
-
-pub(super) fn read_node_storage(
-    budget: &mut NativeJoinBudget,
-    node: &super::CheckedNodeId,
-) -> Result<(), NativeReadDenied> {
-    read_node_work(budget, node)?;
-    read_charge(
-        budget,
-        NativeJoinChargeKind::Storage,
-        super::native_join_storage::node(node),
-    )
 }
 
 #[cfg(test)]

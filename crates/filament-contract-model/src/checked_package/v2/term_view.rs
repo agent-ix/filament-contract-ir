@@ -358,16 +358,8 @@ impl<'d> TermNode<'d> {
             }
         }
         let valid = !package.is_empty() && path.len() != 0 && ordinal <= MAXIMUM;
-        sink.node_id_work(package.len() as u128)?;
-        sink.node_id_own(
-            1 + package.len() as u128,
-            (2 * std::mem::size_of::<usize>() + package.len()) as u128,
-        )?;
+        sink.node_id_text(package)?;
         let package = super::read_charge::shared_text(sink, site, package)?;
-        sink.node_id_own(
-            1,
-            std::mem::size_of::<Vec<CheckedNodePathSegment>>() as u128,
-        )?;
         sink.reserve(
             (path.len() as u128)
                 .saturating_mul(std::mem::size_of::<CheckedNodePathSegment>() as u128),
@@ -376,22 +368,9 @@ impl<'d> TermNode<'d> {
         let mut segments = Vec::with_capacity(path.len());
         for segment in path {
             sink.node_id_work(1)?;
-            let slot = std::mem::size_of::<CheckedNodePathSegment>() as u128;
-            let (logical, owned) = match segment.segment_form() {
-                Some(SegmentForm::Name(name)) => (
-                    1 + name.len() as u128,
-                    slot + (2 * std::mem::size_of::<usize>() + name.len()) as u128,
-                ),
-                Some(SegmentForm::Dependency(package, _)) => (
-                    1,
-                    slot + (2 * std::mem::size_of::<usize>() + package.len()) as u128,
-                ),
-                _ => (1, slot),
-            };
-            sink.node_id_own(logical, owned)?;
             segments.push(match segment.segment_form() {
                 Some(SegmentForm::Name(name)) => {
-                    sink.node_id_work(name.len() as u128)?;
+                    sink.node_id_text(name)?;
                     CheckedNodePathSegment::Name(super::read_charge::shared_text(sink, site, name)?)
                 }
                 Some(SegmentForm::Node(index)) => CheckedNodePathSegment::Index(index),
@@ -403,7 +382,7 @@ impl<'d> TermNode<'d> {
                     .unwrap_or(segment)
                 }
                 Some(SegmentForm::Dependency(package, node)) => {
-                    sink.node_id_work(package.len() as u128)?;
+                    sink.node_id_text(package)?;
                     CheckedNodePathSegment::Dependency {
                         package: super::read_charge::shared_text(sink, site, package)?,
                         node,

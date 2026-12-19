@@ -18,7 +18,6 @@ use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
     CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code,
 };
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 mod authority;

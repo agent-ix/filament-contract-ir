@@ -1536,7 +1536,7 @@ fn tc_048_a_details_reference_to_a_union_node_admits_and_to_a_case_node_refuses(
                 refusal.code,
                 refusal.cause,
                 refusal.loci[0].path.as_ref().map(|path| path.as_str()),
-                refusal.locus
+                refusal.locus()
             ),
             (
                 Code::IllTyped,

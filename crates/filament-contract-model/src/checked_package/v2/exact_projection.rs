@@ -621,29 +621,20 @@ fn charge_source_union_text(
         }
         if let Some(declaration) = &node.declaration {
             for segment in &declaration.qualified_name {
-                charge_native_work(
-                    budget,
-                    id,
-                    id,
-                    "source_union_declaration",
-                    segment.len() as u128,
-                )?;
+                check_native_text(budget, segment)?;
+                charge_native_work(budget, id, id, "source_union_declaration", 1)?;
             }
             for segment in &row.qualified_declaration {
-                charge_native_work(
-                    budget,
-                    id,
-                    id,
-                    "source_union_declaration",
-                    segment.len() as u128,
-                )?;
+                check_native_text(budget, segment)?;
+                charge_native_work(budget, id, id, "source_union_declaration", 1)?;
             }
         }
     }
     if let Some(members) = package.term(id).and_then(typed_aggregate) {
         for member in members {
             if let CheckedTerm::Binding { name, .. } = member {
-                charge_native_work(budget, id, id, "source_union_member", name.len() as u128)?;
+                check_native_text(budget, name)?;
+                charge_native_work(budget, id, id, "source_union_member", 1)?;
             }
         }
         for member in &row.members {
@@ -654,20 +645,8 @@ fn charge_source_union_text(
                 "source_union_payload",
                 member.payload_nodes.len() as u128,
             )?;
-            charge_native_work(
-                budget,
-                id,
-                id,
-                "source_union_member",
-                member.member.identifier().len() as u128,
-            )?;
-            charge_native_work(
-                budget,
-                id,
-                id,
-                "source_union_member",
-                member.member.variant().case().len() as u128,
-            )?;
+            check_native_text(budget, member.member.identifier())?;
+            check_native_text(budget, member.member.variant().case())?;
         }
     }
     Ok(())
@@ -958,14 +937,8 @@ fn validate_source_enum_row(
             && source.identity == declaration.source_identity;
     }
     for segment in &declaration.qualified_declaration {
-        charge_work_amount(
-            requested,
-            id,
-            "enum_declaration",
-            work,
-            limit,
-            u64::try_from(segment.len()).unwrap_or(u64::MAX),
-        )?;
+        check_native_text(work, segment)?;
+        charge_work(requested, id, "enum_declaration", work, limit)?;
     }
     let matching_owner = matches!(&node.owner,
         Some(CheckedNodeOwner::Source { authority, identity })
@@ -1008,14 +981,8 @@ fn validate_source_enum_row(
     for (case, member) in cases.iter().zip(&row.members) {
         let at = &member.structural_node;
         charge_work(requested, at, "enum_case", work, limit)?;
-        charge_work_amount(
-            requested,
-            at,
-            "enum_case_identity",
-            work,
-            limit,
-            u64::try_from(case.len().saturating_add(member.case.len())).unwrap_or(u64::MAX),
-        )?;
+        check_native_text(work, case)?;
+        check_native_text(work, &member.case)?;
         let Some(variant) = variants.next() else {
             return Err(source_enum_error(
                 requested,
@@ -1245,14 +1212,8 @@ fn validate_source_collection_row(
                     work,
                 )
             })?;
-        charge_work_amount(
-            requested,
-            id,
-            "source_collection_bounds",
-            work,
-            limit,
-            u64::try_from(lower.len().saturating_add(upper.len())).unwrap_or(u64::MAX),
-        )?;
+        check_native_text(work, lower)?;
+        check_native_text(work, upper)?;
         let lower = lower.parse::<u64>().map_err(|_| {
             source_collection_error(
                 requested,
@@ -1421,6 +1382,9 @@ impl SelectedExactIdentities {
                                 denied.amount,
                             )
                         }
+                        super::model_enum_witness::RuntimeEnumError::Stopped(stop) => {
+                            ExactTypeProjectionError::stopped(budget, stop)
+                        }
                         super::model_enum_witness::RuntimeEnumError::Semantic(error) => {
                             use super::SelectedModelEnumErrorCode as Code;
                             let code = match error.code {
@@ -1436,12 +1400,17 @@ impl SelectedExactIdentities {
                                     ExactTypeProjectionErrorCode::ConflictingIdentityWitness
                                 }
                                 Code::WorkLimit => ExactTypeProjectionErrorCode::ExhaustedWork,
+                                Code::Stopped => ExactTypeProjectionErrorCode::Stopped,
                             };
+                            if let Some(stop) = error.stop {
+                                return ExactTypeProjectionError::stopped(budget, stop);
+                            }
+                            let node = error.node.as_deref().expect("semantic enum refusal has its admitted locus");
                             exact_diagnostic(
                                 budget,
                                 code,
-                                &error.node,
-                                Some(&error.node),
+                                node,
+                                Some(node),
                                 ExactDiagnosticForm::Literal("selected_model_enum"),
                             )
                         }
@@ -1479,22 +1448,10 @@ impl SelectedExactIdentities {
             for segment in &node.path {
                 charge_native_work(budget, node, node, "model_enum_shape_index", 1)?;
                 if let super::CheckedNodePathSegment::Name(name) = segment {
-                    charge_native_work(
-                        budget,
-                        node,
-                        node,
-                        "model_enum_shape_index",
-                        name.len() as u128,
-                    )?;
+                    check_native_text(budget, name)?;
                 }
             }
-            charge_native_work(
-                budget,
-                node,
-                node,
-                "model_enum_shape_index",
-                node.package.len() as u128,
-            )?;
+            check_native_text(budget, &node.package)?;
             storage::preflight_enum_shape(&row.shape, budget, node)?;
             if let Some(previous) = self.model_enum_shapes.get(node) {
                 charge_native_work(budget, node, node, "model_enum_rejoin", 1)?;
@@ -2051,32 +2008,14 @@ impl SelectedExactIdentities {
                     charge_work(id, id, "selected_source", budget, work_limit)?;
                 }
                 for segment in &row.qualified_declaration {
-                    charge_work_amount(
-                        id,
-                        id,
-                        "record_declaration",
-                        budget,
-                        work_limit,
-                        u64::try_from(segment.len()).unwrap_or(u64::MAX),
-                    )?;
+                    check_native_text(budget, segment)?;
+                    charge_work(id, id, "record_declaration", budget, work_limit)?;
                 }
                 for member in &row.members {
                     let member_node = member.type_node.as_ref().unwrap_or(id);
                     charge_work(id, member_node, "source_record_member", budget, work_limit)?;
-                    charge_work_amount(
-                        id,
-                        member_node,
-                        "source_record_member_identity",
-                        budget,
-                        work_limit,
-                        u64::try_from(
-                            member
-                                .original_member_identity
-                                .len()
-                                .saturating_add(member.admitted_name.len()),
-                        )
-                        .unwrap_or(u64::MAX),
-                    )?;
+                    check_native_text(budget, &member.original_member_identity)?;
+                    check_native_text(budget, &member.admitted_name)?;
                 }
                 if package.node(id).is_none() {
                     let mut error = selected_declaration_error(package, id, budget);
@@ -2205,14 +2144,8 @@ impl SelectedExactIdentities {
                     charge_work(id, id, "selected_source", budget, work_limit)?;
                 }
                 for segment in &row.qualified_declaration {
-                    charge_work_amount(
-                        id,
-                        id,
-                        "tuple_declaration",
-                        budget,
-                        work_limit,
-                        u64::try_from(segment.len()).unwrap_or(u64::MAX),
-                    )?;
+                    check_native_text(budget, segment)?;
+                    charge_work(id, id, "tuple_declaration", budget, work_limit)?;
                 }
                 for position in &row.positions {
                     charge_work(
@@ -2436,14 +2369,13 @@ impl SelectedExactIdentities {
                     return Err(error);
                 }
                 for variant in row.declaration.shape.variants() {
+                    check_native_text(budget, variant.case())?;
                     charge_native_work(
                         budget,
                         id,
                         id,
                         "native_enum_shape_footprint",
-                        u128::try_from(variant.case().len())
-                            .unwrap_or(u128::MAX)
-                            .saturating_add(2),
+                        2,
                     )?;
                 }
                 edited.insert_claim(row, budget)?;
@@ -2980,7 +2912,7 @@ fn native_budget_denial(
     };
     let mut diagnostic = exact_diagnostic(budget, code, requested, Some(at), ExactDiagnosticForm::Literal(form));
     if diagnostic.stop.is_some() {
-        return ExactTypeProjectionError::compact_native(budget, kind, amount);
+        return diagnostic;
     }
     diagnostic.denied = Some(NativeJoinDeniedCharge { kind, amount });
     diagnostic.configured_bound = budget.configured_bound(kind);
@@ -3014,10 +2946,14 @@ fn charge_native_text_pair(
     budget.set_locus_form(form);
     budget.bounds().poll().map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
     for text in [left, right] {
-        storage::check_text_bytes(budget.bounds(), text.len())
-            .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+        check_native_text(budget, text)?;
     }
     Ok(())
+}
+
+fn check_native_text(budget: &NativeJoinBudget, text: &str) -> Result<(), ExactTypeProjectionError> {
+    storage::check_text_bytes(budget.bounds(), text.len())
+        .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))
 }
 
 fn charge_work(
@@ -3441,14 +3377,8 @@ fn project_collection_element(
                     work,
                 )
             })?;
-        charge_work_amount(
-            requested,
-            at,
-            "source_collection_integer_range",
-            work,
-            limit,
-            u64::try_from(lower.len().saturating_add(upper.len())).unwrap_or(u64::MAX),
-        )?;
+        check_native_text(work, lower)?;
+        check_native_text(work, upper)?;
         return exact_integer_interval(lower, upper, work).map(ValueType::Int);
     }
     if node.semantic_type != *at {
@@ -3810,14 +3740,8 @@ impl CheckedPackageV2 {
                         .term(type_id)
                         .and_then(integer_range_bounds)
                         .ok_or_else(|| refuse_type!())?;
-                    charge_work_amount(
-                        requested,
-                        type_id,
-                        "map_bounds",
-                        work,
-                        work_limit,
-                        u64::try_from(lower.len().saturating_add(upper.len())).unwrap_or(u64::MAX),
-                    )?;
+                    check_native_text(work, lower)?;
+                    check_native_text(work, upper)?;
                     let bound = CardinalityBound::new(
                         lower.parse::<u64>().map_err(|_| refuse_type!())?,
                         upper.parse::<u64>().map_err(|_| refuse_type!())?,
@@ -3881,15 +3805,8 @@ impl CheckedPackageV2 {
         .then(|| self.term(type_id).and_then(integer_range_bounds))
         .flatten();
         if let Some((lower, upper)) = range_bounds {
-            let bytes = lower.len().saturating_add(upper.len());
-            charge_work_amount(
-                requested,
-                type_id,
-                "bounded_domain/integer_range",
-                work,
-                work_limit,
-                u64::try_from(bytes).unwrap_or(u64::MAX),
-            )?;
+            check_native_text(work, lower)?;
+            check_native_text(work, upper)?;
         }
         macro_rules! refuse {
             ($code:expr) => {
@@ -3939,20 +3856,7 @@ impl CheckedPackageV2 {
                     .term(type_id)
                     .and_then(super::equality_projection::text_bounds)
                     .ok_or_else(|| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
-                charge_work_amount(
-                    requested,
-                    type_id,
-                    "bounded_domain/text_bounds",
-                    work,
-                    work_limit,
-                    u64::try_from(
-                        lower
-                            .len()
-                            .saturating_add(upper.len())
-                            .saturating_add(profile.len()),
-                    )
-                    .unwrap_or(u64::MAX),
-                )?;
+                for text in [lower, upper, profile] { check_native_text(work, text)?; }
                 let lower = lower
                     .parse::<u64>()
                     .map_err(|_| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
@@ -4145,14 +4049,8 @@ impl CheckedPackageV2 {
                     charge_work(requested, type_id, "selected_source", work, work_limit)?;
                 }
                 for segment in &row.qualified_declaration {
-                    charge_work_amount(
-                        requested,
-                        type_id,
-                        "record_declaration",
-                        work,
-                        work_limit,
-                        u64::try_from(segment.len()).unwrap_or(u64::MAX),
-                    )?;
+                    check_native_text(work, segment)?;
+                    charge_work(requested, type_id, "record_declaration", work, work_limit)?;
                 }
                 for member in &row.members {
                     let member_node = member.type_node.as_ref().unwrap_or(requested);
@@ -4163,20 +4061,8 @@ impl CheckedPackageV2 {
                         work,
                         work_limit,
                     )?;
-                    charge_work_amount(
-                        requested,
-                        member_node,
-                        "source_record_member_identity",
-                        work,
-                        work_limit,
-                        u64::try_from(
-                            member
-                                .original_member_identity
-                                .len()
-                                .saturating_add(member.admitted_name.len()),
-                        )
-                        .unwrap_or(u64::MAX),
-                    )?;
+                    check_native_text(work, &member.original_member_identity)?;
+                    check_native_text(work, &member.admitted_name)?;
                 }
 
                 if !source_record_row_matches(self, row, work)? {
@@ -4215,14 +4101,8 @@ impl CheckedPackageV2 {
                     charge_work(requested, type_id, "selected_source", work, work_limit)?;
                 }
                 for segment in &row.qualified_declaration {
-                    charge_work_amount(
-                        requested,
-                        type_id,
-                        "tuple_declaration",
-                        work,
-                        work_limit,
-                        u64::try_from(segment.len()).unwrap_or(u64::MAX),
-                    )?;
+                    check_native_text(work, segment)?;
+                    charge_work(requested, type_id, "tuple_declaration", work, work_limit)?;
                 }
                 for position in &row.positions {
                     charge_work(
@@ -4318,7 +4198,7 @@ impl CheckedPackageV2 {
                 source_tuple_view,
                 source_enum_view,
             }, work.bounds(), work.storage()).map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?,
-            work: work.current(),
+            work: work.consumed().work,
         })
     }
 }

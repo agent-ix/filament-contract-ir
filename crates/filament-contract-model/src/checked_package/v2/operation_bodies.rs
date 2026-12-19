@@ -194,7 +194,6 @@ fn owned_by(node: &CheckedSemanticNodeV2<CheckedJson>, member: &str) -> bool {
 }
 
 /// The source-declared object types as (owner identity, type name, node).
-type SourceTypes<'a> = Vec<(&'a str, &'a str, &'a CheckedNodeId)>;
 
 /// A source body clause function: its (owner identity, type, operation) and node.
 type SourceBody<'a> = ((&'a str, &'a str, &'a str), &'a CheckedNodeId);
@@ -250,7 +249,7 @@ pub(super) fn validate(
     };
     let nodes = &wire.semantic_graph.nodes;
     // Graph positions by node ID, to resolve a body reference.
-    let mut by_id: Vec<usize> = stage_storage::vec(meter, &site(0, rows_at()), nodes.len())?;
+    let mut by_id: stage_storage::ScratchVec<usize> = stage_storage::scratch_vec(meter, &site(0, rows_at()), nodes.len())?;
     by_id.extend(0..nodes.len());
     by_id.sort_unstable_by(|&left, &right| nodes[left].node_id.cmp(&nodes[right].node_id));
     // Dispatch candidates by selection-key declaration, to join a row to its candidates.
@@ -259,7 +258,7 @@ pub(super) fn validate(
         .as_ref()
         .map_or(&[][..], |data| data.dispatch_tables.as_slice());
     let count = tables.iter().map(|table| table.candidates.len()).sum();
-    let mut candidates: Vec<Candidate<'_>> = stage_storage::vec(meter, &site(0, rows_at()), count)?;
+    let mut candidates: stage_storage::ScratchVec<Candidate<'_>> = stage_storage::scratch_vec(meter, &site(0, rows_at()), count)?;
     // The carrier runs before `checked_term_data` validation, so it joins only
     // a candidate whose receiver is in its table's family (the family owner's
     // package, and `operation_in_family`); any other candidate is left to
@@ -292,8 +291,8 @@ pub(super) fn validate(
         }
     }
     candidates.sort_unstable();
-    let mut source_types: SourceTypes<'_> =
-        stage_storage::vec(meter, &site(0, rows_at()), nodes.len())?;
+    let mut source_types: stage_storage::ScratchVec<(&str, &str, &CheckedNodeId)> =
+        stage_storage::scratch_vec(meter, &site(0, rows_at()), nodes.len())?;
     source_types.extend(nodes.iter().enumerate().filter_map(|(position, node)| {
         let identity = source_identity(node)?;
         let name = node.declaration.as_ref()?.qualified_name.last()?;
@@ -304,8 +303,8 @@ pub(super) fn validate(
         ))
     }));
     source_types.sort_unstable();
-    let mut source_bodies: Vec<SourceBody<'_>> =
-        stage_storage::vec(meter, &site(0, rows_at()), nodes.len())?;
+    let mut source_bodies: stage_storage::ScratchVec<SourceBody<'_>> =
+        stage_storage::scratch_vec(meter, &site(0, rows_at()), nodes.len())?;
     source_bodies.extend(nodes.iter().enumerate().filter_map(|(position, node)| {
         if !matches!(kinds[position], CheckedNodeKind::Function(_)) {
             return None;
@@ -319,8 +318,8 @@ pub(super) fn validate(
     source_bodies.sort_unstable();
     // FR-322 item 9: a source candidate joins the row of the type its body
     // clause function is declared under, whose `declaration` names it.
-    let mut source_candidates: Vec<SourceCandidate<'_>> =
-        stage_storage::vec(meter, &site(0, rows_at()), count)?;
+    let mut source_candidates: stage_storage::ScratchVec<SourceCandidate<'_>> =
+        stage_storage::scratch_vec(meter, &site(0, rows_at()), count)?;
     for table in tables {
         let operation = table.operation.operation.as_ref();
         for candidate in &table.candidates {
@@ -360,7 +359,7 @@ pub(super) fn validate(
     )?;
     let repeated = first_repeated(&covered);
     // The members that own a body clause function.
-    let mut owned: Vec<&str> = stage_storage::vec(meter, &site(0, rows_at()), nodes.len())?;
+    let mut owned: stage_storage::ScratchVec<&str> = stage_storage::scratch_vec(meter, &site(0, rows_at()), nodes.len())?;
     owned.extend(nodes.iter().enumerate().filter_map(|(position, node)| {
         match (
             node.owner.as_ref(),

@@ -7,7 +7,7 @@ use super::selected_closure_walk::RuntimeWalkError;
 use super::CheckedMonitorPlanRef;
 use crate::checked_package::v2::model_enum_witness::RuntimeEnumError;
 use crate::checked_package::v2::model_members::{DeclarationForm, MemberType};
-use crate::checked_package::v2::native_join_budget::{read_charge, read_node_work, NativeReadDenied};
+use crate::checked_package::v2::native_join_budget::{read_node_work, NativeReadDenied};
 use crate::checked_package::v2::native_join_storage as storage;
 use crate::checked_package::v2::{
     CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedTerm, ExactTypeProjectionError,
@@ -16,7 +16,7 @@ use crate::checked_package::v2::{
     SelectedModelEnumMemberRow, SelectedModelEnumShapeRow, SelectedSourceUnitRow,
     SelectedTupleDeclarationRow, SelectedTypeDeclarations, SelectedTypeDeclarationsError,
 };
-use crate::checked_package::v2::{NativeJoinChargeKind, NativeJoinLocus, NativeJoinLocusSource};
+use crate::checked_package::v2::{NativeJoinLocus, NativeJoinLocusSource};
 use filament_exact::Stop;
 
 pub(super) struct ReachedProducerRows<'a> {
@@ -33,7 +33,7 @@ pub(super) struct ReachedProducerRows<'a> {
 #[derive(Debug)]
 pub(super) struct ReachedModelRead {
     pub(super) types: SelectedTypeDeclarations,
-    pub(super) enums: Vec<SelectedModelEnumShapeRow>,
+    pub(super) enums: storage::LeasedVec<SelectedModelEnumShapeRow>,
     pub(super) identities: SelectedExactIdentities,
     pub(super) reached: storage::LeasedVec<CheckedNodeId>,
     pub(super) work: u64,
@@ -69,6 +69,16 @@ impl From<NativeReadDenied> for ReachedModelError {
         Self::Native(error)
     }
 }
+
+impl From<super::super::model_members::RuntimeTypeBudgetDenied> for ReachedModelError {
+    fn from(error: super::super::model_members::RuntimeTypeBudgetDenied) -> Self {
+        use super::super::model_members::RuntimeTypeBudgetDenied;
+        match error {
+            RuntimeTypeBudgetDenied::Visits => Self::Native(NativeReadDenied),
+            RuntimeTypeBudgetDenied::Stopped(stop) => Self::Stopped(stop),
+        }
+    }
+}
 fn charge(
     work: &mut u64,
     budget: &mut NativeJoinBudget,
@@ -95,6 +105,7 @@ fn enum_error(error: RuntimeEnumError, work: u64) -> ReachedModelError {
             error,
         },
         RuntimeEnumError::Native(error) => error.into(),
+        RuntimeEnumError::Stopped(stop) => stop.into(),
     }
 }
 
@@ -354,7 +365,7 @@ impl CheckedMonitorPlanRef<'_> {
                     charge(work, budget, &id)?;
                     let member = model
                         .element_type_runtime(position, budget)
-                        .map_err(|_| ReachedModelError::Native(NativeReadDenied))?
+                        ?
                         .ok_or_else(|| unresolved(budget, &id, *work))?;
                     self.follow_member_type(&member, &mut pending, work, budget, &id)?;
                 }
@@ -370,7 +381,7 @@ impl CheckedMonitorPlanRef<'_> {
                     if let Some(payload) = &case.payload {
                         let member = model
                             .element_type_runtime(payload, budget)
-                            .map_err(|_| ReachedModelError::Native(NativeReadDenied))?
+                            ?
                             .ok_or_else(|| unresolved(budget, &id, *work))?;
                         self.follow_member_type(&member, &mut pending, work, budget, &id)?;
                     }
@@ -424,7 +435,7 @@ impl CheckedMonitorPlanRef<'_> {
                         for parameter in &operation.parameters {
                             if let Some(member) = model
                                 .slot_type_runtime(parameter, budget)
-                                .map_err(|_| ReachedModelError::Native(NativeReadDenied))?
+                                ?
                             {
                                 self.follow_member_type(&member, &mut pending, work, budget, &id)?;
                             }
@@ -432,7 +443,7 @@ impl CheckedMonitorPlanRef<'_> {
                         if let Some(result) = &operation.result {
                             if let Some(member) = model
                                 .slot_type_runtime(result, budget)
-                                .map_err(|_| ReachedModelError::Native(NativeReadDenied))?
+                                ?
                             {
                                 self.follow_member_type(&member, &mut pending, work, budget, &id)?;
                             }
@@ -3410,7 +3421,7 @@ mod tests {
         let field_error = read(&field_package, &decl, &fields, &units, u64::MAX).unwrap_err();
         assert!(
             matches!(field_error,ReachedModelError::UnresolvedDependency {ref at,..}
-            if at == &missing_record()),
+            if **at == missing_record()),
             "{field_error:?}"
         );
 
@@ -3430,7 +3441,7 @@ mod tests {
             read(&operation_package, &decl, &fields, &units, u64::MAX).unwrap_err();
         assert!(
             matches!(operation_error,ReachedModelError::UnresolvedDependency {ref at,..}
-            if at == &missing_record()),
+            if **at == missing_record()),
             "{operation_error:?}"
         );
 
@@ -3457,7 +3468,7 @@ mod tests {
         let ancestry_error = read(&ancestry_package, &decl, &fields, &units, u64::MAX).unwrap_err();
         assert!(
             matches!(ancestry_error,ReachedModelError::UnresolvedDependency {ref at,..}
-            if at == &account),
+            if **at == account),
             "{ancestry_error:?}"
         );
 
@@ -3505,7 +3516,7 @@ mod tests {
         let error = read(&package, &declarations, &fields, &units, u64::MAX).unwrap_err();
         assert!(
             matches!(error,ReachedModelError::Enum {ref error,..}
-            if error.code == SelectedModelEnumErrorCode::UnavailableWitness && error.node == variant),
+            if error.code == SelectedModelEnumErrorCode::UnavailableWitness && error.node.as_deref() == Some(&variant)),
             "{error:?}"
         );
     }
@@ -3658,7 +3669,7 @@ mod tests {
         };
         let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let complete = read(&mut budget).unwrap();
-        assert_eq!(complete.enums, enum_shapes);
+        assert_eq!(&*complete.enums, enum_shapes.as_slice());
         assert!(!complete.types.objects().is_empty());
         assert!(!complete.types.model_units().is_empty());
         let used = budget.consumed();
@@ -3815,7 +3826,7 @@ mod tests {
             source: NativeJoinLocusSource::GraphNode(position),
             form: "parent",
         }));
-        let mut pending = Vec::new();
+        let mut pending = storage::LeasedVec::with_capacity(budget.storage(), 0).unwrap();
         let result = package.monitor_plans().next().unwrap().follow_fields(
             fields,
             &mut pending,

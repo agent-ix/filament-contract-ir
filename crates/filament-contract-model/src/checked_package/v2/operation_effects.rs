@@ -671,8 +671,8 @@ fn compare_source_frame(
         )
     };
     let frame = &operation.frame;
-    let mut actual_modifies: Vec<Grant<'_>> =
-        stage_storage::vec(meter, &at, row.effect.modifies.len())?;
+    let mut actual_modifies: stage_storage::ScratchVec<Grant<'_>> =
+        stage_storage::scratch_vec(meter, &at, row.effect.modifies.len())?;
     for entry in &row.effect.modifies {
         match entry {
             CheckedFrameModification::Relationship { declaration } => {
@@ -701,7 +701,7 @@ fn compare_source_frame(
         }
     }
     as_set(&mut actual_modifies);
-    let mut expected_modifies: Vec<Grant<'_>> = stage_storage::vec(
+    let mut expected_modifies: stage_storage::ScratchVec<Grant<'_>> = stage_storage::scratch_vec(
         meter,
         &at,
         frame
@@ -729,25 +729,25 @@ fn compare_source_frame(
         ("creates", &row.effect.creates, &frame.creates),
         ("deletes", &row.effect.deletes, &frame.deletes),
     ] {
-        let mut actual: Vec<&str> = stage_storage::vec(meter, &at, entries.len())?;
+        let mut actual: stage_storage::ScratchVec<&str> = stage_storage::scratch_vec(meter, &at, entries.len())?;
         actual.extend(entries.iter().filter_map(|id| {
             models
                 .selected_declaration(id)
                 .map(|(_, original, _)| original)
         }));
         as_set(&mut actual);
-        let mut wanted: Vec<&str> = stage_storage::vec(meter, &at, expected.len())?;
+        let mut wanted: stage_storage::ScratchVec<&str> = stage_storage::scratch_vec(meter, &at, expected.len())?;
         wanted.extend(expected.iter().map(|name| -> &str { name.as_ref() }));
         as_set(&mut wanted);
         if actual != wanted {
             return Err(mismatch(meter, kind));
         }
     }
-    let mut actual_scoped: Vec<(u8, &str)> =
-        stage_storage::vec(meter, &at, row.effect.deletes_scoped.len())?;
+    let mut actual_scoped: stage_storage::ScratchVec<(u8, &str)> =
+        stage_storage::scratch_vec(meter, &at, row.effect.deletes_scoped.len())?;
     actual_scoped.extend(row.effect.deletes_scoped.iter().map(scoped_key));
     as_set(&mut actual_scoped);
-    let mut expected_scoped: Vec<(u8, &str)> = stage_storage::vec(
+    let mut expected_scoped: stage_storage::ScratchVec<(u8, &str)> = stage_storage::scratch_vec(
         meter,
         &at,
         frame
@@ -787,8 +787,8 @@ pub(super) fn sorted_keys<'a>(
     meter: &mut WorkMeter,
     site: &Site<'_>,
     keys: impl ExactSizeIterator<Item = Key<'a>>,
-) -> Result<Vec<(Key<'a>, usize)>, ValidationFailure> {
-    let mut covered = stage_storage::vec(meter, site, keys.len())?;
+) -> Result<stage_storage::ScratchVec<(Key<'a>, usize)>, ValidationFailure> {
+    let mut covered = stage_storage::scratch_vec(meter, site, keys.len())?;
     covered.extend(keys.enumerate().map(|(position, key)| (key, position)));
     covered.sort_unstable();
     Ok(covered)
@@ -840,11 +840,11 @@ pub(super) fn has_uncovered_operation(
 }
 
 /// The positions of the graph's nodes by structural id, ascending.
-type NodePositions<'a> = Vec<(&'a CheckedNodeId, usize)>;
+type NodePositions<'a> = stage_storage::ScratchVec<(&'a CheckedNodeId, usize)>;
 
 /// The operation anchors that name a source-declared context, as
 /// `(context, operation, frame)` ascending.
-type SourceAnchors<'a> = Vec<(&'a CheckedNodeId, &'a str, &'a CheckedNodeId)>;
+type SourceAnchors<'a> = stage_storage::ScratchVec<(&'a CheckedNodeId, &'a str, &'a CheckedNodeId)>;
 
 /// What the source-row checks of FR-365 read.
 struct SourceJoin<'a, Body> {
@@ -864,7 +864,7 @@ impl<'a, Body> SourceJoin<'a, Body> {
     ) -> Result<Self, ValidationFailure> {
         let nodes = &wire.semantic_graph.nodes;
         let mut positions: NodePositions<'a> =
-            stage_storage::vec(meter, &site(0, rows_at()), nodes.len())?;
+            stage_storage::scratch_vec(meter, &site(0, rows_at()), nodes.len())?;
         positions.extend(
             nodes
                 .iter()
@@ -877,7 +877,7 @@ impl<'a, Body> SourceJoin<'a, Body> {
             .filter(|kind| **kind == CheckedNodeKind::State(StateForm::OperationAnchor))
             .count();
         let mut anchors: SourceAnchors<'a> =
-            stage_storage::vec(meter, &site(0, rows_at()), anchor_count)?;
+            stage_storage::scratch_vec(meter, &site(0, rows_at()), anchor_count)?;
         for (position, kind) in kinds.iter().enumerate() {
             if *kind != CheckedNodeKind::State(StateForm::OperationAnchor) {
                 continue;

@@ -157,18 +157,18 @@ pub(super) fn validate(
     index: &GraphIndex<'_>,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
     meter: &mut WorkMeter,
-) -> Result<Vec<bool>, ValidationFailure> {
+) -> Result<stage_storage::ScratchVec<bool>, ValidationFailure> {
     let all = rows.unwrap_or_default();
     let capacity = all.len();
-    let mut seen: Vec<(&CheckedNodeId, &CheckedOccurrence)> = Vec::new();
-    let mut names: Vec<(&[Box<str>], usize)> = Vec::new();
+    let mut seen: stage_storage::ScratchVec<(&CheckedNodeId, &CheckedOccurrence)> = stage_storage::ScratchVec::default();
+    let mut names: stage_storage::ScratchVec<(&[Box<str>], usize)> = stage_storage::ScratchVec::default();
     // A declaration is told by its `declaration_region`; `declarations` holds
     // the first row of each one, and `row_declaration` and `row_name` the first
     // row of the declaration and of the qualified name each visited row carries.
-    let mut declarations: Vec<(DeclarationKey<'_>, usize)> = Vec::new();
-    let mut row_declaration: Vec<usize> = Vec::new();
-    let mut row_name: Vec<usize> = Vec::new();
-    let mut row_node: Vec<usize> = Vec::new();
+    let mut declarations: stage_storage::ScratchVec<(DeclarationKey<'_>, usize)> = stage_storage::ScratchVec::default();
+    let mut row_declaration: stage_storage::ScratchVec<usize> = stage_storage::ScratchVec::default();
+    let mut row_name: stage_storage::ScratchVec<usize> = stage_storage::ScratchVec::default();
+    let mut row_node: stage_storage::ScratchVec<usize> = stage_storage::ScratchVec::default();
     let mut previous: Option<(super::graph_storage::ResolvedKey<'_>, &CheckedOccurrence)> = None;
     // The closed schema is checked across every row before the reader visits
     // any row, so a malformed later row wins over a dangling earlier one.
@@ -369,7 +369,7 @@ pub(super) fn validate(
             }
             Err(position) => {
                 if seen.is_empty() {
-                    seen = stage_storage::vec(meter, &site(row_index, at), capacity)?;
+                    seen = stage_storage::scratch_vec(meter, &site(row_index, at), capacity)?;
                 }
                 seen.insert(position, key);
             }
@@ -398,10 +398,10 @@ pub(super) fn validate(
             }
             Err(slot) => {
                 if declarations.is_empty() {
-                    declarations = stage_storage::vec(meter, &site(row_index, at), capacity)?;
-                    row_declaration = stage_storage::vec(meter, &site(row_index, at), capacity)?;
-                    row_name = stage_storage::vec(meter, &site(row_index, at), capacity)?;
-                    row_node = stage_storage::vec(meter, &site(row_index, at), capacity)?;
+                    declarations = stage_storage::scratch_vec(meter, &site(row_index, at), capacity)?;
+                    row_declaration = stage_storage::scratch_vec(meter, &site(row_index, at), capacity)?;
+                    row_name = stage_storage::scratch_vec(meter, &site(row_index, at), capacity)?;
+                    row_node = stage_storage::scratch_vec(meter, &site(row_index, at), capacity)?;
                 }
                 declarations.insert(slot, (key, row_index));
                 row_index
@@ -428,7 +428,7 @@ pub(super) fn validate(
             }
             Err(slot) => {
                 if names.is_empty() {
-                    names = stage_storage::vec(meter, &site(row_index, at), capacity)?;
+                    names = stage_storage::scratch_vec(meter, &site(row_index, at), capacity)?;
                 }
                 names.insert(slot, (path, row_index));
                 row_index
@@ -476,13 +476,13 @@ pub(super) fn body_wrappers(
     terms: &[Option<CheckedTerm>],
     index: &GraphIndex<'_>,
     meter: &mut WorkMeter,
-) -> Result<Vec<usize>, ValidationFailure> {
+) -> Result<stage_storage::ScratchVec<usize>, ValidationFailure> {
     let hyper = CheckedNodeKind::Claim(ClaimForm::Hyperproperty);
     let count = kinds.iter().filter(|kind| **kind == hyper).count();
     if count == 0 {
-        return Ok(Vec::new());
+        return Ok(stage_storage::ScratchVec::default());
     }
-    let mut wrappers: Vec<usize> = stage_storage::vec(meter, &site(0, root()), count)?;
+    let mut wrappers: stage_storage::ScratchVec<usize> = stage_storage::scratch_vec(meter, &site(0, root()), count)?;
     for (position, kind) in kinds.iter().enumerate() {
         if *kind != hyper {
             continue;
@@ -536,13 +536,13 @@ fn own_nodes(
     row_declaration: &[usize],
     row_name: &[usize],
     meter: &mut WorkMeter,
-) -> Result<Vec<bool>, ValidationFailure> {
+) -> Result<stage_storage::ScratchVec<bool>, ValidationFailure> {
     if rows.is_empty() {
-        return Ok(Vec::new());
+        return Ok(stage_storage::ScratchVec::default());
     }
     let count = rows.len();
     // (node, declaration) pairs, sorted: each node's set is a contiguous run.
-    let mut sets: Vec<(usize, usize)> = stage_storage::vec(meter, &site(0, root()), count)?;
+    let mut sets: stage_storage::ScratchVec<(usize, usize)> = stage_storage::scratch_vec(meter, &site(0, root()), count)?;
     for (row_index, (node, declaration)) in row_node.iter().zip(row_declaration).enumerate() {
         super::observe_allocation_class("claim_own_extract", || {
             stage_storage::work(meter, &site(row_index, root().index(row_index)), 1)
@@ -552,7 +552,7 @@ fn own_nodes(
     sets.sort_unstable();
     sets.dedup();
     // Rows by the first row of their name, in row order within a name.
-    let mut grouped: Vec<(usize, usize)> = stage_storage::vec(meter, &site(0, root()), count)?;
+    let mut grouped: stage_storage::ScratchVec<(usize, usize)> = stage_storage::scratch_vec(meter, &site(0, root()), count)?;
     for (row_index, name) in row_name.iter().enumerate() {
         super::observe_allocation_class("claim_own_extract", || {
             stage_storage::work(meter, &site(row_index, root().index(row_index)), 1)
@@ -565,8 +565,8 @@ fn own_nodes(
         let end = sets.partition_point(|(held, _)| *held <= node);
         &sets[start..end]
     };
-    let mut nodes: Vec<usize> = stage_storage::vec(meter, &site(0, root()), count)?;
-    let mut own_rows = stage_storage::vec(meter, &site(0, root()), count)?;
+    let mut nodes: stage_storage::ScratchVec<usize> = stage_storage::scratch_vec(meter, &site(0, root()), count)?;
+    let mut own_rows = stage_storage::scratch_vec(meter, &site(0, root()), count)?;
     super::observe_allocation_class("claim_use_eligibility", || {
         stage_storage::work(meter, &site(0, root()), count as u64)
     })?;
@@ -650,7 +650,7 @@ pub(super) fn validate_refinement_names(
     nodes: &[RawSemanticNodeV2],
     meter: &mut WorkMeter,
 ) -> Result<(), ValidationFailure> {
-    let mut taken: Vec<(&str, usize)> = Vec::new();
+    let mut taken: stage_storage::ScratchVec<(&str, usize)> = stage_storage::ScratchVec::default();
     for (position, kind) in kinds.iter().enumerate() {
         if *kind != CheckedNodeKind::Relation(RelationForm::Refinement) {
             continue;
@@ -694,7 +694,7 @@ pub(super) fn validate_refinement_names(
             }
             Err(slot) => {
                 if taken.is_empty() {
-                    taken = stage_storage::vec(meter, &refinement_site(), kinds.len())?;
+                    taken = stage_storage::scratch_vec(meter, &refinement_site(), kinds.len())?;
                 }
                 taken.insert(slot, (name, position));
             }
@@ -716,8 +716,8 @@ fn one_namespace(
     if rows.is_empty() || temporal.is_empty() {
         return Ok(());
     }
-    let mut taken: Vec<(&str, usize)> =
-        stage_storage::vec(meter, &site(0, root()), temporal.len())?;
+    let mut taken: stage_storage::ScratchVec<(&str, usize)> =
+        stage_storage::scratch_vec(meter, &site(0, root()), temporal.len())?;
     for (temporal_index, row) in temporal.iter().enumerate() {
         let name: &str = &row.name;
         if let Err(position) = taken.binary_search_by(|(earlier, _)| (*earlier).cmp(name)) {

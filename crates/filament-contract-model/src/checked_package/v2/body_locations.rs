@@ -357,7 +357,7 @@ pub(super) fn validate<Body>(
     let names_index = if wire.checked_term_data.is_some() {
         node_positions(wire, meter)?
     } else {
-        Vec::new()
+        stage_storage::ScratchVec::default()
     };
     let selected = selected_names(wire, &names_index, kinds, terms, meter)?;
     let (gap, index) = validate_rows(
@@ -569,7 +569,7 @@ pub(super) fn validate<Body>(
                         .with_extra(name.len()),
                     );
                     if let ValidationFailure::Refused(ref mut refusal) = failure {
-                        refusal.selected_function_name = Some((*name).into());
+                        refusal.building_mut().selected_function_name = Some((*name).into());
                     }
                     return Err(failure);
                 }

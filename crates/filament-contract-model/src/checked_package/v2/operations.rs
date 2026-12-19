@@ -2465,7 +2465,7 @@ fn check_type_argument_alias(
         CheckedPackageRefusalCause::TypeMismatch,
     );
     if let ValidationFailure::Refused(refusal) = &mut failure {
-        refusal.type_argument_detail = Some(Box::new(CheckedTypeArgumentRefusalDetail {
+        refusal.building_mut().type_argument_detail = Some(Box::new(CheckedTypeArgumentRefusalDetail {
             expected: resolved,
             actual: declaration.cloned(),
         }));

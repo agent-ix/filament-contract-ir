@@ -2995,8 +2995,8 @@ pub(super) fn validate_equivalence_occurrences(
         .filter(|entry| entry.role == crate::checked_package::shared::CheckedOccurrenceRole::Anchor)
         .count();
     // The anchors, ascending by node then source-map position.
-    let mut anchors: Vec<(&CheckedNodeId, usize)> =
-        stage_storage::vec(meter, &site(0, source_map), anchor_count)?;
+    let mut anchors: stage_storage::ScratchVec<(&CheckedNodeId, usize)> =
+        stage_storage::scratch_vec(meter, &site(0, source_map), anchor_count)?;
     anchors.extend(
         wire.source_map
             .iter()
@@ -3008,8 +3008,8 @@ pub(super) fn validate_equivalence_occurrences(
     );
     anchors.sort_unstable();
     // Each declaration's source, start, graph position and ordinal.
-    let mut by_source: Vec<(&str, &str, u64, usize, u64)> =
-        stage_storage::vec(meter, &site(0, source_map), declarations)?;
+    let mut by_source: stage_storage::ScratchVec<(&str, &str, u64, usize, u64)> =
+        stage_storage::scratch_vec(meter, &site(0, source_map), declarations)?;
 
     for (position, (node, kind)) in wire.semantic_graph.nodes.iter().zip(kinds).enumerate() {
         if *kind != equivalence {

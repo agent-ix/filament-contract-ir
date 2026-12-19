@@ -8,7 +8,7 @@ use super::super::{
     NativeJoinLocus, NativeJoinLocusSource,
 };
 use super::{CheckedRational, DimensionTerm, NominalBodyKind};
-use super::native_join_storage::{check_text_bytes, LeasedVec};
+use super::super::native_join_storage::{check_text_bytes, LeasedVec};
 use filament_exact::{NodeKey, Stop, UnitId};
 
 /// A producer-issued identity with its closed nominal form.

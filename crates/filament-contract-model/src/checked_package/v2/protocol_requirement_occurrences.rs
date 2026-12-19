@@ -595,7 +595,7 @@ fn uncovered(
             .with_extra(bytes),
     );
     if let ValidationFailure::Refused(ref mut refusal) = failure {
-        refusal.protocol_detail = Some(Box::new(
+        refusal.building_mut().protocol_detail = Some(Box::new(
             CheckedProtocolRefusalDetail::RequirementCoverage {
                 protocol: protocol.clone(),
                 occurrence: CheckedOccurrence {

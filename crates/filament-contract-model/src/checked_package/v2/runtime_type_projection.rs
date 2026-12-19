@@ -213,7 +213,7 @@ pub struct SelectedTypeRecord {
 pub struct SelectedTypeTuple {
     original_identity: Box<str>,
     node_key: NodeKey,
-    positions: Vec<ValueType>,
+    positions: StorageBox<LeasedVec<ValueType>>,
 }
 
 impl SelectedTypeTuple {
@@ -1473,7 +1473,7 @@ impl CheckedPackageV2 {
                         tuples.push(SelectedTypeTuple {
                             original_identity: ctx.copy_text(&declaration.node)?,
                             node_key: row.node_key.clone(),
-                            positions: ctx.retain_vector(projected),
+                            positions: StorageBox::admitted(projected, ctx.budget.bounds(), ctx.budget.storage()).map_err(|stop| ctx.stop(stop))?,
                         }).map_err(|stop| ctx.stop(stop))?;
                     }
                     DeclarationForm::RecordValueType => {
@@ -1541,7 +1541,7 @@ impl CheckedPackageV2 {
                                 let value_type = projected_field_type(
                                     self,
                                     identities,
-                                    member_type.as_ref(),
+                                    member_type.as_deref(),
                                     false,
                                     id,
                                     "object_operation_parameter_type",
@@ -1568,7 +1568,7 @@ impl CheckedPackageV2 {
                                     projected_field_type(
                                         self,
                                         identities,
-                                        member_type.as_ref(),
+                                        member_type.as_deref(),
                                         false,
                                         id,
                                         "object_operation_result_type",

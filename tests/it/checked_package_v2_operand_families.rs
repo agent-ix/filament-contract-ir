@@ -448,7 +448,7 @@ fn native_refuses(
         Some(path.to_owned())
     );
     assert_eq!(
-        serde_json::to_value(actual.locus.expect("node locus")).expect("locus"),
+        serde_json::to_value(actual.locus().expect("node locus")).expect("locus"),
         package["semantic_graph"]["nodes"][position]["node_id"]
     );
 }
@@ -1343,7 +1343,7 @@ fn quantity_convert_checks_member_result_before_rounding_type() {
             Some(format!("/semantic_graph/nodes/{at}/body/result_type"))
         );
         assert_eq!(
-            serde_json::to_value(refusal.locus).expect("locus"),
+            serde_json::to_value(refusal.locus()).expect("locus"),
             adverse["semantic_graph"]["nodes"][at]["node_id"]
         );
     }

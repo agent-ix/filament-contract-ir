@@ -272,11 +272,50 @@ impl CheckedPackageV2 {
         } else {
             outcome
         };
-        if let CheckedPackageV2BudgetedReadResult::Admitted(package) = &outcome {
-            package.retain_read_storage(budget.take_read_storage());
-        }
+        let retained = match outcome {
+            CheckedPackageV2BudgetedReadResult::Admitted(package) => {
+                package.retain_read_storage(budget.take_read_storage());
+                Ok(CheckedPackageV2BudgetedReadResult::Admitted(package))
+            }
+            CheckedPackageV2BudgetedReadResult::Refused(mut refusal) => {
+                let data = refusal.building_mut();
+                data.loci.iter_mut().filter_map(|location| location.path.as_mut())
+                    .chain(data.document_pointer.as_mut())
+                    .try_for_each(|pointer| Self::retain_pointer(pointer, budget))
+                    .and_then(|()| {
+                        let shared = refusal.shared_bytes(budget.bounds(), budget.storage())?;
+                        let bytes = refusal.owned_bytes().saturating_add(shared);
+                        let lease = Self::retain_diagnostic_bytes(bytes, budget)?;
+                        refusal.retain_storage(lease, budget.bounds(), budget.storage())
+                    })
+                    .map(CheckedPackageV2BudgetedReadResult::Refused)
+            }
+            CheckedPackageV2BudgetedReadResult::Incomplete(mut incomplete) => {
+                incomplete.path.as_mut().map_or(Ok(()), |pointer| Self::retain_pointer(pointer, budget))
+                    .map(|()| CheckedPackageV2BudgetedReadResult::Incomplete(incomplete))
+            }
+            CheckedPackageV2BudgetedReadResult::BudgetIncomplete(mut incomplete) => {
+                incomplete.path.as_mut().map_or(Ok(()), |pointer| Self::retain_pointer(pointer, budget))
+                    .map(|()| CheckedPackageV2BudgetedReadResult::BudgetIncomplete(incomplete))
+            }
+            _ => Ok(outcome),
+        };
         budget.begin_read_storage();
-        outcome
+        retained.unwrap_or_else(CheckedPackageV2BudgetedReadResult::Stopped)
+    }
+
+    fn retain_pointer(pointer: &mut JsonPointer, budget: &mut NativeJoinBudget) -> Result<(), filament_exact::Stop> {
+        let lease = Self::retain_diagnostic_bytes(pointer.unowned_bytes(), budget)?;
+        pointer.retain_storage(lease, budget.bounds(), budget.storage())
+    }
+
+    fn retain_diagnostic_bytes(bytes: u64, budget: &mut NativeJoinBudget) -> Result<filament_exact::StorageLease, filament_exact::Stop> {
+        let already_admitted = bytes.min(budget.read_allocation_mark());
+        let mut lease = budget.take_read_allocation(already_admitted);
+        if bytes > already_admitted {
+            lease.resize(bytes)?;
+        }
+        Ok(lease)
     }
 
     /// [`Self::read_with_budget`] against the given result of reading the

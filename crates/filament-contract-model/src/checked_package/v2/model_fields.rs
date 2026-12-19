@@ -26,10 +26,12 @@ use super::model_members::{
     SelectedTypeRef, SelectedVariantCase, SortedMap, SortedSet,
 };
 use super::traversal_budget::{self, CheckedTraversalBudget};
+use super::native_join_storage::{DiagnosticText, Leased, LeasedVec};
 use super::NativeJoinLocus;
 use super::{CheckedNodeId, CheckedPackageV2, CheckedTerm, PackageReadStage, WorkMeter};
 use crate::checked_package::common::ValidationFailure;
 use ix_trace_rs::implements;
+use filament_exact::{Needed, PhysicalStop, Stop, StorageBox, StorageLease};
 use std::cmp::Ordering;
 use std::fmt;
 use std::mem::size_of;
@@ -38,6 +40,7 @@ use std::sync::Arc;
 struct TuplePositionCost<'a, B: CheckedTraversalBudget + ?Sized> {
     budget: &'a mut B,
     locus: NativeJoinLocus,
+    storage: StorageLease,
 }
 
 impl<B: CheckedTraversalBudget + ?Sized> MemberTypeTraversalCost for TuplePositionCost<'_, B> {
@@ -54,20 +57,38 @@ impl<B: CheckedTraversalBudget + ?Sized> MemberTypeTraversalCost for TuplePositi
     }
 
     fn reserve(&mut self, bytes: usize) -> Result<(), Self::Error> {
-        traversal_budget::reserve(self.budget, bytes, self.locus)
-            .map_err(CheckedModelTupleReadError::Budget)
+        let lease = traversal_budget::reserve(self.budget, bytes, self.locus)
+            .map_err(CheckedModelTupleReadError::Budget)?;
+        self.storage.merge(lease).expect("tuple output uses one owner");
+        Ok(())
+    }
+
+    fn release(&mut self, bytes: usize) {
+        self.storage.resize(self.storage.bytes() - bytes as u64).expect("shrinking is admitted");
+    }
+
+    fn text_length(&mut self, bytes: usize) -> Result<(), Self::Error> {
+        super::native_join_storage::check_text_bytes(self.budget.bounds(), bytes)
+            .map_err(|stop| CheckedModelTupleReadError::Budget(stop.into()))
+    }
+
+    fn compare_text(&mut self, left: &str, right: &str) -> Result<Ordering, Self::Error> {
+        self.text_length(left.len())?;
+        self.text_length(right.len())?;
+        Ok(left.cmp(right))
     }
 
     fn grow<T>(&mut self, list: &mut Vec<T>, capacity: usize) -> Result<(), Self::Error> {
         let bytes =
             capacity
                 .checked_mul(size_of::<T>())
-                .ok_or(CheckedModelTupleReadError::Allocation {
-                    requested: usize::MAX,
-                })?;
+                .ok_or_else(|| CheckedModelTupleReadError::Budget(Stop::Physical(PhysicalStop::Capacity { requested: Needed::Unrepresentable }).into()))?;
+        let previous = list.capacity() * size_of::<T>();
         self.reserve(bytes)?;
         list.try_reserve_exact(capacity - list.len())
-            .map_err(|_| CheckedModelTupleReadError::Allocation { requested: bytes })
+            .map_err(|_| CheckedModelTupleReadError::Budget(Stop::Physical(PhysicalStop::Allocation { requested_bytes: bytes }).into()))?;
+        self.release(previous);
+        Ok(())
     }
 }
 
@@ -1838,12 +1859,83 @@ impl From<CollectionKind> for CheckedCollectionKind {
 
 impl From<&MemberType> for CheckedMemberType {
     fn from(member_type: &MemberType) -> Self {
-        Self::copy_with_cost(member_type, &mut NativeMemberTypeCost(None))
+        Self::copy_with_cost(member_type, &mut NativeMemberTypeCost::new(None))
             .expect("member copy without a native budget cannot be denied")
     }
 }
 
 impl CheckedMemberType {
+    /// Move the admitted resolver result into its public representation. Node
+    /// keys and texts keep their original storage; only wrapper layout changes.
+    fn move_with_cost<C: MemberTypeTraversalCost>(
+        mut member: MemberType,
+        cost: &mut C,
+    ) -> Result<Self, C::Error> {
+        enum Layer { Option, Collection(CollectionKind, Option<(u64, u64)>) }
+        let mut layers = Vec::new();
+        let mut result = loop {
+            cost.detail_work(1)?;
+            match member {
+                MemberType::Option(element) => {
+                    if layers.len() == layers.capacity() { cost.grow(&mut layers, layers.capacity().saturating_mul(2).max(4))?; }
+                    layers.push(Layer::Option);
+                    member = *element;
+                    cost.release(size_of::<MemberType>());
+                }
+                MemberType::Collection { kind, element, bounds } => {
+                    if layers.len() == layers.capacity() { cost.grow(&mut layers, layers.capacity().saturating_mul(2).max(4))?; }
+                    layers.push(Layer::Collection(kind, bounds));
+                    member = *element;
+                    cost.release(size_of::<MemberType>());
+                }
+                MemberType::Boolean => break Self::Boolean,
+                MemberType::Integer => break Self::Integer,
+                MemberType::Float32 => break Self::Float32,
+                MemberType::Float64 => break Self::Float64,
+                MemberType::String => break Self::String,
+                MemberType::Uuid => break Self::Uuid,
+                MemberType::Timestamp => break Self::Timestamp,
+                MemberType::Bytes => break Self::Bytes,
+                MemberType::JsonObject => break Self::JsonObject,
+                MemberType::Clock => break Self::Clock,
+                MemberType::ClockReference => break Self::ClockReference,
+                MemberType::IntRange(range) => break Self::IntRange { lower: range.lower, upper: range.upper },
+                MemberType::RationalRange(bounds) => break Self::RationalRange {
+                    numerator_min: bounds.numerator_min, numerator_max: bounds.numerator_max,
+                    denominator_min: bounds.denominator_min, denominator_max: bounds.denominator_max,
+                },
+                MemberType::DecimalRange(bounds) => break Self::DecimalRange {
+                    coefficient_min: bounds.coefficient_min, coefficient_max: bounds.coefficient_max,
+                    scale_min: bounds.scale_min, scale_max: bounds.scale_max,
+                },
+                MemberType::CarriedRational(bounds, unit) => break Self::CarriedRational {
+                    unit,
+                    carrier: Self::box_with_cost(Self::RationalRange {
+                        numerator_min: bounds.numerator_min, numerator_max: bounds.numerator_max,
+                        denominator_min: bounds.denominator_min, denominator_max: bounds.denominator_max,
+                    }, cost)?,
+                },
+                MemberType::TextBounds(bounds) => break Self::TextBounds { lower: bounds.lower, upper: bounds.upper, profile: bounds.profile },
+                MemberType::Reference(node) => break Self::Reference(node),
+                MemberType::Record(node) => break Self::Record(node),
+                MemberType::Tuple(node) => break Self::Tuple(node),
+                MemberType::Variant(node) => break Self::Variant(node),
+                MemberType::Quantity(node) => break Self::Quantity(node),
+            }
+        };
+        while let Some(layer) = layers.pop() {
+            let element = Self::box_with_cost(result, cost)?;
+            result = match layer {
+                Layer::Option => Self::Option(element),
+                Layer::Collection(kind, bounds) => Self::Collection { kind: kind.into(), element, bounds },
+            };
+        }
+        let scratch = layers.capacity() * size_of::<Layer>();
+        drop(layers);
+        cost.release(scratch);
+        Ok(result)
+    }
+
     #[implements("FR-038-AC-686")]
     fn copy_with_cost<C: MemberTypeTraversalCost>(
         member_type: &MemberType,
@@ -2127,7 +2219,7 @@ impl CheckedModelTuplePosition {
 /// Complete selected model-tuple positions, in declaration order.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CheckedModelTuplePositions {
-    positions: Vec<CheckedModelTuplePosition>,
+    positions: StorageBox<Leased<Vec<CheckedModelTuplePosition>>>,
 }
 
 impl CheckedModelTuplePositions {
@@ -2288,7 +2380,8 @@ impl CheckedPackageV2 {
         if declaration.form != DeclarationForm::TupleValueType {
             return Err(Error::NotModelTupleType);
         }
-        let mut cost = TuplePositionCost { budget, locus };
+        let storage = budget.storage().reserve(0).map_err(|stop| Error::Budget(stop.into()))?;
+        let mut cost = TuplePositionCost { budget, locus, storage };
         cost.work(1)?;
         let model = self
             .models
@@ -2318,16 +2411,24 @@ impl CheckedPackageV2 {
         }
         for (position, type_ref) in source.iter().enumerate() {
             cost.work(1)?;
-            let member_type = model
-                .element_type_with_cost(type_ref, &mut cost)?
-                .as_ref()
-                .map(|member| CheckedMemberType::copy_with_cost(member, &mut cost))
-                .transpose()?;
+            let before = cost.storage.bytes();
+            let member = model.element_type_with_cost(type_ref, &mut cost)?;
+            let member_type = match member {
+                Some(member) => Some(CheckedMemberType::move_with_cost(member, &mut cost)?),
+                None => {
+                    let released = cost.storage.bytes() - before;
+                    cost.release(released as usize);
+                    None
+                }
+            };
             positions.push(CheckedModelTuplePosition {
                 position,
                 member_type,
             });
         }
+        let TuplePositionCost { budget, storage, .. } = cost;
+        let positions = StorageBox::admitted(Leased::new((positions, storage)), budget.bounds(), budget.storage())
+            .map_err(|stop| Error::Budget(stop.into()))?;
         Ok(CheckedModelTuplePositions { positions })
     }
 

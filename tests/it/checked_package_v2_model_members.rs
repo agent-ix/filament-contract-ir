@@ -1244,36 +1244,36 @@ fn model_enum_stage_rows_join_selected_declaration_and_exact_members() {
         &package,
         [declaration.clone()],
         [gold.clone(), two.clone()],
-        7,
+        &mut filament_contract_model::NativeJoinBudget::new(7, u64::MAX),
     )
     .expect("selected model enum rows join admission");
     assert_eq!(
         joined
-            .read_declaration(&package, &declaration.structural_node)
+            .read_declaration(&package, &declaration.structural_node, &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX))
             .expect("declaration row"),
         &declaration
     );
     assert_eq!(
         joined
-            .read_member(&package, &gold.structural_node)
+            .read_member(&package, &gold.structural_node, &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX))
             .expect("member row"),
         &gold
     );
     assert_eq!(
         joined
-            .read_member(&package, &two.structural_node)
+            .read_member(&package, &two.structural_node, &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX))
             .expect("second member row"),
         &two
     );
     assert_eq!(
         joined
-            .read_member(&package, &declaration.structural_node)
+            .read_member(&package, &declaration.structural_node, &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX))
             .expect_err("declaration is not an enum member")
             .code,
         SelectedModelEnumErrorCode::UnavailableWitness
     );
     assert_eq!(
-        SelectedModelEnums::from_stage_rows(&package, [declaration], [gold, two], 6)
+        SelectedModelEnums::from_stage_rows(&package, [declaration], [gold, two], &mut filament_contract_model::NativeJoinBudget::new(6, u64::MAX))
             .expect_err("one charge short of both members")
             .code,
         SelectedModelEnumErrorCode::WorkLimit
@@ -1289,7 +1289,7 @@ fn model_enum_shape_rows_preserve_producer_variants_and_refuse_mismatch() {
     };
     let (declaration, member) = selected_model_enum_rows(TIER, "Gold");
     let joined =
-        SelectedModelEnums::from_stage_rows(&package, [declaration.clone()], [member.clone()], 4)
+        SelectedModelEnums::from_stage_rows(&package, [declaration.clone()], [member.clone()], &mut filament_contract_model::NativeJoinBudget::new(4, u64::MAX))
             .expect("identity rows join");
     let variant =
         filament_contract_model::exact_fixture::variant(declaration.node_key.clone(), "Gold")
@@ -1309,11 +1309,11 @@ fn model_enum_shape_rows_preserve_producer_variants_and_refuse_mismatch() {
         }],
     };
     let used = joined
-        .read_shape(&package, &row, u64::MAX)
+        .read_shape(&package, &row, &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX))
         .expect("shape joins");
-    assert_eq!(joined.read_shape(&package, &row, used), Ok(used));
+    assert_eq!(joined.read_shape(&package, &row, &mut filament_contract_model::NativeJoinBudget::new(used, u64::MAX)), Ok(used));
     assert_eq!(row.shape.variants().next(), Some(&variant));
-    let denied = joined.read_shape(&package, &row, used - 1).unwrap_err();
+    let denied = joined.read_shape(&package, &row, &mut filament_contract_model::NativeJoinBudget::new(used - 1, u64::MAX)).unwrap_err();
     assert_eq!(denied.code, SelectedModelEnumErrorCode::WorkLimit);
     assert_eq!(denied.consumed_work, used - 1);
     assert_eq!(denied.attempted_work, 1);
@@ -1321,9 +1321,9 @@ fn model_enum_shape_rows_preserve_producer_variants_and_refuse_mismatch() {
     let mut wrong = row.clone();
     wrong.cases[0].variant =
         filament_contract_model::exact_fixture::variant(enum_key("another"), "Gold").unwrap();
-    let refused = joined.read_shape(&package, &wrong, used).unwrap_err();
+    let refused = joined.read_shape(&package, &wrong, &mut filament_contract_model::NativeJoinBudget::new(used, u64::MAX)).unwrap_err();
     assert_eq!(refused.code, SelectedModelEnumErrorCode::MismatchedWitness);
-    assert_eq!(refused.node, member.structural_node);
+    assert_eq!(refused.node.as_deref(), Some(&member.structural_node));
 }
 
 #[test]
@@ -1333,10 +1333,10 @@ fn model_enum_stage_rows_refuse_foreign_missing_duplicate_and_wrong_case() {
         panic!("selected enum fixture must admit");
     };
     let (declaration, member) = selected_model_enum_rows(TIER, "Gold");
-    let empty = SelectedModelEnums::from_stage_rows(&package, [], [], 0).expect("empty index");
+    let empty = SelectedModelEnums::from_stage_rows(&package, [], [], &mut filament_contract_model::NativeJoinBudget::new(0, u64::MAX)).expect("empty index");
     assert_eq!(
         empty
-            .read_declaration(&package, &declaration.structural_node)
+            .read_declaration(&package, &declaration.structural_node, &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX))
             .expect_err("missing declaration row")
             .code,
         SelectedModelEnumErrorCode::UnavailableWitness
@@ -1344,7 +1344,7 @@ fn model_enum_stage_rows_refuse_foreign_missing_duplicate_and_wrong_case() {
     let mut wrong_identity = member.clone();
     wrong_identity.member_original_identity = "another/member".into();
     assert_eq!(
-        SelectedModelEnums::from_stage_rows(&package, [declaration.clone()], [wrong_identity], 4,)
+        SelectedModelEnums::from_stage_rows(&package, [declaration.clone()], [wrong_identity], &mut filament_contract_model::NativeJoinBudget::new(4, u64::MAX),)
             .expect_err("wrong original member identity")
             .code,
         SelectedModelEnumErrorCode::MismatchedWitness
@@ -1352,7 +1352,7 @@ fn model_enum_stage_rows_refuse_foreign_missing_duplicate_and_wrong_case() {
     let mut wrong_case = member.clone();
     wrong_case.case = "Unknown".into();
     assert_eq!(
-        SelectedModelEnums::from_stage_rows(&package, [declaration.clone()], [wrong_case], 3)
+        SelectedModelEnums::from_stage_rows(&package, [declaration.clone()], [wrong_case], &mut filament_contract_model::NativeJoinBudget::new(3, u64::MAX))
             .expect_err("case absent from selected model")
             .code,
         SelectedModelEnumErrorCode::MismatchedWitness
@@ -1362,7 +1362,7 @@ fn model_enum_stage_rows_refuse_foreign_missing_duplicate_and_wrong_case() {
             &package,
             [declaration.clone()],
             [member.clone(), member.clone()],
-            6,
+            &mut filament_contract_model::NativeJoinBudget::new(6, u64::MAX),
         )
         .expect_err("duplicate member row")
         .code,
@@ -1375,24 +1375,24 @@ fn model_enum_stage_rows_refuse_foreign_missing_duplicate_and_wrong_case() {
             &package,
             [declaration.clone()],
             [colliding_member],
-            4,
+            &mut filament_contract_model::NativeJoinBudget::new(4, u64::MAX),
         )
         .expect_err("declaration and member cannot share one Exact key")
         .code,
         SelectedModelEnumErrorCode::ConflictingWitness
     );
     let joined =
-        SelectedModelEnums::from_stage_rows(&package, [declaration.clone()], [member.clone()], 4)
+        SelectedModelEnums::from_stage_rows(&package, [declaration.clone()], [member.clone()], &mut filament_contract_model::NativeJoinBudget::new(4, u64::MAX))
             .expect("valid rows");
     assert_eq!(
         joined
-            .read_member(&package.clone(), &member.structural_node)
+            .read_member(&package.clone(), &member.structural_node, &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX))
             .expect_err("another package instance")
             .code,
         SelectedModelEnumErrorCode::ForeignPackage
     );
     assert_eq!(
-        SelectedModelEnums::from_stage_rows(&package, [declaration], [member], 3)
+        SelectedModelEnums::from_stage_rows(&package, [declaration], [member], &mut filament_contract_model::NativeJoinBudget::new(3, u64::MAX))
             .expect_err("one charge short")
             .code,
         SelectedModelEnumErrorCode::WorkLimit

@@ -65,6 +65,31 @@ fn budgeted_read_matches_the_unbudgeted_read_and_records_its_deltas() {
     assert_eq!(budget.first_unpaid_read_storage(), None);
 }
 
+#[trace("TC-472", "FR-038-AC-496", "FR-358-AC-7")]
+#[test]
+fn refused_read_retains_its_diagnostic_storage_until_the_last_clone_drops() {
+    let mut budget = NativeJoinBudget::unlimited();
+    let CheckedPackageV2BudgetedReadResult::Refused(refusal) = CheckedPackageV2::read_with_budget(
+        b"{}",
+        CheckedPackageReadLimits::bounded(),
+        &CheckedPackageEvidence::default(),
+        &mut budget,
+    ) else {
+        panic!("a missing contract version must refuse");
+    };
+    let retained = budget.storage().live();
+    assert!(retained > 0);
+    let copied = refusal.clone();
+    assert_eq!(budget.storage().live(), retained);
+    assert_eq!(copied.code(), refusal.code());
+    assert_eq!(copied.locations(), refusal.locations());
+    assert_eq!(serde_json::to_value(&copied).unwrap(), serde_json::to_value(&refusal).unwrap());
+    drop(refusal);
+    assert_eq!(budget.storage().live(), retained);
+    drop(copied);
+    assert_eq!(budget.storage().live(), 0);
+}
+
 /// Node identities of an admitted package that spell one package name hold one
 /// block, as do equal path names.
 #[trace("TC-472", "FR-038-AC-651")]

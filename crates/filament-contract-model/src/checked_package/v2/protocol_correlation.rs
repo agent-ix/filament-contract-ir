@@ -678,7 +678,7 @@ fn uncovered(
         .with_extra(detail_bytes);
     let mut failure = stage_storage::refuse(meter, site, refusal);
     if let ValidationFailure::Refused(refused) = &mut failure {
-        refused.protocol_detail = Some(Box::new(
+        refused.building_mut().protocol_detail = Some(Box::new(
             CheckedProtocolRefusalDetail::CorrelationCoverage {
                 control: control.clone(),
                 occurrence: CheckedOccurrence {

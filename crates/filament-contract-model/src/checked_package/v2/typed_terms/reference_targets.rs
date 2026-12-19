@@ -182,6 +182,7 @@ struct Funded<'b, B: CheckedTraversalBudget + ?Sized, V> {
     budget: &'b mut B,
     locus: NativeJoinLocus,
     visitor: V,
+    stack_storage: StorageLease,
 }
 impl<'a, B, V> Cost<'a> for Funded<'_, B, V>
 where
@@ -213,42 +214,27 @@ where
     }
     #[implements("FR-038-AC-667", "FR-038-AC-669")]
     fn stack(&mut self) -> Result<Vec<Pending<'a>>, Self::Error> {
-        traversal_budget::own(
-            self.budget,
-            1,
-            size_of::<Vec<Pending<'a>>>() as u128,
-            self.locus,
-        )
-        .map_err(CheckedReferenceTraversalError::Budget)?;
+        self.inspect()?;
         Ok(Vec::new())
     }
     #[implements("FR-038-AC-667", "FR-038-AC-669")]
     fn push(&mut self, stack: &mut Vec<Pending<'a>>, next: Pending<'a>) -> Result<(), Self::Error> {
         self.inspect()?;
-        traversal_budget::own(self.budget, 1, size_of::<Pending<'a>>() as u128, self.locus)
-            .map_err(CheckedReferenceTraversalError::Budget)?;
         if stack.len() == stack.capacity() {
             let target = stack
                 .capacity()
                 .checked_mul(2)
                 .and_then(|twice| twice.checked_add(1))
-                .ok_or(CheckedReferenceTraversalError::Allocation {
-                    requested: usize::MAX,
-                })?;
+                .ok_or_else(|| CheckedReferenceTraversalError::Budget(Stop::Physical(PhysicalStop::Capacity { requested: Needed::Unrepresentable }).into()))?;
             let bytes = target.checked_mul(size_of::<Pending<'a>>()).ok_or(
-                CheckedReferenceTraversalError::Allocation {
-                    requested: usize::MAX,
-                },
+                CheckedReferenceTraversalError::Budget(Stop::Physical(PhysicalStop::Capacity { requested: Needed::Unrepresentable }).into()),
             )?;
-            // These initialized entries move during growth. Spare capacity is
-            // only an original reservation, never retained-length ownership.
-            traversal_budget::work(self.budget, stack.len() as u128, self.locus)
-                .map_err(CheckedReferenceTraversalError::Budget)?;
-            traversal_budget::reserve(self.budget, bytes, self.locus)
+            let incoming = traversal_budget::reserve(self.budget, bytes, self.locus)
                 .map_err(CheckedReferenceTraversalError::Budget)?;
             stack
                 .try_reserve_exact(target - stack.len())
-                .map_err(|_| CheckedReferenceTraversalError::Allocation { requested: bytes })?;
+                .map_err(|_| CheckedReferenceTraversalError::Budget(Stop::Physical(PhysicalStop::Allocation { requested_bytes: bytes }).into()))?;
+            self.stack_storage = incoming;
         }
         stack.push(next);
         Ok(())
@@ -320,9 +306,9 @@ pub(super) fn legacy<'a>(term: &'a CheckedTerm, visitor: &mut impl FnMut(&'a Che
 
 impl CheckedTerm {
     /// Visit reference-only targets in original term order under the caller's
-    /// original work, initialized-entry ownership and allocation reservations.
-    /// The callback receives that same budget; its error returns unchanged and
-    /// only the successfully admitted callback prefix is exposed on failure.
+    /// original value bounds and live storage owner. The callback receives
+    /// the same caller context; its error returns unchanged. Private traversal
+    /// allocations release on success, error or cancellation.
     #[implements("FR-038-AC-667", "FR-038-AC-669")]
     pub fn visit_reference_targets_with_budget<'a, B: CheckedTraversalBudget + ?Sized>(
         &'a self,
@@ -330,6 +316,8 @@ impl CheckedTerm {
         locus: NativeJoinLocus,
         visitor: impl FnMut(&'a CheckedNodeId, &mut B) -> Result<(), B::Error>,
     ) -> Result<(), CheckedReferenceTraversalError<B::Error>> {
+        let stack_storage = budget.storage().reserve(0)
+            .map_err(|stop| CheckedReferenceTraversalError::Budget(stop.into()))?;
         walk(
             self,
             Mode::References,
@@ -337,6 +325,7 @@ impl CheckedTerm {
                 budget,
                 locus,
                 visitor,
+                stack_storage,
             },
         )
     }

@@ -16,7 +16,7 @@ use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence, CheckedSourceMapEntry};
 use filament_exact::{
     FloatType, IeeeWidth, Integer, IntegerInterval, Location, NodeKey, Rational, RoundingMode,
-    Stop, TextProfile, TextType, UnitId, ValueType,
+    Stop, StorageLease, TextProfile, TextType, UnitId, ValueType,
 };
 use filament_semantic_value::declaration::{
     AdmittedEqualityDecision, EqualityDecisionDescriptor, EqualityEnumDeclarationDescriptor,
@@ -28,7 +28,7 @@ use filament_semantic_value::reader_admission::{
     EqualityMaterializationLocus, ReaderSeal,
 };
 use ix_trace_rs::implements;
-use std::collections::BTreeSet;
+use super::native_join_storage::{self, LeasedVec};
 
 fn argument_type<'a, Body>(
     argument: &'a CheckedTerm,
@@ -197,8 +197,8 @@ pub(super) fn validate<Body>(
     let data_at = Path::root().key("checked_term_data");
     // The graph's node ids and the source map's occurrences, ascending, each
     // charged one unit of work per member as it is entered.
-    let mut index: Vec<(&CheckedNodeId, usize)> =
-        stage_storage::vec(meter, &data_site(0, data_at), nodes.len())?;
+    let mut index: stage_storage::ScratchVec<(&CheckedNodeId, usize)> =
+        stage_storage::scratch_vec(meter, &data_site(0, data_at), nodes.len())?;
     for (position, node) in nodes.iter().enumerate() {
         let at = Path::root()
             .key("semantic_graph")
@@ -208,8 +208,8 @@ pub(super) fn validate<Body>(
         index.push((&node.node_id, position));
     }
     index.sort_unstable();
-    let mut source_occurrences: Vec<dispatch_projection::Occurrence<'_>> =
-        stage_storage::vec(meter, &data_site(0, data_at), wire.source_map.len())?;
+    let mut source_occurrences: stage_storage::ScratchVec<dispatch_projection::Occurrence<'_>> =
+        stage_storage::scratch_vec(meter, &data_site(0, data_at), wire.source_map.len())?;
     for (position, entry) in wire.source_map.iter().enumerate() {
         let at = Path::root().key("source_map").index(position);
         stage_storage::work(meter, &data_site(position, at), 1)?;
@@ -669,28 +669,11 @@ fn charge_work_amount(
     }
 }
 
-fn charge_storage(
-    budget: &mut NativeJoinBudget,
-    application: &CheckedNodeId,
-    at: &CheckedNodeId,
-    amount: u128,
-) -> Result<(), AdmittedEqualityReadError> {
-    budget
-        .bounds()
-        .poll()
-        .map_err(|stop| AdmittedEqualityReadError::stopped(budget, stop))?;
-    if budget.charge(NativeJoinChargeKind::Storage, amount) {
-        Ok(())
-    } else {
-        Err(read_error(
-            budget,
-            AdmittedEqualityReadErrorCode::StorageLimit,
-            application,
-            at,
-            0,
-        ))
-    }
+fn check_text(work: &NativeJoinBudget, value: &str) -> Result<(), AdmittedEqualityReadError> {
+    native_join_storage::check_text_bytes(work.bounds(), value.len())
+        .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))
 }
+
 
 fn read_error(
     budget: &mut NativeJoinBudget,
@@ -710,7 +693,6 @@ fn read_error(
     })();
     let (application, at) = match owned {
         Ok((application, at)) => (Some(application), Some(at)),
-        Err(_) if attempted_work != 0 => (None, None),
         Err(stop) => return AdmittedEqualityReadError::stopped(budget, stop),
     };
     AdmittedEqualityReadError {
@@ -851,19 +833,8 @@ fn exact_type(
                 .ok_or_else(|| {
                     missing_witness(application, type_id, EqualityWitnessKind::PlanType, work)
                 })?;
-            let bytes = lower.len().saturating_add(upper.len());
-            charge_work_amount(
-                work,
-                application,
-                type_id,
-                u64::try_from(bytes).unwrap_or(u64::MAX),
-            )?;
-            charge_storage(
-                work,
-                application,
-                type_id,
-                (bytes as u128).saturating_add(2),
-            )?;
+            check_text(work, lower)?;
+            check_text(work, upper)?;
             let lower = Integer::parse_canonical(lower, work.bounds(), work.storage())
                 .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
             let upper = Integer::parse_canonical(upper, work.bounds(), work.storage())
@@ -877,22 +848,9 @@ fn exact_type(
                 package.term(type_id).and_then(text_bounds).ok_or_else(|| {
                     missing_witness(application, type_id, EqualityWitnessKind::TextType, work)
                 })?;
-            let bytes = min
-                .len()
-                .saturating_add(max.len())
-                .saturating_add(profile.len());
-            charge_work_amount(
-                work,
-                application,
-                type_id,
-                u64::try_from(bytes).unwrap_or(u64::MAX),
-            )?;
-            charge_storage(
-                work,
-                application,
-                type_id,
-                (bytes as u128).saturating_add(2),
-            )?;
+            for text in [min, max, profile] {
+                check_text(work, text)?;
+            }
             let min = min.parse().map_err(|_| {
                 missing_witness(application, type_id, EqualityWitnessKind::TextType, work)
             })?;
@@ -1226,12 +1184,7 @@ fn operand_type(
             ));
         }
     }
-    charge_storage(
-        work,
-        application,
-        type_id,
-        super::native_join_storage::value_type(value),
-    )?;
+
     value
         .checked_copy(work.bounds(), work.storage())
         .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))
@@ -1387,12 +1340,8 @@ fn join_source_unit(
         }
     }
     for segment in &row.qualified_declaration {
-        charge_work_amount(
-            work,
-            application,
-            unit_node,
-            u64::try_from(segment.len()).unwrap_or(u64::MAX),
-        )?;
+        check_text(work, segment)?;
+        charge_work(work, application, unit_node)?;
     }
     if package.node_kind(unit_node) != Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Unit))
         || &row.source_authority != authority
@@ -1428,7 +1377,7 @@ fn join_compound_root(
     let owner = package.node(root).and_then(|node| node.owner.as_ref());
     match owner {
         Some(CheckedNodeOwner::Source { .. }) => {
-            charge_storage(work, application, root, 1)?;
+
             join_source_unit(
                 package,
                 application,
@@ -1474,26 +1423,9 @@ fn checked_rational(
     at: &CheckedNodeId,
     work: &mut NativeJoinBudget,
 ) -> Result<Rational, AdmittedEqualityReadError> {
-    charge_work_amount(
-        work,
-        application,
-        at,
-        u64::try_from(
-            value
-                .numerator
-                .len()
-                .saturating_add(value.denominator.len()),
-        )
-        .unwrap_or(u64::MAX),
-    )?;
-    charge_storage(
-        work,
-        application,
-        at,
-        (value.numerator.len() as u128)
-            .saturating_add(value.denominator.len() as u128)
-            .saturating_add(3),
-    )?;
+    charge_work(work, application, at)?;
+    check_text(work, &value.numerator)?;
+    check_text(work, &value.denominator)?;
     let numerator = Integer::parse_canonical(&value.numerator, work.bounds(), work.storage())
         .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
     let denominator = Integer::parse_canonical(&value.denominator, work.bounds(), work.storage())
@@ -1511,25 +1443,18 @@ fn validate_dimension_terms(
     rows: EqualityRows<'_, SelectedEqualityFactRow>,
     work: &mut NativeJoinBudget,
 ) -> Result<(), AdmittedEqualityReadError> {
-    charge_storage(work, application, application, 1)?;
-    let mut seen = BTreeSet::new();
+    let mut seen = LeasedVec::<&CheckedNodeId>::with_capacity(work.storage(), 0).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
     for declaration in rows {
         charge_work(work, application, &declaration.structural_node)?;
         if declaration.checked_application != *application
             || !matches!(&declaration.fact,
                 EqualityFactWitness::DimensionDeclaration { unit_id: id, operand_position: position, .. }
                 if id == unit_id && *position == operand_position)
-            || seen.contains(&declaration.structural_node)
+            || seen.binary_search(&&declaration.structural_node).is_ok()
         {
             continue;
         }
-        charge_storage(
-            work,
-            application,
-            &declaration.structural_node,
-            super::native_join_storage::node(&declaration.structural_node).saturating_add(1),
-        )?;
-        seen.insert(declaration.structural_node.clone());
+        seen.insert_unique(&declaration.structural_node).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
         let body = match package.term(&declaration.structural_node) {
             Some(CheckedTerm::NominalBody(body)) => body,
             Some(_)
@@ -1563,12 +1488,7 @@ fn validate_dimension_terms(
         };
         for (ordinal, term) in terms.iter().enumerate() {
             charge_work(work, application, &term.dimension_node_id)?;
-            charge_work_amount(
-                work,
-                application,
-                &declaration.structural_node,
-                u64::try_from(term.exponent.len()).unwrap_or(u64::MAX),
-            )?;
+            check_text(work, &term.exponent)?;
             let fact = selected_fact(
                 package,
                 application,
@@ -1647,7 +1567,7 @@ fn quantity_unit(
     rows: EqualityRows<'_, SelectedEqualityFactRow>,
     source_rows: EqualityRows<'_, SelectedSourceUnitRow>,
     work: &mut NativeJoinBudget,
-) -> Result<EqualityUnitDescriptor, AdmittedEqualityReadError> {
+) -> Result<(EqualityUnitDescriptor, StorageLease), AdmittedEqualityReadError> {
     let roles = [
         (0, EqualityUnitRole::Source, &decision.left.source_type),
         (1, EqualityUnitRole::Source, &decision.right.source_type),
@@ -1724,24 +1644,20 @@ fn quantity_unit(
     }
     let dimensions = |terms: &[super::CheckedUnitDimensionTerm],
                       role,
-                      work: &mut NativeJoinBudget| {
-        charge_storage(work, application, &unit.unit, 1)?;
-        terms.iter().map(|term| {
+                      work: &mut NativeJoinBudget| -> Result<LeasedVec<(NodeKey, Integer)>, AdmittedEqualityReadError> {
+        let mut result = LeasedVec::with_capacity(work.storage(), terms.len()).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+        for term in terms {
             let fact = selected_fact(package, application, application_row, rows,
                 &term.dimension, EqualityWitnessKind::BaseDimensionTerm,
                 |fact| matches!(fact, EqualityFactWitness::DimensionDeclaration { unit_id: id, operand_position, role: r, .. }
                     if id == unit_id && *operand_position == binding.0 && *r == role), work)?;
-            charge_work_amount(work, application, &term.dimension,
-                u64::try_from(term.exponent.len()).unwrap_or(u64::MAX))?;
-            charge_storage(work, application, &term.dimension,
-                (term.exponent.len() as u128).saturating_add(3))?;
             let exponent = Integer::parse_canonical(&term.exponent, work.bounds(), work.storage())
                 .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
-            charge_storage(work, application, &term.dimension, 1)?;
-            Ok((fact.structural_key.clone(), exponent))
-        }).collect::<Result<Vec<_>, AdmittedEqualityReadError>>()
+            result.push((fact.structural_key.clone(), exponent)).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+        }
+        Ok(result)
     };
-    let form = match &unit.form {
+    let (form, storage) = match &unit.form {
         CheckedResolvedEqualityUnitForm::Declared {
             dimension_node,
             dimension_terms,
@@ -1770,19 +1686,14 @@ fn quantity_unit(
                 },
                 work,
             )?;
-            charge_storage(work, application, dimension_node, 1)?;
+
             let dimension_key = dimension.structural_key.clone();
             let dimension_terms =
                 dimensions(dimension_terms, EqualityDimensionRole::BaseDimension, work)?;
-            charge_storage(work, application, &unit.unit, 1)?;
-            let mut edges = Vec::new();
-            charge_storage(
-                work,
-                application,
-                &unit.unit,
-                super::native_join_storage::node(&unit.unit),
-            )?;
-            let mut source = unit.unit.clone();
+
+            let mut edges = LeasedVec::with_capacity(work.storage(), path.len()).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+
+            let mut source = &unit.unit;
             for (ordinal, edge) in path.iter().enumerate() {
                 let fact = selected_fact(
                     package,
@@ -1814,18 +1725,8 @@ fn quantity_unit(
                     ));
                 };
                 for rational in [&edge.scale, &edge.offset] {
-                    charge_work_amount(
-                        work,
-                        application,
-                        &fact.structural_node,
-                        u64::try_from(
-                            rational
-                                .numerator
-                                .len()
-                                .saturating_add(rational.denominator.len()),
-                        )
-                        .unwrap_or(u64::MAX),
-                    )?;
+                    check_text(work, &rational.numerator)?;
+                    check_text(work, &rational.denominator)?;
                 }
                 if target_node != &edge.target || scale != &edge.scale || offset != &edge.offset {
                     return Err(read_error(
@@ -1912,21 +1813,16 @@ fn quantity_unit(
                         work,
                     )?;
                 }
-                charge_storage(work, application, &fact.structural_node, 2)?;
+
                 edges.push(EqualityUnitEdgeDescriptor {
                     target: target.clone(),
                     scale: checked_rational(scale, application, &fact.structural_node, work)?,
                     offset: checked_rational(offset, application, &fact.structural_node, work)?,
-                });
-                charge_storage(
-                    work,
-                    application,
-                    &edge.target,
-                    super::native_join_storage::node(&edge.target),
-                )?;
-                source = edge.target.clone();
+                }).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+
+                source = &edge.target;
             }
-            if source != *root_unit {
+            if source != root_unit {
                 return Err(read_error(
                     work,
                     AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
@@ -1935,11 +1831,14 @@ fn quantity_unit(
                     0,
                 ));
             }
-            EqualityUnitForm::Declared {
+            let (dimension_terms, mut storage) = dimension_terms.into_parts();
+            let (edges, edge_storage) = edges.into_parts();
+            storage.merge(edge_storage).expect("unit descriptor uses one owner");
+            (EqualityUnitForm::Declared {
                 dimension_node: dimension_key,
                 dimension_terms,
                 path: edges,
-            }
+            }, storage)
         }
         CheckedResolvedEqualityUnitForm::Compound {
             dimension_terms,
@@ -1972,18 +1871,8 @@ fn quantity_unit(
                     source_rows,
                     work,
                 )?;
-                charge_work_amount(
-                    work,
-                    application,
-                    &term.root_unit,
-                    u64::try_from(term.exponent.len()).unwrap_or(u64::MAX),
-                )?;
-                charge_storage(
-                    work,
-                    application,
-                    &term.root_unit,
-                    (term.exponent.len() as u128).saturating_add(1),
-                )?;
+                check_text(work, &term.exponent)?;
+
                 if &Integer::parse_canonical(&term.exponent, work.bounds(), work.storage())
                     .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?
                     != exponent
@@ -1997,13 +1886,8 @@ fn quantity_unit(
                     ));
                 }
             }
-            EqualityUnitForm::Compound {
-                dimension_terms: dimensions(
-                    dimension_terms,
-                    EqualityDimensionRole::CompoundBase,
-                    work,
-                )?,
-            }
+            let (dimension_terms, storage) = dimensions(dimension_terms, EqualityDimensionRole::CompoundBase, work)?.into_parts();
+            (EqualityUnitForm::Compound { dimension_terms }, storage)
         }
     };
     validate_dimension_terms(
@@ -2015,16 +1899,11 @@ fn quantity_unit(
         rows,
         work,
     )?;
-    charge_storage(
-        work,
-        application,
-        &unit.unit,
-        super::native_join_storage::unit(unit_id).saturating_add(1),
-    )?;
-    Ok(EqualityUnitDescriptor {
+
+    Ok((EqualityUnitDescriptor {
         id: unit_id.clone(),
         form,
-    })
+    }, storage))
 }
 
 fn enum_descriptors(
@@ -2037,14 +1916,18 @@ fn enum_descriptors(
     work: &mut NativeJoinBudget,
 ) -> Result<
     (
-        Vec<EqualityEnumDeclarationDescriptor>,
-        Vec<EqualityEnumMemberDescriptor>,
+        LeasedVec<EqualityEnumDeclarationDescriptor>,
+        LeasedVec<EqualityEnumMemberDescriptor>,
     ),
     AdmittedEqualityReadError,
 > {
-    charge_storage(work, application, application, 3)?;
-    let mut declarations: Vec<EqualityEnumDeclarationDescriptor> = Vec::new();
-    let mut members = Vec::new();
+    struct EnumDraft {
+        key: NodeKey,
+        ordered: bool,
+        members: LeasedVec<String>,
+    }
+    let mut declarations = LeasedVec::<EnumDraft>::with_capacity(work.storage(), 0).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+    let mut members = LeasedVec::with_capacity(work.storage(), decision.enum_members.len()).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
     let ValueType::Enum(expected_shape) = compared_type else {
         return Err(missing_witness(
             application,
@@ -2053,11 +1936,11 @@ fn enum_descriptors(
             work,
         ));
     };
-    let mut expected_variants = Vec::new();
+    let mut expected_variants = LeasedVec::with_capacity(work.storage(), 0).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
     for variant in expected_shape.variants() {
         charge_work(work, application, &decision.left.source_type)?;
-        charge_storage(work, application, &decision.left.source_type, 1)?;
-        expected_variants.push(variant);
+
+        expected_variants.push(variant).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
     }
     if decision.enum_members.len() != expected_variants.len() {
         return Err(missing_witness(
@@ -2106,12 +1989,7 @@ fn enum_descriptors(
                 0,
             ));
         };
-        charge_work_amount(
-            work,
-            application,
-            &wire.member,
-            u64::try_from(case.len()).unwrap_or(u64::MAX),
-        )?;
+        check_text(work, case)?;
         if &wire.enum_type != compared_node
             || source_declaration_node != &wire.enum_type
             || member_node != &wire.member
@@ -2154,12 +2032,7 @@ fn enum_descriptors(
                 work,
             ));
         };
-        charge_storage(
-            work,
-            application,
-            &wire.member,
-            (case.len() as u128).saturating_add(2),
-        )?;
+
         let Some(variant) = expected_variants.get(*ordinal).copied() else {
             return Err(read_error(
                 work,
@@ -2196,7 +2069,7 @@ fn enum_descriptors(
         )?;
         let declaration_index = declarations.iter().position(|row| row.key == *declaration);
         if let Some(index) = declaration_index {
-            let declaration_row = &mut declarations[index];
+            let declaration_row = declarations.get_mut(index).expect("selected enum row");
             if declaration_row.ordered != *ordered || declaration_row.members.len() != *ordinal {
                 return Err(read_error(
                     work,
@@ -2206,13 +2079,10 @@ fn enum_descriptors(
                     0,
                 ));
             }
-            charge_storage(
-                work,
-                application,
-                &wire.member,
-                (case.len() as u128).saturating_add(2),
-            )?;
-            declaration_row.members.push(case.to_string());
+
+            let (case, lease) = native_join_storage::copy_text(case, work.storage()).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            declaration_row.members.push(case.into_string()).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            declaration_row.members.retain_payload(lease);
         } else {
             if *ordinal != 0 {
                 return Err(read_error(
@@ -2223,34 +2093,37 @@ fn enum_descriptors(
                     0,
                 ));
             }
-            charge_storage(
-                work,
-                application,
-                &wire.member,
-                (case.len() as u128).saturating_add(4),
-            )?;
-            declarations.push(EqualityEnumDeclarationDescriptor {
+
+            let mut names = LeasedVec::with_capacity(work.storage(), 0).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            let (case, lease) = native_join_storage::copy_text(case, work.storage()).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            names.push(case.into_string()).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            names.retain_payload(lease);
+            declarations.push(EnumDraft {
                 key: declaration.clone(),
                 ordered: *ordered,
-                members: vec![case.to_string()],
-            });
+                members: names,
+            }).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
         }
-        charge_storage(
-            work,
-            application,
-            &wire.member,
-            (case.len() as u128).saturating_add(4),
-        )?;
+
+        let (case, lease) = native_join_storage::copy_text(case, work.storage()).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
         members.push(EqualityEnumMemberDescriptor {
             variant: variant.clone(),
             declaration: declaration.clone(),
             member: member.clone(),
             ordered: *ordered,
             position: *ordinal,
-            case: case.clone(),
-        });
+            case,
+        }).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+        members.retain_payload(lease);
     }
-    Ok((declarations, members))
+    let mut output = LeasedVec::with_capacity(work.storage(), declarations.len()).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+    let (declarations, _draft_storage) = declarations.into_parts();
+    for declaration in declarations {
+        let (names, lease) = declaration.members.into_parts();
+        output.push(EqualityEnumDeclarationDescriptor { key: declaration.key, ordered: declaration.ordered, members: names }).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+        output.retain_payload(lease);
+    }
+    Ok((output, members))
 }
 
 impl CheckedPackageV2 {
@@ -2327,12 +2200,7 @@ impl CheckedPackageV2 {
                 0,
             ));
         }
-        charge_storage(
-            work,
-            application,
-            application,
-            super::native_join_storage::node(application),
-        )?;
+
         let source_position =
             self.source_position(application, &occurrence.role, occurrence.ordinal);
         if !self.wire.semantic_graph.nodes[position]
@@ -2426,9 +2294,9 @@ impl CheckedPackageV2 {
                 0,
             ));
         }
-        charge_storage(work, application, application, 1)?;
+
         let mut row = None;
-        let mut seen_rows = BTreeSet::new();
+        let mut seen_rows = LeasedVec::with_capacity(work.storage(), 0).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
         for candidate in application_rows {
             charge_work(work, application, &candidate.application)?;
             if candidate.application.package.as_ref() != self.wire.name.as_ref() {
@@ -2440,7 +2308,7 @@ impl CheckedPackageV2 {
                     0,
                 ));
             }
-            if seen_rows.contains(&(&candidate.application, &candidate.occurrence)) {
+            if seen_rows.binary_search(&(&candidate.application, &candidate.occurrence)).is_ok() {
                 return Err(read_error(
                     work,
                     AdmittedEqualityReadErrorCode::DuplicateEqualityWitness,
@@ -2449,14 +2317,9 @@ impl CheckedPackageV2 {
                     0,
                 ));
             }
-            charge_storage(work, application, &candidate.application, 1)?;
-            seen_rows.insert((&candidate.application, &candidate.occurrence));
-            charge_storage(
-                work,
-                application,
-                &candidate.application,
-                super::native_join_storage::node(&candidate.application),
-            )?;
+
+            seen_rows.insert_unique((&candidate.application, &candidate.occurrence)).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+
             let candidate_source = self.source_position(
                 &candidate.application,
                 &candidate.occurrence.role,
@@ -2524,10 +2387,10 @@ impl CheckedPackageV2 {
                 work,
             ));
         };
-        charge_storage(work, application, application, 1)?;
-        let mut units = Vec::new();
+
+        let mut units = LeasedVec::with_capacity(work.storage(), decision.units.len()).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
         for unit in &decision.units {
-            let projected = quantity_unit(
+            let (projected, storage) = quantity_unit(
                 self,
                 application,
                 row,
@@ -2537,8 +2400,9 @@ impl CheckedPackageV2 {
                 source_unit_rows,
                 work,
             )?;
-            charge_storage(work, application, &unit.unit, 1)?;
-            units.push(projected);
+
+            units.push(projected).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            units.retain_payload(storage);
         }
         charge_work(work, application, &decision.left.source_type)?;
         let left = operand(
@@ -2609,9 +2473,13 @@ impl CheckedPackageV2 {
             }
             enum_descriptors(self, application, row, decision, compared, fact_rows, work)?
         } else {
-            (Vec::new(), Vec::new())
+            (LeasedVec::with_capacity(work.storage(), 0).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?, LeasedVec::with_capacity(work.storage(), 0).map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?)
         };
-        charge_storage(work, application, application, 3)?;
+
+        let (units, mut retained_storage) = units.into_parts();
+        let (enum_members, member_storage) = enum_members.into_parts();
+        retained_storage.merge(member_storage).expect("equality descriptor uses one owner");
+        let (enum_declarations, scratch_storage) = enum_declarations.into_parts();
         let descriptor = EqualityDecisionDescriptor {
             location: row.location.clone(),
             operator: match decision.operator {
@@ -2625,9 +2493,12 @@ impl CheckedPackageV2 {
             enum_declarations,
             enum_members,
         };
-        charge_storage(work, application, application, 1)?;
-        let result =
-            mint_admitted_equality_decision(ReaderSeal, descriptor, work.bounds(), work.storage());
+
+        // IR-1756 will transfer these two allocation groups at the FSV mint.
+        // The descriptor buffers are already admitted here and remain live through the call.
+        let result = mint_admitted_equality_decision(ReaderSeal, descriptor, work.bounds(), work.storage());
+        drop(scratch_storage);
+        drop(retained_storage);
         let decision = result.map_err(|cause| materialization_refusal(work, application, cause))?;
         work.finish(before);
         Ok(decision)

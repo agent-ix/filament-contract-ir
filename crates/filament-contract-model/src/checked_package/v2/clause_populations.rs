@@ -199,7 +199,7 @@ fn occurrence_refusal(
             .at_node(clause),
     );
     if let ValidationFailure::Refused(ref mut refusal) = failure {
-        refusal.clause_occurrence = Some(occurrence.clone());
+        refusal.building_mut().clause_occurrence = Some(occurrence.clone());
     }
     failure
 }

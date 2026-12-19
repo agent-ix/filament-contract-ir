@@ -311,16 +311,17 @@ fn reached_error(
         ReachedModelError::Walk(RuntimeWalkError::Stopped(stop)) => stopped(budget, stop),
         ReachedModelError::Exact { error, .. } => exact_error(error, budget),
         ReachedModelError::Types(error) => runtime_error(error, budget),
-        ReachedModelError::Enum { error, .. } => semantic_at(
+        ReachedModelError::Enum { error, .. } => semantic_error(
             SelectedMonitorTypeClosureErrorCode::ModelEnum(error.code),
-            &error.node,
+            error.node,
             budget,
         ),
-        ReachedModelError::UnresolvedDependency { at, .. } => semantic_at(
+        ReachedModelError::UnresolvedDependency { at, .. } => semantic_error(
             SelectedMonitorTypeClosureErrorCode::UnresolvedDependency,
-            &at,
+            Some(at),
             budget,
         ),
+        ReachedModelError::Stopped(stop) => stopped(budget, stop),
     }
 }
 

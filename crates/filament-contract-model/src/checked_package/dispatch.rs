@@ -8,8 +8,9 @@ use super::shared::{
 };
 use super::v2::{
     CheckedPackageBudgetedDispatchResult, CheckedPackageV2, CheckedPackageV2BudgetedReadResult,
-    CheckedPackageV2ReadResult, NativeJoinBudget,
+    CheckedPackageV2ReadResult, LeasedVec, NativeJoinBudget,
 };
+use filament_exact::{PhysicalStop, Stop};
 use ix_trace_rs::implements;
 
 /// The closed result of dispatching untrusted checked-package bytes.
@@ -170,10 +171,11 @@ pub fn read_checked_package_with_catalog_and_budget(
     let strict = read_checked_package_with_budget(bytes, limits, evidence, budget);
     match strict {
         CheckedPackageBudgetedDispatchResult::AdmittedV2(package) => {
-            catalog_refusal(&package, catalog).map_or(
-                CheckedPackageBudgetedDispatchResult::AdmittedV2(package),
-                CheckedPackageBudgetedDispatchResult::Refused,
-            )
+            match catalog_refusal(&package, catalog, budget) {
+                Ok(None) => CheckedPackageBudgetedDispatchResult::AdmittedV2(package),
+                Ok(Some(refusal)) => CheckedPackageBudgetedDispatchResult::Refused(refusal),
+                Err(stop) => CheckedPackageBudgetedDispatchResult::Stopped(stop),
+            }
         }
         CheckedPackageBudgetedDispatchResult::Refused(refusal)
             if matches!(
@@ -185,10 +187,11 @@ pub fn read_checked_package_with_catalog_and_budget(
                 bytes, limits, evidence, budget,
             ) {
                 CheckedPackageV2BudgetedReadResult::Admitted(package) => {
-                    catalog_refusal(&package, catalog).map_or(
-                        CheckedPackageBudgetedDispatchResult::Refused(refusal),
-                        CheckedPackageBudgetedDispatchResult::Refused,
-                    )
+                    match catalog_refusal(&package, catalog, budget) {
+                        Ok(None) => CheckedPackageBudgetedDispatchResult::Refused(refusal),
+                        Ok(Some(found)) => CheckedPackageBudgetedDispatchResult::Refused(found),
+                        Err(stop) => CheckedPackageBudgetedDispatchResult::Stopped(stop),
+                    }
                 }
                 CheckedPackageV2BudgetedReadResult::Refused(_) => {
                     CheckedPackageBudgetedDispatchResult::Refused(refusal)
@@ -220,75 +223,79 @@ pub fn read_checked_package_with_catalog_and_budget(
 fn catalog_refusal(
     package: &CheckedPackageV2,
     catalog: &DefinitionCatalog,
-) -> Option<CheckedPackageRefusal> {
-    let operation_laws = package
-        .graph()
-        .nodes()
-        .filter_map(|node| match node.resolved_body() {
-            super::v2::CheckedTerm::Application { operation, .. } => {
-                operation.law_definitions().ok()
+    budget: &NativeJoinBudget,
+) -> Result<Option<CheckedPackageRefusal>, Stop> {
+    let mut operation_laws = LeasedVec::with_capacity(budget.storage(), 0)?;
+    for node in package.graph().nodes() {
+        budget.bounds().poll()?;
+        if let super::v2::CheckedTerm::Application { operation, .. } = node.resolved_body() {
+            if let Ok(definitions) = operation.law_definitions() {
+                for definition in definitions {
+                    budget.bounds().poll()?;
+                    operation_laws.push(definition)?;
+                }
             }
-            _ => None,
-        })
-        .flatten()
-        .cloned()
-        .collect::<std::collections::BTreeSet<_>>();
-    let mut seen = std::collections::BTreeSet::new();
-
-    for (index, definition) in package.lock().definition_selections.iter().enumerate() {
-        if catalog.is_selection(definition) && !seen.insert(definition.clone()) {
-            return Some(definition_refusal(
-                index,
-                CheckedPackageRefusalCause::WrongSelectionRole,
-            ));
-        }
-        let operation_law = operation_laws.contains(definition);
-        if let Some(refusal) = catalog_selection_refusal(index, definition, operation_law, catalog)
-        {
-            return Some(refusal);
         }
     }
-    None
+    operation_laws.sort_by(|left, right| left.cmp(right));
+    let mut seen = LeasedVec::with_capacity(budget.storage(), 0)?;
+
+    for (index, definition) in package.lock().definition_selections.iter().enumerate() {
+        budget.bounds().poll()?;
+        if catalog.is_selection(definition) {
+            if seen.contains(&definition) {
+                return definition_refusal(index, CheckedPackageRefusalCause::WrongSelectionRole, budget).map(Some);
+            }
+            seen.push(definition)?;
+        }
+        let operation_law = operation_laws.binary_search(&definition).is_ok();
+        if let Some(cause) = catalog_selection_cause(definition, operation_law, catalog) {
+            return definition_refusal(index, cause, budget).map(Some);
+        }
+    }
+    Ok(None)
 }
 
-fn catalog_selection_refusal(
-    index: usize,
+fn catalog_selection_cause(
     definition: &super::shared::CheckedArtifactRef,
     operation_law: bool,
     catalog: &DefinitionCatalog,
-) -> Option<CheckedPackageRefusal> {
+) -> Option<CheckedPackageRefusalCause> {
     if catalog.is_selection(definition) {
         return None;
     }
     if catalog.is_profile(definition) || (operation_law && catalog.is_extension(definition)) {
-        return Some(definition_refusal(
-            index,
-            CheckedPackageRefusalCause::WrongSelectionRole,
-        ));
+        return Some(CheckedPackageRefusalCause::WrongSelectionRole);
     }
     if operation_law || catalog.is_extension(definition) {
         return None;
     }
-    Some(definition_refusal(
-        index,
-        CheckedPackageRefusalCause::UnsupportedSelection,
-    ))
+    Some(CheckedPackageRefusalCause::UnsupportedSelection)
 }
 
-fn definition_refusal(index: usize, cause: CheckedPackageRefusalCause) -> CheckedPackageRefusal {
-    CheckedPackageRefusal::new(RefusalFields {
+fn definition_refusal(index: usize, cause: CheckedPackageRefusalCause, budget: &NativeJoinBudget) -> Result<CheckedPackageRefusal, Stop> {
+    const PREFIX: &str = "/lock/definition_selections/";
+    let digits = if index == 0 { 1 } else { index.ilog10() as usize + 1 };
+    let bytes = PREFIX.len() + digits;
+    let owner = budget.storage();
+    let bounds = budget.bounds();
+    bounds.poll()?;
+    let pointer_storage = owner.reserve(bytes as u64)?;
+    let mut pointer = String::new();
+    pointer.try_reserve_exact(bytes).map_err(|_| Stop::Physical(PhysicalStop::Allocation { requested_bytes: bytes }))?;
+    use std::fmt::Write;
+    pointer.push_str(PREFIX);
+    write!(&mut pointer, "{index}").expect("String formatting cannot fail");
+    let pointer = JsonPointer::from_admitted_escaped(pointer, pointer_storage, bounds, owner)?;
+    let storage = owner.reserve(std::mem::size_of::<super::shared::CheckedPackageRefusalLocation>() as u64)?;
+    CheckedPackageRefusal::try_new(RefusalFields {
         code: CheckedPackageRefusalCode::UnknownProfile,
-        path: Some(
-            JsonPointer::root()
-                .key("lock")
-                .key("definition_selections")
-                .index(index),
-        ),
+        path: Some(pointer),
         cause: Some(cause),
         locus: None,
         contract_version: None,
         document_pointer: None,
-    })
+    })?.retain_storage(storage, bounds, owner)
 }
 
 /// Reads a strict package with opaque value-law definitions.
@@ -374,7 +381,7 @@ mod catalog_selection_tests {
         let mut catalog = DefinitionCatalog::new();
         catalog.insert_selection(definition.clone());
 
-        assert!(catalog_selection_refusal(0, &definition, false, &catalog).is_none());
+        assert!(catalog_selection_cause(&definition, false, &catalog).is_none());
         assert!(!catalog.is_profile(&definition));
         assert!(!catalog.is_extension(&definition));
     }

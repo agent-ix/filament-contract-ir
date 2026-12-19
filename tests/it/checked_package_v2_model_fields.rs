@@ -2043,7 +2043,7 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
             &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
         )
         .unwrap();
-    assert_eq!(complete.declarations, vec![declaration.clone()]);
+    assert_eq!(&*complete.declarations, &[declaration.clone()]);
     assert_eq!(complete.fields.len(), 1);
     assert_eq!(complete.fields[0].row, field_row);
     assert_eq!(complete.fields[0].name.as_ref(), "total");

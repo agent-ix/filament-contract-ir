@@ -23,7 +23,7 @@ type Key<'a> = (&'a CheckedNodeId, &'a CheckedOccurrenceRole, u64);
 
 /// The original source-occurrence table, retained from its successful check.
 pub(super) struct ValidatedSources<'a> {
-    entries: Vec<(Key<'a>, usize)>,
+    entries: stage_storage::ScratchVec<(Key<'a>, usize)>,
 }
 
 impl ValidatedSources<'_> {
@@ -88,7 +88,7 @@ where
         .clone()
         .fold(0_usize, |total, (_, held)| total.saturating_add(held.len()));
     // Every occurrence the graph holds, ascending and without repeats.
-    let mut expected: Vec<Key<'_>> = stage_storage::vec(meter, &site(0, root), occurrences)?;
+    let mut expected: stage_storage::ScratchVec<Key<'_>> = stage_storage::scratch_vec(meter, &site(0, root), occurrences)?;
     expected.extend(nodes.flat_map(|(node, held)| {
         held.iter()
             .map(move |occurrence| (node, &occurrence.role, occurrence.ordinal))
@@ -96,8 +96,8 @@ where
     expected.sort_unstable();
     expected.dedup();
     // Every entry's key and position, ascending.
-    let mut actual: Vec<(Key<'_>, usize)> =
-        stage_storage::vec(meter, &site(0, root), source_map.len())?;
+    let mut actual: stage_storage::ScratchVec<(Key<'_>, usize)> =
+        stage_storage::scratch_vec(meter, &site(0, root), source_map.len())?;
     actual.extend(
         source_map
             .iter()
@@ -111,8 +111,8 @@ where
         .filter(|pair| pair[0].0 == pair[1].0)
         .map(|pair| pair[1].1)
         .min();
-    let mut locked: Vec<&CheckedSourceRef> =
-        stage_storage::vec(meter, &site(0, root), locked_sources.len())?;
+    let mut locked: stage_storage::ScratchVec<&CheckedSourceRef> =
+        stage_storage::scratch_vec(meter, &site(0, root), locked_sources.len())?;
     locked.extend(locked_sources.iter());
     locked.sort_unstable();
     let mut count = 0_u64;
@@ -162,8 +162,8 @@ where
             ));
         }
         // The entry's regions by source, then position.
-        let mut ranges: Vec<(&CheckedSourceRef, u64, u64, usize)> =
-            stage_storage::vec(meter, &site(entry_index, entry_at), entry.regions.len())?;
+        let mut ranges: stage_storage::ScratchVec<(&CheckedSourceRef, u64, u64, usize)> =
+            stage_storage::scratch_vec(meter, &site(entry_index, entry_at), entry.regions.len())?;
         for (region_index, region) in entry.regions.iter().enumerate() {
             let region_at = regions_at.index(region_index);
             if locked.binary_search(&&region.source).is_err() {

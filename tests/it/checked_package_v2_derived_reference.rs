@@ -224,7 +224,7 @@ fn derived_reference_target_joins_eligible_declaration_kinds() {
         Some(format!("/semantic_graph/nodes/{position}/node_id"))
     );
     assert_eq!(
-        serde_json::to_value(refusal.locus).expect("refusal node identity"),
+        serde_json::to_value(refusal.locus()).expect("refusal node identity"),
         reference
     );
 }

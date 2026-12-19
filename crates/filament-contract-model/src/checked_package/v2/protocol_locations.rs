@@ -20,7 +20,7 @@ use crate::checked_package::shared::{
 use ix_trace_rs::implements;
 
 /// Sorted borrowed node identities, shared with the body walk.
-pub(super) type NodeIndex<'a> = Vec<(&'a CheckedNodeId, usize)>;
+pub(super) type NodeIndex<'a> = stage_storage::ScratchVec<(&'a CheckedNodeId, usize)>;
 
 const MAX_SAFE: u64 = 9_007_199_254_740_991;
 
@@ -193,11 +193,11 @@ pub(super) fn validate_rows<'a, Body, Row: LocationRow>(
     meter: &mut WorkMeter,
 ) -> Result<(bool, NodeIndex<'a>), ValidationFailure> {
     if rows.is_empty() {
-        return Ok((false, Vec::new()));
+        return Ok((false, NodeIndex::default()));
     }
     let site = data_site(0, Path::root().key("checked_term_data").key(array));
     stage_storage::work(meter, &site, u64::try_from(nodes.len()).unwrap_or(u64::MAX))?;
-    let mut node_index = stage_storage::vec(meter, &site, nodes.len())?;
+    let mut node_index = stage_storage::scratch_vec(meter, &site, nodes.len())?;
     node_index.extend(nodes.iter().enumerate().map(|(i, node)| (&node.node_id, i)));
     node_index.sort_unstable();
     stage_storage::work(
@@ -205,7 +205,7 @@ pub(super) fn validate_rows<'a, Body, Row: LocationRow>(
         &site,
         u64::try_from(source_map.len()).unwrap_or(u64::MAX),
     )?;
-    let mut sources = stage_storage::vec(meter, &site, source_map.len())?;
+    let mut sources = stage_storage::scratch_vec(meter, &site, source_map.len())?;
     sources.extend(
         source_map
             .iter()
@@ -220,7 +220,7 @@ pub(super) fn validate_rows<'a, Body, Row: LocationRow>(
         &site,
         u64::try_from(occurrence_count).unwrap_or(u64::MAX),
     )?;
-    let mut occurrences = stage_storage::vec(meter, &site, occurrence_count)?;
+    let mut occurrences = stage_storage::scratch_vec(meter, &site, occurrence_count)?;
     occurrences.extend(nodes.iter().enumerate().flat_map(|(i, node)| {
         node.occurrences
             .iter()
@@ -234,7 +234,7 @@ pub(super) fn validate_rows<'a, Body, Row: LocationRow>(
             .map(|row| (row.application(), row.occurrence(), row.term_ordinal())),
     )?;
     let mut previous: Option<&Row> = None;
-    let mut ordinal_rows = stage_storage::vec(meter, &site, rows.len())?;
+    let mut ordinal_rows = stage_storage::scratch_vec(meter, &site, rows.len())?;
     let mut missing_predecessor = false;
     for (index, row) in rows.iter().enumerate() {
         let here = at(array, index);

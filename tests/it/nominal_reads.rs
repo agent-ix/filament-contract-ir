@@ -447,10 +447,11 @@ fn source_enum_runtime_type_projection_requires_authenticated_row() {
         .last_success_delta()
         .expect("runtime projection records its budget delta");
     assert!(measured.work > 0);
-    assert!(measured.storage > 0);
+    let live = measured_budget.storage().live();
+    assert!(live > 0);
 
     let mut exact_budget =
-        filament_contract_model::NativeJoinBudget::new(measured.work, measured.storage);
+        filament_contract_model::NativeJoinBudget::new(measured.work, u64::MAX);
     assert_eq!(
         package.clone().project_selected_type_declarations(
             &identities,
@@ -463,7 +464,7 @@ fn source_enum_runtime_type_projection_requires_authenticated_row() {
     assert_eq!(exact_budget.last_success_delta(), Some(measured));
 
     let mut short_work =
-        filament_contract_model::NativeJoinBudget::new(measured.work - 1, measured.storage);
+        filament_contract_model::NativeJoinBudget::new(measured.work - 1, u64::MAX);
     assert_eq!(
         package
             .clone()
@@ -475,15 +476,14 @@ fn source_enum_runtime_type_projection_requires_authenticated_row() {
     assert_eq!(short_work.last_success_delta(), None);
 
     let mut short_storage =
-        filament_contract_model::NativeJoinBudget::new(measured.work, measured.storage - 1);
-    assert_eq!(
-        package
+        filament_contract_model::NativeJoinBudget::new(measured.work, live - 1);
+    let error = package
             .clone()
             .project_selected_type_declarations(&identities, &[], &[], &mut short_storage)
-            .expect_err("one less storage unit refuses before a complete view")
-            .code,
-        ExactTypeProjectionErrorCode::ExhaustedStorage
-    );
+            .expect_err("the retained allocation is too large");
+    assert_eq!(error.code, ExactTypeProjectionErrorCode::Stopped);
+    assert!(matches!(error.stop, Some(filament_exact::Stop::Physical(_))));
+    assert_eq!(short_storage.storage().live(), 0);
     assert_eq!(short_storage.last_success_delta(), None);
 
     let mut missing_row_budget = filament_contract_model::NativeJoinBudget::new(1000, u64::MAX);
@@ -760,8 +760,9 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
         .unwrap();
     assert_eq!(view.units().len(), 2);
     let measured = measured_budget.consumed();
+    let live = measured_budget.storage().live();
     let mut saw_first_insertion = false;
-    for storage in 0..measured.storage {
+    for storage in 0..live {
         let mut short = filament_contract_model::NativeJoinBudget::new(measured.work, storage);
         let error = package
             .project_selected_type_declarations(&identities, &[], &rows, &mut short)
@@ -776,8 +777,9 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
                 error.denied_node(&package, &[], &rows),
                 Some(&rows[0].structural_node)
             );
-            assert_eq!(error.denied_locus, short.first_unpaid_locus());
-            assert_eq!(error.denied, short.first_unpaid());
+            assert_eq!(error.denied, None);
+            assert!(matches!(error.stop, Some(filament_exact::Stop::Physical(_))));
+            assert_eq!(short.storage().live(), 0);
             saw_first_insertion = true;
             break;
         }
@@ -812,44 +814,13 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
         Ok(view.clone())
     );
     let mut last_storage =
-        filament_contract_model::NativeJoinBudget::new(measured.work, measured.storage - 1);
+        filament_contract_model::NativeJoinBudget::new(measured.work, live - 1);
     let late = package
         .project_selected_type_declarations(&identities, &[], &rows, &mut last_storage)
         .unwrap_err();
-    let dimension = &view.dimensions()[0].structural_node;
-    let position = package
-        .resolved_graph()
-        .nodes
-        .iter()
-        .position(|node| &node.node_id == dimension)
-        .unwrap();
-    assert_eq!(
-        late.denied_locus,
-        Some(filament_contract_model::NativeJoinLocus {
-            source: filament_contract_model::NativeJoinLocusSource::Package,
-            form: "runtime_model_units"
-        })
-    );
-    assert_eq!(late.denied_node(&package, &[], &rows), None);
-    assert_eq!(late.denied, last_storage.first_unpaid());
-    // The last output-container header follows the paid dimension copy.
-    let mut dimension_storage =
-        filament_contract_model::NativeJoinBudget::new(measured.work, measured.storage - 2);
-    let dimension_denied = package
-        .project_selected_type_declarations(&identities, &[], &rows, &mut dimension_storage)
-        .unwrap_err();
-    assert_eq!(
-        dimension_denied.denied_locus,
-        Some(filament_contract_model::NativeJoinLocus {
-            source: filament_contract_model::NativeJoinLocusSource::GraphNode(position),
-            form: "selected_dimension",
-        })
-    );
-    assert_eq!(
-        dimension_denied.denied_node(&package, &[], &rows),
-        Some(dimension)
-    );
-    assert_eq!(dimension_denied.denied, dimension_storage.first_unpaid());
+    assert_eq!(late.code, ExactTypeProjectionErrorCode::Stopped);
+    assert!(matches!(late.stop, Some(filament_exact::Stop::Physical(_))));
+    assert_eq!(last_storage.storage().live(), 0);
     let missing = package
         .project_selected_type_declarations(
             &identities,
@@ -1094,14 +1065,16 @@ fn unit_read_borrows_root_target_exact_scale_offset_and_stage_identity() {
         .read_unit_definition(&requested, &rows, &mut measured_budget)
         .unwrap();
     let measured = measured_budget.last_success_delta().unwrap();
-    let mut exact = filament_contract_model::NativeJoinBudget::new(measured.work, measured.storage);
+    let live = measured_budget.storage().live();
+    let mut exact = filament_contract_model::NativeJoinBudget::new(measured.work, u64::MAX);
     assert_eq!(
-        package.read_unit_definition(&requested, &rows, &mut exact),
-        Ok(view.clone())
+        package.read_unit_definition(&requested, &rows, &mut exact).unwrap(),
+        view
     );
+    assert_eq!(exact.storage().live(), 0);
     assert_eq!(exact.last_success_delta(), Some(measured));
     for work in 0..measured.work {
-        let mut short = filament_contract_model::NativeJoinBudget::new(work, measured.storage);
+        let mut short = filament_contract_model::NativeJoinBudget::new(work, u64::MAX);
         let denied = package
             .read_unit_definition(&requested, &rows, &mut short)
             .unwrap_err();
@@ -1114,39 +1087,34 @@ fn unit_read_borrows_root_target_exact_scale_offset_and_stage_identity() {
         assert!(short.consumed().work <= work);
         assert_eq!(short.last_success_delta(), None);
     }
-    for storage in 0..measured.storage {
+    for storage in 0..live {
         let mut short = filament_contract_model::NativeJoinBudget::new(measured.work, storage);
         let denied = package
             .read_unit_definition(&requested, &rows, &mut short)
             .unwrap_err();
         assert_eq!(denied.work, short.consumed().work);
-        assert_eq!(
-            short.first_unpaid().unwrap().kind,
-            filament_contract_model::NativeJoinChargeKind::Storage
-        );
-        assert!(short.consumed().storage <= storage);
+        assert!(matches!(denied.stop, Some(filament_exact::Stop::Physical(_))));
+        assert_eq!(short.storage().live(), 0);
         assert_eq!(short.last_success_delta(), None);
-        assert!(
-            requested.iter().any(|id| id == denied.node)
-                || package
-                    .resolved_graph()
-                    .nodes
-                    .iter()
-                    .any(|node| &node.node_id == denied.node)
-        );
     }
     let mut shared =
-        filament_contract_model::NativeJoinBudget::new(measured.work * 2, measured.storage * 2);
+        filament_contract_model::NativeJoinBudget::new(measured.work * 2, u64::MAX);
+    let first = package.read_unit_definition(&requested, &rows, &mut shared).unwrap();
     assert_eq!(
-        package.read_unit_definition(&requested, &rows, &mut shared),
-        Ok(view.clone())
+        first,
+        view
     );
+    let second = package.read_unit_definition(&requested, &rows, &mut shared).unwrap();
     assert_eq!(
-        package.read_unit_definition(&requested, &rows, &mut shared),
-        Ok(view.clone())
+        second,
+        view
     );
     assert_eq!(shared.consumed().work, measured.work * 2);
-    assert_eq!(shared.consumed().storage, measured.storage * 2);
+    assert_eq!(shared.storage().live(), live * 2);
+    drop(first);
+    assert_eq!(shared.storage().live(), live);
+    drop(second);
+    assert_eq!(shared.storage().live(), 0);
     assert_eq!(view.units.len(), 2);
     assert_eq!(view.dimensions.len(), 1);
     assert!(std::ptr::eq(

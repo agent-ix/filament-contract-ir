@@ -6,7 +6,7 @@ use super::{
     NativeJoinBudget, NativeJoinCharge, NativeJoinChargeKind, NativeJoinDeniedCharge,
     NativeJoinLocus,
 };
-use filament_exact::{Cancel, CancelCause};
+use filament_exact::{Bounds, CancelCause, Stop, StorageBudget, StorageLease};
 use ix_trace_rs::implements;
 
 /// Two different ownership measures, never an allocator-capacity estimate.
@@ -54,15 +54,16 @@ pub enum CheckedTraversalCharge {
 /// adapter can be passed through the blanket `&mut B` implementation.
 pub trait CheckedTraversalBudget {
     /// Original caller failure, returned unchanged by the SDK.
-    type Error;
-    /// Admit the complete owner event before its corresponding operation.
-    fn charge(&mut self, event: CheckedTraversalCharge) -> Result<(), Self::Error>;
+    type Error: From<Stop>;
+    /// The caller's original value bounds and cancellation handle.
+    fn bounds(&self) -> &Bounds;
+    /// The caller's original owner of live allocated bytes.
+    fn storage(&self) -> &StorageBudget;
 }
 impl<B: CheckedTraversalBudget + ?Sized> CheckedTraversalBudget for &mut B {
     type Error = B::Error;
-    fn charge(&mut self, event: CheckedTraversalCharge) -> Result<(), Self::Error> {
-        (**self).charge(event)
-    }
+    fn bounds(&self) -> &Bounds { (**self).bounds() }
+    fn storage(&self) -> &StorageBudget { (**self).storage() }
 }
 
 /// Stable native convenience-adapter failure category.
@@ -132,106 +133,91 @@ impl CheckedTraversalBudgetError {
 /// capacity. Reservation events still check its original failure/cancellation;
 /// ownership was admitted separately before allocation. No allowance is reset.
 pub struct CheckedNativeTraversalBudget<'a> {
-    budget: &'a mut NativeJoinBudget,
-    cancel: &'a Cancel,
+    bounds: &'a Bounds,
+    storage: &'a StorageBudget,
 }
 impl<'a> CheckedNativeTraversalBudget<'a> {
-    /// Borrow the existing caller ledger and Cancel.
-    pub fn new(budget: &'a mut NativeJoinBudget, cancel: &'a Cancel) -> Self {
-        Self { budget, cancel }
-    }
-    /// Original cumulative paid work and logical storage.
-    pub fn consumed(&self) -> NativeJoinCharge {
-        self.budget.consumed()
-    }
-    fn exhausted(
-        &self,
-        denied: NativeJoinDeniedCharge,
-        at: NativeJoinLocus,
-    ) -> CheckedTraversalBudgetError {
-        CheckedTraversalBudgetError::Exhausted {
-            denied,
-            bound: match denied.kind {
-                NativeJoinChargeKind::Work => self.budget.work_limit(),
-                NativeJoinChargeKind::Storage => self.budget.storage_limit(),
-            },
-            paid: self.budget.consumed(),
-            locus: self.budget.first_unpaid_locus().unwrap_or(at),
-        }
+    /// Borrow the original caller's bounds and live storage owner.
+    pub fn new(bounds: &'a Bounds, storage: &'a StorageBudget) -> Self {
+        Self { bounds, storage }
     }
 }
 impl CheckedTraversalBudget for CheckedNativeTraversalBudget<'_> {
-    type Error = CheckedTraversalBudgetError;
-    #[implements("FR-038-AC-669")]
-    fn charge(&mut self, event: CheckedTraversalCharge) -> Result<(), Self::Error> {
-        let (kind, amount, locus) = match event {
-            CheckedTraversalCharge::Work { units, locus } => {
-                (NativeJoinChargeKind::Work, units, locus)
-            }
-            CheckedTraversalCharge::Storage { footprint, locus } => (
-                NativeJoinChargeKind::Storage,
-                footprint.logical_units,
-                locus,
-            ),
-            CheckedTraversalCharge::AllocationReservation { locus, .. } => {
-                (NativeJoinChargeKind::Work, 0, locus)
-            }
-        };
-        if let Some(requested) = self.budget.first_unpaid_read_storage() {
-            return Err(CheckedTraversalBudgetError::ReadStorageExhausted {
-                requested,
-                bound: self.budget.read_storage_limit(),
-                paid: self.budget.consumed(),
-                read_storage_paid: self.budget.read_storage_consumed(),
-                locus: self.budget.first_unpaid_locus(),
-            });
-        }
-        if let Some(denied) = self.budget.first_unpaid() {
-            return Err(self.exhausted(denied, locus));
-        }
-        if self.cancel.poll() {
-            return Err(CheckedTraversalBudgetError::Cancelled {
-                cause: self.cancel.cause().expect("poll preserves its cause"),
-                paid: self.budget.consumed(),
-                locus,
-            });
-        }
-        self.budget
-            .accounted_charge(kind, amount, locus)
-            .map_err(|denied| self.exhausted(denied, locus))
-    }
+    type Error = Stop;
+    fn bounds(&self) -> &Bounds { self.bounds }
+    fn storage(&self) -> &StorageBudget { self.storage }
+}
+
+impl CheckedTraversalBudget for NativeJoinBudget {
+    type Error = Stop;
+    fn bounds(&self) -> &Bounds { NativeJoinBudget::bounds(self) }
+    fn storage(&self) -> &StorageBudget { NativeJoinBudget::storage(self) }
 }
 
 #[implements("FR-038-AC-669")]
 pub(super) fn work<B: CheckedTraversalBudget + ?Sized>(
     budget: &mut B,
-    units: u128,
-    locus: NativeJoinLocus,
+    _units: u128,
+    _locus: NativeJoinLocus,
 ) -> Result<(), B::Error> {
-    budget.charge(CheckedTraversalCharge::Work { units, locus })
+    budget.bounds().poll().map_err(Into::into)
 }
 #[implements("FR-038-AC-669")]
 pub(super) fn own<B: CheckedTraversalBudget + ?Sized>(
     budget: &mut B,
-    logical_units: u128,
-    owned_bytes: u128,
-    locus: NativeJoinLocus,
+    _logical_units: u128,
+    _owned_bytes: u128,
+    _locus: NativeJoinLocus,
 ) -> Result<(), B::Error> {
-    budget.charge(CheckedTraversalCharge::Storage {
-        footprint: CheckedTraversalFootprint {
-            logical_units,
-            owned_bytes,
-        },
-        locus,
-    })
+    budget.bounds().poll().map_err(Into::into)
 }
 #[implements("FR-038-AC-669")]
 pub(super) fn reserve<B: CheckedTraversalBudget + ?Sized>(
     budget: &mut B,
     bytes: usize,
-    locus: NativeJoinLocus,
+    _locus: NativeJoinLocus,
+) -> Result<StorageLease, B::Error> {
+    budget.bounds().poll()?;
+    budget.storage().reserve(bytes as u64).map_err(Into::into)
+}
+
+pub(super) fn check_node<B: CheckedTraversalBudget + ?Sized>(
+    node: &super::CheckedNodeId,
+    budget: &B,
 ) -> Result<(), B::Error> {
-    budget.charge(CheckedTraversalCharge::AllocationReservation { bytes, locus })
+    use super::{CheckedNodePathSegment, LeasedVec};
+    let bounds = budget.bounds();
+    let mut nested = LeasedVec::<&super::CheckedNodeId>::with_capacity(budget.storage(), 0)?;
+    let mut position = 0;
+    let mut current = Some(node);
+    loop {
+        let key = if let Some(root) = current.take() {
+            root
+        } else if let Some(child) = nested.get(position).copied() {
+            position += 1;
+            child
+        } else {
+            break;
+        };
+        super::native_join_storage::check_text_bytes(bounds, key.package.len())?;
+        for segment in &key.path {
+            bounds.poll()?;
+            match segment {
+                CheckedNodePathSegment::Name(name) => super::native_join_storage::check_text_bytes(bounds, name.len())?,
+                CheckedNodePathSegment::Dependency { package, .. } => super::native_join_storage::check_text_bytes(bounds, package.len())?,
+                CheckedNodePathSegment::Node(child) => {
+                    let mut seen = false;
+                    for held in &nested {
+                        bounds.poll()?;
+                        if std::ptr::eq(*held, child.as_ref()) { seen = true; break; }
+                    }
+                    if !seen { nested.push(child)?; }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Stable original-order comparison failure category.
@@ -276,29 +262,19 @@ pub fn compare_ids<B: CheckedTraversalBudget + ?Sized>(
     budget: &mut B,
     locus: NativeJoinLocus,
 ) -> Result<std::cmp::Ordering, CheckedNodeComparisonError<B::Error>> {
-    use crate::checked_package::shared::{NodeComparisonEvent, NodeComparisonFailure};
-    left.cmp_charged(right, &mut |event| match event {
-        NodeComparisonEvent::Work(units) => work(budget, units, locus),
-        NodeComparisonEvent::Store(bytes) => own(budget, 1, bytes as u128, locus),
-        NodeComparisonEvent::Reserve(bytes) => reserve(budget, bytes, locus),
-    })
-    .map_err(|error| match error {
-        NodeComparisonFailure::Caller(error) => CheckedNodeComparisonError::Budget(error),
-        NodeComparisonFailure::Allocation { requested, source } => {
-            CheckedNodeComparisonError::Allocation { requested, source }
-        }
-    })
+    use crate::checked_package::shared::NodeComparisonProjection::Direct;
+    compare_projected(left, right, (Direct, Direct), budget, locus)
 }
 
-fn comparison_failure<E>(
+fn comparison_failure<E: From<Stop>>(
     error: crate::checked_package::shared::NodeComparisonFailure<E>,
 ) -> CheckedNodeComparisonError<E> {
     use crate::checked_package::shared::NodeComparisonFailure;
     match error {
         NodeComparisonFailure::Caller(error) => CheckedNodeComparisonError::Budget(error),
-        NodeComparisonFailure::Allocation { requested, source } => {
-            CheckedNodeComparisonError::Allocation { requested, source }
-        }
+        NodeComparisonFailure::Allocation { requested, .. } => CheckedNodeComparisonError::Budget(
+            Stop::Physical(filament_exact::PhysicalStop::Allocation { requested_bytes: requested }).into(),
+        ),
     }
 }
 
@@ -314,10 +290,24 @@ fn compare_projected<B: CheckedTraversalBudget + ?Sized>(
     locus: NativeJoinLocus,
 ) -> Result<std::cmp::Ordering, CheckedNodeComparisonError<B::Error>> {
     use crate::checked_package::shared::NodeComparisonEvent;
-    left.cmp_projected_charged(right, projections, &mut |event| match event {
-        NodeComparisonEvent::Work(units) => work(budget, units, locus),
-        NodeComparisonEvent::Store(bytes) => own(budget, 1, bytes as u128, locus),
-        NodeComparisonEvent::Reserve(bytes) => reserve(budget, bytes, locus),
+    check_node(left, budget).map_err(CheckedNodeComparisonError::Budget)?;
+    check_node(right, budget).map_err(CheckedNodeComparisonError::Budget)?;
+    let mut storage = reserve(budget, 0, locus).map_err(CheckedNodeComparisonError::Budget)?;
+    let mut previous = None;
+    left.cmp_projected_charged(right, projections, &mut |event| {
+        // The next event occurs after any preceding successful reallocation.
+        // Keep both reservations live until then.
+        drop(previous.take());
+        match event {
+            NodeComparisonEvent::Work(_) | NodeComparisonEvent::Store(_) => {
+                budget.bounds().poll().map_err(Into::into)
+            }
+            NodeComparisonEvent::Reserve(bytes) => {
+                let incoming = reserve(budget, bytes, locus)?;
+                previous = Some(std::mem::replace(&mut storage, incoming));
+                Ok(())
+            }
+        }
     })
     .map_err(comparison_failure)
 }

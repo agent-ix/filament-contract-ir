@@ -451,7 +451,7 @@ fn tc_048_the_first_offending_construct_in_pre_order_is_refused() {
         ))
     );
     assert_eq!(
-        serde_json::to_value(refusal.locus).expect("locus"),
+        serde_json::to_value(refusal.locus()).expect("locus"),
         package["semantic_graph"]["nodes"][node]["node_id"]
     );
 

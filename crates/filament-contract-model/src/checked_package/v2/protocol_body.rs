@@ -46,7 +46,7 @@ fn refuse_detailed<'a>(
         .with_extra(size_of::<CheckedProtocolRefusalDetail>().saturating_add(detail_bytes));
     let mut failure = super::stage_storage::refuse(meter, &site, refusal);
     if let ValidationFailure::Refused(refused) = &mut failure {
-        refused.protocol_detail = Some(Box::new(detail()));
+        refused.building_mut().protocol_detail = Some(Box::new(detail()));
     }
     failure
 }

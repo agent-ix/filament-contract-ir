@@ -60,6 +60,14 @@ pub(super) struct ImportedSource {
     bytes: u64,
 }
 
+pub(super) fn release_imported_sources(sources: Vec<ImportedSource>, meter: &mut WorkMeter) {
+    let bytes = sources.iter().fold(sources.capacity().saturating_mul(std::mem::size_of::<ImportedSource>()), |bytes, source| {
+        bytes.saturating_add(source.authority.len()).saturating_add(source.clause.len())
+    });
+    drop(sources);
+    super::read_charge::ReadStorage::release(meter, bytes as u64);
+}
+
 fn frame_work(
     meter: &mut WorkMeter,
     frame_position: usize,

@@ -105,7 +105,7 @@ fn with_detail(
     actual_semantic_type: Option<&CheckedNodeId>,
 ) -> ValidationFailure {
     if let ValidationFailure::Refused(ref mut refusal) = failure {
-        refusal.extension_detail = Some(Box::new(CheckedExtensionRefusalDetail {
+        refusal.building_mut().extension_detail = Some(Box::new(CheckedExtensionRefusalDetail {
             member: member.into(),
             expected_type: expected.map(Into::into),
             actual_type: actual.map(Actual::into_box),
@@ -759,7 +759,7 @@ mod tests {
                 "/semantic_graph/nodes/2/body/clauses/0/value"
             );
             assert_eq!(refusal.locus, Some(node_id('2')));
-            let detail = refusal.extension_detail.expect("detail");
+            let detail = refusal.extension_detail().expect("detail");
             assert_eq!(detail.member.as_ref(), "subject");
             assert_eq!(detail.expected_type.as_deref(), Some(expected));
             assert_eq!(detail.actual_type.as_deref(), Some(actual));

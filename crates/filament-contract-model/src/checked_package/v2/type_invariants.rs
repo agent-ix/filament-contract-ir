@@ -804,7 +804,7 @@ impl CheckedPackageV2 {
     pub fn type_invariant_forms_with_budget<B: CheckedTraversalBudget + ?Sized>(
         &self,
         budget: &mut B,
-    ) -> Result<Option<Vec<BorrowedTypeInvariantForm<'_>>>, CheckedReferenceTraversalError<B::Error>>
+    ) -> Result<Option<super::LeasedVec<BorrowedTypeInvariantForm<'_>>>, CheckedReferenceTraversalError<B::Error>>
     {
         let locus = NativeJoinLocus {
             source: NativeJoinLocusSource::Package,
@@ -814,25 +814,8 @@ impl CheckedPackageV2 {
         let Some(rows) = self.wire.type_invariant_forms.as_deref() else {
             return Ok(None);
         };
-        let bytes = rows
-            .len()
-            .checked_mul(std::mem::size_of::<BorrowedTypeInvariantForm<'_>>())
-            .ok_or(CheckedReferenceTraversalError::Allocation {
-                requested: usize::MAX,
-            })?;
-        traversal_budget::own(
-            budget,
-            (rows.len() as u128).saturating_mul(3),
-            bytes as u128,
-            locus,
-        )
-        .map_err(CheckedReferenceTraversalError::Budget)?;
-        traversal_budget::reserve(budget, bytes, locus)
-            .map_err(CheckedReferenceTraversalError::Budget)?;
-        let mut borrowed = Vec::new();
-        borrowed
-            .try_reserve_exact(rows.len())
-            .map_err(|_| CheckedReferenceTraversalError::Allocation { requested: bytes })?;
+        let mut borrowed = super::LeasedVec::with_capacity(budget.storage(), rows.len())
+            .map_err(|stop| CheckedReferenceTraversalError::Budget(stop.into()))?;
         for (index, row) in rows.iter().enumerate() {
             let locus = NativeJoinLocus {
                 source: NativeJoinLocusSource::PackageRead(
@@ -841,43 +824,35 @@ impl CheckedPackageV2 {
                 ),
                 form: "type_invariant_forms",
             };
-            let mut charge = |n: usize| {
-                traversal_budget::work(budget, n as u128, locus)
-                    .map_err(CheckedReferenceTraversalError::Budget)
+            let comparison_error = |error| match error {
+                traversal_budget::CheckedNodeComparisonError::Budget(error) => CheckedReferenceTraversalError::Budget(error),
+                traversal_budget::CheckedNodeComparisonError::Allocation { requested, .. } => CheckedReferenceTraversalError::Budget(filament_exact::Stop::Physical(filament_exact::PhysicalStop::Allocation { requested_bytes: requested }).into()),
             };
-            charge(1)?;
-            let owner_pos = self
-                .node_index
-                .find_using(|p| {
-                    id_work(&self.wire.semantic_graph.nodes[p].node_id, &mut charge)?;
-                    id_work(&row.owner, &mut charge)?;
-                    Ok(self.wire.semantic_graph.nodes[p].node_id.cmp(&row.owner))
-                })?
-                .expect("admitted invariant owner");
-            let (selection, _, original) =
-                model_owner(&self.wire, owner_pos, &self.models, &mut charge)?
+            let owner_pos = traversal_budget::node_position(self, &row.owner, budget, locus)
+                .map_err(comparison_error)?.expect("admitted invariant owner");
+            let clause = {
+                let mut charge = |n: usize| traversal_budget::work(budget, n as u128, locus)
+                    .map_err(CheckedReferenceTraversalError::Budget);
+                let (selection, _, original) = model_owner(&self.wire, owner_pos, &self.models, &mut charge)?
                     .expect("admitted model owner");
-            let declared = declaration(&self.selected_documents[selection], original, &mut charge)?
-                .expect("admitted model declaration");
-            let clause =
-                clause(declared, &row.clause, &mut charge)?.expect("admitted invariant clause");
-            let body = self
-                .node_index
-                .find_using(|p| {
-                    id_work(&self.wire.semantic_graph.nodes[p].node_id, &mut charge)?;
-                    id_work(&row.body, &mut charge)?;
-                    Ok(self.wire.semantic_graph.nodes[p].node_id.cmp(&row.body))
-                })?
+                let declared = declaration(&self.selected_documents[selection], original, &mut charge)?
+                    .expect("admitted model declaration");
+                clause(declared, &row.clause, &mut charge)?.expect("admitted invariant clause")
+            };
+            let body = traversal_budget::node_position(self, &row.body, budget, locus)
+                .map_err(comparison_error)?
                 .and_then(|p| self.term_at(p))
                 .expect("admitted invariant body");
             for id in [&row.owner, &row.body, &row.self_parameter]
                 .into_iter()
                 .chain(row.applies_to.iter())
             {
-                id_work(id, &mut charge)?;
+                traversal_budget::check_node(id, budget).map_err(CheckedReferenceTraversalError::Budget)?;
             }
-            charge(row.clause.len())?;
-            borrowed.push(BorrowedTypeInvariantForm { row, clause, body });
+            super::native_join_storage::check_text_bytes(budget.bounds(), row.clause.len())
+                .map_err(|stop| CheckedReferenceTraversalError::Budget(stop.into()))?;
+            borrowed.push(BorrowedTypeInvariantForm { row, clause, body })
+                .map_err(|stop| CheckedReferenceTraversalError::Budget(stop.into()))?;
         }
         Ok(Some(borrowed))
     }

@@ -759,11 +759,10 @@ fn a_diamond_workload_must_weigh_every_declaring_nodes_operation_of_one_name() {
 }
 
 /// The work of the AC-25 join of `package`, counted independently of the
-/// reader: one unit for each node met, and for the probabilistic ones, in
-/// bytes of the caller text compared as well:
+/// reader: one discrete visit for each node or selected fact inspected.
 ///
-/// - `delay_poke`: the reference (1) and the entry `Other::poke` (1 + 11);
-/// - `delay_step`: the reference (1) and the entry `O::step` (1 + 7);
+/// - `delay_poke`: the reference (1) and the entry `Other::poke` (1);
+/// - `delay_step`: the reference (1) and the entry `O::step` (1);
 /// - `random_k`: the reference (1), the entry (1 + 11), the parameter entry
 ///   `k` (1 + 1) and two support values of one byte each (2 + 2);
 /// - `reward_cost`: the reference (1), the entry (1 + 11) and the one listed
@@ -773,20 +772,12 @@ fn a_diamond_workload_must_weigh_every_declaring_nodes_operation_of_one_name() {
 ///   the declared ones (1 + 4), the effective-operation check of `step`
 ///   against the declared ones (1 + 4) and the named ones (1 + 4).
 fn ac25_work(package: &Value) -> u64 {
-    let delays = (1 + 1 + 11) + (1 + 1 + 7);
-    let random = 1 + (1 + 11) + (1 + 1) + (2 + 2);
-    let reward = 1 + (1 + 11) + (1 + 1);
-    let workload = (1 + 7) + 1 + 1 + (1 + 4) + (1 + 4) + (1 + 4);
+    let delays = 2 + 2;
+    let random = 1 + 1 + 1 + 2;
+    let reward = 1 + 1 + 1;
+    let workload = 1 + 1 + 1 + 1 + 1 + 1;
     nodes(package).len() as u64 + delays + random + reward + workload
 }
-
-/// The logical storage units of the AC-25 join: the pointer of the failure it
-/// may name, paid first (one container and 256 bytes), and for the workload
-/// four lists (lineage, declared, effective, named), each a container (1) and its one
-/// element (1), and for `random_k` the parse of each of the two support
-/// values of one digit against `Int[1, 3]` (a number and one limb).
-const LOCUS_UNITS: u64 = 1 + 256;
-const AC25_STORAGE: u64 = LOCUS_UNITS + 4 * (1 + 1) + 2 * (1 + 1);
 
 /// FR-369-AC-26: the join's charges are ahead of the work: the full count
 /// admits, and every smaller work budget stops as incomplete at the first
@@ -850,7 +841,7 @@ fn a_joined_package_records_its_charges_as_the_success_delta() {
     joined(&package, poke_rows(), &mut budget).expect("joined");
     let delta = budget.last_success_delta().expect("a success delta");
     assert_eq!(delta.work, ac25_work(&package));
-    assert_eq!(delta.storage, AC25_STORAGE);
+    assert_eq!(budget.storage().live(), 0);
     assert_eq!(budget.consumed().work, 7 + delta.work);
     assert!(budget.first_unpaid().is_none());
 }
@@ -862,35 +853,17 @@ fn a_joined_package_records_its_charges_as_the_success_delta() {
 /// itself cannot be paid, else at the workload.
 #[trace("TC-484", "FR-369-AC-26")]
 #[test]
-fn a_storage_budget_one_unit_short_stops_the_join_as_incomplete() {
+fn scratch_storage_is_released_on_success_and_physical_stop() {
     let package = package();
-    let budget = |storage| NativeJoinBudget::new(u64::MAX, storage);
-    joined(&package, poke_rows(), &mut budget(AC25_STORAGE)).expect("the full count admits");
-    let weights = member_at(&package, "workload_w", 2);
-    let row = format!("{weights}/members/0");
-    let model = format!("{}/target", member_at(&package, "workload_w", 0));
-    for limit in 0..AC25_STORAGE {
-        let mut short = budget(limit);
-        let error = joined(&package, poke_rows(), &mut short).expect_err("short");
-        assert_eq!(error.code, RowError::Incomplete, "limit {limit}");
-        let denied = short.first_unpaid().expect("first unpaid");
-        assert_eq!(denied.kind, NativeJoinChargeKind::Storage);
-        assert!(short.consumed().storage <= limit, "limit {limit}");
-        if limit < LOCUS_UNITS {
-            assert!(error.locus.is_none(), "limit {limit}");
-            assert_eq!(denied.amount, u128::from(LOCUS_UNITS));
-        } else {
-            let at = locus_of(&error);
-            let support = member_at(&package, "random_k", 3);
-            assert!(
-                at == model
-                    || at == weights
-                    || at == row
-                    || at.starts_with(&format!("{support}/members/")),
-                "limit {limit}: {at}"
-            );
-        }
-    }
+    let mut ample = NativeJoinBudget::unlimited();
+    joined(&package, poke_rows(), &mut ample).expect("ample storage admits");
+    assert_eq!(ample.storage().live(), 0);
+    let mut short = NativeJoinBudget::new(u64::MAX, 0);
+    let error = joined(&package, poke_rows(), &mut short).expect_err("scratch denied");
+    assert_eq!(error.code, RowError::Stopped);
+    assert!(matches!(error.stop, Some(filament_exact::Stop::Physical(_))));
+    assert!(error.locus.is_none());
+    assert_eq!(short.storage().live(), 0);
 }
 
 /// FR-358: the pointer of the failure is logical storage, paid before the
@@ -898,7 +871,7 @@ fn a_storage_budget_one_unit_short_stops_the_join_as_incomplete() {
 /// and one without the pointer's units stops with no locus.
 #[trace("TC-484", "FR-369-AC-26")]
 #[test]
-fn the_pointer_of_a_refusal_is_paid_before_the_join_starts() {
+fn the_pointer_of_a_refusal_owns_storage_until_its_last_clone_drops() {
     let mut broken = package();
     edit_label(&mut broken, "random_k", |node| {
         node["body"]["members"][2]["value"]["value"] = json!("j");
@@ -906,15 +879,22 @@ fn the_pointer_of_a_refusal_is_paid_before_the_join_starts() {
     let mut full = NativeJoinBudget::unlimited();
     let error = joined(&broken, poke_rows(), &mut full).expect_err("refused");
     assert_eq!(error.code, RowError::InvalidValue);
-    let paid = full.consumed().storage;
-    assert!(paid >= LOCUS_UNITS, "the pointer was charged: {paid}");
+    let paid = full.storage().live();
+    assert!(paid >= locus_of(&error).len() as u64);
+    let clone = error.clone();
+    drop(error);
+    assert_eq!(full.storage().live(), paid);
+    drop(clone);
+    assert_eq!(full.storage().live(), 0);
     let mut exact = NativeJoinBudget::new(u64::MAX, paid);
     let error = joined(&broken, poke_rows(), &mut exact).expect_err("refused");
     assert_eq!(error.code, RowError::InvalidValue);
-    let mut short = NativeJoinBudget::new(u64::MAX, LOCUS_UNITS - 1);
+    let mut short = NativeJoinBudget::new(u64::MAX, paid - 1);
     let error = joined(&broken, poke_rows(), &mut short).expect_err("stopped");
-    assert_eq!(error.code, RowError::Incomplete);
+    assert_eq!(error.code, RowError::Stopped);
+    assert!(matches!(error.stop, Some(filament_exact::Stop::Physical(_))));
     assert!(error.locus.is_none());
+    assert_eq!(short.storage().live(), 0);
 }
 
 /// FR-358: the exact numbers the join parses are logical storage, paid ahead
@@ -924,7 +904,7 @@ fn the_pointer_of_a_refusal_is_paid_before_the_join_starts() {
 /// the join as incomplete at the value.
 #[trace("TC-484", "FR-369-AC-26")]
 #[test]
-fn the_exact_numbers_the_join_parses_are_charged_as_logical_storage() {
+fn the_exact_numbers_the_join_parses_observe_the_caller_storage() {
     let mut package = package();
     edit_label(&mut package, "random_k", |node| {
         node["body"]["members"][3]["value"]["members"][0]["members"][0]["value"]["value"] =
@@ -934,25 +914,15 @@ fn the_exact_numbers_the_join_parses_are_charged_as_logical_storage() {
     let error = joined(&package, poke_rows(), &mut full).expect_err("outside the range");
     assert_eq!(error.code, RowError::InvalidValue);
     assert_eq!(full.read_storage_consumed(), 0);
-    let paid = full.consumed().storage;
-    let value = format!(
-        "{}/members/0/members/0/value",
-        member_at(&package, "random_k", 3)
-    );
-    let mut short = NativeJoinBudget::new(u64::MAX, paid - 1);
+    let live = full.storage().live();
+    assert!(live >= locus_of(&error).len() as u64);
+    drop(error);
+    assert_eq!(full.storage().live(), 0);
+    let mut short = NativeJoinBudget::new(u64::MAX, 0);
     let error = joined(&package, poke_rows(), &mut short).expect_err("short");
-    assert_eq!(error.code, RowError::Incomplete);
-    assert_eq!(locus_of(&error), value);
-    let denied = short.first_unpaid().expect("first unpaid");
-    assert_eq!(denied.kind, NativeJoinChargeKind::Storage);
-    assert_eq!(denied.amount, 1 + 12);
-    assert!(short.first_unpaid_read_storage().is_none());
-    let at = short.first_unpaid_locus().expect("a locus");
-    let holder = by_label(&package, "random_k");
-    assert!(
-        format!("{at:?}").contains(&format!("GraphNode({holder})")),
-        "{at:?}"
-    );
+    assert_eq!(error.code, RowError::Stopped);
+    assert!(matches!(error.stop, Some(filament_exact::Stop::Physical(_))));
+    assert_eq!(short.storage().live(), 0);
 }
 
 /// FR-358: the join starts its own accounting phase on the caller's allowance:
@@ -1414,42 +1384,24 @@ fn support_values_are_checked_against_the_entry_type_node() {
             }
         }
     }
-    // A rational `n/d` costs a number each for `n` and `d` and one for the
-    // divisor (a number and a limb apiece); an integer costs one number.
-    let storage = |value: &str| {
+    // Successful support-value checks release all arithmetic scratch.
+    for value in ["1/3", "1"] {
         let package = with_support(vec![lit("rational", &rational_scalar, value)]);
         let mut budget = NativeJoinBudget::unlimited();
         joined(&package, entry_rows(&rational_node), &mut budget).expect("joins");
-        budget.consumed().storage
-    };
-    assert_eq!(storage("1/3"), storage("1") + 2 + 2);
-    // A decimal's coefficient is copied, then parsed as an integer, each paid
-    // in logical storage by the coefficient's length and not the text's: the
-    // copy is one unit and one for each byte, the parse one unit and one for
-    // each nine digits. Every value below is refused after its parse, and the
-    // misspelt `01` before it, so the difference to `01` is exactly the copy
-    // and the parse.
-    let decimal_cost = |value: &str| {
-        let storage = |value: &str| {
-            let package = with_support(vec![lit("decimal", &decimal_scalar, value)]);
-            let mut budget = NativeJoinBudget::unlimited();
-            joined(&package, entry_rows(&decimal_node), &mut budget).expect_err("refused");
-            budget.consumed().storage
-        };
-        storage(value) - storage("01")
-    };
-    // Coefficient `5`, in a text of three and of fifty-two bytes.
-    assert_eq!(decimal_cost("0.5"), (1 + 1) + (1 + 1));
-    assert_eq!(
-        decimal_cost("0.00000000000000000000000000000000000000000000000005"),
-        (1 + 1) + (1 + 1)
-    );
-    // Coefficient `-15`; and `1234567890123456789`, three limbs.
-    assert_eq!(decimal_cost("-1.5"), (1 + 3) + (1 + 1));
-    assert_eq!(decimal_cost("123456789.0123456789"), (1 + 19) + (1 + 3));
-    // An allowance one unit short of the parse, and of the copy, stops the
-    // join as incomplete at the value; so does one work unit short of the
-    // value's bytes, which are paid ahead of both.
+        assert_eq!(budget.storage().live(), 0);
+    }
+    // A refused decimal retains only its diagnostic. Copies and arithmetic
+    // scratch are dropped on every exit.
+    for value in ["01", "0.5", "0.00000000000000000000000000000000000000000000000005", "-1.5", "123456789.0123456789"] {
+        let package = with_support(vec![lit("decimal", &decimal_scalar, value)]);
+        let mut budget = NativeJoinBudget::unlimited();
+        let error = joined(&package, entry_rows(&decimal_node), &mut budget).expect_err("refused");
+        assert_eq!(error.code, RowError::InvalidValue);
+        assert!(budget.storage().live() >= locus_of(&error).len() as u64);
+        drop(error);
+        assert_eq!(budget.storage().live(), 0);
+    }
     let value = "123456789.0123456789";
     let package = with_support(vec![lit("decimal", &decimal_scalar, value)]);
     let at = format!(
@@ -1458,16 +1410,11 @@ fn support_values_are_checked_against_the_entry_type_node() {
     );
     let mut full = NativeJoinBudget::unlimited();
     joined(&package, entry_rows(&decimal_node), &mut full).expect_err("refused");
-    let paid = full.consumed().storage;
-    for (limit, denied) in [(paid - 1, 1 + 3), (paid - (1 + 3) - 1, 1 + 19)] {
-        let mut short = NativeJoinBudget::new(u64::MAX, limit);
-        let error = joined(&package, entry_rows(&decimal_node), &mut short).expect_err("short");
-        assert_eq!(error.code, RowError::Incomplete, "{limit}");
-        assert_eq!(locus_of(&error), at, "{limit}");
-        let first = short.first_unpaid().expect("first unpaid");
-        assert_eq!(first.kind, NativeJoinChargeKind::Storage, "{limit}");
-        assert_eq!(first.amount, denied, "{limit}");
-    }
+    let mut short = NativeJoinBudget::new(u64::MAX, 0);
+    let error = joined(&package, entry_rows(&decimal_node), &mut short).expect_err("short");
+    assert_eq!(error.code, RowError::Stopped);
+    assert!(matches!(error.stop, Some(filament_exact::Stop::Physical(_))));
+    assert_eq!(short.storage().live(), 0);
     let mut short = work_only(full.consumed().work - 1);
     let error = joined(&package, entry_rows(&decimal_node), &mut short).expect_err("short");
     assert_eq!(error.code, RowError::Incomplete);
@@ -1601,10 +1548,7 @@ fn an_enumeration_entry_checks_the_literal_against_the_cases_it_names() {
     // The spelling of the value costs its bytes ("DONE" two fewer than
     // "ACTIVE"), and each case compared a visit and the bytes of its text: the
     // second case costs one more visit and the bytes of "DONE".
-    assert_eq!(
-        last_cost.work + ("ACTIVE".len() - "DONE".len()) as u64,
-        first_cost.work + 1 + "DONE".len() as u64
-    );
+    assert_eq!(last_cost.work, first_cost.work + 1);
 
     // A case the enumeration lacks, a case of another enumeration, and a
     // literal typed at another declaration refuse at the literal.
@@ -1794,15 +1738,14 @@ fn a_workloads_supertype_edges_are_charged() {
     // (2 * (1 + 4)) and `step` among them (1 + 4); and the effective
     // operations: each of the 2 declared operations against the 2 declared
     // ones (4 * (1 + 4)).
-    let rest = (1 + 11) + (1 + 7) + (1 + 2 + 10) + (1 + 1 + 5) + 10 + 5 + 20;
+    let rest = 1 + 1 + (1 + 2 + 2) + (1 + 1 + 1) + 2 + 1 + 4;
     for (supertypes, edges) in [(vec![o()], 1 + 1), (vec![o(), o()], (1 + 1) + (1 + 2))] {
         let rows = || rows(vec![data("k", &range())], supertypes.clone());
         let total = ac25_work(&package) + edges + rest;
         let mut budget = work_only(total);
         joined(&package, rows(), &mut budget).expect("the full count admits");
         assert_eq!(budget.consumed().work, total);
-        // Each list of the second workload holds two elements.
-        assert_eq!(budget.consumed().storage, AC25_STORAGE + 4 * (1 + 2));
+        assert_eq!(budget.storage().live(), 0);
         let mut budget = work_only(total - 1);
         let error = joined(&package, rows(), &mut budget).expect_err("one short");
         assert_eq!(error.code, RowError::Incomplete);

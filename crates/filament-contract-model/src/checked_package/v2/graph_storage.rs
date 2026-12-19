@@ -812,6 +812,9 @@ pub(super) struct GraphIndex<'g> {
     /// Each node's rank among the graph's structural keys, by position,
     /// once `with_ranks` has built it.
     ranks: Option<Box<[usize]>>,
+    /// The index exists only during structural validation. The actual
+    /// table blocks are returned to the owner when the index is dropped.
+    _scratch: Option<filament_exact::StorageLease>,
 }
 
 #[allow(dead_code)] // map-shaped accessors the other read groups fold in
@@ -836,6 +839,7 @@ impl<'g> GraphIndex<'g> {
         }
         if !sorted {
             let buffer = meter.vec::<(&CheckedNodeId, usize)>(entries.len())?;
+            let bytes = buffer.capacity().saturating_mul(std::mem::size_of::<(&CheckedNodeId, usize)>());
             entries = super::use_location_walk::sort_prepared_values(
                 entries,
                 buffer,
@@ -846,13 +850,18 @@ impl<'g> GraphIndex<'g> {
                         .map(|order| order.then_with(|| left.1.cmp(&right.1)))
                 },
             )?;
+            meter.release(bytes as u64);
         }
         let walked = meter.filled(entries.len(), 0_u32)?;
+        let bytes = entries.capacity().saturating_mul(std::mem::size_of::<(&CheckedNodeId, usize)>())
+            .saturating_add(walked.capacity().saturating_mul(std::mem::size_of::<u32>()));
+        let scratch = meter.budget_mut().map(|budget| budget.take_read_allocation(bytes as u64));
         Ok(Self {
             entries: entries.into_boxed_slice(),
             walked: std::cell::RefCell::new(walked),
             walk: std::cell::Cell::new(0),
             ranks: None,
+            _scratch: scratch,
         })
     }
 
@@ -871,6 +880,8 @@ impl<'g> GraphIndex<'g> {
             return Ok(self);
         };
         let mut ranks = meter.vec(structural_keys.len())?;
+        let bytes = ranks.capacity().saturating_mul(std::mem::size_of::<usize>());
+        let scratch = meter.budget_mut().map(|budget| budget.take_read_allocation(bytes as u64));
         for key in structural_keys {
             let Some(rank) = table.rank_index(key) else {
                 return Ok(self);
@@ -878,6 +889,12 @@ impl<'g> GraphIndex<'g> {
             ranks.push(rank);
         }
         self.ranks = Some(ranks.into_boxed_slice());
+        if let Some(scratch) = scratch {
+            match &mut self._scratch {
+                Some(lease) => lease.merge(scratch).expect("graph scratch uses one owner"),
+                None => self._scratch = Some(scratch),
+            }
+        }
         Ok(self)
     }
 
@@ -1038,6 +1055,7 @@ impl<'g> FromIterator<(&'g CheckedNodeId, usize)> for GraphIndex<'g> {
             walk: std::cell::Cell::new(0),
             ranks: None,
             entries: entries.into_boxed_slice(),
+            _scratch: None,
         }
     }
 }

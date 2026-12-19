@@ -57,7 +57,7 @@ pub(super) fn validate(
     let mut seen = meter.filled(nodes.len(), false)?;
     // The first `generated` ordinal-zero entry of each model root, by identity
     // and entry position. A repeated entry of a root fills no further slot.
-    let mut roots: Vec<Root<'_>> = stage_storage::vec(meter, &site(root), model_roots)?;
+    let mut roots: stage_storage::ScratchVec<Root<'_>> = stage_storage::scratch_vec(meter, &site(root), model_roots)?;
     for (entry_index, entry) in source_map.iter().enumerate() {
         if entry.role != CheckedOccurrenceRole::Generated || entry.ordinal != 0 {
             continue;

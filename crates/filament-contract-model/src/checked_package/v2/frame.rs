@@ -710,7 +710,7 @@ fn frame_defect(
         .iter()
         .filter(|entry| matches!(entry, ModifiesEntry::Field { .. }))
         .count();
-    let mut scopes: Vec<(&CheckedNodeId, &str, FieldScope, usize)> = stage_storage::vec(
+    let mut scopes: stage_storage::ScratchVec<(&CheckedNodeId, &str, FieldScope, usize)> = stage_storage::scratch_vec(
         meter,
         &Site::new(
             PackageReadStage::Graph,

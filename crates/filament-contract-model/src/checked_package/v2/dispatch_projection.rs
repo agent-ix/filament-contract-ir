@@ -74,9 +74,9 @@ pub(super) fn conflicting(
 pub(super) fn node_positions<'w, Body>(
     wire: &'w CheckedPackageWireV2<Body>,
     meter: &mut WorkMeter,
-) -> Result<Vec<(&'w CheckedNodeId, usize)>, ValidationFailure> {
+) -> Result<stage_storage::ScratchVec<(&'w CheckedNodeId, usize)>, ValidationFailure> {
     let nodes = &wire.semantic_graph.nodes;
-    let mut index = stage_storage::vec(
+    let mut index = stage_storage::scratch_vec(
         meter,
         &data_site(0, Path::root().key("checked_term_data")),
         nodes.len(),

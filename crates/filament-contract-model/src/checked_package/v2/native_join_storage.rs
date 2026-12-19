@@ -125,7 +125,7 @@ pub struct LeasedVec<T> {
 }
 
 impl<T> LeasedVec<T> {
-    pub(super) fn with_capacity(owner: &StorageBudget, capacity: usize) -> Result<Self, Stop> {
+    pub(in crate::checked_package) fn with_capacity(owner: &StorageBudget, capacity: usize) -> Result<Self, Stop> {
         let bytes = Self::allocation_size(capacity)?;
         let storage = owner.reserve(bytes as u64)?;
         let payload = owner.reserve(0)?;
@@ -144,7 +144,7 @@ impl<T> LeasedVec<T> {
         })
     }
 
-    pub(super) fn push(&mut self, item: T) -> Result<(), Stop> {
+    pub(in crate::checked_package) fn push(&mut self, item: T) -> Result<(), Stop> {
         self.room()?;
         self.items.push(item);
         Ok(())
@@ -160,11 +160,15 @@ impl<T> LeasedVec<T> {
         self.items[index] = item;
     }
 
+    pub(super) fn get_mut(&mut self, index: usize) -> Option<&mut T> {
+        self.items.get_mut(index)
+    }
+
     pub(super) fn pop(&mut self) -> Option<T> {
         self.items.pop()
     }
 
-    pub(super) fn sort_by(&mut self, compare: impl FnMut(&T, &T) -> std::cmp::Ordering) {
+    pub(in crate::checked_package) fn sort_by(&mut self, compare: impl FnMut(&T, &T) -> std::cmp::Ordering) {
         self.items.sort_unstable_by(compare);
     }
 
@@ -416,6 +420,9 @@ impl<T> std::ops::Deref for RowClaim<'_, T> {
 pub(super) struct IdentityRowEdit<T>(LeasedVec<StorageBox<Leased<T>>>);
 
 impl<T: IdentityRow> IdentityRowEdit<T> {
+    pub(super) fn get(&self, id: &CheckedNodeId) -> Option<&T> {
+        self.0.binary_search_by(|row| row.node().cmp(id)).ok().map(|index| &***(&self.0[index]))
+    }
     pub(super) fn values(&self) -> impl Iterator<Item = &T> {
         self.0.iter().map(|row| &***row)
     }
@@ -841,6 +848,34 @@ impl IdentityRow for super::SelectedModelEnumShapeRow {
     }
 }
 
+impl IdentityRow for super::SelectedModelEnumDeclarationRow {
+    fn node(&self) -> &CheckedNodeId { &self.structural_node }
+
+    fn owned_bytes(&self) -> u64 {
+        node_owned_bytes(self.node()).saturating_add(text_bytes(&self.selected_document)).saturating_add(text_bytes(&self.original_identity))
+    }
+
+    fn copy_for_storage(&self, owner: &StorageBudget) -> Result<(Self, StorageLease), Stop> {
+        RowCopy::new(owner)?.enum_declaration(self)
+    }
+}
+
+impl IdentityRow for super::SelectedModelEnumMemberRow {
+    fn node(&self) -> &CheckedNodeId { &self.structural_node }
+
+    fn owned_bytes(&self) -> u64 {
+        node_owned_bytes(self.node()).saturating_add(node_owned_bytes(&self.declaration_node))
+            .saturating_add(text_bytes(&self.selected_document))
+            .saturating_add(text_bytes(&self.enum_original_identity))
+            .saturating_add(text_bytes(&self.member_original_identity))
+            .saturating_add(text_bytes(&self.case))
+    }
+
+    fn copy_for_storage(&self, owner: &StorageBudget) -> Result<(Self, StorageLease), Stop> {
+        RowCopy::new(owner)?.enum_member(self)
+    }
+}
+
 impl IdentityRow for super::SelectedModelUnionRow {
     fn copy_for_storage(&self, owner: &StorageBudget) -> Result<(Self, StorageLease), Stop> {
         RowCopy::new(owner)?.model_union(self)
@@ -968,12 +1003,13 @@ pub(super) fn preflight_enum_shape(
     at: &CheckedNodeId,
 ) -> Result<(), ExactTypeProjectionError> {
     for variant in value.variants() {
+        check_text_bytes(budget.bounds(), variant.case().len()).map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
         charge_native_work(
             budget,
             at,
             at,
             "native_enum_footprint",
-            (variant.case().len() as u128).saturating_add(2),
+            1,
         )?;
     }
     Ok(())
@@ -1018,8 +1054,7 @@ pub(super) fn unit(value: &UnitId) -> u128 {
     }
 }
 
-/// Pay for the subsequent footprint walk before visiting each nested type.
-/// Two steps cover this preflight and the allocation-free footprint walk.
+/// Visit each nested type before using the producer witness.
 pub(super) fn preflight_value_type(
     value: &ValueType,
     budget: &mut NativeJoinBudget,
@@ -1027,24 +1062,13 @@ pub(super) fn preflight_value_type(
 ) -> Result<(), ExactTypeProjectionError> {
     let mut current = value;
     loop {
-        charge_native_work(budget, at, at, "native_type_footprint", 2)?;
+        charge_native_work(budget, at, at, "native_type_footprint", 1)?;
         match current {
             ValueType::Option(payload) => current = payload,
             ValueType::Collection(collection) => current = collection.element(),
             ValueType::Map(map) => current = map.values(),
             ValueType::Enum(shape) => {
-                for variant in shape.variants() {
-                    charge_native_work(
-                        budget,
-                        at,
-                        at,
-                        "native_enum_footprint",
-                        u128::try_from(variant.case().len())
-                            .unwrap_or(u128::MAX)
-                            .saturating_add(2),
-                    )?;
-                }
-                return Ok(());
+                return preflight_enum_shape(shape, budget, at);
             }
             ValueType::Reference(effective) => {
                 preflight_effective(effective, budget, at)?;
@@ -1100,19 +1124,15 @@ pub(super) fn preflight_effective(
     at: &CheckedNodeId,
 ) -> Result<(), ExactTypeProjectionError> {
     for original in value.owner_chain() {
+        for text in [original.package(), original.node()] {
+            check_text_bytes(budget.bounds(), text.len()).map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+        }
         charge_native_work(
             budget,
             at,
             at,
             "native_effective_footprint",
-            u128::try_from(
-                original
-                    .package()
-                    .len()
-                    .saturating_add(original.node().len()),
-            )
-            .unwrap_or(u128::MAX)
-            .saturating_add(2),
+            1,
         )?;
     }
     Ok(())
@@ -1125,7 +1145,7 @@ pub(super) fn preflight_unit(
 ) -> Result<(), ExactTypeProjectionError> {
     if let UnitId::Compound(terms) = value {
         for _ in terms.iter() {
-            charge_native_work(budget, at, at, "native_unit_footprint", 2)?;
+            charge_native_work(budget, at, at, "native_unit_footprint", 1)?;
         }
     }
     Ok(())

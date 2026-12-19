@@ -1643,7 +1643,10 @@ impl Place {
 }
 
 #[derive(Debug)]
-pub(super) struct RuntimeTypeBudgetDenied;
+pub(super) enum RuntimeTypeBudgetDenied {
+    Visits,
+    Stopped(filament_exact::Stop),
+}
 
 /// Caller-owned charges for the bounded member-type resolver used by funded reads.
 pub(super) trait MemberTypeTraversalCost {
@@ -1656,10 +1659,16 @@ pub(super) trait MemberTypeTraversalCost {
     fn detail_work(&mut self, units: u128) -> Result<(), Self::Error> {
         self.work(units)
     }
+    fn text_length(&mut self, bytes: usize) -> Result<(), Self::Error> {
+        self.detail_work(bytes as u128 + 1)
+    }
     /// Admit owned logical storage and byte lengths before retaining or copying values.
     fn storage(&mut self, logical_units: u128, owned_bytes: u128) -> Result<(), Self::Error>;
     /// Admit the original pre-growth reservation request.
     fn reserve(&mut self, bytes: usize) -> Result<(), Self::Error>;
+
+    /// Release temporary allocation when the corresponding buffer is dropped.
+    fn release(&mut self, _bytes: usize) {}
 
     fn grow<T>(&mut self, list: &mut Vec<T>, capacity: usize) -> Result<(), Self::Error>;
 
@@ -1703,38 +1712,100 @@ pub(super) trait MemberTypeTraversalCost {
     }
 }
 
-/// Retain the original work and logical storage charges used by native joins.
-pub(super) struct NativeMemberTypeCost<'a>(pub(super) Option<&'a mut NativeJoinBudget>);
+/// The native resolver's live backing allocations, moved to its result.
+pub(super) struct NativeMemberTypeCost<'a> {
+    budget: Option<&'a mut NativeJoinBudget>,
+    storage: Option<filament_exact::StorageLease>,
+}
+
+impl<'a> NativeMemberTypeCost<'a> {
+    pub(super) fn new(budget: Option<&'a mut NativeJoinBudget>) -> Self {
+        let storage = budget.as_ref().map(|budget| {
+            budget.storage().reserve(0).expect("zero storage is admitted")
+        });
+        Self { budget, storage }
+    }
+
+    fn finish(self, value: MemberType) -> super::native_join_storage::Leased<MemberType> {
+        super::native_join_storage::Leased::new((value, self.storage.expect("bounded result")))
+    }
+
+    fn stopped(&mut self, stop: filament_exact::Stop) -> RuntimeTypeBudgetDenied {
+        if let Some(budget) = self.budget.as_deref_mut() {
+            budget.record_read_stop(stop.clone());
+        }
+        RuntimeTypeBudgetDenied::Stopped(stop)
+    }
+}
 
 impl MemberTypeTraversalCost for NativeMemberTypeCost<'_> {
     type Error = RuntimeTypeBudgetDenied;
 
     fn work(&mut self, units: u128) -> Result<(), Self::Error> {
-        runtime_charge(&mut self.0, NativeJoinChargeKind::Work, units)
+        if let Some(budget) = self.budget.as_deref_mut() {
+            if let Err(stop) = budget.bounds().poll() {
+                return Err(self.stopped(stop));
+            }
+            if !budget.charge(NativeJoinChargeKind::Work, units) {
+                return Err(RuntimeTypeBudgetDenied::Visits);
+            }
+        }
+        Ok(())
     }
 
     fn detail_work(&mut self, _units: u128) -> Result<(), Self::Error> {
+        if let Some(budget) = self.budget.as_ref() {
+            if let Err(stop) = budget.bounds().poll() {
+                return Err(self.stopped(stop));
+            }
+        }
         Ok(())
     }
 
-    fn storage(&mut self, logical: u128, _bytes: u128) -> Result<(), Self::Error> {
-        if logical == 0 {
-            Ok(())
-        } else {
-            runtime_storage(&mut self.0, logical)
+    fn text_length(&mut self, bytes: usize) -> Result<(), Self::Error> {
+        if let Some(budget) = self.budget.as_ref() {
+            super::native_join_storage::check_text_bytes(budget.bounds(), bytes)
+                .map_err(|stop| self.stopped(stop))?;
+        }
+        Ok(())
+    }
+
+    fn storage(&mut self, _logical: u128, _bytes: u128) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn reserve(&mut self, bytes: usize) -> Result<(), Self::Error> {
+        if let Some(budget) = self.budget.as_ref() {
+            let lease = budget.storage().reserve(bytes as u64).map_err(|stop| self.stopped(stop))?;
+            self.storage.as_mut().expect("bounded resolver").merge(lease)
+                .expect("one resolver storage owner");
+        }
+        Ok(())
+    }
+
+    fn release(&mut self, bytes: usize) {
+        if let Some(lease) = &mut self.storage {
+            lease.resize(lease.bytes() - bytes as u64).expect("a lease can shrink");
         }
     }
 
-    fn reserve(&mut self, _bytes: usize) -> Result<(), Self::Error> {
-        Ok(())
-    }
-
     fn grow<T>(&mut self, list: &mut Vec<T>, capacity: usize) -> Result<(), Self::Error> {
-        list.reserve_exact(capacity - list.len());
+        use filament_exact::{Needed, PhysicalStop, Stop};
+        let bytes = std::alloc::Layout::array::<T>(capacity).map_err(|_| {
+            self.stopped(Stop::Physical(PhysicalStop::Capacity { requested: Needed::Unrepresentable }))
+        })?.size();
+        let previous = list.capacity() * size_of::<T>();
+        self.reserve(bytes)?;
+        list.try_reserve_exact(capacity - list.len()).map_err(|_| {
+            self.stopped(Stop::Physical(PhysicalStop::Allocation { requested_bytes: bytes }))
+        })?;
+        self.release(previous);
         Ok(())
     }
 
     fn compare_text(&mut self, left: &str, right: &str) -> Result<std::cmp::Ordering, Self::Error> {
+        self.text_length(left.len())?;
+        self.text_length(right.len())?;
         Ok(left.cmp(right))
     }
 }
@@ -1775,31 +1846,10 @@ fn copy_declaration_text<C: MemberTypeTraversalCost>(
     value: &str,
     cost: &mut C,
 ) -> Result<Arc<str>, C::Error> {
-    cost.detail_work(value.len() as u128 + 1)?;
+    cost.text_length(value.len())?;
     cost.storage(0, value.len() as u128)?;
     cost.reserve(arc_str_bytes(value.len()))?;
     Ok(value.into())
-}
-
-fn runtime_charge(
-    budget: &mut Option<&mut NativeJoinBudget>,
-    kind: NativeJoinChargeKind,
-    amount: u128,
-) -> Result<(), RuntimeTypeBudgetDenied> {
-    if budget
-        .as_deref_mut()
-        .is_some_and(|budget| !budget.charge(kind, amount))
-    {
-        return Err(RuntimeTypeBudgetDenied);
-    }
-    Ok(())
-}
-
-fn runtime_storage(
-    budget: &mut Option<&mut NativeJoinBudget>,
-    amount: u128,
-) -> Result<(), RuntimeTypeBudgetDenied> {
-    runtime_charge(budget, NativeJoinChargeKind::Storage, amount)
 }
 
 fn runtime_text_storage(value: &str) -> u128 {
@@ -2774,7 +2824,7 @@ impl DomainModel {
 
     /// FR-322 step 4's element type of a declared `typeRef`.
     pub(super) fn element_type(&self, type_ref: &SelectedTypeRef) -> Option<MemberType> {
-        self.element_type_with_cost(type_ref, &mut NativeMemberTypeCost(None))
+        self.element_type_with_cost(type_ref, &mut NativeMemberTypeCost::new(None))
             .ok()
             .flatten()
     }
@@ -2783,8 +2833,10 @@ impl DomainModel {
         &self,
         type_ref: &SelectedTypeRef,
         budget: &mut NativeJoinBudget,
-    ) -> Result<Option<MemberType>, RuntimeTypeBudgetDenied> {
-        self.element_type_with_cost(type_ref, &mut NativeMemberTypeCost(Some(budget)))
+    ) -> Result<Option<super::native_join_storage::Leased<MemberType>>, RuntimeTypeBudgetDenied> {
+        let mut cost = NativeMemberTypeCost::new(Some(budget));
+        let element = self.element_type_with_cost(type_ref, &mut cost)?;
+        Ok(element.map(|element| cost.finish(element)))
     }
 
     #[implements("FR-038-AC-686", "FR-040-AC-40", "FSpec-FR-341-AC-28")]
@@ -2846,6 +2898,9 @@ impl DomainModel {
                 }
             }
         }
+        let seen_bytes = seen.capacity() * size_of::<&str>();
+        drop(seen);
+        cost.release(seen_bytes);
         let leaf = if clock_reference {
             cost.storage(1, size_of::<MemberType>() as u128)?;
             Some(MemberType::ClockReference)
@@ -2859,6 +2914,9 @@ impl DomainModel {
             // A clock-only map has no data node. Keep the resolved clock
             // marker without introducing a map value type; maps with a data
             // leaf retain their existing unresolved value-type outcome.
+            let layer_bytes = layers.capacity() * size_of::<SelectedValueLayer>();
+            drop(layers);
+            cost.release(layer_bytes);
             return Ok(matches!(element, MemberType::Clock).then_some(element));
         }
         while !layers.is_empty() {
@@ -2883,6 +2941,9 @@ impl DomainModel {
                 SelectedValueLayer::Map => return Ok(None),
             };
         }
+        let layer_bytes = layers.capacity() * size_of::<SelectedValueLayer>();
+        drop(layers);
+        cost.release(layer_bytes);
         Ok(Some(element))
     }
 
@@ -2940,11 +3001,15 @@ impl DomainModel {
         // inspection and ownership are payable before construction or lookup.
         let key_storage = super::native_join_storage::text_parts(&parts);
         let bytes = parts.iter().map(|part| part.len()).sum::<usize>();
-        cost.work(key_storage)?;
+        cost.work(1)?;
+        cost.text_length(bytes)?;
         cost.storage(key_storage, (size_of::<String>() + bytes) as u128)?;
         cost.reserve(bytes)?;
         let key = parts.concat();
-        cost.lookup(&self.unit_refs, &key)
+        let found = cost.lookup(&self.unit_refs, &key);
+        drop(key);
+        cost.release(bytes);
+        found
     }
 
     fn element_type_leaf<C: MemberTypeTraversalCost>(
@@ -3019,7 +3084,7 @@ impl DomainModel {
                 }
                 ValueBounds::Text(bounds) => {
                     let bytes = bounds.profile.len();
-                    cost.detail_work(bytes as u128 + 1)?;
+                    cost.text_length(bytes)?;
                     cost.storage(
                         runtime_text_storage(&bounds.profile).saturating_add(1),
                         member_bytes as u128 + bytes as u128,
@@ -3301,27 +3366,24 @@ impl DomainModel {
     /// FR-322 step 4 over one declared `typeRef` and multiplicity; `None`
     /// when the tables give the slot no type.
     pub(super) fn slot_type(&self, slot: &TypedSlot) -> Option<MemberType> {
-        self.slot_type_inner(slot, None).ok().flatten()
+        self.slot_type_inner(slot, &mut NativeMemberTypeCost::new(None)).ok().flatten()
     }
 
     #[implements("FR-322-AC-478", "FR-040-AC-40", "FSpec-FR-154-AC-52")]
     fn slot_type_inner(
         &self,
         slot: &TypedSlot,
-        mut budget: Option<&mut NativeJoinBudget>,
+        cost: &mut NativeMemberTypeCost<'_>,
     ) -> Result<Option<MemberType>, RuntimeTypeBudgetDenied> {
         let Some(type_ref) = slot.type_ref.as_ref() else {
             return Ok(None);
         };
         let element = match slot.decimal {
             Some(bounds) => {
-                runtime_storage(&mut budget, 3)?;
+                cost.detail_work(1)?;
                 Some(MemberType::DecimalRange(bounds))
             }
-            None => self.element_type_with_cost(
-                type_ref,
-                &mut NativeMemberTypeCost(budget.as_deref_mut()),
-            )?,
+            None => self.element_type_with_cost(type_ref, cost)?,
         };
         let Some(element) = element else {
             return Ok(None);
@@ -3336,7 +3398,7 @@ impl DomainModel {
                 (_, None) => return Ok(None),
                 (lower, Some(upper)) => Some((lower, upper)),
             };
-            runtime_storage(&mut budget, 2)?;
+            cost.reserve(size_of::<MemberType>())?;
             MemberType::Collection {
                 kind,
                 element: Box::new(element),
@@ -3344,7 +3406,7 @@ impl DomainModel {
             }
         };
         if slot.optional {
-            runtime_storage(&mut budget, 2)?;
+            cost.reserve(size_of::<MemberType>())?;
             member = MemberType::Option(Box::new(member));
         }
         Ok(Some(member))
@@ -3378,8 +3440,10 @@ impl DomainModel {
         &self,
         slot: &TypedSlot,
         budget: &mut NativeJoinBudget,
-    ) -> Result<Option<MemberType>, RuntimeTypeBudgetDenied> {
-        self.slot_type_inner(slot, Some(budget))
+    ) -> Result<Option<super::native_join_storage::Leased<MemberType>>, RuntimeTypeBudgetDenied> {
+        let mut cost = NativeMemberTypeCost::new(Some(budget));
+        let element = self.slot_type_inner(slot, &mut cost)?;
+        Ok(element.map(|element| cost.finish(element)))
     }
 
     /// Checked binder types of one record in effective field order.

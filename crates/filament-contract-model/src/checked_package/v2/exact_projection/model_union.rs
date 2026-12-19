@@ -8,7 +8,7 @@
 //! it held the declaration.
 
 use super::super::model_members::{
-    node_id_bytes, DeclarationForm, MemberType, NativeName, NativeTypeRef, NodeAlloc,
+    DeclarationForm, MemberType, NativeName, NativeTypeRef, NodeAlloc,
 };
 use super::super::native_join_storage as storage;
 use super::super::{
@@ -316,6 +316,9 @@ struct Coverage {
 
 impl SelectedExactIdentities {
     fn runtime_denied(budget: &NativeJoinBudget) -> ExactTypeProjectionError {
+        if let Some(stop) = budget.read_stop() {
+            return ExactTypeProjectionError::stopped(budget, stop.clone());
+        }
         let denied = budget
             .first_unpaid()
             .expect("a denied runtime type read records its unpaid charge");
@@ -1289,7 +1292,7 @@ impl SelectedExactIdentities {
                     .element_type_runtime(type_ref, budget)
                     .map_err(|_| Self::runtime_denied(budget))?,
             };
-            let is_clock = matches!(member, Some(MemberType::Clock));
+            let is_clock = matches!(member.as_deref(), Some(MemberType::Clock));
             match (&case.payload, &document_case.payload) {
                 (SelectedModelUnionPayload::None, None) => {}
                 (SelectedModelUnionPayload::Clock { payload_type }, Some(_)) if is_clock => {
