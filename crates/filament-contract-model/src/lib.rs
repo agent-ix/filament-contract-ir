@@ -146,6 +146,9 @@ pub mod test_support;
 pub use shared_reference::{ArtifactRef, LanguageRef, SemanticProfileRef, SemanticRef, WireRef};
 mod wire;
 
+/// Exact's typed stop and requested amount for bounded package-reader outcomes.
+pub use filament_exact::{Needed, PhysicalStop, Stop};
+
 pub use binding::{
     BoundClause, BoundPackage, EXECUTABLE_PROJECTION_FORMAT, EXECUTABLE_PROJECTION_SCHEMA,
 };

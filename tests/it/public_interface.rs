@@ -1037,6 +1037,32 @@ fn exported_items() -> BTreeMap<String, BTreeSet<String>> {
     items
 }
 
+#[trace("TC-058", "FR-019-AC-5")]
+#[test]
+fn model_exports_the_exact_stop_types_carried_by_both_readers() {
+    use filament_contract_model::{
+        CheckedPackageV2ReadResult, ContractPackageReadResult, Needed, PhysicalStop, Stop,
+    };
+
+    let requested: filament_exact::Needed = Needed::AtLeast(256);
+    let capacity: filament_exact::PhysicalStop = PhysicalStop::Capacity { requested };
+    let stop: filament_exact::Stop = Stop::Physical(capacity);
+    let v1 = ContractPackageReadResult::Stopped(stop.clone());
+    let v2 = CheckedPackageV2ReadResult::Stopped(stop);
+    assert!(matches!(
+        v1,
+        ContractPackageReadResult::Stopped(Stop::Physical(PhysicalStop::Capacity {
+            requested: Needed::AtLeast(256)
+        }))
+    ));
+    assert!(matches!(
+        v2,
+        CheckedPackageV2ReadResult::Stopped(Stop::Physical(PhysicalStop::Capacity {
+            requested: Needed::AtLeast(256)
+        }))
+    ));
+}
+
 #[trace("TC-058", "FR-019-AC-5", "FR-052-AC-1")]
 #[test]
 fn tc_058_model_root_exports_exactly_the_documented_public_items() {

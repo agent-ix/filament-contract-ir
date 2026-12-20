@@ -303,8 +303,13 @@ reserved from the caller's owner before every allocation and released when the
 lease drops; the type adds no second storage counter, funding callback or
 counter-reset surface.
 
+The crate root exports Exact's `Stop`, `PhysicalStop`, and `Needed`
+types for callers of the V1 and V2 package readers. Those exports preserve
+the type identities carried by the readers' `Stopped` outcomes.
+
 | Module | Public items | Owning requirement |
 | --- | --- | --- |
+| `filament_exact` (bounded reader outcomes) | types `Stop`, `PhysicalStop`, `Needed` re-exported at the crate root | FR-019-AC-5 |
 | `shared_reference` | types `ArtifactRef`, `LanguageRef`, `SemanticProfileRef`, `SemanticRef`, `WireRef` | shared-reference contract FR-493, FR-494 |
 | `checked_package` (consuming-use locations) | types `CheckedUseLocation`, `CheckedUseLocationLocus`, `CheckedUseLocationRead`, `CheckedUseLocationReadError`, `CheckedUseLocationRoot`, `CheckedUseLocationSetupError`, `CheckedUseLocationSlot`, `CheckedUseLocations`, `CheckedUseSemanticLocation` | FR-038-AC-656 through FR-038-AC-660 |
 | `checked_package` (held structural identities) | types `HeldIdRefusal`, `HeldIn`; function `resolve_held_id` | FR-038-AC-654, FR-038-AC-661, FR-038-AC-671 |
