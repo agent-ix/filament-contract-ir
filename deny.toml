@@ -41,6 +41,7 @@ allow-git = [
     "https://github.com/agent-ix/filament-canonical",
     "https://github.com/agent-ix/filament-exact",
     "https://github.com/agent-ix/filament-semantic-value",
+    "https://github.com/agent-ix/filament-specification",
     "https://github.com/agent-ix/filament-verification-contracts",
     "https://github.com/agent-ix/filament-walk",
 ]

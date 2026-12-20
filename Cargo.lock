@@ -394,17 +394,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "filament-specification-qualification"
+version = "0.2.0"
+source = "git+https://github.com/agent-ix/filament-specification?tag=v0.2.0#fcbb821da6b19fcc181dadbbfc1893f182d33185"
+dependencies = [
+ "ix-trace-rs",
+ "serde_json",
+]
+
+[[package]]
 name = "filament-verification-contracts"
-version = "0.2.1"
-source = "git+https://github.com/agent-ix/filament-verification-contracts?rev=ed348066f72daa4ab05582b7ee71fafa4c59fb77#ed348066f72daa4ab05582b7ee71fafa4c59fb77"
+version = "0.3.0"
+source = "git+https://github.com/agent-ix/filament-verification-contracts?tag=v0.3.0#cd1690162a8d5442925faeb34e4ed091d239365e"
 dependencies = [
  "filament-canonical",
+ "filament-specification-qualification",
+ "heck",
+ "ix-trace-rs",
  "jsonschema 0.55.1",
+ "quote",
  "regress",
  "schemars",
  "serde",
  "serde_json",
  "sha2",
+ "syn 2.0.119",
  "thiserror",
  "time",
  "typify",
