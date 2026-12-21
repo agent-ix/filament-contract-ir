@@ -2460,6 +2460,15 @@ fn tc_056_public_state_clause_kind_tracks_reader_admission() {
         .expect("nodes")
         .push(clause_node("constraint", &[self_key()], object_key()));
     settle(&mut package.value);
+    let constraint = nodes(&package.value)
+        .iter()
+        .position(|node| {
+            node["semantic_form"] == "state_clause"
+                && node["body"]["operation"]["member"]["clause"] == "constraint"
+        })
+        .expect("local constraint clause");
+    let constraint_id = nodes(&package.value)[constraint]["node_id"].clone();
+    add_empty_clause_population_bounds(&mut package.value, &constraint_id);
     let admitted = match read(&package.value) {
         CheckedPackageV2ReadResult::Admitted(package) => package,
         other => panic!("state clause fixture refused: {other:?}"),
