@@ -4446,7 +4446,19 @@ impl CheckedPackageV2 {
         let mut option_depth = 0_u64;
         let mut map_layers = storage::LeasedVec::with_capacity(work.storage(), 0)
             .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
+        // Bounded execution no longer carries a visit allowance. Keep semantic
+        // traversal finite by detecting repeated graph nodes directly. The
+        // leased vector stores references, so cycle tracking uses only its
+        // pointer capacity and does not clone graph identities.
+        let mut visited = storage::LeasedVec::with_capacity(work.storage(), 0)
+            .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
         loop {
+            if visited.iter().any(|prior| *prior == type_id) {
+                return Err(refuse_type!());
+            }
+            visited
+                .push(type_id)
+                .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
             charge_work(requested, type_id, "semantic_type", work)?;
             match self.node_kind(type_id) {
                 Some(CheckedNodeKind::CompositeType(CompositeTypeForm::Option)) => {
@@ -5173,6 +5185,27 @@ mod tests {
         assert_eq!(storage.live(), 0);
     }
 
+    #[test]
+    fn bounded_projection_refuses_semantic_type_cycles() {
+        let package = fixture();
+        let requested = checked_id("cycle-option");
+        let result = package
+            .project_exact_type_bounded(
+                &requested,
+                &SelectedExactIdentities::empty(),
+                &crate::exact_fixture::bounds(),
+                &crate::exact_fixture::storage(),
+            )
+            .expect_err("semantic cycles are refused without a visit counter");
+        assert!(matches!(
+            result,
+            ExactTypeProjectionBoundedError::Refused(ExactTypeProjectionError {
+                code: ExactTypeProjectionErrorCode::UnsupportedExactType,
+                ..
+            })
+        ));
+    }
+
     #[trace("TC-473", "FR-352-AC-47")]
     #[test]
     fn bounded_source_enum_join_distinguishes_refusal_from_kernel_stop() {
@@ -5289,6 +5322,15 @@ mod tests {
                 node("count","value","parameter","range9",empty.clone()),
                 node("receipt","model","record_value_type","receipt",empty.clone()),
                 node("alias","composite_type","alias","alias",empty),
+                node("cycle-option","composite_type","option","cycle-option",
+                    json!({"term":"aggregate","members":[{"term":"reference","target":id("cycle-map")}]})
+                ),
+                node("cycle-map","composite_type","map","cycle-map",
+                    json!({"term":"aggregate","members":[
+                        {"term":"binding","name":"key","value":{"term":"reference","target":id("integer")}},
+                        {"term":"binding","name":"value","value":{"term":"reference","target":id("cycle-option")}}
+                    ]})
+                ),
             ]},
             "source_map":[],"capability_report":[],
             "diagnostics":{"catalog":{"authority":"test","identity":"diagnostics"},"entries":[]},

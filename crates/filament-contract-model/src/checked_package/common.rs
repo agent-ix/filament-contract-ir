@@ -583,7 +583,7 @@ pub(super) fn canonical_value(
 #[cfg(test)]
 pub(super) fn decode_closed_document<'d, T: Deserialize<'d>>(
     document: &'d std::sync::Arc<filament_canonical::Document>,
-    budget: &mut crate::checked_package::v2::NativeJoinBudget,
+    budget: &mut crate::checked_package::v2::ReadContext<'_>,
 ) -> Result<T, ValidationFailure> {
     decode_closed_document_with_classifier(
         document,
@@ -596,7 +596,7 @@ pub(super) fn decode_closed_document<'d, T: Deserialize<'d>>(
 /// diagnostic is materialized. The policy must use the actual caller's read context.
 pub(super) fn decode_closed_document_with_classifier<'d, T: Deserialize<'d>>(
     document: &'d std::sync::Arc<filament_canonical::Document>,
-    budget: &mut crate::checked_package::v2::NativeJoinBudget,
+    budget: &mut crate::checked_package::v2::ReadContext<'_>,
     classify: impl FnOnce(
         CheckedPackageRefusalCode,
         &[Step<'d>],
@@ -610,7 +610,7 @@ pub(super) fn decode_closed_document_with_classifier<'d, T: Deserialize<'d>>(
         Err(_) if context.denied() => Err(None),
         Err(_) => Err(Some(context.schema_failure_with_classifier(classify))),
     };
-    *budget = context.finish();
+    drop(context);
     match outcome {
         Ok(decoded) => Ok(decoded),
         Err(Some(failure)) => Err(failure),

@@ -1234,11 +1234,22 @@ impl CheckedPackageV2 {
                 }
             }
             // The checked join remains the sole semantic tuple/unit authority.
-            let admitted_identities = ctx
-                .exact_read(|budget| {
-                    identities.with_admitted_type_rows(self, tuple_rows, source_unit_rows, budget)
-                })
-                .map_err(|error| ctx.exact_error(error))?;
+            let admitted_identities = identities
+                .with_admitted_type_rows_bounded(
+                    self,
+                    tuple_rows,
+                    source_unit_rows,
+                    ctx.budget.bounds(),
+                    ctx.budget.storage(),
+                )
+                .map_err(|error| match error {
+                    super::exact_projection::ExactTypeProjectionBoundedError::Refused(error) => {
+                        ctx.exact_error(error)
+                    }
+                    super::exact_projection::ExactTypeProjectionBoundedError::Stopped(stop) => {
+                        ctx.stop(stop)
+                    }
+                })?;
             for (index, row) in tuple_rows.iter().enumerate() {
                 ctx.activate(
                     NativeJoinLocusSource::TupleRow(index),
@@ -1829,7 +1840,6 @@ impl CheckedPackageV2 {
                 .read_unit_definition_runtime_bounded(
                     &requested_units,
                     &nominal_rows,
-                    &requested_positions,
                     &mut dimension_positions,
                     ctx.budget.bounds(),
                     ctx.budget.storage(),
@@ -1854,9 +1864,6 @@ impl CheckedPackageV2 {
                                 NominalReadCode::UnsupportedForm
                                 | NominalReadCode::UnresolvedConversion => {
                                     ExactTypeProjectionErrorCode::UnsupportedExactType
-                                }
-                                NominalReadCode::LimitReached => {
-                                    ExactTypeProjectionErrorCode::ExhaustedWork
                                 }
                                 NominalReadCode::Stopped => ExactTypeProjectionErrorCode::Stopped,
                             };

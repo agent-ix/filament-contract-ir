@@ -601,7 +601,12 @@ fn decode_admitted_body(
     if let Some(nominal) = nominal {
         return Ok(super::CheckedTerm::NominalBody(Box::new(nominal)));
     }
-    let mut budget = super::NativeJoinBudget::unlimited();
+    let bounds = filament_exact::Bounds::unbounded();
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
+    let mut budget = super::ReadContext::bounded(&bounds, &storage);
     let site = super::read_charge::Site::new(super::PackageReadStage::Graph, 0, "body");
     super::TermNode::of(body)
         .decode(body.document(), &mut budget, site)
