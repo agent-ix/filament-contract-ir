@@ -962,6 +962,30 @@ fn rekey_clause_population_evidence(value: &mut Value, old_clause: &Value, new_c
     }
 }
 
+/// Re-keys the bounds evidence for fixture-local state clauses after the
+/// edited graph is settled. Callers removing a clause must remove its rows
+/// before settling instead.
+fn settle_state_clause_fixture(value: &mut Value) {
+    let prior: Vec<_> = nodes(value)
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| node["semantic_form"] == "state_clause")
+        .map(|(position, node)| (position, node["node_id"].clone()))
+        .collect();
+    settle(value);
+    for (position, old_clause_id) in prior {
+        if let Some(new_clause_id) = nodes(value)
+            .get(position)
+            .filter(|node| node["semantic_form"] == "state_clause")
+            .map(|node| node["node_id"].clone())
+        {
+            rekey_clause_population_evidence(value, &old_clause_id, &new_clause_id);
+        } else {
+            remove_local_clause_population_evidence(value, &old_clause_id);
+        }
+    }
+}
+
 fn text_key() -> &'static str {
     static KEY: LazyLock<String> =
         LazyLock::new(|| crate::support::checked_package::family_key("a1a1"));
@@ -1159,27 +1183,8 @@ impl StatePackage {
     }
 
     fn edit(mut self, position: usize, edit: impl FnOnce(&mut Value)) -> Self {
-        let old_clause_id = nodes(&self.value)
-            .get(position)
-            .filter(|node| node["semantic_form"] == "state_clause")
-            .map(|node| node["node_id"].clone());
         edit(&mut self.value["semantic_graph"]["nodes"][position]);
-        settle(&mut self.value);
-        if let Some(old_clause_id) = old_clause_id {
-            if let Some(new_clause_id) = nodes(&self.value)
-                .get(position)
-                .filter(|node| node["semantic_form"] == "state_clause")
-                .map(|node| node["node_id"].clone())
-            {
-                rekey_clause_population_evidence(
-                    &mut self.value,
-                    &old_clause_id,
-                    &new_clause_id,
-                );
-            } else {
-                remove_local_clause_population_evidence(&mut self.value, &old_clause_id);
-            }
-        }
+        settle_state_clause_fixture(&mut self.value);
         self
     }
 
@@ -1202,7 +1207,7 @@ fn pointed_state_package(anchor_point: Option<Value>, clause_point: Option<Value
         package.value["semantic_graph"]["nodes"][clause]["body"]["operation"]["member"]
             ["execution_point"] = point;
     }
-    settle(&mut package.value);
+    settle_state_clause_fixture(&mut package.value);
     package
 }
 
@@ -1216,7 +1221,7 @@ fn with_postcondition(mut package: StatePackage, point: Option<Value>) -> StateP
         .as_array_mut()
         .expect("nodes")
         .push(node);
-    settle(&mut package.value);
+    settle_state_clause_fixture(&mut package.value);
     let post = package.clause("postcondition");
     let post_id = nodes(&package.value)[post]["node_id"].clone();
     add_empty_clause_population_bounds(&mut package.value, &post_id);
@@ -1228,7 +1233,7 @@ fn pointed_invariant(point: Value) -> StatePackage {
     let clause = package.clause("invariant");
     package.value["semantic_graph"]["nodes"][clause]["body"]["operation"]["member"]
         ["execution_point"] = point;
-    settle(&mut package.value);
+    settle_state_clause_fixture(&mut package.value);
     package
 }
 
@@ -1240,7 +1245,7 @@ fn pointed_constraint(point: Value) -> StatePackage {
         .as_array_mut()
         .expect("nodes")
         .push(node);
-    settle(&mut package.value);
+    settle_state_clause_fixture(&mut package.value);
     let constraint = package.clause("constraint");
     let constraint_id = nodes(&package.value)[constraint]["node_id"].clone();
     add_empty_clause_population_bounds(&mut package.value, &constraint_id);
@@ -1265,7 +1270,7 @@ fn state_clause_sequence(index_level: &str) -> Value {
             !(node["semantic_form"] == "state_clause"
                 && node["body"]["operation"]["member"]["clause"] == "precondition")
         });
-    settle(&mut package);
+    settle_state_clause_fixture(&mut package);
     let sequence = crate::checked_package_v2_catalogue_differential::admitted_fixture(
         "filament.op.collection.seq",
     )
@@ -1390,7 +1395,7 @@ fn state_clause_sequence(index_level: &str) -> Value {
         clause["body"]["arguments"][1]["target"].clone(),
         lt_id.clone()
     ]);
-    settle(&mut package);
+    settle_state_clause_fixture(&mut package);
     let clause_position = nodes(&package)
         .iter()
         .position(|node| {
@@ -1628,7 +1633,7 @@ fn tc_056_model_clause_points_retain_name_and_structural_identity() {
         let clause = package.clause("invariant");
         package.value["semantic_graph"]["nodes"][clause]["body"]["operation"]["member"]
             ["execution_point"] = malformed;
-        settle(&mut package.value);
+        settle_state_clause_fixture(&mut package.value);
         expect(
             "malformed clause point",
             &package.value,
@@ -2111,7 +2116,7 @@ fn tc_056_execution_point_shape_and_agreement_refuse_at_their_stage() {
     let clause = stale_clause.clause("precondition");
     stale_clause.value["semantic_graph"]["nodes"][clause]["body"]["operation"]["member"]
         ["execution_point"]["kind"] = json!("post");
-    refresh_identity(&mut stale_clause.value);
+    settle_state_clause_fixture(&mut stale_clause.value);
     expect(
         "changed clause point is judged by anchor agreement",
         &stale_clause.value,
@@ -2426,7 +2431,7 @@ fn tc_056_shared_frame_checks_scoped_deletes_for_each_anchor() {
         .as_array_mut()
         .expect("nodes")
         .retain(|node| node["body"]["operation"]["member"]["clause"] != "precondition");
-    settle(&mut package);
+    settle_state_clause_fixture(&mut package);
     let mut anchors = nodes(&package)
         .iter()
         .filter(|node| node["semantic_form"] == "operation_anchor")
@@ -2511,7 +2516,7 @@ fn tc_056_public_state_clause_kind_tracks_reader_admission() {
         .as_array_mut()
         .expect("nodes")
         .push(clause_node("constraint", &[self_key()], object_key()));
-    settle(&mut package.value);
+    settle_state_clause_fixture(&mut package.value);
     let constraint = nodes(&package.value)
         .iter()
         .position(|node| {
@@ -2684,7 +2689,7 @@ fn imported_clause_package(positions: &[u64]) -> StatePackage {
             .expect("clause population rows")
             .retain(|row| row["clause"] != post_id);
     }
-    settle(&mut package.value);
+    settle_state_clause_fixture(&mut package.value);
     let invariant = package.clause("invariant");
     let invariant_id = nodes(&package.value)[invariant]["node_id"].clone();
     package.value["checked_term_data"]["clause_population_bounds"]
@@ -2767,7 +2772,7 @@ fn refresh_invariant_operation_contract_record(value: &mut Value) {
         .retain(|row| {
             !record_references.contains(&row["node_id"]) && row["node_id"] != string_type_id
         });
-    settle(value);
+    settle_state_clause_fixture(value);
     let invariant = nodes(value)
         .iter()
         .position(|node| {
@@ -4682,16 +4687,6 @@ impl ModelPackage {
         let order = model_key(ORDER_NODE);
         // Selected model slots name the exact derived Integer identity.
         let mut state = StatePackage::new();
-        let prior_clauses: Vec<_> = nodes(&state.value)
-            .iter()
-            .filter(|node| node["semantic_form"] == "state_clause")
-            .map(|node| {
-                (
-                    node["body"]["operation"]["member"]["clause"].clone(),
-                    node["node_id"].clone(),
-                )
-            })
-            .collect();
         let frame = state.at("state", "frame");
         let frame_key = state.digest(frame);
         let value = &mut state.value;
@@ -4769,23 +4764,7 @@ impl ModelPackage {
             &reference_key(object_key()),
             &reference_key(&order),
         );
-        settle(&mut state.value);
-        for (kind, old_clause_id) in prior_clauses {
-            if let Some(new_clause_id) = nodes(&state.value)
-                .iter()
-                .find(|node| {
-                    node["semantic_form"] == "state_clause"
-                        && node["body"]["operation"]["member"]["clause"] == kind
-                })
-                .map(|node| node["node_id"].clone())
-            {
-                rekey_clause_population_evidence(
-                    &mut state.value,
-                    &old_clause_id,
-                    &new_clause_id,
-                );
-            }
-        }
+        settle_state_clause_fixture(&mut state.value);
         let postcondition = nodes(&state.value)
             .iter()
             .find(|node| {
@@ -4845,7 +4824,7 @@ impl ModelPackage {
     /// Edits the node at `position`, then re-keys and re-derives identity.
     fn edit(mut self, position: usize, edit: impl FnOnce(&mut Value)) -> Self {
         edit(&mut self.value["semantic_graph"]["nodes"][position]);
-        settle(&mut self.value);
+        settle_state_clause_fixture(&mut self.value);
         self
     }
 
@@ -5338,7 +5317,7 @@ fn tc_445_source_declared_operation_input_has_no_selected_model_range() {
         .push(reference(&input));
     source.value["semantic_graph"]["nodes"][pre]["body"]["arguments"][2] = reference(&comparison);
     select_other_protocol_owner(&mut source.value);
-    settle(&mut source.value);
+    settle_state_clause_fixture(&mut source.value);
     // A replacement structural key can move an existing dependency in node-id order.
     for node in source.value["semantic_graph"]["nodes"]
         .as_array_mut()
@@ -5349,7 +5328,7 @@ fn tc_445_source_declared_operation_input_has_no_selected_model_range() {
             .expect("dependencies")
             .sort_by(id_order);
     }
-    refresh_identity(&mut source.value);
+    settle_state_clause_fixture(&mut source.value);
     let admitted = match read(&source.value) {
         CheckedPackageV2ReadResult::Admitted(package) => package,
         other => panic!("source-declared input fixture must admit: {other:?}"),
@@ -5778,7 +5757,7 @@ fn tc_462_multiple_claims_of_one_node_share_the_admitted_point() {
         .as_array_mut()
         .expect("clause occurrences")
         .push(json!({"role": "claim", "ordinal": 1}));
-    settle(&mut source.value);
+    settle_state_clause_fixture(&mut source.value);
     let second = source.value["source_map"]
         .as_array()
         .expect("source map")
@@ -5794,7 +5773,7 @@ fn tc_462_multiple_claims_of_one_node_share_the_admitted_point() {
         .as_array_mut()
         .expect("source map")
         .push(second);
-    refresh_identity(&mut source.value);
+    settle_state_clause_fixture(&mut source.value);
     let admitted = match read(&source.value) {
         CheckedPackageV2ReadResult::Admitted(package) => package,
         other => panic!("two-claim package refused: {other:?}"),
@@ -5955,7 +5934,7 @@ pub(super) fn step_relation_package() -> Value {
         .as_array_mut()
         .expect("nodes")
         .extend([first_i, second_self, second_i]);
-    settle(&mut package);
+    settle_state_clause_fixture(&mut package);
     let binder = |package: &Value, name: &str, level: &str| {
         nodes(package)
             .iter()
@@ -5982,7 +5961,7 @@ pub(super) fn step_relation_package() -> Value {
             .expect("clause parameters")
             .push(json!({"term": "reference", "target": first_i.clone()}));
     }
-    settle(&mut package);
+    settle_state_clause_fixture(&mut package);
     let model = nodes(&package)
         .iter()
         .find(|node| node["semantic_form"] == "model_root")
@@ -6920,7 +6899,7 @@ fn selected_operation_member_rows_join_only_admitted_model_anchors() {
     source.value["semantic_graph"]["nodes"][object]["occurrences"] =
         json!([{"role": "declaration", "ordinal": 0}]);
     select_other_protocol_owner(&mut source.value);
-    settle(&mut source.value);
+    settle_state_clause_fixture(&mut source.value);
     for node in source.value["semantic_graph"]["nodes"]
         .as_array_mut()
         .expect("nodes")
@@ -6930,7 +6909,7 @@ fn selected_operation_member_rows_join_only_admitted_model_anchors() {
             .expect("dependencies")
             .sort_by(id_order);
     }
-    refresh_identity(&mut source.value);
+    settle_state_clause_fixture(&mut source.value);
     let source_anchor_position = source.at("state", "operation_anchor");
     let source_package = match read(&source.value) {
         CheckedPackageV2ReadResult::Admitted(package) => package,
