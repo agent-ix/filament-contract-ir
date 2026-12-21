@@ -3711,6 +3711,7 @@ pub(super) fn validate_models<'a>(
     source_map: &[CheckedSourceMapEntry],
     owners: &ModelOwners<'_>,
     models: &[DomainModel],
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     use CheckedPackageRefusalCause as Cause;
@@ -4555,7 +4556,7 @@ pub(super) fn validate_models<'a>(
     }
     for (position, _) in nodes.iter().enumerate() {
         if kinds.get(position) != Some(&CheckedNodeKind::Temporal(TemporalForm::TemporalClause))
-            || super::temporal_binding::profile_law(position, cx)?
+            || super::temporal_binding::profile_law(position, body_table, cx)?
                 .as_ref()
                 .and_then(|law| TemporalProfile::from_wire(&law.identity))
                 != Some(TemporalProfile::Timed)
@@ -4568,7 +4569,7 @@ pub(super) fn validate_models<'a>(
             // A trace subject takes its clock from its `temporal_bindings` row.
             continue;
         }
-        if super::temporal_binding::clock_name(cx, position, 1) != Some("model-time") {
+        if super::temporal_binding::clock_name(body_table, position, 1) != Some("model-time") {
             return Err(graph.issue(cx, position, Cause::TimedNodeReference, at));
         }
         let Some(subject) = clause_model_subject(&graph, position) else {
@@ -5056,7 +5057,10 @@ mod tests {
             let bounds = Bounds::unbounded();
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let mut cx = ReadContext::bounded(&bounds, &storage);
-            cx.attach_bodies(&bodies, &wire.semantic_graph.operand_rows);
+            let body_table = super::graph_storage::BodyTable::new(
+                &bodies,
+                &wire.semantic_graph.operand_rows,
+            );
             let result = validate_models(
                     nodes,
                     &kinds,
@@ -5066,6 +5070,7 @@ mod tests {
                     &wire.source_map,
                     &owners,
                     &models,
+                    &body_table,
                     &mut cx,
                 );
             let held = storage.live();
