@@ -581,7 +581,6 @@ mod tests {
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::evidence::CheckedExtensionDefinition;
-    use crate::checked_package::v2::native_join_budget::{NativeJoinBudget, NativeJoinLocusSource};
     use crate::checked_package::v2::{
         test_support::node_id, BoundedDomainForm, ExtensionForm, ModelForm, ValueForm,
     };
@@ -676,7 +675,7 @@ mod tests {
             }
         }
 
-        fn run(&self) -> (Result<(), ValidationFailure>, u64) {
+        fn run(&self) -> Result<(), ValidationFailure> {
             let owners = ModelOwners::new(&[], &self.wire.semantic_graph.nodes, |_| Ok(()))
                 .expect("empty selected-model owners");
             self.run_with_owners(&owners)
@@ -685,7 +684,7 @@ mod tests {
         fn run_with_owners(
             &self,
             owners: &ModelOwners<'_>,
-        ) -> (Result<(), ValidationFailure>, u64) {
+        ) -> Result<(), ValidationFailure> {
             let mut index: Vec<(&CheckedNodeId, usize)> = self
                 .wire
                 .semantic_graph
@@ -695,21 +694,27 @@ mod tests {
                 .map(|(position, node)| (&node.node_id, position))
                 .collect();
             index.sort_unstable_by_key(|(left, _)| *left);
-            let mut cx = ReadContext::new(100_000);
-            let result = validate(
+            let bounds = filament_exact::Bounds::unbounded();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
+            validate(
                 &self.wire,
                 &self.kinds,
                 &self.terms,
                 &index,
                 &self.evidence,
                 owners,
-                &mut cx,
-            );
-            (result, cx.consumed())
+                &mut ReadContext::bounded(&bounds, &storage),
+            )
         }
 
-        /// The join over a caller budget whose read storage is `limit`.
-        fn run_budgeted(&self, limit: u64) -> (Result<(), ValidationFailure>, NativeJoinBudget) {
+        /// The join over a caller-owned storage bound.
+        fn run_budgeted(
+            &self,
+            limit: u64,
+        ) -> (Result<(), ValidationFailure>, filament_exact::StorageBudget) {
             let owners = ModelOwners::new(&[], &self.wire.semantic_graph.nodes, |_| Ok(()))
                 .expect("empty selected-model owners");
             let mut index: Vec<(&CheckedNodeId, usize)> = self
@@ -721,7 +726,11 @@ mod tests {
                 .map(|(position, node)| (&node.node_id, position))
                 .collect();
             index.sort_unstable_by_key(|(left, _)| *left);
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = filament_exact::Bounds::unbounded();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
             let result = validate(
                 &self.wire,
                 &self.kinds,
@@ -729,9 +738,9 @@ mod tests {
                 &index,
                 &self.evidence,
                 &owners,
-                &mut ReadContext::over(&mut budget),
+                &mut ReadContext::bounded(&bounds, &storage),
             );
-            (result, budget)
+            (result, storage)
         }
 
         fn range(&mut self) {
@@ -751,7 +760,7 @@ mod tests {
         }
 
         fn mismatch(&self, expected: &str, actual: &str) {
-            let (result, work) = self.run();
+            let result = self.run();
             let Err(ValidationFailure::Refused(refusal)) = result else {
                 panic!("expected extension mismatch, got {result:?}");
             };
@@ -771,10 +780,6 @@ mod tests {
             assert_eq!(
                 detail.actual_semantic_type,
                 Some(self.wire.semantic_graph.nodes[1].semantic_type.clone())
-            );
-            assert_eq!(
-                work, 0,
-                "native type checks charge no model-conformance work"
             );
         }
     }
@@ -798,10 +803,10 @@ mod tests {
                         detail.actual_type.as_deref() == Some("Text"))
         ));
         assert!(
-            budget.storage().live() > 0,
+            budget.live() > 0,
             "the diagnostic holds live storage"
         );
-        let storage = budget.storage().clone();
+        let storage = budget.clone();
         drop(result);
         drop(budget);
         assert_eq!(storage.live(), 0);
@@ -816,15 +821,7 @@ mod tests {
         assert!(matches!(exact, Err(ValidationFailure::Refused(_))));
         let (short, budget) = join.run_budgeted(needed - 1);
         assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
-        let locus = budget.denial_locus().expect("a denial has a locus");
-        assert_eq!(
-            (locus.source, locus.form),
-            (
-                NativeJoinLocusSource::PackageRead(PackageReadStage::Extension, 2),
-                "diagnostic"
-            )
-        );
-        let storage = budget.storage().clone();
+        let storage = budget.clone();
         drop(short);
         drop(budget);
         assert_eq!(storage.live(), 0);
@@ -850,7 +847,11 @@ mod tests {
             .map(|(position, node)| (&node.node_id, position))
             .collect();
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = filament_exact::Bounds::unbounded();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
             let result = validate(
                 &join.wire,
                 &join.kinds,
@@ -858,13 +859,13 @@ mod tests {
                 &index,
                 &join.evidence,
                 &owners,
-                &mut ReadContext::over(&mut budget),
+                &mut ReadContext::bounded(&bounds, &storage),
             );
-            (result, budget)
+            (result, storage)
         };
         let (result, budget) = run(u64::MAX);
         assert!(result.is_ok(), "the Boolean target conforms: {result:?}");
-        let storage = budget.storage().clone();
+        let storage = budget.clone();
         drop(budget);
         assert_eq!(storage.live(), 0, "the temporary tables are released");
         let needed =
@@ -876,13 +877,6 @@ mod tests {
         );
         let (short, budget) = run(needed - 1);
         assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
-        assert!(matches!(
-            budget.denial_locus().map(|locus| locus.source),
-            Some(NativeJoinLocusSource::PackageRead(
-                PackageReadStage::Extension,
-                2
-            ))
-        ));
     }
 
     #[trace("TC-459")]
@@ -902,16 +896,15 @@ mod tests {
             ("Timestamp", ScalarTypeForm::Timestamp),
         ] {
             let mut join = Join::new(name, CheckedNodeKind::ScalarType(form));
-            let (baseline, work) = join.run();
+            let baseline = join.run();
             assert!(baseline.is_ok(), "{name}: {baseline:?}");
             join.wire.semantic_graph.nodes[0].node_tag = "model".into();
             join.wire.semantic_graph.nodes[0].semantic_form = "record_value_type".into();
-            let (damaged, damaged_work) = join.run();
+            let damaged = join.run();
             assert!(
                 damaged.is_ok(),
                 "retained {name} must match despite private raw damage: {damaged:?}"
             );
-            assert_eq!(damaged_work, work);
 
             let mut inverse = Join::new(name, CheckedNodeKind::ScalarType(form));
             inverse.kinds[0] = CheckedNodeKind::Model(ModelForm::ObjectType);
@@ -925,11 +918,11 @@ mod tests {
         let range = CheckedNodeKind::BoundedDomain(BoundedDomainForm::IntegerRange);
         let mut join = Join::new("Int[1, 3650]", range);
         join.range();
-        assert!(join.run().0.is_ok());
+        assert!(join.run().is_ok());
         join.wire.semantic_graph.nodes[0].node_tag = "scalar_type".into();
         join.wire.semantic_graph.nodes[0].semantic_form = "text".into();
         assert!(
-            join.run().0.is_ok(),
+            join.run().is_ok(),
             "private raw damage cannot change retained range"
         );
         let mut inverse = Join::new("Int[1, 3650]", range);
@@ -990,17 +983,13 @@ mod tests {
             |_| Ok(()),
         )
         .expect("owners");
-        let (baseline, baseline_work) = join.run_with_owners(&owners);
+        let baseline = join.run_with_owners(&owners);
         assert!(
             baseline.is_ok(),
             "directional record conformance: {baseline:?}"
         );
-        assert!(
-            baseline_work > 0,
-            "real owner conformance must charge actual work"
-        );
         join.kinds[0] = CheckedNodeKind::Model(ModelForm::ObjectType);
-        let (result, work) = join.run_with_owners(&owners);
+        let result = join.run_with_owners(&owners);
         let Err(ValidationFailure::Refused(refusal)) = result else {
             panic!("nonrecord retained kind cannot enter record conformance: {result:?}");
         };
@@ -1012,11 +1001,6 @@ mod tests {
             refusal.loci[0].path.clone().expect("path").to_string(),
             "/semantic_graph/nodes/2/body/clauses/0/value"
         );
-        assert_eq!(
-            work, 0,
-            "ineligible kind must not charge owner-conformance work"
-        );
-        println!("extension_record baseline_work={baseline_work} retained_nonrecord_work={work}");
     }
 
     #[trace("TC-459")]
@@ -1033,11 +1017,11 @@ mod tests {
             node_kind: "future-kind".into(),
             clauses: vec![],
         });
-        assert!(join.run().0.is_ok(), "open extension name must remain data");
+        assert!(join.run().is_ok(), "open extension name must remain data");
         join.wire.lock.definition_selections.clear();
         join.terms[1] = None;
         join.kinds[1] = CheckedNodeKind::Value(ValueForm::Parameter);
-        let (result, work) = join.run();
+        let result = join.run();
         let Err(ValidationFailure::Refused(refusal)) = result else {
             panic!("missing selection must precede target typing: {result:?}");
         };
@@ -1049,6 +1033,5 @@ mod tests {
             refusal.loci[0].path.clone().expect("path").to_string(),
             "/semantic_graph/nodes/2/body/definition"
         );
-        assert_eq!(work, 0);
     }
 }

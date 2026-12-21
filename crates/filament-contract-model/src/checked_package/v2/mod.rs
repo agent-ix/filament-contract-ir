@@ -19,8 +19,9 @@ pub use checked_json::{CheckedJson, CheckedJsonError};
 pub(in crate::checked_package) use document_de::{DecodeContext, exact_vec};
 mod model_operations;
 pub use model_operations::{
-    CheckedModelOperation, CheckedModelOperations, CheckedOperationParameter,
-    CheckedOperationReadError, CheckedOperationReadErrorCode,
+    CheckedModelOperation, CheckedModelOperations, CheckedModelOperationsBounded,
+    CheckedOperationParameter, CheckedOperationReadBoundedError, CheckedOperationReadError,
+    CheckedOperationReadErrorCode,
 };
 mod checked_term_data;
 mod clause_populations;
@@ -201,7 +202,9 @@ pub use contract_package::{
     ContractSemanticGraphV1, ContractSourceHandoffError, ContractSourceKeyV1, ContractSourceMapV1,
     ContractSourceV1, ContractUnsupportedSourceKindError,
 };
-pub use dispatch_projection::{CheckedDispatchReadError, CheckedDispatchView};
+pub use dispatch_projection::{
+    CheckedDispatchBoundedReadError, CheckedDispatchReadError, CheckedDispatchView,
+};
 pub use equality_projection::{
     AdmittedEqualityBoundedReadError, AdmittedEqualityReadError, AdmittedEqualityReadErrorCode,
     EqualityDimensionRole, EqualityFactWitness, EqualityOperandTypeRole, EqualityUnitRole,

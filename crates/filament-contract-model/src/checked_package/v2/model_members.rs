@@ -3783,7 +3783,12 @@ impl<'m> ModelOwners<'m> {
         nodes: &[CheckedSemanticNodeV2<Body>],
         mut charge: impl FnMut(usize) -> Result<(), ValidationFailure>,
     ) -> Result<Self, ValidationFailure> {
-        let mut cx = ReadContext::new(u64::MAX);
+        let bounds = filament_exact::Bounds::unbounded();
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
+        let mut cx = ReadContext::bounded(&bounds, &storage);
         let mut budget = Budget::node(&mut cx, 0);
         Self::build(models, nodes, &mut budget, |_, root| charge(root))
     }
@@ -4012,7 +4017,12 @@ impl<'m> ModelOwners<'m> {
     /// after the documents it borrows are gone. Nothing is charged to a
     /// read-storage budget.
     pub(super) fn index(&self) -> DeclarationIndex {
-        let mut cx = ReadContext::new(u64::MAX);
+        let bounds = filament_exact::Bounds::unbounded();
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
+        let mut cx = ReadContext::bounded(&bounds, &storage);
         let mut budget = Budget::node(&mut cx, 0);
         self.index_charged(&mut budget)
             .unwrap_or_else(|_| unreachable!("an unmetered budget admits every request"))
@@ -4887,7 +4897,12 @@ fn semantic_ir_value_type_charged(
 
 #[cfg(test)]
 fn semantic_ir_value_type(value: View<'_>, unit_refs: &UnitRefs) -> Option<ValueBounds> {
-    let mut cx = ReadContext::new(u64::MAX);
+    let bounds = filament_exact::Bounds::unbounded();
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
+    let mut cx = ReadContext::bounded(&bounds, &storage);
     let mut budget = Budget::node(&mut cx, 0);
     semantic_ir_value_type_charged(value, unit_refs, &mut budget).expect("unmetered fixture")
 }
@@ -8243,7 +8258,12 @@ mod structural_member_type_tests {
         };
         let read = |document: &serde_json::Value| {
             let bytes = serde_json::to_vec(document).expect("selected document");
-            let mut cx = ReadContext::new(u64::MAX);
+            let bounds = filament_exact::Bounds::unbounded();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             let mut budget = Budget::new(&mut cx, 0, u64::MAX);
             admit_document("test/orders", Some(&bytes), &mut budget)
         };

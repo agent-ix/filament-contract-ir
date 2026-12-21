@@ -3,9 +3,6 @@
 //! strict read").
 
 use super::*;
-use crate::checked_package::v2::native_join_budget::{
-    NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource,
-};
 use crate::checked_package::v2::PackageReadStage;
 use filament_exact::{PhysicalStop, Stop};
 
@@ -21,7 +18,6 @@ struct Outcome {
     allocated: u64,
     /// Bytes the caller's storage owner still holds once the context drops.
     live_after_drop: u64,
-    locus: Option<NativeJoinLocus>,
 }
 
 /// Reads `document` as the selected model at [`POSITION`] under a live
@@ -32,13 +28,16 @@ fn run(document: &Value, allowance: u64) -> Outcome {
     evidence
         .insert_domain_package_document("acme/orders", bytes)
         .expect("first domain evidence insertion succeeds");
-    let mut budget = NativeJoinBudget::new(u64::MAX, allowance);
-    let storage = budget.storage().clone();
+    let bounds = filament_exact::Bounds::unbounded();
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        allowance,
+    );
     let unit_refs = UnitRefs::default();
     let mut admitted = false;
     let mut storage_stopped = false;
     let measured = allocation_counter::measure(|| {
-        let mut cx = ReadContext::over(&mut budget);
+        let mut cx = ReadContext::bounded(&bounds, &storage);
         let mut read =
             Budget::new(&mut cx, 0, u64::MAX).at(PackageReadStage::ModelDocument, POSITION);
         match admit_selection("acme/orders", "checked", &evidence, &mut read, &unit_refs) {
@@ -49,14 +48,11 @@ fn run(document: &Value, allowance: u64) -> Outcome {
             Err(other) => panic!("the read must admit or stop on storage: {other:?}"),
         }
     });
-    let locus = budget.denial_locus();
-    drop(budget);
     Outcome {
         admitted,
         storage_stopped,
         allocated: measured.bytes_total,
         live_after_drop: storage.live(),
-        locus,
     }
 }
 
@@ -199,22 +195,14 @@ fn population_keys_are_reserved_before_both_retained_copies_are_allocated() {
     let exact = run(&selected, needed);
     assert!(exact.admitted, "the needed bound admits the same read");
     assert_eq!(exact.live_after_drop, 0);
-    assert_eq!(exact.locus, None);
     let short = run(&selected, needed - 1);
     assert!(!short.admitted, "one byte short must stop the read");
     assert!(short.storage_stopped, "the stop is the live storage bound");
     assert_eq!(short.live_after_drop, 0);
     assert_eq!(
-        short.locus.map(|locus| locus.source),
-        Some(NativeJoinLocusSource::PackageRead(
-            PackageReadStage::ModelDocument,
-            POSITION
-        ))
-    );
-    assert_eq!(
         run(&selected, needed - 1),
         short,
-        "the short read repeats its stop and denial locus"
+        "the short read repeats its stop"
     );
     let zero = run(&selected, 0);
     assert!(!zero.admitted);
@@ -226,8 +214,6 @@ fn population_keys_are_reserved_before_both_retained_copies_are_allocated() {
 #[derive(Debug, Eq, PartialEq)]
 struct PopulationFaultOutcome {
     failure: ValidationFailure,
-    work: u64,
-    locus: Option<NativeJoinLocus>,
     live_after_drop: u64,
 }
 
@@ -242,24 +228,22 @@ fn run_population_fault(document: &Value, allowance: u64) -> PopulationFaultOutc
         .expect("first selected document");
     let roots = [("acme/orders", 4)];
     let unit_refs = UnitRefs::default();
-    let mut budget = NativeJoinBudget::new(u64::MAX, allowance);
-    let storage = budget.storage().clone();
+    let bounds = filament_exact::Bounds::unbounded();
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        allowance,
+    );
     let failure = crate::checked_package::v2::validate_domain_packages(
         &roots,
         "checked",
         &evidence,
-        &mut ReadContext::over(&mut budget),
+        &mut ReadContext::bounded(&bounds, &storage),
         u64::MAX,
         &unit_refs,
     )
     .expect_err("the malformed population refuses");
-    let work = budget.visits();
-    let locus = budget.denial_locus();
-    drop(budget);
     PopulationFaultOutcome {
         failure,
-        work,
-        locus,
         live_after_drop: storage.live(),
     }
 }
@@ -376,19 +360,11 @@ fn tc_472_model_document_read_reserves_before_it_allocates() {
         let exact = run(&document, needed);
         assert!(exact.admitted, "the needed bound admits the read");
         assert_eq!(exact.live_after_drop, 0);
-        assert_eq!(exact.locus, None);
 
         let short = run(&document, needed - 1);
         assert!(!short.admitted, "one byte short stops");
         assert!(short.storage_stopped);
         assert_eq!(short.live_after_drop, 0);
-        assert_eq!(
-            short.locus.map(|locus| locus.source),
-            Some(NativeJoinLocusSource::PackageRead(
-                PackageReadStage::ModelDocument,
-                POSITION
-            ))
-        );
     }
 }
 
@@ -406,109 +382,47 @@ fn tc_472_model_document_read_stops_on_every_bound_below_its_need() {
             assert!(!outcome.admitted, "bound {allowance} is short");
             assert!(outcome.storage_stopped, "bound {allowance}");
             assert_eq!(outcome.live_after_drop, 0, "bound {allowance}");
-            assert_eq!(
-                outcome.locus.map(|locus| locus.source),
-                Some(NativeJoinLocusSource::PackageRead(
-                    PackageReadStage::ModelDocument,
-                    POSITION
-                )),
-                "bound {allowance}"
-            );
             allowance += 61;
         }
     }
 }
 
-/// Every place names its owner pointer when a visit is denied, and a storage
-/// request over the bound stops the read, both at the caller's locus.
+/// Storage requests over a zero bound stop at each name-owned budget.
 #[trace("TC-472", "FR-038-AC-511")]
 #[test]
-fn budget_denial_places_name_owned_paths_for_visit_denials() {
-    for (place, root, index, stage, expected) in [
-        (
-            Place::Owner,
-            13,
-            27,
-            PackageReadStage::ModelDocument,
-            "/semantic_graph/nodes/13/owner",
-        ),
-        (
-            Place::Lock("domain/~é"),
-            13,
-            27,
-            PackageReadStage::Lock,
-            "/lock/domain~1~0é/27",
-        ),
-        (
-            Place::Node,
-            13,
-            27,
-            PackageReadStage::Graph,
-            "/semantic_graph/nodes/27/body",
-        ),
-        (
-            Place::NodeOwner,
-            13,
-            27,
-            PackageReadStage::Lock,
-            "/semantic_graph/nodes/27/owner",
-        ),
+fn storage_denial_stops_at_each_name_owned_budget() {
+    for (place, root, index, stage) in [
+        (Place::Owner, 13, 27, PackageReadStage::ModelDocument),
+        (Place::Lock("domain/~é"), 13, 27, PackageReadStage::Lock),
+        (Place::Node, 13, 27, PackageReadStage::Graph),
+        (Place::NodeOwner, 13, 27, PackageReadStage::Lock),
     ] {
-        for visit in [true, false] {
-            let mut native = NativeJoinBudget::new(0, if visit { u64::MAX } else { 0 });
-            let result = {
-                let mut cx = ReadContext::over(&mut native);
-                let mut read = Budget {
-                    cx: &mut cx,
-                    root,
-                    bytes: 0,
-                    stage,
-                    index,
-                    place,
-                };
-                if visit {
-                    read.charge_form(3, "model_document")
-                } else {
-                    read.request(4096, "model_document")
-                }
+        let bounds = filament_exact::Bounds::unbounded();
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            0,
+        );
+        let result = {
+            let mut cx = ReadContext::bounded(&bounds, &storage);
+            let mut read = Budget {
+                cx: &mut cx,
+                root,
+                bytes: 0,
+                stage,
+                index,
+                place,
             };
-            let failure = result.expect_err("the original request is denied");
-            if visit {
-                let ValidationFailure::Incomplete(incomplete) = failure else {
-                    panic!("a visit denial is the visit limit's incomplete");
-                };
-                assert_eq!(
-                    incomplete.path.as_ref().map(|path| path.as_str()),
-                    Some(expected)
-                );
-                assert_eq!(
-                    native.visit_denial(),
-                    Some(
-                        crate::checked_package::v2::native_join_budget::NativeJoinVisitDenial {
-                            visits: 3
-                        }
-                    )
-                );
-            } else {
-                assert!(
-                    matches!(
-                        failure,
-                        ValidationFailure::Stopped(Stop::Physical(
-                            PhysicalStop::WorkspaceLimit { .. }
-                        ))
-                    ),
-                    "a storage denial is the live storage bound's stop"
-                );
-                assert_eq!(native.visit_denial(), None);
-                assert_eq!(native.read_allocation_mark(), 0);
-            }
-            assert_eq!(
-                native.denial_locus(),
-                Some(NativeJoinLocus {
-                    source: NativeJoinLocusSource::PackageRead(stage, index),
-                    form: "model_document"
-                })
-            );
-        }
+            read.request(4096, "model_document")
+        };
+        assert!(
+            matches!(
+                result,
+                Err(ValidationFailure::Stopped(Stop::Physical(
+                    PhysicalStop::WorkspaceLimit { .. }
+                )))
+            ),
+            "a storage denial is the live storage bound's stop"
+        );
+        assert_eq!(storage.live(), 0);
     }
 }

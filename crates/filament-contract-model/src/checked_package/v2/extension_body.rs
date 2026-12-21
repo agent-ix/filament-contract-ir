@@ -105,7 +105,7 @@ mod storage_tests {
     use super::*;
     use crate::checked_package::common::storage_probe::is_storage_failure;
     use crate::checked_package::shared::JsonPointer;
-    use crate::checked_package::v2::{CheckedJson, NativeJoinBudget, PackageReadStage, TermNode};
+    use crate::checked_package::v2::{CheckedJson, PackageReadStage, ReadContext, TermNode};
     use ix_trace_rs::trace;
     #[test]
     #[trace("TC-472", "FR-038-AC-511")]
@@ -118,14 +118,19 @@ mod storage_tests {
             .index(4)
             .key("body");
         let run = |body: &CheckedJson, limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = filament_exact::Bounds::unbounded();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             let mut result = None;
             let allocated = allocation_counter::measure(|| {
                 result = Some(read_body(
                     TermNode::of(body),
                     at.into(),
                     Ids {
-                        sink: &mut budget,
+                        sink: &mut cx,
                         site: super::super::read_charge::Site::new(
                             PackageReadStage::WireChecks,
                             4,
@@ -135,12 +140,12 @@ mod storage_tests {
                     },
                 ));
             });
-            (result.expect("read"), budget, allocated.bytes_total)
+            (result.expect("read"), storage, allocated.bytes_total)
         };
         let (result, budget, allocated) = run(&healthy, 0);
         assert!(result.is_ok());
         assert_eq!(allocated, 0);
-        assert_eq!(budget.storage().live(), 0);
+        assert_eq!(budget.live(), 0);
         let (result, budget, _) = run(&malformed, u64::MAX);
         let Err(ValidationFailure::Refused(refusal)) = result else {
             panic!("closed shape refuses");
@@ -151,15 +156,15 @@ mod storage_tests {
             Some("/semantic_graph/nodes/4/body")
         );
         // The refusal holds its reserved diagnostic until it is dropped.
-        let held = budget.storage().live();
+        let held = budget.live();
         assert!(held > 0);
-        let storage = budget.storage().clone();
+        let storage = budget.clone();
         drop(refusal);
         drop(budget);
         assert_eq!(storage.live(), 0);
         let (result, budget, _) = run(&malformed, held);
         assert!(matches!(result, Err(ValidationFailure::Refused(_))));
-        assert_eq!(budget.storage().live(), held);
+        assert_eq!(budget.live(), held);
         drop(result);
         let (result, budget, allocated) = run(&malformed, held - 1);
         assert!(
@@ -168,6 +173,6 @@ mod storage_tests {
             result.as_ref().err()
         );
         assert_eq!(allocated, 0);
-        assert_eq!(budget.storage().live(), 0);
+        assert_eq!(budget.live(), 0);
     }
 }
