@@ -2568,8 +2568,37 @@ fn remove_imported_names(value: &mut Value) {
 
 fn imported_clause_package(positions: &[u64]) -> StatePackage {
     let mut package = with_postcondition(StatePackage::new(), None);
+    // These local claims range over an empty modeled population, so their
+    // fixture-authored population evidence is present with empty payloads.
+    // Imported-position replacements are excluded from population checks.
+    let local_clause_ids: Vec<_> = nodes(&package.value)
+        .iter()
+        .filter(|node| node["semantic_form"] == "state_clause")
+        .map(|node| node["node_id"].clone())
+        .collect();
+    for declaration in local_clause_ids {
+        let row = json!({"clause": declaration,
+            "occurrence":{"role":"claim", "ordinal":0}});
+        package.value["checked_term_data"]["clause_population_bounds"]
+            .as_array_mut()
+            .expect("clause population bounds")
+            .push({
+                let mut bounds = row.clone();
+                bounds["bounds"] = json!([]);
+                bounds
+            });
+        package.value["checked_term_data"]["clause_population_domains"]
+            .as_array_mut()
+            .expect("clause population domains")
+            .push({
+                let mut domains = row;
+                domains["domains"] = json!([]);
+                domains
+            });
+    }
     let pre = package.clause("precondition");
     let original = package.value["semantic_graph"]["nodes"][pre].clone();
+    let original_id = original["node_id"].clone();
     package.value["semantic_graph"]["nodes"]
         .as_array_mut()
         .expect("nodes")
@@ -2582,6 +2611,15 @@ fn imported_clause_package(positions: &[u64]) -> StatePackage {
             .as_array_mut()
             .expect("nodes")
             .push(clause);
+    }
+    // Imported-position clauses do not participate in clause population
+    // checks. Remove only evidence owned by the deleted precondition; retain
+    // population rows for every clause that remains in the fixture.
+    for field in ["clause_population_bounds", "clause_population_domains"] {
+        package.value["checked_term_data"][field]
+            .as_array_mut()
+            .expect("clause population rows")
+            .retain(|row| row["clause"] != original_id);
     }
     let post = package.clause("postcondition");
     package.value["semantic_graph"]["nodes"][post]["body"]["operation"]["member"]
@@ -6487,11 +6525,14 @@ fn bound_step_relation_package() -> Value {
     let body = json!({
         "term": "abstraction_relation",
         "objects": [{"type": object, "rust_type": ["domain", "Account"],
-            "fields": [{"name": "balance", "rust_field": "balance"}]}],
+            "fields": [{"name": "balance", "rust_field": "balance",
+                "view": {"type": node_id("model-scalar:integer"), "members": []}}]}],
         "populations": [],
         "frames": [{"context": object, "operation": "deposit",
             "function": ["domain", "deposit"], "receiver": "self",
-            "parameters": [{"name": "i", "rust_parameter": "i"}]}],
+            "parameters": [{"name": "i", "rust_parameter": "i",
+                "view": {"type": node_id("model-scalar:integer"), "members": []}}],
+            "result_view": null}],
     });
     let key = sha256_hex(&canonical(&json!({
         "version": "filament.abstraction-relation-node/v1", "body": body,
@@ -6516,8 +6557,8 @@ fn bound_step_relation_package() -> Value {
     })
 }
 
-/// Trace: FR-351-AC-2, FR-351-AC-4
-#[trace("FR-351-AC-2", "FR-351-AC-4")]
+/// Trace: FR-351-AC-2, FR-351-AC-4, FR-346-AC-10
+#[trace("FR-351-AC-2", "FR-351-AC-4", "FR-346-AC-10")]
 #[test]
 fn step_relation_bound_implementation_requests_code_claim_and_checks_frame() {
     let package = bound_step_relation_package();
