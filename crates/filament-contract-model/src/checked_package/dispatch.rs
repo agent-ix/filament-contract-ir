@@ -308,6 +308,37 @@ pub fn read_checked_package_with_budget(
     }
 }
 
+/// Reads a strict checked package under the caller's value, cancellation, and
+/// live storage bounds. Validation refusals and bounded execution stops remain
+/// separate variants in [`CheckedPackageDispatchResult`].
+#[implements("FR-038-AC-495")]
+pub fn read_checked_package_bounded(
+    bytes: &[u8],
+    limits: CheckedPackageReadLimits,
+    evidence: &CheckedPackageEvidence,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> CheckedPackageDispatchResult {
+    let mut budget = NativeJoinBudget::unlimited().with_execution(bounds, storage);
+    match read_checked_package_with_budget(bytes, limits, evidence, &mut budget) {
+        CheckedPackageBudgetedDispatchResult::AdmittedV2(package) => {
+            CheckedPackageDispatchResult::AdmittedV2(package)
+        }
+        CheckedPackageBudgetedDispatchResult::Refused(refusal) => {
+            CheckedPackageDispatchResult::Refused(refusal)
+        }
+        CheckedPackageBudgetedDispatchResult::Incomplete(incomplete) => {
+            CheckedPackageDispatchResult::Incomplete(incomplete)
+        }
+        CheckedPackageBudgetedDispatchResult::CatalogUnavailable(error) => {
+            CheckedPackageDispatchResult::CatalogUnavailable(error)
+        }
+        CheckedPackageBudgetedDispatchResult::Stopped(stop) => {
+            CheckedPackageDispatchResult::Stopped(stop)
+        }
+    }
+}
+
 #[cfg(test)]
 mod catalog_selection_tests {
     use super::*;
@@ -326,5 +357,50 @@ mod catalog_selection_tests {
         assert!(catalog_selection_cause(&definition, false, &catalog).is_none());
         assert!(!catalog.is_profile(&definition));
         assert!(!catalog.is_extension(&definition));
+    }
+}
+
+#[cfg(test)]
+mod bounded_reader_tests {
+    use super::*;
+    use filament_exact::{Bounds, Cancel, CancelCause, StorageBudget, StorageClass, ValueLimits};
+    use ix_trace_rs::trace;
+
+    fn bounds(cancel: Cancel) -> Bounds {
+        Bounds::new(
+            ValueLimits {
+                integer_bits: 1024,
+                decimal_digits: 1024,
+                scale_expansion: 1024,
+                text_input_bytes: 1024,
+                text_scalars: 1024,
+                normalized_scalars: 1024,
+                unit_edges: 1024,
+                value_occurrences: 1024,
+            },
+            cancel,
+        )
+    }
+
+    #[test]
+    #[trace("FR-038-AC-495")]
+    fn bounded_reader_keeps_validation_refusal_distinct_from_stop() {
+        let evidence = CheckedPackageEvidence::new();
+        let limits = CheckedPackageReadLimits::bounded();
+        let bytes = b"{}";
+        let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+        let uncancelled = bounds(Cancel::new());
+        let refused =
+            read_checked_package_bounded(bytes, limits, &evidence, &uncancelled, &storage);
+        assert!(matches!(refused, CheckedPackageDispatchResult::Refused(_)));
+
+        let cancel = Cancel::new();
+        cancel.cancel(CancelCause::Requested);
+        let stopped =
+            read_checked_package_bounded(bytes, limits, &evidence, &bounds(cancel), &storage);
+        assert!(matches!(
+            stopped,
+            CheckedPackageDispatchResult::Stopped(Stop::Cancelled { .. })
+        ));
     }
 }

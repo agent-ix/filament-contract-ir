@@ -18,6 +18,8 @@ use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
     CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code,
 };
+use filament_exact::{Bounds, Stop, StorageBudget};
+use ix_trace_rs::implements;
 use std::sync::Arc;
 
 mod authority;
@@ -258,6 +260,17 @@ pub struct CheckedMonitorClockReadError {
     pub stop: Option<filament_exact::Stop>,
 }
 
+/// Failure from the caller-bounded selected monitor clock read.
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+pub enum CheckedMonitorClockBoundedReadError {
+    /// The admitted package did not contain the requested selected clock.
+    #[error(transparent)]
+    Refused(#[from] CheckedMonitorClockReadError),
+    /// Bounded execution stopped before the read could decide.
+    #[error("selected monitor clock read stopped: {0:?}")]
+    Stopped(Stop),
+}
+
 struct ClockBudget<'a> {
     occurrence: &'a CheckedOccurrence,
     budget: &'a mut NativeJoinBudget,
@@ -474,6 +487,22 @@ impl<'a> CheckedMonitorPlanRef<'a> {
             claim_name: &name.name,
         })
     }
+
+    /// Join one claim occurrence to its admitted clock under caller-owned
+    /// bounds and storage. A validation refusal and an execution stop remain
+    /// separate outcomes.
+    #[implements("FR-038-AC-484")]
+    pub fn clock_for_claim_bounded(
+        &self,
+        clause: &CheckedNodeId,
+        occurrence: &CheckedOccurrence,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<CheckedMonitorClockRead<'a>, CheckedMonitorClockBoundedReadError> {
+        let mut native = NativeJoinBudget::new(u64::MAX, u64::MAX).with_execution(bounds, storage);
+        self.clock_for_claim(clause, occurrence, &mut native)
+            .map_err(bounded_clock_error)
+    }
     /// The monitor State record type.
     pub fn state(&self) -> &'a CheckedNodeId {
         self.id(1)
@@ -547,6 +576,64 @@ impl<'a> CheckedMonitorPlanRef<'a> {
                 package: self.package,
                 buffer,
             })
+    }
+}
+
+fn bounded_clock_error(error: CheckedMonitorClockReadError) -> CheckedMonitorClockBoundedReadError {
+    match error.stop {
+        Some(stop) => CheckedMonitorClockBoundedReadError::Stopped(stop),
+        None => CheckedMonitorClockBoundedReadError::Refused(error),
+    }
+}
+
+#[cfg(test)]
+mod bounded_clock_tests {
+    use super::*;
+    use filament_exact::{CancelCause, Stop};
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-358-AC-4", "FR-358-AC-18")]
+    fn bounded_clock_stop_is_distinct_from_validation_refusal() {
+        let bounds = super::super::native_join_budget::JoinExecution::for_reader(
+            super::super::CheckedPackageReadLimits::bounded(),
+        )
+        .bounds;
+        bounds.cancel().cancel(CancelCause::Requested);
+        let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let mut native =
+            NativeJoinBudget::new(u64::MAX, u64::MAX).with_execution(&bounds, &storage);
+        let occurrence = CheckedOccurrence {
+            role: CheckedOccurrenceRole::Claim,
+            ordinal: 0,
+        };
+        let mut clock = ClockBudget {
+            occurrence: &occurrence,
+            budget: &mut native,
+        };
+        let stopped =
+            bounded_clock_error(clock.charge().expect_err("cancelled before first visit"));
+        assert!(matches!(
+            stopped,
+            CheckedMonitorClockBoundedReadError::Stopped(Stop::Cancelled {
+                cause: CancelCause::Requested
+            })
+        ));
+
+        let refused = bounded_clock_error(CheckedMonitorClockReadError {
+            code: CheckedMonitorClockReadErrorCode::WrongRole,
+            at: None,
+            occurrence: None,
+            stop: None,
+        });
+        assert!(matches!(
+            refused,
+            CheckedMonitorClockBoundedReadError::Refused(CheckedMonitorClockReadError {
+                code: CheckedMonitorClockReadErrorCode::WrongRole,
+                stop: None,
+                ..
+            })
+        ));
     }
 }
 impl<'a> CheckedMonitorEntryRef<'a> {
