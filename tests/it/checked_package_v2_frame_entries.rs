@@ -29,7 +29,7 @@ use filament_contract_model::{
     CompleteLoweringProfileV2, CompleteLoweringRecordV2, ExecutionPoint, ExecutionPointName,
     ModelForm, SelectedOperationIdentity, SelectedOperationMemberErrorCode,
     SelectedOperationMemberRow, SelectedOperationMembers, StateClauseKind,
-    encode_checked_package_v2, encode_checked_package_v2_with_requirement_items,
+    encode_checked_package_v2_with_requirement_items,
 };
 use ix_trace_rs::trace;
 use serde_json::{Value, json};
@@ -1492,6 +1492,7 @@ fn with_postcondition(mut package: StatePackage, point: Option<Value>) -> StateP
     let post = package.clause("postcondition");
     let post_id = nodes(&package.value)[post]["node_id"].clone();
     add_empty_clause_population_bounds(&mut package.value, &post_id);
+    add_clause_operation_contract_record(&mut package.value, post);
     package
 }
 
@@ -2660,7 +2661,14 @@ fn tc_056_operation_anchors_admit_their_three_bindings_and_joins() {
             .expect("nodes")
             .push(second);
         settle(&mut package.value);
-        let second = nodes(&package.value).len() - 1;
+        add_local_state_operation_contract_records(&mut package.value);
+        let second = nodes(&package.value)
+            .iter()
+            .position(|node| {
+                node["semantic_form"] == "operation_anchor"
+                    && node["node_id"] == node_id(&"z6".repeat(32))
+            })
+            .expect("second operation anchor after evidence settle");
         let second_key = digest(&package.value, second);
         if case == "a shared frame" {
             admits(&package.value);
@@ -4586,6 +4594,7 @@ fn tc_056_selected_record_frame_fields_resolve_their_own_names() {
         .expect("record entry");
     entries[index]["name"] = json!("ghost");
     settle(&mut ghost);
+    refresh_relation_operation_contract_records(&mut ghost);
     match read_record_package(&ghost, &document, CheckedPackageReadLimits::bounded().work) {
         CheckedPackageV2ReadResult::Refused(refusal) => assert_eq!(
             (
@@ -4605,6 +4614,7 @@ fn tc_056_selected_record_frame_fields_resolve_their_own_names() {
     operation_name["semantic_graph"]["nodes"][frame]["body"]["modifies"][index]["name"] =
         json!("scaled");
     settle(&mut operation_name);
+    refresh_relation_operation_contract_records(&mut operation_name);
     match read_record_package(
         &operation_name,
         &document,
@@ -5192,9 +5202,10 @@ fn tc_056_scoped_deletes_check_resolved_operation_after_frame_step() {
     select_other_protocol_owner(&mut state.value);
     settle(&mut state.value);
     let frame = position(&state.value, "state", "frame");
-    let package = state.edit(frame, |node| {
+    let mut package = state.edit(frame, |node| {
         node["body"]["deletes_scoped"] = json!([{"kind": "parameter", "name": "missing"}]);
     });
+    add_local_state_operation_contract_records(&mut package.value);
     admits(&package.value);
 }
 
@@ -6102,6 +6113,14 @@ fn tc_462_multiple_claims_of_one_node_share_the_admitted_point() {
         .expect("source map")
         .push(second_source);
     add_clause_operation_contract_record_for_occurrence(&mut source.value, position, 1);
+    for clause_kind in ["precondition", "postcondition"] {
+        if let Some(position) = nodes(&source.value).iter().position(|node| {
+            node["semantic_form"] == "state_clause"
+                && node["body"]["operation"]["member"]["clause"] == clause_kind
+        }) {
+            add_clause_operation_contract_record(&mut source.value, position);
+        }
+    }
     let position = source.clause("invariant");
     let claim_id = source.value["semantic_graph"]["nodes"][position]["node_id"].clone();
     let claim_source = source.value["source_map"]
@@ -8114,7 +8133,7 @@ fn step_relation_declaration_order_preserves_supplied_order_over_one_root_and_ro
         .map(|(alias, _)| alias.to_string())
         .collect::<Vec<_>>();
     assert_eq!(first_use, ["V", "W"], "first-use subjects are unchanged");
-    let bytes = encode_checked_package_v2(
+    let bytes = encode_checked_package_v2_with_requirement_items(
         admitted.name(),
         admitted.lock(),
         &admitted.graph().to_owned_wire(),
@@ -8131,6 +8150,7 @@ fn step_relation_declaration_order_preserves_supplied_order_over_one_root_and_ro
             temporal_bindings: admitted.temporal_bindings(),
             schedulability_claims: None,
         },
+        Some(admitted.requirement_items()),
         admitted.capability_report(),
         admitted.diagnostics(),
         Limits::new(u64::MAX),
