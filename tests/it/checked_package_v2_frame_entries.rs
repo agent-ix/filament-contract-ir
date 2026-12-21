@@ -4726,10 +4726,10 @@ impl ModelPackage {
             &[self_key(), MODEL_RESULT_PARAMETER, MODEL_INTEGER_PARAMETER],
             anchor_key(),
         ));
-        let nodes = value["semantic_graph"]["nodes"]
+        let graph_nodes = value["semantic_graph"]["nodes"]
             .as_array_mut()
             .expect("nodes");
-        for node in nodes.iter_mut() {
+        for node in graph_nodes.iter_mut() {
             let key = node["node_id"]["path"][0].as_str().expect("key").to_owned();
             if key == reference_key(object_key()) {
                 node["dependencies"] = json!([node_id(&order)]);
@@ -4756,7 +4756,7 @@ impl ModelPackage {
                 );
             }
         }
-        nodes.extend(added);
+        graph_nodes.extend(added);
         // The `Reference` node now names the selected object type, so its
         // derived key changes with its body.
         rename_node(
