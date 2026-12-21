@@ -455,6 +455,7 @@ pub(super) fn validate<Body: super::model_members::EmptyAggregateBody>(
     owners: &ModelOwners<'_>,
     dependencies: &SuppliedDependencies<'_>,
     sources: &CompositionSources<'_, '_>,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let graph = StepGraph {
@@ -469,7 +470,7 @@ pub(super) fn validate<Body: super::model_members::EmptyAggregateBody>(
     )) {
         cx.at_node(position, "correspondence");
         let site = Site { node, position };
-        check_guarantee(&site, &graph, terms, cx)?;
+        check_guarantee(&site, &graph, terms, body_table, cx)?;
     }
     // FR-322's generic source-map checks precede every composition
     // coordinate check; the first node to reach one runs them, once.
@@ -486,6 +487,7 @@ pub(super) fn validate<Body: super::model_members::EmptyAggregateBody>(
             dependencies,
             sources,
             &mut generic_checked,
+            body_table,
             cx,
         )?;
     }
@@ -509,9 +511,11 @@ fn check_identity<Body: super::model_members::EmptyAggregateBody>(
 
 fn root_application<Body: super::model_members::EmptyAggregateBody>(
     site: &Site<'_, Body>,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Option<ValidationFailure> {
-    (cx.body(site.position)
+    (body_table
+        .body(site.position)
         .is_some_and(|(body, _)| body.kind() == Some(BodyTerm::Application)))
     .then(|| {
         refuse(
@@ -536,12 +540,13 @@ fn check_guarantee<Body: super::model_members::EmptyAggregateBody>(
     site: &Site<'_, Body>,
     graph: &StepGraph<'_, '_, Body>,
     terms: &[Option<CheckedTerm>],
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    if let Some(failure) = root_application(site, cx) {
+    if let Some(failure) = root_application(site, body_table, cx) {
         return Err(failure);
     }
-    let (document, row) = cx
+    let (document, row) = body_table
         .body(site.position)
         .ok_or_else(|| site.invalid(site.body_at(), cx))?;
     let result = {
@@ -754,12 +759,13 @@ fn check_composition<'e, Body: super::model_members::EmptyAggregateBody>(
     dependencies: &SuppliedDependencies<'e>,
     sources: &CompositionSources<'_, '_>,
     generic_checked: &mut bool,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    if let Some(failure) = root_application(site, cx) {
+    if let Some(failure) = root_application(site, body_table, cx) {
         return Err(failure);
     }
-    let (document, row) = cx
+    let (document, row) = body_table
         .body(site.position)
         .ok_or_else(|| site.invalid(site.body_at(), cx))?;
     let result = {

@@ -367,9 +367,10 @@ fn is_operation_wire(operation: TermNode<'_>) -> bool {
 /// carry exactly one such law.
 pub(super) fn profile_law(
     position: usize,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<Option<super::CheckedArtifactRef>, ValidationFailure> {
-    let Some((body, _)) = cx.body(position) else {
+    let Some((body, _)) = body_table.body(position) else {
         return Ok(None);
     };
     let Some(operation) = body.get("operation").filter(|op| is_operation_wire(*op)) else {
@@ -429,9 +430,10 @@ fn clock_configured(profile: TemporalProfile) -> Option<TemporalProfile> {
 fn configured_profile(
     position: usize,
     model_subject: bool,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<Option<TemporalProfile>, ValidationFailure> {
-    Ok(profile_law(position, cx)?
+    Ok(profile_law(position, body_table, cx)?
         .and_then(|law| TemporalProfile::from_wire(&law.identity))
         .and_then(|profile| {
             if profile == TemporalProfile::Timed {
@@ -560,11 +562,11 @@ fn finite_profile(
 /// text or a binding of one, borrowed from the retained document.
 #[ix_trace_rs::string_edge]
 pub(super) fn clock_name<'b>(
-    cx: &ReadContext<'b>,
+    body_table: &super::graph_storage::BodyTable<'b>,
     position: usize,
     argument: usize,
 ) -> Option<&'b str> {
-    let (body, _) = cx.body(position)?;
+    let (body, _) = body_table.body(position)?;
     let term = body.get("arguments")?.items()?.nth(argument)?;
     let term = if term.get("term")?.as_str()? == "binding" {
         term.get("value")?
@@ -719,6 +721,7 @@ pub(super) fn validate<B>(
     index: &GraphIndex<'_>,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
     lock: &CheckedPackageLockV2,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let rows = rows.unwrap_or_default();
@@ -808,7 +811,7 @@ pub(super) fn validate<B>(
             return Err(invalid(cx, at().key("declaration"), &row.declaration));
         }
         if kinds[position] == CheckedNodeKind::Temporal(TemporalForm::TemporalClause)
-            && profile_law(position, cx)?
+            && profile_law(position, body_table, cx)?
                 .as_ref()
                 .and_then(|law| TemporalProfile::from_wire(&law.identity))
                 == Some(TemporalProfile::Timed)
@@ -971,7 +974,7 @@ pub(super) fn validate<B>(
             // and refuses at its body.
             let configured = hyper.finite
                 || match hyper.wrapper {
-                    Some(wrapper) => configured_profile(wrapper, true, cx)?.is_some(),
+                    Some(wrapper) => configured_profile(wrapper, true, body_table, cx)?.is_some(),
                     None => false,
                 };
             if !configured {
@@ -982,6 +985,7 @@ pub(super) fn validate<B>(
             && configured_profile(
                 position,
                 super::timed_model::is_model_subject_clause(nodes, kinds, terms, index, position),
+                body_table,
                 cx,
             )?
             .is_some()
@@ -1059,7 +1063,7 @@ pub(super) fn validate<B>(
         // A behaviours node reads its profile and clock name from its wrapper.
         let position = hyper.and_then(|hyper| hyper.wrapper).unwrap_or(position);
         if kinds[position] == CheckedNodeKind::Protocol(ProtocolForm::Compensation) {
-            if clock_name(cx, position, 4) != Some(row.clock_name.as_ref()) {
+            if clock_name(body_table, position, 4) != Some(row.clock_name.as_ref()) {
                 return Err(invalid(cx, at().key("clock_name"), &row.declaration));
             }
             if !clock_matches(control_profiles[position], &row.clock) {
@@ -1068,7 +1072,7 @@ pub(super) fn validate<B>(
             continue;
         }
         if is_await_node(position, kinds, terms) {
-            if clock_name(cx, position, 1) != Some(row.clock_name.as_ref()) {
+            if clock_name(body_table, position, 1) != Some(row.clock_name.as_ref()) {
                 return Err(invalid(cx, at().key("clock_name"), &row.declaration));
             }
             if !clock_matches(control_profiles[position], &row.clock) {
@@ -1076,7 +1080,7 @@ pub(super) fn validate<B>(
             }
             continue;
         }
-        let law = profile_law(position, cx)?;
+        let law = profile_law(position, body_table, cx)?;
         if law
             .as_ref()
             .is_some_and(|law| TemporalProfile::from_wire(&law.identity).is_none())
@@ -1085,10 +1089,10 @@ pub(super) fn validate<B>(
             // law definition. Do not let this row's profile join preempt it.
             continue;
         }
-        if clock_name(cx, position, 1) != Some(row.clock_name.as_ref()) {
+        if clock_name(body_table, position, 1) != Some(row.clock_name.as_ref()) {
             return Err(invalid(cx, at().key("clock_name"), &row.declaration));
         }
-        let profile = configured_profile(position, false, cx)?;
+        let profile = configured_profile(position, false, body_table, cx)?;
         if profile == Some(TemporalProfile::Timed)
             && (!matches!(row.clock, ClockConfiguration::Timed { .. })
                 || matches!(row.clock_name.as_ref(), "model-time" | "model-steps"))
@@ -1126,7 +1130,7 @@ pub(super) fn validate<B>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::graph_storage::OwnedBodies;
+    use super::super::graph_storage::BodyTable;
     use super::super::{smallest_allowance, workspace_limited};
     use super::*;
     use ix_trace_rs::trace;
@@ -1139,6 +1143,21 @@ mod tests {
             u64::MAX,
         );
         ReadContext::bounded(&bounds, &storage)
+    }
+
+    fn body_table(
+        values: &[serde_json::Value],
+    ) -> (
+        Vec<super::super::CheckedJson>,
+        Vec<Vec<super::super::CheckedOperandEntry>>,
+    ) {
+        let handles = values
+            .iter()
+            .map(|value| {
+                super::super::CheckedJson::from_serializable(value).expect("canonical body")
+            })
+            .collect();
+        (handles, vec![Vec::new(); values.len()])
     }
 
     fn node_body(operation: serde_json::Value, clock: &str) -> serde_json::Value {
@@ -1192,19 +1211,20 @@ mod tests {
                         (law.role_class() == Some(LawRole::TemporalProfile))
                             .then(|| law.definition.clone())
                     });
-            let bodies = OwnedBodies::of_values(&[body], vec![Vec::new()]);
+            let (handles, rows) = body_table(&[body]);
+            let table = BodyTable::new(&handles, &rows);
             let mut cx = unbounded_context();
-            bodies.attach(&mut cx);
-            let read = profile_law(0, &mut cx).expect("an unlimited cx admits");
+            let read = profile_law(0, &table, &mut cx).expect("an unlimited cx admits");
             assert_eq!(read, expected, "case {n}");
-            assert_eq!(clock_name(&cx, 0, 1), Some("model-time"), "case {n}");
-            assert_eq!(clock_name(&cx, 0, 0), Some("model-time"), "case {n}");
-            assert_eq!(clock_name(&cx, 0, 2), None, "case {n}");
+            assert_eq!(clock_name(&table, 0, 1), Some("model-time"), "case {n}");
+            assert_eq!(clock_name(&table, 0, 0), Some("model-time"), "case {n}");
+            assert_eq!(clock_name(&table, 0, 2), None, "case {n}");
         }
 
         // The law's two texts reserve live storage before they are copied.
         let body = node_body(cases[0].clone(), "model-time");
-        let bodies = OwnedBodies::of_values(&[body], vec![Vec::new()]);
+        let (handles, rows) = body_table(&[body]);
+        let table = BodyTable::new(&handles, &rows);
         let bounds = filament_exact::Bounds::unbounded();
         let run = |limit: u64| {
             let storage = filament_exact::StorageBudget::new(
@@ -1213,8 +1233,7 @@ mod tests {
             );
             let outcome = {
                 let mut cx = ReadContext::bounded(&bounds, &storage);
-                bodies.attach(&mut cx);
-                profile_law(0, &mut cx)
+                profile_law(0, &table, &mut cx)
             };
             assert_eq!(storage.live(), 0);
             outcome.ok().flatten()
@@ -1281,11 +1300,9 @@ mod tests {
             arguments: Vec::new(),
             temporal_profile: Some(lock.profile_selections[0].definition.clone()),
         })];
-        let bodies = OwnedBodies::of_values(
-            &[json!({"arguments":[null,null,null,null,
-            {"term":"literal","value_kind":"text","value":"events"}]})],
-            vec![Vec::new()],
-        );
+        let (handles, body_rows) = body_table(&[json!({"arguments":[null,null,null,null,
+            {"term":"literal","value_kind":"text","value":"events"}]})]);
+        let table = BodyTable::new(&handles, &body_rows);
         let mut build_cx = unbounded_context();
         let index = GraphIndex::build(nodes.iter().map(|node| &node.node_id), &mut build_cx)
             .expect("index");
@@ -1298,7 +1315,6 @@ mod tests {
                 limit,
             );
             let mut cx = ReadContext::bounded(&bounds, &storage);
-            bodies.attach(&mut cx);
             validate(
                 Some(&rows),
                 &nodes,
@@ -1307,6 +1323,7 @@ mod tests {
                 &index,
                 &keys,
                 &lock,
+                &table,
                 &mut cx,
             )
         };
@@ -1368,7 +1385,6 @@ mod tests {
             };
             let run_refused = |storage: &filament_exact::StorageBudget| {
                 let mut cx = ReadContext::bounded(&bounds, storage);
-                bodies.attach(&mut cx);
                 validate(
                     Some(&refused_rows),
                     &nodes,
@@ -1377,6 +1393,7 @@ mod tests {
                     &index,
                     &keys,
                     &lock,
+                    &table,
                     &mut cx,
                 )
             };
@@ -1775,7 +1792,6 @@ mod governing_control_tests {
         "FR-038-AC-511"
     )]
     fn governing_control_coverage_keeps_node_order_before_clock_comparisons() {
-        use super::super::graph_storage::OwnedBodies;
         use std::sync::Arc;
         for operator in ["compensate", "await"] {
             for free_identity in [
@@ -1836,8 +1852,8 @@ mod governing_control_tests {
                     let raw_body = json!({"arguments":[null,
                         {"term":"literal","value_kind":"text","value":"events"},null,null,
                         {"term":"literal","value_kind":"text","value":"events"}]});
-                    let bodies =
-                        OwnedBodies::of_values(&[raw_body.clone(), raw_body], vec![vec![], vec![]]);
+                    let (handles, body_rows) = body_table(&[raw_body.clone(), raw_body]);
+                    let table = BodyTable::new(&handles, &body_rows);
                     for fault in [
                         "none",
                         "name",
@@ -1900,7 +1916,6 @@ mod governing_control_tests {
                         );
                         let run = || {
                             let mut cx = ReadContext::bounded(&bounds, &storage);
-                            bodies.attach(&mut cx);
                             validate(
                                 Some(&rows),
                                 &nodes,
@@ -1909,6 +1924,7 @@ mod governing_control_tests {
                                 &index,
                                 &keys,
                                 &lock,
+                                &table,
                                 &mut cx,
                             )
                         };

@@ -413,13 +413,14 @@ pub(super) fn timed_null_upper_is_closed_node(operation: TermNode<'_>) -> bool {
 pub(super) fn validate_timed_bounds_reduced(
     nodes: &[CheckedSemanticNodeV2],
     index: &GraphIndex<'_>,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     for &position in index.values() {
         let Some(node) = nodes.get(position) else {
             continue;
         };
-        let Some((body, _row)) = cx.body(position) else {
+        let Some((body, _row)) = body_table.body(position) else {
             continue;
         };
         let Some(super::TermView::Application { operation, .. }) = body.view() else {
