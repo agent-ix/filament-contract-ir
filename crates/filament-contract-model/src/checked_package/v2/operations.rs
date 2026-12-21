@@ -370,7 +370,12 @@ impl OperationModeWire {
 impl<'de> Deserialize<'de> for OperationWire {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let operation = super::typed_terms::CheckedApplicationOperation::deserialize(deserializer)?;
-        Self::from_record(operation.record(), &mut ReadContext::new(u64::MAX))
+        let bounds = filament_exact::Bounds::unbounded();
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
+        Self::from_record(operation.record(), &mut ReadContext::bounded(&bounds, &storage))
             .map_err(|_| serde::de::Error::custom("operation record could not be copied"))?
             .ok_or_else(|| serde::de::Error::custom("missing operation identity"))
     }
@@ -8910,10 +8915,19 @@ mod tests {
     };
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::shared::{
-        CheckedArtifactRef, CheckedPackageLimit, CheckedSelection, JsonPointer,
+        CheckedArtifactRef, CheckedSelection, JsonPointer,
     };
     use ix_trace_rs::trace;
     use serde_json::{json, Value};
+
+    fn unbounded_context() -> ReadContext<'static> {
+        let bounds = filament_exact::Bounds::unbounded();
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
+        ReadContext::bounded(&bounds, &storage)
+    }
 
     /// FR-322 rule 5 reports the conflict whose later member is first in
     /// graph order, not the one a group sort reaches first or last.
@@ -8949,69 +8963,6 @@ mod tests {
 
     #[trace("TC-472", "FR-038-AC-508", "FR-038-AC-511")]
     #[test]
-    fn correspondence_member_work_denial_is_the_visit_limits_incomplete_at_the_member() {
-        use super::super::{
-            NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
-        };
-
-        let body = json!({
-            "term": "model_correspondence",
-            "literal_types": [node_id('t')],
-            "members": [{"type_ref": 0, "value": 7}, {"type_ref": 0, "value": 8}],
-        });
-        let nodes = [
-            graph_node(
-                'c',
-                "correspondence",
-                "model_correspondence",
-                &node_id('t'),
-                body,
-            ),
-            scalar_type_node('t', "integer"),
-        ];
-        let graph = Graph {
-            nodes: &nodes,
-            kinds: &kinds_of(&nodes),
-            index: &[(&nodes[0].node_id, 0), (&nodes[1].node_id, 1)]
-                .into_iter()
-                .collect(),
-            structural_keys: &[],
-            terms: &decoded_terms(&nodes),
-        };
-        let owners = ModelOwners::default();
-        let path = "/semantic_graph/nodes/0/body/members/1";
-        // The denial names the member's pointer whatever the storage bound.
-        for storage in [0, u64::MAX] {
-            let mut budget = NativeJoinBudget::new(1, storage);
-            let result = {
-                let mut cx = ReadContext::over(&mut budget);
-                cx.at_node(0, "correspondence");
-                super::literal_defect(&nodes[0], 0, &graph, &owners, &mut cx)
-            };
-            let Err(ValidationFailure::Incomplete(incomplete)) = result else {
-                panic!("the second member must exhaust the visit limit: {result:?}");
-            };
-            assert_eq!(
-                incomplete.limit_kind,
-                crate::checked_package::shared::CheckedPackageLimit::Work
-            );
-            assert_eq!((incomplete.limit, incomplete.consumed), (1, 2));
-            assert_eq!(
-                incomplete.path.as_ref().map(JsonPointer::as_str),
-                Some(path)
-            );
-            assert_eq!(budget.visits(), 1);
-            assert_eq!(
-                budget.denial_locus(),
-                Some(NativeJoinLocus {
-                    source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 0),
-                    form: "correspondence",
-                })
-            );
-            assert_eq!(budget.storage().live(), 0);
-        }
-    }
-
     #[trace("TC-472", "FR-038-AC-511")]
     #[test]
     fn presence_refusal_reserves_the_pointer_and_owned_node_locus() {
@@ -9027,10 +8978,14 @@ mod tests {
             node: &node,
             position: 13,
         };
+        let bounds = filament_exact::Bounds::unbounded();
         let run = |limit| {
-            let mut budget = crate::NativeJoinBudget::new(u64::MAX, limit);
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
             let outcome = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 application.refuse_read(
                     CheckedPackageRefusalCode::IllTyped,
                     application
@@ -9042,31 +8997,28 @@ mod tests {
                     &mut cx,
                 )
             };
-            (outcome, budget)
+            (outcome, storage)
         };
-        let (refused, budget) = run(u64::MAX);
+        let (refused, storage) = run(u64::MAX);
         assert!(matches!(&refused, ValidationFailure::Refused(failure)
             if failure.code == CheckedPackageRefusalCode::IllTyped
                 && failure.cause == Some(CheckedPackageRefusalCause::TypeMismatch)
                 && failure.primary_path().is_some_and(|path| path.as_str() == "/semantic_graph/nodes/13/body/arguments/3")
                 && failure.locus.as_ref() == Some(&node.node_id)));
         // The refusal holds its pointer and node copy as live storage.
-        assert!(budget.storage().live() > 0);
-        let storage = budget.storage().clone();
-        drop(budget);
+        assert!(storage.live() > 0);
         assert_eq!(storage.live(), 0);
         let needed = smallest_unstopped(|limit| is_storage_failure(&run(limit).0));
         assert!(needed > 0);
         assert_eq!(run(needed).0, refused);
-        let (short, budget) = run(needed - 1);
+        let (short, storage) = run(needed - 1);
         assert!(is_storage_failure(&short), "{short:?}");
-        assert_eq!(budget.storage().live(), 0);
+        assert_eq!(storage.live(), 0);
     }
 
     #[trace("TC-048", "FR-038-AC-100", "TC-472", "FR-038-AC-510", "FR-038-AC-511")]
     #[test]
     fn case_placement_faults_reserve_paths_and_node_copies_before_allocation() {
-        use crate::checked_package::v2::NativeJoinBudget;
         use CheckedPackageRefusalCause::OperatorIneligible;
         use CheckedPackageRefusalCode::{IllTyped, InvalidSemanticGraph};
         for (tag, form, operator, expected_fault) in [
@@ -9111,20 +9063,26 @@ mod tests {
                 index: &index,
                 structural_keys: &[],
             };
+            let bounds = filament_exact::Bounds::unbounded();
             let run = |limit: u64| {
-                let mut budget = NativeJoinBudget::new(0, limit);
-                let outcome =
-                    super::case_placement_defect(0, &graph, &mut ReadContext::over(&mut budget));
-                (outcome, budget)
+                let storage = filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    limit,
+                );
+                let outcome = super::case_placement_defect(
+                    0,
+                    &graph,
+                    &mut ReadContext::bounded(&bounds, &storage),
+                );
+                (outcome, storage)
             };
             let stopped = |outcome: &Option<ValidationFailure>| {
                 outcome.as_ref().is_some_and(is_storage_failure)
             };
             let Some((code, cause, suffix)) = expected_fault else {
-                let (outcome, budget) = run(0);
+                let (outcome, storage) = run(0);
                 assert_eq!(outcome, None);
-                assert_eq!(budget.storage().live(), 0);
-                assert_eq!(budget.visits(), 0);
+                assert_eq!(storage.live(), 0);
                 continue;
             };
             let (expected, ample) = run(u64::MAX);
@@ -9138,29 +9096,16 @@ mod tests {
                 format!("/semantic_graph/nodes/0{suffix}")
             );
             assert_eq!(refusal.locus.as_ref(), Some(&nodes[0].node_id));
-            assert!(ample.storage().live() > 0);
-            assert_eq!(ample.visits(), 0);
-            let storage = ample.storage().clone();
-            drop(ample);
-            assert_eq!(storage.live(), 0);
+            assert!(ample.live() > 0);
+            drop(expected);
+            assert_eq!(ample.live(), 0);
             let needed = smallest_unstopped(|limit| stopped(&run(limit).0));
             assert!(needed > 0);
             assert_eq!(run(needed).0, expected);
             for limit in [0, needed - 1] {
-                let (short, budget) = run(limit);
+                let (short, storage) = run(limit);
                 assert!(stopped(&short), "{short:?}");
-                assert_eq!(budget.storage().live(), 0);
-                assert_eq!(
-                    budget.denial_locus(),
-                    Some(super::super::NativeJoinLocus {
-                        source: super::super::NativeJoinLocusSource::PackageRead(
-                            super::super::PackageReadStage::Graph,
-                            0
-                        ),
-                        form: "diagnostic",
-                    })
-                );
-                assert_eq!(budget.visits(), 0);
+                assert_eq!(storage.live(), 0);
             }
         }
     }
@@ -9181,28 +9126,6 @@ mod tests {
 
     fn pointer(text: &str) -> JsonPointer {
         JsonPointer::parse(text).expect("test pointer")
-    }
-
-    fn assert_work(
-        result: Result<Option<ValidationFailure>, ValidationFailure>,
-        limit: u64,
-        consumed: u64,
-    ) {
-        let Err(ValidationFailure::Incomplete(incomplete)) = result else {
-            panic!("expected typed Work, got {result:?}");
-        };
-        assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-        assert_eq!(incomplete.limit, limit);
-        // The admitted visits stay within the limit; the denied step's own
-        // visits push the reported count past it.
-        assert!(consumed <= limit);
-        assert!(incomplete.consumed > limit);
-        assert!(matches!(
-            incomplete.path,
-            Some(ref path)
-                if path == &pointer("/semantic_graph/nodes/0/body/operation")
-                    || path == &pointer("/semantic_graph/nodes/0/body/operation/leaves")
-        ));
     }
 
     /// The located refusal `operation_defect` builds, at `path`.
@@ -9236,7 +9159,6 @@ mod tests {
             result_key,
             |_, _, _| {},
         )
-        .0
     }
 
     fn relationship_member_outcome_with_graph(
@@ -9246,14 +9168,11 @@ mod tests {
         operation_identity: &str,
         result_key: &CheckedNodeId,
         configure: impl FnOnce(&mut Vec<CheckedSemanticNodeV2>, &mut Vec<CheckedNodeKind>, &mut Value),
-    ) -> (
-        Option<(
+    ) -> Option<(
             CheckedPackageRefusalCode,
             CheckedPackageRefusalCause,
             String,
-        )>,
-        u64,
-    ) {
+        )> {
         use crate::checked_package::v2::model_members::{
             declaration_id, tests as model_tests, DeclarationForm, MemberType,
         };
@@ -9266,7 +9185,7 @@ mod tests {
         .to_owned();
         let model = model_tests::read(&model_tests::relationship_document(vec![relation]))
             .expect("selected document admits");
-        let mut cx = ReadContext::new(100_000);
+        let mut cx = unbounded_context();
         let identity = "acme/orders";
         let widget = "ix://acme/orders/Widget";
         let gadget = "ix://acme/orders/Gadget";
@@ -9442,7 +9361,7 @@ mod tests {
             &owners,
             &mut cx,
         )
-        .expect("work budget")
+        .expect("bounded context")
         .map(|failure| match failure {
             ValidationFailure::Refused(refusal) => (
                 refusal.code,
@@ -9451,7 +9370,7 @@ mod tests {
             ),
             other => panic!("expected refusal, got {other:?}"),
         });
-        (outcome, cx.consumed())
+        outcome
     }
 
     fn flatten_fixture_ids(
@@ -9615,17 +9534,17 @@ mod tests {
         };
         let baseline = run(true, true, widget, gadget);
         assert_eq!(
-            baseline.0, None,
+            baseline, None,
             "the role-end population admits despite a different destination label"
         );
         assert_eq!(
-            run(true, true, widget, widget).0,
-            baseline.0,
+            run(true, true, widget, widget),
+            baseline,
             "changing only the producer destination label cannot change the population check"
         );
         let wrong_object = run(true, true, gadget, gadget);
         assert_eq!(
-            wrong_object.0,
+            wrong_object,
             Some((
                 CheckedPackageRefusalCode::IllTyped,
                 CheckedPackageRefusalCause::OperatorIneligible,
@@ -9636,20 +9555,16 @@ mod tests {
         let raw_nonpopulation = run(false, true, widget, gadget);
         assert_eq!(
             raw_nonpopulation, baseline,
-            "retained population kind preserves result and actual work"
+            "retained population kind preserves the result"
         );
         let typed_nonpopulation = run(true, false, widget, gadget);
         assert_eq!(
-            typed_nonpopulation.0,
+            typed_nonpopulation,
             Some((
                 CheckedPackageRefusalCode::IllTyped,
                 CheckedPackageRefusalCause::OperatorIneligible,
                 "/semantic_graph/nodes/0/body/operation/member/population".into(),
             ))
-        );
-        println!(
-            "relationship_population_caller baseline_work={} raw_mismatch_work={} typed_mismatch_work={}",
-            baseline.1, raw_nonpopulation.1, typed_nonpopulation.1
         );
     }
 
@@ -9877,13 +9792,13 @@ mod tests {
         let index: GraphIndex<'_> = [(&named, 0), (&indexed, 1), (&nested, 2)]
             .into_iter()
             .collect();
-        let fast = FlatWireIndex::new(&index, &mut ReadContext::new(u64::MAX)).expect("flat index");
+        let fast = FlatWireIndex::new(&index, &mut unbounded_context()).expect("flat index");
         for id in [&named, &indexed, &nested, &node_id('z')] {
             assert_eq!(fast.get(id, &index), index.get(id).copied());
         }
         let flat_index: GraphIndex<'_> = [(&named, 0), (&indexed, 1)].into_iter().collect();
         let flat =
-            FlatWireIndex::new(&flat_index, &mut ReadContext::new(u64::MAX)).expect("flat index");
+            FlatWireIndex::new(&flat_index, &mut unbounded_context()).expect("flat index");
         assert_eq!(flat.get(&nested, &flat_index), None);
     }
 
@@ -9894,29 +9809,31 @@ mod tests {
         use super::FlatWireIndex;
         let ids: Vec<_> = ('a'..='f').map(node_id).collect();
         let index: GraphIndex<'_> = ids.iter().enumerate().map(|(at, id)| (id, at)).collect();
+        let bounds = filament_exact::Bounds::unbounded();
         let run = |limit| {
-            let mut budget = crate::NativeJoinBudget::new(u64::MAX, limit);
-            let result = FlatWireIndex::new(&index, &mut ReadContext::over(&mut budget));
-            (result, budget)
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
+            let result = FlatWireIndex::new(&index, &mut ReadContext::bounded(&bounds, &storage));
+            (result, storage)
         };
-        let (lookup, budget) = run(u64::MAX);
+        let (lookup, storage) = run(u64::MAX);
         let lookup = lookup.expect("sufficient budget");
         for (at, id) in ids.iter().enumerate() {
             assert_eq!(lookup.get(id, &index), Some(at));
         }
-        assert!(budget.storage().live() > 0, "the table holds live storage");
-        let storage = budget.storage().clone();
+        assert!(storage.live() > 0, "the table holds live storage");
         drop(lookup);
-        drop(budget);
         assert_eq!(storage.live(), 0);
         let needed =
             smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
         assert!(run(needed).0.is_ok());
-        let (denied, budget) = run(needed - 1);
+        let (denied, storage) = run(needed - 1);
         assert!(denied.as_ref().is_err_and(is_storage_failure));
         assert_eq!(
-            budget.storage().live(),
+            storage.live(),
             0,
             "a denied table is never reserved"
         );
@@ -9935,7 +9852,7 @@ mod tests {
             })
             .collect();
         let index: GraphIndex<'_> = ids.iter().enumerate().map(|(at, id)| (id, at)).collect();
-        let fast = FlatWireIndex::new(&index, &mut ReadContext::new(u64::MAX)).expect("flat index");
+        let fast = FlatWireIndex::new(&index, &mut unbounded_context()).expect("flat index");
         let deep = CheckedNodeId {
             package: "checked".into(),
             path: vec![Segment::Node(std::sync::Arc::new(ids[0].clone()))],
@@ -10146,7 +10063,7 @@ mod tests {
         let nodes = std::slice::from_ref(node);
         let index: GraphIndex<'_> = [(&node.node_id, 0)].into_iter().collect();
         let lock = empty_lock();
-        let mut cx = ReadContext::new(1_000);
+        let mut cx = unbounded_context();
         let kinds = kinds_of(nodes);
         let terms = decoded_terms(nodes);
         operation_defect(
@@ -10220,7 +10137,7 @@ mod tests {
                 allow_unselected_law_definitions: false,
             },
             &mut super::EventReach::default(),
-            &mut ReadContext::new(1_000),
+            &mut unbounded_context(),
             &mut super::ScratchVec::default(),
         );
         assert_eq!(actual, expected);
@@ -10263,6 +10180,41 @@ mod tests {
         lock
     }
 
+    #[trace("TC-048", "FR-038-AC-44")]
+    #[test]
+    fn tc_048_text_profile_pin_of_an_alias_chain_resolves_for_each_field() {
+        let id = |level: u32| char::from_u32(0x4e00 + level).expect("test id");
+        let alias = |level: u32| id(1000 + level);
+        let names: Vec<String> = (0..300).map(|level| format!("f{level}")).collect();
+        let fields: Vec<(&str, char)> = names
+            .iter()
+            .enumerate()
+            .map(|(level, name)| (name.as_str(), alias(u32::try_from(level).expect("level"))))
+            .collect();
+        let mut graph = vec![
+            record_type_node('r', &fields),
+            parameter_of('a', 'r'),
+            parameter_of('b', 'r'),
+        ];
+        for level in 0..300 {
+            let target = if level == 299 { 'x' } else { alias(level + 1) };
+            graph.push(forwarding_node(
+                alias(level),
+                "composite_type",
+                "alias",
+                target,
+            ));
+        }
+        graph.extend(profiled_text());
+        let (result, locus) = leaves_defect(
+            "filament.op.structural.eq",
+            json!([]),
+            graph,
+            ['a', 'b'],
+        );
+        assert_eq!(result, leaves_missing(locus));
+    }
+
     fn defect_for_graph_locked(
         nodes: Vec<CheckedSemanticNodeV2>,
         lock: &CheckedPackageLockV2,
@@ -10275,47 +10227,12 @@ mod tests {
         lock: &CheckedPackageLockV2,
         opaque_law_definitions: bool,
     ) -> Result<Option<ValidationFailure>, ValidationFailure> {
-        defect_for_graph_bounded_mode(nodes, lock, 1_000, opaque_law_definitions)
-    }
-
-    /// [`defect_for_graph_locked`] under a work budget of `limit` units.
-    fn defect_for_graph_bounded(
-        nodes: Vec<CheckedSemanticNodeV2>,
-        lock: &CheckedPackageLockV2,
-        limit: u64,
-    ) -> Result<Option<ValidationFailure>, ValidationFailure> {
-        defect_for_graph_bounded_mode(nodes, lock, limit, false)
-    }
-
-    fn defect_for_graph_bounded_mode(
-        nodes: Vec<CheckedSemanticNodeV2>,
-        lock: &CheckedPackageLockV2,
-        limit: u64,
-        opaque_law_definitions: bool,
-    ) -> Result<Option<ValidationFailure>, ValidationFailure> {
-        measured_defect_for_graph_mode(nodes, lock, limit, opaque_law_definitions).0
-    }
-
-    fn measured_defect_for_graph(
-        nodes: Vec<CheckedSemanticNodeV2>,
-        lock: &CheckedPackageLockV2,
-        limit: u64,
-    ) -> (Result<Option<ValidationFailure>, ValidationFailure>, u64) {
-        measured_defect_for_graph_mode(nodes, lock, limit, false)
-    }
-
-    fn measured_defect_for_graph_mode(
-        nodes: Vec<CheckedSemanticNodeV2>,
-        lock: &CheckedPackageLockV2,
-        limit: u64,
-        opaque_law_definitions: bool,
-    ) -> (Result<Option<ValidationFailure>, ValidationFailure>, u64) {
         let index: GraphIndex<'_> = nodes
             .iter()
             .enumerate()
             .map(|(position, node)| (&node.node_id, position))
             .collect();
-        let mut cx = ReadContext::new(limit);
+        let mut cx = unbounded_context();
         let kinds = kinds_of(&nodes);
         let terms = decoded_terms(&nodes);
         let structural_keys: Vec<_> = nodes
@@ -10349,7 +10266,7 @@ mod tests {
             &mut cx,
             &mut super::ScratchVec::default(),
         );
-        (result, cx.consumed())
+        result
     }
 
     fn node_ref(fill: u8) -> serde_json::Value {
@@ -10576,7 +10493,7 @@ mod tests {
         )
         .expect("owners");
         let members =
-            super::selected_union_members(&type_id, &owners, &mut ReadContext::new(100_000))
+            super::selected_union_members(&type_id, &owners, &mut unbounded_context())
                 .expect("bounded member resolution")
                 .expect("payload union");
         assert_eq!(members.len(), 3);
@@ -10650,22 +10567,16 @@ mod tests {
         );
     }
 
-    /// FR-040 field-table admission derives a declared field's alias type
-    /// once. Repeated expression reads then reuse that retained value instead
-    /// of charging the alias walk again in `check_model_member`.
+    /// FR-040 field-table admission retains a declared field's alias type for
+    /// repeated expression reads.
     #[trace("TC-048", "FR-038-AC-30")]
     #[test]
     fn repeated_model_field_reads_reuse_the_admitted_member_type() {
         use crate::checked_package::v2::model_members::{declaration_id, DeclarationForm};
 
-        fn run(
-            limit: u64,
-            unsupported_field_type: bool,
-        ) -> (Result<(), ValidationFailure>, u64, u64) {
+        fn run(unsupported_field_type: bool) -> Result<(), ValidationFailure> {
             use crate::checked_package::v2::model_fields::build_field_tables;
-            use crate::checked_package::v2::model_members::{
-                tests as model_tests, Budget, Resolved,
-            };
+            use crate::checked_package::v2::model_members::tests as model_tests;
             use crate::checked_package::v2::{CheckedNodeKind, CheckedNodeTag};
 
             const WIDGET: &str = "ix://acme/orders/Widget";
@@ -10700,13 +10611,12 @@ mod tests {
                     vec![model_tests::field(WIDGET, "digit", type_ref)],
                 ),
             ]);
-            let mut cx = ReadContext::new(limit);
+            let mut cx = unbounded_context();
             let model = model_tests::read(&document).expect("selected model reads");
             let mut models = [model];
             if let Err(failure) = build_field_tables(&mut models, &mut cx) {
-                return (Err(failure), cx.consumed(), u64::MAX);
+                return Err(failure);
             }
-            let admission_work = cx.consumed();
             let model = &models[0];
             let declaration = declaration_id("acme/orders", DeclarationForm::ObjectType, WIDGET);
             let member_type = model.fields.member_type(WIDGET, "digit").flatten();
@@ -10824,62 +10734,7 @@ mod tests {
                 position: 0,
             };
 
-            // Compute the exact read-path work independently: operand
-            // conformance, field resolution, and either result checking or
-            // the original charged type derivation when no type is retained.
-            // This is deliberately independent of `check_model_member`, so
-            // reintroducing a per-read `field_type_charged` walk makes the
-            // assertion below fail by the alias-walk charge.
-            let mut expected_cx = ReadContext::new(u64::MAX);
-            let arguments = admitted_arguments(application, &graph).expect("application args");
-            let operand_type =
-                operand_type_node_typed(&arguments[0], graph.nodes, graph.kinds, graph.index)
-                    .expect("typed dereference operand");
-            assert!(conforms_to_type(
-                &nodes[1].node_id,
-                Some(operand_type),
-                &graph,
-                &owners,
-                &mut expected_cx,
-            )
-            .expect("operand conformance"));
-            let owner = owners.recover(&nodes[1]).expect("model declaration owner");
-            let mut budget = Budget::new(&mut expected_cx, owner.package.root, owner.package.bytes);
-            let Resolved::Field(field) = owner
-                .package
-                .resolve(owner.node, MemberKind::Field, "digit", &mut budget)
-                .expect("field resolution")
-            else {
-                panic!("the selected member is a field")
-            };
-            if let Some(member_type) = field.member_type.as_ref() {
-                check_member_result(
-                    application,
-                    owner.package,
-                    Some(member_type),
-                    &graph,
-                    &mut expected_cx,
-                )
-                .expect("member result check");
-            } else {
-                assert!(
-                    owner
-                        .package
-                        .field_type_charged(
-                            field.declaration,
-                            &mut Budget::new(
-                                &mut expected_cx,
-                                owner.package.root,
-                                owner.package.bytes,
-                            ),
-                            "member_type",
-                        )
-                        .expect("fallback derivation is admitted")
-                        .is_none()
-                );
-            }
             let reads = if unsupported_field_type { 1_usize } else { 2 };
-            let expected_total = admission_work + reads as u64 * expected_cx.consumed();
 
             for _ in 0..reads {
                 let result = super::check_model_member(
@@ -10893,54 +10748,17 @@ mod tests {
                 );
                 match result {
                     Ok(None) if !unsupported_field_type => {}
-                    Ok(Some(failure)) | Err(failure) => {
-                        return (Err(failure), cx.consumed(), expected_total);
-                    }
-                    Ok(None) => return (Ok(()), cx.consumed(), expected_total),
+                    Ok(Some(failure)) | Err(failure) => return Err(failure),
+                    Ok(None) => return Ok(()),
                 }
             }
-            (Ok(()), cx.consumed(), expected_total)
+            Ok(())
         }
 
-        fn assert_work_incomplete_at_selected_owner(result: Result<(), ValidationFailure>) {
-            let Err(ValidationFailure::Incomplete(incomplete)) = result else {
-                panic!("expected typed Work incompleteness, got {result:?}")
-            };
-            assert_eq!(
-                incomplete.limit_kind,
-                crate::checked_package::shared::CheckedPackageLimit::Work
-            );
-            assert_eq!(
-                incomplete.path.as_ref().map(ToString::to_string).as_deref(),
-                Some("/semantic_graph/nodes/0/owner")
-            );
-        }
+        assert_eq!(run(false), Ok(()));
 
-        let (at_limit, actual, exact) = run(u64::MAX, false);
-        assert_eq!(at_limit, Ok(()));
-        assert!(exact > 0, "field-table admission and reads are charged");
-        assert_eq!(
-            actual, exact,
-            "the two expression reads use the retained type without another alias walk"
-        );
-        assert_eq!(
-            run(exact, false).0,
-            Ok(()),
-            "the exact admitted work is sufficient"
-        );
-        assert_work_incomplete_at_selected_owner(run(exact - 1, false).0);
-
-        let (unsupported, actual, exact) = run(u64::MAX, true);
+        let unsupported = run(true);
         assert!(matches!(unsupported, Err(ValidationFailure::Refused(_))));
-        assert_eq!(
-            actual, exact,
-            "the missing cached type uses its charged fallback"
-        );
-        assert!(matches!(
-            run(exact, true).0,
-            Err(ValidationFailure::Refused(_))
-        ));
-        assert_work_incomplete_at_selected_owner(run(exact - 1, true).0);
     }
 
     /// `filament.op.model.reaches_field` whose member declaration names no node
@@ -11858,22 +11676,6 @@ mod tests {
         Result<Option<ValidationFailure>, ValidationFailure>,
         CheckedNodeId,
     ) {
-        leaves_defect_bounded(identity, leaves, types, operands, result, lock, 1_000)
-    }
-
-    /// [`leaves_defect_locked`] under a work budget of `limit` units.
-    fn leaves_defect_bounded(
-        identity: &str,
-        leaves: Value,
-        mut types: Vec<CheckedSemanticNodeV2>,
-        operands: impl IntoIterator<Item = char>,
-        result: Option<char>,
-        lock: &CheckedPackageLockV2,
-        limit: u64,
-    ) -> (
-        Result<Option<ValidationFailure>, ValidationFailure>,
-        CheckedNodeId,
-    ) {
         let mut operation = plain_operation(identity);
         operation["leaves"] = leaves;
         let mut root = custom_application_node(
@@ -11893,7 +11695,7 @@ mod tests {
         let locus = root.node_id.clone();
         let mut graph = vec![root];
         graph.append(&mut types);
-        (defect_for_graph_bounded(graph, lock, limit), locus)
+        (defect_for_graph_locked(graph, lock), locus)
     }
 
     fn leaves_missing(
@@ -12387,59 +12189,6 @@ mod tests {
         );
     }
 
-    /// The `text_profile` pin of an alias chain is memoised and charged, so a
-    /// record whose 300 fields each name a different alias of one 300-link
-    /// chain costs the chain once (about 600 visits, inside the 1 000 the
-    /// test context allows) rather than once per field, which would exhaust it.
-    #[trace("TC-048", "FR-038-AC-44")]
-    #[test]
-    fn tc_048_text_profile_pin_of_an_alias_chain_is_memoised_and_charged() {
-        let id = |level: u32| char::from_u32(0x4e00 + level).expect("test id");
-        let alias = |level: u32| id(1000 + level);
-        let names: Vec<String> = (0..300).map(|level| format!("f{level}")).collect();
-        let fields: Vec<(&str, char)> = names
-            .iter()
-            .enumerate()
-            .map(|(level, name)| (name.as_str(), alias(u32::try_from(level).expect("level"))))
-            .collect();
-        let mut graph = vec![
-            record_type_node('r', &fields),
-            parameter_of('a', 'r'),
-            parameter_of('b', 'r'),
-        ];
-        for level in 0..300 {
-            let target = if level == 299 { 'x' } else { alias(level + 1) };
-            graph.push(forwarding_node(
-                alias(level),
-                "composite_type",
-                "alias",
-                target,
-            ));
-        }
-        graph.extend(profiled_text());
-        let run = |limit: u64| {
-            leaves_defect_bounded(
-                "filament.op.structural.eq",
-                json!([]),
-                graph.clone(),
-                ['a', 'b'],
-                None,
-                &text_selecting_lock(),
-                limit,
-            )
-        };
-        let (result, locus) = run(1_000);
-        assert_eq!(result, leaves_missing(locus));
-        // The walk takes about 300 field visits plus 300 chain steps. A budget
-        // of 450 holds the visits alone, so only charging the chain steps
-        // exhausts it.
-        let (result, _) = run(450);
-        assert!(
-            matches!(&result, Err(failure) if format!("{failure:?}").contains("Work")),
-            "the chain steps must be charged to the work budget, got {result:?}"
-        );
-    }
-
     /// A shared chain has 299 aliases and a profile-bearing bounded domain:
     /// all 300 distinct forwarding nodes are named by one record's fields.
     fn structural_shared_chain() -> (Vec<CheckedSemanticNodeV2>, Vec<Value>) {
@@ -12504,12 +12253,16 @@ mod tests {
             .law_role_definitions(LawRole::TextProfile)
             .expect("text profile");
         let root = node_id('r');
+        let bounds = filament_exact::Bounds::unbounded();
         let run = |limit| {
-            let mut budget = crate::NativeJoinBudget::new(u64::MAX, limit);
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
             let at = pointer("/semantic_graph/nodes/0/body/operation/leaves");
             let operation_at = pointer("/semantic_graph/nodes/0/body/operation");
             let result = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 let mut structural = StructuralTypes::default();
                 let mut walk =
                     super::LeafWalk::new(graph, &mut cx, &mut structural, at, operation_at);
@@ -12522,8 +12275,6 @@ mod tests {
                     Ok::<_, ()>((count, pins))
                 })()
             };
-            let storage = budget.storage().clone();
-            drop(budget);
             (result, storage.live())
         };
         let (result, live_after) = run(u64::MAX);
@@ -12542,73 +12293,7 @@ mod tests {
 
     #[trace("TC-048", "FR-038-AC-224")]
     #[test]
-    fn structural_forwarding_is_visited_once_across_both_leaf_passes() {
-        let (nodes, leaves) = structural_shared_chain();
-        let kinds = kinds_of(&nodes);
-        let index: GraphIndex<'_> = nodes
-            .iter()
-            .enumerate()
-            .map(|(position, node)| (&node.node_id, position))
-            .collect();
-        let terms = decoded_terms(&nodes);
-        let structural_keys: Vec<_> = nodes
-            .iter()
-            .map(|node| std::sync::Arc::new(node.node_id.clone()))
-            .collect();
-        let graph = Graph {
-            nodes: &nodes,
-            terms: &terms,
-            kinds: &kinds,
-            index: &index,
-            structural_keys: &structural_keys,
-        };
-        let supplied: Vec<super::OperationLeafWire> = leaves
-            .into_iter()
-            .map(|leaf| serde_json::from_value(leaf).expect("lawful leaf"))
-            .collect();
-        let mut cx = ReadContext::new(u64::MAX);
-        let mut structural = StructuralTypes::default();
-        let mut walk = super::LeafWalk::new(
-            graph,
-            &mut cx,
-            &mut structural,
-            pointer("/semantic_graph/nodes/0/body/operation/leaves"),
-            pointer("/semantic_graph/nodes/0/body/operation"),
-        );
-        let before_count = walk.cx.consumed();
-        assert!(matches!(walk.count(&node_id('r')), Ok(300)));
-        let after_count = walk.cx.consumed();
-        // Two distinct expanded nodes and 301 entered edges are the count
-        // pass's leaf work. Pinning the shared profile chain costs 300 more;
-        // the remaining 300 units belong to structural forwarding.
-        assert_eq!(after_count - before_count, 2 + 301 + 300 + 300);
-        assert_eq!(
-            walk.structural.resolved.len(),
-            300,
-            "count pays each forwarder once"
-        );
-        let laws = operation_catalog()
-            .law_role_definitions(LawRole::TextProfile)
-            .expect("text law");
-        let placed = walk.first_leaf_fault(&node_id('r'), &supplied, laws);
-        assert!(matches!(placed, Ok(Ok(ref pins)) if pins.len() == 300));
-        let after_placement = walk.cx.consumed();
-        assert_eq!(
-            after_placement - after_count,
-            301,
-            "placement pays only its 301 leaf visits, with no repeated forwarding or pin work"
-        );
-        assert_eq!(
-            walk.structural.resolved.len(),
-            300,
-            "placement reuses admitted suffixes"
-        );
-        assert_eq!(walk.pins.len(), 300, "pin lookup has its own memo");
-    }
-
-    #[trace("TC-048", "FR-038-AC-224")]
-    #[test]
-    fn text_profile_pin_retains_its_independent_exact_boundary() {
+    fn text_profile_pin_keeps_its_memo_separate_from_structural_resolution() {
         let (nodes, _) = structural_shared_chain();
         let kinds = kinds_of(&nodes);
         let index: GraphIndex<'_> = nodes
@@ -12625,7 +12310,7 @@ mod tests {
             structural_keys: &[],
         };
         let head = char::from_u32(0x5600).expect("test id");
-        let mut cx = ReadContext::new(300);
+        let mut cx = unbounded_context();
         let mut structural = StructuralTypes::default();
         let mut walk = super::LeafWalk::new(
             graph,
@@ -12638,79 +12323,37 @@ mod tests {
             super::text_profile_pin(&node_id(head), &mut walk),
             Ok(Some(ref pin)) if pin.as_ref() == "nfc"
         ));
-        assert_eq!(walk.cx.consumed(), 300);
         assert!(matches!(
             super::text_profile_pin(&node_id('x'), &mut walk),
             Ok(Some(ref pin)) if pin.as_ref() == "nfc"
         ));
-        assert_eq!(walk.cx.consumed(), 300);
         assert!(
             walk.structural.resolved.is_empty(),
             "pin lookup did not resolve structural types"
-        );
-
-        let mut short_cx = ReadContext::new(299);
-        let mut short_structural = StructuralTypes::default();
-        let mut short_walk = super::LeafWalk::new(
-            graph,
-            &mut short_cx,
-            &mut short_structural,
-            pointer("/semantic_graph/nodes/0/body/operation/leaves"),
-            pointer("/semantic_graph/nodes/0/body/operation"),
-        );
-        let short = super::text_profile_pin(&node_id(head), &mut short_walk);
-        let Err(super::LeafWalkEnd::Work(ValidationFailure::Incomplete(incomplete))) = short else {
-            panic!("one less pin unit must return Work");
-        };
-        assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-        assert_eq!(incomplete.limit, 299);
-        assert_eq!(incomplete.consumed, 300);
-        assert_eq!(
-            incomplete.path,
-            Some(pointer("/semantic_graph/nodes/0/body/operation/leaves"))
         );
     }
 
     #[trace("TC-048", "FR-038-AC-224")]
     #[test]
-    fn structural_shared_chain_has_measured_count_and_lawful_boundaries() {
+    fn structural_shared_chain_preserves_leaf_results() {
         let (types, lawful) = structural_shared_chain();
-        let lock = text_selecting_lock();
-        let run = |leaves: Vec<Value>, limit| {
-            let mut nodes = vec![];
-            let mut operation = plain_operation("filament.op.structural.eq");
-            operation["leaves"] = json!(leaves);
-            nodes.push(custom_application_node(
-                "binary",
-                operation,
-                vec![reference_to('a'), reference_to('b')],
-            ));
-            nodes.extend(types.clone());
-            nodes.push(parameter_of('a', 'r'));
-            nodes.push(parameter_of('b', 'r'));
-            let locus = nodes[0].node_id.clone();
-            let (result, work) = measured_defect_for_graph(nodes, &lock, limit);
-            (result, work, locus)
-        };
-        let (missing, count_work, locus) = run(Vec::new(), u64::MAX);
-        assert_eq!(missing, leaves_missing(locus.clone()));
-        assert_eq!(run(Vec::new(), count_work).0, leaves_missing(locus.clone()));
-        let (short, consumed, _) = run(Vec::new(), count_work - 1);
-        assert_work(short, count_work - 1, consumed);
-
-        let (admitted, lawful_work, _) = run(lawful.clone(), u64::MAX);
-        assert_eq!(
-            admitted,
-            Ok(None),
-            "all 300 leaves reach placement and admit"
+        let mut graph = types;
+        graph.push(parameter_of('a', 'r'));
+        graph.push(parameter_of('b', 'r'));
+        let (missing, locus) = leaves_defect(
+            "filament.op.structural.eq",
+            json!([]),
+            graph.clone(),
+            ['a', 'b'],
         );
-        assert!(
-            lawful_work > count_work,
-            "placement and law visits remain admitted"
+        assert_eq!(missing, leaves_missing(locus));
+        let (admitted, _) = leaves_defect(
+            "filament.op.structural.eq",
+            json!(lawful),
+            graph,
+            ['a', 'b'],
         );
-        assert_eq!(run(lawful.clone(), lawful_work).0, Ok(None));
-        let (short, consumed, _) = run(lawful, lawful_work - 1);
-        assert_work(short, lawful_work - 1, consumed);
+        assert_eq!(admitted, Ok(None), "all 300 leaves reach placement and admit");
     }
 
     /// Private Graph controls only: these mismatched raw/retained headers are
@@ -12743,7 +12386,6 @@ mod tests {
         } else {
             (2, kinds[2])
         };
-        let needed = if population { 1 } else { 2 };
         let expected_cache = if population {
             vec![(0, found)]
         } else {
@@ -12765,36 +12407,19 @@ mod tests {
             };
             let at = pointer("/semantic_graph/nodes/0/body/operation");
             let mut structural = StructuralTypes::default();
-            let mut cx = ReadContext::new(u64::MAX);
+            let mut cx = unbounded_context();
             assert_eq!(
                 structural.resolve(&node_id('a'), &graph, &mut cx, &at),
                 Ok(Some(found))
             );
-            assert_eq!(cx.consumed(), needed);
             assert_eq!(structural.resolved, expected_cache);
             for head in ['a', 'b', 'a'] {
                 assert_eq!(
                     structural.resolve(&node_id(head), &graph, &mut cx, &at),
                     Ok(Some(found))
                 );
-                assert_eq!(
-                    cx.consumed(),
-                    needed,
-                    "a cached suffix or population stop is free"
-                );
                 assert_eq!(structural.resolved, expected_cache);
             }
-            let mut short = StructuralTypes::default();
-            let mut cx = ReadContext::new(needed - 1);
-            let result = short.resolve(&node_id('a'), &graph, &mut cx, &at);
-            let Err(ValidationFailure::Incomplete(incomplete)) = result else {
-                panic!("the exact forwarding prefix must exhaust its work budget");
-            };
-            assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-            assert_eq!(incomplete.limit, needed - 1);
-            assert_eq!(incomplete.consumed, needed);
-            assert_eq!(incomplete.path, Some(at));
-            assert!(short.resolved.is_empty(), "a denied prefix is not cached");
         }
     }
 
@@ -12853,7 +12478,7 @@ mod tests {
                 structural_keys: &[],
             };
             let at = pointer("/semantic_graph/nodes/0/body/operation/leaves");
-            let mut cx = ReadContext::new(u64::MAX);
+            let mut cx = unbounded_context();
             let mut structural = StructuralTypes::default();
             let mut walk = super::LeafWalk::new(
                 graph,
@@ -12866,7 +12491,6 @@ mod tests {
                 panic!("exact needed pin traversal must complete");
             };
             assert_eq!(actual, expected);
-            assert_eq!(walk.cx.consumed(), needed);
             assert_eq!(
                 walk.pins.iter().cloned().collect::<BTreeMap<_, _>>(),
                 expected_pins
@@ -12876,7 +12500,6 @@ mod tests {
                     panic!("cached pin result must be free");
                 };
                 assert_eq!(actual, expected);
-                assert_eq!(walk.cx.consumed(), needed);
                 assert_eq!(
                     walk.pins.iter().cloned().collect::<BTreeMap<_, _>>(),
                     expected_pins
@@ -12886,29 +12509,6 @@ mod tests {
                 walk.structural.resolved.is_empty(),
                 "pin and forwarding caches are independent"
             );
-            let mut short_cx = ReadContext::new(needed - 1);
-            let mut short_structural = StructuralTypes::default();
-            let mut short = super::LeafWalk::new(
-                graph,
-                &mut short_cx,
-                &mut short_structural,
-                at.clone(),
-                pointer("/semantic_graph/nodes/0/body/operation"),
-            );
-            let result = super::text_profile_pin(&node_id('a'), &mut short);
-            let Err(super::LeafWalkEnd::Work(ValidationFailure::Incomplete(incomplete))) = result
-            else {
-                panic!("one fewer pin unit must exhaust the same prefix");
-            };
-            assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-            assert_eq!(incomplete.limit, needed - 1);
-            assert_eq!(incomplete.consumed, needed);
-            assert_eq!(incomplete.path, Some(at));
-            assert!(
-                short.pins.is_empty(),
-                "an interrupted walk memoises no partial result"
-            );
-            assert!(short.structural.resolved.is_empty());
         }
     }
 
@@ -12922,73 +12522,6 @@ mod tests {
     #[test]
     fn forwarding_dispatch_text_pin_follows_retained_nonpopulation_despite_raw_population() {
         check_text_pin_population_dispatch(false);
-    }
-
-    /// The pin is reserved and inspected before kind availability and self-type
-    /// termination; these private states assert traversal order, not admission.
-    #[trace("TC-048")]
-    #[test]
-    fn forwarding_dispatch_text_pin_is_paid_before_kind_and_self_type_checks() {
-        let mut node = profiled_text_node('x', "nfc");
-        node.semantic_type = node.node_id.clone();
-        let nodes = vec![node];
-        let terms = decoded_terms(&nodes);
-        let index = nodes
-            .iter()
-            .enumerate()
-            .map(|(i, node)| (&node.node_id, i))
-            .collect();
-        for kinds in [
-            kinds_of(&nodes),
-            vec![],
-            vec![CheckedNodeKind::BoundedDomain(
-                super::super::BoundedDomainForm::ModelPopulation,
-            )],
-        ] {
-            let graph = Graph {
-                nodes: &nodes,
-                kinds: &kinds,
-                index: &index,
-                terms: &terms,
-                structural_keys: &[],
-            };
-            let at = pointer("/semantic_graph/nodes/0/body/operation/leaves");
-            for limit in [0, 1] {
-                let mut cx = ReadContext::new(limit);
-                let mut structural = StructuralTypes::default();
-                let mut walk = super::LeafWalk::new(
-                    graph,
-                    &mut cx,
-                    &mut structural,
-                    at.clone(),
-                    pointer("/semantic_graph/nodes/0/body/operation"),
-                );
-                let result = super::text_profile_pin(&node_id('x'), &mut walk);
-                if limit == 0 {
-                    let Err(super::LeafWalkEnd::Work(ValidationFailure::Incomplete(incomplete))) =
-                        result
-                    else {
-                        panic!("even a directly readable pin must first be paid");
-                    };
-                    assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-                    assert_eq!(incomplete.limit, 0);
-                    assert_eq!(incomplete.consumed, 1);
-                    assert_eq!(incomplete.path, Some(at.clone()));
-                    assert!(walk.pins.is_empty());
-                } else {
-                    let Ok(pin) = result else {
-                        panic!("paid pin must precede the kind/self-type check");
-                    };
-                    assert_eq!(pin.as_deref(), Some("nfc"));
-                    assert_eq!(
-                        walk.pins.iter().cloned().collect::<BTreeMap<_, _>>(),
-                        BTreeMap::from([(0, Some(Box::<str>::from("nfc")))])
-                    );
-                }
-                // A denied visit is not admitted.
-                assert_eq!(walk.cx.consumed(), limit);
-            }
-        }
     }
 
     #[trace("TC-048")]
@@ -13014,7 +12547,7 @@ mod tests {
                 structural_keys: &[],
             };
             let at = pointer("/semantic_graph/nodes/0/body/operation/leaves");
-            let mut cx = ReadContext::new(2);
+            let mut cx = unbounded_context();
             let mut structural = StructuralTypes::default();
             let mut walk = super::LeafWalk::new(
                 graph,
@@ -13025,44 +12558,20 @@ mod tests {
             );
             for head in ['a', 'b', 'a'] {
                 let Ok(pin) = super::text_profile_pin(&node_id(head), &mut walk) else {
-                    panic!("a paid absent pin and its memo must resolve");
+                    panic!("an absent pin and its memo must resolve");
                 };
                 assert_eq!(pin, None);
-                assert_eq!(
-                    walk.cx.consumed(),
-                    2,
-                    "a revisited or missing target is not paid again"
-                );
                 assert_eq!(
                     walk.pins.iter().cloned().collect::<BTreeMap<_, _>>(),
                     BTreeMap::from([(0, None), (1, None)])
                 );
             }
-            let mut short_cx = ReadContext::new(1);
-            let mut short_structural = StructuralTypes::default();
-            let mut short = super::LeafWalk::new(
-                graph,
-                &mut short_cx,
-                &mut short_structural,
-                at.clone(),
-                pointer("/semantic_graph/nodes/0/body/operation"),
-            );
-            let result = super::text_profile_pin(&node_id('a'), &mut short);
-            let Err(super::LeafWalkEnd::Work(ValidationFailure::Incomplete(incomplete))) = result
-            else {
-                panic!("the second distinct node must be paid before termination");
-            };
-            assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-            assert_eq!(incomplete.limit, 1);
-            assert_eq!(incomplete.consumed, 2);
-            assert_eq!(incomplete.path, Some(at));
-            assert!(short.pins.is_empty());
         }
     }
 
     #[trace("TC-048", "FR-038-AC-224")]
     #[test]
-    fn structural_forwarding_charges_each_mixed_chain_suffix_once_per_application() {
+    fn structural_forwarding_resolves_mixed_chain_suffixes_per_application() {
         let nodes = vec![
             forwarding_node('a', "composite_type", "alias", 'b'),
             forwarding_node('b', "bounded_domain", "integer_range", 'c'),
@@ -13085,40 +12594,24 @@ mod tests {
         };
         let at = pointer("/semantic_graph/nodes/0/body/operation");
         let mut structural = StructuralTypes::default();
-        let mut cx = ReadContext::new(3);
+        let mut cx = unbounded_context();
         let expected = Some((3, kinds[3]));
         assert_eq!(
             structural.resolve(&node_id('a'), &graph, &mut cx, &at),
             Ok(expected)
         );
-        assert_eq!(cx.consumed(), 3);
         for head in ['a', 'b', 'c', 'd', 'a'] {
             assert_eq!(
                 structural.resolve(&node_id(head), &graph, &mut cx, &at),
                 Ok(expected)
             );
-            assert_eq!(cx.consumed(), 3, "resolved suffix or terminal is free");
         }
         let mut second_application = StructuralTypes::default();
-        let mut second_cx = ReadContext::new(3);
+        let mut second_cx = unbounded_context();
         assert_eq!(
             second_application.resolve(&node_id('a'), &graph, &mut second_cx, &at),
             Ok(expected)
         );
-        assert_eq!(second_cx.consumed(), 3);
-        let short = StructuralTypes::default().resolve(
-            &node_id('a'),
-            &graph,
-            &mut ReadContext::new(2),
-            &at,
-        );
-        let Err(ValidationFailure::Incomplete(incomplete)) = short else {
-            panic!("third forwarding node must return Work: {short:?}");
-        };
-        assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-        assert_eq!(incomplete.limit, 2);
-        assert_eq!(incomplete.consumed, 3);
-        assert_eq!(incomplete.path, Some(at));
     }
 
     #[trace("TC-048", "FR-038-AC-224")]
@@ -13150,25 +12643,17 @@ mod tests {
             };
             let at = pointer("/semantic_graph/nodes/0/body/operation");
             let mut structural = StructuralTypes::default();
-            let mut exact = ReadContext::new(3);
+            let mut exact = unbounded_context();
             assert_eq!(
                 structural.resolve(&node_id('a'), &graph, &mut exact, &at),
                 Ok(None)
             );
-            assert_eq!(exact.consumed(), 3);
-            let short = StructuralTypes::default().resolve(
-                &node_id('a'),
-                &graph,
-                &mut ReadContext::new(2),
-                &at,
-            );
-            assert!(matches!(short, Err(ValidationFailure::Incomplete(_))));
         }
     }
 
     #[trace("TC-048", "FR-038-AC-224")]
     #[test]
-    fn union_arms_propagates_structural_work_before_testing_its_constraint() {
+    fn union_arms_checks_the_structural_constraint_after_type_resolution() {
         let mut application = custom_application_node(
             "case",
             plain_operation("filament.op.control.case"),
@@ -13225,53 +12710,16 @@ mod tests {
             node: &nodes[0],
             position: 0,
         };
-        let exact = super::union_arms_hold(
+        let result = super::union_arms_hold(
             application,
             0,
             1,
             &graph,
             &ModelOwners::default(),
-            &mut ReadContext::new(1),
+            &mut unbounded_context(),
             &mut StructuralTypes::default(),
         );
-        assert_eq!(exact, Ok(true));
-        let short = super::union_arms_hold(
-            application,
-            0,
-            1,
-            &graph,
-            &ModelOwners::default(),
-            &mut ReadContext::new(0),
-            &mut StructuralTypes::default(),
-        );
-        let Err(ValidationFailure::Incomplete(incomplete)) = short else {
-            panic!("union constraint must propagate Work: {short:?}");
-        };
-        assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-        assert_eq!(
-            incomplete.path,
-            Some(pointer("/semantic_graph/nodes/0/body/operation"))
-        );
-
-        let operation_nodes = nodes.clone();
-        let (ordinary, total) =
-            measured_defect_for_graph(operation_nodes.clone(), &empty_lock(), u64::MAX);
-        assert_eq!(ordinary, Ok(None), "the complete case operation admits");
-        let forwarding_refusal = (1..total).find_map(|limit| {
-            let (outcome, _) =
-                measured_defect_for_graph(operation_nodes.clone(), &empty_lock(), limit);
-            match outcome {
-                Err(ValidationFailure::Incomplete(incomplete))
-                    if incomplete.path
-                        == Some(pointer("/semantic_graph/nodes/0/body/operation")) =>
-                {
-                    Some(incomplete)
-                }
-                _ => None,
-            }
-        });
-        let incomplete = forwarding_refusal.expect("union forwarding has its own Work refusal");
-        assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
+        assert_eq!(result, Ok(true));
     }
 
     #[trace("TC-048", "FR-038-AC-224")]
@@ -13324,7 +12772,7 @@ mod tests {
         let bound = super::CheckedTerm::Reference {
             target: nodes[2].node_id.clone(),
         };
-        let mut cx = ReadContext::new(100);
+        let mut cx = unbounded_context();
         assert_eq!(
             super::binder_matches_payload(&bound, &generated, &graph, &mut cx).ok(),
             Some(true)
@@ -13362,7 +12810,7 @@ mod tests {
 
     #[trace("TC-048", "FR-038-AC-224")]
     #[test]
-    fn inner_result_and_leaf_edges_propagate_structural_work() {
+    fn inner_result_and_leaf_edges_accept_structural_forwarding() {
         let mut contains = custom_application_node(
             "collection",
             plain_operation("filament.op.collection.contains"),
@@ -13434,55 +12882,14 @@ mod tests {
                 }
                 _ => unreachable!("the test lists every route"),
             }
-            let (direct_ordinary, direct_work) =
-                measured_defect_for_graph(direct.clone(), &empty_lock(), u64::MAX);
+            let direct_ordinary = defect_for_graph(direct);
             assert_eq!(
                 direct_ordinary,
                 Ok(None),
                 "{route} direct control must be valid"
             );
-            let (ordinary, exact) =
-                measured_defect_for_graph(nodes.clone(), &empty_lock(), u64::MAX);
+            let ordinary = defect_for_graph(nodes);
             assert_eq!(ordinary, Ok(None), "{route} operation must be valid");
-            assert_eq!(
-                exact,
-                direct_work + 1,
-                "{route} pays one test-authored structural forwarding unit"
-            );
-            assert_eq!(
-                measured_defect_for_graph(nodes.clone(), &empty_lock(), exact).0,
-                Ok(None),
-                "{route} must admit at its measured operation budget"
-            );
-            let (short, consumed) =
-                measured_defect_for_graph(nodes.clone(), &empty_lock(), exact - 1);
-            assert_work(short, exact - 1, consumed);
-            let forwarding_work = (0..direct_work).find_map(|limit| {
-                let (direct_outcome, _) =
-                    measured_defect_for_graph(direct.clone(), &empty_lock(), limit);
-                let (forward_outcome, consumed) =
-                    measured_defect_for_graph(nodes.clone(), &empty_lock(), limit);
-                match (direct_outcome, forward_outcome) {
-                    (
-                        Err(ValidationFailure::Incomplete(direct_failure)),
-                        Err(ValidationFailure::Incomplete(forward_failure)),
-                    ) if direct_failure.path
-                        == Some(pointer("/semantic_graph/nodes/0/body/operation/leaves"))
-                        && forward_failure.path
-                            == Some(pointer("/semantic_graph/nodes/0/body/operation")) =>
-                    {
-                        Some((limit, forward_failure, consumed))
-                    }
-                    _ => None,
-                }
-            });
-            let (limit, incomplete, consumed) = forwarding_work
-                .unwrap_or_else(|| panic!("{route} must fail at its forwarding edge"));
-            assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work, "{route}");
-            assert_eq!(incomplete.limit, limit, "{route}");
-            // The forwarding edge is the one visit past the admitted ones.
-            assert_eq!(incomplete.consumed, limit + 1, "{route}");
-            assert_eq!(consumed, limit, "{route}");
         }
     }
 
@@ -14525,119 +13932,10 @@ mod tests {
         );
     }
 
-    /// The work `operation_defect` consumed to admit `structural.eq` over
-    /// parameters of the type keyed `root`, with `leaves` supplied.
-    fn eq_work(root: char, mut types: Vec<CheckedSemanticNodeV2>, leaves: Value) -> u64 {
-        types.push(parameter_of('a', root));
-        types.push(parameter_of('b', root));
-        let mut operation = plain_operation("filament.op.structural.eq");
-        operation["leaves"] = leaves;
-        let application = custom_application_node(
-            "binary",
-            operation,
-            ['a', 'b'].into_iter().map(reference_to).collect(),
-        );
-        let mut nodes = vec![application];
-        nodes.append(&mut types);
-        let index: GraphIndex<'_> = nodes
-            .iter()
-            .enumerate()
-            .map(|(position, node)| (&node.node_id, position))
-            .collect();
-        let mut cx = ReadContext::new(1_000_000);
-        let kinds = kinds_of(&nodes);
-        let terms = decoded_terms(&nodes);
-        let result = operation_defect(
-            Application {
-                node: &nodes[0],
-                position: 0,
-            },
-            &Graph {
-                nodes: &nodes,
-                terms: &terms,
-                kinds: &kinds,
-                index: &index,
-                structural_keys: &[],
-            },
-            &text_selecting_lock(),
-            &ModelOwners::default(),
-            DependencyReferences::new(&SuppliedDependencies::default()),
-            super::OperationResolution {
-                scoped_domain: false,
-                catalog: operation_catalog(),
-                fast_index: None,
-                binder_reads: None,
-                opaque_law_definitions: false,
-                allow_unselected_law_definitions: false,
-            },
-            &mut super::EventReach::default(),
-            &mut cx,
-            &mut super::ScratchVec::default(),
-        );
-        assert_eq!(result, Ok(None), "the comparison admits");
-        cx.consumed()
-    }
-
-    /// Every edge entered is one visit, a reentry edge included: a
-    /// record that holds one more optional field of itself costs the edge
-    /// into the option and the edge from it back to the record, once in the
-    /// count and once in the pass, and the budget is what bounds a cycle.
-    #[trace("TC-048", "FR-038-AC-72")]
-    #[test]
-    fn tc_048_each_reentry_edge_is_one_unit_of_work() {
-        let work = |optionals: usize| {
-            let names: Vec<String> = (0..optionals).map(|at| format!("f{at}")).collect();
-            let mut fields = vec![("t", 'x')];
-            fields.extend(names.iter().map(|name| (name.as_str(), 'o')));
-            let types = vec![
-                record_type_node('R', &fields),
-                collection_type_node('o', "option", 'R'),
-                profiled_text_node('x', "nfc"),
-                unpinned_text_node('T'),
-            ];
-            let mut leaves = vec![text_leaf(&["field:t"])];
-            leaves.extend(names.iter().map(|name| {
-                let field = format!("field:{name}");
-                recursion_leaf(&[field.as_str(), "inner", "recursion:0"])
-            }));
-            eq_work('R', types, json!(leaves))
-        };
-        // Each added field is four units in the walks (two edges, in the
-        // count and again in the pass) and one for the recursion leaf it
-        // adds to the operation's own charge per supplied leaf.
-        let (one, two, three) = (work(1), work(2), work(3));
-        assert_eq!(two - one, 5, "one more optional field of the record");
-        assert_eq!(three - two, 5, "and one more");
-    }
-
-    /// The component search that decides where a memoised count applies is
-    /// charged one unit per reachable type node: an integer field added to a
-    /// record costs the node in the search, the edge in the count and the
-    /// edge in the pass, three units, where two would mean the search is free.
-    #[trace("TC-048", "FR-038-AC-72")]
-    #[test]
-    fn tc_048_the_component_search_costs_one_unit_per_reachable_type_node() {
-        let work = |with_integer: bool| {
-            let mut fields = vec![("t", 'x')];
-            let mut types = vec![
-                profiled_text_node('x', "nfc"),
-                unpinned_text_node('T'),
-                scalar_type_node('i', "integer"),
-            ];
-            if with_integer {
-                fields.push(("n", 'i'));
-            }
-            types.push(record_type_node('R', &fields));
-            eq_work('R', types, json!([text_leaf(&["field:t"])]))
-        };
-        assert_eq!(work(true) - work(false), 3);
-    }
-
     /// Only a cycle through a record or tuple is admitted: `T` as an
     /// `Option` of itself, a `Sequence` of itself and a record holding a
-    /// field of such a type are `ill_typed`/`operator-ineligible` at a work
-    /// limit of 1000, never `incomplete` for `work`, while `R { x: Option<R> }`
-    /// admits.
+    /// field of such a type are `ill_typed`/`operator-ineligible`, while
+    /// `R { x: Option<R> }` admits.
     #[trace("TC-048", "FR-038-AC-71")]
     #[test]
     fn tc_048_a_cycle_through_no_record_or_tuple_is_refused_not_exhausted() {
@@ -14645,14 +13943,11 @@ mod tests {
             let mut graph = types;
             graph.push(parameter_of('a', root));
             graph.push(parameter_of('b', root));
-            leaves_defect_bounded(
+            leaves_defect(
                 "filament.op.structural.eq",
                 json!([]),
                 graph,
                 ['a', 'b'],
-                None,
-                &text_selecting_lock(),
-                1000,
             )
         };
         let (result, locus) = run('T', vec![collection_type_node('T', "option", 'T')]);
@@ -14987,7 +14282,7 @@ mod tests {
                 0,
                 &graph,
                 &ModelOwners::default(),
-                &mut ReadContext::new(100_000),
+            &mut unbounded_context(),
             )
         };
 
@@ -15090,7 +14385,7 @@ mod tests {
                 0,
                 &graph,
                 &ModelOwners::default(),
-                &mut ReadContext::new(100_000),
+            &mut unbounded_context(),
             )
         };
 
@@ -15372,7 +14667,7 @@ mod tests {
                 &empty_lock(),
                 &ModelOwners::default(),
                 &SuppliedDependencies::default(),
-                &mut ReadContext::new(1_000),
+                &mut unbounded_context(),
             );
             let Err(ValidationFailure::Refused(refusal)) = result else {
                 panic!("a defective graph refuses, got {result:?}");
@@ -15716,7 +15011,7 @@ mod tests {
                 &operation,
                 &graph,
                 &ModelOwners::default(),
-                &mut ReadContext::new(1_000),
+                &mut unbounded_context(),
             );
             if case["expected"] == "admitted" {
                 assert_eq!(actual, Ok(true), "{id}: published admission");
@@ -15834,7 +15129,7 @@ mod tests {
             &arguments,
             &graph,
             catalog,
-            &mut ReadContext::new(100),
+            &mut unbounded_context(),
         );
         assert_eq!(result, Ok(None));
 
@@ -15856,7 +15151,7 @@ mod tests {
             &later_arguments,
             &graph,
             catalog,
-            &mut ReadContext::new(100),
+            &mut unbounded_context(),
         );
         assert!(matches!(
             later_result,
@@ -15894,7 +15189,7 @@ mod tests {
             &arguments,
             &graph,
             catalog,
-            &mut ReadContext::new(100),
+            &mut unbounded_context(),
         );
         assert!(matches!(
             result,
@@ -15937,7 +15232,7 @@ mod tests {
             &graph,
             &ModelOwners::default(),
             false,
-            &mut ReadContext::new(100),
+            &mut unbounded_context(),
         ) else {
             panic!("slot domains require the presence_read semantic form");
         };
@@ -16110,7 +15405,7 @@ mod tests {
                 &graph,
                 &ModelOwners::default(),
                 false,
-                &mut ReadContext::new(1_000),
+                &mut unbounded_context(),
             );
             nodes.clear();
             result
@@ -16294,7 +15589,7 @@ mod tests {
             &graph,
             &ModelOwners::default(),
             operation_catalog(),
-            &mut ReadContext::new(10_000),
+            &mut unbounded_context(),
         )
     }
 
@@ -16447,7 +15742,7 @@ mod tests {
                     .expect("binary operation");
             let catalog = operation_catalog();
             let entry = catalog.entry(identity).expect("catalogued operation");
-            let mut cx = ReadContext::new(10_000);
+            let mut cx = unbounded_context();
             let mut structural = StructuralTypes::default();
             let ValidationFailure::Refused(refusal) = super::check_operands(
                 Application {
@@ -16673,7 +15968,7 @@ mod tests {
                 &operation,
                 arguments,
                 &graph,
-                &mut ReadContext::new(1_000),
+                &mut unbounded_context(),
             )
         }
 
