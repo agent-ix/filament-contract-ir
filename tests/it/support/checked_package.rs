@@ -442,6 +442,33 @@ fn row_entry_segment(entry: &Value) -> Value {
     }
 }
 
+#[cfg(test)]
+mod operand_row_bounds_tests {
+    use super::resolve_operands;
+    use ix_trace_rs::trace;
+    use serde_json::json;
+
+    #[test]
+    #[trace("FR-038-AC-511")]
+    fn resolving_an_operand_slot_past_a_short_row_keeps_the_unresolved_slot() {
+        let mut package = json!({
+            "contract_version":"filament.checked-package/v2",
+            "semantic_graph":{
+                "nodes":[{"node_id":{"package":"p","path":[{"operand":1}],"ordinal":0}}],
+                "operand_rows":[[0]]
+            }
+        });
+
+        resolve_operands(&mut package);
+
+        assert_eq!(
+            package["semantic_graph"]["nodes"][0]["node_id"]["path"][0],
+            json!({"operand":1})
+        );
+        assert!(package["semantic_graph"].get("operand_rows").is_none());
+    }
+}
+
 /// Resolves one published node held beside its operand row: each operand slot
 /// becomes the index segment the row names.
 pub fn resolve_node_row(node: &mut Value, row: &Value) {

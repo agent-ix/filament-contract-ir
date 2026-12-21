@@ -356,6 +356,21 @@ fn read_with_evidence(
     )
 }
 
+fn read_with_clause_population_rows(package: &Value) -> CheckedPackageV2ReadResult {
+    let mut fixture = package.clone();
+    crate::checked_package_v2_operand_families::reconcile_clause_population_rows(&mut fixture);
+    read(&fixture)
+}
+
+fn read_with_clause_population_rows_and_evidence(
+    package: &Value,
+    evidence: &CheckedPackageEvidence,
+) -> CheckedPackageV2ReadResult {
+    let mut fixture = package.clone();
+    crate::checked_package_v2_operand_families::reconcile_clause_population_rows(&mut fixture);
+    read_with_evidence(&fixture, evidence)
+}
+
 /// TC-3217 / FR-110-AC-16: the catalog-free strict entry retains a paired
 /// opaque value-law row, while the catalog-bound entry keeps FR-038-AC-56.
 #[trace(
@@ -1607,7 +1622,7 @@ fn tc_048_every_catalogue_entry_retains_its_constructible_admission() {
             _ => None,
         };
         if let Some((package, evidence)) = external {
-            let result = read_with_evidence(&package, &evidence);
+            let result = read_with_clause_population_rows_and_evidence(&package, &evidence);
             assert!(
                 matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
                 "{identity}: {result:?}"
@@ -1623,7 +1638,7 @@ fn tc_048_every_catalogue_entry_retains_its_constructible_admission() {
                 .position(|node| node["body"]["operation"]["identity"] == identity)
                 .expect("history application");
             let CheckedPackageV2ReadResult::Refused(refusal) =
-                read_with_evidence(&package, &evidence)
+                read_with_clause_population_rows_and_evidence(&package, &evidence)
             else {
                 panic!("an unreachable history row must refuse");
             };
@@ -1649,7 +1664,7 @@ fn tc_048_every_catalogue_entry_retains_its_constructible_admission() {
                 crate::checked_package_v2_protocol_body::step_read::step_identity_equality_control(
                     identity,
                 );
-            let result = read(&package);
+            let result = read_with_clause_population_rows(&package);
             assert!(
                 matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
                 "{identity}: {result:?}"
@@ -1658,14 +1673,14 @@ fn tc_048_every_catalogue_entry_retains_its_constructible_admission() {
         } else if identity == "filament.op.step_identity.project" {
             let package =
                 crate::checked_package_v2_protocol_body::step_read::step_identity_project_control();
-            let result = read(&package);
+            let result = read_with_clause_population_rows(&package);
             assert!(
                 matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
                 "{identity}: {result:?}"
             );
             admitted.insert(identity.to_owned());
         } else if let Some(package) = admitted_fixture(identity).or_else(|| simple_fixture(entry)) {
-            let result = read(&package);
+            let result = read_with_clause_population_rows(&package);
             let CheckedPackageV2ReadResult::Admitted(admitted_package) = result else {
                 panic!("{identity}: {result:?}");
             };

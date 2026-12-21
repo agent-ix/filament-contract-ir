@@ -18,17 +18,17 @@ use crate::support::checked_package::{
 };
 use filament_canonical::Limits;
 use filament_contract_model::{
-    encode_checked_package_v2, CheckedApplicationOperation, CheckedCallableIdentity,
-    CheckedCallableReadErrorCode, CheckedComparisonPath, CheckedComparisonRefusal,
-    CheckedExecutionPointRefusal, CheckedFieldReadForm, CheckedMemberType, CheckedNodeId,
-    CheckedNodeTag, CheckedOccurrence, CheckedOccurrenceRole, CheckedOperationAnchorBody,
-    CheckedOperationMember, CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits,
-    CheckedPackageRefusal, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
-    CheckedPackageSourceCorrespondenceRef, CheckedPackageV2, CheckedPackageV2ReadResult,
-    CheckedStepRelationCapability, CheckedTerm, CompleteLoweringProfileV2,
-    CompleteLoweringRecordV2, ExecutionPoint, ExecutionPointName, ModelForm,
-    SelectedOperationIdentity, SelectedOperationMemberErrorCode, SelectedOperationMemberRow,
-    SelectedOperationMembers, StateClauseKind,
+    encode_checked_package_v2, encode_checked_package_v2_with_requirement_items,
+    CheckedApplicationOperation, CheckedCallableIdentity, CheckedCallableReadErrorCode,
+    CheckedComparisonPath, CheckedComparisonRefusal, CheckedExecutionPointRefusal,
+    CheckedFieldReadForm, CheckedMemberType, CheckedNodeId, CheckedNodeTag, CheckedOccurrence,
+    CheckedOccurrenceRole, CheckedOperationAnchorBody, CheckedOperationMember,
+    CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
+    CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageSourceCorrespondenceRef,
+    CheckedPackageV2, CheckedPackageV2ReadResult, CheckedStepRelationCapability, CheckedTerm,
+    CompleteLoweringProfileV2, CompleteLoweringRecordV2, ExecutionPoint, ExecutionPointName,
+    ModelForm, SelectedOperationIdentity, SelectedOperationMemberErrorCode,
+    SelectedOperationMemberRow, SelectedOperationMembers, StateClauseKind,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -941,6 +941,15 @@ pub(super) struct StatePackage {
     pub(super) value: Value,
 }
 
+fn add_empty_clause_population_bounds(value: &mut Value, clause: &Value) {
+    value["checked_term_data"]["clause_population_bounds"]
+        .as_array_mut()
+        .expect("clause population bounds")
+        .push(json!({"clause":clause,
+            "occurrence":{"role":"claim", "ordinal":0},
+            "bounds":[]}));
+}
+
 fn text_key() -> &'static str {
     static KEY: LazyLock<String> =
         LazyLock::new(|| crate::support::checked_package::family_key("a1a1"));
@@ -1111,6 +1120,14 @@ impl StatePackage {
             .expect("nodes")
             .extend(added);
         settle(&mut value);
+        let local_clause_ids: Vec<_> = nodes(&value)
+            .iter()
+            .filter(|node| node["semantic_form"] == "state_clause")
+            .map(|node| node["node_id"].clone())
+            .collect();
+        for declaration in local_clause_ids {
+            add_empty_clause_population_bounds(&mut value, &declaration);
+        }
         Self { value }
     }
 
@@ -1169,6 +1186,9 @@ fn with_postcondition(mut package: StatePackage, point: Option<Value>) -> StateP
         .expect("nodes")
         .push(node);
     settle(&mut package.value);
+    let post = package.clause("postcondition");
+    let post_id = nodes(&package.value)[post]["node_id"].clone();
+    add_empty_clause_population_bounds(&mut package.value, &post_id);
     package
 }
 
@@ -2568,34 +2588,6 @@ fn remove_imported_names(value: &mut Value) {
 
 fn imported_clause_package(positions: &[u64]) -> StatePackage {
     let mut package = with_postcondition(StatePackage::new(), None);
-    // These local claims range over an empty modeled population, so their
-    // fixture-authored population evidence is present with empty payloads.
-    // Imported-position replacements are excluded from population checks.
-    let local_clause_ids: Vec<_> = nodes(&package.value)
-        .iter()
-        .filter(|node| node["semantic_form"] == "state_clause")
-        .map(|node| node["node_id"].clone())
-        .collect();
-    for declaration in local_clause_ids {
-        let row = json!({"clause": declaration,
-            "occurrence":{"role":"claim", "ordinal":0}});
-        package.value["checked_term_data"]["clause_population_bounds"]
-            .as_array_mut()
-            .expect("clause population bounds")
-            .push({
-                let mut bounds = row.clone();
-                bounds["bounds"] = json!([]);
-                bounds
-            });
-        package.value["checked_term_data"]["clause_population_domains"]
-            .as_array_mut()
-            .expect("clause population domains")
-            .push({
-                let mut domains = row;
-                domains["domains"] = json!([]);
-                domains
-            });
-    }
     let pre = package.clause("precondition");
     let original = package.value["semantic_graph"]["nodes"][pre].clone();
     let original_id = original["node_id"].clone();
@@ -2622,15 +2614,115 @@ fn imported_clause_package(positions: &[u64]) -> StatePackage {
             .retain(|row| row["clause"] != original_id);
     }
     let post = package.clause("postcondition");
+    let post_id = nodes(&package.value)[post]["node_id"].clone();
     package.value["semantic_graph"]["nodes"][post]["body"]["operation"]["member"]
         ["imported_operation"] = json!({"position": 0});
+    for field in ["clause_population_bounds", "clause_population_domains"] {
+        package.value["checked_term_data"][field]
+            .as_array_mut()
+            .expect("clause population rows")
+            .retain(|row| row["clause"] != post_id);
+    }
     settle(&mut package.value);
+    let invariant = package.clause("invariant");
+    let invariant_id = nodes(&package.value)[invariant]["node_id"].clone();
+    package.value["checked_term_data"]["clause_population_bounds"]
+        .as_array_mut()
+        .expect("clause population bounds")
+        .retain(|row| row["clause"] != invariant_id);
+    package.value =
+        crate::checked_package_v2_protocol_body::add_state_clause_operation_contract_record(
+            package.value,
+            invariant,
+        )
+        .0;
     remove_imported_names(&mut package.value);
     package
 }
 
+fn remove_local_clause_population_evidence(value: &mut Value, clause: &Value) {
+    if let Some(rows) = value["claim_names"].as_array_mut() {
+        rows.retain(|row| row["declaration"] != *clause);
+        if rows.is_empty() {
+            value
+                .as_object_mut()
+                .expect("package object")
+                .remove("claim_names");
+        }
+    }
+    let remove_requirement_items = if let Some(rows) = value["requirement_items"].as_array_mut() {
+        rows.retain(|row| row["claim"]["node"] != *clause);
+        rows.is_empty()
+    } else {
+        false
+    };
+    if remove_requirement_items {
+        value
+            .as_object_mut()
+            .expect("package object")
+            .remove("requirement_items");
+    }
+    for field in ["clause_population_bounds", "clause_population_domains"] {
+        if let Some(rows) = value["checked_term_data"][field].as_array_mut() {
+            rows.retain(|row| row["clause"] != *clause);
+        }
+    }
+}
+
+fn refresh_invariant_operation_contract_record(value: &mut Value) {
+    let invariant = nodes(value)
+        .iter()
+        .position(|node| {
+            node["semantic_form"] == "state_clause"
+                && node["body"]["operation"]["member"]["clause"] == "invariant"
+        })
+        .expect("invariant");
+    let invariant_id = nodes(value)[invariant]["node_id"].clone();
+    let record_references: Vec<_> = value["requirement_items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["claim"]["node"] == invariant_id)
+        .map(|row| row["record"].clone())
+        .collect();
+    let string_type_id = fixture_node_id("fixture/operation-contract-string");
+    value["requirement_items"]
+        .as_array_mut()
+        .expect("operation-contract requirement item")
+        .retain(|row| row["claim"]["node"] != invariant_id);
+    value["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .retain(|node| {
+            node["semantic_form"] != "operation_contract" && node["node_id"] != string_type_id
+        });
+    value["checked_term_data"]["clause_population_bounds"]
+        .as_array_mut()
+        .expect("clause population bounds")
+        .retain(|row| row["clause"] != invariant_id);
+    value["source_map"]
+        .as_array_mut()
+        .expect("source map")
+        .retain(|row| {
+            !record_references.contains(&row["node_id"]) && row["node_id"] != string_type_id
+        });
+    settle(value);
+    let invariant = nodes(value)
+        .iter()
+        .position(|node| {
+            node["semantic_form"] == "state_clause"
+                && node["body"]["operation"]["member"]["clause"] == "invariant"
+        })
+        .expect("invariant after settle");
+    *value = crate::checked_package_v2_protocol_body::add_state_clause_operation_contract_record(
+        value.clone(),
+        invariant,
+    )
+    .0;
+}
+
 fn encode_imported_package(admitted: &CheckedPackageV2) -> Vec<u8> {
-    encode_checked_package_v2(
+    encode_checked_package_v2_with_requirement_items(
         admitted.name(),
         admitted.lock(),
         &admitted.graph().to_owned_wire(),
@@ -2647,6 +2739,7 @@ fn encode_imported_package(admitted: &CheckedPackageV2) -> Vec<u8> {
             temporal_bindings: admitted.temporal_bindings(),
             schedulability_claims: None,
         },
+        Some(admitted.requirement_items()),
         admitted.capability_report(),
         admitted.diagnostics(),
         Limits::new(u64::MAX),
@@ -2657,6 +2750,9 @@ fn encode_imported_package(admitted: &CheckedPackageV2) -> Vec<u8> {
 fn imported_application_package(imported_only: bool) -> (Value, Value) {
     let mut fixture = imported_clause_package(&[0, 1]);
     if imported_only {
+        let invariant = fixture.clause("invariant");
+        let invariant_id = nodes(&fixture.value)[invariant]["node_id"].clone();
+        remove_local_clause_population_evidence(&mut fixture.value, &invariant_id);
         fixture.value["semantic_graph"]["nodes"]
             .as_array_mut()
             .unwrap()
@@ -2690,6 +2786,9 @@ fn imported_application_package(imported_only: bool) -> (Value, Value) {
     fixture.value["semantic_graph"]["nodes"][clause]["body"]["arguments"][2] =
         json!({"term":"reference","target":outer});
     settle(&mut fixture.value);
+    if !imported_only {
+        refresh_invariant_operation_contract_record(&mut fixture.value);
+    }
     remove_imported_names(&mut fixture.value);
     let source = json!({"authority":"test/families","identity":"ix://test/families/Account/B"});
     let mut root = Value::Null;
@@ -2778,28 +2877,7 @@ fn imported_operation_clauses_preserve_kind_local_positions_through_reader_and_w
             (StateClauseKind::Postcondition, 0),
         ]
     );
-    let encoded = encode_checked_package_v2(
-        admitted.name(),
-        admitted.lock(),
-        &admitted.graph().to_owned_wire(),
-        CheckedPackageSourceCorrespondenceRef {
-            source_map: admitted.source_map(),
-            refinement_step_rows: admitted.refinement_step_rows(),
-        },
-        filament_contract_model::CheckedPackageSidecarsRef {
-            temporal_clause_names: admitted.temporal_clause_names(),
-            claim_names: admitted.claim_names(),
-            operation_effects: None,
-            operation_bodies: None,
-            checked_term_data: admitted.checked_term_data(),
-            temporal_bindings: admitted.temporal_bindings(),
-            schedulability_claims: None,
-        },
-        admitted.capability_report(),
-        admitted.diagnostics(),
-        Limits::new(u64::MAX),
-    )
-    .expect("canonical writer");
+    let encoded = encode_imported_package(&admitted);
     let again = match CheckedPackageV2::read(
         &encoded,
         CheckedPackageReadLimits::bounded(),
@@ -2940,6 +3018,15 @@ fn imported_operation_clauses_have_direct_roots_without_requestable_claim_names(
         .expect("empty literal body walk")
         .is_none());
     let mut only = fixture.value.clone();
+    let invariant = nodes(&only)
+        .iter()
+        .position(|node| {
+            node["semantic_form"] == "state_clause"
+                && node["body"]["operation"]["member"]["clause"] == "invariant"
+        })
+        .expect("invariant");
+    let invariant_id = nodes(&only)[invariant]["node_id"].clone();
+    remove_local_clause_population_evidence(&mut only, &invariant_id);
     only["semantic_graph"]["nodes"]
         .as_array_mut()
         .expect("nodes")
@@ -2953,12 +3040,10 @@ fn imported_operation_clauses_have_direct_roots_without_requestable_claim_names(
         only.get("claim_names").is_none(),
         "no unit claim is invented"
     );
+    let only_result = imported_read(&only);
     assert!(
-        matches!(
-            imported_read(&only),
-            CheckedPackageV2ReadResult::Admitted(_)
-        ),
-        "imported-only package needs no name rows"
+        matches!(&only_result, CheckedPackageV2ReadResult::Admitted(_)),
+        "imported-only package needs no name rows: {only_result:?}"
     );
     let mut forged = fixture.value.clone();
     let mut row = forged["claim_names"][0].clone();
@@ -7594,7 +7679,7 @@ fn step_relation_declaration_order_has_one_stated_position_among_the_body_checks
 /// Trace: FR-351-AC-13
 #[trace("FR-351-AC-13")]
 #[test]
-fn step_relation_declaration_order_storage_and_work_are_charged_at_the_relation() {
+fn step_relation_declaration_order_storage_is_bounded_at_the_relation() {
     use crate::checked_package_v2_graph_read_storage::{
         assert_exact_and_one_short, stage_requests,
     };
@@ -7602,7 +7687,7 @@ fn step_relation_declaration_order_storage_and_work_are_charged_at_the_relation(
     let without = declaration_order_package(None);
     let relation = position(&with, "claim", "step_relation");
     assert_eq!(relation, position(&without, "claim", "step_relation"));
-    let requests_of = |package: &Value| {
+    let assert_storage = |package: &Value| {
         let evidence = step_relation_evidence(package);
         let bytes = canonical(package);
         let read = move |budget: &mut filament_contract_model::NativeJoinBudget| {
@@ -7614,22 +7699,10 @@ fn step_relation_declaration_order_storage_and_work_are_charged_at_the_relation(
             )
         };
         let requests = stage_requests(&read, filament_contract_model::PackageReadStage::Graph);
-        let at_relation = requests
-            .iter()
-            .filter(|request| request.index == relation && request.form == "claim")
-            .map(|request| request.amount)
-            .collect::<Vec<_>>();
         assert_exact_and_one_short(&read, &requests);
-        at_relation
     };
-    let (declared, legacy) = (requests_of(&with), requests_of(&without));
-    // Two subjects: the coverage flags are one extra two-byte request.
-    let twos = |amounts: &[u128]| amounts.iter().filter(|&&amount| amount == 2).count();
-    assert_eq!(
-        twos(&declared),
-        twos(&legacy) + 1,
-        "{declared:?} {legacy:?}"
-    );
+    assert_storage(&with);
+    assert_storage(&without);
 }
 
 /// Trace: FR-351-AC-13

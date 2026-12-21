@@ -506,8 +506,9 @@ pub(super) fn validate<Body>(
         let key = group[0];
         let held = u64::try_from(group.len()).unwrap_or(u64::MAX);
         storage_push(cx, 0, array_path(), &mut counts, (key, held))?;
+        let first_slot = slots.partition_point(|(slot, _)| *slot < key);
         let row_index = slots
-            .get(slots.partition_point(|(slot, _)| *slot < key))
+            .get(first_slot)
             .filter(|(slot, _)| *slot == key)
             .map(|(_, row)| *row)
             .unwrap_or(0);
@@ -524,6 +525,13 @@ pub(super) fn validate<Body>(
             })
             .unwrap_or(0);
         if held > terms_at {
+            let row_index = usize::try_from(terms_at)
+                .ok()
+                .and_then(|offset| first_slot.checked_add(offset))
+                .and_then(|slot| slots.get(slot))
+                .filter(|(slot, _)| *slot == key)
+                .map(|(_, row)| *row)
+                .unwrap_or(row_index);
             return Err(invalid(
                 cx,
                 row_index,
