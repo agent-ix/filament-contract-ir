@@ -863,6 +863,7 @@ pub(super) fn validate_abstraction<Body: super::model_members::EmptyAggregateBod
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
     index: &GraphIndex<'_>,
     owners: &ModelOwners<'_>,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let graph = StepGraph {
@@ -885,7 +886,7 @@ pub(super) fn validate_abstraction<Body: super::model_members::EmptyAggregateBod
     )) {
         cx.at_node(position, "correspondence");
         let site = Site { node, position };
-        let body = check_node(&site, &graph, cx)?;
+        let body = check_node(&site, &graph, body_table, cx)?;
         admitted.push((position, body));
     }
     check_keys(&admitted, cx)
@@ -895,13 +896,14 @@ pub(super) fn validate_abstraction<Body: super::model_members::EmptyAggregateBod
 fn check_node<Body: super::model_members::EmptyAggregateBody>(
     site: &Site<'_, Body>,
     graph: &StepGraph<'_, '_, Body>,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<AbstractionBody, ValidationFailure> {
     let node = site.node;
     // An application at the body root is the closed term grammar's, not this
     // body's: the temporal and state steps refused it already where they place
     // it, and the shape check opening this step refuses the rest.
-    let Some((document, row)) = cx.body(site.position) else {
+    let Some((document, row)) = body_table.body(site.position) else {
         return Err(site.invalid(site.body_at(), cx));
     };
     if document.kind() == Some(BodyTerm::Application) {
@@ -2548,6 +2550,7 @@ mod document_storage_tests {
                 .collect::<Vec<_>>();
             let handles = [nodes[0].body.clone()];
             let rows = [vec![crate::CheckedOperandEntry::Node(42)]];
+            let body_table = super::super::graph_storage::BodyTable::new(&handles, &rows);
             let owners = ModelOwners::default();
             let run = |limit| {
                 let bounds = Bounds::unbounded();
@@ -2562,6 +2565,7 @@ mod document_storage_tests {
                         &structural_keys,
                         &index,
                         &owners,
+                        &body_table,
                         &mut cx,
                     ));
                 });

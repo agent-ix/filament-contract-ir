@@ -99,6 +99,7 @@ pub(super) fn validate_state(
     index: &GraphIndex<'_>,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
     owners: &ModelOwners<'_>,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<Vec<ImportedSource>, ValidationFailure> {
     let graph = StepGraph {
@@ -108,7 +109,7 @@ pub(super) fn validate_state(
         owners,
         structural_keys: &[],
     };
-    validate_placement(&graph, cx)?;
+    validate_placement(&graph, body_table, cx)?;
     let anchor_count = graph
         .each(CheckedNodeKind::State(StateForm::OperationAnchor))
         .count();
@@ -121,7 +122,7 @@ pub(super) fn validate_state(
             .and_then(Option::as_ref)
             .and_then(typed_anchor_body)
             .ok_or_else(|| shape_refusal(cx, node, position))?;
-        check_anchor(node, position, &body, &graph, cx)?;
+        check_anchor(node, position, &body, &graph, body_table, cx)?;
         anchors.push((position, node, body));
     }
     cx.at_node(0, "state");
@@ -532,6 +533,7 @@ fn model_refusal(
 /// `state`/`state_clause` node.
 fn validate_placement(
     graph: &StepGraph<'_, '_>,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     for transition in [false, true] {
@@ -547,7 +549,7 @@ fn validate_placement(
                 Step::Index(position),
                 Step::Key("body"),
             ];
-            let (body, _) = cx.body(position).expect("graph bodies are attached");
+            let (body, _) = body_table.body(position).expect("graph bodies are attached");
             let cx = std::cell::RefCell::new(&mut *cx);
             let release = |bytes| cx.borrow_mut().release(bytes);
             let scratch = WalkScratch::new(&release);
@@ -747,6 +749,7 @@ fn check_anchor(
     position: usize,
     body: &AnchorBody<'_>,
     graph: &StepGraph<'_, '_>,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let target_at = |member: usize| node_path(position).key("body").key("members").index(member);
@@ -794,7 +797,7 @@ fn check_anchor(
                 Step::Index(frame_position),
                 Step::Key("body"),
             ];
-            let (frame_node, row) = cx
+            let (frame_node, row) = body_table
                 .body(frame_position)
                 .ok_or_else(|| shape_refusal(cx, frame, position))?;
             let (frame_body, work) = read_frame_body(frame_node, row, cx, &Trail::Base(&steps))?;
@@ -1294,7 +1297,7 @@ fn check_transition(
         Step::Index(frame_position),
         Step::Key("body"),
     ];
-    let (frame_node, row) = cx
+    let (frame_node, row) = body_table
         .body(frame_position)
         .ok_or_else(|| malformed_subject(cx))?;
     let (frame_body, work) = read_frame_body(frame_node, row, cx, &Trail::Base(&steps))?;

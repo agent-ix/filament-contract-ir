@@ -426,9 +426,10 @@ pub(super) fn validate_structural_nodes(
     kinds: &[CheckedNodeKind],
     terms: &[Option<super::CheckedTerm>],
     index: &GraphIndex<'_>,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    validate_structural_nodes_with_keys(nodes, kinds, terms, index, &[], None, cx)
+    validate_structural_nodes_with_keys(nodes, kinds, terms, index, &[], None, body_table, cx)
 }
 
 /// The key a listed dependency ID stands for when the graph holds no such
@@ -646,6 +647,7 @@ pub(super) fn validate_structural_nodes_with_keys(
     index: &GraphIndex<'_>,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
     models: Option<&[super::model_members::DomainModel]>,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let graph = Graph {
@@ -770,7 +772,7 @@ pub(super) fn validate_structural_nodes_with_keys(
             }
             Some(StructuralForm::Parameter) => parameter_defect(node, term, &graph),
             Some(StructuralForm::CompoundUnit) => {
-                compound_unit_dependencies_defect(node, term, &graph, cx)?
+                compound_unit_dependencies_defect(node, term, &graph, body_table, cx)?
             }
             Some(StructuralForm::CarriedQuantity) => None,
             Some(StructuralForm::BoundedQuantity) => None,
@@ -779,7 +781,7 @@ pub(super) fn validate_structural_nodes_with_keys(
                 .is_none()
                 .then_some(Defect::Body),
             Some(StructuralForm::StateClause) => {
-                if cx
+                if body_table
                     .body(position)
                     .and_then(|(body, _)| body.get("operation"))
                     .and_then(|operation| operation.get("member"))
@@ -923,7 +925,7 @@ pub(super) fn validate_structural_nodes_with_keys(
                     return Err(refuse(cx, Defect::Dependencies));
                 }
                 if let Some(mut expected) = match term {
-                    Some(_) => application_dependencies_at(position, cx)?,
+                    Some(_) => application_dependencies_at(position, body_table, cx)?,
                     None => None,
                 } {
                     cx.insert_id(&mut expected, owner_model)?;
@@ -944,7 +946,7 @@ pub(super) fn validate_structural_nodes_with_keys(
         }
         let mut binders = ScratchVec::default();
         if let Some(expected) = match term {
-            Some(_) => application_dependencies_split_at(position, cx, &mut binders)?,
+            Some(_) => application_dependencies_split_at(position, body_table, cx, &mut binders)?,
             None => None,
         } {
             let mut listed: ScratchVec<&CheckedNodeId> = cx.vec(expected.len())?;
@@ -1019,6 +1021,7 @@ pub(super) fn validate_derived_type_shapes(
     index: &GraphIndex<'_>,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
     models: &[super::model_members::DomainModel],
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let graph = Graph {
@@ -1217,7 +1220,7 @@ pub(super) fn validate_derived_type_shapes(
                 node.semantic_type == node.node_id
                     && node.recursion_group.is_none()
                     && match term.and_then(typed_aggregate) {
-                        Some(members) => compound_units_ascend(members, &graph, cx)?,
+                        Some(members) => compound_units_ascend(members, &graph, body_table, cx)?,
                         None => false,
                     }
             }
@@ -1903,6 +1906,7 @@ fn compound_unit_dependencies_defect(
     node: &CheckedSemanticNodeV2,
     term: Option<&super::CheckedTerm>,
     graph: &Graph<'_>,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<Option<Defect>, ValidationFailure> {
     let Some(terms) = term.and_then(typed_aggregate) else {
@@ -1910,7 +1914,7 @@ fn compound_unit_dependencies_defect(
     };
     let mut units: ScratchVec<&CheckedNodeId> = cx.vec(terms.len())?;
     for term in terms {
-        match typed_compound_unit_term(term, graph, cx)? {
+        match typed_compound_unit_term(term, graph, body_table, cx)? {
             Some(unit) => units.push(unit),
             None => return Ok(None),
         }
@@ -1930,11 +1934,12 @@ fn compound_unit_dependencies_defect(
 fn compound_units_ascend(
     members: &[super::CheckedTerm],
     graph: &Graph<'_>,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     let mut previous: Option<&CheckedNodeId> = None;
     for member in members {
-        let Some(unit) = typed_compound_unit_term(member, graph, cx)? else {
+        let Some(unit) = typed_compound_unit_term(member, graph, body_table, cx)? else {
             return Ok(false);
         };
         if let Some(last) = previous {
@@ -1952,6 +1957,7 @@ fn compound_units_ascend(
 fn typed_compound_unit_term<'t>(
     term: &'t super::CheckedTerm,
     graph: &Graph<'_>,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<Option<&'t CheckedNodeId>, ValidationFailure> {
     let Some([unit, exponent]) = typed_aggregate(term) else {
@@ -1966,7 +1972,8 @@ fn typed_compound_unit_term<'t>(
         Some((position, node, CheckedNodeKind::ScalarType(ScalarTypeForm::Unit))) => {
             match node.owner.as_ref() {
                 Some(super::CheckedNodeOwner::Source { .. }) => {
-                    super::identity::nominal_body_if_closed(position, cx)?.is_some_and(|body| {
+                    super::identity::nominal_body_if_closed(position, body_table, cx)?
+                        .is_some_and(|body| {
                         matches!(
                             body.kind(),
                             super::identity::NominalBodyKind::Unit {
@@ -2495,10 +2502,13 @@ pub(super) fn collect_application_dependencies(
 /// it is allocated, with the node's operand slots read through its row.
 pub(super) fn application_dependencies_at(
     position: usize,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<Option<ScratchVec<CheckedNodeId>>, ValidationFailure> {
     let mut binders = ScratchVec::default();
-    let Some(mut join) = application_dependencies_split_at(position, cx, &mut binders)? else {
+    let Some(mut join) =
+        application_dependencies_split_at(position, body_table, cx, &mut binders)?
+    else {
         return Ok(None);
     };
     for binder in binders {
@@ -2513,10 +2523,11 @@ pub(super) fn application_dependencies_at(
 /// `binder`, so the dependency join leaves the binder out of both sides.
 fn application_dependencies_split_at(
     position: usize,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
     binders: &mut ScratchVec<CheckedNodeId>,
 ) -> Result<Option<ScratchVec<CheckedNodeId>>, ValidationFailure> {
-    let Some((body, row)) = cx.body(position) else {
+    let Some((body, row)) = body_table.body(position) else {
         return Ok(None);
     };
     let mut join = ScratchVec::default();
@@ -3068,7 +3079,19 @@ mod tests {
                         index: &GraphIndex<'_>,
                         keys: &[std::sync::Arc<CheckedNodeId>]| {
             let mut cx = context(u64::MAX);
-            validate_structural_nodes_with_keys(nodes, kinds, terms, index, keys, None, &mut cx)
+            let handles = nodes.iter().map(|node| node.body.clone()).collect::<Vec<_>>();
+            let rows = vec![Vec::new(); handles.len()];
+            let body_table = super::super::graph_storage::BodyTable::new(&handles, &rows);
+            validate_structural_nodes_with_keys(
+                nodes,
+                kinds,
+                terms,
+                index,
+                keys,
+                None,
+                &body_table,
+                &mut cx,
+            )
         };
         let admitted = validate(&nodes, &kinds, &terms, &index, &keys);
         assert!(admitted.is_ok(), "valid map value refused: {admitted:?}");
@@ -3214,6 +3237,9 @@ mod tests {
             )];
             let index: GraphIndex<'_> = [(&nodes[0].node_id, 0)].into_iter().collect();
             let keys = [std::sync::Arc::new(id.clone())];
+            let handles = [nodes[0].body.clone()];
+            let rows = [Vec::new()];
+            let body_table = super::super::graph_storage::BodyTable::new(&handles, &rows);
             let observe = |limit| {
                 let bounds = Bounds::unbounded();
                 let storage = StorageBudget::new(StorageClass::Workspace, limit);
@@ -3226,6 +3252,7 @@ mod tests {
                     &index,
                     &keys,
                     &[],
+                    &body_table,
                     &mut cx,
                 );
                 let held = storage.live();
@@ -3674,13 +3701,12 @@ mod tests {
         };
         let slotted = body(true);
         let resolved = body(false);
-        let table = super::super::graph_storage::OwnedBodies::of_values(
-            std::slice::from_ref(&slotted),
-            vec![vec![
-                crate::CheckedOperandEntry::Node(10),
-                crate::CheckedOperandEntry::Node(11),
-            ]],
-        );
+        let handles = [super::CheckedJson::from_value(&slotted).expect("body")];
+        let rows = [vec![
+            crate::CheckedOperandEntry::Node(10),
+            crate::CheckedOperandEntry::Node(11),
+        ]];
+        let body_table = super::super::graph_storage::BodyTable::new(&handles, &rows);
         let typed =
             super::super::CheckedTerm::decode_admitted(&resolved).expect("closed application");
         let expected = application_dependencies(&typed, &mut context(u64::MAX))
@@ -3693,9 +3719,8 @@ mod tests {
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let joined = {
                 let mut cx = ReadContext::bounded(&bounds, &storage);
-                table.attach(&mut cx);
                 cx.at_node(0, "scalar_type");
-                application_dependencies_at(0, &mut cx)
+                application_dependencies_at(0, &body_table, &mut cx)
             };
             // The join holds its block's lease while it is alive.
             let joined = joined.map(|join| join.map(|join| join.to_vec()));

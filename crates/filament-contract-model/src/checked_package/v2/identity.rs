@@ -1556,8 +1556,11 @@ enum BodyInput<'a> {
 
 impl<'a> BodyInput<'a> {
     /// The body of graph node `position` of the graph being validated.
-    fn of_graph(position: usize, cx: &ReadContext<'a>) -> Self {
-        Self::Document(cx.body(position))
+    fn of_graph(
+        position: usize,
+        body_table: &super::graph_storage::BodyTable<'a>,
+    ) -> Self {
+        Self::Document(body_table.body(position))
     }
 
     /// The string member `name` of an object body.
@@ -1672,18 +1675,20 @@ impl<'a> BodyInput<'a> {
 /// document: a body outside the closed forms is refused at the node's body.
 fn read_nominal_body(
     position: usize,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<NominalBody, ValidationFailure> {
-    BodyInput::of_graph(position, cx).nominal(position, cx)
+    BodyInput::of_graph(position, body_table).nominal(position, cx)
 }
 
 /// [`read_nominal_body`] for a caller that treats a body outside the closed
 /// forms as absent; a refusal of the budget still stops the read.
 pub(super) fn nominal_body_if_closed(
     position: usize,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<Option<NominalBody>, ValidationFailure> {
-    match read_nominal_body(position, cx) {
+    match read_nominal_body(position, body_table, cx) {
         Ok(body) => Ok(Some(body)),
         Err(ValidationFailure::Refused(_)) => Ok(None),
         Err(stopped) => Err(stopped),
@@ -2376,6 +2381,7 @@ impl ExactRatio {
 /// stage owns their shape refusal; a denied reservation always stops the read.
 pub(super) fn duration_terms<B>(
     nodes: &[CheckedSemanticNodeV2<B>],
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<ScratchVec<Option<super::CheckedTerm>>, ValidationFailure> {
     let mut terms = cx.vec(nodes.len())?;
@@ -2383,7 +2389,7 @@ pub(super) fn duration_terms<B>(
         let body = if node.node_tag.as_ref() == "scalar_type"
             && matches!(node.semantic_form.as_ref(), "unit" | "dimension")
         {
-            nominal_body_if_closed(position, cx)?
+            nominal_body_if_closed(position, body_table, cx)?
         } else {
             None
         };
@@ -3692,9 +3698,12 @@ mod tests {
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let bodies =
                 super::super::graph_storage::OwnedBodies::of(nodes).expect("canonical bodies");
+            let handles = nodes.iter().map(|node| node.body.clone()).collect::<Vec<_>>();
+            let rows = vec![Vec::new(); handles.len()];
+            let body_table = super::super::graph_storage::BodyTable::new(&handles, &rows);
             let mut cx = ReadContext::bounded(&bounds, &storage);
             bodies.attach(&mut cx);
-            duration_terms(nodes, &mut cx)
+            duration_terms(nodes, &body_table, &mut cx)
                 .and_then(|terms| duration_unit_key(nodes, &terms, "ix://filament/unit/s", &mut cx))
         };
         for (nodes, resolves) in [
@@ -3810,11 +3819,14 @@ mod tests {
         )
         .expect("model node table");
         let bodies = super::super::graph_storage::OwnedBodies::of(nodes).expect("canonical bodies");
+        let handles = nodes.iter().map(|node| node.body.clone()).collect::<Vec<_>>();
+        let rows = vec![Vec::new(); handles.len()];
+        let body_table = super::super::graph_storage::BodyTable::new(&handles, &rows);
         let mut cx = ReadContext::bounded(&bounds, &storage);
         bodies.attach(&mut cx);
         let record = record_from_node(
             &unit,
-            BodyInput::of_graph(1, &cx),
+            BodyInput::of_graph(1, &body_table),
             NominalKind::Unit,
             1,
             &[model],
@@ -3843,12 +3855,16 @@ mod tests {
         .expect("canonical malformed body");
         let malformed_bodies = super::super::graph_storage::OwnedBodies::of([&malformed])
             .expect("canonical malformed body");
+        let malformed_handles = [malformed.body.clone()];
+        let malformed_rows = [Vec::new()];
+        let malformed_body_table =
+            super::super::graph_storage::BodyTable::new(&malformed_handles, &malformed_rows);
         let mut malformed_cx = ReadContext::bounded(&bounds, &storage);
         malformed_bodies.attach(&mut malformed_cx);
         assert!(matches!(
             record_from_node(
                 &malformed,
-                BodyInput::of_graph(0, &malformed_cx),
+                BodyInput::of_graph(0, &malformed_body_table),
                 NominalKind::Unit,
                 1,
                 &[],
