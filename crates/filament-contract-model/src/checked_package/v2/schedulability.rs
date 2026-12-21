@@ -1550,7 +1550,7 @@ mod tests {
     use serde_json::json;
 
     fn unbounded_context() -> ReadContext<'static> {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -1602,7 +1602,7 @@ mod tests {
                     mode_switch_bindings: Vec::new(),
                 })
                 .collect();
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit: u64| {
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
@@ -1722,7 +1722,7 @@ mod tests {
         };
         let models = [read("acme/one"), read("acme/two"), read("acme/one")];
         let index = std::iter::empty::<(&CheckedNodeId, usize)>().collect::<GraphIndex<'_>>();
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit: u64| {
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
@@ -1792,7 +1792,7 @@ mod tests {
             .collect::<GraphIndex<'_>>();
         let keys: Vec<std::sync::Arc<CheckedNodeId>> =
             ids.iter().cloned().map(std::sync::Arc::new).collect();
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit: u64| {
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
@@ -1855,7 +1855,7 @@ mod tests {
             members: Vec::new(),
             temporal_profile: None,
         });
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit: u64| {
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
@@ -1922,7 +1922,7 @@ mod tests {
                 temporal_profile: None,
             };
         }
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit| {
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
@@ -1995,7 +1995,7 @@ mod tests {
             };
         }
         let expected = format!("/body{}/members/0/value", "/members/0".repeat(40));
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit| {
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,

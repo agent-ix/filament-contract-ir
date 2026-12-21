@@ -203,7 +203,7 @@ mod tests {
         entries: &[CheckedSourceMapEntry],
         work: u64,
     ) -> (Result<(), ValidationFailure>, u64, filament_exact::StorageBudget) {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -314,7 +314,7 @@ mod tests {
         assert_eq!(consumed, 6);
         assert_eq!(storage.live(), 0, "the tables are scratch");
         let needed = smallest_unstopped(|limit| {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 limit,

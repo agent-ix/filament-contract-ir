@@ -635,7 +635,7 @@ mod bounded_clock_tests {
             .expect("claim occurrence")
             .clone();
         let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let wrong_clause = CheckedNodeId {
             package: clause.package.clone(),
             path: vec![super::CheckedNodePathSegment::Name("other-clause".into())],
@@ -653,7 +653,7 @@ mod bounded_clock_tests {
             })
         ));
 
-        let cancelled = Bounds::unbounded();
+        let cancelled = crate::checked_package::v2::test_unbounded_bounds();
         cancelled.cancel().cancel(CancelCause::Requested);
         let stopped = plan
             .clock_for_claim_bounded(&clause, &occurrence, &cancelled, &storage)
@@ -1478,7 +1478,7 @@ mod admission_storage_tests {
             .collect::<GraphIndex<'_>>();
         let keys = [Arc::new(nodes[0].node_id.clone())];
         let run = |limit| {
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
@@ -1561,7 +1561,7 @@ mod admission_storage_tests {
                 .map(|(p, n)| (&n.node_id, p))
                 .collect::<GraphIndex<'_>>();
             let keys: Vec<_> = nodes.iter().map(|n| Arc::new(n.node_id.clone())).collect();
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {

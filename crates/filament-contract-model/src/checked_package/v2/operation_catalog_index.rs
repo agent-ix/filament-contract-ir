@@ -793,7 +793,7 @@ mod tests {
     #[trace("TC-472", "FR-038-AC-515")]
     #[test]
     fn bounded_catalog_keeps_unavailable_distinct_from_stop() {
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let Ok(catalog) = read_catalog_bounded(
             super::super::operation_catalog::CATALOG_BYTES,
@@ -811,7 +811,7 @@ mod tests {
             Err(CatalogBoundedStop::Unavailable { .. })
         ));
 
-        let stopped_bounds = Bounds::unbounded();
+        let stopped_bounds = crate::checked_package::v2::test_unbounded_bounds();
         stopped_bounds.cancel().cancel(CancelCause::Requested);
         assert!(matches!(
             read_catalog_bounded(
@@ -919,7 +919,7 @@ mod tests {
             Result<super::super::operation_catalog::CatalogRef, CatalogBoundedStop>,
             StorageBudget,
         ) {
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let result = read_catalog_bounded(
                 super::super::operation_catalog::CATALOG_BYTES,
@@ -1049,7 +1049,7 @@ mod tests {
         for (bytes, expected_path) in cases {
             use crate::checked_package::common::storage_probe::smallest_unstopped;
             let measure = |limit| {
-                let bounds = Bounds::unbounded();
+                let bounds = crate::checked_package::v2::test_unbounded_bounds();
                 let storage = StorageBudget::new(StorageClass::Workspace, limit);
                 let outcome = read_catalog_bounded(&bytes, &bounds, &storage);
                 (outcome, storage)
@@ -1097,7 +1097,7 @@ mod tests {
     fn owned_catalog_preserves_the_published_typed_catalog() {
         let bytes = super::super::operation_catalog::CATALOG_BYTES;
         let legacy = read_catalog(bytes).expect("existing catalog reads");
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let Ok(owned) = read_catalog_bounded(bytes, &bounds, &storage) else {
             panic!("owned catalog reads");

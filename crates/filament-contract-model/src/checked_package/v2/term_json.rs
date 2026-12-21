@@ -696,7 +696,7 @@ mod tests {
                     )
                 });
                 let json = CheckedJson::from_serializable(&term).expect("canonical term");
-                let bounds = filament_exact::Bounds::unbounded();
+                let bounds = crate::checked_package::v2::test_unbounded_bounds();
                 let storage = filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
                     u64::MAX,
@@ -764,7 +764,7 @@ mod tests {
                 let node = document.root().id();
                 let json = CheckedJson::new(std::sync::Arc::new(document), node);
                 let run = |limit: u64| {
-                    let bounds = filament_exact::Bounds::unbounded();
+                    let bounds = crate::checked_package::v2::test_unbounded_bounds();
                     let storage = filament_exact::StorageBudget::new(
                         filament_exact::StorageClass::Workspace,
                         limit,
@@ -816,7 +816,7 @@ mod tests {
         ]);
         let json = CheckedJson::from_serializable(&term).expect("canonical term");
         let run = |limit: u64| {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage =
                 filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let outcome = {

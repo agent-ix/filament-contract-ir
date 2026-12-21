@@ -935,7 +935,7 @@ mod anonymous_lookup_tests {
             .iter()
             .map(|node| node.body.clone())
             .collect::<Vec<_>>();
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         validate_owner_schema(wire, &bodies, &mut ReadContext::bounded(&bounds, &storage))
@@ -975,7 +975,7 @@ mod anonymous_lookup_tests {
             temporal_profile: None,
         })];
         let models = [gadget, widget];
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         assert!(
@@ -1098,7 +1098,7 @@ mod anonymous_lookup_tests {
             .map(|n| n.body.clone())
             .collect::<Vec<_>>();
         let run = |limit| {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage =
                 filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let result = validate_owner_schema(

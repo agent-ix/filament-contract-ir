@@ -166,7 +166,7 @@ fn random_key(
 #[test]
 fn ranked_record_order_equals_the_structural_id_order_on_random_graphs() {
     let mut random = Random(0x1588_0000_2026_1122);
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
     let storage = filament_exact::StorageBudget::new(
         filament_exact::StorageClass::Workspace,
         u64::MAX,
@@ -315,7 +315,7 @@ fn record_sort_on_an_unranked_graph_stops_typed_wherever_the_budget_runs_out() {
         }));
     }
     let wire: Vec<CheckedNodeId> = (0..keys.len()).map(wire_id).collect();
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
     let own_storage = filament_exact::StorageBudget::new(
         filament_exact::StorageClass::Workspace,
         u64::MAX,

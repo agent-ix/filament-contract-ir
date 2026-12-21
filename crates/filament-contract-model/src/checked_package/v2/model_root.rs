@@ -101,7 +101,7 @@ mod tests {
     use super::super::{CheckedJson, test_support::node_id};
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
-    use filament_exact::{Bounds, StorageBudget, StorageClass};
+    use filament_exact::{StorageBudget, StorageClass};
     use ix_trace_rs::trace;
     use serde_json::json;
 
@@ -126,7 +126,7 @@ mod tests {
             members: Vec::new(),
             temporal_profile: None,
         })];
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, 0);
         let mut result = None;
         let observed = allocation_counter::measure(|| {
@@ -155,7 +155,7 @@ mod tests {
             temporal_profile: None,
         })];
         let run = |limit| {
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let mut result = None;
             let observed = allocation_counter::measure(|| {

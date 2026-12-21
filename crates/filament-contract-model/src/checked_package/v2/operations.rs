@@ -8934,7 +8934,7 @@ mod tests {
     use serde_json::{json, Value};
 
     fn unbounded_context() -> ReadContext<'static> {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -8991,7 +8991,7 @@ mod tests {
             node: &node,
             position: 13,
         };
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit| {
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
@@ -9076,7 +9076,7 @@ mod tests {
                 index: &index,
                 structural_keys: &[],
             };
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let run = |limit: u64| {
                 let storage = filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
@@ -9822,7 +9822,7 @@ mod tests {
         use super::FlatWireIndex;
         let ids: Vec<_> = ('a'..='f').map(node_id).collect();
         let index: GraphIndex<'_> = ids.iter().enumerate().map(|(at, id)| (id, at)).collect();
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit| {
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
@@ -12266,7 +12266,7 @@ mod tests {
             .law_role_definitions(LawRole::TextProfile)
             .expect("text profile");
         let root = node_id('r');
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit| {
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,

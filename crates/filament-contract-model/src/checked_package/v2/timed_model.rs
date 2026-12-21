@@ -4602,14 +4602,14 @@ pub(super) fn validate_models<'a>(
 mod tests {
     use super::*;
     use crate::checked_package::v2::{smallest_allowance, workspace_limited};
-    use filament_exact::{Bounds, StorageBudget, StorageClass};
+    use filament_exact::{StorageBudget, StorageClass};
     use ix_trace_rs::trace;
     use serde_json::{json, Value};
     use std::collections::BTreeSet;
     use std::path::Path as FilePath;
 
     fn context(work_limit: u64) -> ReadContext<'static> {
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         ReadContext::bounded_with_work(&bounds, &storage, work_limit)
     }
@@ -4848,7 +4848,7 @@ mod tests {
         let nodes = published_timed_nodes();
         assert!(!nodes.is_empty());
         let run = |limit| {
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let mut cx = ReadContext::bounded(&bounds, &storage);
             let mut result = Ok(());
@@ -4906,7 +4906,7 @@ mod tests {
         );
         for (position, node, form) in &nodes {
             let run = |limit| {
-                let bounds = Bounds::unbounded();
+                let bounds = crate::checked_package::v2::test_unbounded_bounds();
                 let storage = StorageBudget::new(StorageClass::Workspace, limit);
                 let mut cx = ReadContext::bounded(&bounds, &storage);
                 let result = check_wire(
@@ -4975,7 +4975,7 @@ mod tests {
             .iter()
             .map(|node| node.body.clone())
             .collect();
-        let setup_bounds = Bounds::unbounded();
+        let setup_bounds = crate::checked_package::v2::test_unbounded_bounds();
         let setup_storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         super::super::node_index::resolve_slots(
             &mut wire,
@@ -5035,7 +5035,7 @@ mod tests {
                         .expect("published model target"),
                 )
                 .expect("model node");
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
             let result = check_resolved_path(
                 &graph,
@@ -5054,7 +5054,7 @@ mod tests {
             .map(|node| std::sync::Arc::new(node.node_id.clone()))
             .collect();
         let run = |limit| {
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let mut cx = ReadContext::bounded(&bounds, &storage);
             let body_table = super::graph_storage::BodyTable::new(
@@ -5172,7 +5172,7 @@ mod tests {
             .iter()
             .map(|node| node.body.clone())
             .collect();
-        let setup_bounds = Bounds::unbounded();
+        let setup_bounds = crate::checked_package::v2::test_unbounded_bounds();
         let setup_storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         super::super::node_index::resolve_slots(
             &mut wire,
@@ -5226,7 +5226,7 @@ mod tests {
                     .expect("model target"),
             )
             .expect("model node");
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         check_resolved_path(
             &graph,
@@ -5270,7 +5270,7 @@ mod tests {
         node.owner = None;
         node.occurrences.clear();
         let run = |limit| {
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let mut cx = ReadContext::bounded(&bounds, &storage);
             let outcome = check_wire(
@@ -5324,7 +5324,7 @@ mod tests {
         let right = foreign_node("b");
         assert!(left.is_well_formed() && right.is_well_formed());
         let run = |limit| {
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let outcome = {
                 let mut cx = ReadContext::bounded(&bounds, &storage);
@@ -5358,7 +5358,7 @@ mod tests {
         let needle = foreign_node("b");
         let rows = [&left];
         let run = |limit| {
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let result =
                 search_id_refs(&rows, &needle, &mut ReadContext::bounded(&bounds, &storage));
@@ -5401,7 +5401,7 @@ mod tests {
             let left = literal_handle(left);
             let right = literal_handle(right);
             let expected = left == right;
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, 0);
             let mut result = None;
             let allocated = allocation_counter::measure(|| {
@@ -5426,7 +5426,7 @@ mod tests {
         let right = literal_handle(&raw);
         assert!(left == right, "canonical oracle");
         let run = |limit| {
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let result = same_literal_value(
                 &left,
@@ -5757,7 +5757,7 @@ mod tests {
             terms: &terms,
             index: &index,
         };
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, limit);
         let mut cx = ReadContext::bounded(&bounds, &storage);
         let mut active = vec![false; 2];
@@ -5828,7 +5828,7 @@ mod tests {
                 value_kind: LiteralKind::Rational,
                 value: super::super::CheckedJson::from_value(&json!(spelling)).unwrap(),
             };
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let result = {
                 let mut cx = ReadContext::bounded(&bounds, &storage);
@@ -5895,7 +5895,7 @@ mod tests {
     /// under `limit` bytes of live storage.
     fn compare_under(limit: u64, compare: bool) -> Result<Ordering, ValidationFailure> {
         let wide = "9".repeat(80);
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, limit);
         let mut cx = ReadContext::bounded(&bounds, &storage);
         let parse = |cx: &mut ReadContext| -> Result<OrderPart<'static>, ValidationFailure> {
@@ -5921,7 +5921,7 @@ mod tests {
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
     fn ratio_parts_compare_exactly_and_reserve_the_products() {
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, 0);
         let mut cx = ReadContext::bounded(&bounds, &storage);
         let third = ratio(&mut cx, "1", "3");
@@ -5969,7 +5969,7 @@ mod tests {
             redefines: None,
         };
         let run = |limit: u64| {
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let mut cx = ReadContext::bounded(&bounds, &storage);
             declared_field_type(

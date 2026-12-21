@@ -3428,7 +3428,7 @@ mod tests {
     use serde_json::json;
 
     fn unbounded_context() -> ReadContext<'static> {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -3490,7 +3490,7 @@ mod tests {
             Step::Index(7),
             Step::Key("body"),
         ];
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -3554,7 +3554,7 @@ mod tests {
                 body,
             ),
         ] {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let run = |limit| {
                 let storage = filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
@@ -3637,7 +3637,7 @@ mod tests {
             {"term": "reference", "target": id('b')},
         ]});
         let json = CheckedJson::from_serializable(&value).expect("document");
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit: u64| {
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
@@ -3850,7 +3850,7 @@ mod tests {
             owners: &owners,
             structural_keys: &[],
         };
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit| {
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
@@ -3945,7 +3945,7 @@ mod tests {
                 owners: &owners,
                 structural_keys: &[],
             };
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let run = |limit| {
                 let storage = filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,

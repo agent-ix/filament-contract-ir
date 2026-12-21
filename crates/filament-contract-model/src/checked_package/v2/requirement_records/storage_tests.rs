@@ -56,7 +56,7 @@ fn requirement_frame_uniqueness_uses_a_reserved_index_and_keeps_the_first_duplic
         holds: true,
     };
     let frames = [frame.clone(), frame];
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
     for repeated in [false, true] {
         let frames = &frames[..if repeated { 2 } else { 1 }];
         let run = |limit: u64| {
@@ -155,7 +155,7 @@ fn requirement_record_inspection_borrows_ids_lists_and_numeric_path_segments() {
 #[trace("FR-358-AC-12", "FR-358-AC-13")]
 #[test]
 fn requirement_validation_indexes_are_reserved_before_the_first_invalid_record() {
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
     for form in [ClaimForm::ValueValidity, ClaimForm::OperationContract] {
         let id = CheckedNodeId {
             package: "p".into(),
@@ -393,7 +393,7 @@ fn operation_contract_population_admits_process_and_rejects_other_member_kinds()
 
     let run = |form| {
         let (nodes, kinds, terms, operand_rows, evidence) = fixture(form);
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,

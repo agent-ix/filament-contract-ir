@@ -578,7 +578,7 @@ pub(super) fn walk<W: filament_walk::Walk + ?Sized>(
 /// Runs a test-only term oracle with an unlimited reservation.
 #[cfg(test)]
 pub(super) fn with_unmetered_walk<R>(walk: impl FnOnce(&mut WalkReservation<'_>) -> R) -> R {
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
     let storage = filament_exact::StorageBudget::new(
         filament_exact::StorageClass::Workspace,
         u64::MAX,
@@ -625,7 +625,7 @@ mod term_fault_storage_tests {
         let at = Trail::Base(&steps);
         for code in [Code::InvalidSemanticGraph, Code::MalformedWire] {
             let run = |bound: u64| {
-                let bounds = filament_exact::Bounds::unbounded();
+                let bounds = crate::checked_package::v2::test_unbounded_bounds();
                 let storage = filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
                     bound,
@@ -693,7 +693,7 @@ mod scratch_lease_tests {
     /// The least storage bound under which `nodes` nodes' temporaries pass.
     fn least_bound(nodes: usize) -> u64 {
         let passes = |bound: u64| {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 bound,
@@ -723,7 +723,7 @@ mod scratch_lease_tests {
         assert!(one > 0);
         assert_eq!(least_bound(64), one);
 
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             one,
@@ -756,7 +756,7 @@ mod scratch_lease_tests {
     #[trace("TC-472", "FR-038-AC-496", "FR-038-AC-679")]
     #[test]
     fn a_grown_list_holds_only_its_current_block() {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -778,7 +778,7 @@ mod scratch_lease_tests {
     #[trace("TC-472", "FR-038-AC-496", "FR-038-AC-679")]
     #[test]
     fn a_kept_list_stays_live_with_the_read_retained_storage() {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -820,7 +820,7 @@ mod scratch_lease_tests {
             ordinal: 0,
         };
         let check = |bound: u64, nodes: usize| {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 bound,

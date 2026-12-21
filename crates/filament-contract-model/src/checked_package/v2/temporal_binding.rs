@@ -1137,7 +1137,7 @@ mod tests {
     use serde_json::json;
 
     fn unbounded_context() -> ReadContext<'static> {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -1225,7 +1225,7 @@ mod tests {
         let body = node_body(cases[0].clone(), "model-time");
         let (handles, rows) = body_table(&[body]);
         let table = BodyTable::new(&handles, &rows);
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit: u64| {
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
@@ -1308,7 +1308,7 @@ mod tests {
             .expect("index");
         let keys = [std::sync::Arc::new(id)];
         let kinds = [CheckedNodeKind::Protocol(ProtocolForm::Compensation)];
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit| {
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
@@ -1662,7 +1662,7 @@ mod closed_record_storage_tests {
         ] {
             let expected: ClockConfiguration = serde_json::from_slice(bytes).unwrap();
             let document=Arc::new(filament_canonical::read(bytes,u64::MAX).unwrap());
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let run=|limit| {
                 let storage = filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
@@ -1909,7 +1909,7 @@ mod governing_control_tests {
                             })
                             .collect();
                         rows.sort_by(|left, right| left.declaration.cmp(&right.declaration));
-                        let bounds = filament_exact::Bounds::unbounded();
+                        let bounds = crate::checked_package::v2::test_unbounded_bounds();
                         let storage = filament_exact::StorageBudget::new(
                             filament_exact::StorageClass::Workspace,
                             u64::MAX,
@@ -2083,7 +2083,7 @@ mod governing_control_tests {
         );
         let term = body(named.clone());
         let unknown = reference("authority", "filament.temporal.unknown/v1");
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         for (term, lock) in [
             (term.clone(), lock(&[])),
             (

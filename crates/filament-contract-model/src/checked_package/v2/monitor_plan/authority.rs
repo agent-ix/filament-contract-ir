@@ -384,7 +384,7 @@ mod tests {
     #[trace("TC-471", "FR-361-AC-1")]
     #[test]
     fn exact_period_comparison_rejects_invalid_denominators_and_text() {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         assert!(same_period_bounded("2", &period("4", "2"), &bounds, &storage).unwrap());
@@ -411,7 +411,7 @@ mod tests {
             "40000000000000000000000000000000000000000000000000",
             "20000000000000000000000000000000000000000000000000",
         );
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let ample =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         assert!(same_period_bounded("2", &row, &bounds, &ample).unwrap());
@@ -443,7 +443,7 @@ mod tests {
         let prefix = "prefix".repeat(2048);
         let left = identity(&format!("{prefix}a"), 0);
         let right = identity(&format!("{prefix}b"), 0);
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let ample =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         assert!(!same_clause_bounded(&left, &right, &bounds, &ample).unwrap());
@@ -512,7 +512,7 @@ mod tests {
             ordinal: 7,
         };
         let code = SelectedMonitorAuthorityErrorCode::OccurrenceMismatch;
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let full = bounded_refusal(code, &at, Some(&occurrence), &bounds, &storage).unwrap();

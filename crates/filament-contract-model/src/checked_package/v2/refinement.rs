@@ -42,7 +42,7 @@ mod unit_record_binder_tests {
     use super::*;
 
     fn unbounded_context() -> ReadContext<'static> {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -168,7 +168,7 @@ mod unit_record_binder_tests {
         let field = id("Boolean");
         let fields = body(&[("z", &field, false), ("a", &field, true)]);
         let nodes = [record(&other, &fields), record(&key, &fields)];
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |storage_bound| {
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
@@ -5126,7 +5126,7 @@ mod tests {
     use serde_json::json;
 
     fn unbounded_context() -> super::super::ReadContext<'static> {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -5152,7 +5152,7 @@ mod tests {
         });
         let typed = CheckedTerm::decode_admitted(&wire).expect("closed refinement");
         let document = super::super::CheckedJson::from_value(&wire).expect("document");
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit| {
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
@@ -5265,7 +5265,7 @@ mod tests {
             "ensure": []
         }))
         .expect("closed refinement");
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit: u64| {
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
@@ -5380,7 +5380,7 @@ mod tests {
         ];
         let retained = super::super::model_fields::RetainedModels::default();
         let at = Path::root();
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         for package in [None, Some("dependency/package")] {
             let run = |limit| {
                 let storage = filament_exact::StorageBudget::new(

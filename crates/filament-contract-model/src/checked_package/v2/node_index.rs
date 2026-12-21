@@ -1665,7 +1665,7 @@ mod tests {
     use crate::checked_package::v2::structural_order_oracle::StructuralOrder;
     use crate::checked_package::v2::{CheckedNodeId, CheckedNodePathSegment};
     use filament_canonical::Node;
-    use filament_exact::{Bounds, CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass};
+    use filament_exact::{CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass};
     use ix_trace_rs::trace;
     use std::sync::Arc;
 
@@ -1699,7 +1699,7 @@ mod tests {
         let first = chain(3000, 1);
         let second = chain(3000, 1);
         let other = chain(3000, 2);
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let ranks = structural_ranks(
             &[&first, &second, &other],
@@ -1748,7 +1748,7 @@ mod tests {
     #[trace("TC-472", "FR-038-AC-673", "FR-358-AC-13")]
     fn structural_ranks_hold_table_storage_and_rollback_denial() {
         let keys = chain(200, 0);
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let owner = StorageBudget::new(StorageClass::Workspace, 1 << 20);
         let ranks = structural_ranks(&[&keys], &bounds, &owner)
             .unwrap()
@@ -1815,7 +1815,7 @@ mod tests {
     fn structural_ranks_agree_with_structural_order() {
         let (keys, repeated) = parity_corpus();
         let lists: [&[Arc<CheckedNodeId>]; 2] = [&keys, &repeated];
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let ranks = structural_ranks(&lists, &bounds, &storage)
             .unwrap()
@@ -1831,7 +1831,7 @@ mod tests {
     #[test]
     #[trace("TC-472", "FR-038-AC-673")]
     fn an_unlisted_operand_gives_no_structural_ranks() {
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let keys = chain(6, 0);
         let top = &keys[5..];
@@ -1888,7 +1888,7 @@ mod tests {
         let mut pending = vec![document.root()];
         while let Some(value) = pending.pop() {
             let run = |limit| {
-                let bounds = Bounds::unbounded();
+                let bounds = crate::checked_package::v2::test_unbounded_bounds();
                 let storage = StorageBudget::new(StorageClass::Workspace, limit);
                 let mut context = ReadContext::bounded(&bounds, &storage);
                 let result = malformed_at(&document, value, &mut context);
@@ -1940,7 +1940,7 @@ mod tests {
             panic!("array fixture")
         };
         let target = items.next().unwrap();
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let probe_storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let mut measured = ReadContext::bounded(&bounds, &probe_storage);
         let _ = malformed_at(&document, target, &mut measured);
@@ -1983,7 +1983,7 @@ mod tests {
                 })
                 .collect();
             let run = |limit| {
-                let bounds = Bounds::unbounded();
+                let bounds = crate::checked_package::v2::test_unbounded_bounds();
                 let storage = StorageBudget::new(StorageClass::Workspace, limit);
                 let mut budget = super::super::ReadContext::bounded(&bounds, &storage);
                 let result = super::rebuild_keys_with_failure(
@@ -2043,7 +2043,7 @@ mod tests {
         let mut found = Vec::new();
         let mut pending = vec![document.root()];
         while let Some(value) = pending.pop() {
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
             let mut budget = super::super::ReadContext::bounded(&bounds, &storage);
             let super::ValidationFailure::Refused(refusal) =
@@ -2112,7 +2112,7 @@ mod imported_body_storage_tests {
         let left_keys = make_keys();
         let right_keys = make_keys();
         assert!(!Arc::ptr_eq(&left_keys[0], &right_keys[0]));
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit| {
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let mut budget = ReadContext::bounded(&bounds, &storage);

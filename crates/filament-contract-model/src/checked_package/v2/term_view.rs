@@ -1858,7 +1858,7 @@ mod tests {
         use crate::checked_package::v2::read_charge::Site;
         use crate::checked_package::v2::term_view::NodeIdRead;
         let site = Site::new(PackageReadStage::WireChecks, 0, "owner_schema");
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let cases = [
             (
                 json!({"package": "p", "path": ["a", {"node": 1}, {"operand": 2}], "ordinal": 4}),
@@ -1945,7 +1945,7 @@ mod tests {
         use crate::checked_package::v2::native_join_budget::PackageReadStage;
         use crate::checked_package::v2::read_charge::Site;
         let site = Site::new(PackageReadStage::WireChecks, 0, "flat_wire");
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         for value in samples() {
             let json = CheckedJson::from_value(&value).expect("sample");
             let storage = filament_exact::StorageBudget::new(
@@ -2002,7 +2002,7 @@ mod tests {
         });
         let handle = CheckedJson::from_value(&body).expect("canonical anchor body");
         let site = Site::new(PackageReadStage::Graph, 4, "term");
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -2077,7 +2077,7 @@ mod tests {
         use crate::checked_package::v2::node_index::resolve_value_slots;
         use crate::checked_package::v2::read_charge::Site;
         let site = Site::new(PackageReadStage::WireChecks, 0, "owner_schema");
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let row = [5u64, 7].map(crate::CheckedOperandEntry::Node);
         let id =
             |slot: u64| json!({"package": "p", "path": ["x", {"operand": slot}], "ordinal": 0});
@@ -2167,7 +2167,7 @@ mod flat_document_allocation_tests {
             "relation":{"package":"p","path":["r"],"ordinal":0},
             "initial":["start"],"progress":[{"context":{"package":"p","path":["c"],"ordinal":0},"operation":"act","measure":{"decreases":["rank","step"]}}],"environment":[]});
         let body = CheckedJson::from_value(&wire).expect("document");
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit| {
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
@@ -2217,7 +2217,7 @@ mod flat_document_allocation_tests {
         let wire = json!({"term":"frame","modifies":[],"creates":[id],"deletes":[id],
             "deletes_scoped":[]});
         let body = CheckedJson::from_value(&wire).expect("document");
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit| {
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
@@ -2304,7 +2304,7 @@ mod flat_document_allocation_tests {
         )
         .expect("existing refinement semantics");
         let body = CheckedJson::from_value(&wire).expect("document");
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit| {
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
@@ -2378,7 +2378,7 @@ mod flat_document_allocation_tests {
             )
             .is_err());
             let body = CheckedJson::from_value(&wire).expect("document");
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 u64::MAX,
@@ -2413,7 +2413,7 @@ mod flat_document_allocation_tests {
         nested["progress"][0]["measure"] = json!({"decreases":[12]});
         for wire in [missing, extra, unknown, nested] {
             let body = CheckedJson::from_value(&wire).expect("document");
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 u64::MAX,
@@ -2446,7 +2446,7 @@ mod binding_box_storage_tests {
     fn binding_boxes_follow_successful_children_and_never_survive_failed_decode() {
         let healthy = super::super::CheckedJson::from_value(&serde_json::json!({"term":"binding","name":"outer","value":{"term":"binding","name":"inner","value":{"term":"reference","target":{"package":"p","path":["x"],"ordinal":0}}}})).expect("document");
         let malformed = super::super::CheckedJson::from_value(&serde_json::json!({"term":"binding","name":"outer","value":{"term":"binding","name":false,"value":{"term":"aggregate","members":[]}}})).expect("document");
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |body: &super::super::CheckedJson, limit| {
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
