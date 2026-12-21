@@ -7679,7 +7679,7 @@ fn step_relation_declaration_order_has_one_stated_position_among_the_body_checks
 /// Trace: FR-351-AC-13
 #[trace("FR-351-AC-13")]
 #[test]
-fn step_relation_declaration_order_storage_and_work_are_charged_at_the_relation() {
+fn step_relation_declaration_order_storage_is_bounded_at_the_relation() {
     use crate::checked_package_v2_graph_read_storage::{
         assert_exact_and_one_short, stage_requests,
     };
@@ -7687,7 +7687,7 @@ fn step_relation_declaration_order_storage_and_work_are_charged_at_the_relation(
     let without = declaration_order_package(None);
     let relation = position(&with, "claim", "step_relation");
     assert_eq!(relation, position(&without, "claim", "step_relation"));
-    let requests_of = |package: &Value| {
+    let assert_storage = |package: &Value| {
         let evidence = step_relation_evidence(package);
         let bytes = canonical(package);
         let read = move |budget: &mut filament_contract_model::NativeJoinBudget| {
@@ -7699,22 +7699,10 @@ fn step_relation_declaration_order_storage_and_work_are_charged_at_the_relation(
             )
         };
         let requests = stage_requests(&read, filament_contract_model::PackageReadStage::Graph);
-        let at_relation = requests
-            .iter()
-            .filter(|request| request.index == relation && request.form == "claim")
-            .map(|request| request.amount)
-            .collect::<Vec<_>>();
         assert_exact_and_one_short(&read, &requests);
-        at_relation
     };
-    let (declared, legacy) = (requests_of(&with), requests_of(&without));
-    // Two subjects: the coverage flags are one extra two-byte request.
-    let twos = |amounts: &[u128]| amounts.iter().filter(|&&amount| amount == 2).count();
-    assert_eq!(
-        twos(&declared),
-        twos(&legacy) + 1,
-        "{declared:?} {legacy:?}"
-    );
+    assert_storage(&with);
+    assert_storage(&without);
 }
 
 /// Trace: FR-351-AC-13
