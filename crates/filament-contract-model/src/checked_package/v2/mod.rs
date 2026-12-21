@@ -3418,7 +3418,7 @@ struct ValidationArgs<'a, 'wire, 'body, 'budget, 'context> {
 #[implements("FR-038-AC-677", "FSpec-FR-322-AC-665")]
 #[implements("FSpec-FR-341-AC-26")]
 #[implements("FR-038-AC-656")]
-fn validate<'a, 'budget, 'context>(
+fn validate<'a, 'wire, 'body, 'budget, 'context>(
     args: ValidationArgs<'a, 'wire, 'body, 'budget, 'context>,
 ) -> Result<ValidatedPackage, ValidationFailure>
 where
