@@ -2232,7 +2232,7 @@ fn body_location_rows_are_read_and_refused_at_their_own_pointers() {
     });
     assert_eq!(
         body_location_refusal(&extra),
-        expected(format!("{}/application", at(last)))
+        expected(format!("{}/application", at(rows.len())))
     );
     // A row naming an occurrence its node lacks.
     let occurrence =
