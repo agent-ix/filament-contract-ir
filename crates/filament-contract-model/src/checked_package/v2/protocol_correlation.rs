@@ -17,7 +17,7 @@
 //! recorded every authored clause (an omitted trailing duplicate), or the exact
 //! authored spelling of an alias; that is producer conformance.
 
-use super::native_join_budget::{NativeJoinBudget, PackageReadStage};
+use super::native_join_budget::PackageReadStage;
 use super::protocol_body::binding_value;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
@@ -399,12 +399,11 @@ fn invalid(
 /// An absent member charges nothing and is the typed unavailable provenance.
 pub(super) fn admit(
     package: &CheckedPackageV2,
-    budget: &mut NativeJoinBudget,
+    cx: &mut ReadContext<'_>,
 ) -> Result<Option<Box<[Group]>>, ValidationFailure> {
     let Some(rows) = package.wire.protocol_correlation_occurrences.as_deref() else {
         return Ok(None);
     };
-    let mut cx = ReadContext::over(budget);
     let nodes = &package.wire.semantic_graph.nodes;
     let mut groups = 0_usize;
     let mut previous: Option<&ProtocolCorrelationRow> = None;

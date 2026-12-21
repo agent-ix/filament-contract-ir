@@ -1669,10 +1669,12 @@ impl CheckedOperationMember {
 fn decode_standalone_integer(
     text: &str,
 ) -> Result<StorageBox<CheckedOperationInteger>, filament_exact::Stop> {
-    let budget = super::NativeJoinBudget::for_reader(super::CheckedPackageReadLimits::bounded());
-    let value = Integer::parse_canonical(text, budget.bounds(), budget.storage())?;
-    let value = CheckedOperationInteger::new(value, budget.bounds(), budget.storage())?;
-    StorageBox::admitted(value, budget.bounds(), budget.storage())
+    let execution = super::native_join_budget::JoinExecution::for_reader(
+        super::CheckedPackageReadLimits::bounded(),
+    );
+    let value = Integer::parse_canonical(text, &execution.bounds, &execution.storage)?;
+    let value = CheckedOperationInteger::new(value, &execution.bounds, &execution.storage)?;
+    StorageBox::admitted(value, &execution.bounds, &execution.storage)
 }
 
 fn decode_decimal_integer<'de, D: Deserializer<'de>>(
@@ -2033,7 +2035,12 @@ impl CheckedApplicationOperation {
 
     fn outside_read_raw(raw: CheckedJson) -> Result<Self, super::document_de::Error> {
         let record = if CheckedApplicationOperationRecord::wire_shape(super::TermNode::of(&raw)) {
-            let mut budget = super::NativeJoinBudget::new(u64::MAX, u64::MAX);
+            let bounds = filament_exact::Bounds::unbounded();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
+            let mut budget = super::ReadContext::bounded(&bounds, &storage);
             let context = super::document_de::DecodeContext::new(raw.document(), &mut budget);
             CheckedApplicationOperationRecord::deserialize(
                 context.value_by_id(raw.node().id()).expect("retained node"),
@@ -2046,7 +2053,12 @@ impl CheckedApplicationOperation {
 
     fn outside_read(mut record: CheckedApplicationOperationRecord) -> Self {
         let execution_point = if let Some(member) = record.member.clone() {
-            let mut budget = super::NativeJoinBudget::new(u64::MAX, u64::MAX);
+            let bounds = filament_exact::Bounds::unbounded();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
+            let mut budget = super::ReadContext::bounded(&bounds, &storage);
             let context = super::document_de::DecodeContext::new(member.document(), &mut budget);
             record
                 .decode_member_ids(&context)
@@ -2774,7 +2786,12 @@ fn map_operation_ids(
     );
 
     if let Some(member) = operation.record.member.clone() {
-        let mut budget = super::NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let bounds = filament_exact::Bounds::unbounded();
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
+        let mut budget = super::ReadContext::bounded(&bounds, &storage);
         let context = super::document_de::DecodeContext::new(member.document(), &mut budget);
         operation
             .record

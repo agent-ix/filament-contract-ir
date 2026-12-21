@@ -133,7 +133,6 @@ pub(super) fn validate(
 
 #[cfg(test)]
 mod tests {
-    use super::super::native_join_budget::NativeJoinBudget;
     use super::super::{test_support::node_id, ModelForm};
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
@@ -203,18 +202,27 @@ mod tests {
         kinds: &[CheckedNodeKind],
         entries: &[CheckedSourceMapEntry],
         work: u64,
-    ) -> (Result<(), ValidationFailure>, NativeJoinBudget) {
-        let index: GraphIndex<'_> = nodes
-            .iter()
-            .enumerate()
-            .map(|(position, node)| (&node.node_id, position))
-            .collect();
-        let mut budget = NativeJoinBudget::new(work, u64::MAX);
+    ) -> (Result<(), ValidationFailure>, u64, filament_exact::StorageBudget) {
+        let bounds = filament_exact::Bounds::unbounded();
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
+        let index_storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
+        let index = GraphIndex::build_bounded(
+            nodes.iter().map(|node| &node.node_id),
+            &bounds,
+            &index_storage,
+        )
+        .expect("index");
+        let mut cx = ReadContext::bounded_with_work(&bounds, &storage, work);
         // The read runs the stage as a validation phase, which releases the
         // phase's tables when it succeeds.
-        let result = ReadContext::over(&mut budget)
-            .with_validation_scratch(|cx| validate(nodes, kinds, entries, &index, cx));
-        (result, budget)
+        let result = cx.with_validation_scratch(|cx| validate(nodes, kinds, entries, &index, cx));
+        (result, cx.consumed(), storage)
     }
 
     /// A repeated entry of the first root fills no slot of the root table, so
@@ -230,12 +238,12 @@ mod tests {
             entry('c', 0),
             entry('d', 5),
         ];
-        let (result, budget) = run(&nodes, &kinds, &entries, u64::MAX);
+        let (result, consumed, storage) = run(&nodes, &kinds, &entries, u64::MAX);
         assert!(result.is_ok(), "{result:?}");
-        // The repeat is neither visited nor tabled: 2 root entries, 2
+        // The repeat is neither counted nor tabled: 2 root entries, 2
         // declaration entries, 2 declaration nodes; one row per model root.
-        assert_eq!(budget.visits(), 6);
-        assert_eq!(budget.storage().live(), 0, "the tables are scratch");
+        assert_eq!(consumed, 6);
+        assert_eq!(storage.live(), 0, "the tables are scratch");
     }
 
     /// Each root's own first entry selects: a declaration of the second model
@@ -245,7 +253,7 @@ mod tests {
     fn each_models_declaration_must_carry_its_own_roots_regions() {
         let (nodes, kinds) = two_models();
         let entries = [entry('a', 0), entry('b', 5), entry('c', 0), entry('d', 0)];
-        let (result, _) = run(&nodes, &kinds, &entries, u64::MAX);
+        let (result, _, _) = run(&nodes, &kinds, &entries, u64::MAX);
         let Err(ValidationFailure::Refused(refusal)) = result else {
             panic!("a declaration at the other model's region must refuse: {result:?}");
         };
@@ -280,7 +288,7 @@ mod tests {
                 entry('d', 5),
                 entry('e', 0),
             ];
-            let (result, _) = run(&nodes, &kinds, &entries, u64::MAX);
+            let (result, _, _) = run(&nodes, &kinds, &entries, u64::MAX);
             let Err(ValidationFailure::Refused(refusal)) = result else {
                 panic!("{identity}: a rootless declaration must refuse: {result:?}");
             };
@@ -300,39 +308,48 @@ mod tests {
     fn the_stage_visits_exactly_its_work_and_its_tables_are_bounded_scratch() {
         let (nodes, kinds) = two_models();
         let entries = [entry('a', 0), entry('b', 5), entry('c', 0), entry('d', 5)];
-        let (result, budget) = run(&nodes, &kinds, &entries, u64::MAX);
+        let (result, consumed, storage) = run(&nodes, &kinds, &entries, u64::MAX);
         assert!(result.is_ok(), "{result:?}");
         // 2 root entries, 2 declaration entries, 2 declaration nodes.
-        assert_eq!(budget.visits(), 6);
-        assert_eq!(budget.storage().live(), 0, "the tables are scratch");
+        assert_eq!(consumed, 6);
+        assert_eq!(storage.live(), 0, "the tables are scratch");
         let needed = smallest_unstopped(|limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let index: GraphIndex<'_> = nodes
-                .iter()
-                .enumerate()
-                .map(|(position, node)| (&node.node_id, position))
-                .collect();
+            let bounds = filament_exact::Bounds::unbounded();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
+            let index_storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
+            let index = GraphIndex::build_bounded(
+                nodes.iter().map(|node| &node.node_id),
+                &bounds,
+                &index_storage,
+            )
+            .expect("index");
             validate(
                 &nodes,
                 &kinds,
                 &entries,
                 &index,
-                &mut ReadContext::over(&mut budget),
+                &mut ReadContext::bounded(&bounds, &storage),
             )
             .as_ref()
             .is_err_and(is_storage_failure)
         });
         assert!(needed > 0);
-        let (short, _) = run(&nodes, &kinds, &entries, 5);
+        let (short, _, _) = run(&nodes, &kinds, &entries, 5);
         assert!(
             matches!(short, Err(ValidationFailure::Incomplete(_))),
             "{short:?}"
         );
         // A package with no declaration node is not charged at all.
         let (none, none_kinds) = (&nodes[..2], &kinds[..2]);
-        let (result, budget) = run(none, none_kinds, &entries[..2], u64::MAX);
+        let (result, consumed, storage) = run(none, none_kinds, &entries[..2], u64::MAX);
         assert!(result.is_ok());
-        assert_eq!(budget.visits(), 0);
-        assert_eq!(budget.storage().live(), 0);
+        assert_eq!(consumed, 0);
+        assert_eq!(storage.live(), 0);
     }
 }

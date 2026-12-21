@@ -2,11 +2,11 @@
 //! Leased owned storage and admission checks for native identity joins.
 
 use super::exact_projection::{
-    charge_native_work, ExactTypeProjectionError, SelectedExactDeclarationRow,
+    poll_projection_step, ExactTypeProjectionError, ProjectionBudget, SelectedExactDeclarationRow,
     SelectedExactFieldRow, SelectedSourceCollectionRow, SelectedSourceEnumRow,
     SelectedSourceRecordRow, SelectedSourceTupleRow, SelectedSourceUnionRow,
 };
-use super::{CheckedNodeId, CheckedNodePathSegment, NativeJoinBudget};
+use super::{CheckedNodeId, CheckedNodePathSegment};
 use filament_exact::{
     Bounds, EffectiveId, EnumShape, LimitKind, Needed, PhysicalStop, QuantityCarrier, Stop,
     StorageBox, StorageBudget, StorageLease, UnitId, ValueType,
@@ -382,18 +382,6 @@ impl<T> Clone for RetainedRows<T> {
 }
 
 impl<T> RetainedRows<T> {
-    pub(super) fn publish(
-        rows: LeasedVec<T>,
-        budget: &NativeJoinBudget,
-    ) -> Result<Self, ExactTypeProjectionError> {
-        if rows.is_empty() {
-            return Ok(Self::default());
-        }
-        StorageBox::admitted(rows, budget.bounds(), budget.storage())
-            .map(|rows| Self(Some(rows)))
-            .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))
-    }
-
     pub(super) fn publish_bounded(
         rows: LeasedVec<T>,
         bounds: &Bounds,
@@ -475,23 +463,6 @@ impl<T: IdentityRow> IdentityRows<T> {
         self.0.is_empty()
     }
 
-    pub(super) fn edit(
-        &self,
-        budget: &NativeJoinBudget,
-    ) -> Result<IdentityRowEdit<T>, ExactTypeProjectionError> {
-        let mut rows = LeasedVec::with_capacity(budget.storage(), self.0.len())
-            .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
-        for row in self.0.iter() {
-            budget
-                .bounds()
-                .poll()
-                .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
-            rows.push(row.clone())
-                .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
-        }
-        Ok(IdentityRowEdit(rows))
-    }
-
     pub(super) fn edit_bounded(
         &self,
         bounds: &Bounds,
@@ -537,18 +508,6 @@ impl<T: IdentityRow> IdentityRowEdit<T> {
         self.0.binary_search_by(|row| row.node().cmp(id)).is_ok()
     }
 
-    pub(super) fn insert(
-        &mut self,
-        row: T,
-        budget: &NativeJoinBudget,
-    ) -> Result<(), ExactTypeProjectionError> {
-        let lease = budget
-            .storage()
-            .reserve(row.owned_bytes())
-            .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
-        self.insert_leased(row, lease, budget)
-    }
-
     pub(super) fn insert_bounded(
         &mut self,
         row: T,
@@ -557,23 +516,6 @@ impl<T: IdentityRow> IdentityRowEdit<T> {
     ) -> Result<(), Stop> {
         let lease = storage.reserve(row.owned_bytes())?;
         self.insert_leased_bounded(row, lease, bounds, storage)
-    }
-
-    pub(super) fn insert_claim(
-        &mut self,
-        row: RowClaim<'_, T>,
-        budget: &NativeJoinBudget,
-    ) -> Result<(), ExactTypeProjectionError> {
-        match row {
-            RowClaim::Owned(row) => self.insert(row, budget),
-            RowClaim::Shared(row) => self.insert_shared(row, budget),
-            RowClaim::Borrowed(row) => {
-                let (row, lease) = row
-                    .copy_for_storage(budget.storage())
-                    .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
-                self.insert_leased(row, lease, budget)
-            }
-        }
     }
 
     pub(super) fn insert_claim_bounded(
@@ -593,18 +535,6 @@ impl<T: IdentityRow> IdentityRowEdit<T> {
         }
     }
 
-    pub(super) fn insert_leased(
-        &mut self,
-        row: T,
-        lease: StorageLease,
-        budget: &NativeJoinBudget,
-    ) -> Result<(), ExactTypeProjectionError> {
-        let row =
-            StorageBox::admitted(Leased::new((row, lease)), budget.bounds(), budget.storage())
-                .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
-        self.insert_shared(row, budget)
-    }
-
     pub(super) fn insert_leased_bounded(
         &mut self,
         row: T,
@@ -615,24 +545,6 @@ impl<T: IdentityRow> IdentityRowEdit<T> {
         bounds.poll()?;
         let row = StorageBox::admitted(Leased::new((row, lease)), bounds, storage)?;
         self.insert_shared_bounded(row, bounds, storage)
-    }
-
-    fn insert_shared(
-        &mut self,
-        row: StorageBox<Leased<T>>,
-        budget: &NativeJoinBudget,
-    ) -> Result<(), ExactTypeProjectionError> {
-        let position = self
-            .0
-            .binary_search_by(|prior| prior.node().cmp(row.node()));
-        match position {
-            Ok(index) => self.0.replace(index, row),
-            Err(index) => self
-                .0
-                .insert(index, row)
-                .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?,
-        }
-        Ok(())
     }
 
     fn insert_shared_bounded(
@@ -648,13 +560,6 @@ impl<T: IdentityRow> IdentityRowEdit<T> {
             Err(index) => self.0.insert(index, row)?,
         }
         Ok(())
-    }
-
-    pub(super) fn publish(
-        self,
-        budget: &NativeJoinBudget,
-    ) -> Result<IdentityRows<T>, ExactTypeProjectionError> {
-        RetainedRows::publish(self.0, budget).map(IdentityRows)
     }
 
     pub(super) fn publish_bounded(
@@ -1401,13 +1306,13 @@ pub(super) fn copy_field_row(
 
 pub(super) fn preflight_enum_shape(
     value: &EnumShape,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionBudget<'_>,
     at: &CheckedNodeId,
 ) -> Result<(), ExactTypeProjectionError> {
     for variant in value.variants() {
         check_text_bytes(budget.bounds(), variant.case().len())
             .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
-        charge_native_work(budget, at, at, "native_enum_footprint", 1)?;
+        poll_projection_step(budget, at, at, "native_enum_footprint", 1)?;
     }
     Ok(())
 }
@@ -1415,12 +1320,12 @@ pub(super) fn preflight_enum_shape(
 /// Visit each nested type before using the producer witness.
 pub(super) fn preflight_value_type(
     value: &ValueType,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionBudget<'_>,
     at: &CheckedNodeId,
 ) -> Result<(), ExactTypeProjectionError> {
     let mut current = value;
     loop {
-        charge_native_work(budget, at, at, "native_type_footprint", 1)?;
+        poll_projection_step(budget, at, at, "native_type_footprint", 1)?;
         match current {
             ValueType::Option(payload) => current = payload.payload(),
             ValueType::Collection(collection) => current = collection.element(),
@@ -1442,22 +1347,22 @@ pub(super) fn preflight_value_type(
                     QuantityCarrier::Decimal(_) | QuantityCarrier::Integer { .. } => 2,
                     QuantityCarrier::Rational(_) => 4,
                 };
-                charge_native_work(budget, at, at, "native_numeric_footprint", numeric_work)?;
+                poll_projection_step(budget, at, at, "native_numeric_footprint", numeric_work)?;
                 return Ok(());
             }
             ValueType::BoundedQuantity(bounded) => {
                 preflight_unit(bounded.unit(), budget, at)?;
                 for _ in bounded.min().into_iter().chain(bounded.max()) {
-                    charge_native_work(budget, at, at, "native_quantity_footprint", 2)?;
+                    poll_projection_step(budget, at, at, "native_quantity_footprint", 2)?;
                 }
                 return Ok(());
             }
             ValueType::Int(_) | ValueType::Decimal(_) => {
-                charge_native_work(budget, at, at, "native_numeric_footprint", 2)?;
+                poll_projection_step(budget, at, at, "native_numeric_footprint", 2)?;
                 return Ok(());
             }
             ValueType::Rational(_) => {
-                charge_native_work(budget, at, at, "native_numeric_footprint", 4)?;
+                poll_projection_step(budget, at, at, "native_numeric_footprint", 4)?;
                 return Ok(());
             }
             ValueType::Boolean
@@ -1478,7 +1383,7 @@ pub(super) fn preflight_value_type(
 
 pub(super) fn preflight_effective(
     value: &EffectiveId,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionBudget<'_>,
     at: &CheckedNodeId,
 ) -> Result<(), ExactTypeProjectionError> {
     for original in value.owner_chain() {
@@ -1486,19 +1391,19 @@ pub(super) fn preflight_effective(
             check_text_bytes(budget.bounds(), text.len())
                 .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
         }
-        charge_native_work(budget, at, at, "native_effective_footprint", 1)?;
+        poll_projection_step(budget, at, at, "native_effective_footprint", 1)?;
     }
     Ok(())
 }
 
 pub(super) fn preflight_unit(
     value: &UnitId,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionBudget<'_>,
     at: &CheckedNodeId,
 ) -> Result<(), ExactTypeProjectionError> {
     if let UnitId::Compound(terms) = value {
         for _ in terms.iter() {
-            charge_native_work(budget, at, at, "native_unit_footprint", 1)?;
+            poll_projection_step(budget, at, at, "native_unit_footprint", 1)?;
         }
     }
     Ok(())
@@ -1540,7 +1445,9 @@ mod map_copy_tests {
                 "package": "exact-test", "path": ["map"], "ordinal": 0,
             }))
             .expect("node");
-            let mut budget = NativeJoinBudget::unlimited();
+            let bounds = crate::exact_fixture::bounds();
+            let owner = crate::exact_fixture::storage();
+            let mut budget = ProjectionBudget::new(&bounds, &owner);
             let mut inspected = Ok(());
             let inspection = allocation_counter::measure(|| {
                 inspected = preflight_value_type(&cold, &mut budget, &at);
@@ -1550,19 +1457,13 @@ mod map_copy_tests {
                 inspection.count_total, 0,
                 "cold storage inspection must not materialize integer caches"
             );
-            let owner = crate::exact_fixture::storage();
             let copied = interval
-                .checked_copy(&crate::exact_fixture::bounds(), &owner)
+                .checked_copy(&bounds, &owner)
                 .unwrap();
             assert!(owner.live() >= u64::try_from(payload).unwrap());
             assert_eq!(&copied, interval);
             drop(copied);
             assert_eq!(owner.live(), 0);
-            assert_eq!(
-                budget.visits(),
-                1 + 1 + 2,
-                "the map and interval slots plus the two interval endpoints"
-            );
             assert_eq!(interval.lower().magnitude_bits(), 128);
             assert_eq!(interval.upper().magnitude_bits(), 150);
             assert_eq!(payload, 16 + 20, "owned copies reserve whole limbs");

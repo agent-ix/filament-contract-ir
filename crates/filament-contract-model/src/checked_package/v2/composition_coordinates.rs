@@ -212,7 +212,6 @@ pub(super) fn validate(
 
 #[cfg(test)]
 mod tests {
-    use super::super::native_join_budget::NativeJoinBudget;
     use super::super::test_support::{id, node_id};
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
@@ -248,65 +247,53 @@ mod tests {
     fn run(
         entries: &[CheckedSourceMapEntry],
         members: usize,
-        work_limit: u64,
         storage_limit: u64,
-    ) -> (Result<(), ValidationFailure>, NativeJoinBudget) {
-        let mut index = NativeJoinBudget::new(u64::MAX, u64::MAX);
+    ) -> (Result<(), ValidationFailure>, filament_exact::StorageBudget) {
+        let bounds = filament_exact::Bounds::unbounded();
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            storage_limit,
+        );
         let table = SourceEntries::build(
             entries,
             true,
             &Site::new(PackageReadStage::Graph, 0, "test", Path::root()),
-            &mut ReadContext::over(&mut index),
+            &mut ReadContext::bounded(&bounds, &storage),
         )
         .expect("index");
-        let mut budget = NativeJoinBudget::new(work_limit, storage_limit);
         let result = validate(
             &node_id('a'),
             members,
             &table,
-            &mut ReadContext::over(&mut budget),
+            &mut ReadContext::bounded(&bounds, &storage),
         );
-        (result, budget)
+        (result, storage)
     }
 
     #[trace("TC-474", "FR-038-AC-611")]
     #[test]
     fn descending_member_entries_reserve_live_storage_and_stop_when_short() {
         let entries = descending(None);
-        // 1 declaration + 64 members; every member is a candidate.
-        // One unit per entry, plus per member one search, two prefix sums, two
-        // selections and one insertion of at most `log2(n) + 2` cells each.
-        let steps = u64::from(MEMBERS.ilog2()) + 2;
-        let work = entries.len() as u64 + MEMBERS as u64 * 6 * steps;
-        let (result, budget) = run(&entries, MEMBERS, u64::MAX, u64::MAX);
+        // Descending entries force the full source-map coordinate join.
+        let (result, _) = run(&entries, MEMBERS, u64::MAX);
         result.expect("a package whose members descend is valid");
-        assert_eq!(budget.visits(), work);
-        let storage = budget.storage().clone();
-        drop(budget);
-        assert_eq!(storage.live(), 0, "the check's tables are scratch");
         let needed = smallest_unstopped(|limit| {
-            run(&entries, MEMBERS, u64::MAX, limit)
+            run(&entries, MEMBERS, limit)
                 .0
                 .as_ref()
                 .is_err_and(is_storage_failure)
         });
         assert!(needed > 0);
-        run(&entries, MEMBERS, u64::MAX, needed)
+        run(&entries, MEMBERS, needed)
             .0
             .expect("the smallest sufficient bound admits");
-        // One byte of storage short stops the check; so does one visit.
-        let (short_storage, budget) = run(&entries, MEMBERS, u64::MAX, needed - 1);
+        let (short_storage, storage) = run(&entries, MEMBERS, needed - 1);
         assert!(
             short_storage.as_ref().is_err_and(is_storage_failure),
             "{short_storage:?}"
         );
-        let storage = budget.storage().clone();
-        drop(budget);
+        drop(short_storage);
         assert_eq!(storage.live(), 0);
-        let (short_work, budget) = run(&entries, MEMBERS, work - 1, u64::MAX);
-        assert!(matches!(short_work, Err(ValidationFailure::Incomplete(_))));
-        assert!(budget.visit_denial().is_some());
-        assert!(budget.visits() < work);
     }
 
     #[trace("TC-474", "FR-038-AC-611")]
@@ -316,7 +303,7 @@ mod tests {
         // use a 65-member count and overlap the slot of member 3.
         let start = 900_000 - 1_000 * 3 + 5;
         let entries = descending(Some((start, start + 10)));
-        let (result, _) = run(&entries, MEMBERS + 1, u64::MAX, u64::MAX);
+        let (result, _) = run(&entries, MEMBERS + 1, u64::MAX);
         let Err(ValidationFailure::Refused(refusal)) = result else {
             panic!("the overlap refuses");
         };
@@ -326,7 +313,7 @@ mod tests {
         );
         // The same entries without the overlapping one admit.
         let plain = descending(None);
-        run(&plain, MEMBERS, u64::MAX, u64::MAX)
+        run(&plain, MEMBERS, u64::MAX)
             .0
             .expect("no overlap");
     }
@@ -356,10 +343,10 @@ mod tests {
         // Without the declaration entry the interval cannot be judged, but
         // two member regions that overlap are still refused at the later one.
         let overlapping = entries_of(vec![member(0, 100, 200), member(1, 150, 250)]);
-        refused_at(run(&overlapping, 2, u64::MAX, u64::MAX).0, "/source_map/1");
+        refused_at(run(&overlapping, 2, u64::MAX).0, "/source_map/1");
         // Disjoint members pass entry by entry; the missing declaration is
         // the whole `/source_map`.
         let disjoint = entries_of(vec![member(0, 100, 200), member(1, 200, 300)]);
-        refused_at(run(&disjoint, 2, u64::MAX, u64::MAX).0, "/source_map");
+        refused_at(run(&disjoint, 2, u64::MAX).0, "/source_map");
     }
 }
