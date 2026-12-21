@@ -167,6 +167,25 @@ mod timed_model;
 mod typed_terms;
 mod vocabulary;
 
+/// Test-only value bounds with no practical value-size restriction.
+#[cfg(test)]
+pub(crate) fn test_unbounded_bounds() -> filament_exact::Bounds {
+    let limit = u64::MAX;
+    filament_exact::Bounds::new(
+        filament_exact::ValueLimits {
+            integer_bits: limit,
+            decimal_digits: limit,
+            scale_expansion: limit,
+            text_input_bytes: limit,
+            text_scalars: limit,
+            normalized_scalars: limit,
+            unit_edges: limit,
+            value_occurrences: limit,
+        },
+        filament_exact::Cancel::new(),
+    )
+}
+
 pub use body_location_read::{
     CheckedBodyLocationCursorError, CheckedBodyLocationCursorErrorCode, CheckedBodyLocationRead,
     CheckedBodyLocationReadError, CheckedBodyLocationsWithBudget,
@@ -6882,21 +6901,7 @@ mod tests {
     use serde_json::json;
 
     fn test_unbounded_bounds() -> filament_exact::Bounds {
-        use filament_exact::{Cancel, ValueLimits};
-        let limit = u64::MAX;
-        filament_exact::Bounds::new(
-            ValueLimits {
-                integer_bits: limit,
-                decimal_digits: limit,
-                scale_expansion: limit,
-                text_input_bytes: limit,
-                text_scalars: limit,
-                normalized_scalars: limit,
-                unit_edges: limit,
-                value_occurrences: limit,
-            },
-            Cancel::new(),
-        )
+        super::test_unbounded_bounds()
     }
 
     #[test]
