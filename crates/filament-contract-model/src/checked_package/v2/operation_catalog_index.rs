@@ -787,7 +787,7 @@ pub(super) fn read_catalog_bounded(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use filament_exact::{CancelCause, StorageClass};
+    use filament_exact::{CancelCause, PhysicalStop, StorageClass};
     use ix_trace_rs::trace;
 
     #[trace("TC-472", "FR-038-AC-515")]

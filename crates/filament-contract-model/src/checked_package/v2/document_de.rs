@@ -1725,7 +1725,7 @@ mod nested_box_storage_tests {
         };
         let stopped = |limit| {
             let (result, budget) = run(&healthy, limit);
-            result.is_err() && budget.read_stop().is_some_and(is_workspace_stop)
+            result.is_err() && budget.read_stop().is_some_and(|stop| is_workspace_stop(&stop))
         };
         let outer = (std::mem::size_of::<Payload>() + std::mem::size_of::<Leaf>() + 3) as u64;
         assert_ne!(std::mem::size_of::<Payload>(), std::mem::size_of::<Leaf>());
@@ -1747,13 +1747,13 @@ mod nested_box_storage_tests {
         drop(budget);
         let (result, budget) = run(&healthy, needed - 1);
         assert!(result.is_err());
-        assert!(budget.read_stop().is_some_and(is_workspace_stop));
+        assert!(budget.read_stop().is_some_and(|stop| is_workspace_stop(&stop)));
         let storage = budget.storage().clone();
         drop(budget);
         assert_eq!(storage.live(), 0);
         let (result, budget) = run(&healthy, 0);
         assert!(result.is_err());
-        assert!(budget.read_stop().is_some_and(is_workspace_stop));
+        assert!(budget.read_stop().is_some_and(|stop| is_workspace_stop(&stop)));
         assert_eq!(budget.storage().live(), 0);
         // A malformed child fails before any box is reserved.
         let (result, budget) = run(&malformed, u64::MAX);

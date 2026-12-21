@@ -3701,7 +3701,7 @@ mod tests {
         };
         let slotted = body(true);
         let resolved = body(false);
-        let handles = [super::CheckedJson::from_value(&slotted).expect("body")];
+        let handles = [crate::CheckedJson::from_value(&slotted).expect("body")];
         let rows = [vec![
             crate::CheckedOperandEntry::Node(10),
             crate::CheckedOperandEntry::Node(11),

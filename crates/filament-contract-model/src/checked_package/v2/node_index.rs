@@ -1956,11 +1956,11 @@ mod tests {
         }
         let denied = malformed_at(&document, target, &mut caller);
         assert!(workspace_limited(&denied));
-        let first = caller.read_stop().cloned();
+        let first = caller.read_stop();
         assert!(first.is_some());
         let retry = malformed_at(&document, target, &mut caller);
         assert_eq!(retry, denied, "a retry keeps the first stop");
-        assert_eq!(caller.read_stop().cloned(), first);
+        assert_eq!(caller.read_stop(), first);
     }
 
     #[trace("TC-472", "FR-038-AC-501", "FR-038-AC-511")]
@@ -2087,6 +2087,7 @@ mod tests {
 mod imported_body_storage_tests {
     use super::*;
     use crate::checked_package::v2::{CheckedJson, ReadContext, TermNode};
+    use filament_exact::StorageClass;
     use ix_trace_rs::trace;
     #[test]
     #[trace("TC-472", "FR-038-AC-511")]
