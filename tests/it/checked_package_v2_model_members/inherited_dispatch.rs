@@ -113,10 +113,12 @@ fn d10_model_document() -> Value {
         .iter()
         .find(|population| population["identity"] == HISTORY)
         .unwrap();
-    assert!(history["members"]
-        .as_array()
-        .unwrap()
-        .contains(&json!(format!("ix://{PACKAGE}/Sub"))));
+    assert!(
+        history["members"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(format!("ix://{PACKAGE}/Sub")))
+    );
     document
 }
 
@@ -346,10 +348,12 @@ fn package_wire_additions_state_constraint_uses_its_own_complete_census() {
         let mut population = population_template.clone();
         population["identity"] = json!(identity);
         population["displayName"] = json!(identity);
-        population["members"] = json!(members
-            .iter()
-            .map(|member| format!("ix://{PACKAGE}/{member}"))
-            .collect::<Vec<_>>());
+        population["members"] = json!(
+            members
+                .iter()
+                .map(|member| format!("ix://{PACKAGE}/{member}"))
+                .collect::<Vec<_>>()
+        );
         populations.push(population);
     }
     let object_template = document["types"][2].clone();
@@ -363,10 +367,12 @@ fn package_wire_additions_state_constraint_uses_its_own_complete_census() {
         let mut declaration = object_template.clone();
         declaration["identity"] = json!(identity);
         declaration["displayName"] = json!(identity);
-        declaration["supertypes"] = json!(parents
-            .iter()
-            .map(|parent| format!("ix://{PACKAGE}/{parent}"))
-            .collect::<Vec<_>>());
+        declaration["supertypes"] = json!(
+            parents
+                .iter()
+                .map(|parent| format!("ix://{PACKAGE}/{parent}"))
+                .collect::<Vec<_>>()
+        );
         declaration["operations"] = json!([]);
         declaration["origin"]["generated"]["generatorIdentity"] = json!(identity);
         declaration["origin"]["generated"]["inputIdentities"] = json!([identity]);
@@ -381,10 +387,12 @@ fn package_wire_additions_state_constraint_uses_its_own_complete_census() {
     let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
         panic!("a state constraint uses its census without an FR-825 record: {result:?}");
     };
-    assert!(admitted
-        .requirement_items()
-        .iter()
-        .all(|item| item.claim != clause));
+    assert!(
+        admitted
+            .requirement_items()
+            .iter()
+            .all(|item| item.claim != clause)
+    );
     assert_eq!(
         admitted
             .clause_population_bounds(&clause, &occurrence)
@@ -758,9 +766,7 @@ fn genuine_fsl_d10_retains_static_context_and_complete_selected_family() {
     let application: CheckedNodeId =
         serde_json::from_value(expected["application"].clone()).unwrap();
     let occurrence = serde_json::from_value(expected["occurrence"].clone()).unwrap();
-    let view = admitted
-        .dispatch_candidates(&application, &occurrence, 3)
-        .expect("full family");
+    let view = super::bounded_dispatch(&admitted, &application, &occurrence).expect("full family");
     assert_eq!(serde_json::to_value(view.table).unwrap(), *expected);
     assert_eq!(
         serde_json::to_value(&view.table.context.path)
@@ -1013,14 +1019,16 @@ fn package_wire_additions_shared_foreign_body_visits_keep_each_cursor_rank_and_p
         panic!("shared emitting application and its separate dependency entry: {result:?}");
     };
     let checked = |id: &Value| serde_json::from_value::<CheckedNodeId>(id.clone()).unwrap();
-    assert!(admitted
-        .resolved_graph()
-        .nodes
-        .iter()
-        .find(|node| node.node_id == checked(&override_guard))
-        .unwrap()
-        .dependencies
-        .contains(&checked(&excluded)));
+    assert!(
+        admitted
+            .resolved_graph()
+            .nodes
+            .iter()
+            .find(|node| node.node_id == checked(&override_guard))
+            .unwrap()
+            .dependencies
+            .contains(&checked(&excluded))
+    );
     let first = CheckedKeyOrdinal::Safe(0);
     let second = CheckedKeyOrdinal::Safe(1);
     let bounds = filament_contract_model::exact_fixture::bounds();
@@ -1068,12 +1076,14 @@ fn package_wire_additions_shared_foreign_body_visits_keep_each_cursor_rank_and_p
         }
         assert!(cursor.next_location().unwrap().is_none());
     }
-    assert!(admitted
-        .body_locations_with_native_budget(&checked(&term_free), &bounds, &storage)
-        .unwrap()
-        .next_location()
-        .unwrap()
-        .is_none());
+    assert!(
+        admitted
+            .body_locations_with_native_budget(&checked(&term_free), &bounds, &storage)
+            .unwrap()
+            .next_location()
+            .unwrap()
+            .is_none()
+    );
 
     let mut missing_row = package.clone();
     missing_row["checked_term_data"]["body_locations"]
@@ -1550,17 +1560,16 @@ fn static_context_and_each_candidate_stay_bound_to_the_selected_family() {
         "/checked_term_data/dispatch_tables/0/context",
     );
     let mut wrong_key = package.clone();
-    wrong_key["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["selection_key"]
-        ["original"]["node"] = json!(CUSTOMER);
+    wrong_key["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["selection_key"]["original"]
+        ["node"] = json!(CUSTOMER);
     assert_family_refusal(
         &wrong_key,
         &document,
         "/checked_term_data/dispatch_tables/0/candidates/0/selection_key",
     );
     let mut wrong_witness = package;
-    wrong_witness["checked_term_data"]["dispatch_tables"][0]["candidates"][0]
-        ["selected_operation"]["declaring"] =
-        node_id(&model_key("object_type", IDENTITY, PRIORITY_ORDER));
+    wrong_witness["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["selected_operation"]
+        ["declaring"] = node_id(&model_key("object_type", IDENTITY, PRIORITY_ORDER));
     assert_family_refusal(
         &wrong_witness,
         &document,
@@ -1579,8 +1588,8 @@ fn an_owner_chain_refuses_at_its_selection_key_and_a_scalar_owner_at_the_value()
     let key = "/checked_term_data/dispatch_tables/0/candidates/0/selection_key";
     let refused = |owner: Value| {
         let mut owned = package.clone();
-        owned["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["selection_key"]
-            ["owner_effective_type"] = owner;
+        owned["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["selection_key"]["owner_effective_type"] =
+            owner;
         let evidence = evidence_with_document(&owned, IDENTITY, &document);
         let CheckedPackageV2ReadResult::Refused(refusal) = read(&owned, &evidence) else {
             panic!("an invalid owner admitted");

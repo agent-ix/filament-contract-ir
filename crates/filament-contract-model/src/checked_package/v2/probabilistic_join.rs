@@ -14,8 +14,8 @@ use unicode_normalization::{is_nfc, is_nfd, is_nfkc, is_nfkd};
 
 use super::model_fields::RetainedModels;
 use super::model_members::{
-    member_name, DecimalBounds, DeclarationForm, DomainModel, FieldBearingTypeDecl, MemberType,
-    NativeTypeRef, OperationDecl, SelectedTypeRef, TypedSlot,
+    DecimalBounds, DeclarationForm, DomainModel, FieldBearingTypeDecl, MemberType, NativeTypeRef,
+    OperationDecl, SelectedTypeRef, TypedSlot, member_name,
 };
 use super::native_join_budget::PackageReadStage;
 use super::operation_effects::own_operation;
@@ -440,7 +440,7 @@ pub(super) trait ExactParse {
 
     /// `text` as an exact integer, `None` when it is not the canonical spelling.
     fn exact_integer(&mut self, text: &str)
-        -> Result<Option<filament_exact::Integer>, Self::Error>;
+    -> Result<Option<filament_exact::Integer>, Self::Error>;
 
     /// `text` as a canonical reduced rational: its numerator and denominator.
     fn canonical_rational(
@@ -1565,36 +1565,4 @@ pub(super) fn validate(
         }
     }
     claims::validate(&join, cx)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The direct-operation scan charges each operation independently of
-    /// workload rows, while retaining one visit for its declaration.
-    #[ix_trace_rs::trace("FR-369-AC-17")]
-    #[test]
-    fn selected_root_operation_enumeration_charges_each_direct_operation() {
-        let at = Path::root();
-        let mut no_operations = ReadContext::new(u64::MAX);
-        assert_eq!(
-            selected_operation_count([Some(0)], &mut no_operations, 0, at, at)
-                .expect("zero-operation scan"),
-            0
-        );
-        let declaration_only_work = no_operations.consumed();
-
-        let mut one_operation = ReadContext::new(u64::MAX);
-        assert_eq!(
-            selected_operation_count([Some(1)], &mut one_operation, 0, at, at)
-                .expect("one-operation scan"),
-            1
-        );
-        assert_eq!(
-            one_operation.consumed(),
-            declaration_only_work + 1,
-            "enumerating one added direct operation adds one visit"
-        );
-    }
 }

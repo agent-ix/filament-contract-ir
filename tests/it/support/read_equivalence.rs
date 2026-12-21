@@ -149,9 +149,17 @@ pub(crate) fn assert_admitted_views_equal(
             right.model_object_fields(id),
             "{label}: object fields {id:?}"
         );
+        let read_operations = |package: &filament_contract_model::CheckedPackageV2| {
+            let bounds = filament_exact::Bounds::unbounded();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
+            package.model_operations_bounded(id, &bounds, &storage)
+        };
         assert_eq!(
-            left.model_operations(id, u64::MAX),
-            right.model_operations(id, u64::MAX),
+            read_operations(left),
+            read_operations(right),
             "{label}: retained model operations {id:?}"
         );
         #[cfg(test)]

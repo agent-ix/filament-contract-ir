@@ -12,23 +12,23 @@
 //! with fixture-authored structural identities; nothing of FSpec is copied in.
 
 use crate::support::checked_package::{
-    canonical, evidence_for, evidence_with_document, fixture_source, index_fixture_node_ids,
-    node_id as fixture_node_id, nominal_fixture_members, nominal_package, pointer,
-    rebuild_source_map, refresh_identity, refusal_bytes, refusal_cause, select_model, settle,
-    source_owner, structural_fixture_id, ExpectedRefusal, COMPLETE_VALUE_FEATURE, FIXTURE_PACKAGE,
+    COMPLETE_VALUE_FEATURE, ExpectedRefusal, FIXTURE_PACKAGE, canonical, evidence_for,
+    evidence_with_document, fixture_source, index_fixture_node_ids, node_id as fixture_node_id,
+    nominal_fixture_members, nominal_package, pointer, rebuild_source_map, refresh_identity,
+    refusal_bytes, refusal_cause, select_model, settle, source_owner, structural_fixture_id,
 };
 use filament_contract_model::{
-    CheckedCollectionKind, CheckedMemberType, CheckedNodeId, CheckedPackageIncomplete,
-    CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
-    CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
-    CheckedPackageV2ReadResult, CheckedRelationshipEnd, CheckedRelationshipEndError,
-    CheckedRelationshipEndFlags, SelectedModelEnumDeclarationRow, SelectedModelEnumErrorCode,
-    SelectedModelEnumMemberRow, SelectedModelEnumShapeCaseRow, SelectedModelEnumShapeRow,
-    SelectedModelEnums,
+    CheckedCollectionKind, CheckedDispatchBoundedReadError, CheckedDispatchView, CheckedMemberType,
+    CheckedNodeId, CheckedOccurrence, CheckedPackageIncomplete, CheckedPackageLimit,
+    CheckedPackageReadLimits, CheckedPackageRefusal, CheckedPackageRefusalCause,
+    CheckedPackageRefusalCode, CheckedPackageV2, CheckedPackageV2ReadResult,
+    CheckedRelationshipEnd, CheckedRelationshipEndError, CheckedRelationshipEndFlags,
+    SelectedModelEnumDeclarationRow, SelectedModelEnumErrorCode, SelectedModelEnumMemberRow,
+    SelectedModelEnumShapeCaseRow, SelectedModelEnumShapeRow, SelectedModelEnums,
 };
 use filament_exact::{NodeKey, PathSegment};
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::LazyLock;
 
 mod inherited_dispatch;
@@ -41,6 +41,17 @@ const CUSTOMER: &str = "ix://acme/orders/Customer";
 const PRIORITY_ORDER: &str = "ix://acme/orders/PriorityOrder";
 const PREFERRED_ORDER: &str = "ix://acme/orders/PreferredOrder";
 const TIER: &str = "ix://acme/orders/Tier";
+
+fn bounded_dispatch<'a>(
+    package: &'a CheckedPackageV2,
+    application: &CheckedNodeId,
+    occurrence: &CheckedOccurrence,
+) -> Result<CheckedDispatchView<'a>, CheckedDispatchBoundedReadError> {
+    let bounds = filament_exact::Bounds::unbounded();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    package.dispatch_candidates_bounded(application, occurrence, &bounds, &storage)
+}
 
 /// Stable authored labels for the two native scalars used throughout this fixture.
 static INTEGER: LazyLock<String> = LazyLock::new(|| "scalar/integer".to_owned());
@@ -419,8 +430,12 @@ fn checked_dispatch_sidecar_retains_empty_and_bounded_candidate_sets() {
         .clone();
     let absent_occurrence = without_sidecar.resolved_graph().nodes[CALL].occurrences[0].clone();
     assert_eq!(
-        without_sidecar.dispatch_candidates(&absent_call, &absent_occurrence, 1),
-        Err(filament_contract_model::CheckedDispatchReadError::Unavailable)
+        bounded_dispatch(&without_sidecar, &absent_call, &absent_occurrence),
+        Err(
+            filament_contract_model::CheckedDispatchBoundedReadError::Refused(
+                filament_contract_model::CheckedDispatchReadError::Unavailable
+            )
+        )
     );
     let call = package["semantic_graph"]["nodes"][CALL]["node_id"].clone();
     let declaring = package["semantic_graph"]["nodes"][2]["node_id"].clone();
@@ -441,33 +456,45 @@ fn checked_dispatch_sidecar_retains_empty_and_bounded_candidate_sets() {
     assert!(admitted.checked_term_data().is_some());
     let call = admitted.document_held_id(CALL).expect("graph node").clone();
     let occurrence = admitted.resolved_graph().nodes[CALL].occurrences[0].clone();
-    assert!(admitted
-        .dispatch_candidates(&call, &occurrence, 1)
-        .unwrap()
-        .candidates()
-        .is_empty());
+    assert!(
+        bounded_dispatch(&admitted, &call, &occurrence)
+            .unwrap()
+            .candidates()
+            .is_empty()
+    );
+    let cancelled = filament_exact::Bounds::unbounded();
+    cancelled
+        .cancel()
+        .cancel(filament_exact::CancelCause::Requested);
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     assert!(matches!(
-        admitted.dispatch_candidates(&call, &occurrence, 0),
+        admitted.dispatch_candidates_bounded(&call, &occurrence, &cancelled, &storage),
         Err(
-            filament_contract_model::CheckedDispatchReadError::WorkExhausted {
-                row: 0,
-                candidate: None,
-                consumed: 1,
-                ..
-            }
+            filament_contract_model::CheckedDispatchBoundedReadError::Stopped(
+                filament_exact::Stop::Cancelled { .. }
+            )
         )
     ));
     let mut foreign = call.clone();
     foreign.package = "foreign".into();
     assert_eq!(
-        admitted.dispatch_candidates(&foreign, &occurrence, 1),
-        Err(filament_contract_model::CheckedDispatchReadError::ForeignApplication)
+        bounded_dispatch(&admitted, &foreign, &occurrence),
+        Err(
+            filament_contract_model::CheckedDispatchBoundedReadError::Refused(
+                filament_contract_model::CheckedDispatchReadError::ForeignApplication
+            )
+        )
     );
     let mut unknown = call.clone();
     unknown.ordinal += 1;
     assert_eq!(
-        admitted.dispatch_candidates(&unknown, &occurrence, 1),
-        Err(filament_contract_model::CheckedDispatchReadError::UnknownApplication)
+        bounded_dispatch(&admitted, &unknown, &occurrence),
+        Err(
+            filament_contract_model::CheckedDispatchBoundedReadError::Refused(
+                filament_contract_model::CheckedDispatchReadError::UnknownApplication
+            )
+        )
     );
 
     let first_body = add_dispatch_body_named(
@@ -525,9 +552,8 @@ fn checked_dispatch_sidecar_retains_empty_and_bounded_candidate_sets() {
     };
     let call = admitted.document_held_id(CALL).expect("graph node").clone();
     let occurrence = admitted.resolved_graph().nodes[CALL].occurrences[0].clone();
-    let view = admitted
-        .dispatch_candidates(&call, &occurrence, 3)
-        .expect("bounded nonempty dispatch read");
+    let view =
+        bounded_dispatch(&admitted, &call, &occurrence).expect("bounded nonempty dispatch read");
     let candidates = view.candidates();
     assert_eq!(candidates.len(), 2);
     assert_eq!(candidates[0].selected_operation, view.table.operation);
@@ -562,25 +588,14 @@ fn checked_dispatch_sidecar_retains_empty_and_bounded_candidate_sets() {
     let non_boolean_body = wrong_precondition_type["checked_term_data"]["dispatch_tables"][0]
         ["candidates"][1]["operation_body"]
         .clone();
-    wrong_precondition_type["checked_term_data"]["dispatch_tables"][0]["candidates"][0]
-        ["effective_precondition"] = non_boolean_body;
+    wrong_precondition_type["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["effective_precondition"] =
+        non_boolean_body;
     let refusal = refused(&wrong_precondition_type, &evidence);
     assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
     assert_eq!(
         refusal.loci[0].path.as_ref().map(ToString::to_string),
         Some("/checked_term_data/dispatch_tables/0/candidates/0/effective_precondition".to_owned())
     );
-    assert!(matches!(
-        admitted.dispatch_candidates(&call, &occurrence, 2),
-        Err(
-            filament_contract_model::CheckedDispatchReadError::WorkExhausted {
-                row: 0,
-                candidate: Some(1),
-                consumed: 3,
-                ..
-            }
-        )
-    ));
 }
 
 /// Trace: FR-322-AC-290, FR-322-AC-296, FR-354-AC-4, TC-233.
@@ -659,21 +674,21 @@ fn checked_dispatch_sidecar_refuses_wrong_witness_and_duplicate_key() {
     );
     package["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["selected_operation"] =
         json!({"declaring":declaring, "operation":"total"});
-    package["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["selection_key"]
-        ["original"]["node"] = json!(CUSTOMER);
+    package["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["selection_key"]["original"]
+        ["node"] = json!(CUSTOMER);
     let refusal = refused(&package, &evidence);
     assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
     assert_eq!(
         refusal.loci[0].path.as_ref().map(ToString::to_string),
         Some("/checked_term_data/dispatch_tables/0/candidates/0/selection_key".to_owned())
     );
-    package["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["selection_key"]
-        ["original"]["node"] = json!(PRIORITY_ORDER);
+    package["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["selection_key"]["original"]
+        ["node"] = json!(PRIORITY_ORDER);
     let CheckedPackageV2ReadResult::Admitted(_) = read(&package, &evidence) else {
         panic!("valid subtype candidate with the exact witness must admit");
     };
-    package["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["selection_key"]
-        ["original"]["node"] = json!(ORDER);
+    package["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["selection_key"]["original"]
+        ["node"] = json!(ORDER);
     package["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["operation_body"] =
         call.clone();
     let refusal = refused(&package, &evidence);
@@ -795,8 +810,8 @@ fn checked_dispatch_candidate_cannot_borrow_another_rows_selected_operation() {
         panic!("each dispatch row with its own candidate witness must admit");
     };
 
-    package["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["selected_operation"]
-        ["operation"] = json!("subtotal");
+    package["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["selected_operation"]["operation"] =
+        json!("subtotal");
     let refusal = refused(&package, &evidence);
     assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
     assert_eq!(
@@ -936,10 +951,12 @@ fn selected_native_parameters_and_results_keep_their_type_nodes() {
         );
         for position in [5, CALL, admitted.resolved_graph().nodes.len() - 1] {
             let node = &admitted.resolved_graph().nodes[position];
-            assert!(admitted
-                .source_map()
-                .iter()
-                .any(|entry| { entry.node_id == node.node_id && !entry.regions.is_empty() }));
+            assert!(
+                admitted
+                    .source_map()
+                    .iter()
+                    .any(|entry| { entry.node_id == node.node_id && !entry.regions.is_empty() })
+            );
         }
     }
 }
@@ -1238,10 +1255,8 @@ fn enum_join(
     members: Vec<SelectedModelEnumMemberRow>,
 ) -> SelectedModelEnums<'_> {
     let bounds = filament_exact::Bounds::unbounded();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     SelectedModelEnums::from_stage_rows_bounded(package, declarations, members, &bounds, &storage)
         .expect("rows join")
 }
@@ -1265,54 +1280,39 @@ fn model_enum_stage_rows_join_selected_declaration_and_exact_members() {
     };
     let (declaration, gold) = selected_model_enum_rows(TIER, "Gold");
     let (_, two) = selected_model_enum_rows(TIER, "2x");
-    let joined = enum_join(&package, vec![declaration.clone()], vec![gold.clone(), two.clone()]);
-    let bounds = filament_exact::Bounds::unbounded();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
+    let joined = enum_join(
+        &package,
+        vec![declaration.clone()],
+        vec![gold.clone(), two.clone()],
     );
+    let bounds = filament_exact::Bounds::unbounded();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     assert_eq!(
         joined
-            .read_declaration_bounded(
-                &package,
-                &declaration.structural_node,
-                &bounds,
-                &storage,
-            )
+            .read_declaration_bounded(&package, &declaration.structural_node, &bounds, &storage,)
             .expect("declaration row"),
         &declaration
     );
     assert_eq!(
         joined
-            .read_member_bounded(
-                &package,
-                &gold.structural_node,
-                &bounds,
-                &storage,
-            )
+            .read_member_bounded(&package, &gold.structural_node, &bounds, &storage,)
             .expect("member row"),
         &gold
     );
     assert_eq!(
         joined
-            .read_member_bounded(
-                &package,
-                &two.structural_node,
-                &bounds,
-                &storage,
-            )
+            .read_member_bounded(&package, &two.structural_node, &bounds, &storage,)
             .expect("second member row"),
         &two
     );
     let refusal = joined
-        .read_member_bounded(
-            &package,
-            &declaration.structural_node,
-            &bounds,
-            &storage,
-        )
+        .read_member_bounded(&package, &declaration.structural_node, &bounds, &storage)
         .expect_err("declaration is not an enum member");
-    assert_eq!(enum_refusal(refusal).code, SelectedModelEnumErrorCode::UnavailableWitness);
+    assert_eq!(
+        enum_refusal(refusal).code,
+        SelectedModelEnumErrorCode::UnavailableWitness
+    );
 }
 
 #[trace("FR-357-AC-14")]
@@ -1325,10 +1325,8 @@ fn model_enum_shape_rows_preserve_producer_variants_and_refuse_mismatch() {
     let (declaration, member) = selected_model_enum_rows(TIER, "Gold");
     let joined = enum_join(&package, vec![declaration.clone()], vec![member.clone()]);
     let bounds = filament_exact::Bounds::unbounded();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let variant =
         filament_contract_model::exact_fixture::variant(declaration.node_key.clone(), "Gold")
             .expect("fixture variant");
@@ -1371,10 +1369,8 @@ fn model_enum_stage_rows_refuse_foreign_missing_duplicate_and_wrong_case() {
     };
     let (declaration, member) = selected_model_enum_rows(TIER, "Gold");
     let bounds = filament_exact::Bounds::unbounded();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let empty = enum_join(&package, vec![], vec![]);
     let missing = enum_refusal(
         empty
@@ -1384,50 +1380,63 @@ fn model_enum_stage_rows_refuse_foreign_missing_duplicate_and_wrong_case() {
     assert_eq!(missing.code, SelectedModelEnumErrorCode::UnavailableWitness);
     let mut wrong_identity = member.clone();
     wrong_identity.member_original_identity = "another/member".into();
-    assert_eq!(enum_refusal(SelectedModelEnums::from_stage_rows_bounded(
-        &package,
-        [declaration.clone()],
-        [wrong_identity],
-        &bounds,
-        &storage,
-    ).expect_err("wrong original member identity")).code, SelectedModelEnumErrorCode::MismatchedWitness);
+    assert_eq!(
+        enum_refusal(
+            SelectedModelEnums::from_stage_rows_bounded(
+                &package,
+                [declaration.clone()],
+                [wrong_identity],
+                &bounds,
+                &storage,
+            )
+            .expect_err("wrong original member identity")
+        )
+        .code,
+        SelectedModelEnumErrorCode::MismatchedWitness
+    );
     let mut wrong_case = member.clone();
     wrong_case.case = "Unknown".into();
     assert_eq!(
-        enum_refusal(SelectedModelEnums::from_stage_rows_bounded(
-            &package,
-            [declaration.clone()],
-            [wrong_case],
-            &bounds,
-            &storage,
+        enum_refusal(
+            SelectedModelEnums::from_stage_rows_bounded(
+                &package,
+                [declaration.clone()],
+                [wrong_case],
+                &bounds,
+                &storage,
+            )
+            .expect_err("case absent from selected model")
         )
-        .expect_err("case absent from selected model"))
         .code,
         SelectedModelEnumErrorCode::MismatchedWitness
     );
     assert_eq!(
-        enum_refusal(SelectedModelEnums::from_stage_rows_bounded(
-            &package,
-            [declaration.clone()],
-            [member.clone(), member.clone()],
-            &bounds,
-            &storage,
+        enum_refusal(
+            SelectedModelEnums::from_stage_rows_bounded(
+                &package,
+                [declaration.clone()],
+                [member.clone(), member.clone()],
+                &bounds,
+                &storage,
+            )
+            .expect_err("duplicate member row")
         )
-        .expect_err("duplicate member row"))
         .code,
         SelectedModelEnumErrorCode::ConflictingWitness
     );
     let mut colliding_member = member.clone();
     colliding_member.member_key = declaration.node_key.clone();
     assert_eq!(
-        enum_refusal(SelectedModelEnums::from_stage_rows_bounded(
-            &package,
-            [declaration.clone()],
-            [colliding_member],
-            &bounds,
-            &storage,
+        enum_refusal(
+            SelectedModelEnums::from_stage_rows_bounded(
+                &package,
+                [declaration.clone()],
+                [colliding_member],
+                &bounds,
+                &storage,
+            )
+            .expect_err("declaration and member cannot share one Exact key")
         )
-        .expect_err("declaration and member cannot share one Exact key"))
         .code,
         SelectedModelEnumErrorCode::ConflictingWitness
     );
@@ -1435,15 +1444,10 @@ fn model_enum_stage_rows_refuse_foreign_missing_duplicate_and_wrong_case() {
     assert_eq!(
         enum_refusal(
             joined
-                .read_member_bounded(
-                    &package.clone(),
-                    &member.structural_node,
-                    &bounds,
-                    &storage,
-                )
+                .read_member_bounded(&package.clone(), &member.structural_node, &bounds, &storage,)
                 .expect_err("another package instance")
         )
-            .code,
+        .code,
         SelectedModelEnumErrorCode::ForeignPackage
     );
 }
@@ -1787,10 +1791,8 @@ fn held_model_enum_equality(operation: &str) -> HeldModelEnumEquality {
 fn held_model_enum_equality_facts_are_local_for_eq_and_ne() {
     use filament_contract_model::{CheckedOccurrence, CheckedOccurrenceRole};
     let bounds = filament_exact::Bounds::unbounded();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
 
     let occurrence = CheckedOccurrence {
         role: CheckedOccurrenceRole::Expression,
@@ -1855,10 +1857,8 @@ fn unheld_or_wrong_owner_model_enum_fact_refuses_with_node() {
         CheckedOccurrenceRole,
     };
     let bounds = filament_exact::Bounds::unbounded();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
 
     let occurrence = CheckedOccurrence {
         role: CheckedOccurrenceRole::Expression,
@@ -1866,7 +1866,8 @@ fn unheld_or_wrong_owner_model_enum_fact_refuses_with_node() {
     };
     let case = held_model_enum_equality("filament.op.enum.eq");
     let read = |facts: &[filament_contract_model::SelectedEqualityFactRow]| {
-        let error = case.package
+        let error = case
+            .package
             .admitted_equality_bounded(
                 &case.application.application,
                 &occurrence,
@@ -1892,12 +1893,14 @@ fn unheld_or_wrong_owner_model_enum_fact_refuses_with_node() {
             "ordinal": 0}),
     )
     .expect("unheld id");
-    assert!(!case
-        .package
-        .resolved_graph()
-        .nodes
-        .iter()
-        .any(|node| node.node_id == unheld));
+    assert!(
+        !case
+            .package
+            .resolved_graph()
+            .nodes
+            .iter()
+            .any(|node| node.node_id == unheld)
+    );
     let mut foreign = case.facts.clone();
     foreign.last_mut().expect("member row").structural_node = unheld.clone();
     let refusal = read(&foreign);
@@ -4800,16 +4803,10 @@ fn a_storage_denied_relationship_destination_read_stops_with_a_typed_outcome() {
         work: 1 << 50,
     };
     let bounds = filament_exact::Bounds::unbounded();
-    let measured = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let measured =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let admitted = filament_contract_model::read_checked_package_bounded(
-        &bytes,
-        limits,
-        &evidence,
-        &bounds,
-        &measured,
+        &bytes, limits, &evidence, &bounds, &measured,
     );
     assert!(matches!(
         admitted,
@@ -4820,16 +4817,10 @@ fn a_storage_denied_relationship_destination_read_stops_with_a_typed_outcome() {
     drop(admitted);
     assert_eq!(measured.live(), 0);
     for bound in [0, held / 2, held - 1] {
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            bound,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, bound);
         let result = filament_contract_model::read_checked_package_bounded(
-            &bytes,
-            limits,
-            &evidence,
-            &bounds,
-            &storage,
+            &bytes, limits, &evidence, &bounds, &storage,
         );
         assert!(
             matches!(
@@ -4843,11 +4834,7 @@ fn a_storage_denied_relationship_destination_read_stops_with_a_typed_outcome() {
             "bound {bound} must stop the read with the workspace limit: {result:?}"
         );
         drop(result);
-        assert_eq!(
-            storage.live(),
-            0,
-            "bound {bound} leaves nothing live"
-        );
+        assert_eq!(storage.live(), 0, "bound {bound} leaves nothing live");
     }
 }
 

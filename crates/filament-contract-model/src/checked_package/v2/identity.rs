@@ -17,7 +17,7 @@ use super::{
     RelationForm, ScalarTypeForm, StateForm, TemporalForm, ValueForm,
 };
 use super::{CheckedPackageLockV2, RawCheckedPackageWireV2};
-use crate::checked_package::common::{node_pointer, ValidationFailure};
+use crate::checked_package::common::{ValidationFailure, node_pointer};
 use crate::checked_package::shared::CheckedOperandEntry;
 use crate::checked_package::shared::{
     CheckedNodeId, CheckedNodePathSegment, CheckedPackageRefusal, CheckedPackageRefusalCause,
@@ -3568,8 +3568,8 @@ fn validate_unit_path(
 
 #[cfg(test)]
 mod tests {
-    use super::super::checked_json::CheckedJson;
     use super::super::RawSemanticNodeV2 as CheckedSemanticNodeV2;
+    use super::super::checked_json::CheckedJson;
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use filament_exact::{Bounds, StorageBudget, StorageClass};
@@ -3773,7 +3773,10 @@ mod tests {
             "units":[{"identity":"ix://acme/rpc/unit/ms","name":"ms",
                 "dimension":"ix://acme/rpc/dimension/Time","scale":"1/1000","offset":"0"}]
         });
-        let mut cx = ReadContext::new(u64::MAX);
+        let bounds = filament_exact::Bounds::unbounded();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let mut cx = ReadContext::bounded(&bounds, &storage);
         let mut budget = super::super::model_members::Budget::new(&mut cx, 0, 1 << 20);
         let unit_refs = crate::checked_package::v2::model_members::UnitRefs::default();
         let model = super::super::model_members::read_semantic_ir(
@@ -3803,11 +3806,11 @@ mod tests {
             nodes
                 .iter()
                 .map(|node| (node.owner.as_ref(), &node.node_id)),
-            &mut ReadContext::new(u64::MAX),
+            &mut ReadContext::bounded(&bounds, &storage),
         )
         .expect("model node table");
         let bodies = super::super::graph_storage::OwnedBodies::of(nodes).expect("canonical bodies");
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = ReadContext::bounded(&bounds, &storage);
         bodies.attach(&mut cx);
         let record = record_from_node(
             &unit,
@@ -3840,7 +3843,7 @@ mod tests {
         .expect("canonical malformed body");
         let malformed_bodies = super::super::graph_storage::OwnedBodies::of([&malformed])
             .expect("canonical malformed body");
-        let mut malformed_cx = ReadContext::new(u64::MAX);
+        let mut malformed_cx = ReadContext::bounded(&bounds, &storage);
         malformed_bodies.attach(&mut malformed_cx);
         assert!(matches!(
             record_from_node(
@@ -3878,8 +3881,11 @@ mod tests {
             .enumerate()
             .map(|(position, node)| (&node.node_id, position))
             .collect::<GraphIndex<'_>>();
+        let bounds = filament_exact::Bounds::unbounded();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         assert!(matches!(
-            super::super::validate_declaration_names(&declarations, &kinds, &index, &mut ReadContext::new(u64::MAX)),
+            super::super::validate_declaration_names(&declarations, &kinds, &index, &mut ReadContext::bounded(&bounds, &storage)),
             Err(ValidationFailure::Refused(refusal))
                 if refusal.code == CheckedPackageRefusalCode::AmbiguousDeclaration
                     && refusal.cause == Some(crate::CheckedPackageRefusalCause::AmbiguousName)
@@ -3975,9 +3981,11 @@ mod tests {
         let term = super::super::CheckedTerm::NominalBody(Box::new(parsed));
         let encoded = filament_canonical::to_vec(&term, filament_canonical::Limits::new(1 << 22))
             .expect("indexed encoding");
-        assert!(encoded
-            .windows(b"\"node\":0".len())
-            .any(|part| part == b"\"node\":0"));
+        assert!(
+            encoded
+                .windows(b"\"node\":0".len())
+                .any(|part| part == b"\"node\":0")
+        );
 
         // The old inline operand spelling is not a V2 node ID. The NI-13
         // conformance control covers 100,001 valid graph-local indexed keys
@@ -4167,7 +4175,12 @@ mod tests {
         let mut closed = 0;
         for (slotted, resolved) in &bodies {
             let handle = CheckedJson::from_serializable(slotted).expect("canonical");
-            let mut cx = ReadContext::new(u64::MAX);
+            let bounds = filament_exact::Bounds::unbounded();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             let read =
                 NominalBody::from_document(TermNode::of(&handle), &row, &at, &node_at, &mut cx);
             let expected = NominalBody::from_value(resolved, at());
@@ -4222,13 +4235,8 @@ mod tests {
             let mut cx = ReadContext::bounded(&bounds, &storage);
             cx.at_node(2, "scalar_type");
             for handle in &handles {
-                match NominalBody::from_document(
-                    TermNode::of(handle),
-                    &row,
-                    &at,
-                    &node_at,
-                    &mut cx,
-                ) {
+                match NominalBody::from_document(TermNode::of(handle), &row, &at, &node_at, &mut cx)
+                {
                     Ok(body) => read.push(body),
                     Err(failure) => {
                         stopped = is_storage_failure(&failure);
@@ -4240,7 +4248,12 @@ mod tests {
             let held = storage.live();
             drop(read);
             drop(cx);
-            (complete.then_some(handles.len()), stopped, held, storage.live())
+            (
+                complete.then_some(handles.len()),
+                stopped,
+                held,
+                storage.live(),
+            )
         };
         let (read, _, held, live_after) = run(u64::MAX);
         assert_eq!(read, Some(4));

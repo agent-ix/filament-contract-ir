@@ -3,6 +3,26 @@
 
 use super::*;
 use filament_contract_model::CheckedOperationReadErrorCode as Code;
+use filament_contract_model::{
+    CheckedModelOperationsBounded, CheckedOperationReadBoundedError, CheckedPackageV2,
+};
+use filament_exact::{Bounds, CancelCause, StorageBudget, StorageClass};
+
+fn read_operations<'a>(
+    package: &'a CheckedPackageV2,
+    context: &CheckedNodeId,
+) -> Result<CheckedModelOperationsBounded<'a>, CheckedOperationReadBoundedError> {
+    let bounds = Bounds::unbounded();
+    let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+    package.model_operations_bounded(context, &bounds, &storage)
+}
+
+fn refusal_code(error: CheckedOperationReadBoundedError) -> Code {
+    match error {
+        CheckedOperationReadBoundedError::Refused { code, .. } => code,
+        CheckedOperationReadBoundedError::Stopped(stop) => panic!("unexpected Stop: {stop:?}"),
+    }
+}
 
 fn operation(owner: &str, name: &str) -> Value {
     json!({"identity":format!("{}/{name}",orders(owner)),"name":name,
@@ -156,9 +176,7 @@ fn complete_census_includes_unreferenced_operations_without_bodies_or_anchors() 
         object("Empty", &[], &[]),
     ]);
     let admitted = admit(&doc, &[("Node", OBJECT), ("Empty", OBJECT)], &[]);
-    let read = admitted
-        .model_operations(&declaration_id("Node"), 10_000)
-        .unwrap();
+    let read = read_operations(&admitted, &declaration_id("Node")).unwrap();
     assert_eq!(
         read.operations()
             .iter()
@@ -174,8 +192,7 @@ fn complete_census_includes_unreferenced_operations_without_bodies_or_anchors() 
         assert_eq!(op.result(), None);
     }
     assert!(
-        admitted
-            .model_operations(&declaration_id("Empty"), 10_000)
+        read_operations(&admitted, &declaration_id("Empty"))
             .unwrap()
             .operations()
             .is_empty()
@@ -192,9 +209,7 @@ fn complete_census_includes_unreferenced_operations_without_bodies_or_anchors() 
         .unwrap()
         .pop();
     let admitted = admit(&changed, &[("Node", OBJECT), ("Empty", OBJECT)], &[]);
-    let census = admitted
-        .model_operations(&declaration_id("Node"), 10_000)
-        .unwrap();
+    let census = read_operations(&admitted, &declaration_id("Node")).unwrap();
     assert_eq!(census.operations().len(), 1);
     assert_eq!(census.operations()[0].name(), "zeta");
 }
@@ -239,9 +254,7 @@ fn parameter_order_domains_and_optional_result_are_independent() {
         value_type("Small", "integer", Some(("-2", "7"))),
     ]);
     let admitted = admit(&doc, &[("Node", OBJECT)], &[]);
-    let census = admitted
-        .model_operations(&declaration_id("Node"), 10_000)
-        .unwrap();
+    let census = read_operations(&admitted, &declaration_id("Node")).unwrap();
     let op = &census.operations()[0];
     assert_eq!(op.name(), "typed");
     let parameters = op.parameters();
@@ -340,10 +353,8 @@ fn same_names_in_distinct_selected_packages_do_not_join_contexts_or_domains() {
         CheckedPackageV2ReadResult::Admitted(package) => package,
         other => panic!("independent selections admit: {other:?}"),
     };
-    let a = admitted
-        .model_operations(&declaration_id("Node"), 10_000)
-        .unwrap();
-    let b = admitted.model_operations(&other_id, 10_000).unwrap();
+    let a = read_operations(&admitted, &declaration_id("Node")).unwrap();
+    let b = read_operations(&admitted, &other_id).unwrap();
     assert_eq!(a.operations()[0].name(), b.operations()[0].name());
     assert_ne!(a.operations()[0].identity(), b.operations()[0].identity());
     assert_ne!(
@@ -371,10 +382,7 @@ fn unavailable_parameter_name_refuses_instead_of_inventing_a_binder() {
     let doc = document(vec![with_operations("Node", &[], vec![op])]);
     let admitted = admit(&doc, &[("Node", OBJECT)], &[]);
     assert_eq!(
-        admitted
-            .model_operations(&declaration_id("Node"), 10_000)
-            .unwrap_err()
-            .code,
+        refusal_code(read_operations(&admitted, &declaration_id("Node")).unwrap_err()),
         Code::UnavailableParameterName
     );
 }
@@ -403,9 +411,7 @@ fn inheritance_diamond_and_most_derived_redefinition_use_actual_declaring_nodes(
         ("Leaf", OBJECT),
     ];
     let admitted = admit(&doc, &declared, &[]);
-    let census = admitted
-        .model_operations(&declaration_id("Leaf"), 10_000)
-        .unwrap();
+    let census = read_operations(&admitted, &declaration_id("Leaf")).unwrap();
     assert_eq!(census.operations().len(), 2);
     assert_eq!(
         census.operations()[0].identity(),
@@ -432,9 +438,7 @@ fn inheritance_diamond_and_most_derived_redefinition_use_actual_declaring_nodes(
         renamed["types"][index]["operations"][0]["name"] = json!(name);
     }
     let renamed = admit(&renamed, &declared, &[]);
-    let read = renamed
-        .model_operations(&declaration_id("Leaf"), 10_000)
-        .unwrap();
+    let read = read_operations(&renamed, &declaration_id("Leaf")).unwrap();
     assert_eq!(
         read.operations()
             .iter()
@@ -448,10 +452,7 @@ fn inheritance_diamond_and_most_derived_redefinition_use_actual_declaring_nodes(
         &[],
     );
     assert_eq!(
-        missing
-            .model_operations(&declaration_id("Leaf"), 10_000)
-            .unwrap_err()
-            .code,
+        refusal_code(read_operations(&missing, &declaration_id("Leaf")).unwrap_err()),
         Code::MissingDeclaringNode
     );
 }
@@ -470,10 +471,7 @@ fn ambiguous_operation_and_duplicate_declaring_node_refuse_the_whole_census() {
         &[],
     );
     assert_eq!(
-        admitted
-            .model_operations(&declaration_id("Leaf"), 10_000)
-            .unwrap_err()
-            .code,
+        refusal_code(read_operations(&admitted, &declaration_id("Leaf")).unwrap_err()),
         Code::AmbiguousOperation
     );
     let doc = document(vec![with_operations(
@@ -497,17 +495,14 @@ fn ambiguous_operation_and_duplicate_declaring_node_refuse_the_whole_census() {
         other => panic!("distinct structural ordinal admits: {other:?}"),
     };
     assert_eq!(
-        admitted
-            .model_operations(&declaration_id("Node"), 10_000)
-            .unwrap_err()
-            .code,
+        refusal_code(read_operations(&admitted, &declaration_id("Node")).unwrap_err()),
         Code::AmbiguousDeclaringNode
     );
 }
 
 #[trace("TC-464", "FR-355-AC-4")]
 #[test]
-fn context_refusals_and_exact_work_boundary_do_not_expose_partial_tables() {
+fn context_refusals_and_bounded_stop_do_not_expose_partial_tables() {
     let doc = document(vec![with_operations(
         "Node",
         &[],
@@ -515,34 +510,29 @@ fn context_refusals_and_exact_work_boundary_do_not_expose_partial_tables() {
     )]);
     let admitted = admit(&doc, &[("Node", OBJECT)], &[]);
     let id = declaration_id("Node");
-    let census = admitted.model_operations(&id, 10_000).unwrap();
-    let required = census.work();
-    assert!(required > 1);
     assert_eq!(
-        admitted.model_operations(&id, required).unwrap().work(),
-        required
+        read_operations(&admitted, &id).unwrap().operations().len(),
+        1
     );
-    let denied = admitted.model_operations(&id, required - 1).unwrap_err();
-    assert_eq!(denied.code, Code::WorkLimit);
-    assert_eq!(denied.limit, required - 1);
-    assert!(denied.work > denied.limit);
-    assert_eq!(
-        admitted.model_operations(&id, 0).unwrap_err().code,
-        Code::WorkLimit
-    );
+    let bounds = Bounds::unbounded();
+    bounds.cancel().cancel(CancelCause::Requested);
+    let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+    assert!(matches!(
+        admitted.model_operations_bounded(&id, &bounds, &storage),
+        Err(CheckedOperationReadBoundedError::Stopped(
+            filament_exact::Stop::Cancelled { .. }
+        ))
+    ));
     let mut other = id.clone();
     other.package = "foreign/package".into();
     assert_eq!(
-        admitted.model_operations(&other, 10_000).unwrap_err().code,
+        refusal_code(read_operations(&admitted, &other).unwrap_err()),
         Code::ForeignContext
     );
     let mut unknown = id;
     unknown.ordinal = 99;
     assert_eq!(
-        admitted
-            .model_operations(&unknown, 10_000)
-            .unwrap_err()
-            .code,
+        refusal_code(read_operations(&admitted, &unknown).unwrap_err()),
         Code::UnknownNode
     );
     let root = admitted
@@ -551,47 +541,9 @@ fn context_refusals_and_exact_work_boundary_do_not_expose_partial_tables() {
         .find(|node| node.semantic_form().as_ref() == "model_root")
         .unwrap();
     assert_eq!(
-        admitted
-            .model_operations(&root.node_id, 10_000)
-            .unwrap_err()
-            .code,
+        refusal_code(read_operations(&admitted, &root.node_id).unwrap_err()),
         Code::WrongContextKind
     );
-}
-
-#[trace("TC-464", "FR-355-AC-4")]
-#[test]
-fn the_census_completes_at_its_visit_count_and_refuses_one_below() {
-    let doc = document(vec![with_operations(
-        "Node",
-        &[],
-        vec![operation("Node", "step"), operation("Node", "tick")],
-    )]);
-    let admitted = admit(&doc, &[("Node", OBJECT)], &[]);
-    let id = declaration_id("Node");
-
-    let (mut low, mut high) = (0_u64, 10_000_u64);
-    assert!(admitted.model_operations(&id, high).is_ok());
-    while low < high {
-        let mid = low + (high - low) / 2;
-        if admitted.model_operations(&id, mid).is_ok() {
-            high = mid;
-        } else {
-            low = mid + 1;
-        }
-    }
-    let needed = low;
-    assert!(
-        needed > 1,
-        "the census visits the context and its operations"
-    );
-    assert!(admitted.model_operations(&id, needed).is_ok());
-    let short = admitted
-        .model_operations(&id, needed - 1)
-        .expect_err("one visit fewer returns no partial census");
-    assert_eq!(short.code, Code::WorkLimit);
-    assert_eq!(short.limit, needed - 1);
-    assert!(short.work > short.limit);
 }
 
 #[trace("TC-464", "FR-355-AC-1", "FR-355-AC-4")]
@@ -657,7 +609,7 @@ fn every_operation_bearing_model_form_can_expose_its_declared_census() {
         };
         let id: CheckedNodeId =
             serde_json::from_value(node_id(&declaration_key("Context", form))).unwrap();
-        let read = admitted.model_operations(&id, 10_000).unwrap();
+        let read = read_operations(&admitted, &id).unwrap();
         assert_eq!(read.operations().len(), 1, "{form}");
         assert_eq!(
             read.operations()[0].identity(),

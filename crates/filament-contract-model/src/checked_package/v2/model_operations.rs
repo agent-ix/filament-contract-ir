@@ -2,10 +2,11 @@
 //! Bounded effective-operation declaration reads from admitted model evidence.
 
 use super::model_members::{
-    member_name, Budget, DeclarationForm, MemberKind, ModelFailure, OperationDecl, Resolved,
+    Budget, DeclarationForm, MemberKind, ModelFailure, OperationDecl, Resolved, member_name,
 };
 use super::{CheckedMemberType, CheckedNodeId, CheckedPackageV2, ReadContext};
 use crate::{CheckedPackageRefusalCode, JsonPointer};
+use filament_exact::{Bounds, Stop, StorageBudget};
 use ix_trace_rs::implements;
 use std::collections::BTreeMap;
 use thiserror::Error;
@@ -43,6 +44,22 @@ pub struct CheckedOperationReadError {
     pub work: u64,
     /// Configured work provision.
     pub limit: u64,
+}
+
+/// A bounded model-operation read stopped or refused without exposing a partial census.
+#[derive(Debug, Eq, PartialEq, Error)]
+pub enum CheckedOperationReadBoundedError {
+    /// The kernel or live storage bound stopped the read.
+    #[error("operation census stopped: {0:?}")]
+    Stopped(Stop),
+    /// The requested context or operation census was semantically unavailable.
+    #[error("operation census refused: {code:?} for {context:?}")]
+    Refused {
+        /// Stable semantic refusal reason.
+        code: CheckedOperationReadErrorCode,
+        /// Requested context.
+        context: CheckedNodeId,
+    },
 }
 
 /// One parameter projected from the retained canonical operation declaration.
@@ -113,6 +130,19 @@ pub struct CheckedModelOperations<'a> {
     work: u64,
 }
 
+/// A complete bounded operation census with no work-accounting fields.
+#[derive(Debug, Eq, PartialEq)]
+pub struct CheckedModelOperationsBounded<'a> {
+    operations: Vec<CheckedModelOperation<'a>>,
+}
+
+impl CheckedModelOperationsBounded<'_> {
+    /// Every effective operation, in ascending name order, including unimplemented ones.
+    pub fn operations(&self) -> &[CheckedModelOperation<'_>] {
+        &self.operations
+    }
+}
+
 impl CheckedModelOperations<'_> {
     /// Every effective operation, in ascending name order, including unimplemented ones.
     pub fn operations(&self) -> &[CheckedModelOperation<'_>] {
@@ -137,6 +167,30 @@ fn eligible(form: DeclarationForm) -> bool {
 }
 
 impl CheckedPackageV2 {
+    /// Read all effective operation declarations with kernel and live storage bounds.
+    ///
+    /// A Stop remains distinct from semantic refusal, and no partial census is returned.
+    pub fn model_operations_bounded(
+        &self,
+        context: &CheckedNodeId,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<CheckedModelOperationsBounded<'_>, CheckedOperationReadBoundedError> {
+        let mut cx = ReadContext::bounded(bounds, storage);
+        match self.model_operations_with_context(context, &mut cx) {
+            Ok(census) => Ok(CheckedModelOperationsBounded {
+                operations: census.operations,
+            }),
+            Err(error) => match cx.read_stop() {
+                Some(stop) => Err(CheckedOperationReadBoundedError::Stopped(stop)),
+                None => Err(CheckedOperationReadBoundedError::Refused {
+                    code: error.code,
+                    context: error.context,
+                }),
+            },
+        }
+    }
+
     /// Read the complete effective operation declarations of an admitted model context.
     ///
     /// Borrows retained declarations and preserves unavailable domains. No executable body,
