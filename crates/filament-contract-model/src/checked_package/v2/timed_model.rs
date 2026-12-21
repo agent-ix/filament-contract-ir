@@ -4870,7 +4870,7 @@ mod tests {
         for limit in [needed - 1, 0] {
             let (result, storage, _) = run(limit);
             assert!(workspace_limited(&result.unwrap_err()));
-            assert_eq!(budget.live(), 0);
+            assert_eq!(storage.live(), 0);
         }
     }
 
@@ -5085,7 +5085,7 @@ mod tests {
         for limit in [needed - 1, 0] {
             let (result, storage, _) = run(limit);
             assert!(workspace_limited(&result.unwrap_err()));
-            assert_eq!(budget.live(), 0);
+            assert_eq!(storage.live(), 0);
         }
     }
 
@@ -5301,7 +5301,7 @@ mod tests {
         for limit in [needed - 1, 0] {
             let (outcome, storage, _) = run(limit);
             assert!(workspace_limited(&outcome.unwrap_err()));
-            assert_eq!(budget.live(), 0);
+            assert_eq!(storage.live(), 0);
         }
     }
 
