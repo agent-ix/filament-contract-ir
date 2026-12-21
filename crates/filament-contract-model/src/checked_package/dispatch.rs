@@ -188,6 +188,7 @@ pub fn read_checked_package_structural(
 /// Reads a strict checked package against the caller's definition catalog
 /// under kernel value, cancellation, and live storage bounds, without a work
 /// counter. A stop remains distinct from a validation refusal.
+#[implements("FR-038-AC-495")]
 pub fn read_checked_package_with_catalog_bounded(
     bytes: &[u8],
     limits: CheckedPackageReadLimits,

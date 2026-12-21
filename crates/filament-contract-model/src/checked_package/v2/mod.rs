@@ -354,8 +354,11 @@ pub use source_object::{
     SelectedSourceObjects, SelectedSourcePopulation,
 };
 pub use source_operation::{
-    CheckedSourceOperation, CheckedSourceOperationReadError, CheckedSourceOperationReadErrorCode,
-    CheckedSourceOperations, SelectedSourceOperationRow, SelectedSourceOperations,
+    CheckedSourceOperation, CheckedSourceOperationBoundedReadError,
+    CheckedSourceOperationCallableBounded, CheckedSourceOperationCallableBoundedError,
+    CheckedSourceOperationReadError, CheckedSourceOperationReadErrorCode, CheckedSourceOperations,
+    CheckedSourceOperationsBounded, SelectedSourceOperationBoundedError,
+    SelectedSourceOperationRow, SelectedSourceOperations, SelectedSourceOperationsBounded,
 };
 pub use step_read::StepReadSet;
 pub use step_relation::{
