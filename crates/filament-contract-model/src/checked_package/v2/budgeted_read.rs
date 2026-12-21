@@ -89,7 +89,7 @@ impl CheckedPackageV2 {
         bounds: &Bounds,
         storage: &StorageBudget,
     ) -> CheckedPackageV2BudgetedReadResult {
-        let mut budget = super::ReadContext::bounded_with_work(bounds, storage, limits.work);
+        let mut budget = super::ReadContext::bounded(bounds, storage);
         Self::read_with_budget(bytes, limits, evidence, &mut budget)
     }
 
@@ -112,7 +112,7 @@ impl CheckedPackageV2 {
         bounds: &Bounds,
         storage: &StorageBudget,
     ) -> CheckedPackageV2BudgetedReadResult {
-        let mut budget = super::ReadContext::bounded_with_work(bounds, storage, limits.work);
+        let mut budget = super::ReadContext::bounded(bounds, storage);
         Self::read_structural_with_budget(bytes, limits, evidence, &mut budget)
     }
 
@@ -138,7 +138,7 @@ impl CheckedPackageV2 {
         bounds: &Bounds,
         storage: &StorageBudget,
     ) -> CheckedPackageV2BudgetedReadResult {
-        let mut budget = super::ReadContext::bounded_with_work(bounds, storage, limits.work);
+        let mut budget = super::ReadContext::bounded(bounds, storage);
         Self::read_with_budget_mode(bytes, limits, evidence, &mut budget, true, true)
     }
 
@@ -1173,7 +1173,10 @@ mod bounded_budgeted_entry_tests {
     #[test]
     fn bounded_strict_and_structural_reads_keep_refusal_and_stop_distinct() {
         let evidence = CheckedPackageEvidence::new();
-        let limits = CheckedPackageReadLimits::bounded();
+        let limits = CheckedPackageReadLimits {
+            work: 0,
+            ..CheckedPackageReadLimits::bounded()
+        };
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let bounds = crate::exact_fixture::bounds();
         assert!(matches!(
@@ -1186,6 +1189,12 @@ mod bounded_budgeted_entry_tests {
             ),
             CheckedPackageV2BudgetedReadResult::Refused(_)
         ));
+        assert!(matches!(
+            CheckedPackageV2::read_catalog_bound_structural_bounded(
+                b"{}", limits, &evidence, &bounds, &storage
+            ),
+            CheckedPackageV2BudgetedReadResult::Refused(_)
+        ));
 
         bounds.cancel().cancel(CancelCause::Requested);
         assert!(matches!(
@@ -1194,6 +1203,12 @@ mod bounded_budgeted_entry_tests {
         ));
         assert!(matches!(
             CheckedPackageV2::read_structural_with_budget_bounded(
+                b"{}", limits, &evidence, &bounds, &storage
+            ),
+            CheckedPackageV2BudgetedReadResult::Stopped(filament_exact::Stop::Cancelled { .. })
+        ));
+        assert!(matches!(
+            CheckedPackageV2::read_catalog_bound_structural_bounded(
                 b"{}", limits, &evidence, &bounds, &storage
             ),
             CheckedPackageV2BudgetedReadResult::Stopped(filament_exact::Stop::Cancelled { .. })
