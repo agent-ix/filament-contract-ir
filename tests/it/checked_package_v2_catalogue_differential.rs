@@ -358,9 +358,6 @@ fn read_with_evidence(
 
 fn read_with_clause_population_rows(package: &Value) -> CheckedPackageV2ReadResult {
     let mut fixture = package.clone();
-    crate::checked_package_v2_operand_families::author_state_clause_population_records(
-        &mut fixture,
-    );
     crate::checked_package_v2_operand_families::reconcile_clause_population_rows(&mut fixture);
     read(&fixture)
 }
@@ -370,9 +367,6 @@ fn read_with_clause_population_rows_and_evidence(
     evidence: &CheckedPackageEvidence,
 ) -> CheckedPackageV2ReadResult {
     let mut fixture = package.clone();
-    crate::checked_package_v2_operand_families::author_state_clause_population_records(
-        &mut fixture,
-    );
     crate::checked_package_v2_operand_families::reconcile_clause_population_rows(&mut fixture);
     read_with_evidence(&fixture, evidence)
 }

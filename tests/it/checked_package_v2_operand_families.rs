@@ -367,6 +367,9 @@ pub(super) fn reconcile_clause_population_rows(package: &mut Value) {
         ("clause_population_bounds", "bounds"),
         ("clause_population_domains", "domains"),
     ] {
+        if !package["checked_term_data"][field].is_array() {
+            package["checked_term_data"][field] = json!([]);
+        }
         let Some(rows) = package["checked_term_data"][field].as_array_mut() else {
             continue;
         };
@@ -467,7 +470,6 @@ pub(super) fn author_state_clause_population_records(package: &mut Value) {
     }
     existing.extend(authored);
     package["requirement_items"] = Value::Array(existing);
-    settle(package);
 }
 
 fn refuses(
@@ -1880,6 +1882,7 @@ fn genuine_monitor_base_fold_is_admitted_without_removing_semantics() {
     // The committed producer fixture predates FR-322 "Model declaration
     // occurrences".
     crate::support::checked_package::align_model_declarations(&mut fixture);
+    reconcile_clause_population_rows(&mut fixture);
     let bytes = canonical(&fixture);
     let mut evidence = filament_contract_model::CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
@@ -2262,7 +2265,6 @@ fn monitor_root_location_join_admits_under_one_million_work() {
             .iter()
             .all(|occurrence| published.contains(occurrence)));
     }
-    author_state_clause_population_records(&mut fixture);
     reconcile_clause_population_rows(&mut fixture);
     let mut evidence = filament_contract_model::CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
