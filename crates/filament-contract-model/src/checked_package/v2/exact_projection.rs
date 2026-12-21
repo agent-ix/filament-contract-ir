@@ -19,7 +19,6 @@ use filament_exact::{
     TextProfile, TextType, UnionMember, UnitId, ValueType, VariantId,
 };
 use ix_trace_rs::implements;
-use std::cell::RefCell;
 use std::sync::Arc;
 
 mod complete_witness;
@@ -1375,83 +1374,6 @@ impl DeclarationRows {
 }
 
 impl SelectedExactIdentities {
-    /// Join complete model enum evidence from the package's selecting stage.
-    pub fn with_admitted_model_enum_rows(
-        self,
-        package: &CheckedPackageV2,
-        rows: super::SelectedModelEnumRows<'_>,
-        native: &mut super::NativeJoinBudget,
-    ) -> Result<Self, ExactTypeProjectionError> {
-        let mut budget = ProjectionBudget::over_native(native);
-        budget.begin();
-        let previous_locus = budget.active_locus();
-        let result = (|| {
-            if let Some(first) = package.resolved_graph().nodes.first() {
-                self.check_binding(package, &mut budget, &first.node_id)?;
-            }
-            let required = package.models.selected_declarations().map(|(id, _)| id);
-            let shapes = {
-                let mut native = budget
-                    .native
-                    .as_ref()
-                    .expect("the legacy entrypoint carries the native budget")
-                    .borrow_mut();
-                super::model_enum_witness::join_shapes_runtime(
-                    package,
-                    rows,
-                    required,
-                    &mut **native,
-                )
-            }
-            .map_err(|error| match error {
-                super::model_enum_witness::RuntimeEnumError::Native(_) => {
-                    let native = budget
-                        .native
-                        .as_ref()
-                        .expect("the legacy entrypoint carries the native budget")
-                        .borrow();
-                    if let Some(stop) = native.read_stop() {
-                        return ProjectionBudget::stopped(stop.clone());
-                    }
-                    ExactTypeProjectionError::exhausted_work()
-                }
-                super::model_enum_witness::RuntimeEnumError::Stopped(stop) => {
-                    ProjectionBudget::stopped(stop)
-                }
-                super::model_enum_witness::RuntimeEnumError::Semantic(error) => {
-                    use super::SelectedModelEnumErrorCode as Code;
-                    let code = match error.code {
-                        Code::ForeignPackage => ExactTypeProjectionErrorCode::ForeignNode,
-                        Code::UnknownNode => ExactTypeProjectionErrorCode::UnknownNode,
-                        Code::WrongForm | Code::MismatchedWitness => {
-                            ExactTypeProjectionErrorCode::MismatchedIdentityWitness
-                        }
-                        Code::UnavailableWitness => {
-                            ExactTypeProjectionErrorCode::UnavailableIdentityWitness
-                        }
-                        Code::ConflictingWitness => {
-                            ExactTypeProjectionErrorCode::ConflictingIdentityWitness
-                        }
-                        Code::Stopped => ExactTypeProjectionErrorCode::Stopped,
-                    };
-                    if let Some(stop) = error.stop {
-                        return ProjectionBudget::stopped(stop);
-                    }
-                    let node = error
-                        .node
-                        .as_deref()
-                        .expect("semantic enum refusal has its admitted locus");
-                    budget.diagnostic(code, node, Some(node), "selected_model_enum")
-                }
-            })?;
-            let mut selected = self.with_model_enum_shapes(&shapes, &mut budget)?;
-            selected.binding = package.admission_binding.clone();
-            Ok(selected)
-        })();
-        budget.set_active_locus(previous_locus);
-        result
-    }
-
     /// Join complete model enum evidence under caller value and storage bounds.
     pub fn with_admitted_model_enum_rows_bounded(
         self,
@@ -1525,12 +1447,8 @@ impl SelectedExactIdentities {
         let mut shapes = storage::IdentityRows::default()
             .edit_bounded(budget.bounds(), budget.storage())
             .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
-        for (index, row) in rows.iter().enumerate() {
+        for row in rows {
             let node = &row.structural_node;
-            budget.set_active_locus(Some(super::NativeJoinLocus {
-                source: super::NativeJoinLocusSource::ReachedRow(index),
-                form: "model_enum_shape_index",
-            }));
             poll_bounded_step(budget, node, node, "model_enum_shape_index", 1)?;
             for segment in &node.path {
                 poll_bounded_step(budget, node, node, "model_enum_shape_index", 1)?;
@@ -1586,7 +1504,6 @@ impl SelectedExactIdentities {
         budget: &mut ProjectionBudget<'_>,
         first: &CheckedNodeId,
     ) -> Result<Self, ExactTypeProjectionError> {
-        budget.begin();
         self.check_binding(package, budget, first)?;
         let mut selected = self.clone();
         if selected.binding.is_none() {
@@ -1600,7 +1517,6 @@ impl SelectedExactIdentities {
         package: &CheckedPackageV2,
         budget: &mut ProjectionBudget<'_>,
     ) -> Result<Self, ExactTypeProjectionError> {
-        budget.begin();
         if let Some(first) = package
             .resolved_graph()
             .nodes
@@ -1634,17 +1550,6 @@ impl SelectedExactIdentities {
             fields.into_iter().map(|row| (row, None)),
             budget,
         )
-    }
-
-    /// Validate stage-selected rows using the caller's shared native budget.
-    pub fn from_stage_rows(
-        package: &CheckedPackageV2,
-        declarations: impl IntoIterator<Item = SelectedExactDeclarationRow>,
-        fields: impl IntoIterator<Item = SelectedExactFieldRow>,
-        budget: &mut super::NativeJoinBudget,
-    ) -> Result<Self, ExactTypeProjectionError> {
-        let mut projection = ProjectionBudget::over_native(budget);
-        Self::from_stage_rows_core(package, declarations, fields, &mut projection)
     }
 
     /// Join selected declaration and field identities under caller bounds.
@@ -1704,29 +1609,6 @@ impl SelectedExactIdentities {
         result
     }
 
-    /// Validate borrowed stage rows using the caller's shared native budget.
-    pub fn from_stage_rows_ref<'a>(
-        package: &CheckedPackageV2,
-        declarations: impl IntoIterator<Item = &'a SelectedExactDeclarationRow>,
-        fields: impl IntoIterator<Item = &'a SelectedExactFieldRow>,
-        budget: &mut super::NativeJoinBudget,
-    ) -> Result<Self, ExactTypeProjectionError> {
-        let result = Self::from_stage_rows_ref_bounded(
-            package,
-            declarations,
-            fields,
-            budget.bounds(),
-            budget.storage(),
-        );
-        match result {
-            Ok(selected) => Ok(selected),
-            Err(ExactTypeProjectionBoundedError::Refused(error)) => Err(error),
-            Err(ExactTypeProjectionBoundedError::Stopped(stop)) => {
-                Err(ProjectionBudget::stopped(stop))
-            }
-        }
-    }
-
     /// Internal acquisition of rows whose owned storage was admitted during
     /// copying. Their backing leases move into the published selection.
     pub(super) fn admit_stage_rows(
@@ -1740,7 +1622,6 @@ impl SelectedExactIdentities {
         fields: impl IntoIterator<Item = (SelectedExactFieldRow, Option<filament_exact::StorageLease>)>,
         budget: &mut ProjectionBudget<'_>,
     ) -> Result<Self, ExactTypeProjectionError> {
-        budget.begin();
         let mut declarations = declarations.into_iter().peekable();
         let mut fields = fields.into_iter().peekable();
         let first = declarations
@@ -2051,17 +1932,6 @@ impl SelectedExactIdentities {
         )
     }
 
-    /// Join source-owned union rows under the caller's shared native budget.
-    pub fn with_source_union_rows(
-        &self,
-        package: &CheckedPackageV2,
-        rows: impl IntoIterator<Item = SelectedSourceUnionRow>,
-        budget: &mut super::NativeJoinBudget,
-    ) -> Result<Self, ExactTypeProjectionError> {
-        let mut projection = ProjectionBudget::over_native(budget);
-        self.with_source_union_rows_core(package, rows, &mut projection)
-    }
-
     /// Join source-owned union rows under caller bounds.
     pub fn with_source_union_rows_bounded(
         &self,
@@ -2262,17 +2132,6 @@ impl SelectedExactIdentities {
         )
     }
 
-    /// Join source-owned record rows under the caller's shared native budget.
-    pub fn with_source_record_rows(
-        &self,
-        package: &CheckedPackageV2,
-        rows: impl IntoIterator<Item = SelectedSourceRecordRow>,
-        budget: &mut super::NativeJoinBudget,
-    ) -> Result<Self, ExactTypeProjectionError> {
-        let mut projection = ProjectionBudget::over_native(budget);
-        self.with_source_record_rows_core(package, rows, &mut projection)
-    }
-
     /// Join source-owned record rows under caller bounds.
     pub fn with_source_record_rows_bounded(
         &self,
@@ -2426,17 +2285,6 @@ impl SelectedExactIdentities {
             rows.into_iter().map(storage::RowClaim::Owned),
             budget,
         )
-    }
-
-    /// Join source-owned tuple rows under the caller's shared native budget.
-    pub fn with_source_tuple_rows(
-        &self,
-        package: &CheckedPackageV2,
-        rows: impl IntoIterator<Item = SelectedSourceTupleRow>,
-        budget: &mut super::NativeJoinBudget,
-    ) -> Result<Self, ExactTypeProjectionError> {
-        let mut projection = ProjectionBudget::over_native(budget);
-        self.with_source_tuple_rows_core(package, rows, &mut projection)
     }
 
     /// Join source-owned tuple rows under caller bounds.
@@ -2593,17 +2441,6 @@ impl SelectedExactIdentities {
         )
     }
 
-    /// Join source-owned enum rows under the caller's shared native budget.
-    pub fn with_source_enum_rows(
-        &self,
-        package: &CheckedPackageV2,
-        rows: impl IntoIterator<Item = SelectedSourceEnumRow>,
-        budget: &mut super::NativeJoinBudget,
-    ) -> Result<Self, ExactTypeProjectionError> {
-        let mut projection = ProjectionBudget::over_native(budget);
-        self.with_source_enum_rows_core(package, rows, &mut projection)
-    }
-
     /// Join source-owned enum declarations and their ordered cases under caller bounds.
     pub fn with_source_enum_rows_bounded(
         &self,
@@ -2751,17 +2588,6 @@ impl SelectedExactIdentities {
         self.with_indexed_source_collection_rows(package, rows.into_iter().enumerate(), budget)
     }
 
-    /// Join anonymous collection rows under the caller's shared native budget.
-    pub fn with_source_collection_rows(
-        &self,
-        package: &CheckedPackageV2,
-        rows: impl IntoIterator<Item = SelectedSourceCollectionRow>,
-        budget: &mut super::NativeJoinBudget,
-    ) -> Result<Self, ExactTypeProjectionError> {
-        let mut projection = ProjectionBudget::over_native(budget);
-        self.with_source_collection_rows_core(package, rows, &mut projection)
-    }
-
     /// Join source-owned collection rows under caller bounds.
     pub fn with_source_collection_rows_bounded(
         &self,
@@ -2835,27 +2661,19 @@ impl SelectedExactIdentities {
         budget: &mut ProjectionBudget<'_>,
     ) -> Result<Self, ExactTypeProjectionError> {
         let mut rows = rows.into_iter().peekable();
-        let Some((index, first)) = rows
+        let Some((_, first)) = rows
             .peek()
             .map(|(index, row)| (*index, &row.structural_node))
         else {
             return self.empty_source_join(package, budget);
         };
-        budget.set_active_locus(Some(super::NativeJoinLocus {
-            source: super::NativeJoinLocusSource::ReachedRow(index),
-            form: "source_collection_join",
-        }));
         let mut selected = self.begin_source_join(package, budget, first)?;
         (|| {
             let mut edited = selected
                 .source_collections
                 .edit_bounded(budget.bounds(), budget.storage())
                 .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
-            for (index, row) in rows {
-                budget.set_active_locus(Some(super::NativeJoinLocus {
-                    source: super::NativeJoinLocusSource::ReachedRow(index),
-                    form: "source_collection_join",
-                }));
+            for (_, row) in rows {
                 let id = &row.structural_node;
                 validate_source_collection_row(package, &row, id, budget)?;
                 if edited.contains_key(id) {
@@ -3058,8 +2876,6 @@ pub enum ExactTypeProjectionErrorCode {
     UnresolvedSelectedDeclaration,
     /// The requested type has no faithful Exact representation yet.
     UnsupportedExactType,
-    /// The join stage's discrete visit limit was reached.
-    ExhaustedWork,
     /// Bounded execution stopped before a complete projection.
     Stopped,
 }
@@ -3076,7 +2892,6 @@ impl ExactTypeProjectionErrorCode {
             Self::ConflictingIdentityWitness => "conflicting_identity_witness",
             Self::UnresolvedSelectedDeclaration => "unresolved_selected_declaration",
             Self::UnsupportedExactType => "unsupported_exact_type",
-            Self::ExhaustedWork => "exhausted_work",
             Self::Stopped => "stopped",
         }
     }
@@ -3092,7 +2907,6 @@ impl ExactTypeProjectionErrorCode {
             Self::ConflictingIdentityWitness,
             Self::UnresolvedSelectedDeclaration,
             Self::UnsupportedExactType,
-            Self::ExhaustedWork,
             Self::Stopped,
         ]
     }
@@ -3132,17 +2946,6 @@ impl ExactTypeProjectionError {
             stop: Some(stop),
         }
     }
-
-    /// The visit limit refused a step that has no admitted locus to report.
-    pub(super) fn exhausted_work() -> Self {
-        Self {
-            code: ExactTypeProjectionErrorCode::ExhaustedWork,
-            requested: None,
-            at: None,
-            form: None,
-            stop: None,
-        }
-    }
 }
 
 /// A bounded projection either completes, refuses the selected identity, or stops.
@@ -3177,32 +2980,13 @@ fn bounded_projection_budget<'a>(
 /// This context carries only kernel value and live storage bounds. Bounded
 /// projection does not synthesize the retired native visit allowance.
 pub(super) struct ProjectionBudget<'a> {
-    pub(super) bounds: Bounds,
-    pub(super) storage: StorageBudget,
-    native: Option<RefCell<&'a mut super::NativeJoinBudget>>,
-    active_locus: Option<super::NativeJoinLocus>,
+    pub(super) bounds: &'a Bounds,
+    pub(super) storage: &'a StorageBudget,
 }
 
 impl<'a> ProjectionBudget<'a> {
-    pub(super) fn new(bounds: &Bounds, storage: &StorageBudget) -> Self {
-        Self {
-            bounds: bounds.clone(),
-            storage: storage.clone(),
-            native: None,
-            active_locus: None,
-        }
-    }
-
-    pub(super) fn over_native(budget: &'a mut super::NativeJoinBudget) -> Self {
-        let bounds = budget.bounds().clone();
-        let storage = budget.storage().clone();
-        let active_locus = budget.active_locus();
-        Self {
-            bounds,
-            storage,
-            native: Some(RefCell::new(budget)),
-            active_locus,
-        }
+    pub(super) fn new(bounds: &'a Bounds, storage: &'a StorageBudget) -> Self {
+        Self { bounds, storage }
     }
 
     pub(super) fn bounds(&self) -> &Bounds {
@@ -3211,32 +2995,6 @@ impl<'a> ProjectionBudget<'a> {
 
     pub(super) fn storage(&self) -> &StorageBudget {
         &self.storage
-    }
-
-    pub(super) fn begin(&mut self) {
-        if let Some(native) = &self.native {
-            native.borrow_mut().begin();
-        }
-    }
-
-    pub(super) fn active_locus(&self) -> Option<super::NativeJoinLocus> {
-        self.active_locus
-    }
-
-    pub(super) fn set_active_locus(&mut self, locus: Option<super::NativeJoinLocus>) {
-        self.active_locus = locus;
-        if let Some(native) = &self.native {
-            native.borrow_mut().set_active_locus(locus);
-        }
-    }
-
-    pub(super) fn set_locus_form(&mut self, form: &'static str) {
-        if let Some(locus) = &mut self.active_locus {
-            locus.form = form;
-        }
-        if let Some(native) = &self.native {
-            native.borrow_mut().set_locus_form(form);
-        }
     }
 
     pub(super) fn stopped(stop: filament_exact::Stop) -> ExactTypeProjectionError {
@@ -3249,39 +3007,8 @@ impl<'a> ProjectionBudget<'a> {
         }
     }
 
-    pub(super) fn charge(
-        &self,
-        requested: &CheckedNodeId,
-        at: &CheckedNodeId,
-        form: &str,
-        amount: u128,
-    ) -> Result<(), ExactTypeProjectionError> {
-        if let Err(stop) = self.bounds.poll() {
-            if let Some(native) = &self.native {
-                native.borrow_mut().record_read_stop(stop.clone());
-            }
-            return Err(Self::stopped(stop));
-        }
-        if let Some(native) = &self.native {
-            if !native.borrow_mut().visit(amount) {
-                return Err(self.diagnostic(
-                    ExactTypeProjectionErrorCode::ExhaustedWork,
-                    requested,
-                    Some(at),
-                    form,
-                ));
-            }
-        }
-        Ok(())
-    }
-
     pub(super) fn check_text(&self, text: &str) -> Result<(), ExactTypeProjectionError> {
-        storage::check_text_bytes(&self.bounds, text.len()).map_err(|stop| {
-            if let Some(native) = &self.native {
-                native.borrow_mut().record_read_stop(stop.clone());
-            }
-            Self::stopped(stop)
-        })
+        storage::check_text_bytes(self.bounds, text.len()).map_err(Self::stopped)
     }
 
     pub(super) fn diagnostic(
@@ -3656,7 +3383,6 @@ fn witness_error_with_budget(
     code: ExactTypeProjectionErrorCode,
     budget: &mut ProjectionBudget<'_>,
 ) -> ExactTypeProjectionError {
-    budget.set_locus_form("selected_identity");
     witness_error(node, code, budget)
 }
 
@@ -3702,8 +3428,11 @@ pub(super) fn poll_bounded_step(
     form: &'static str,
     visits: u128,
 ) -> Result<(), ExactTypeProjectionError> {
-    budget.set_locus_form(form);
-    budget.charge(requested, at, form, visits)
+    let _ = (requested, at, form, visits);
+    budget
+        .bounds()
+        .poll()
+        .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))
 }
 
 /// Poll the kernel before a bounded projection inspection. This has no
@@ -3725,7 +3454,6 @@ fn charge_native_text_pair(
     left: &str,
     right: &str,
 ) -> Result<(), ExactTypeProjectionError> {
-    budget.set_locus_form(form);
     budget
         .bounds()
         .poll()
@@ -3796,7 +3524,7 @@ fn preflight_value_type_bounded_core(
             ValueType::Map(map) => current = map.values(),
             ValueType::Enum(shape) => return preflight_enum_shape_bounded_core(shape, budget, at),
             ValueType::Reference(effective) => {
-                return preflight_effective_bounded_core(effective, budget, at)
+                return preflight_effective_bounded_core(effective, budget, at);
             }
             ValueType::Quantity(unit) => return preflight_unit_bounded_core(unit, budget, at),
             ValueType::CarriedQuantity(carried) => {
@@ -3845,17 +3573,10 @@ fn charge_work(
     form: &str,
     work: &mut ProjectionBudget<'_>,
 ) -> Result<(), ExactTypeProjectionError> {
-    charge_work_amount(requested, at, form, work, 1)
-}
-
-fn charge_work_amount(
-    requested: &CheckedNodeId,
-    at: &CheckedNodeId,
-    form: &str,
-    work: &mut ProjectionBudget<'_>,
-    amount: u64,
-) -> Result<(), ExactTypeProjectionError> {
-    work.charge(requested, at, form, u128::from(amount))
+    let _ = (requested, at, form);
+    work.bounds()
+        .poll()
+        .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))
 }
 
 fn exact_integer_interval(
@@ -3875,11 +3596,10 @@ fn copy_enum_value_type(
     shape: &EnumShape,
     _requested: &CheckedNodeId,
     at: &CheckedNodeId,
-    form: &'static str,
+    _form: &'static str,
     budget: &mut ProjectionBudget<'_>,
 ) -> Result<ValueType, ExactTypeProjectionError> {
     preflight_enum_shape_bounded_core(shape, budget, at)?;
-    budget.set_locus_form(form);
     Ok(ValueType::Enum(shape.clone()))
 }
 
@@ -4111,7 +3831,7 @@ pub(super) fn project_wrapped_record_field_type_bounded_core(
     loop {
         match leaf {
             MemberType::Option(inner) => {
-                budget.charge(requested, record, "record_field_option", 1)?;
+                poll_bounded_step(budget, requested, record, "record_field_option", 1)?;
                 wrappers
                     .push(FieldWrapper::Option)
                     .map_err(ProjectionBudget::stopped)?;
@@ -4122,7 +3842,7 @@ pub(super) fn project_wrapped_record_field_type_bounded_core(
                 element,
                 bounds,
             } => {
-                budget.charge(requested, record, "record_field_collection", 1)?;
+                poll_bounded_step(budget, requested, record, "record_field_collection", 1)?;
                 wrappers
                     .push(FieldWrapper::Collection(*kind, *bounds))
                     .map_err(ProjectionBudget::stopped)?;
@@ -4137,13 +3857,13 @@ pub(super) fn project_wrapped_record_field_type_bounded_core(
     | MemberType::Tuple(target)
     | MemberType::Variant(target) = leaf
     {
-        budget.charge(requested, target, "record_field_target", 1)?;
+        poll_bounded_step(budget, requested, target, "record_field_target", 1)?;
     }
     let mut value = project_record_field_type_bounded_core(
         package, identities, leaf, record, budget,
     )
     .map_err(|error| {
-        if error.code == ExactTypeProjectionErrorCode::ExhaustedWork || error.stop.is_some() {
+        if error.stop.is_some() {
             return error;
         }
         let at = error.at.as_deref().unwrap_or(record);
@@ -4248,7 +3968,7 @@ pub(super) fn project_wrapped_record_field_type(
     }
     let mut value =
         project_record_field_type(package, identities, leaf, record, work).map_err(|error| {
-            if error.code == ExactTypeProjectionErrorCode::ExhaustedWork || error.stop.is_some() {
+            if error.stop.is_some() {
                 return error;
             }
             let at = error.at.as_deref().unwrap_or(record);
@@ -4361,7 +4081,7 @@ fn project_collection_element(
         ));
     }
     let projection = package
-        .project_exact_type_inner(at, identities, work, ProjectionLocusMode::PreserveCaller)
+        .project_exact_type_inner(at, identities, work)
         .map_err(|mut error| {
             if error.requested.is_some() {
                 error.requested =
@@ -4574,16 +4294,10 @@ fn project_source_collection(
         .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))
 }
 
-#[derive(Clone, Copy)]
-enum ProjectionLocusMode {
-    InitializeRequestedNode,
-    PreserveCaller,
-}
-
 impl CheckedPackageV2 {
     /// Read one admitted node's semantic type without reparsing its source.
     ///
-    /// The caller's shared budget charges each inspection and owned result.
+    /// The caller's bounds constrain each inspection and owned result.
     /// Selected identities are required for declaration-bearing types. A
     /// refusal never exposes a partial Exact type.
     pub(super) fn project_exact_type_core(
@@ -4592,32 +4306,7 @@ impl CheckedPackageV2 {
         identities: &SelectedExactIdentities,
         budget: &mut ProjectionBudget<'_>,
     ) -> Result<ExactTypeProjection, ExactTypeProjectionError> {
-        budget.begin();
-        let previous_locus = budget.active_locus();
-        let locus_mode = match previous_locus {
-            None => {
-                budget.set_active_locus(Some(super::NativeJoinLocus {
-                    source: super::NativeJoinLocusSource::Package,
-                    form: "exact_projection_node",
-                }));
-                ProjectionLocusMode::InitializeRequestedNode
-            }
-            Some(_) => ProjectionLocusMode::PreserveCaller,
-        };
-        let result = self.project_exact_type_inner(requested, identities, budget, locus_mode);
-        budget.set_active_locus(previous_locus);
-        result
-    }
-
-    /// Read one admitted node's semantic type using the caller's shared native budget.
-    pub fn project_exact_type(
-        &self,
-        requested: &CheckedNodeId,
-        identities: &SelectedExactIdentities,
-        budget: &mut super::NativeJoinBudget,
-    ) -> Result<ExactTypeProjection, ExactTypeProjectionError> {
-        let mut projection = ProjectionBudget::over_native(budget);
-        self.project_exact_type_core(requested, identities, &mut projection)
+        self.project_exact_type_inner(requested, identities, budget)
     }
 
     /// Read one admitted node's semantic type using caller bounds and storage.
@@ -4639,11 +4328,10 @@ impl CheckedPackageV2 {
         requested: &CheckedNodeId,
         identities: &SelectedExactIdentities,
         budget: &mut ProjectionBudget<'_>,
-        locus_mode: ProjectionLocusMode,
     ) -> Result<ExactTypeProjection, ExactTypeProjectionError> {
         let work = budget;
         charge_work(requested, requested, "node", work)?;
-        let (position, node) = self.node_with_position(requested).ok_or_else(|| {
+        let (_, node) = self.node_with_position(requested).ok_or_else(|| {
             let code = if requested.package.as_ref() == self.wire.name.as_ref() {
                 ExactTypeProjectionErrorCode::UnknownNode
             } else {
@@ -4657,12 +4345,6 @@ impl CheckedPackageV2 {
                 ExactDiagnosticForm::Literal("unknown_node"),
             )
         })?;
-        if let ProjectionLocusMode::InitializeRequestedNode = locus_mode {
-            work.set_active_locus(Some(super::NativeJoinLocus {
-                source: super::NativeJoinLocusSource::GraphNode(position),
-                form: "exact_projection_type",
-            }));
-        }
         let original_type_id = &node.semantic_type;
         let mut type_id = original_type_id;
         // A short-lived walk layer: boxing the bounds would allocate outside
@@ -5274,7 +4956,7 @@ mod tests {
     use super::*;
     use crate::checked_package::v2::{CheckedPackageWireV2, RetainedModels};
     use ix_trace_rs::trace;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     #[test]
     fn bounded_map_rebuild_forwards_the_key_values_and_bound() {

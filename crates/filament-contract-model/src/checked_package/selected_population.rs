@@ -456,7 +456,9 @@ mod source_index_tests {
                 let comparisons = crate::checked_package::shared::checked_node_comparisons::count();
                 assert_eq!(source_probe::builds(), 1);
                 assert_eq!(source_probe::build_entries(), entries as u64);
-                println!("population_sources K={requests} R={entries} candidates={visits} id_comparisons={comparisons}");
+                println!(
+                    "population_sources K={requests} R={entries} candidates={visits} id_comparisons={comparisons}"
+                );
                 if entries == 16 {
                     assert!(comparisons < requests * 16, "a full source scan must fail");
                 }
@@ -531,11 +533,11 @@ pub(super) fn population_object_type_typed<'a, Body>(
 #[cfg(test)]
 mod tests {
     use super::{
-        is_model_population, population_maximum, population_object_type_typed,
-        CheckedPopulationMaximum,
+        CheckedPopulationMaximum, is_model_population, population_maximum,
+        population_object_type_typed,
     };
-    use crate::checked_package::v2::{CheckedSemanticNodeV2, CheckedTerm, LiteralKind};
     use crate::checked_package::CheckedNodeId;
+    use crate::checked_package::v2::{CheckedSemanticNodeV2, CheckedTerm, LiteralKind};
     use ix_trace_rs::trace;
     use serde_json::json;
 

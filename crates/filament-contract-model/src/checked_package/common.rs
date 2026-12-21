@@ -5,12 +5,12 @@
 //! canonical form identically regardless of which closed schema is decoded
 //! from the resulting value.
 
-use super::shared::{push_index, push_key, CheckedOperandEntry};
 use super::shared::{
     CheckedArtifactRef, CheckedNodeId, CheckedPackageIncomplete, CheckedPackageLimit,
     CheckedPackageReadLimits, CheckedPackageRefusal, CheckedPackageRefusalCause,
     CheckedPackageRefusalCode, CheckedSourceRef, JsonPointer, RefusalFields,
 };
+use super::shared::{CheckedOperandEntry, push_index, push_key};
 use super::terms::{At, Cursor, TermSource};
 use super::v2::read_charge::{ReadStorage, Site, WalkScratch};
 use super::v2::{
@@ -18,8 +18,8 @@ use super::v2::{
 };
 use filament_walk::{Children, Walk};
 use ix_trace_rs::implements;
-use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::Deserialize;
+use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -1925,14 +1925,14 @@ impl<'de> Visitor<'de> for StrictSeed<'_> {
 #[cfg(test)]
 mod tests {
     use super::{
-        canonical_value, first_difference, validate_term, with_unmetered_ids, Step, TermGrammar,
-        TermSource, Trail, ValidationFailure,
+        Step, TermGrammar, TermSource, Trail, ValidationFailure, canonical_value, first_difference,
+        validate_term, with_unmetered_ids,
     };
     use crate::checked_package::shared::{
         CheckedPackageReadLimits, CheckedPackageRefusalCode, JsonPointer,
     };
     use ix_trace_rs::trace;
-    use serde_json::{json, Number, Value};
+    use serde_json::{Number, Value, json};
 
     /// A trail materializes as an RFC 6901 pointer: `~` and `/` escaped in
     /// every member name, array elements by index, the empty pointer for the
@@ -2115,7 +2115,7 @@ mod tests {
 
 #[cfg(test)]
 mod depth_tests {
-    use super::{read_value, strict_json_value, strict_shape, ValidationFailure};
+    use super::{ValidationFailure, read_value, strict_json_value, strict_shape};
     use crate::checked_package::shared::{
         CheckedPackageReadLimits, CheckedPackageRefusalCode, JsonPointer,
     };

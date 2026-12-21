@@ -95,10 +95,10 @@ mod map_types;
 mod option_types;
 mod view;
 pub(super) use charged::{
-    arc_bytes, arc_str_bytes, checked_member_type_bytes, field_decl_bytes, node_id_bytes,
-    relationship_decl_bytes, SortedMap, SortedSet,
+    SortedMap, SortedSet, arc_bytes, arc_str_bytes, checked_member_type_bytes, field_decl_bytes,
+    node_id_bytes, relationship_decl_bytes,
 };
-use intake_origin::{retained_origin, IntakeDeclarationOrigin, OriginView};
+use intake_origin::{IntakeDeclarationOrigin, OriginView, retained_origin};
 use view::{List, View};
 
 const NATIVE_PREFIX: &str = "ix://filament/native/";
@@ -3004,7 +3004,7 @@ impl DomainModel {
                         return Ok(Some(MemberType::Quantity(cost.clone_node(node)?)));
                     }
                     NativeTypeRef::Rational | NativeTypeRef::Decimal | NativeTypeRef::Text => {
-                        return Ok(None)
+                        return Ok(None);
                     }
                 };
                 return Ok(Some(scalar()));
@@ -4558,7 +4558,12 @@ fn rational_value_type(
     let bounds = if read == 0 {
         None
     } else {
-        let [numerator_min, numerator_max, denominator_min, denominator_max] = numbers;
+        let [
+            numerator_min,
+            numerator_max,
+            denominator_min,
+            denominator_max,
+        ] = numbers;
         let bounds = RationalBounds {
             numerator_min,
             numerator_max,
@@ -7934,7 +7939,7 @@ pub(super) mod tests;
 
 #[cfg(test)]
 mod structural_member_type_tests {
-    use super::{declaration_id, CollectionKind, DeclarationForm, IntegerBounds, MemberType};
+    use super::{CollectionKind, DeclarationForm, IntegerBounds, MemberType, declaration_id};
     use serde_json::json;
 
     #[ix_trace_rs::trace("TC-472", "FR-038-AC-504")]
@@ -8114,16 +8119,20 @@ mod structural_member_type_tests {
         // No policy, a bound inexact at the scale, and a reversed range keep
         // no type.
         assert!(read(declared(json!(null), json!([]))).is_none());
-        assert!(read(declared(
-            json!({"precision":5,"scale":2}),
-            json!([bound("min", "0.005")])
-        ))
-        .is_none());
-        assert!(read(declared(
-            json!({"precision":5,"scale":2}),
-            json!([bound("min", "2"), bound("max", "1")])
-        ))
-        .is_none());
+        assert!(
+            read(declared(
+                json!({"precision":5,"scale":2}),
+                json!([bound("min", "0.005")])
+            ))
+            .is_none()
+        );
+        assert!(
+            read(declared(
+                json!({"precision":5,"scale":2}),
+                json!([bound("min", "2"), bound("max", "1")])
+            ))
+            .is_none()
+        );
         // The node is the structural `decimal_range` of the equal source form.
         let id = MemberType::DecimalRange(super::DecimalBounds {
             coefficient_min: 0,
@@ -8237,8 +8246,8 @@ mod structural_member_type_tests {
     #[test]
     fn selected_rational_bounds_preserve_canonical_signed_64_values() {
         use super::{
-            document::admit_document, Budget, CheckedPackageRefusalCause, ModelRefusal,
-            RationalValueError, ReadContext, SelectionFailure, UnitRefs, ValueBounds, View,
+            Budget, CheckedPackageRefusalCause, ModelRefusal, RationalValueError, ReadContext,
+            SelectionFailure, UnitRefs, ValueBounds, View, document::admit_document,
         };
 
         let selected = |lower: serde_json::Value, upper: serde_json::Value| {
@@ -8405,7 +8414,7 @@ mod model_work_position_tests {
 
 #[cfg(test)]
 mod declaration_id_rows {
-    use super::{declaration_id, DeclarationForm};
+    use super::{DeclarationForm, declaration_id};
     use crate::checked_package::shared::CheckedNodePathSegment;
     use ix_trace_rs::trace;
 

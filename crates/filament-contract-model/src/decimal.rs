@@ -11,8 +11,8 @@
 use std::fmt;
 
 use serde::{
-    de::{self, Visitor},
     Deserialize, Deserializer, Serializer,
+    de::{self, Visitor},
 };
 
 use crate::{Diagnostic, DiagnosticCode};

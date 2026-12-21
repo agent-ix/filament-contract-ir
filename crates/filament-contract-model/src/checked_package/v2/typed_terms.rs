@@ -5,11 +5,11 @@
 //! has bounded term depth, so serde's recursion here is independent of input
 //! byte length.
 
-use super::checked_json::{CheckedJson, PayloadVisit};
-use super::read_charge;
 #[cfg(test)]
 use super::BodyTerm;
 use super::ReadContext;
+use super::checked_json::{CheckedJson, PayloadVisit};
+use super::read_charge;
 use super::{
     ApplicationOperator, LawRole, LiteralKind, OperationConstraintKind, OperationMemberKind,
     OperationModeKind, StateClauseKind, StepIdentityField, StepIdentityKind,
@@ -32,9 +32,9 @@ use ix_trace_rs::implements;
 use serde::de::DeserializeOwned;
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::error::Category;
 #[cfg(test)]
 use serde_json::Value;
+use serde_json::error::Category;
 
 /// Authenticated membership of a checked imported model-operation clause.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
@@ -1417,10 +1417,12 @@ impl CheckedOperationMember {
                 upper_end: need!(end(value.get("upper_end"))),
             }))
         }
-        let kind = need!(value
-            .get("kind")
-            .and_then(TermNode::as_str)
-            .and_then(OperationMemberKind::from_wire));
+        let kind = need!(
+            value
+                .get("kind")
+                .and_then(TermNode::as_str)
+                .and_then(OperationMemberKind::from_wire)
+        );
         let declaration = ids.declaration.as_ref();
         let name = value.get("name").and_then(TermNode::as_str);
         Ok(Some(match kind {
@@ -1428,9 +1430,9 @@ impl CheckedOperationMember {
                 declaration: cx.clone_id(need!(declaration))?,
                 name: cx.boxed_str(need!(name))?,
                 read_form: match value.get("read_form") {
-                    Some(value) => Some(need!(value
-                        .as_str()
-                        .and_then(CheckedFieldReadForm::from_wire))),
+                    Some(value) => Some(need!(
+                        value.as_str().and_then(CheckedFieldReadForm::from_wire)
+                    )),
                     None => None,
                 },
                 population: if value.get("population").is_some() {
@@ -1483,10 +1485,12 @@ impl CheckedOperationMember {
                     .transpose()?,
             },
             OperationMemberKind::StateClause => Self::StateClause {
-                clause: need!(value
-                    .get("clause")
-                    .and_then(TermNode::as_str)
-                    .and_then(StateClauseKind::from_wire)),
+                clause: need!(
+                    value
+                        .get("clause")
+                        .and_then(TermNode::as_str)
+                        .and_then(StateClauseKind::from_wire)
+                ),
                 imported_operation: match value.get("imported_operation") {
                     Some(imported) => Some(CheckedImportedOperationClause {
                         position: need!(imported.get("position").and_then(TermNode::as_u64)),
@@ -2377,8 +2381,8 @@ mod reference_targets;
 pub use reference_targets::{CheckedReferenceTraversalError, CheckedReferenceTraversalErrorCode};
 
 mod literal_read;
-pub(super) use literal_read::decode as decode_literal;
 pub use literal_read::CheckedLiteralBytes;
+pub(super) use literal_read::decode as decode_literal;
 
 /// A body term in an admitted checked-package V2 node.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -2968,7 +2972,7 @@ impl CheckedTerm {
     pub(in crate::checked_package) fn view_from_wire(
         wire: crate::checked_package::common::WireTerm<'_>,
     ) -> Option<CheckedTermView<'_>> {
-        use crate::checked_package::common::{exact_members, TermField, TermTag};
+        use crate::checked_package::common::{TermField, TermTag, exact_members};
         let object = wire.object()?;
         match wire.tag() {
             TermTag::Known(BodyTerm::Application)
@@ -5031,24 +5035,26 @@ mod tests {
         assert_eq!(read.type_id, &type_id);
         assert_eq!(read.kind, LiteralKind::Text);
         assert_eq!(read.value, CheckedLiteralValue::Text("literal"));
-        assert!(term
-            .model_correspondence_member_read(
+        assert!(
+            term.model_correspondence_member_read(
                 0,
                 LiteralKind::Boolean,
                 &crate::exact_fixture::bounds(),
                 &crate::exact_fixture::storage()
             )
             .unwrap()
-            .is_none());
-        assert!(term
-            .model_correspondence_member_read(
+            .is_none()
+        );
+        assert!(
+            term.model_correspondence_member_read(
                 1,
                 LiteralKind::Text,
                 &crate::exact_fixture::bounds(),
                 &crate::exact_fixture::storage()
             )
             .unwrap()
-            .is_none());
+            .is_none()
+        );
     }
 
     fn form_id(name: &str) -> CheckedNodeId {
@@ -5350,19 +5356,19 @@ mod tests {
     }
 
     use super::{
-        term_ordinals, CheckedApplicationOperationForm, CheckedCompactModelCorrespondenceMember,
-        CheckedFieldReadForm, CheckedIntervalEnd, CheckedLiteralValue,
-        CheckedModelCorrespondenceMember, CheckedOperationInterval, CheckedOperationRational,
-        CheckedTypeArgumentAlias, LiteralKind, StateClauseKind,
-    };
-    use super::{
         ApplicationOperator, CheckedApplicationOperation, CheckedBindingName,
         CheckedBindingNameKind, CheckedFairnessGranularity, CheckedFairnessKind,
         CheckedFairnessTarget, CheckedOperationMember, CheckedOperationRecord,
         CheckedOperationViews, CheckedTerm, ExecutionPoint, TermConversionCause,
     };
+    use super::{
+        CheckedApplicationOperationForm, CheckedCompactModelCorrespondenceMember,
+        CheckedFieldReadForm, CheckedIntervalEnd, CheckedLiteralValue,
+        CheckedModelCorrespondenceMember, CheckedOperationInterval, CheckedOperationRational,
+        CheckedTypeArgumentAlias, LiteralKind, StateClauseKind, term_ordinals,
+    };
     use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment};
-    use filament_canonical::{to_vec, Limits};
+    use filament_canonical::{Limits, to_vec};
     use ix_trace_rs::trace;
     use serde_json::Value;
     use serde_json::{error::Category, json};
@@ -5736,8 +5742,7 @@ mod tests {
             assert_eq!(visits, 1);
             assert_eq!(operation.member_declaration(), Ok(Some(&replacement)));
             assert_eq!(
-                serde_json::to_value(operation.record()).expect("operation record")["member"]
-                    ["declaration"],
+                serde_json::to_value(operation.record()).expect("operation record")["member"]["declaration"],
                 json!(replacement)
             );
             let Some(mapped) = operation.read().unwrap().member else {
@@ -5753,8 +5758,7 @@ mod tests {
             };
             assert_eq!(declaration, &replacement);
             assert_eq!(
-                serde_json::to_value(operation.record()).expect("operation record")["member"]
-                    ["name"],
+                serde_json::to_value(operation.record()).expect("operation record")["member"]["name"],
                 member_wire["name"]
             );
         }
@@ -6225,8 +6229,7 @@ mod tests {
             assert_eq!(mapped, &expected);
             assert_eq!(
                 serde_json::to_value(mapped).unwrap(),
-                serde_json::to_value(operation.record()).expect("operation record")["member"]
-                    ["target"]
+                serde_json::to_value(operation.record()).expect("operation record")["member"]["target"]
             );
         }
     }

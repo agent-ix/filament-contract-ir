@@ -5,8 +5,8 @@
 //! Every assertion runs after the measured reader call has returned.
 
 use filament_contract_model::{
-    CheckedModelPopulationCatalogLimits, CheckedNodeTag, CheckedPackageV2,
-    CheckedPackageV2BudgetedReadResult, CompleteLoweringProfileV2, LoweringProfileRef,
+    CheckedNodeTag, CheckedPackageV2, CheckedPackageV2BudgetedReadResult,
+    CompleteLoweringProfileV2, LoweringProfileRef,
 };
 
 /// Core accounting checks the complete retained outcome. Full proof additionally
@@ -100,18 +100,12 @@ pub(crate) fn assert_admitted_views_equal(
         right.selected_model_packages().collect::<Vec<_>>(),
         "{label}: selected models"
     );
-    let model_limits = CheckedModelPopulationCatalogLimits {
-        work: u64::MAX,
-        entries: u64::MAX,
-    };
     assert_eq!(
-        left.selected_model_population_catalog(
-            model_limits,
+        left.selected_model_population_catalog_bounded(
             &filament_contract_model::exact_fixture::bounds(),
             &filament_contract_model::exact_fixture::storage()
         ),
-        right.selected_model_population_catalog(
-            model_limits,
+        right.selected_model_population_catalog_bounded(
             &filament_contract_model::exact_fixture::bounds(),
             &filament_contract_model::exact_fixture::storage()
         ),

@@ -18,16 +18,16 @@
 //! `DomainModel::ancestors` gives: the component and every type reachable from
 //! it, a member of a cycle being among its own ancestors.
 
+use super::NativeJoinLocus;
 use super::model_members::{
-    arc_bytes, arc_str_bytes, check_declaration_node, checked_member_type_bytes, field_decl_bytes,
-    member_name, relationship_decl_bytes, units, Budget, CollectionKind, DeclarationForm,
-    DomainModel, FieldBearingTypeDecl, FieldDecl, MemberType, MemberTypeTraversalCost,
-    ModelOperationClass, NativeTypeRef, Owner, RelationshipDecl, SelectedTypeRef,
-    SelectedVariantCase, SortedMap, SortedSet, UnboundedMemberTypeCost,
+    Budget, CollectionKind, DeclarationForm, DomainModel, FieldBearingTypeDecl, FieldDecl,
+    MemberType, MemberTypeTraversalCost, ModelOperationClass, NativeTypeRef, Owner,
+    RelationshipDecl, SelectedTypeRef, SelectedVariantCase, SortedMap, SortedSet,
+    UnboundedMemberTypeCost, arc_bytes, arc_str_bytes, check_declaration_node,
+    checked_member_type_bytes, field_decl_bytes, member_name, relationship_decl_bytes, units,
 };
 use super::native_join_storage::{DiagnosticText, Leased, LeasedVec};
 use super::traversal_budget::{self, CheckedTraversalBudget};
-use super::NativeJoinLocus;
 use super::{CheckedNodeId, CheckedPackageV2, CheckedTerm, PackageReadStage, ReadContext};
 use crate::checked_package::common::ValidationFailure;
 use filament_exact::{Needed, PhysicalStop, Stop, StorageBox, StorageLease};
@@ -1922,7 +1922,7 @@ impl CheckedMemberType {
                     break Self::IntRange {
                         lower: range.lower,
                         upper: range.upper,
-                    }
+                    };
                 }
                 MemberType::RationalRange(bounds) => {
                     break Self::RationalRange {
@@ -1930,7 +1930,7 @@ impl CheckedMemberType {
                         numerator_max: bounds.numerator_max,
                         denominator_min: bounds.denominator_min,
                         denominator_max: bounds.denominator_max,
-                    }
+                    };
                 }
                 MemberType::DecimalRange(bounds) => {
                     break Self::DecimalRange {
@@ -1938,7 +1938,7 @@ impl CheckedMemberType {
                         coefficient_max: bounds.coefficient_max,
                         scale_min: bounds.scale_min,
                         scale_max: bounds.scale_max,
-                    }
+                    };
                 }
                 MemberType::CarriedRational(bounds, unit) => {
                     break Self::CarriedRational {
@@ -1952,14 +1952,14 @@ impl CheckedMemberType {
                             },
                             cost,
                         )?,
-                    }
+                    };
                 }
                 MemberType::TextBounds(bounds) => {
                     break Self::TextBounds {
                         lower: bounds.lower,
                         upper: bounds.upper,
                         profile: bounds.profile,
-                    }
+                    };
                 }
                 MemberType::Reference(node) => break Self::Reference(node),
                 MemberType::Record(node) => break Self::Record(node),
@@ -3124,12 +3124,12 @@ impl CheckedPackageV2 {
                 Some(DeclaringNode::Ambiguous) => {
                     return Err(CheckedModelFieldReadError::AmbiguousDeclaringNode {
                         field_identity: cost.diagnostic(&entry.identity)?,
-                    })
+                    });
                 }
                 None => {
                     return Err(CheckedModelFieldReadError::MissingDeclaringNode {
                         field_identity: cost.diagnostic(&entry.identity)?,
-                    })
+                    });
                 }
             };
             cost.push(

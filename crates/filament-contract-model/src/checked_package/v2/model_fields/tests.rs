@@ -1,12 +1,12 @@
+use super::super::CheckedSemanticNodeV2;
 use super::super::model_members::tests::{
-    differential_document, differential_documents, document, field, multiplicity, object_type,
-    read, BYTES, ORDERS, RECORDED,
+    BYTES, ORDERS, RECORDED, differential_document, differential_documents, document, field,
+    multiplicity, object_type, read,
 };
 use super::super::model_members::{
-    declaration_id, probe, read_semantic_ir, view_of, Budget, DeclarationForm, MemberKind,
-    ModelFailure, ModelOwners,
+    Budget, DeclarationForm, MemberKind, ModelFailure, ModelOwners, declaration_id, probe,
+    read_semantic_ir, view_of,
 };
-use super::super::CheckedSemanticNodeV2;
 use super::*;
 use crate::checked_package::shared::CheckedPackageLimit;
 use crate::checked_package::v2::{CheckedNodeKind, ScalarTypeForm};
@@ -14,7 +14,7 @@ use filament_exact::{
     Bounds, CancelCause, MemberOwner, PathSegment, PhysicalStop, Stop, StorageBudget, StorageClass,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 fn context(work_limit: u64) -> ReadContext<'static> {
@@ -225,11 +225,13 @@ fn funded_model_tuple_positions_retain_empty_and_unmapped_slots_and_typed_stops(
         .get_mut(tuple_key.as_str())
         .expect("selected tuple table")
         .clear();
-    assert!(empty
-        .model_tuple_positions_with_budget(&node, &mut TupleReadBudget::default(), LOCUS)
-        .expect("empty retained tuple")
-        .positions()
-        .is_empty());
+    assert!(
+        empty
+            .model_tuple_positions_with_budget(&node, &mut TupleReadBudget::default(), LOCUS)
+            .expect("empty retained tuple")
+            .positions()
+            .is_empty()
+    );
 
     let unknown = MemberType::Uuid
         .node_id("checked")
@@ -255,8 +257,7 @@ fn funded_model_tuple_positions_retain_empty_and_unmapped_slots_and_typed_stops(
 #[test]
 fn population_catalog_defensively_refuses_a_retained_unresolved_member() {
     use crate::checked_package::v2::{
-        CheckedModelPopulationCatalogError, CheckedModelPopulationCatalogLimits,
-        CheckedModelPopulationMemberUnresolved,
+        CheckedModelPopulationCatalogBoundedError, CheckedModelPopulationMemberUnresolved,
     };
 
     let mut fixture = build_fixture(&ledger(), &[("Ledger", DeclarationForm::ObjectType)]);
@@ -269,17 +270,13 @@ fn population_catalog_defensively_refuses_a_retained_unresolved_member() {
     model
         .population_members
         .insert_unmetered("ix://acme/orders/population/Unresolved".into(), unresolved);
-    let result = fixture.package.selected_model_population_catalog(
-        CheckedModelPopulationCatalogLimits {
-            work: 1_000_000,
-            entries: 100,
-        },
+    let result = fixture.package.selected_model_population_catalog_bounded(
         &crate::exact_fixture::bounds(),
         &crate::exact_fixture::storage(),
     );
     assert!(matches!(
         result,
-        Err(CheckedModelPopulationCatalogError::UnresolvedMember {
+        Err(CheckedModelPopulationCatalogBoundedError::UnresolvedMember {
             locus,
             reason: CheckedModelPopulationMemberUnresolved::MissingType,
         }) if locus.model_identity == "acme/orders"
@@ -2167,7 +2164,7 @@ fn tc_472_declaration_tables_allocate_exactly_what_they_request() {
 #[trace("TC-472", "FR-038-AC-502")]
 #[test]
 fn tc_472_retained_operations_and_relationships_allocate_exactly_what_they_request() {
-    use crate::checked_package::v2::model_members::tests::{relationship, GADGET, WIDGET};
+    use crate::checked_package::v2::model_members::tests::{GADGET, WIDGET, relationship};
     let parameter = |name: &str, type_ref: &str, lower: u64, upper: Option<u64>| {
         json!({"identity": format!("{WIDGET}/act/{name}"), "name": name, "presence":"required",
             "typeRef": type_ref, "multiplicity": multiplicity(lower, upper)})
@@ -2325,10 +2322,12 @@ fn retained_operation_classes_allocate_exactly_what_they_request() {
             assert_eq!(classes.len(), 1);
             assert_eq!(classes[0].object.as_ref(), "Widget");
             assert_eq!(classes[0].operation.as_ref(), "act");
-            assert!(classes[0]
-                .binder_types
-                .as_ref()
-                .is_some_and(|types| types.len() == 2));
+            assert!(
+                classes[0]
+                    .binder_types
+                    .as_ref()
+                    .is_some_and(|types| types.len() == 2)
+            );
             Ok(())
         },
     );

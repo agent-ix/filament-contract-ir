@@ -87,6 +87,16 @@ fn record_row(package: &Value) -> SelectedSourceRecordRow {
     }
 }
 
+fn selected_rows<'a>(
+    package: &'a CheckedPackageV2,
+    rows: impl IntoIterator<Item = SelectedSourceObjectRow>,
+    clock_rows: SelectedSourceClockRows<'_>,
+) -> Result<SelectedSourceObjects<'a>, SelectedSourceObjectError> {
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage = filament_contract_model::exact_fixture::storage();
+    SelectedSourceObjects::from_stage_rows_bounded(package, rows, clock_rows, &bounds, &storage)
+}
+
 fn joined(
     package: &Value,
     object: SelectedSourceObjectRow,
@@ -94,7 +104,7 @@ fn joined(
 ) -> Result<(), SelectedSourceObjectError> {
     let admitted = admitted(package);
     let records: Vec<_> = record.into_iter().collect();
-    SelectedSourceObjects::from_stage_rows(
+    selected_rows(
         &admitted,
         vec![object],
         SelectedSourceClockRows {
@@ -259,7 +269,7 @@ fn a_missing_identity_row_is_reported_before_a_clock_place_defect() {
     let mut object = tuple_union_object(&package, "O");
     object.members.retain(|member| &*member.name != "d");
     let admitted = admitted(&package);
-    let error = SelectedSourceObjects::from_stage_rows(
+    let error = selected_rows(
         &admitted,
         vec![object],
         SelectedSourceClockRows {
@@ -317,7 +327,7 @@ fn coverage_rows() -> Vec<SelectedSourceObjectRow> {
 
 fn cover(package: &Value) -> Result<(), SelectedSourceObjectError> {
     let admitted = admitted(package);
-    SelectedSourceObjects::from_stage_rows(
+    selected_rows(
         &admitted,
         coverage_rows(),
         SelectedSourceClockRows::EMPTY,
@@ -629,7 +639,7 @@ fn tuple_union_rows(package: &Value) -> Rows {
 
 fn join_rows(package: &Value, rows: &Rows) -> Result<(), SelectedSourceObjectError> {
     let admitted = admitted(package);
-    SelectedSourceObjects::from_stage_rows(
+    selected_rows(
         &admitted,
         vec![
             tuple_union_object(package, "O"),

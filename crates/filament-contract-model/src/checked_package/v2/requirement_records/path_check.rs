@@ -4,9 +4,9 @@
 //! Checks the projected record identity against its retained path without constructing a copy.
 
 use super::{
-    binding, domain_kind_wire, named_value, operand_slot_for_id, operand_slot_for_term,
-    read_operation_contract_join, record_views, CheckedNodePathSegment, CheckedOperandEntry,
-    CheckedTerm, DomainKey, GraphIndex, RawSemanticNodeV2, RequirementExtentWire,
+    CheckedNodePathSegment, CheckedOperandEntry, CheckedTerm, DomainKey, GraphIndex,
+    RawSemanticNodeV2, RequirementExtentWire, binding, domain_kind_wire, named_value,
+    operand_slot_for_id, operand_slot_for_term, read_operation_contract_join, record_views,
 };
 use ix_trace_rs::implements;
 

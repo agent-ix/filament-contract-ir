@@ -742,8 +742,12 @@ fn admitted_source_callable_returns_direct_parameter_and_literal_values() {
         };
         let function_id = id_of("qualified:both");
         let result_id = id_of(&result_key);
-        let projected = package.source_callable(&function_id, u64::MAX).unwrap();
-        assert_eq!(projected.work(), 5);
+        let bounds = filament_exact::Bounds::unbounded();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let projected = package
+            .source_callable_bounded(&function_id, &bounds, &storage)
+            .unwrap();
         let callable = projected.callable().expect("executable function");
         assert_eq!(
             callable.identity,
@@ -760,22 +764,37 @@ fn admitted_source_callable_returns_direct_parameter_and_literal_values() {
             }))
         );
         let exact = package
-            .source_callable(&function_id, projected.work())
+            .source_callable_bounded(&function_id, &bounds, &storage)
             .unwrap();
-        assert_eq!(exact, projected);
-        let denied = package
-            .source_callable(&function_id, projected.work() - 1)
-            .unwrap_err();
-        assert_eq!(denied.code, CheckedCallableReadErrorCode::WorkLimit);
-        assert_eq!(denied.work, projected.work());
-        assert_eq!(denied.locus, function_id);
+        assert_eq!(exact.callable(), projected.callable());
+        let stopped = filament_exact::Bounds::unbounded();
+        stopped
+            .cancel()
+            .cancel(filament_exact::CancelCause::Requested);
+        assert!(matches!(
+            package.source_callable_bounded(&function_id, &stopped, &storage),
+            Err(filament_contract_model::CheckedCallableBoundedError::Stopped(
+                filament_exact::Stop::Cancelled { .. }
+            ))
+        ));
         let clone = package.clone();
         assert_eq!(
-            clone.source_callable(&function_id, projected.work()),
-            Ok(projected)
+            clone
+                .source_callable_bounded(&function_id, &bounds, &storage)
+                .unwrap()
+                .callable(),
+            projected.callable()
         );
-        let selected = SelectedOperationMembers::from_stage_rows(&package, [], 0).unwrap();
-        let table = package.callable_table(&selected, u64::MAX).unwrap();
+        let selected = SelectedOperationMembers::from_stage_rows_bounded(
+            &package,
+            [],
+            &bounds,
+            &storage,
+        )
+        .unwrap();
+        let table = package
+            .callable_table_bounded(&selected, &bounds, &storage)
+            .unwrap();
         let table_function = table
             .rows()
             .iter()

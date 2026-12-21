@@ -4,17 +4,16 @@
 //! Bounded reads of explicitly selected model and equality facts (FR-357-AC-5..8).
 
 use super::equality_projection::LeasedEqualityDecision;
-use super::exact_projection::{project_record_field_type_bounded_core, ProjectionBudget};
+use super::exact_projection::{ProjectionBudget, project_record_field_type_bounded_core};
 use super::model_members::MemberType;
 use super::native_join_storage::{
-    copy_declaration_row, copy_field_row, copy_node, copy_text, LeasedVec,
+    LeasedVec, copy_declaration_row, copy_field_row, copy_node, copy_text,
 };
 use super::{
     AdmittedEqualityReadError, CheckedNodeId, CheckedNodeKind, CheckedOccurrence, CheckedPackageV2,
     EqualityFactWitness, ExactTypeProjectionError, ExactTypeProjectionErrorCode, ModelForm,
-    NativeJoinBudget, SelectedEqualityApplicationRow, SelectedEqualityFactRow,
-    SelectedExactDeclarationRow, SelectedExactFieldRow, SelectedExactIdentities,
-    SelectedSourceUnitRow,
+    SelectedEqualityApplicationRow, SelectedEqualityFactRow, SelectedExactDeclarationRow,
+    SelectedExactFieldRow, SelectedExactIdentities, SelectedSourceUnitRow,
 };
 use filament_exact::{Bounds, Presence, Stop, StorageBox, StorageBudget, ValueType};
 
@@ -619,22 +618,6 @@ impl CheckedPackageV2 {
             fields: selected_fields,
             equalities: selected_equalities,
         })
-    }
-
-    /// Read explicitly selected model and equality facts using the caller's
-    /// existing budget. FSL callers can move to the direct bounded sibling.
-    pub fn project_selected_facts(
-        &self,
-        ids: SelectedFactIds<'_>,
-        rows: SelectedFactRows<'_>,
-        native_budget: &mut NativeJoinBudget,
-    ) -> Result<SelectedFacts, SelectedFactsError> {
-        self.project_selected_facts_bounded(
-            ids,
-            rows,
-            native_budget.bounds(),
-            native_budget.storage(),
-        )
     }
 
     /// Project explicitly selected model and equality facts under caller-owned exact bounds.

@@ -3002,9 +3002,9 @@ fn boolean(term: &CheckedTerm) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::{
-        first_unnamed_position, CapabilityKind, DomainKey, DomainKind, PathConditionFrame,
-        PathConditionFrameId, PathConditionView, RequirementExtent, RequirementExtentWire,
-        RequirementItemRow, RequirementItemWireRow, ValueValidityRecord,
+        CapabilityKind, DomainKey, DomainKind, PathConditionFrame, PathConditionFrameId,
+        PathConditionView, RequirementExtent, RequirementExtentWire, RequirementItemRow,
+        RequirementItemWireRow, ValueValidityRecord, first_unnamed_position,
     };
     use crate::checked_package::shared::{
         CheckedNodeId, CheckedNodePathSegment, CheckedOperandEntry,
@@ -3240,7 +3240,7 @@ mod tests {
     #[test]
     fn recursive_owner_body_walk_terminates_within_a_small_budget() {
         use super::super::stage_storage::{Path, Site};
-        use super::{walk_owner_expression, OwnerWalkTask};
+        use super::{OwnerWalkTask, walk_owner_expression};
         use crate::checked_package::shared::{CheckedOccurrence, CheckedOccurrenceRole};
         use crate::checked_package::v2::{
             CheckedJson, GraphIndex, PackageReadStage, RawSemanticNodeV2, ReadContext,
@@ -3345,7 +3345,7 @@ mod tests {
     #[test]
     fn shared_node_without_a_cycle_is_walked_in_full_each_time() {
         use super::super::stage_storage::{Path, Site};
-        use super::{walk_owner_expression, OwnerWalkTask};
+        use super::{OwnerWalkTask, walk_owner_expression};
         use crate::checked_package::shared::{CheckedOccurrence, CheckedOccurrenceRole};
         use crate::checked_package::v2::{
             CheckedJson, GraphIndex, PackageReadStage, RawSemanticNodeV2, ReadContext,

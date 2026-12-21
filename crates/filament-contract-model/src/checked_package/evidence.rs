@@ -3,7 +3,7 @@
 use super::shared::CheckedArtifactRef;
 use super::v2::CheckedPackageV2;
 use serde::{Deserialize, Serialize};
-use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::sync::Arc;
 use thiserror::Error;
 

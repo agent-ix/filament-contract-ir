@@ -5,7 +5,7 @@
 //! checked before the reader retains its typed body.
 
 use super::super::terms::TermSource;
-use super::read_charge::{charge_node_id_clone, ReadStorage, Site};
+use super::read_charge::{ReadStorage, Site, charge_node_id_clone};
 use super::term_view::NodeIdRead;
 use super::{BodyTerm, CheckedNodeId, CheckedPackageRefusalCode};
 use crate::checked_package::common::{

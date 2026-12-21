@@ -15,7 +15,7 @@ use super::stage_storage::{self, Path};
 use super::{
     ApplicationOperator, BoundedDomainForm, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2,
     CheckedPackageWireV2, CheckedResolvedEqualityUnitForm, CheckedTerm, ExpressionForm, ModelForm,
-    NativeJoinBudget, ReadContext, ScalarTypeForm, ValueForm,
+    ReadContext, ScalarTypeForm, ValueForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence, CheckedSourceMapEntry};
@@ -30,8 +30,8 @@ use filament_semantic_value::declaration::{
     EqualityUnitDescriptor, EqualityUnitEdgeDescriptor, EqualityUnitForm,
 };
 use filament_semantic_value::reader_admission::{
-    mint_admitted_equality_decision, EqualityMaterializationCode, EqualityMaterializationError,
-    EqualityMaterializationLocus, ReaderSeal,
+    EqualityMaterializationCode, EqualityMaterializationError, EqualityMaterializationLocus,
+    ReaderSeal, mint_admitted_equality_decision,
 };
 use ix_trace_rs::implements;
 
@@ -2229,30 +2229,6 @@ impl AsRef<AdmittedEqualityDecision> for LeasedEqualityDecision {
 }
 
 impl CheckedPackageV2 {
-    /// Read one complete retained equality using the caller's existing budget.
-    ///
-    /// This entrypoint remains for FSL callers migrating to the direct bounded
-    /// sibling. The equality core uses the caller's same bounds and storage.
-    pub fn admitted_equality(
-        &self,
-        application: &CheckedNodeId,
-        occurrence: &CheckedOccurrence,
-        application_rows: &[SelectedEqualityApplicationRow],
-        fact_rows: &[SelectedEqualityFactRow],
-        source_unit_rows: &[SelectedSourceUnitRow],
-        native_budget: &mut NativeJoinBudget,
-    ) -> Result<LeasedEqualityDecision, AdmittedEqualityReadError> {
-        let mut work = EqualityBudget::bounded(native_budget.bounds(), native_budget.storage());
-        self.admitted_equality_in(
-            application,
-            occurrence,
-            EqualityRows::All(application_rows),
-            EqualityRows::All(fact_rows),
-            EqualityRows::All(source_unit_rows),
-            &mut work,
-        )
-    }
-
     /// Read one complete retained equality under caller-owned bounds and
     /// storage, keeping a validation refusal distinct from an execution stop.
     #[implements("FR-353-AC-4")]

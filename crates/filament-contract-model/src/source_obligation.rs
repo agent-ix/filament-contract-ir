@@ -768,13 +768,13 @@ pub fn source_inventory_from_ir_v2(
             IrV2InventoryInput::Incomplete(Some(cause))
         }
         CheckedPackageV2ReadResult::Refused(refusal) => {
-            return Err(SourceIrV2InventoryError::Refused(Box::new(refusal)))
+            return Err(SourceIrV2InventoryError::Refused(Box::new(refusal)));
         }
         CheckedPackageV2ReadResult::CatalogUnavailable(error) => {
-            return Err(SourceIrV2InventoryError::CatalogUnavailable(error))
+            return Err(SourceIrV2InventoryError::CatalogUnavailable(error));
         }
         CheckedPackageV2ReadResult::Stopped(stop) => {
-            return Err(SourceIrV2InventoryError::Stopped(stop))
+            return Err(SourceIrV2InventoryError::Stopped(stop));
         }
     };
     SourceInventoryOutcome::from_enumerator(IrV2InventoryEnumerator {

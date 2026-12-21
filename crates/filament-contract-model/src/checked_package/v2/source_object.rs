@@ -1196,14 +1196,18 @@ fn dispatch_families_hold_bounded(
     let Some(data) = package.wire.checked_term_data.as_ref() else {
         return Ok(true);
     };
-    let named = |authority: &str, identity: &str| {
-        joined
-            .iter()
-            .find(|(_, row)| {
-                *row.source_authority == *authority && *row.source_identity == *identity
-            })
-            .map(|(&position, _)| position)
-    };
+    let named =
+        |authority: &str, identity: &str| -> Result<Option<usize>, SelectedSourceObjectError> {
+            for (&position, row) in joined {
+                bounds.poll().map_err(bounded_stop)?;
+                if row.source_authority.as_ref() == authority
+                    && row.source_identity.as_ref() == identity
+                {
+                    return Ok(Some(position));
+                }
+            }
+            Ok(None)
+        };
     let declared_under = |clause: &CheckedNodeId| {
         package
             .position_of(clause)
@@ -1233,10 +1237,10 @@ fn dispatch_families_hold_bounded(
                 return Ok(false);
             }
             bounds.poll().map_err(bounded_stop)?;
-            let Some(own) = named(authority, source_identity) else {
+            let Some(own) = named(authority, source_identity)? else {
                 return Ok(false);
             };
-            if !reaches_bounded(package, joined, own, context, bounds)? {
+            if !reaches_bounded(package, joined, own, context, bounds, storage)? {
                 return Ok(false);
             }
             for clause in std::iter::once(&candidate.operation_body)
@@ -1246,10 +1250,10 @@ fn dispatch_families_hold_bounded(
                 let Some(type_name) = declared_under(clause) else {
                     return Ok(false);
                 };
-                let Some(under) = named(authority, type_name) else {
+                let Some(under) = named(authority, type_name)? else {
                     return Ok(false);
                 };
-                if !reaches_bounded(package, joined, own, under, bounds)? {
+                if !reaches_bounded(package, joined, own, under, bounds, storage)? {
                     return Ok(false);
                 }
             }
@@ -1264,15 +1268,36 @@ fn reaches_bounded(
     from: usize,
     target: usize,
     bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<bool, SelectedSourceObjectError> {
-    let mut seen = std::collections::BTreeSet::new();
-    let mut pending = vec![from];
+    // Each joined node is expanded at most once. Every supertype edge can
+    // therefore add at most one pending position, including duplicate edges.
+    let mut edge_count = 0usize;
+    for row in joined.values() {
+        bounds.poll().map_err(bounded_stop)?;
+        for _ in &row.supertypes {
+            bounds.poll().map_err(bounded_stop)?;
+            edge_count = edge_count.saturating_add(1);
+        }
+    }
+    let graph_nodes = package.resolved_graph().nodes.len();
+    let pending_capacity = edge_count.saturating_add(1);
+    let scratch_bytes = graph_nodes
+        .saturating_mul(std::mem::size_of::<bool>())
+        .saturating_add(pending_capacity.saturating_mul(std::mem::size_of::<usize>()));
+    let _scratch = storage
+        .reserve(scratch_bytes as u64)
+        .map_err(bounded_stop)?;
+    let mut seen = vec![false; graph_nodes];
+    let mut pending = Vec::with_capacity(pending_capacity);
+    pending.push(from);
     while let Some(position) = pending.pop() {
         bounds.poll().map_err(bounded_stop)?;
         if position == target {
             return Ok(true);
         }
-        if seen.insert(position) {
+        if !seen[position] {
+            seen[position] = true;
             if let Some(row) = joined.get(&position) {
                 for id in &row.supertypes {
                     bounds.poll().map_err(bounded_stop)?;

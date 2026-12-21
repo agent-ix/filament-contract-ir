@@ -111,6 +111,14 @@ fn published_option_field_types_match_canonical_domains() {
         .unwrap()
         .node_id
         .clone();
+    let bounds = filament_exact::Bounds::new(
+        filament_exact::Limits::default(),
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
     let mut seen = BTreeSet::new();
     for case in field_queries {
         let name = case["name"].as_str().unwrap();
@@ -130,7 +138,9 @@ fn published_option_field_types_match_canonical_domains() {
                 );
             }
         } else {
-            let census = admitted.model_operations(&holder, 100_000).unwrap();
+            let census = admitted
+                .model_operations_bounded(&holder, &bounds, &storage)
+                .unwrap();
             let operation = census
                 .operations()
                 .iter()

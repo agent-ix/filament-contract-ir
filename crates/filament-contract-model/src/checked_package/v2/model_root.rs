@@ -98,7 +98,7 @@ pub(super) fn validate_shape<Body>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{test_support::node_id, CheckedJson};
+    use super::super::{CheckedJson, test_support::node_id};
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use filament_exact::{StorageBudget, StorageClass};

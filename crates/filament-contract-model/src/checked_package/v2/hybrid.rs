@@ -41,7 +41,12 @@ impl Path {
     }
     fn holder(&self) -> usize {
         match self.steps[..self.len] {
-            [Step::Key("semantic_graph"), Step::Key("nodes"), Step::Index(index), ..] => index,
+            [
+                Step::Key("semantic_graph"),
+                Step::Key("nodes"),
+                Step::Index(index),
+                ..,
+            ] => index,
             _ => unreachable!("hybrid positions are graph-node positions"),
         }
     }
@@ -2035,11 +2040,11 @@ pub(super) fn check_wire(
 
 #[cfg(test)]
 mod budget_tests {
-    use super::super::{smallest_allowance, workspace_limited};
     use super::super::{
         ApplicationOperator, CheckedApplicationOperation, CheckedDeclaration, CheckedJson,
         CheckedNodeOwner,
     };
+    use super::super::{smallest_allowance, workspace_limited};
     use super::*;
     use crate::checked_package::shared::{CheckedNodePathSegment as Segment, CheckedOccurrence};
     use ix_trace_rs::trace;

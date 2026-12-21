@@ -2,9 +2,9 @@
 //! Leased owned storage and admission checks for native identity joins.
 
 use super::exact_projection::{
-    poll_projection_step, ExactTypeProjectionError, ProjectionBudget, SelectedExactDeclarationRow,
-    SelectedExactFieldRow, SelectedSourceCollectionRow, SelectedSourceEnumRow,
-    SelectedSourceRecordRow, SelectedSourceTupleRow, SelectedSourceUnionRow,
+    ExactTypeProjectionError, ProjectionBudget, SelectedExactDeclarationRow, SelectedExactFieldRow,
+    SelectedSourceCollectionRow, SelectedSourceEnumRow, SelectedSourceRecordRow,
+    SelectedSourceTupleRow, SelectedSourceUnionRow, poll_projection_step,
 };
 use super::{CheckedNodeId, CheckedNodePathSegment};
 use filament_exact::{

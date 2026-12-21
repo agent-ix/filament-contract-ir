@@ -14,17 +14,17 @@
 use filament_exact::{Integer, Rational, SemanticStop, Stop, StorageLease};
 use ix_trace_rs::implements;
 
+use super::SelectedSourceEnumRow;
 use super::model_members::{DecimalBounds, IntegerBounds, RationalBounds};
 use super::native_join_storage::LeasedVec;
 use super::probabilistic_join::{
-    bound, bounded_not_member, members, target, text, Bounded, ExactParse, NotMember,
+    Bounded, ExactParse, NotMember, bound, bounded_not_member, members, target, text,
 };
 use super::source_object::{
-    is_source_declared_object_type, SelectedSourceObjectError, SelectedSourceObjectErrorCode,
-    SelectedSourceObjectMember, SelectedSourceObjectRow, SelectedSourceObjects,
+    SelectedSourceObjectError, SelectedSourceObjectErrorCode, SelectedSourceObjectMember,
+    SelectedSourceObjectRow, SelectedSourceObjects, is_source_declared_object_type,
 };
 use super::stage_storage::Path;
-use super::SelectedSourceEnumRow;
 use super::{
     BoundedDomainForm, CheckedNodeId, CheckedNodeKind, CheckedPackageV2, CheckedTerm, LiteralKind,
     ProbabilisticForm, ScalarTypeForm, ValueForm,
@@ -848,13 +848,16 @@ mod bounded_tests {
     #[test]
     fn bounded_probabilistic_join_distinguishes_stop_from_empty_success() {
         let package = fixture_package();
-        let selected = SelectedSourceObjects::from_stage_rows(
+        let bounds = crate::exact_fixture::bounds();
+        let storage = crate::exact_fixture::storage();
+        let selected = SelectedSourceObjects::from_stage_rows_bounded(
             &package,
             [],
             super::super::source_clock_join::SelectedSourceClockRows::EMPTY,
+            &bounds,
+            &storage,
         )
         .expect("empty package has no source rows");
-        let storage = crate::exact_fixture::storage();
         let stopped_bounds = crate::exact_fixture::bounds();
         stopped_bounds.cancel().cancel(CancelCause::Requested);
         let stopped = selected

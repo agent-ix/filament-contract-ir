@@ -7,9 +7,9 @@ use super::authority::{
     SelectedMonitorAuthorityErrorCode, SelectedMonitorAuthorityReceipt, SelectedMonitorAuthorityRow,
 };
 use super::layout_context::SelectedMonitorLayoutContext;
-use super::reached_model_read::{exact_bounded_error, ReachedProducerRows};
+use super::reached_model_read::{ReachedProducerRows, exact_bounded_error};
 use super::{CheckedMonitorClockRead, CheckedMonitorClockReadErrorCode, CheckedMonitorPlanRef};
-use crate::checked_package::v2::equality_projection::{equality_operator, EqualityRows};
+use crate::checked_package::v2::equality_projection::{EqualityRows, equality_operator};
 use crate::checked_package::v2::native_join_storage as storage;
 use crate::checked_package::v2::{
     AdmittedEqualityReadError, AdmittedEqualityReadErrorCode, ApplicationOperator,

@@ -1044,10 +1044,10 @@ impl<'d, 'ctx> RefinementDocument<'_, 'd, 'ctx> {
 /// the refusal it returns. A member the object lacks is located at the object.
 mod refinement_fault {
     use super::super::refinement::{
-        class_kind, invalid, RefinementClassKind, RefinementFairnessKind, RefinementGranularity,
-        RefinementMemoryModel,
+        RefinementClassKind, RefinementFairnessKind, RefinementGranularity, RefinementMemoryModel,
+        class_kind, invalid,
     };
-    use super::{flat_shape, FlatShape, RefinementAtom, TermNode};
+    use super::{FlatShape, RefinementAtom, TermNode, flat_shape};
     use crate::checked_package::common::{Trail, ValidationFailure};
     use crate::checked_package::shared::CheckedPackageRefusalCode;
     use crate::checked_package::v2::read_charge::WalkReservation;
@@ -1767,7 +1767,7 @@ mod tests {
     use crate::checked_package::v2::CheckedTermView as ValueView;
     use crate::checked_package::v2::{CheckedJson, CheckedTerm};
     use crate::identity::ExecutionPoint;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     /// The `Value` parse of a node ID the node read is checked against.
     fn node_id_from_value(
@@ -1973,9 +1973,11 @@ mod tests {
                     needed - 1,
                 );
                 let mut short = super::super::ReadContext::bounded(&bounds, &short_storage);
-                assert!(TermNode::of(&json)
-                    .decode(json.document(), &mut short, site)
-                    .is_err());
+                assert!(
+                    TermNode::of(&json)
+                        .decode(json.document(), &mut short, site)
+                        .is_err()
+                );
                 assert!(short.read_stop().is_some(), "{value}");
             }
         }
@@ -2055,9 +2057,11 @@ mod tests {
         let short_storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, needed - 1);
         let mut short = super::super::ReadContext::bounded(&bounds, &short_storage);
-        assert!(TermNode::of(&handle)
-            .decode_anchor_in(handle.document(), &mut short, site, &[])
-            .is_err());
+        assert!(
+            TermNode::of(&handle)
+                .decode_anchor_in(handle.document(), &mut short, site, &[])
+                .is_err()
+        );
         assert!(short.read_stop().is_some());
     }
 
@@ -2343,11 +2347,13 @@ mod flat_document_allocation_tests {
         protocol_step["steps"] = json!([{"source_class":"act","source_node":id,"target":{"kind":"protocol_step","class":"step","node":null,"arguments":[]}}]);
         cases.push(protocol_step);
         for wire in cases {
-            assert!(super::super::refinement::decode_body(
-                &wire,
-                &crate::checked_package::common::Trail::Base(&[])
-            )
-            .is_err());
+            assert!(
+                super::super::refinement::decode_body(
+                    &wire,
+                    &crate::checked_package::common::Trail::Base(&[])
+                )
+                .is_err()
+            );
             let body = CheckedJson::from_value(&wire).expect("document");
             let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = filament_exact::StorageBudget::new(

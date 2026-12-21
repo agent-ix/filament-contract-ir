@@ -3,10 +3,10 @@
 
 //! FR-352-AC-10: join producer-selected model operation members to admitted anchors.
 
-use super::model_members::{member_name, DeclarationForm};
+use super::model_members::{DeclarationForm, member_name};
 use super::structural::typed_anchor_body;
 use super::{CheckedNodeId, CheckedNodeKind, CheckedPackageV2, ModelForm, StateForm};
-use filament_exact::EffectiveId;
+use filament_exact::{Bounds, EffectiveId, Stop, StorageBudget, StorageLease};
 use std::collections::BTreeMap;
 
 /// The FSL checking stage's selected operation identity.
@@ -76,9 +76,6 @@ pub enum SelectedOperationMemberErrorCode {
     /// No producer row was supplied for the requested admitted anchor.
     #[error("operation-member witness is unavailable")]
     UnavailableWitness,
-    /// The caller's finite work limit was exhausted before a complete index.
-    #[error("operation-member witness work limit exhausted")]
-    WorkLimit,
 }
 
 /// A typed refusal at the first rejected anchor or work charge.
@@ -89,10 +86,24 @@ pub struct SelectedOperationMemberError {
     pub code: SelectedOperationMemberErrorCode,
     /// Anchor being joined or read.
     pub anchor: CheckedNodeId,
-    /// Work charged before this outcome.
-    pub consumed_work: u64,
-    /// Work charge that could not be reserved; zero for a non-limit refusal.
-    pub attempted_work: u64,
+}
+
+/// A bounded operation-member read refusal or kernel Stop.
+#[derive(Debug, thiserror::Error)]
+pub enum SelectedOperationMemberBoundedError {
+    /// The requested witness was refused by semantic validation.
+    #[error("operation-member witness refused: {0:?}")]
+    Refused(SelectedOperationMemberError, StorageLease),
+    /// Kernel cancellation or value bounds stopped the lookup.
+    #[error("operation-member read stopped: {0:?}")]
+    Stopped(Stop),
+}
+
+/// Complete bounded operation-member witnesses retaining their storage.
+pub struct SelectedOperationMembersBounded<'a> {
+    package: &'a CheckedPackageV2,
+    rows: BTreeMap<CheckedNodeId, SelectedOperationMemberRow>,
+    _storage: StorageLease,
 }
 
 /// Complete validated FSL-stage rows for one admitted checked package instance.
@@ -106,58 +117,68 @@ pub struct SelectedOperationMembers<'a> {
 }
 
 impl<'a> SelectedOperationMembers<'a> {
-    /// Validate producer rows against the admitted package under a finite work limit.
-    ///
-    /// Charges one unit for each row and each selected operation inspected. No
-    /// partially validated index escapes on refusal or exhaustion. An empty
-    /// index is valid and makes every later read return `UnavailableWitness`.
-    pub fn from_stage_rows(
+    /// Validate producer rows under kernel bounds and retain the validated
+    /// index's live storage. No visit counter is used.
+    pub fn from_stage_rows_bounded(
         package: &'a CheckedPackageV2,
         rows: impl IntoIterator<Item = SelectedOperationMemberRow>,
-        work_limit: u64,
-    ) -> Result<Self, SelectedOperationMemberError> {
-        let mut selected = Self {
-            package,
-            rows: BTreeMap::new(),
-        };
-        let mut consumed = 0_u64;
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<SelectedOperationMembersBounded<'a>, SelectedOperationMemberBoundedError> {
+        bounds
+            .poll()
+            .map_err(SelectedOperationMemberBoundedError::Stopped)?;
+        let mut selected_rows = BTreeMap::new();
+        let mut held = storage
+            .reserve(0)
+            .map_err(SelectedOperationMemberBoundedError::Stopped)?;
         for row in rows {
+            bounds
+                .poll()
+                .map_err(SelectedOperationMemberBoundedError::Stopped)?;
             let anchor = &row.anchor;
-            charge(&mut consumed, work_limit, anchor)?;
-            if selected.rows.contains_key(anchor) {
-                return Err(refusal(
+            let bytes = super::native_join_storage::node_owned_bytes(anchor).saturating_add(
+                std::mem::size_of::<(CheckedNodeId, SelectedOperationMemberRow)>() as u64,
+            );
+            let incoming = storage
+                .reserve(bytes)
+                .map_err(SelectedOperationMemberBoundedError::Stopped)?;
+            held.merge(incoming)
+                .expect("bounded witness leases share an owner");
+            if selected_rows.contains_key(anchor) {
+                return Err(bounded_refusal(
                     SelectedOperationMemberErrorCode::ConflictingWitness,
                     anchor,
-                    consumed,
+                    held,
                 ));
             }
             if package.node(anchor).is_none() {
-                return Err(refusal(
+                return Err(bounded_refusal(
                     SelectedOperationMemberErrorCode::UnknownAnchor,
                     anchor,
-                    consumed,
+                    held,
                 ));
             }
             if package.node_kind(anchor) != Some(CheckedNodeKind::State(StateForm::OperationAnchor))
             {
-                return Err(refusal(
+                return Err(bounded_refusal(
                     SelectedOperationMemberErrorCode::WrongAnchorForm,
                     anchor,
-                    consumed,
+                    held,
                 ));
             }
             let Some(body) = package.term(anchor).and_then(typed_anchor_body) else {
-                return Err(refusal(
+                return Err(bounded_refusal(
                     SelectedOperationMemberErrorCode::WrongAnchorForm,
                     anchor,
-                    consumed,
+                    held,
                 ));
             };
             let Some(owner) = package.models.owner_by_key(body.context) else {
-                return Err(refusal(
+                return Err(bounded_refusal(
                     SelectedOperationMemberErrorCode::UnavailableWitness,
                     anchor,
-                    consumed,
+                    held,
                 ));
             };
             let form = match owner.form {
@@ -166,21 +187,15 @@ impl<'a> SelectedOperationMembers<'a> {
                 DeclarationForm::Process => ModelForm::Process,
                 DeclarationForm::SystemsInterface => ModelForm::SystemsInterface,
                 _ => {
-                    return Err(refusal(
+                    return Err(bounded_refusal(
                         SelectedOperationMemberErrorCode::UnavailableModelMember,
                         anchor,
-                        consumed,
+                        held,
                     ));
                 }
             };
-            if package.node_kind(body.context) != Some(CheckedNodeKind::Model(form)) {
-                return Err(refusal(
-                    SelectedOperationMemberErrorCode::UnavailableWitness,
-                    anchor,
-                    consumed,
-                ));
-            }
-            if row.selected_document.as_ref() != owner.package.identity.as_ref()
+            if package.node_kind(body.context) != Some(CheckedNodeKind::Model(form))
+                || row.selected_document.as_ref() != owner.package.identity.as_ref()
                 || row.declaring_form != form
                 || row.original_model_identity.as_ref() != owner.node
                 || row
@@ -192,22 +207,24 @@ impl<'a> SelectedOperationMembers<'a> {
                 || row.selected_operation_identity.declaring.original().node() != owner.node
                 || row.selected_operation_identity.operation.as_ref() != body.operation
             {
-                return Err(refusal(
+                return Err(bounded_refusal(
                     SelectedOperationMemberErrorCode::MismatchedWitness,
                     anchor,
-                    consumed,
+                    held,
                 ));
             }
             let Some(declaration) = owner.object_type() else {
-                return Err(refusal(
+                return Err(bounded_refusal(
                     SelectedOperationMemberErrorCode::UnavailableModelMember,
                     anchor,
-                    consumed,
+                    held,
                 ));
             };
             let mut matched = false;
             for operation in &declaration.operations {
-                charge(&mut consumed, work_limit, anchor)?;
+                bounds
+                    .poll()
+                    .map_err(SelectedOperationMemberBoundedError::Stopped)?;
                 if operation.identity == row.original_operation_identity
                     && member_name(&operation.identity) == body.operation
                 {
@@ -216,77 +233,85 @@ impl<'a> SelectedOperationMembers<'a> {
                 }
             }
             if !matched {
-                return Err(refusal(
+                return Err(bounded_refusal(
                     SelectedOperationMemberErrorCode::MismatchedWitness,
                     anchor,
-                    consumed,
+                    held,
                 ));
             }
-            selected.rows.insert(anchor.clone(), row);
+            selected_rows.insert(anchor.clone(), row);
         }
-        Ok(selected)
-    }
-
-    /// Read the validated producer row for an admitted anchor.
-    ///
-    /// Returns a typed missing-witness outcome; it never finds an operation by
-    /// name or treats a row from a different admission as selected here. A
-    /// cloned package needs its own index joined from the producer rows.
-    pub fn read(
-        &self,
-        package: &CheckedPackageV2,
-        anchor: &CheckedNodeId,
-    ) -> Result<&SelectedOperationMemberRow, SelectedOperationMemberError> {
-        if !std::ptr::eq(self.package, package) {
-            return Err(refusal(
-                SelectedOperationMemberErrorCode::ForeignPackage,
-                anchor,
-                0,
-            ));
-        }
-        if self.package.node(anchor).is_none() {
-            return Err(refusal(
-                SelectedOperationMemberErrorCode::UnknownAnchor,
-                anchor,
-                0,
-            ));
-        }
-        self.rows.get(anchor).ok_or_else(|| {
-            refusal(
-                SelectedOperationMemberErrorCode::UnavailableWitness,
-                anchor,
-                0,
-            )
+        Ok(SelectedOperationMembersBounded {
+            package,
+            rows: selected_rows,
+            _storage: held,
         })
     }
 }
 
-fn refusal(
+fn bounded_refusal(
     code: SelectedOperationMemberErrorCode,
     anchor: &CheckedNodeId,
-    consumed_work: u64,
-) -> SelectedOperationMemberError {
-    SelectedOperationMemberError {
-        code,
-        anchor: anchor.clone(),
-        consumed_work,
-        attempted_work: 0,
-    }
+    storage: StorageLease,
+) -> SelectedOperationMemberBoundedError {
+    SelectedOperationMemberBoundedError::Refused(
+        SelectedOperationMemberError {
+            code,
+            anchor: anchor.clone(),
+        },
+        storage,
+    )
 }
 
-fn charge(
-    consumed: &mut u64,
-    limit: u64,
-    anchor: &CheckedNodeId,
-) -> Result<(), SelectedOperationMemberError> {
-    if *consumed >= limit {
-        return Err(SelectedOperationMemberError {
-            code: SelectedOperationMemberErrorCode::WorkLimit,
-            anchor: anchor.clone(),
-            consumed_work: *consumed,
-            attempted_work: 1,
-        });
+impl SelectedOperationMembersBounded<'_> {
+    /// Read one validated producer row under kernel bounds.
+    pub fn read_bounded(
+        &self,
+        package: &CheckedPackageV2,
+        anchor: &CheckedNodeId,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<&SelectedOperationMemberRow, SelectedOperationMemberBoundedError> {
+        bounds
+            .poll()
+            .map_err(SelectedOperationMemberBoundedError::Stopped)?;
+        if !std::ptr::eq(self.package, package) {
+            let lease = storage
+                .reserve(super::native_join_storage::node_owned_bytes(anchor))
+                .map_err(SelectedOperationMemberBoundedError::Stopped)?;
+            return Err(SelectedOperationMemberBoundedError::Refused(
+                SelectedOperationMemberError {
+                    code: SelectedOperationMemberErrorCode::ForeignPackage,
+                    anchor: anchor.clone(),
+                },
+                lease,
+            ));
+        }
+        if self.package.node(anchor).is_none() {
+            let lease = storage
+                .reserve(super::native_join_storage::node_owned_bytes(anchor))
+                .map_err(SelectedOperationMemberBoundedError::Stopped)?;
+            return Err(SelectedOperationMemberBoundedError::Refused(
+                SelectedOperationMemberError {
+                    code: SelectedOperationMemberErrorCode::UnknownAnchor,
+                    anchor: anchor.clone(),
+                },
+                lease,
+            ));
+        }
+        self.rows.get(anchor).ok_or_else(|| {
+            storage
+                .reserve(super::native_join_storage::node_owned_bytes(anchor))
+                .map(|lease| {
+                    SelectedOperationMemberBoundedError::Refused(
+                        SelectedOperationMemberError {
+                            code: SelectedOperationMemberErrorCode::UnavailableWitness,
+                            anchor: anchor.clone(),
+                        },
+                        lease,
+                    )
+                })
+                .unwrap_or_else(SelectedOperationMemberBoundedError::Stopped)
+        })
     }
-    *consumed += 1;
-    Ok(())
 }

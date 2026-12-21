@@ -11,12 +11,12 @@
 use super::charged::arc_bytes;
 use super::view::View;
 use super::{Budget, ModelRefusal, SelectionFailure, SelectionRefusal};
-use crate::checked_package::common::{pointer_from_steps, Step};
+use crate::checked_package::common::{Step, pointer_from_steps};
 use crate::checked_package::shared::{
     CheckedPackageLimit, CheckedPackageRefusalCause, CheckedPackageRefusalCode, JsonPointer,
 };
-use crate::checked_package::v2::budgeted_read::ReadStorageReservation;
 use crate::checked_package::v2::ValidationFailure;
+use crate::checked_package::v2::budgeted_read::ReadStorageReservation;
 use filament_canonical::{Document, Items, Members, Node, ReadError};
 use std::sync::Arc;
 
@@ -378,11 +378,7 @@ fn parse_exponent(text: &str) -> i64 {
             .saturating_mul(10)
             .saturating_add(i64::from(byte.saturating_sub(b'0')))
     });
-    if negative {
-        -magnitude
-    } else {
-        magnitude
-    }
+    if negative { -magnitude } else { magnitude }
 }
 
 /// An unused refusal constructor kept private to this module's callers.

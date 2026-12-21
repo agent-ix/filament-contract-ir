@@ -11,8 +11,8 @@
 use super::dependency_references::{DependencyReferences, Referrer, SuppliedDependencies};
 use super::graph_storage::{GraphIndex, SortedTable};
 use super::model_members::{
-    units, Budget, CollectionKind, DeclarationForm, EndSelectionError, MemberKind, MemberType,
-    ModelFailure, ModelOwners, ModelRefusal, Resolved, SelectedEnds,
+    Budget, CollectionKind, DeclarationForm, EndSelectionError, MemberKind, MemberType,
+    ModelFailure, ModelOwners, ModelRefusal, Resolved, SelectedEnds, units,
 };
 use super::operation_catalog::{
     CatalogLeafSource, CatalogResult, FamilyClass, OperationCatalog, OperationCatalogEntry,
@@ -20,7 +20,7 @@ use super::operation_catalog::{
 use super::stage_storage;
 use super::stage_storage::ScratchVec;
 use super::structural::{
-    typed_aggregate, typed_reference, typed_union_type_body, typed_union_value_body, UnionMember,
+    UnionMember, typed_aggregate, typed_reference, typed_union_type_body, typed_union_value_body,
 };
 use super::temporal::member_is_well_formed_node;
 use super::typed_terms::{
@@ -38,8 +38,8 @@ use super::{
     RawSemanticNodeV2 as CheckedSemanticNodeV2, ReadContext, RelationForm, ScalarTypeForm,
     StateForm, TemporalForm, ValueForm,
 };
-use crate::checked_package::common::node_pointer;
 use crate::checked_package::common::ValidationFailure;
+use crate::checked_package::common::node_pointer;
 use crate::checked_package::selected_population::{
     is_model_population, least_type_occurrence, population_maximum, population_object_type_typed,
 };
@@ -2070,8 +2070,14 @@ impl<'g> ClauseLeaves<'g> {
         else {
             return Ok(true);
         };
-        let [CheckedTerm::Reference { .. }, _, activation, captures, _, CheckedTerm::Reference { target: formula }] =
-            arguments.as_slice()
+        let [
+            CheckedTerm::Reference { .. },
+            _,
+            activation,
+            captures,
+            _,
+            CheckedTerm::Reference { target: formula },
+        ] = arguments.as_slice()
         else {
             return Ok(true);
         };
@@ -2211,8 +2217,11 @@ fn check_sequence_bounds(
             super::extension::integer_range_bounds(graph.terms.get(position)?.as_ref()?)?;
         Some((lower, upper))
     };
-    let [lower @ CheckedTerm::Reference { .. }, upper @ CheckedTerm::Reference { .. }, CheckedTerm::Binding { name, value, .. }] =
-        arguments.as_slice()
+    let [
+        lower @ CheckedTerm::Reference { .. },
+        upper @ CheckedTerm::Reference { .. },
+        CheckedTerm::Binding { name, value, .. },
+    ] = arguments.as_slice()
     else {
         return Ok(Some(refuse()));
     };
@@ -5964,11 +5973,7 @@ fn check_step_identity_project(
         }),
         _ => false,
     };
-    if result_is {
-        None
-    } else {
-        ineligible()
-    }
+    if result_is { None } else { ineligible() }
 }
 
 /// The selected relationship end of a `navigate` or `reaches` application.
@@ -8917,20 +8922,20 @@ fn check_leaf_count(
 
 #[cfg(test)]
 mod tests {
-    use super::super::operation_catalog::operation_catalog;
     use super::super::CheckedSelectionRole;
+    use super::super::operation_catalog::operation_catalog;
     use super::{
-        admitted_arguments, check_member_result, conforms_to_type, is_type_shaped, operand_family,
-        operand_type_node_typed, operation_defect, Application, ApplicationOperator, CheckedNodeId,
-        CheckedNodeKind, CheckedNodeTag, CheckedPackageLockV2, CheckedPackageRefusalCause,
-        CheckedPackageRefusalCode, CheckedSemanticNodeV2, DependencyReferences, ExpressionForm,
-        Graph, LawRole, MemberKind, ModelOwners, OperationWire, ReadContext, StructuralTypes,
-        SuppliedDependencies, TemporalForm, ValidationFailure,
+        Application, ApplicationOperator, CheckedNodeId, CheckedNodeKind, CheckedNodeTag,
+        CheckedPackageLockV2, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
+        CheckedSemanticNodeV2, DependencyReferences, ExpressionForm, Graph, LawRole, MemberKind,
+        ModelOwners, OperationWire, ReadContext, StructuralTypes, SuppliedDependencies,
+        TemporalForm, ValidationFailure, admitted_arguments, check_member_result, conforms_to_type,
+        is_type_shaped, operand_family, operand_type_node_typed, operation_defect,
     };
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::shared::{CheckedArtifactRef, CheckedSelection, JsonPointer};
     use ix_trace_rs::trace;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     fn unbounded_context() -> ReadContext<'static> {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
@@ -9182,7 +9187,7 @@ mod tests {
         String,
     )> {
         use crate::checked_package::v2::model_members::{
-            declaration_id, tests as model_tests, DeclarationForm, MemberType,
+            DeclarationForm, MemberType, declaration_id, tests as model_tests,
         };
         let destination_name = if relation["targetEnd"]["role"].as_str() == Some(role) {
             relation["sourceEnd"]["type"].as_str()
@@ -9449,7 +9454,7 @@ mod tests {
     #[test]
     fn tc_048_relationship_population_caller_uses_retained_kind() {
         use crate::checked_package::v2::model_members::{
-            declaration_id, tests as model_tests, DeclarationForm, MemberType,
+            DeclarationForm, MemberType, declaration_id, tests as model_tests,
         };
         use crate::checked_package::v2::{BoundedDomainForm, CompositeTypeForm};
         let mut relation = model_tests::relationship();
@@ -9586,7 +9591,7 @@ mod tests {
     #[test]
     fn tc_048_relationship_end_binding_resolves_roles_before_navigation_and_reachability() {
         use crate::checked_package::v2::model_members::{
-            declaration_id, tests::relationship, DeclarationForm, MemberType,
+            DeclarationForm, MemberType, declaration_id, tests::relationship,
         };
         let widget = declaration_id(
             "acme/orders",
@@ -10441,7 +10446,7 @@ mod tests {
     #[test]
     fn selected_model_union_float_payloads_have_scalar_node_keys() {
         use crate::checked_package::v2::model_members::{
-            declaration_id, tests as model_tests, DeclarationForm, MemberType,
+            DeclarationForm, MemberType, declaration_id, tests as model_tests,
         };
         const VARIANT: &str = "ix://acme/orders/Measurements";
         const UNIT: &str = "ix://filament/unit/acme/orders/ms";
@@ -10568,7 +10573,7 @@ mod tests {
     #[trace("TC-048", "FR-038-AC-30")]
     #[test]
     fn repeated_model_field_reads_reuse_the_admitted_member_type() {
-        use crate::checked_package::v2::model_members::{declaration_id, DeclarationForm};
+        use crate::checked_package::v2::model_members::{DeclarationForm, declaration_id};
 
         fn run(unsupported_field_type: bool) -> Result<(), ValidationFailure> {
             use crate::checked_package::v2::model_fields::build_field_tables;
@@ -14306,12 +14311,16 @@ mod tests {
             );
         }
 
-        assert!(defect("bytes", "bytes", json!("00FF"))
-            .expect("literal check completes")
-            .is_some());
-        assert!(defect("json_object", "json_object", json!(r#"{"a": 1}"#))
-            .expect("literal check completes")
-            .is_some());
+        assert!(
+            defect("bytes", "bytes", json!("00FF"))
+                .expect("literal check completes")
+                .is_some()
+        );
+        assert!(
+            defect("json_object", "json_object", json!(r#"{"a": 1}"#))
+                .expect("literal check completes")
+                .is_some()
+        );
     }
 
     /// Trace: FR-322-AC-101, TC-965-RL-06.
@@ -15110,9 +15119,9 @@ mod tests {
         let operation: super::OperationWire =
             serde_json::from_value(nodes[0].body.to_value()["operation"].clone())
                 .expect("quantifier operation");
-        let arguments =
-            vec![super::CheckedTerm::decode_admitted(&reference_to('2'))
-                .expect("slot-domain reference")];
+        let arguments = vec![
+            super::CheckedTerm::decode_admitted(&reference_to('2')).expect("slot-domain reference"),
+        ];
         let result = super::check_quantifier_domain_only_use(
             super::Application {
                 node: &nodes[0],
@@ -15234,10 +15243,12 @@ mod tests {
             refusal.cause,
             Some(CheckedPackageRefusalCause::OperatorIneligible)
         );
-        assert!(refusal.loci[0]
-            .path
-            .as_ref()
-            .is_some_and(|path| path.to_string().ends_with("/semantic_form")));
+        assert!(
+            refusal.loci[0]
+                .path
+                .as_ref()
+                .is_some_and(|path| path.to_string().ends_with("/semantic_form"))
+        );
     }
 
     #[trace("TC-1862", "FR-772-AC-1", "FR-772-AC-2", "FR-038-AC-616", "TC-048")]
@@ -15608,10 +15619,12 @@ mod tests {
                 .entry(identity)
                 .expect("clock-reference equality entry");
             assert_eq!(entry.operands.len(), 2);
-            assert!(entry
-                .operands
-                .iter()
-                .all(|family| &**family == "clock_reference"));
+            assert!(
+                entry
+                    .operands
+                    .iter()
+                    .all(|family| &**family == "clock_reference")
+            );
         }
         assert_eq!(
             clock_reference_graph(false, "reference", false, 2),
@@ -15665,10 +15678,12 @@ mod tests {
             };
             assert_eq!(refusal.code, CheckedPackageRefusalCode::IllTyped);
             assert_eq!(refusal.cause, Some(cause));
-            assert!(refusal.loci[0]
-                .path
-                .as_ref()
-                .is_some_and(|actual| actual.to_string().ends_with(path)));
+            assert!(
+                refusal.loci[0]
+                    .path
+                    .as_ref()
+                    .is_some_and(|actual| actual.to_string().ends_with(path))
+            );
         }
     }
 
@@ -15762,10 +15777,12 @@ mod tests {
                 refusal.cause,
                 Some(CheckedPackageRefusalCause::OperatorIneligible)
             );
-            assert!(refusal.loci[0]
-                .path
-                .as_ref()
-                .is_some_and(|path| path.to_string().ends_with(expected_pointer)));
+            assert!(
+                refusal.loci[0]
+                    .path
+                    .as_ref()
+                    .is_some_and(|path| path.to_string().ends_with(expected_pointer))
+            );
         }
 
         let application = custom_application_node(
@@ -15831,10 +15848,12 @@ mod tests {
             refusal.cause,
             Some(CheckedPackageRefusalCause::OperatorIneligible)
         );
-        assert!(refusal.loci[0]
-            .path
-            .as_ref()
-            .is_some_and(|path| path.to_string().ends_with("/body/arguments/1")));
+        assert!(
+            refusal.loci[0]
+                .path
+                .as_ref()
+                .is_some_and(|path| path.to_string().ends_with("/body/arguments/1"))
+        );
     }
 
     #[trace("TC-1862", "FR-772-AC-2")]

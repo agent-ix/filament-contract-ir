@@ -24,7 +24,7 @@ use crate::checked_package::common::{
 };
 use crate::checked_package::shared::{CheckedNodeId, CheckedPackageRefusalCode};
 use filament_canonical::{Node, NodeRef};
-use filament_walk::{walk_reserved, Children, Denied, Reservation, Walk};
+use filament_walk::{Children, Denied, Reservation, Walk, walk_reserved};
 use ix_trace_rs::implements;
 use std::cell::RefCell;
 use std::mem::size_of;
@@ -592,11 +592,11 @@ impl ReadStorage for Storage<'_, '_, '_> {
 mod tests {
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
-    use crate::checked_package::common::{validate_term, with_unmetered_ids, TermGrammar};
-    use crate::checked_package::v2::checked_json::CheckedJson;
+    use crate::checked_package::common::{TermGrammar, validate_term, with_unmetered_ids};
     use crate::checked_package::v2::PackageReadStage;
+    use crate::checked_package::v2::checked_json::CheckedJson;
     use ix_trace_rs::trace;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     fn id(name: &str) -> Value {
         json!({"package": "test", "path": [name, {"operand": 1}], "ordinal": 0})

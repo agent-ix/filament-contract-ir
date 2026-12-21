@@ -1488,7 +1488,7 @@ impl<'de> Deserialize<'de> for CheckedNodePathSegment {
                             _ => {
                                 return Err(serde::de::Error::custom(
                                     "duplicate or extra path segment member",
-                                ))
+                                ));
                             }
                         };
                         (node, package, first == Field::Operand)
@@ -2349,10 +2349,10 @@ impl<'a> CheckedNodeIdOrder<'a> {
                         },
                         (CheckedNodePathSegment::Index(_), _) => return Ok(Ordering::Less),
                         (CheckedNodePathSegment::Operand(_), CheckedNodePathSegment::Index(_)) => {
-                            return Ok(Ordering::Greater)
+                            return Ok(Ordering::Greater);
                         }
                         (CheckedNodePathSegment::Operand(_), CheckedNodePathSegment::Node(_)) => {
-                            return Ok(Ordering::Less)
+                            return Ok(Ordering::Less);
                         }
                         (
                             CheckedNodePathSegment::Operand(_),
@@ -2379,7 +2379,7 @@ impl<'a> CheckedNodeIdOrder<'a> {
                             CheckedNodePathSegment::Node(_),
                         ) => return Ok(Ordering::Less),
                         (CheckedNodePathSegment::Dependency { .. }, _) => {
-                            return Ok(Ordering::Greater)
+                            return Ok(Ordering::Greater);
                         }
                         (CheckedNodePathSegment::Node(_), _) => {
                             if let (
@@ -3460,10 +3460,12 @@ mod node_id_serde_token_tests {
             json!([{"node":1,"operand":0}]),
             json!([{"node":{"package":"example","path":["nested"],"ordinal":0}}]),
         ] {
-            assert!(serde_json::from_value::<CheckedNodeId>(
-                json!({"package":"example", "path":path, "ordinal":0})
-            )
-            .is_err());
+            assert!(
+                serde_json::from_value::<CheckedNodeId>(
+                    json!({"package":"example", "path":path, "ordinal":0})
+                )
+                .is_err()
+            );
         }
         let unchecked: CheckedNodeId =
             serde_json::from_value(json!({"package":"", "path":[], "ordinal":0}))
@@ -3589,8 +3591,8 @@ mod node_id_drop_storage_tests {
 
 #[cfg(test)]
 mod dependency_segment_tests {
-    use super::{segment_order, CheckedNodeId, CheckedNodePathSegment as Segment};
-    use serde_json::{json, Value};
+    use super::{CheckedNodeId, CheckedNodePathSegment as Segment, segment_order};
+    use serde_json::{Value, json};
     use std::cmp::Ordering;
 
     const BOUND: u64 = 9_007_199_254_740_991;
@@ -3779,7 +3781,7 @@ mod dependency_segment_tests {
 
 #[cfg(test)]
 mod structural_rank_order_tests {
-    use super::{segment_order, CheckedNodeId, CheckedNodePathSegment, NodeKeyProbe};
+    use super::{CheckedNodeId, CheckedNodePathSegment, NodeKeyProbe, segment_order};
     use filament_exact::NodeRankTable;
     use ix_trace_rs::trace;
     use std::cmp::Ordering;

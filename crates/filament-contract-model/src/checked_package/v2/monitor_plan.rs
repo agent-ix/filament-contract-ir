@@ -5,7 +5,7 @@
 
 use super::graph_storage::GraphIndex;
 use super::model_members::DomainModel;
-use super::native_join_budget::{NativeJoinBudget, PackageReadStage};
+use super::native_join_budget::PackageReadStage;
 use super::native_join_storage as storage;
 use super::stage_storage::{self, Path, Refusal, Site as StorageSite};
 use super::{
@@ -380,33 +380,6 @@ impl<'a> CheckedMonitorPlanRef<'a> {
         self.id(0)
     }
 
-    /// Join one claim occurrence to its admitted clock using the caller's
-    /// existing budget. FSL callers can migrate to `clock_for_claim_bounded`.
-    pub fn clock_for_claim(
-        &self,
-        clause: &CheckedNodeId,
-        occurrence: &CheckedOccurrence,
-        native_budget: &mut NativeJoinBudget,
-    ) -> Result<CheckedMonitorClockRead<'a>, CheckedMonitorClockReadError> {
-        match self.clock_for_claim_bounded(
-            clause,
-            occurrence,
-            native_budget.bounds(),
-            native_budget.storage(),
-        ) {
-            Ok(clock) => Ok(clock),
-            Err(CheckedMonitorClockBoundedReadError::Refused(error)) => Err(error),
-            Err(CheckedMonitorClockBoundedReadError::Stopped(stop)) => {
-                Err(CheckedMonitorClockReadError {
-                    code: CheckedMonitorClockReadErrorCode::Stopped,
-                    at: None,
-                    occurrence: None,
-                    stop: Some(stop),
-                })
-            }
-        }
-    }
-
     /// Join one claim occurrence to its admitted clock under caller-owned
     /// bounds and storage. A validation refusal and an execution stop remain
     /// separate outcomes.
@@ -696,15 +669,20 @@ impl<'a> CheckedMonitorEntryRef<'a> {
     pub fn body(&self) -> &'a CheckedTerm {
         &self.package.wire.semantic_graph.nodes[self.entry.position].body
     }
-    /// Read this admitted entry's ordered parameter handles and expression body.
-    ///
-    /// The read charges only this entry's body and references. Its handles do
-    /// not claim complete type closure, and no expression is executed.
-    pub fn callable(
+    /// Read this admitted entry's ordered parameter handles and expression body
+    /// under caller-owned kernel bounds and live storage.
+    pub fn callable_bounded(
         &self,
-        work_limit: u64,
-    ) -> Result<super::CheckedCallableRead, super::CheckedCallableReadError> {
-        super::callable::monitor_entry_callable(self.package, self.plan, self.node_id(), work_limit)
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<super::CheckedCallableBoundedRead, super::CheckedCallableBoundedError> {
+        super::callable::monitor_entry_callable_bounded(
+            self.package,
+            self.plan,
+            self.node_id(),
+            bounds,
+            storage,
+        )
     }
     /// Exact parameter types in signature order.
     pub fn parameter_types(&self) -> impl ExactSizeIterator<Item = &'a CheckedNodeId> + 'a {
@@ -981,8 +959,11 @@ fn outcome<Body>(
             return Some(false);
         }
         let instance_fields = graph.fields::<3>(*instance)?;
-        let [("subject", subject), ("subformula", subformula), ("origin", origin)] =
-            instance_fields.as_slice()
+        let [
+            ("subject", subject),
+            ("subformula", subformula),
+            ("origin", origin),
+        ] = instance_fields.as_slice()
         else {
             return Some(false);
         };
@@ -1072,7 +1053,11 @@ fn activation_type<Body>(
             return Some(false);
         }
         let fields = graph.fields::<3>(*record)?;
-        let [("subformula", subformula), ("origin", origin), ("status", _)] = fields.as_slice()
+        let [
+            ("subformula", subformula),
+            ("origin", origin),
+            ("status", _),
+        ] = fields.as_slice()
         else {
             return Some(false);
         };
@@ -1451,7 +1436,7 @@ pub(super) fn validate_dependencies<Body>(
 
 #[cfg(test)]
 mod admission_storage_tests {
-    use super::super::{test_support::node_id, CheckedJson};
+    use super::super::{CheckedJson, test_support::node_id};
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;

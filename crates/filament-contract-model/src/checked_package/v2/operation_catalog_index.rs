@@ -8,8 +8,8 @@ use super::operation_catalog::{CatalogReadError, OperationCatalogEntry};
 use super::{CheckedArtifactRef, LawRole, OperationModeKind};
 use filament_canonical::{Node, ReadError, Reservation, ReservationDenied};
 use filament_exact::{Bounds, Cancel, Stop, StorageBudget, StorageLease, ValueLimits};
-use serde::de::{Deserializer, MapAccess, Visitor};
 use serde::Deserialize;
+use serde::de::{Deserializer, MapAccess, Visitor};
 use std::borrow::Borrow;
 use std::marker::PhantomData;
 

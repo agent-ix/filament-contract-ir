@@ -4,8 +4,8 @@
 //! Borrowed validation projections; owned public records are built only by the view accessor.
 
 use super::{
-    binding, boolean, integer, named_value, path_condition_members, record_terminal_frame,
-    CheckedNodeId, CheckedTerm, PathConditionFrameId,
+    CheckedNodeId, CheckedTerm, PathConditionFrameId, binding, boolean, integer, named_value,
+    path_condition_members, record_terminal_frame,
 };
 use ix_trace_rs::implements;
 

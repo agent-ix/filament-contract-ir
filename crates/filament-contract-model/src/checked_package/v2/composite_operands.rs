@@ -3,7 +3,7 @@
 
 //! FR-038: bounded, package-authored domains of structural comparison operands.
 
-use super::native_join_storage::{check_text_bytes, copy_node, copy_text, LeasedVec};
+use super::native_join_storage::{LeasedVec, check_text_bytes, copy_node, copy_text};
 use super::retained_index::NodePositions;
 use super::structural::{
     is_integer_bound, is_non_negative_integer, typed_aggregate, typed_binding, typed_reference,
@@ -1568,7 +1568,7 @@ fn closed_literal<'a>(
 
 #[cfg(test)]
 pub(in crate::checked_package::v2) mod tests {
-    use super::super::{smallest_allowance, CheckedOccurrenceRole};
+    use super::super::{CheckedOccurrenceRole, smallest_allowance};
     use super::*;
     use crate::{
         CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageRefusalCode,
@@ -1749,8 +1749,8 @@ pub(in crate::checked_package::v2) mod tests {
         wire
     }
 
-    fn selected_model_dimension_equivalence_wire(
-    ) -> (Value, CheckedNodeId, CheckedNodeId, Vec<(String, Value)>) {
+    fn selected_model_dimension_equivalence_wire()
+    -> (Value, CheckedNodeId, CheckedNodeId, Vec<(String, Value)>) {
         use super::super::CheckedNodePathSegment as Segment;
 
         let models = [
@@ -2073,8 +2073,8 @@ pub(in crate::checked_package::v2) mod tests {
             ("acme/flow", selected[1].1),
         ] {
             let mut invalid = wire.clone();
-            invalid["semantic_graph"]["nodes"][equivalence_position]["body"]
-                ["dimension_node_ids"][0] = json!({"package":package,"node":node});
+            invalid["semantic_graph"]["nodes"][equivalence_position]["body"]["dimension_node_ids"]
+                [0] = json!({"package":package,"node":node});
             let refused = CheckedPackageV2::read(
                 &crate::checked_package::v2::test_support::canonical(&invalid),
                 CheckedPackageReadLimits::bounded(),
@@ -2279,8 +2279,8 @@ pub(in crate::checked_package::v2) mod tests {
     }
 
     fn bounded_text_equality_wire() -> Value {
-        use super::super::operation_catalog::operation_catalog;
         use super::super::LawRole;
+        use super::super::operation_catalog::operation_catalog;
 
         let mut wire = boolean_equality_wire();
         let ids = &fixture().1;
@@ -2349,8 +2349,8 @@ pub(in crate::checked_package::v2) mod tests {
         CheckedNodeId,
         CheckedNodeId,
     ) {
-        use super::super::operation_catalog::operation_catalog;
         use super::super::LawRole;
+        use super::super::operation_catalog::operation_catalog;
 
         let mut wire = boolean_equality_wire();
         let ids = &fixture().1;

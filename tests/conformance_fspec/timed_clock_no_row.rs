@@ -4,8 +4,23 @@
 //! Timed no-row qualification against FSpec's TN vectors by reference.
 
 use super::*;
-use filament_contract_model::CheckedModelTimeReadErrorCode;
+use filament_contract_model::{
+    CheckedModelTimeBoundedError, CheckedModelTimeReadErrorCode, CheckedPackageV2,
+};
 use std::collections::BTreeSet;
+
+fn model_time(
+    package: &CheckedPackageV2,
+    clause: &filament_contract_model::CheckedNodeId,
+) -> Result<
+    Option<filament_contract_model::CheckedModelTimeBoundedRead<'_>>,
+    CheckedModelTimeBoundedError,
+> {
+    let bounds = filament_exact::Bounds::unbounded();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    package.model_time_for_clause_bounded(clause, &bounds, &storage)
+}
 
 fn vectors() -> Value {
     read_json(&proposal_dir_of(&fixtures_dir()).join("timed-clock-no-row-vectors.json"))
@@ -111,8 +126,7 @@ fn timed_clock_no_row_vectors_join_model_and_refuse_extra_row() {
     assert!(wire.get("temporal_bindings").is_none(), "TN-01 has no row");
     let package = admitted(&wire);
     let clause = &package.resolved_graph().nodes[8];
-    let binding = package
-        .model_time_for_clause(&clause.node_id, 100)
+    let binding = model_time(&package, &clause.node_id)
         .expect("bounded model-time read")
         .expect("model subject");
     assert_eq!(binding.clause(), &clause.node_id);
@@ -132,27 +146,23 @@ fn timed_clock_no_row_vectors_join_model_and_refuse_extra_row() {
         binding.unit(),
         &package.document_held_id(43).expect("graph node").clone()
     );
-    assert_eq!(
-        package
-            .model_time_for_clause(&clause.node_id, binding.work())
-            .unwrap(),
-        Some(binding)
-    );
-    let denied = package
-        .model_time_for_clause(&clause.node_id, binding.work() - 1)
-        .unwrap_err();
-    assert_eq!(
-        (denied.code, denied.work, denied.attempted_work),
-        (
-            CheckedModelTimeReadErrorCode::WorkLimit,
-            binding.work() - 1,
-            1
-        )
-    );
-    assert_eq!(*denied.at, *binding.unit());
-    let wrong_clause = package
-        .model_time_for_clause(binding.source(), 100)
-        .unwrap_err();
+    assert_eq!(model_time(&package, &clause.node_id).unwrap(), Some(binding));
+    let stopped = filament_exact::Bounds::unbounded();
+    stopped
+        .cancel()
+        .cancel(filament_exact::CancelCause::Requested);
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    assert!(matches!(
+        package.model_time_for_clause_bounded(&clause.node_id, &stopped, &storage),
+        Err(CheckedModelTimeBoundedError::Stopped(
+            filament_exact::Stop::Cancelled { .. }
+        ))
+    ));
+    let wrong_clause = model_time(&package, binding.source()).unwrap_err();
+    let CheckedModelTimeBoundedError::Refused(wrong_clause) = wrong_clause else {
+        panic!("wrong clause must be refused, not stopped")
+    };
     assert_eq!(
         wrong_clause.code,
         CheckedModelTimeReadErrorCode::WrongClause
@@ -227,7 +237,14 @@ fn timed_clock_no_row_vectors_join_model_and_refuse_extra_row() {
         );
         assert!(
             trace_package
-                .model_time_for_clause(&trace_clause, 100)
+                .model_time_for_clause_bounded(
+                    &trace_clause,
+                    &filament_exact::Bounds::unbounded(),
+                    &filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        u64::MAX,
+                    ),
+                )
                 .unwrap()
                 .is_none(),
             "{id}: a trace clause reads no checked model time"

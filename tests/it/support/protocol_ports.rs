@@ -5,7 +5,7 @@ use super::{
     admitted_protocol_families, family_key, family_model_document, node_id, protocol_role_node,
     settle,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub fn role_port_fixture() -> (Value, Value, usize) {
     let mut package = admitted_protocol_families();

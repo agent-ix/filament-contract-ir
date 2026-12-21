@@ -16,11 +16,11 @@ use super::{
     CheckedNodeKind, CheckedPackageV2, CheckedTerm, CompositeTypeForm, GraphIndex, ProtocolForm,
     RawSemanticNodeV2, StepIdentityField, StepIdentityKind, TemporalForm,
 };
+use crate::JsonPointer;
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
     CheckedNodeId, CheckedNodePathSegment, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
 };
-use crate::JsonPointer;
 use ix_trace_rs::implements;
 use std::collections::BTreeSet;
 use std::sync::Arc;
