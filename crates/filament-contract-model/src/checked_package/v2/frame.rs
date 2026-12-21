@@ -882,7 +882,7 @@ mod document_storage_tests {
     use serde_json::json;
 
     fn unbounded_context() -> ReadContext<'static> {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -900,7 +900,7 @@ mod document_storage_tests {
     fn frame_document_and_retained_term_reserve_live_blocks_before_allocation() {
         let body = document();
         let run = |limit| {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 limit,
@@ -963,7 +963,7 @@ mod document_storage_tests {
         )
         .unwrap();
         let run = |limit| {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 limit,
@@ -1088,7 +1088,7 @@ mod document_storage_tests {
             .iter()
             .map(|(position, body)| (&nodes[*position].node_id, *position, body.clone()))
             .collect();
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             limit,

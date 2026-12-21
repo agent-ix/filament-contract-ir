@@ -1254,7 +1254,7 @@ mod tests {
 
     #[test]
     fn a_position_past_the_remembered_steps_still_pushes_and_pops() {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -1283,7 +1283,7 @@ mod tests {
     fn document_comparison_keeps_the_first_difference_pointer() {
         let document =
             filament_canonical::read(br#"{"b":2,"a":9}"#, u64::MAX).expect("source document");
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -1308,7 +1308,7 @@ mod tests {
     fn document_comparison_locates_an_unmodeled_member() {
         let document =
             filament_canonical::read(br#"{"a":1,"b":2,"c":3}"#, u64::MAX).expect("source document");
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -1340,7 +1340,7 @@ mod tests {
             feature: "filament.value.complete/v1".into(),
             disposition: CheckedCapabilityDisposition::Available,
         }];
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -1367,7 +1367,7 @@ mod tests {
             filament_canonical::read(r#"{"é/~":7,"12":9}"#.as_bytes(), u64::MAX).unwrap();
         let typed = BTreeMap::from([("é/~", 7_u64), ("12", 9)]);
         let run = |source: &filament_canonical::Document, limit| {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 limit,
@@ -1429,7 +1429,7 @@ mod tests {
             u64::MAX,
         )
         .unwrap();
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,

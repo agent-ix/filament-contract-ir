@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 fn context(work_limit: u64) -> ReadContext<'static> {
-    let bounds = Bounds::unbounded();
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
     let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
     ReadContext::bounded_with_work(&bounds, &storage, work_limit)
 }
@@ -31,7 +31,7 @@ fn selected_exact_identities(
     crate::checked_package::v2::SelectedExactIdentities,
     crate::checked_package::v2::ExactTypeProjectionBoundedError,
 > {
-    let bounds = Bounds::unbounded();
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
     let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
     crate::checked_package::v2::SelectedExactIdentities::from_stage_rows_bounded(
         package,
@@ -491,7 +491,7 @@ fn exact_reference_uses_the_selected_object_row() {
         .push(CheckedNodeKind::CompositeType(CompositeTypeForm::Reference));
     fixture.package.node_index = super::super::retained_node_index(&fixture.package.wire).into();
 
-    let bounds = Bounds::unbounded();
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
     let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
     let projected = fixture
         .package
@@ -1889,7 +1889,7 @@ fn is_storage_stop(failure: &ValidationFailure) -> bool {
 
 fn build_under(models: &[DomainModel], allowance: u64) -> Tables {
     let mut models = models.to_vec();
-    let bounds = Bounds::unbounded();
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
     let storage = StorageBudget::new(StorageClass::Workspace, allowance);
     let mut built = false;
     let mut storage_stopped = false;
@@ -2041,7 +2041,7 @@ fn run_under<T>(
     input: T,
     body: impl FnOnce(T, &mut ReadContext) -> Result<(), ValidationFailure>,
 ) -> Run {
-    let bounds = Bounds::unbounded();
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
     let storage = StorageBudget::new(StorageClass::Workspace, allowance);
     let mut ok = false;
     let mut storage_stopped = false;

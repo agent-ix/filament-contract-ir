@@ -249,7 +249,7 @@ mod tests {
         members: usize,
         storage_limit: u64,
     ) -> (Result<(), ValidationFailure>, filament_exact::StorageBudget) {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             storage_limit,

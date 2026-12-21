@@ -1428,7 +1428,7 @@ mod chain_walk_tests {
             is_storage_failure, smallest_unstopped,
         };
         let run = |limit: u64| {
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let mut cx = ReadContext::bounded(&bounds, &storage);
             let mut items: super::ScratchVec<u64> = super::ScratchVec::default();
@@ -1475,7 +1475,7 @@ mod chain_walk_tests {
         };
         const ITEMS: u64 = 40;
         let rows = |count: usize, limit: u64| {
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let mut cx = ReadContext::bounded(&bounds, &storage);
             for _ in 0..count {
@@ -1500,7 +1500,7 @@ mod chain_walk_tests {
         assert!(rows(64, one - 1).is_err_and(|failure| is_storage_failure(&failure)));
 
         // A kept block joins the read's retained storage and stays leased.
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut cx = ReadContext::bounded(&bounds, &storage);
         let mut row = cx.vec::<u64>(0).expect("room");
@@ -1555,7 +1555,7 @@ mod rank_tests {
     }
 
     fn ranks_of(keys: &[Arc<CheckedNodeId>]) -> Vec<usize> {
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let table = filament_exact::NodeRankTable::build_bounded(
             keys.iter().map(|key| &**key),
@@ -1615,7 +1615,7 @@ mod rank_tests {
                 ordinal: position % 3,
             });
         }
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let index =
             super::GraphIndex::build_bounded(ids.iter(), &bounds, &storage).expect("keys rebuild");
@@ -1634,7 +1634,7 @@ mod rank_tests {
     fn graph_ranks_reserve_every_block_first() {
         let keys = keys_of(&corpus());
         let run = |limit: u64| {
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let mut cx = ReadContext::bounded(&bounds, &storage);
             cx.at_node(0, "node");
@@ -1683,7 +1683,7 @@ mod rank_tests {
             ordinal: 0,
         });
         let keys = [leaf, Arc::clone(&holder)];
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let table_storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let table = filament_exact::NodeRankTable::build_bounded(
             keys.iter().map(|key| &**key),
@@ -1770,7 +1770,7 @@ mod denial_pointer_tests {
         ] {
             for limit in [0, 27] {
                 let request = u128::from(limit) + 1;
-                let bounds = Bounds::unbounded();
+                let bounds = crate::checked_package::v2::test_unbounded_bounds();
                 let storage = StorageBudget::new(StorageClass::Workspace, limit);
                 let result = {
                     let mut cx = ReadContext::bounded(&bounds, &storage);
@@ -1807,7 +1807,7 @@ mod denial_pointer_tests {
                 assert_eq!(storage.live(), 0);
             }
         }
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, 0);
         let mut cx = ReadContext::bounded(&bounds, &storage);
         cx.at_node(8, "claim");
@@ -1851,7 +1851,7 @@ mod comparison_bound_tests {
             } else {
                 input.rotate_left(len / 2);
             }
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, 1_000_000);
             let index = GraphIndex::build_bounded(input.iter().copied(), &bounds, &storage)?;
             let ordered = index.entries.iter().map(|(id, _)| (**id).clone()).collect();
@@ -1878,7 +1878,7 @@ mod comparison_bound_tests {
     #[trace("FR-038-AC-508", "FR-358-AC-11")]
     fn strict_graph_work_limit_reports_the_actual_refusal_pointer() {
         let site = Site::new(PackageReadStage::CheckedTermData, 3, "actual-row");
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let mut cx = ReadContext::bounded_with_work(&bounds, &storage, 1);
         ReadStorage::charge_work(&mut cx, 1, site, &mut || Path::root().build())
@@ -1908,7 +1908,7 @@ mod comparison_bound_tests {
         let ascending: Vec<_> = ids.iter().collect();
         let reversed: Vec<_> = ids.iter().rev().collect();
         fn read<'a>(input: &[&'a CheckedNodeId]) -> Vec<&'a CheckedNodeId> {
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, 1_000_000);
             let index =
                 GraphIndex::build_bounded(input.iter().copied(), &bounds, &storage).unwrap();

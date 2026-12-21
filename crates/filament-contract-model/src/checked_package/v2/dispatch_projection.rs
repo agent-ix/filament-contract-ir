@@ -694,7 +694,7 @@ mod metadata_tests {
         let structural_keys = [std::sync::Arc::new(
             wire.semantic_graph.nodes[0].node_id.clone(),
         )];
-        let setup_bounds = filament_exact::Bounds::unbounded();
+        let setup_bounds = crate::checked_package::v2::test_unbounded_bounds();
         let setup_storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let graph_index = super::super::graph_storage::GraphIndex::build_bounded(
@@ -719,7 +719,7 @@ mod metadata_tests {
             sources: &source_map_index,
         };
         let run = |data: &CheckedTermDataV2, limit| {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage =
                 filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let mut budget = ReadContext::bounded(&bounds, &storage);

@@ -1266,7 +1266,7 @@ impl SelectedExactIdentities {
     ) -> Self {
         let mut copy = self.clone();
         copy.binding = None;
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,

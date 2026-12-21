@@ -167,7 +167,7 @@ fn fixture_with_documents(
 #[test]
 fn genuine_tier_projects_the_authenticated_installed_producer_shape() {
     let (package, row, declarations, members) = fixture();
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
     let storage = filament_exact::StorageBudget::new(
         filament_exact::StorageClass::Workspace,
         u64::MAX,
@@ -371,7 +371,7 @@ fn model_enum_runtime_full_view_matches_direct_field_and_literal_types_under_bou
             object["fields"].as_array_mut().unwrap().push(field);
         }
     });
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
     let read = |package: &CheckedPackageV2, storage: &filament_exact::StorageBudget| {
         let identities = runtime_identities(package, &bounds, storage)
             .with_admitted_model_enum_rows_bounded(
@@ -508,7 +508,7 @@ fn model_enum_runtime_rejects_missing_conflicting_foreign_and_incomplete_witness
             ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
         ),
     ] {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -528,7 +528,7 @@ fn model_enum_runtime_rejects_missing_conflicting_foreign_and_incomplete_witness
             .expect_err("incomplete or foreign evidence cannot expose any table"));
         assert_eq!(error.code, expected);
     }
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
     let storage = filament_exact::StorageBudget::new(
         filament_exact::StorageClass::Workspace,
         u64::MAX,
@@ -674,7 +674,7 @@ fn model_enum_runtime_requires_unused_enum_and_keeps_same_case_declarations_dist
                     .push(node);
             }
         });
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
     let storage = filament_exact::StorageBudget::new(
         filament_exact::StorageClass::Workspace,
         u64::MAX,
@@ -806,7 +806,7 @@ fn model_enum_runtime_payload_variant_refuses_without_becoming_an_enum() {
             .unwrap()
             .push(node);
     });
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
     let storage = filament_exact::StorageBudget::new(
         filament_exact::StorageClass::Workspace,
         u64::MAX,
@@ -866,7 +866,7 @@ fn model_enum_runtime_authenticates_case_order_against_selected_declaration() {
     use crate::SelectedModelEnumRows;
     for ordered in [false, true] {
         let (package, mut row, declarations, members) = runtime_fixture();
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -910,7 +910,7 @@ fn model_enum_runtime_authenticates_case_order_against_selected_declaration() {
             .unwrap();
         tier["variants"].as_array_mut().unwrap().reverse();
     });
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
     let storage = filament_exact::StorageBudget::new(
         filament_exact::StorageClass::Workspace,
         u64::MAX,
@@ -954,7 +954,7 @@ fn model_enum_runtime_authenticates_case_order_against_selected_declaration() {
 #[test]
 fn model_enum_runtime_field_copies_reserve_and_release_live_storage() {
     let (package, row, declarations, members) = runtime_fixture();
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
     let setup_storage = filament_exact::StorageBudget::new(
         filament_exact::StorageClass::Workspace,
         u64::MAX,

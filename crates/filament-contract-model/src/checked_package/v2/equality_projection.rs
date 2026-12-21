@@ -2705,7 +2705,7 @@ mod tests {
             let mut work = EqualityBudget::bounded(bounds, storage);
             missing_witness(&application, &at, EqualityWitnessKind::TextType, &mut work)
         };
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let ample = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let refused = refuse(&bounds, &ample);
         assert_eq!(
@@ -2766,7 +2766,7 @@ mod tests {
             }),
             Stop::Physical(PhysicalStop::Allocation { requested_bytes: 9 }),
         ] {
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, 0);
             let mut work = EqualityBudget::bounded(&bounds, &storage);
             let refused = materialization_refusal(
@@ -2842,7 +2842,7 @@ mod tests {
             role: super::super::CheckedOccurrenceRole::Expression,
             ordinal: 0,
         };
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let refusal = package
             .admitted_equality_bounded(
@@ -2864,7 +2864,7 @@ mod tests {
             })
         ));
 
-        let stopped_bounds = Bounds::unbounded();
+        let stopped_bounds = crate::checked_package::v2::test_unbounded_bounds();
         stopped_bounds.cancel().cancel(CancelCause::Requested);
         assert!(matches!(
             package.admitted_equality_bounded(

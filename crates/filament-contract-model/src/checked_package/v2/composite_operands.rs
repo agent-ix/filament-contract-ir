@@ -2520,7 +2520,7 @@ pub(in crate::checked_package::v2) mod tests {
             .expect("one equality decision");
         assert_eq!(retained.left.source_type, scalar);
         assert_eq!(retained.right.source_type, rounded);
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let admitted = package
             .admitted_equality_bounded(
@@ -2630,7 +2630,7 @@ pub(in crate::checked_package::v2) mod tests {
                     std::slice::from_ref(&application_row),
                     &facts,
                     &[],
-                    &Bounds::unbounded(),
+                    &crate::checked_package::v2::test_unbounded_bounds(),
                     &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
                 ));
             assert_eq!(
@@ -2687,7 +2687,7 @@ pub(in crate::checked_package::v2) mod tests {
                 std::slice::from_ref(&row),
                 &[],
                 &[],
-                &Bounds::unbounded(),
+                &crate::checked_package::v2::test_unbounded_bounds(),
                 &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             ));
         assert_eq!(
@@ -2723,7 +2723,7 @@ pub(in crate::checked_package::v2) mod tests {
                     equality_applications: &[row],
                     equality_facts: &[],
                 },
-                &Bounds::unbounded(),
+                &crate::checked_package::v2::test_unbounded_bounds(),
                 &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             )
             .expect_err("selected-fact read preserves the Text witness refusal");
@@ -2827,7 +2827,7 @@ pub(in crate::checked_package::v2) mod tests {
                 std::slice::from_ref(&application_row),
                 &facts,
                 &[],
-                &Bounds::unbounded(),
+                &crate::checked_package::v2::test_unbounded_bounds(),
                 &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             )
             .expect("joined bounded Text decision");
@@ -2853,7 +2853,7 @@ pub(in crate::checked_package::v2) mod tests {
                         equality_applications: std::slice::from_ref(&application_row),
                         equality_facts: fact_rows,
                     },
-                    &Bounds::unbounded(),
+                    &crate::checked_package::v2::test_unbounded_bounds(),
                     &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
                 )
             };
@@ -2879,7 +2879,7 @@ pub(in crate::checked_package::v2) mod tests {
                 &[application_row],
                 &facts,
                 &[],
-                &Bounds::unbounded(),
+                &crate::checked_package::v2::test_unbounded_bounds(),
                 &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             ));
         assert_eq!(
@@ -2985,7 +2985,7 @@ pub(in crate::checked_package::v2) mod tests {
                 &[application_row],
                 &facts,
                 &[],
-                &Bounds::unbounded(),
+                &crate::checked_package::v2::test_unbounded_bounds(),
                 &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             )
             .expect("typed declaration Plan decision");
@@ -3215,7 +3215,7 @@ pub(in crate::checked_package::v2) mod tests {
                 std::slice::from_ref(&application_row),
                 &facts,
                 std::slice::from_ref(&source_row),
-                &Bounds::unbounded(),
+                &crate::checked_package::v2::test_unbounded_bounds(),
                 &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             )
             .expect("joined compound quantity decision");
@@ -3236,7 +3236,7 @@ pub(in crate::checked_package::v2) mod tests {
                 std::slice::from_ref(&application_row),
                 &facts,
                 &[],
-                &Bounds::unbounded(),
+                &crate::checked_package::v2::test_unbounded_bounds(),
                 &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             ));
         assert_eq!(
@@ -3266,7 +3266,7 @@ pub(in crate::checked_package::v2) mod tests {
                 std::slice::from_ref(&application_row),
                 &reversed,
                 std::slice::from_ref(&source_row),
-                &Bounds::unbounded(),
+                &crate::checked_package::v2::test_unbounded_bounds(),
                 &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             ));
         assert_eq!(
@@ -3577,7 +3577,7 @@ pub(in crate::checked_package::v2) mod tests {
                 std::slice::from_ref(&application_row),
                 &facts,
                 std::slice::from_ref(&source_row),
-                &Bounds::unbounded(),
+                &crate::checked_package::v2::test_unbounded_bounds(),
                 &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             )
             .expect("joined declared quantity decision");
@@ -3648,7 +3648,7 @@ pub(in crate::checked_package::v2) mod tests {
                 std::slice::from_ref(&application_row),
                 &changed,
                 std::slice::from_ref(&source_row),
-                &Bounds::unbounded(),
+                &crate::checked_package::v2::test_unbounded_bounds(),
                 &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             ));
         assert_eq!(
@@ -3671,7 +3671,7 @@ pub(in crate::checked_package::v2) mod tests {
                 &[application_row],
                 &facts,
                 &[source_row],
-                &Bounds::unbounded(),
+                &crate::checked_package::v2::test_unbounded_bounds(),
                 &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             ));
         assert_eq!(
@@ -3839,7 +3839,7 @@ pub(in crate::checked_package::v2) mod tests {
                 std::slice::from_ref(&application_row),
                 &facts,
                 &[],
-                &Bounds::unbounded(),
+                &crate::checked_package::v2::test_unbounded_bounds(),
                 &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             )
             .expect("joined enum decision");
@@ -3853,7 +3853,7 @@ pub(in crate::checked_package::v2) mod tests {
                 std::slice::from_ref(&application_row),
                 &facts,
                 &[],
-                &Bounds::unbounded(),
+                &crate::checked_package::v2::test_unbounded_bounds(),
                 &StorageBudget::new(filament_exact::StorageClass::Workspace, storage),
             )
         };
@@ -3882,7 +3882,7 @@ pub(in crate::checked_package::v2) mod tests {
                 &[application_row],
                 &facts,
                 &[],
-                &Bounds::unbounded(),
+                &crate::checked_package::v2::test_unbounded_bounds(),
                 &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             )
             .expect_err("changed member case refuses at member node");
@@ -3976,7 +3976,7 @@ pub(in crate::checked_package::v2) mod tests {
                 &[row],
                 &[],
                 &[],
-                &Bounds::unbounded(),
+                &crate::checked_package::v2::test_unbounded_bounds(),
                 &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             ));
         assert_eq!(
@@ -4064,7 +4064,7 @@ pub(in crate::checked_package::v2) mod tests {
                 std::slice::from_ref(&row),
                 &[],
                 &[],
-                &Bounds::unbounded(),
+                &crate::checked_package::v2::test_unbounded_bounds(),
                 &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             )
             .expect("joined Plan decision");
@@ -4085,7 +4085,7 @@ pub(in crate::checked_package::v2) mod tests {
                 std::slice::from_ref(&row),
                 &[],
                 &[],
-                &Bounds::unbounded(),
+                &crate::checked_package::v2::test_unbounded_bounds(),
                 &StorageBudget::new(filament_exact::StorageClass::Workspace, storage),
             )
         };
@@ -4100,7 +4100,7 @@ pub(in crate::checked_package::v2) mod tests {
                 std::slice::from_ref(&row),
                 &[],
                 &[],
-                &Bounds::unbounded(),
+                &crate::checked_package::v2::test_unbounded_bounds(),
                 &StorageBudget::new(filament_exact::StorageClass::Workspace, needed - 1),
             )
             .expect_err("one less storage byte refuses");
@@ -4119,7 +4119,7 @@ pub(in crate::checked_package::v2) mod tests {
                 std::slice::from_ref(&row),
                 &[],
                 &[],
-                &Bounds::unbounded(),
+                &crate::checked_package::v2::test_unbounded_bounds(),
                 &StorageBudget::new(filament_exact::StorageClass::Workspace, 0),
             )
             .expect_err("zero storage refuses without owned diagnostic");
@@ -4138,7 +4138,7 @@ pub(in crate::checked_package::v2) mod tests {
                     &[],
                     &[],
                     &[],
-                    &Bounds::unbounded(),
+                    &crate::checked_package::v2::test_unbounded_bounds(),
                     &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
                 ))
                 .code,
@@ -4150,7 +4150,7 @@ pub(in crate::checked_package::v2) mod tests {
                 &[row.clone(), row.clone()],
                 &[],
                 &[],
-                &Bounds::unbounded(),
+                &crate::checked_package::v2::test_unbounded_bounds(),
                 &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             ));
         assert_eq!(
@@ -4169,7 +4169,7 @@ pub(in crate::checked_package::v2) mod tests {
                 &[changed_location],
                 &[],
                 &[],
-                &Bounds::unbounded(),
+                &crate::checked_package::v2::test_unbounded_bounds(),
                 &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             ));
         assert_eq!(
@@ -4184,7 +4184,7 @@ pub(in crate::checked_package::v2) mod tests {
                 &[foreign],
                 &[],
                 &[],
-                &Bounds::unbounded(),
+                &crate::checked_package::v2::test_unbounded_bounds(),
                 &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             ));
         assert_eq!(
@@ -4202,7 +4202,7 @@ pub(in crate::checked_package::v2) mod tests {
                     &[],
                     &[],
                     &[],
-                    &Bounds::unbounded(),
+                    &crate::checked_package::v2::test_unbounded_bounds(),
                     &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
                 ))
                 .code,
@@ -4215,7 +4215,7 @@ pub(in crate::checked_package::v2) mod tests {
                     &[],
                     &[],
                     &[],
-                    &Bounds::unbounded(),
+                    &crate::checked_package::v2::test_unbounded_bounds(),
                     &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
                 ))
                 .code,
@@ -4279,7 +4279,7 @@ pub(in crate::checked_package::v2) mod tests {
             package.project_selected_facts_bounded(
                 ids,
                 rows,
-                &Bounds::unbounded(),
+                &crate::checked_package::v2::test_unbounded_bounds(),
                 &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             )
         };

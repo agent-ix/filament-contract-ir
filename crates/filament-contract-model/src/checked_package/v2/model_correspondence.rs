@@ -435,7 +435,7 @@ mod tests {
 
     fn run(body: &CheckedJson, limit: u64) -> (Result<u64, ValidationFailure>, u64, Requests) {
         let mut requests = Requests {
-            bounds: Bounds::unbounded(),
+            bounds: crate::checked_package::v2::test_unbounded_bounds(),
             storage: StorageBudget::new(StorageClass::Workspace, limit),
             leases: Vec::new(),
             stop: None,
@@ -552,7 +552,7 @@ mod tests {
         .unwrap();
         let expected = filament_canonical::to_vec(&id, Limits::new(1_048_576)).unwrap();
         let mut budget = Requests {
-            bounds: Bounds::unbounded(),
+            bounds: crate::checked_package::v2::test_unbounded_bounds(),
             storage: StorageBudget::new(StorageClass::Workspace, 1_048_576),
             leases: Vec::new(),
             stop: None,

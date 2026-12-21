@@ -1474,7 +1474,7 @@ mod document_storage_tests {
             let owners = ModelOwners::default();
             let dependencies = SuppliedDependencies::default();
             // The index of the source map is built by the caller, on its own budget.
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let index_storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
             let entries = super::super::declaration_region::SourceEntries::build(
                 &source_map,
@@ -1570,7 +1570,7 @@ mod document_storage_tests {
             let rows = vec![vec![]; count];
             let owners = ModelOwners::default();
             let dependencies = SuppliedDependencies::default();
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let index_storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
             let entries = super::super::declaration_region::SourceEntries::build(
                 &source_map,

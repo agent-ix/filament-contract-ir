@@ -118,7 +118,7 @@ mod storage_tests {
             .index(4)
             .key("body");
         let run = |body: &CheckedJson, limit| {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 limit,

@@ -3610,7 +3610,7 @@ mod tests {
         assert!(joined_with_slashes(&[], ""));
         let (a, b, c) = (id("p", "a"), id("p", "b"), id("q", "a"));
         let run = |limit: u64, expected: &[&CheckedNodeId], actual: &[CheckedNodeId]| {
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let mut cx = ReadContext::bounded(&bounds, &storage);
             same_ids(expected.iter().copied(), expected.len(), actual, &mut cx)
@@ -3623,7 +3623,7 @@ mod tests {
             (&[], vec![]),
         ];
         let clone_stopped = |limit: u64| {
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let cloned = ReadContext::bounded(&bounds, &storage).clone_id(&a);
             if let Ok(copy) = &cloned {
@@ -3694,7 +3694,7 @@ mod tests {
         let second = unit("s", Some(&root.node_id), ("3", "3"));
         let wrong = unit("s", Some(&root.node_id), ("2", "1"));
         let measure = |nodes: &[CheckedSemanticNodeV2], limit: u64| {
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let bodies =
                 super::super::graph_storage::OwnedBodies::of(nodes).expect("canonical bodies");
@@ -3782,7 +3782,7 @@ mod tests {
             "units":[{"identity":"ix://acme/rpc/unit/ms","name":"ms",
                 "dimension":"ix://acme/rpc/dimension/Time","scale":"1/1000","offset":"0"}]
         });
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut cx = ReadContext::bounded(&bounds, &storage);
@@ -3897,7 +3897,7 @@ mod tests {
             .enumerate()
             .map(|(position, node)| (&node.node_id, position))
             .collect::<GraphIndex<'_>>();
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         assert!(matches!(
@@ -4191,7 +4191,7 @@ mod tests {
         let mut closed = 0;
         for (slotted, resolved) in &bodies {
             let handle = CheckedJson::from_serializable(slotted).expect("canonical");
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 u64::MAX,
@@ -4244,7 +4244,7 @@ mod tests {
         let at = || JsonPointer::root().key("body");
         let node_at = || JsonPointer::root();
         let run = |limit: u64| {
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let mut read = Vec::with_capacity(handles.len());
             let mut stopped = false;

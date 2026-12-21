@@ -1451,7 +1451,7 @@ mod tests {
             let expected_path = format!("/semantic_graph/nodes/7/body{suffix}");
             for shared_sink in [false, true] {
                 let run = |limit: u64| {
-                    let bounds = filament_exact::Bounds::unbounded();
+                    let bounds = crate::checked_package::v2::test_unbounded_bounds();
                     let storage = filament_exact::StorageBudget::new(
                         filament_exact::StorageClass::Workspace,
                         limit,
