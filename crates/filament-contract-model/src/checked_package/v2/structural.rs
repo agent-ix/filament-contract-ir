@@ -2364,7 +2364,6 @@ fn map_value_path_matches(
     let compare = |left: &CheckedNodeId, right: &CheckedNodeId, cx: &mut ReadContext| {
         left.cmp_bounded(right, &mut |event| match event {
             NodeComparisonEvent::Step => cx
-                .budget_mut()
                 .bounds()
                 .poll()
                 .map_err(ValidationFailure::Stopped),

@@ -1,6 +1,6 @@
 //! Closed node-owner wire and selected-evidence joins for FR-038-AC-153..155.
 
-use super::native_join_budget::{NativeJoinBudget, PackageReadStage};
+use super::native_join_budget::PackageReadStage;
 use super::read_charge::{self, Site};
 use super::stage_storage::{self, Path, Refusal, Site as StageSite};
 use super::CheckedJson;
@@ -129,7 +129,7 @@ fn check_one(
     requirement: OwnerRequirement,
     owner: Option<&CheckedNodeOwner>,
     position: usize,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
 ) -> Result<(), ValidationFailure> {
     let valid = match (requirement, owner) {
         (OwnerRequirement::None, None) => true,
@@ -153,9 +153,8 @@ fn check_one(
     } else {
         let at = node_path(position);
         let at = if owner.is_some() { at.key("owner") } else { at };
-        let mut cx = ReadContext::over(budget);
         Err(owner_failure(
-            &mut cx,
+            budget,
             position,
             at,
             CheckedPackageRefusalCode::MalformedWire,
@@ -176,7 +175,7 @@ fn owner_site(index: usize) -> Site {
 fn reference_target<'d>(
     term: TermNode<'d>,
     row: &[CheckedOperandEntry],
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
     site: Site,
 ) -> Result<Option<super::CheckedNodeId>, ValidationFailure> {
     match term.view() {
@@ -212,7 +211,7 @@ fn entry_candidates(
     nodes: &[CheckedSemanticNodeV2],
     bodies: &[CheckedJson],
     rows: &[Vec<CheckedOperandEntry>],
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
 ) -> Result<stage_storage::ScratchVec<super::CheckedNodeId>, ValidationFailure> {
     let mut candidates = stage_storage::ScratchVec::default();
     for (position, node) in nodes.iter().enumerate() {
@@ -230,7 +229,7 @@ fn entry_candidates(
                 if super::monitor_plan::is_entry_slot(name) {
                     let site = owner_site(position);
                     if let Some(target) = reference_target(value, &rows[position], budget, site)? {
-                        read_charge::push(budget, site, &mut candidates, target)?;
+                        read_charge::push_on(budget, site, &mut candidates, target)?;
                     }
                 }
             }
@@ -265,7 +264,7 @@ fn anonymous_function_nodes<'a>(
     bodies: &[CheckedJson],
     rows: &[Vec<CheckedOperandEntry>],
     monitor_entries: &[super::CheckedNodeId],
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
 ) -> Result<AnonymousNodes<'a>, ValidationFailure> {
     let mut targets: stage_storage::ScratchVec<super::CheckedNodeId> =
         stage_storage::ScratchVec::default();
@@ -296,13 +295,13 @@ fn anonymous_function_nodes<'a>(
                 if let Some(parameters) = aggregate(value) {
                     for parameter in parameters {
                         if let Some(target) = reference_target(parameter, row, budget, site)? {
-                            read_charge::push(budget, site, &mut targets, target)?;
+                            read_charge::push_on(budget, site, &mut targets, target)?;
                         }
                     }
                 }
             } else if matches!(name, "body" | "measure") {
                 if let Some(target) = reference_target(value, row, budget, site)? {
-                    read_charge::push(budget, site, &mut targets, target)?;
+                    read_charge::push_on(budget, site, &mut targets, target)?;
                 }
             }
         }
@@ -312,7 +311,7 @@ fn anonymous_function_nodes<'a>(
     let mut positions = stage_storage::ScratchVec::default();
     for (position, node) in nodes.iter().enumerate() {
         if targets.binary_search(&node.node_id).is_ok() {
-            read_charge::push(
+            read_charge::push_on(
                 budget,
                 owner_site(position),
                 &mut positions,
@@ -329,7 +328,7 @@ fn anonymous_body_shape(
     body: TermNode<'_>,
     row: &[CheckedOperandEntry],
     nodes: &AnonymousNodes<'_>,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
     site: Site,
 ) -> Result<bool, ValidationFailure> {
     let Some(mut members) = aggregate(body) else {
@@ -383,7 +382,7 @@ fn anonymous_body_shape(
 pub(super) fn validate_owner_schema(
     wire: &CheckedPackageWireV2,
     bodies: &[CheckedJson],
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
 ) -> Result<(), ValidationFailure> {
     let rows = wire.semantic_graph.operand_rows.as_slice();
     let monitor_entries = entry_candidates(&wire.semantic_graph.nodes, bodies, rows, budget)?;
@@ -937,7 +936,7 @@ mod anonymous_lookup_tests {
             .iter()
             .map(|node| node.body.clone())
             .collect::<Vec<_>>();
-        validate_owner_schema(wire, &bodies, &mut NativeJoinBudget::unlimited())
+        validate_owner_schema(wire, &bodies, &mut ReadContext::new(u64::MAX))
     }
 
     fn wire(nodes: Vec<Value>) -> CheckedPackageWireV2 {
@@ -1090,24 +1089,28 @@ mod anonymous_lookup_tests {
             .map(|n| n.body.clone())
             .collect::<Vec<_>>();
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let result = validate_owner_schema(&input, &bodies, &mut budget);
-            (result, budget)
+            let bounds = filament_exact::Bounds::unbounded();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
+            let result = validate_owner_schema(
+                &input,
+                &bodies,
+                &mut ReadContext::bounded(&bounds, &storage),
+            );
+            (result, storage)
         };
-        let (result, budget) = run(u64::MAX);
+        let (result, storage) = run(u64::MAX);
         result.unwrap();
-        let storage = budget.storage().clone();
-        drop(budget);
         assert_eq!(storage.live(), 0, "the lookup tables are scratch");
         let needed =
             smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
         let (result, _) = run(needed);
         result.unwrap();
-        let (result, budget) = run(needed - 1);
+        let (result, storage) = run(needed - 1);
         assert!(result.as_ref().is_err_and(is_storage_failure), "{result:?}");
-        let storage = budget.storage().clone();
-        drop(budget);
         assert_eq!(storage.live(), 0);
     }
 }

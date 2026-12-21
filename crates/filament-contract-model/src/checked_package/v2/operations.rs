@@ -1554,7 +1554,7 @@ fn work_at_path(
     at: &impl DiagnosticPath,
     amount: u64,
 ) -> Result<(), ValidationFailure> {
-    let locus = cx.budget_mut().active_locus();
+    let locus = cx.active_locus();
     let (stage, index, form) = match locus {
         Some(super::NativeJoinLocus {
             source: super::NativeJoinLocusSource::PackageRead(stage, index),

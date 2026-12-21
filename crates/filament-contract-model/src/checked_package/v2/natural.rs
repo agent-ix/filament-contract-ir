@@ -24,14 +24,13 @@ pub(super) fn work_at(
     site: Site<'_>,
     amount: u64,
 ) -> Result<(), ValidationFailure> {
-    let budget = cx.budget_mut();
-    let unlocated = budget.active_locus().is_none();
+    let unlocated = cx.active_locus().is_none();
     if unlocated {
-        budget.set_active_locus(Some(site.locus(site.form)));
+        cx.set_active_locus(Some(site.locus(site.form)));
     }
     let charged = cx.charge(amount, || site.at.build());
     if unlocated {
-        cx.budget_mut().set_active_locus(None);
+        cx.set_active_locus(None);
     }
     charged
 }

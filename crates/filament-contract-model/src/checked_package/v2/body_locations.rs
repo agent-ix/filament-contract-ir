@@ -154,7 +154,7 @@ fn storage_push<T>(
         let bytes = super::read_charge::allocation_size::<T>(capacity)?;
         stage_storage::reserve_items::<T>(cx, &data_site(row, at), capacity)?;
         // The new block's lease replaces the old block's, released with it.
-        let grown = cx.budget_mut().take_read_allocation(bytes as u64);
+        let grown = cx.take_read_allocation(bytes as u64);
         list.reserve_exact(capacity - list.len());
         *lease = Some(grown);
     }

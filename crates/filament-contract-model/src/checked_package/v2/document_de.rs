@@ -10,7 +10,7 @@
 //! Implements: FR-038 "Budget-charged strict read", stage `WireDecode`.
 
 use super::checked_json::{CheckedJson, CHECKED_JSON_TOKEN, ROOT_BODY_TOKEN};
-use super::native_join_budget::{NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource};
+use super::native_join_budget::{NativeJoinLocus, NativeJoinLocusSource};
 use super::PackageReadStage;
 use crate::checked_package::shared::CheckedNodeId;
 use crate::checked_package::shared::CheckedOperandEntry;
@@ -1328,7 +1328,7 @@ impl<'de, 'ctx> VariantAccess<'de> for ValueDe<'_, 'de, 'ctx> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::super::intake::decode_borrowed_wire;
-    use super::super::{NativeJoinBudget, ValidationFailure};
+    use super::super::ValidationFailure;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::shared::{CheckedArtifactRef, CheckedSelection};
     use ix_trace_rs::trace;
@@ -1374,7 +1374,7 @@ pub(super) mod tests {
 
     fn decode(
         document: &Arc<filament_canonical::Document>,
-        budget: &mut NativeJoinBudget,
+        budget: &mut super::ReadContext<'_>,
     ) -> Result<(), ValidationFailure> {
         decode_borrowed_wire(document, budget).map(drop)
     }
@@ -1387,14 +1387,14 @@ pub(super) mod tests {
     fn the_decode_reserves_live_storage_for_wide_vectors_and_rows() {
         let bytes = wide_package();
         let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).expect("reads"));
-        let mut roomy = NativeJoinBudget::unlimited();
+        let mut roomy = super::ReadContext::new(u64::MAX);
         assert!(decode(&document, &mut roomy).is_ok());
         let storage = roomy.storage().clone();
         drop(roomy);
         assert_eq!(storage.live(), 0);
 
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let mut budget = super::ReadContext::new(limit);
             decode(&document, &mut budget)
         };
         let needed = smallest_unstopped(|limit| run(limit).as_ref().is_err_and(is_storage_failure));
@@ -1438,7 +1438,7 @@ pub(super) mod tests {
             .expect("the package encodes");
         let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).expect("reads"));
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let mut budget = super::ReadContext::new(limit);
             let outcome = decode(&document, &mut budget);
             let storage = budget.storage().clone();
             drop(budget);
@@ -1588,7 +1588,7 @@ pub(super) mod tests {
             filament_canonical::read(source.as_bytes(), u64::MAX).expect("nested document"),
         );
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let mut budget = super::ReadContext::new(limit);
             let outcome = crate::checked_package::common::decode_closed_document::<Root>(
                 &document,
                 &mut budget,
@@ -1648,7 +1648,7 @@ pub(super) mod tests {
         ] {
             let document = Arc::new(filament_canonical::read(bytes, u64::MAX).unwrap());
             let run = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+                let mut budget = super::ReadContext::new(limit);
                 let result = decode_closed_document::<Root>(&document, &mut budget);
                 (result, budget)
             };
@@ -1891,7 +1891,7 @@ mod nested_box_storage_tests {
             package: Arc::clone(&shared),
             node: 3,
         })];
-        let mut budget = NativeJoinBudget::unlimited();
+        let mut budget = super::super::ReadContext::new(u64::MAX);
         let site = super::super::read_charge::Site::new(PackageReadStage::Graph, 0, "term");
         let document = json.document();
         let term = TermNode::from_ref(document.root())

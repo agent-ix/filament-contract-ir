@@ -7,8 +7,7 @@ use super::shared::{
     CheckedPackageRefusalCause, CheckedPackageRefusalCode, JsonPointer, RefusalFields,
 };
 use super::v2::{
-    CheckedPackageBudgetedDispatchResult, CheckedPackageV2, CheckedPackageV2BudgetedReadResult,
-    CheckedPackageV2ReadResult, LeasedVec, NativeJoinBudget,
+    CheckedPackageV2, CheckedPackageV2BudgetedReadResult, CheckedPackageV2ReadResult, LeasedVec,
 };
 use filament_exact::{Bounds, PhysicalStop, Stop, StorageBudget};
 use ix_trace_rs::implements;
@@ -56,102 +55,6 @@ pub fn read_checked_package(
             CheckedPackageDispatchResult::CatalogUnavailable(error)
         }
         CheckedPackageV2ReadResult::Stopped(stop) => CheckedPackageDispatchResult::Stopped(stop),
-    }
-}
-
-/// Reads a strict checked package and binds its selected definitions to the
-/// caller's catalog.
-///
-/// The operation catalog remains authoritative for operation-law roles. The
-/// supplied catalog admits extension selections and distinguishes profile
-/// identities from unsupported lock-only selections. If a paired operation
-/// law is itself outside its operation role, that more specific mismatch is
-/// retained at the operation-law definition. For an operation-law refusal, a
-/// catalog-only structural pass skips the lock join internally so the caller's
-/// catalog can classify the lock row; that structural package is never
-/// returned as admitted.
-pub fn read_checked_package_with_catalog(
-    bytes: &[u8],
-    limits: CheckedPackageReadLimits,
-    evidence: &CheckedPackageEvidence,
-    catalog: &DefinitionCatalog,
-) -> CheckedPackageDispatchResult {
-    let mut budget = NativeJoinBudget::for_reader(limits);
-    match read_checked_package_with_catalog_and_budget(
-        bytes,
-        limits,
-        evidence,
-        catalog,
-        &mut budget,
-    ) {
-        CheckedPackageBudgetedDispatchResult::AdmittedV2(package) => {
-            CheckedPackageDispatchResult::AdmittedV2(package)
-        }
-        CheckedPackageBudgetedDispatchResult::Refused(refusal) => {
-            CheckedPackageDispatchResult::Refused(refusal)
-        }
-        CheckedPackageBudgetedDispatchResult::Incomplete(incomplete) => {
-            CheckedPackageDispatchResult::Incomplete(incomplete)
-        }
-        CheckedPackageBudgetedDispatchResult::CatalogUnavailable(error) => {
-            CheckedPackageDispatchResult::CatalogUnavailable(error)
-        }
-        CheckedPackageBudgetedDispatchResult::Stopped(stop) => {
-            CheckedPackageDispatchResult::Stopped(stop)
-        }
-    }
-}
-
-/// Reads a strict checked package against the caller's definition catalog.
-/// The strict admission and any catalog-only structural fallback share the
-/// caller's bounds, cancellation and live storage owner.
-#[implements("FR-038-AC-495")]
-pub fn read_checked_package_with_catalog_and_budget(
-    bytes: &[u8],
-    limits: CheckedPackageReadLimits,
-    evidence: &CheckedPackageEvidence,
-    catalog: &DefinitionCatalog,
-    budget: &mut NativeJoinBudget,
-) -> CheckedPackageBudgetedDispatchResult {
-    let strict = read_checked_package_with_budget(bytes, limits, evidence, budget);
-    match strict {
-        CheckedPackageBudgetedDispatchResult::AdmittedV2(package) => {
-            match catalog_refusal(&package, catalog, budget.bounds(), budget.storage()) {
-                Ok(None) => CheckedPackageBudgetedDispatchResult::AdmittedV2(package),
-                Ok(Some(refusal)) => CheckedPackageBudgetedDispatchResult::Refused(refusal),
-                Err(stop) => CheckedPackageBudgetedDispatchResult::Stopped(stop),
-            }
-        }
-        CheckedPackageBudgetedDispatchResult::Refused(refusal)
-            if matches!(
-                refusal.cause,
-                Some(CheckedPackageRefusalCause::OperationLawUnselected)
-            ) =>
-        {
-            match CheckedPackageV2::read_catalog_bound_structural_with_budget(
-                bytes, limits, evidence, budget,
-            ) {
-                CheckedPackageV2BudgetedReadResult::Admitted(package) => {
-                    match catalog_refusal(&package, catalog, budget.bounds(), budget.storage()) {
-                        Ok(None) => CheckedPackageBudgetedDispatchResult::Refused(refusal),
-                        Ok(Some(found)) => CheckedPackageBudgetedDispatchResult::Refused(found),
-                        Err(stop) => CheckedPackageBudgetedDispatchResult::Stopped(stop),
-                    }
-                }
-                // The fallback only classifies the strict refusal. A
-                // fallback that refuses or reaches a cap leaves the strict
-                // verdict in place; only a stop ends the read without one.
-                CheckedPackageV2BudgetedReadResult::Refused(_)
-                | CheckedPackageV2BudgetedReadResult::Incomplete(_)
-                | CheckedPackageV2BudgetedReadResult::CatalogUnavailable(_) => {
-                    CheckedPackageBudgetedDispatchResult::Refused(refusal)
-                }
-                CheckedPackageV2BudgetedReadResult::Stopped(stop) => {
-                    CheckedPackageBudgetedDispatchResult::Stopped(stop)
-                }
-            }
-        }
-        other => other,
     }
 }
 
@@ -328,33 +231,6 @@ pub fn read_checked_package_with_catalog_bounded(
             }
         }
         other => other,
-    }
-}
-
-/// [`read_checked_package`] under the caller's budget: the budgeted V2 read,
-/// with each variant mapped one to one. There is no V1 branch.
-pub fn read_checked_package_with_budget(
-    bytes: &[u8],
-    limits: CheckedPackageReadLimits,
-    evidence: &CheckedPackageEvidence,
-    budget: &mut NativeJoinBudget,
-) -> CheckedPackageBudgetedDispatchResult {
-    match CheckedPackageV2::read_with_budget(bytes, limits, evidence, budget) {
-        CheckedPackageV2BudgetedReadResult::Admitted(package) => {
-            CheckedPackageBudgetedDispatchResult::AdmittedV2(package)
-        }
-        CheckedPackageV2BudgetedReadResult::Refused(refusal) => {
-            CheckedPackageBudgetedDispatchResult::Refused(refusal)
-        }
-        CheckedPackageV2BudgetedReadResult::Incomplete(incomplete) => {
-            CheckedPackageBudgetedDispatchResult::Incomplete(incomplete)
-        }
-        CheckedPackageV2BudgetedReadResult::CatalogUnavailable(error) => {
-            CheckedPackageBudgetedDispatchResult::CatalogUnavailable(error)
-        }
-        CheckedPackageV2BudgetedReadResult::Stopped(stop) => {
-            CheckedPackageBudgetedDispatchResult::Stopped(stop)
-        }
     }
 }
 

@@ -8,7 +8,6 @@ use super::model_members::{
     Budget, CollectionKind, DomainModel, FieldDecl, MemberKind, ModelFailure, ModelOwners,
     Resolved, SelectedTypeRef,
 };
-use super::native_join_budget::NativeJoinBudget;
 use super::read_charge::{self, Site};
 use super::stage_storage::ScratchVec;
 use super::stage_storage::{self, Refusal};
@@ -139,7 +138,7 @@ pub(super) fn is_base_time_dimension<Body>(
 fn aggregate<'a>(
     value: TermNode<'a>,
     at: &Path,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
     site: Site,
     failure_at: &mut Path,
 ) -> Result<ScratchVec<TermNode<'a>>, WireFailure> {
@@ -153,7 +152,7 @@ fn aggregate<'a>(
         .and_then(TermNode::items)
         .ok_or_else(|| malformed(at.key("members"), failure_at))?;
     let mut members = ScratchVec::default();
-    read_charge::reserve(budget, site, &mut members, items.len())?;
+    read_charge::reserve_on(budget, site, &mut members, items.len())?;
     members.extend(items);
     Ok(members)
 }
@@ -162,7 +161,7 @@ fn bindings<'a>(
     value: TermNode<'a>,
     names: &[&str],
     at: &Path,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
     site: Site,
     failure_at: &mut Path,
 ) -> Result<ScratchVec<(TermNode<'a>, Path)>, WireFailure> {
@@ -171,7 +170,7 @@ fn bindings<'a>(
         return Err(malformed(at.key("members"), failure_at));
     }
     let mut result = ScratchVec::default();
-    read_charge::reserve(budget, site, &mut result, names.len())?;
+    read_charge::reserve_on(budget, site, &mut result, names.len())?;
     for (index, (member, name)) in members.into_iter().zip(names).enumerate() {
         let member_at = at.key("members").index(index);
         let binding = match member.view() {
@@ -195,13 +194,13 @@ fn bindings_with_point_anchor<'a>(
     value: TermNode<'a>,
     names: &[&str],
     at: &Path,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
     site: Site,
     failure_at: &mut Path,
 ) -> Result<ScratchVec<(TermNode<'a>, Path)>, WireFailure> {
     let members = aggregate(value, at, budget, site, failure_at)?;
     let mut result = ScratchVec::default();
-    read_charge::reserve(budget, site, &mut result, names.len())?;
+    read_charge::reserve_on(budget, site, &mut result, names.len())?;
     let mut expected = 0;
     for (index, member) in members.into_iter().enumerate() {
         let member_at = at.key("members").index(index);
@@ -324,7 +323,7 @@ fn magnitude(
 fn references(
     value: TermNode<'_>,
     at: &Path,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
     site: Site,
     failure_at: &mut Path,
 ) -> Result<(), WireFailure> {
@@ -340,7 +339,7 @@ fn references(
 fn path(
     value: TermNode<'_>,
     at: &Path,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
     site: Site,
     failure_at: &mut Path,
 ) -> Result<(), WireFailure> {
@@ -414,14 +413,14 @@ pub(super) fn check_wire(
     node: &CheckedSemanticNodeV2,
     form: TimedModelForm,
     position: usize,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
 ) -> Result<(), ValidationFailure> {
     let mut failure_at = node_path(position);
     check_wire_shape(node, form, position, budget, &mut failure_at).map_err(|failure| match failure
     {
         WireFailure::Storage(failure) => failure,
         WireFailure::Malformed => stage_storage::refuse(
-            &mut ReadContext::over(budget),
+            budget,
             &failure_at.site(),
             Refusal::new(CheckedPackageRefusalCode::MalformedWire, failure_at.trail()),
         ),
@@ -436,7 +435,7 @@ pub(super) fn check_wire(
 pub(super) fn check_clock_predicate_wire(
     node: &CheckedSemanticNodeV2,
     position: usize,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
 ) -> Result<(), ValidationFailure> {
     let site = Site::new(
         super::PackageReadStage::WireChecks,
@@ -454,7 +453,7 @@ pub(super) fn check_clock_predicate_wire(
     outcome.map_err(|(at, failure)| match failure {
         WireFailure::Storage(failure) => failure,
         WireFailure::Malformed => stage_storage::refuse(
-            &mut ReadContext::over(budget),
+            budget,
             &at.site(),
             Refusal::new(CheckedPackageRefusalCode::MalformedWire, at.trail()),
         ),
@@ -465,7 +464,7 @@ pub(super) fn check_clock_predicate_wire(
 fn clock_predicate_shape(
     node: &CheckedSemanticNodeV2,
     body_at: &Path,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
     site: Site,
 ) -> Result<(), WireFailure> {
     // The caller reports one locus for every body defect.
@@ -512,7 +511,7 @@ fn check_wire_shape(
     node: &CheckedSemanticNodeV2,
     form: TimedModelForm,
     position: usize,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
     failure_at: &mut Path,
 ) -> Result<(), WireFailure> {
     let site = Site::new(super::PackageReadStage::WireChecks, position, "timed_model");

@@ -8,7 +8,7 @@
 
 mod abstraction;
 mod budgeted_read;
-pub use budgeted_read::{CheckedPackageBudgetedDispatchResult, CheckedPackageV2BudgetedReadResult};
+pub use budgeted_read::CheckedPackageV2BudgetedReadResult;
 mod callable;
 mod induction;
 pub use induction::CheckedInduction;
@@ -1827,7 +1827,7 @@ impl CheckedPackageV2 {
     /// read's budget first.
     fn retain_admission(
         mut self,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ReadContext<'_>,
     ) -> Result<Self, ValidationFailure> {
         let site = read_charge::Site::new(PackageReadStage::Retained, 0, "admission_binding");
         let buffers = AdmissionBuffers {
@@ -1926,7 +1926,7 @@ pub(super) struct ReadContext<'b> {
 }
 
 enum ContextSource<'b> {
-    Own(Box<NativeJoinBudget>),
+    #[cfg(test)]
     Budget(&'b mut NativeJoinBudget),
     Bounded {
         work_limit: u64,
@@ -1939,17 +1939,17 @@ enum ContextSource<'b> {
 }
 
 impl ContextSource<'_> {
+    #[cfg(test)]
     fn budget(&self) -> &NativeJoinBudget {
         match self {
-            Self::Own(budget) => budget,
             Self::Budget(budget) => budget,
             Self::Bounded { .. } => panic!("bounded read contexts have no NativeJoinBudget"),
         }
     }
 
+    #[cfg(test)]
     fn budget_mut(&mut self) -> &mut NativeJoinBudget {
         match self {
-            Self::Own(budget) => budget,
             Self::Budget(budget) => budget,
             Self::Bounded { .. } => panic!("bounded read contexts have no NativeJoinBudget"),
         }
@@ -1959,7 +1959,7 @@ impl ContextSource<'_> {
 impl read_charge::ReadStorage for ReadContext<'_> {
     fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
         match &self.source {
-            ContextSource::Own(budget) => budget.known_name(text),
+            #[cfg(test)]
             ContextSource::Budget(budget) => budget.known_name(text),
             ContextSource::Bounded { names, .. } => {
                 names.as_ref().and_then(|names| names.find(text))
@@ -1968,12 +1968,16 @@ impl read_charge::ReadStorage for ReadContext<'_> {
     }
 
     fn reserve(&mut self, bytes: u128, site: read_charge::Site) -> Result<(), read_charge::Denied> {
-        let _ = site;
         let bytes = u64::try_from(bytes).map_err(|_| read_charge::Denied)?;
         match &mut self.source {
-            ContextSource::Own(budget) => budget.reserve(bytes as u128, site),
+            #[cfg(test)]
             ContextSource::Budget(budget) => budget.reserve(bytes as u128, site),
             ContextSource::Bounded { allocations, stop, .. } => {
+                self.active_locus = Some(site.locus());
+                if let Err(reason) = self.execution.bounds.poll() {
+                    *stop = Some(reason);
+                    return Err(read_charge::Denied);
+                }
                 match self.execution.storage.reserve(bytes) {
                     Ok(lease) => {
                         match allocations {
@@ -1995,7 +1999,7 @@ impl read_charge::ReadStorage for ReadContext<'_> {
 
     fn release(&mut self, bytes: u64) {
         match &mut self.source {
-            ContextSource::Own(budget) => budget.release_read_allocation(bytes),
+            #[cfg(test)]
             ContextSource::Budget(budget) => budget.release_read_allocation(bytes),
             ContextSource::Bounded { allocations, .. } => {
                 if let Some(lease) = allocations.as_mut() {
@@ -2011,7 +2015,7 @@ impl read_charge::ReadStorage for ReadContext<'_> {
 
     fn held(&self) -> u64 {
         match &self.source {
-            ContextSource::Own(budget) => budget.read_allocation_mark(),
+            #[cfg(test)]
             ContextSource::Budget(budget) => budget.read_allocation_mark(),
             ContextSource::Bounded { allocations, .. } =>
                 allocations.as_ref().map_or(0, filament_exact::StorageLease::bytes),
@@ -2020,7 +2024,7 @@ impl read_charge::ReadStorage for ReadContext<'_> {
 
     fn take(&mut self, bytes: u64) -> Option<filament_exact::StorageLease> {
         match &mut self.source {
-            ContextSource::Own(budget) => Some(budget.take_read_allocation(bytes)),
+            #[cfg(test)]
             ContextSource::Budget(budget) => Some(budget.take_read_allocation(bytes)),
             ContextSource::Bounded { allocations, .. } => {
                 if bytes == 0 {
@@ -2029,6 +2033,10 @@ impl read_charge::ReadStorage for ReadContext<'_> {
                 allocations.as_mut().and_then(|lease| lease.split(bytes))
             }
         }
+    }
+
+    fn retain(&mut self, lease: filament_exact::StorageLease) {
+        self.keep_read_allocation(lease);
     }
 
     #[implements("FR-038-AC-508", "FR-358-AC-11")]
@@ -2046,12 +2054,17 @@ impl read_charge::ReadStorage for ReadContext<'_> {
             });
             return self.charge(work, at);
         }
-        let budget = self.source.budget_mut();
-        let previous = budget.active_locus();
-        budget.set_active_locus(Some(site.locus()));
-        let charged = self.charge(work, at);
-        self.source.budget_mut().set_active_locus(previous);
-        charged
+        #[cfg(test)]
+        {
+            let budget = self.source.budget_mut();
+            let previous = budget.active_locus();
+            budget.set_active_locus(Some(site.locus()));
+            let charged = self.charge(work, at);
+            self.source.budget_mut().set_active_locus(previous);
+            charged
+        }
+        #[cfg(not(test))]
+        unreachable!("direct read contexts are always bounded")
     }
 
     fn denial(&self) -> ValidationFailure {
@@ -2073,7 +2086,7 @@ impl read_charge::ReadStorage for ReadContext<'_> {
                 },
                 ValidationFailure::Stopped,
             ),
-            ContextSource::Own(budget) => budgeted_read::denial(budget),
+            #[cfg(test)]
             ContextSource::Budget(budget) => budgeted_read::denial(budget),
         }
     }
@@ -2127,6 +2140,7 @@ impl<'b> ReadContext<'b> {
     }
 
     /// The context whose bounds, visits and live storage this read context uses.
+    #[cfg(test)]
     pub(super) fn budget_mut(&mut self) -> &mut NativeJoinBudget {
         self.source.budget_mut()
     }
@@ -2141,7 +2155,7 @@ impl<'b> ReadContext<'b> {
 
     pub(super) fn set_names(&mut self, names: name_table::NameTable) {
         match &mut self.source {
-            ContextSource::Own(budget) => budget.set_names(names),
+            #[cfg(test)]
             ContextSource::Budget(budget) => budget.set_names(names),
             ContextSource::Bounded { names: current, .. } => *current = Some(names),
         }
@@ -2150,7 +2164,7 @@ impl<'b> ReadContext<'b> {
     pub(super) fn set_active_locus(&mut self, locus: Option<NativeJoinLocus>) {
         self.active_locus = locus;
         match &mut self.source {
-            ContextSource::Own(budget) => budget.set_active_locus(locus),
+            #[cfg(test)]
             ContextSource::Budget(budget) => budget.set_active_locus(locus),
             ContextSource::Bounded { .. } => {}
         }
@@ -2158,7 +2172,7 @@ impl<'b> ReadContext<'b> {
 
     pub(super) fn active_locus(&self) -> Option<NativeJoinLocus> {
         match &self.source {
-            ContextSource::Own(budget) => budget.active_locus(),
+            #[cfg(test)]
             ContextSource::Budget(budget) => budget.active_locus(),
             ContextSource::Bounded { .. } => self.active_locus,
         }
@@ -2195,9 +2209,13 @@ impl<'b> ReadContext<'b> {
             return false;
         };
         match &mut self.source {
-            ContextSource::Own(budget) => budget.reserve_read(u128::from(bytes)),
+            #[cfg(test)]
             ContextSource::Budget(budget) => budget.reserve_read(u128::from(bytes)),
             ContextSource::Bounded { allocations, stop, .. } => {
+                if let Err(reason) = self.execution.bounds.poll() {
+                    *stop = Some(reason);
+                    return false;
+                }
                 match self.execution.storage.reserve(bytes) {
                     Ok(lease) => {
                         match allocations {
@@ -2219,7 +2237,7 @@ impl<'b> ReadContext<'b> {
 
     pub(super) fn read_stop(&self) -> Option<filament_exact::Stop> {
         match &self.source {
-            ContextSource::Own(budget) => budget.read_stop().cloned(),
+            #[cfg(test)]
             ContextSource::Budget(budget) => budget.read_stop().cloned(),
             ContextSource::Bounded { stop, .. } => stop.clone(),
         }
@@ -2227,7 +2245,7 @@ impl<'b> ReadContext<'b> {
 
     pub(super) fn record_stop(&mut self, stop: &filament_exact::Stop) {
         match &mut self.source {
-            ContextSource::Own(budget) => budget.record_stop(stop),
+            #[cfg(test)]
             ContextSource::Budget(budget) => budget.record_stop(stop),
             ContextSource::Bounded { stop: recorded, .. } => *recorded = Some(stop.clone()),
         }
@@ -2235,7 +2253,7 @@ impl<'b> ReadContext<'b> {
 
     pub(super) fn take_read_allocation(&mut self, bytes: u64) -> filament_exact::StorageLease {
         match &mut self.source {
-            ContextSource::Own(budget) => budget.take_read_allocation(bytes),
+            #[cfg(test)]
             ContextSource::Budget(budget) => budget.take_read_allocation(bytes),
             ContextSource::Bounded { allocations, .. } => allocations
                 .iter()
@@ -2247,7 +2265,7 @@ impl<'b> ReadContext<'b> {
 
     pub(super) fn keep_read_allocation(&mut self, lease: filament_exact::StorageLease) {
         match &mut self.source {
-            ContextSource::Own(budget) => budget.keep_read_allocation(lease),
+            #[cfg(test)]
             ContextSource::Budget(budget) => budget.keep_read_allocation(lease),
             ContextSource::Bounded { allocations, .. } => match allocations {
                 Some(allocations) => allocations
@@ -2258,9 +2276,9 @@ impl<'b> ReadContext<'b> {
         }
     }
 
-    fn read_allocation_mark(&self) -> u64 {
+    pub(super) fn read_allocation_mark(&self) -> u64 {
         match &self.source {
-            ContextSource::Own(budget) => budget.read_allocation_mark(),
+            #[cfg(test)]
             ContextSource::Budget(budget) => budget.read_allocation_mark(),
             ContextSource::Bounded { allocations, .. } =>
                 allocations.as_ref().map_or(0, filament_exact::StorageLease::bytes),
@@ -2269,7 +2287,7 @@ impl<'b> ReadContext<'b> {
 
     pub(super) fn take_read_storage(&mut self) -> Option<filament_exact::StorageLease> {
         match &mut self.source {
-            ContextSource::Own(budget) => budget.take_read_storage(),
+            #[cfg(test)]
             ContextSource::Budget(budget) => budget.take_read_storage(),
             ContextSource::Bounded {
                 allocations, names, ..
@@ -2288,7 +2306,21 @@ impl<'b> ReadContext<'b> {
         }
     }
 
-    fn release_read_scratch(&mut self, mark: u64) {
+    fn retain_vector<T>(
+        &mut self,
+        site: read_charge::Site,
+        items: impl Into<stage_storage::ScratchVec<T>>,
+    ) -> Result<filament_exact::StorageBox<native_join_storage::Leased<Vec<T>>>, ValidationFailure> {
+        let items = read_charge::keep_on(self, items.into());
+        let bytes = read_charge::allocation_size::<T>(items.capacity())?;
+        let lease = self.take_read_allocation(bytes as u64);
+        let payload = native_join_storage::Leased::new((items, lease));
+        self.set_active_locus(Some(site.locus()));
+        filament_exact::StorageBox::admitted(payload, self.bounds(), self.storage())
+            .map_err(ValidationFailure::Stopped)
+    }
+
+    pub(super) fn release_read_scratch(&mut self, mark: u64) {
         let current = self.read_allocation_mark();
         self.release(current.saturating_sub(mark));
     }
@@ -2306,6 +2338,7 @@ impl<'b> ReadContext<'b> {
     }
 
     /// A read context over the caller's context.
+    #[cfg(test)]
     pub(super) fn over(budget: &'b mut NativeJoinBudget) -> Self {
         let execution = budget.execution().clone();
         Self {
@@ -2321,6 +2354,7 @@ impl<'b> ReadContext<'b> {
     pub(super) fn consumed(&self) -> u64 {
         match &self.source {
             ContextSource::Bounded { consumed, .. } => *consumed,
+            #[cfg(test)]
             _ => self.source.budget().visits(),
         }
     }
@@ -2331,6 +2365,7 @@ impl<'b> ReadContext<'b> {
             ContextSource::Bounded {
                 consumed, attempted, ..
             } => consumed.saturating_add(*attempted),
+            #[cfg(test)]
             _ => {
                 let budget = self.source.budget();
                 let denied = budget.visit_denial().map_or(0, |denial| denial.visits);
@@ -2346,6 +2381,7 @@ impl<'b> ReadContext<'b> {
             ContextSource::Bounded {
                 work_limit, consumed, ..
             } => work_limit.saturating_sub(*consumed),
+            #[cfg(test)]
             _ => {
                 let budget = self.source.budget();
                 budget.visit_limit().saturating_sub(budget.visits())
@@ -2389,14 +2425,18 @@ impl<'b> ReadContext<'b> {
             *consumed = next;
             return Ok(());
         }
-        let budget = self.source.budget_mut();
-        if budget.visit(u128::from(work)) {
-            Ok(())
-        } else {
-            #[cfg(test)]
-            work_probe::charge_denied();
-            Err(read_charge::visit_denial(budget, at()))
+        #[cfg(test)]
+        {
+            let budget = self.source.budget_mut();
+            if budget.visit(u128::from(work)) {
+                Ok(())
+            } else {
+                work_probe::charge_denied();
+                Err(read_charge::visit_denial(budget, at()))
+            }
         }
+        #[cfg(not(test))]
+        unreachable!("direct read contexts are always bounded")
     }
 }
 
@@ -2619,7 +2659,7 @@ impl CheckedPackageV2 {
         document: filament_canonical::Document,
         limits: CheckedPackageReadLimits,
         evidence: &CheckedPackageEvidence,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ReadContext<'_>,
         opaque_law_definitions: bool,
         allow_unselected_law_definitions: bool,
     ) -> Result<Box<Self>, ValidationFailure> {
@@ -2642,7 +2682,7 @@ impl CheckedPackageV2 {
         document: filament_canonical::Document,
         limits: CheckedPackageReadLimits,
         evidence: &CheckedPackageEvidence,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ReadContext<'_>,
         opaque_law_definitions: bool,
         allow_unselected_law_definitions: bool,
     ) -> Result<Box<Self>, ValidationFailure> {
@@ -2653,9 +2693,8 @@ impl CheckedPackageV2 {
             Some(version)
                 if PackageWireTag::from_wire(version) == Some(PackageWireTag::ContractVersion) => {}
             Some(version) => {
-                let mut cx = ReadContext::over(budget);
                 let mut failure = stage_storage::refuse(
-                    &mut cx,
+                    budget,
                     &stage_storage::Site::new(
                         PackageReadStage::WireDecode,
                         0,
@@ -2682,9 +2721,8 @@ impl CheckedPackageV2 {
                 } else {
                     stage_storage::Path::root()
                 };
-                let mut cx = ReadContext::over(budget);
                 return Err(stage_storage::refuse(
-                    &mut cx,
+                    budget,
                     &stage_storage::Site::new(PackageReadStage::WireDecode, 0, "wire", path),
                     stage_storage::Refusal::new(CheckedPackageRefusalCode::MalformedWire, path),
                 ));
@@ -2692,9 +2730,8 @@ impl CheckedPackageV2 {
         }
         if package.get("name").is_none() {
             let path = stage_storage::Path::root();
-            let mut cx = ReadContext::over(budget);
             return Err(stage_storage::refuse(
-                &mut cx,
+                budget,
                 &stage_storage::Site::new(PackageReadStage::WireDecode, 0, "wire", path),
                 stage_storage::Refusal::new(CheckedPackageRefusalCode::MalformedWire, path),
             ));
@@ -2714,9 +2751,8 @@ impl CheckedPackageV2 {
                     .key("semantic_graph")
                     .key("nodes")
                     .index(index);
-                let mut cx = ReadContext::over(budget);
                 return Err(stage_storage::incomplete(
-                    &mut cx,
+                    budget,
                     &stage_storage::Site::new(
                         PackageReadStage::WireDecode,
                         index,
@@ -2730,7 +2766,7 @@ impl CheckedPackageV2 {
                 ));
             }
         }
-        let names = name_table::NameTable::build(
+        let names = name_table::NameTable::build_bounded(
             &document,
             budget,
             read_charge::Site::new(PackageReadStage::WireDecode, 0, "name_table"),
@@ -2779,7 +2815,7 @@ impl CheckedPackageV2 {
         let site = |form| read_charge::Site::new(PackageReadStage::Retained, 0, form);
         let selections = &wire.lock.dependency_selections;
         let mut direct_dependencies: stage_storage::ScratchVec<Arc<CheckedPackageV2>> =
-            read_charge::with_capacity(budget, site("direct_dependencies"), selections.len())?;
+            read_charge::with_capacity_on(budget, site("direct_dependencies"), selections.len())?;
         for (index, selection) in selections.iter().enumerate() {
             direct_dependencies.push(
                 evidence
@@ -2793,7 +2829,7 @@ impl CheckedPackageV2 {
                     })?,
             );
         }
-        let direct_dependencies = read_charge::keep(budget, direct_dependencies);
+        let direct_dependencies = read_charge::keep_on(budget, direct_dependencies);
         let closure_index = ClosureIndex::from_direct(&direct_dependencies, budget)?;
         let CheckedPackageEnvelope {
             contract_version,
@@ -2824,7 +2860,7 @@ impl CheckedPackageV2 {
             ));
         }
         let mut nodes: stage_storage::ScratchVec<CheckedSemanticNodeV2> =
-            read_charge::with_capacity(budget, site("semantic_graph"), terms.len())?;
+            read_charge::with_capacity_on(budget, site("semantic_graph"), terms.len())?;
         // The raw node table is consumed here: its block is freed once its
         // nodes move into the typed table, and its storage is released.
         let raw_table_bytes = filament_exact::length_amount(
@@ -2851,7 +2887,7 @@ impl CheckedPackageV2 {
         budget.release_read_allocation(term_table_bytes);
         let semantic_graph = CheckedSemanticGraphV2 {
             graph_version: semantic_graph.graph_version,
-            nodes: read_charge::keep(budget, nodes),
+            nodes: read_charge::keep_on(budget, nodes),
             operand_rows: semantic_graph.operand_rows,
         };
         let wire = CheckedPackageEnvelope {
@@ -2898,8 +2934,17 @@ impl CheckedPackageV2 {
         if let Some(bytes) = document_bytes {
             budget.release_read_allocation(bytes);
         }
-        let node_index = retained_index::node_index(&wire, budget)?;
-        let source_index = super::selected_population::source_index(&wire.source_map, budget)?;
+        let (node_index, node_index_lease) =
+            retained_index::node_index_bounded(&wire, budget.bounds(), budget.storage())?;
+        budget.keep_read_allocation(node_index_lease);
+        let (source_index, source_index_lease) =
+            super::selected_population::source_index_bounded(
+                &wire.source_map,
+                budget.bounds(),
+                budget.storage(),
+            )
+            .map_err(ValidationFailure::Stopped)?;
+        budget.keep_read_allocation(source_index_lease);
         let terminal_rows = claim_terminal::retain_rows(
             &wire.semantic_graph.nodes,
             &kinds,
@@ -2926,25 +2971,23 @@ impl CheckedPackageV2 {
                 .filter_map(|(position, kind)| is_timed_root(kind).then_some(position)),
         );
         let package = site("package");
-        let wire = read_charge::new_arc(budget, package, wire)?;
-        let kinds = read_charge::new_arc(budget, package, kinds)?;
-        let models = read_charge::new_arc(budget, package, models)?;
-        let node_index = read_charge::new_arc(budget, package, node_index)?;
-        let source_index = read_charge::new_arc(budget, package, source_index)?;
-        let selected_documents = read_charge::new_arc(budget, package, selected_documents)?;
-        let slot_view = read_charge::new_arc(budget, package, std::sync::OnceLock::new())?;
-        let schedulability_claim_index =
-            read_charge::retain_vec(budget, package, schedulability_claim_index)?;
-        let monitor_plan_index = read_charge::retain_vec(budget, package, monitor_plan_index)?;
-        let timed_model_roots = read_charge::retain_vec(budget, package, timed_model_roots)?;
-        let structural_keys = read_charge::retain_vec(budget, package, structural_keys)?;
-        let lowering_facts = read_charge::retain_vec(budget, package, lowering_facts)?;
-        let protocol_requirement_joins =
-            read_charge::retain_vec(budget, package, protocol_requirement_joins)?;
+        let wire = read_charge::new_arc_on(budget, package, wire)?;
+        let kinds = read_charge::new_arc_on(budget, package, kinds)?;
+        let models = read_charge::new_arc_on(budget, package, models)?;
+        let node_index = read_charge::new_arc_on(budget, package, node_index)?;
+        let source_index = read_charge::new_arc_on(budget, package, source_index)?;
+        let selected_documents = read_charge::new_arc_on(budget, package, selected_documents)?;
+        let slot_view = read_charge::new_arc_on(budget, package, std::sync::OnceLock::new())?;
+        let schedulability_claim_index = budget.retain_vector(package, schedulability_claim_index)?;
+        let monitor_plan_index = budget.retain_vector(package, monitor_plan_index)?;
+        let timed_model_roots = budget.retain_vector(package, timed_model_roots)?;
+        let structural_keys = budget.retain_vector(package, structural_keys)?;
+        let lowering_facts = budget.retain_vector(package, lowering_facts)?;
+        let protocol_requirement_joins = budget.retain_vector(package, protocol_requirement_joins)?;
         let use_location_roots = if use_locations.roots.is_empty() {
             None
         } else {
-            Some(read_charge::new_arc(budget, package, use_locations)?)
+            Some(read_charge::new_arc_on(budget, package, use_locations)?)
         };
         let package = Self {
             admission_binding: None,
@@ -3443,7 +3486,7 @@ struct ValidationArgs<'a> {
     document: &'a filament_canonical::Document,
     limits: CheckedPackageReadLimits,
     evidence: &'a CheckedPackageEvidence,
-    budget: &'a mut NativeJoinBudget,
+    budget: &'a mut ReadContext<'_>,
     opaque_law_definitions: bool,
     allow_unselected_law_definitions: bool,
 }
@@ -3464,14 +3507,14 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         opaque_law_definitions,
         allow_unselected_law_definitions,
     } = args;
-    check_package_header(wire, &mut ReadContext::over(budget))?;
-    temporal_intervals::check_shape(wire, &mut ReadContext::over(budget))?;
-    type_invariants::check_shape(wire, &mut ReadContext::over(budget))?;
+    check_package_header(wire, budget)?;
+    temporal_intervals::check_shape(wire, budget)?;
+    type_invariants::check_shape(wire, budget)?;
     // The body grammar is strict wire validation: a body outside it refuses
     // here, before any identity is recomputed (FR-038-AC-116).
     let flat_kinds = flat_wire::check(wire, bodies, budget)?;
     if let Some(data) = wire.checked_term_data.as_ref() {
-        clause_populations::shape(data, &mut ReadContext::over(budget))?;
+        clause_populations::shape(data, budget)?;
         let bounds = budget.bounds().clone();
         let storage = budget.storage().clone();
         use_locations::shape(
@@ -3488,16 +3531,15 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             .saturating_mul(std::mem::size_of::<CheckedNodeKind>()),
     );
     drop(flat_kinds);
-    budget.release_read_allocation(flat_bytes);
+    read_charge::ReadStorage::release(budget, flat_bytes);
     let bounds = budget.bounds().clone();
     let storage = budget.storage().clone();
-    let mut cx = ReadContext::over(budget);
-    cx.attach_bodies(bodies, &wire.semantic_graph.operand_rows);
+    budget.attach_bodies(bodies, &wire.semantic_graph.operand_rows);
     let LockAdmission {
         models,
         documents,
         dependencies,
-    } = validate_lock(wire, evidence, &mut cx, limits.bytes)?;
+    } = validate_lock(wire, evidence, budget, limits.bytes)?;
     let ValidatedGraph {
         imported_sources,
         index: graph_index,
@@ -3514,7 +3556,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         wire,
         bodies,
         limits,
-        &mut cx,
+        budget,
         &models,
         &dependencies,
         evidence,
@@ -3532,11 +3574,11 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             &wire.source_map,
             &wire.lock.sources,
             limits,
-            &mut cx,
+            budget,
         )?,
     };
-    cx.with_validation_scratch(|cx| identity::validate_equivalence_occurrences(wire, &kinds, cx))?;
-    cx.with_validation_scratch(|cx| {
+    budget.with_validation_scratch(|cx| identity::validate_equivalence_occurrences(wire, &kinds, cx))?;
+    budget.with_validation_scratch(|cx| {
         state::validate_imported_sources(
             &wire.semantic_graph.nodes,
             &wire.source_map,
@@ -3549,15 +3591,15 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             cx,
         )
     })?;
-    cx.with_validation_scratch(|cx| extension::validate_source_regions(wire, &kinds, cx))?;
-    cx.with_validation_scratch(|cx| {
+    budget.with_validation_scratch(|cx| extension::validate_source_regions(wire, &kinds, cx))?;
+    budget.with_validation_scratch(|cx| {
         temporal_intervals::validate_maps(wire, &kinds, &terms, &graph_index, cx)
     })?;
-    cx.with_validation_scratch(|cx| validate_capabilities(wire, evidence, cx))?;
+    budget.with_validation_scratch(|cx| validate_capabilities(wire, evidence, cx))?;
 
-    cx.with_validation_scratch(|cx| validate_diagnostics(wire, limits, cx))?;
-    let models = RetainedModels::build(declarations, models, &mut Budget::node(&mut cx, 0))?;
-    cx.with_validation_scratch(|cx| {
+    budget.with_validation_scratch(|cx| validate_diagnostics(wire, limits, cx))?;
+    let models = RetainedModels::build(declarations, models, &mut Budget::node(budget, 0))?;
+    budget.with_validation_scratch(|cx| {
         operation_effects::validate(
             wire.operation_effects.as_deref(),
             wire,
@@ -3570,7 +3612,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
     // Runs before `checked_term_data` validation (FR-322 check order).
     // Candidates whose receiver is outside the table's family are skipped here
     // and refused by dispatch validation.
-    cx.with_validation_scratch(|cx| {
+    budget.with_validation_scratch(|cx| {
         operation_bodies::validate(
             wire.operation_bodies.as_deref(),
             wire,
@@ -3580,10 +3622,10 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             cx,
         )
     })?;
-    cx.with_validation_scratch(|cx| {
+    budget.with_validation_scratch(|cx| {
         probabilistic_join::validate(wire, &kinds, &terms, &models, &structural_keys, cx)
     })?;
-    cx.with_validation_scratch(|cx| {
+    budget.with_validation_scratch(|cx| {
         requirement_records::validate(
             wire.requirement_items.as_deref(),
             wire.path_condition_frames.as_deref(),
@@ -3598,7 +3640,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             cx,
         )
     })?;
-    cx.with_validation_scratch(|cx| {
+    budget.with_validation_scratch(|cx| {
         clause_populations::validate(
             wire,
             &kinds,
@@ -3625,13 +3667,13 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             use_indexes,
             &own_claim_rows,
             &imported_sources,
-            &mut cx,
+            budget,
             &bounds,
             &storage,
         )?
     } else {
-        cx.with_validation_scratch(|cx| require_probabilistic_sidecar(&kinds, cx))?;
-        cx.with_validation_scratch(|cx| body_locations::validate(wire, &kinds, &terms, &[], cx))?;
+        budget.with_validation_scratch(|cx| require_probabilistic_sidecar(&kinds, cx))?;
+        budget.with_validation_scratch(|cx| body_locations::validate(wire, &kinds, &terms, &[], cx))?;
         use_locations::validate(
             use_locations::ValidationInput {
                 wire,
@@ -3647,7 +3689,7 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             &storage,
         )?
     };
-    cx.with_validation_scratch(|cx| {
+    budget.with_validation_scratch(|cx| {
         type_invariants::validate(
             wire,
             &graph_index,
@@ -3666,13 +3708,13 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
         &graph_index,
         &structural_keys,
         &source_map_index,
-        &mut cx,
+        budget,
     )?;
     drop(source_map_index);
     drop(graph_index);
     drop(own_claim_rows);
-    state::release_imported_sources(imported_sources, &mut cx);
-    cx.with_validation_scratch(|cx| models.charge_selected_owner_visits(cx))?;
+    state::release_imported_sources(imported_sources, budget);
+    budget.with_validation_scratch(|cx| models.charge_selected_owner_visits(cx))?;
     Ok(ValidatedPackage {
         kinds,
         schedulability_claim_index,
@@ -3903,12 +3945,12 @@ fn validate_node_id(
     id: &CheckedNodeId,
     at: impl FnOnce() -> JsonPointer,
     position: usize,
-    cx: &mut ReadContext,
+    cx: &mut ReadContext<'_>,
 ) -> Result<(), ValidationFailure> {
     validate_node_id_charged(
         id,
         at,
-        cx.budget_mut(),
+        cx,
         read_charge::Site::new(PackageReadStage::Graph, position, "node_id"),
     )
 }
@@ -3916,9 +3958,9 @@ fn validate_node_id(
 /// Whether a structural node identity and all nested operand identities are
 /// within the wire bounds. The worklist of nested operands is the only
 /// allocation, charged at `site`; a plain identity allocates nothing.
-fn node_id_is_valid(
+fn node_id_is_valid<S: read_charge::ReadStorage + ?Sized>(
     id: &CheckedNodeId,
-    budget: &mut NativeJoinBudget,
+    budget: &mut S,
     site: read_charge::Site,
 ) -> Result<bool, ValidationFailure> {
     const MAX_ORDINAL: u64 = 9_007_199_254_740_991;
@@ -3934,7 +3976,7 @@ fn node_id_is_valid(
         }
         for segment in &candidate.path {
             if let CheckedNodePathSegment::Node(child) = segment {
-                read_charge::push(budget, site, &mut pending, child.as_ref())?;
+                read_charge::push_on(budget, site, &mut pending, child.as_ref())?;
             }
         }
         match pending.pop() {
@@ -3946,17 +3988,17 @@ fn node_id_is_valid(
 
 /// Checks a structural node identity and all nested operand identities. The
 /// pointer of a refusal is built only for a defective identity.
-fn validate_node_id_charged(
+fn validate_node_id_charged<S: read_charge::ReadStorage + ?Sized>(
     id: &CheckedNodeId,
     at: impl FnOnce() -> JsonPointer,
-    budget: &mut NativeJoinBudget,
+    budget: &mut S,
     site: read_charge::Site,
 ) -> Result<(), ValidationFailure> {
     if node_id_is_valid(id, budget, site)? {
         return Ok(());
     }
     const MAX_ORDINAL: u64 = 9_007_199_254_740_991;
-    let mut pending = read_charge::with_capacity(budget, site, 1)?;
+    let mut pending = read_charge::with_capacity_on(budget, site, 1)?;
     pending.push((id, at()));
     while let Some((candidate, pointer)) = pending.pop() {
         if !is_nonempty(&candidate.package) {
@@ -3979,7 +4021,7 @@ fn validate_node_id_charged(
         }
         for (index, segment) in candidate.path.iter().enumerate().rev() {
             if let CheckedNodePathSegment::Node(child) = segment {
-                read_charge::push(
+                read_charge::push_on(
                     budget,
                     site,
                     &mut pending,

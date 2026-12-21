@@ -1698,10 +1698,11 @@ fn selected_variant_member_type(
     match case.payload.as_ref() {
         Some(payload) => {
             let mut budget = Budget::new(cx, owner.package.root, owner.package.bytes);
-            let member_type = owner
+            let reader = budget.reader_budget("member_type");
+            owner
                 .package
-                .element_type_runtime(payload, budget.reader_budget("member_type"));
-            member_type.map_err(|_| budget.reader_denial())
+                .element_type_runtime_bounded(payload, reader.bounds(), reader.storage())
+                .map_err(ValidationFailure::Stopped)
         }
         None => {
             let mut budget = Budget::new(cx, owner.package.root, owner.package.bytes);
@@ -1739,10 +1740,11 @@ fn selected_tuple_member_type(
         return Ok(None);
     };
     let mut budget = Budget::new(cx, owner.package.root, owner.package.bytes);
-    let member_type = owner
+    let reader = budget.reader_budget("member_type");
+    owner
         .package
-        .element_type_runtime(type_ref, budget.reader_budget("member_type"));
-    member_type.map_err(|_| budget.reader_denial())
+        .element_type_runtime_bounded(type_ref, reader.bounds(), reader.storage())
+        .map_err(ValidationFailure::Stopped)
 }
 
 /// An object entry: a repeated field name, a name the object type does not

@@ -7,7 +7,7 @@
 //! stage is charged to the read's budget before it is made
 //! (FR-038 "Budget-charged strict read", stage `NodeIndex`).
 
-use super::native_join_budget::{NativeJoinBudget, PackageReadStage};
+use super::native_join_budget::PackageReadStage;
 use super::read_charge::{self, Site};
 use super::stage_storage::ScratchVec;
 use super::CheckedNodeId;
@@ -134,10 +134,10 @@ fn step_bytes(step: Step<'_>) -> usize {
 /// Pay for the complete diagnostic before requesting its pointer, location
 /// vector or boxed record. The graph holder comes from the document path,
 /// including the row holder of `semantic_graph.operand_rows`.
-fn malformed_at(
+fn malformed_at<S: super::read_charge::ReadStorage + ?Sized>(
     document: &Document,
     target: NodeRef<'_>,
-    budget: &mut NativeJoinBudget,
+    budget: &mut S,
 ) -> ValidationFailure {
     use super::read_charge::ReadStorage;
     let mut length = 0usize;
@@ -158,10 +158,8 @@ fn malformed_at(
     let bytes = (std::mem::size_of::<CheckedPackageRefusal>() as u128)
         .saturating_add(std::mem::size_of::<CheckedPackageRefusalLocation>() as u128)
         .saturating_add(length as u128);
-    if super::read_charge::ReadStorage::reserve(budget, bytes, site(index).form("diagnostic"))
-        .is_err()
-    {
-        return budget.denial();
+    if super::read_charge::ReadStorage::reserve(budget, bytes, site(index).form("diagnostic")).is_err() {
+        return super::read_charge::ReadStorage::denial(budget);
     }
     let mut pointer = String::with_capacity(length);
     locate(document, target, |step| match step {
@@ -177,16 +175,19 @@ fn malformed_at(
 
 /// A closed node-index position is already a borrowed path; use the same
 /// caller budget and diagnostic policy as the document locator.
-fn malformed_path(
-    budget: &mut NativeJoinBudget,
+fn malformed_path<S: super::read_charge::ReadStorage + ?Sized>(
+    budget: &mut S,
     index: usize,
     path: super::stage_storage::Path<'_>,
 ) -> ValidationFailure {
-    super::stage_storage::refuse(
-        &mut super::ReadContext::over(budget),
-        &super::stage_storage::Site::new(PackageReadStage::NodeIndex, index, "node_index", path),
-        super::stage_storage::Refusal::new(CheckedPackageRefusalCode::MalformedWire, path),
-    )
+    let site = Site::new(PackageReadStage::NodeIndex, index, "node_index").form("diagnostic");
+    let bytes = (std::mem::size_of::<CheckedPackageRefusal>() as u128)
+        .saturating_add(std::mem::size_of::<CheckedPackageRefusalLocation>() as u128)
+        .saturating_add(path.pointer_len() as u128);
+    if budget.reserve(bytes, site).is_err() {
+        return budget.denial();
+    }
+    super::stage_storage::Refusal::new(CheckedPackageRefusalCode::MalformedWire, path).build()
 }
 
 /// One operand segment of the document, in document order by `id`.
@@ -702,10 +703,10 @@ pub(super) fn equivalent_values(
 ) -> Result<bool, ValidationFailure> {
     // A comparison keeps nothing: its worklist and the IDs it reads are
     // scratch, released when it answers. A refusal keeps its diagnostic.
-    let scratch = cx.budget_mut().read_allocation_mark();
+    let scratch = cx.read_allocation_mark();
     let equivalent = compare_values(left, right, left_keys, right_keys, left_row, right_row, cx);
     if equivalent.is_ok() {
-        cx.budget_mut().release_read_scratch(scratch);
+        cx.release_read_scratch(scratch);
     }
     equivalent
 }
@@ -814,10 +815,10 @@ fn compare_values(
 /// Resolve graph-local node operands of the FR-035 ContractPackage projection.
 /// The caller owns refusal coding.
 #[ix_trace_rs::string_edge]
-pub(super) fn rebuild_graph_keys(
+pub(super) fn rebuild_graph_keys<S: super::read_charge::ReadStorage + ?Sized>(
     nodes: &[super::RawSemanticNodeV2],
     refuse: impl Fn(JsonPointer) -> ValidationFailure,
-    budget: &mut NativeJoinBudget,
+    budget: &mut S,
 ) -> Result<Vec<Arc<super::CheckedNodeId>>, ValidationFailure> {
     rebuild_keys(
         nodes.len(),
@@ -844,12 +845,12 @@ pub(super) fn rebuild_graph_keys(
 /// Every table, worklist and key is charged to the budget's read storage
 /// before it is made: the edge tables and the reverse table at node 0, and
 /// each node's key (its package, names, path and `Arc` block) at that node.
-pub(super) fn rebuild_keys<'a>(
+pub(super) fn rebuild_keys<'a, S: super::read_charge::ReadStorage + ?Sized>(
     count: usize,
     id_of: impl Fn(usize) -> &'a super::CheckedNodeId,
     pointer: impl Fn(usize, usize) -> JsonPointer,
     refuse: impl Fn(JsonPointer) -> ValidationFailure,
-    budget: &mut NativeJoinBudget,
+    budget: &mut S,
 ) -> Result<Vec<Arc<super::CheckedNodeId>>, ValidationFailure> {
     rebuild_keys_with_failure(
         count,
@@ -861,11 +862,11 @@ pub(super) fn rebuild_keys<'a>(
 
 /// One key-building implementation; the strict document caller supplies a
 /// borrowed, caller-reserved fault and other callers retain their own policy.
-fn rebuild_keys_with_failure<'a>(
+fn rebuild_keys_with_failure<'a, S: super::read_charge::ReadStorage + ?Sized>(
     count: usize,
     id_of: impl Fn(usize) -> &'a super::CheckedNodeId,
-    mut refuse: impl FnMut(usize, usize, &mut NativeJoinBudget) -> ValidationFailure,
-    budget: &mut NativeJoinBudget,
+    mut refuse: impl FnMut(usize, usize, &mut S) -> ValidationFailure,
+    budget: &mut S,
 ) -> Result<Vec<Arc<super::CheckedNodeId>>, ValidationFailure> {
     // The graph position a segment names, or `None` for a segment that is
     // not an operand reference of this table.
@@ -889,9 +890,9 @@ fn rebuild_keys_with_failure<'a>(
         }
     }
     let tables = site(0);
-    let mut starts: ScratchVec<usize> = read_charge::with_capacity(budget, tables, count + 1)?;
+    let mut starts: ScratchVec<usize> = read_charge::with_capacity_on(budget, tables, count + 1)?;
     let mut edges: ScratchVec<(usize, usize)> =
-        read_charge::with_capacity(budget, tables, edge_count)?;
+        read_charge::with_capacity_on(budget, tables, edge_count)?;
     for position in 0..count {
         starts.push(edges.len());
         for (slot, segment) in id_of(position).path.iter().enumerate() {
@@ -909,15 +910,15 @@ fn rebuild_keys_with_failure<'a>(
     };
     // Kosaraju's two heap-backed passes make the cycle decision linear in
     // nodes plus operand segments, independent of graph order and chain depth.
-    let mut seen = read_charge::filled(budget, tables, count, false)?;
-    let mut order: ScratchVec<usize> = read_charge::with_capacity(budget, tables, count)?;
+    let mut seen = read_charge::filled_on(budget, tables, count, false)?;
+    let mut order: ScratchVec<usize> = read_charge::with_capacity_on(budget, tables, count)?;
     let mut stack: ScratchVec<(usize, usize)> = ScratchVec::default();
     for start in 0..count {
         if seen[start] {
             continue;
         }
         seen[start] = true;
-        read_charge::push(budget, tables, &mut stack, (start, 0))?;
+        read_charge::push_on(budget, tables, &mut stack, (start, 0))?;
         while let Some((node, cursor)) = stack.pop() {
             if let Some((_, target)) = outgoing(node).get(cursor) {
                 // The node's frame is replaced in place: a pop then a push
@@ -925,7 +926,7 @@ fn rebuild_keys_with_failure<'a>(
                 stack.push((node, cursor + 1));
                 if !seen[*target] {
                     seen[*target] = true;
-                    read_charge::push(budget, tables, &mut stack, (*target, 0))?;
+                    read_charge::push_on(budget, tables, &mut stack, (*target, 0))?;
                 }
             } else {
                 order.push(node);
@@ -933,7 +934,7 @@ fn rebuild_keys_with_failure<'a>(
         }
     }
     // The reverse table, by counting sort over the edge targets.
-    let mut reverse_starts = read_charge::filled(budget, tables, count + 1, 0usize)?;
+    let mut reverse_starts = read_charge::filled_on(budget, tables, count + 1, 0usize)?;
     for &(_, target) in &edges {
         reverse_starts[target] += 1;
     }
@@ -941,28 +942,28 @@ fn rebuild_keys_with_failure<'a>(
         reverse_starts[node] += reverse_starts[node - 1];
     }
     reverse_starts[count] = edges.len();
-    let mut reverse = read_charge::filled(budget, tables, edges.len(), 0usize)?;
+    let mut reverse = read_charge::filled_on(budget, tables, edges.len(), 0usize)?;
     for node in (0..count).rev() {
         for &(_, target) in outgoing(node) {
             reverse_starts[target] -= 1;
             reverse[reverse_starts[target]] = node;
         }
     }
-    let mut component = read_charge::filled(budget, tables, count, usize::MAX)?;
+    let mut component = read_charge::filled_on(budget, tables, count, usize::MAX)?;
     for &start in order.iter().rev() {
         if component[start] != usize::MAX {
             continue;
         }
         component[start] = start;
         stack.clear();
-        read_charge::push(budget, tables, &mut stack, (start, 0))?;
+        read_charge::push_on(budget, tables, &mut stack, (start, 0))?;
         while let Some((node, _)) = stack.pop() {
             let from = reverse_starts[node];
             let to = reverse_starts[node + 1];
             for &previous in &reverse[from..to] {
                 if component[previous] == usize::MAX {
                     component[previous] = start;
-                    read_charge::push(budget, tables, &mut stack, (previous, 0))?;
+                    read_charge::push_on(budget, tables, &mut stack, (previous, 0))?;
                 }
             }
         }
@@ -975,11 +976,11 @@ fn rebuild_keys_with_failure<'a>(
         }
     }
     let mut keys: ScratchVec<Option<Arc<super::CheckedNodeId>>> =
-        read_charge::filled(budget, tables, count, None)?;
+        read_charge::filled_on(budget, tables, count, None)?;
     for node in order {
         let source = id_of(node);
         let at = site(node);
-        let mut path = read_charge::with_capacity(budget, at, source.path.len())?;
+        let mut path = read_charge::with_capacity_on(budget, at, source.path.len())?;
         for segment in &source.path {
             path.push(match segment {
                 CheckedNodePathSegment::Name(name) => {
@@ -999,8 +1000,8 @@ fn rebuild_keys_with_failure<'a>(
             });
         }
         let package = Arc::clone(&source.package);
-        let path = read_charge::keep(budget, path);
-        keys[node] = Some(read_charge::new_arc(
+        let path = read_charge::keep_on(budget, path);
+        keys[node] = Some(read_charge::new_arc_on(
             budget,
             at,
             super::CheckedNodeId {
@@ -1010,11 +1011,11 @@ fn rebuild_keys_with_failure<'a>(
             },
         )?);
     }
-    let mut output = read_charge::with_capacity(budget, tables, count)?;
+    let mut output = read_charge::with_capacity_on(budget, tables, count)?;
     for key in keys {
         output.push(key.expect("each graph node key built"));
     }
-    Ok(read_charge::keep(budget, output))
+    Ok(read_charge::keep_on(budget, output))
 }
 
 /// The cursor over a container's children.
@@ -1041,15 +1042,15 @@ fn as_u64(value: NodeRef<'_>) -> Option<u64> {
 }
 
 /// The walk of [`collect_sites`].
-struct Collector<'d, 'e, 'b> {
+struct Collector<'d, 'e, 'b, 'ctx> {
     document: &'d Document,
     evidence: &'e CheckedPackageEvidence,
-    budget: &'b mut NativeJoinBudget,
+    budget: &'b mut super::ReadContext<'ctx>,
     sites: ScratchVec<SegmentSite<'d>>,
     row_sites: ScratchVec<RowSite<'d>>,
 }
 
-impl<'d> Collector<'d, '_, '_> {
+impl<'d> Collector<'d, '_, '_, '_> {
     /// Enters one value: records the operand segments an ID object holds and
     /// returns the frame of a container, which the caller walks.
     #[ix_trace_rs::string_edge]
@@ -1170,7 +1171,7 @@ impl<'d> Collector<'d, '_, '_> {
             let Some(value) = as_u64(member) else {
                 return Err(malformed_at(self.document, segment, self.budget));
             };
-            read_charge::push(
+            read_charge::push_on(
                 self.budget,
                 site(walk.index()),
                 &mut self.sites,
@@ -1195,7 +1196,7 @@ fn collect_sites<'d>(
     document: &'d Document,
     node_count: usize,
     evidence: &CheckedPackageEvidence,
-    budget: &mut NativeJoinBudget,
+    budget: &mut super::ReadContext<'_>,
 ) -> Result<(ScratchVec<SegmentSite<'d>>, ScratchVec<RowSite<'d>>), ValidationFailure> {
     let mut collector = Collector {
         document,
@@ -1211,7 +1212,7 @@ fn collect_sites<'d>(
     };
     let mut stack: ScratchVec<Frame<'_>> = ScratchVec::default();
     if let Some(frame) = collector.enter(document.root(), root)? {
-        read_charge::push(collector.budget, site(0), &mut stack, frame)?;
+        read_charge::push_on(collector.budget, site(0), &mut stack, frame)?;
     }
     while let Some(frame) = stack.last_mut() {
         let walk = frame.walk;
@@ -1267,7 +1268,7 @@ fn collect_sites<'d>(
                 };
                 RowEntry::Dependency { package, node }
             };
-            read_charge::push(
+            read_charge::push_on(
                 collector.budget,
                 site(0),
                 &mut collector.row_sites,
@@ -1280,7 +1281,7 @@ fn collect_sites<'d>(
             continue;
         }
         if let Some(frame) = collector.enter(child, child_walk)? {
-            read_charge::push(
+            read_charge::push_on(
                 collector.budget,
                 site(child_walk.index()),
                 &mut stack,
@@ -1310,7 +1311,7 @@ pub(super) fn check(
     document: &Document,
     wire: &RawCheckedPackageWireV2,
     evidence: &CheckedPackageEvidence,
-    budget: &mut NativeJoinBudget,
+    budget: &mut super::ReadContext<'_>,
 ) -> Result<Vec<Arc<super::CheckedNodeId>>, ValidationFailure> {
     let node_count = wire.semantic_graph.nodes.len();
     let rows = &wire.semantic_graph.operand_rows;
@@ -1389,7 +1390,7 @@ pub(super) fn check(
     // ascending node order.
     let longest_row = rows.iter().map(Vec::len).max().unwrap_or(0);
     let mut entries: ScratchVec<(&CheckedOperandEntry, usize)> =
-        read_charge::with_capacity(budget, site(0), longest_row)?;
+        read_charge::with_capacity_on(budget, site(0), longest_row)?;
     let mut slots = sites
         .iter()
         .filter(|site| site.slot && site.holder.is_some() && site.foreign_graph.is_none())
@@ -1444,7 +1445,7 @@ pub(super) fn check(
         },
         budget,
     )?;
-    read_charge::end_stage(budget);
+    budget.set_active_locus(None);
     Ok(keys)
 }
 
@@ -1459,7 +1460,7 @@ pub(super) fn check(
 pub(super) fn resolve_slots(
     wire: &mut RawCheckedPackageWireV2,
     bodies: &[super::CheckedJson],
-    budget: &mut NativeJoinBudget,
+    budget: &mut super::ReadContext<'_>,
 ) -> Result<(), ValidationFailure> {
     let graph = &mut wire.semantic_graph;
     let rows = &graph.operand_rows;
@@ -1526,18 +1527,20 @@ pub(super) fn resolve_operand_segment<E>(
 
 fn resolve_document_body(
     body: super::TermNode<'_>,
-    budget: &mut NativeJoinBudget,
+    budget: &mut super::ReadContext<'_>,
     site: Site,
 ) -> Result<(), ValidationFailure> {
-    let mut pending = ScratchVec::default();
-    read_charge::push(budget, site, &mut pending, body)?;
+    let mut pending = Vec::new();
+    read_charge::push_charged(budget, site, &mut pending, body)?;
     while let Some(value) = pending.pop() {
         if let Some(items) = value.items() {
-            read_charge::reserve(budget, site, &mut pending, items.len())?;
-            pending.extend(items);
+            for item in items {
+                read_charge::push_charged(budget, site, &mut pending, item)?;
+            }
         } else if let Some(members) = value.members() {
-            read_charge::reserve(budget, site, &mut pending, members.len())?;
-            pending.extend(members.map(|(_, value)| value));
+            for (_, child) in members {
+                read_charge::push_charged(budget, site, &mut pending, child)?;
+            }
         }
     }
     Ok(())
@@ -1547,16 +1550,17 @@ fn resolve_document_body(
 pub(super) fn resolve_value_slots(
     body: &mut serde_json::Value,
     row: &[CheckedOperandEntry],
-    budget: &mut NativeJoinBudget,
+    budget: &mut super::ReadContext<'_>,
     site: Site,
 ) -> Result<(), ValidationFailure> {
-    let mut pending = ScratchVec::default();
-    read_charge::push(budget, site, &mut pending, body)?;
+    let mut pending = Vec::new();
+    read_charge::push_charged(budget, site, &mut pending, body)?;
     while let Some(value) = pending.pop() {
         match value {
             serde_json::Value::Array(items) => {
-                read_charge::reserve(budget, site, &mut pending, items.len())?;
-                pending.extend(items.iter_mut());
+                for item in items.iter_mut() {
+                    read_charge::push_charged(budget, site, &mut pending, item)?;
+                }
             }
             serde_json::Value::Object(object) => {
                 let is_node_id = object.len() == 3
@@ -1600,8 +1604,9 @@ pub(super) fn resolve_value_slots(
                         }
                     }
                 }
-                read_charge::reserve(budget, site, &mut pending, object.len())?;
-                pending.extend(object.values_mut());
+                for child in object.values_mut() {
+                    read_charge::push_charged(budget, site, &mut pending, child)?;
+                }
             }
             _ => {}
         }

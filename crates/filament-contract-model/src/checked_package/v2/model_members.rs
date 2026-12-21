@@ -1642,6 +1642,7 @@ impl Place {
 }
 
 #[derive(Debug)]
+#[cfg(test)]
 pub(super) enum RuntimeTypeBudgetDenied {
     Visits,
     Stopped(filament_exact::Stop),
@@ -2025,7 +2026,7 @@ impl<'w, 'b> Budget<'w, 'b> {
         form: &'static str,
     ) -> Result<(), ValidationFailure> {
         let locus = self.locus(form);
-        self.cx.budget_mut().set_active_locus(Some(locus));
+        self.cx.set_active_locus(Some(locus));
         super::stage_storage::work(
             self.cx,
             &super::stage_storage::Site::new(
@@ -2047,7 +2048,7 @@ impl<'w, 'b> Budget<'w, 'b> {
         at: impl FnOnce() -> JsonPointer,
     ) -> Result<(), ValidationFailure> {
         let locus = self.locus(form);
-        self.cx.budget_mut().set_active_locus(Some(locus));
+        self.cx.set_active_locus(Some(locus));
         self.cx.charge(work, at)
     }
 
@@ -2060,7 +2061,7 @@ impl<'w, 'b> Budget<'w, 'b> {
         at: impl Into<super::stage_storage::Position<'p>>,
     ) -> Result<(), ValidationFailure> {
         let locus = self.locus(form);
-        self.cx.budget_mut().set_active_locus(Some(locus));
+        self.cx.set_active_locus(Some(locus));
         super::stage_storage::work(
             self.cx,
             &super::stage_storage::Site::new(self.stage, self.index, form, at),
@@ -2080,7 +2081,7 @@ impl<'w, 'b> Budget<'w, 'b> {
             return Ok(());
         }
         let locus = self.locus(form);
-        self.cx.budget_mut().set_active_locus(Some(locus));
+        self.cx.set_active_locus(Some(locus));
         super::stage_storage::reserve(
             self.cx,
             &super::stage_storage::Site::new(
@@ -2095,17 +2096,16 @@ impl<'w, 'b> Budget<'w, 'b> {
 
     /// The caller's budget with its locus set to the reader's reservation of
     /// this stage.
-    pub(super) fn reader_budget(&mut self, form: &'static str) -> &mut NativeJoinBudget {
+    pub(super) fn reader_budget(&mut self, form: &'static str) -> &mut ReadContext<'_> {
         let locus = self.locus(form);
-        let budget = self.cx.budget_mut();
-        budget.set_active_locus(Some(locus));
-        budget
+        self.cx.set_active_locus(Some(locus));
+        self.cx
     }
 
     /// The stop of a denial the shared reader's reservation just met: no
     /// pointer, as the request belongs to the reader's own heap.
     pub(super) fn reader_denial(&mut self) -> ValidationFailure {
-        super::budgeted_read::denial(self.cx.budget_mut())
+        super::read_charge::ReadStorage::denial(self.cx)
     }
 
     /// An empty list with room for `capacity` items, requested first.
@@ -2872,6 +2872,7 @@ impl DomainModel {
             .flatten()
     }
 
+    #[cfg(test)]
     pub(super) fn element_type_runtime(
         &self,
         type_ref: &SelectedTypeRef,
@@ -3455,6 +3456,7 @@ impl DomainModel {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn slot_type_runtime(
         &self,
         slot: &TypedSlot,

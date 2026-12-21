@@ -9,7 +9,7 @@
 //! dropped. Implements: FR-038 "The `CheckedJson` payload type".
 
 use super::read_charge;
-use super::NativeJoinBudget;
+use super::ReadContext;
 use crate::checked_package::common::ValidationFailure;
 use filament_canonical::{
     Document, Encode, Error as CanonicalError, Items, Limits, Members, Node, NodeId, NodeRef,
@@ -73,7 +73,7 @@ pub struct CheckedJson {
 
 /// Visits one retained handle, with the budget the visit charges.
 pub(super) type PayloadVisit<'v> =
-    dyn FnMut(&mut NativeJoinBudget, &mut CheckedJson) -> Result<(), ValidationFailure> + 'v;
+    dyn FnMut(&mut ReadContext<'_>, &mut CheckedJson) -> Result<(), ValidationFailure> + 'v;
 
 /// Copies the subtrees the retained handles name out of `source` into one
 /// document holding only them, and rebinds every handle to its copy, so
@@ -85,10 +85,10 @@ pub(super) type PayloadVisit<'v> =
 #[implements("FR-038-AC-649")]
 pub(super) fn detach_payloads(
     source: &Arc<Document>,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
     site: read_charge::Site,
     walk: &mut dyn FnMut(
-        &mut NativeJoinBudget,
+        &mut ReadContext<'_>,
         &mut PayloadVisit<'_>,
     ) -> Result<(), ValidationFailure>,
 ) -> Result<(), ValidationFailure> {
@@ -96,17 +96,26 @@ pub(super) fn detach_payloads(
         super::stage_storage::ScratchVec::default();
     walk(budget, &mut |budget, handle| {
         if Arc::ptr_eq(&handle.document, source) {
-            read_charge::push(budget, site, &mut roots, handle.node)?;
+            read_charge::push_on(budget, site, &mut roots, handle.node)?;
         }
         Ok(())
     })?;
     if roots.is_empty() {
         return Ok(());
     }
-    struct Reserving<'b>(&'b mut NativeJoinBudget);
-    impl Reservation for Reserving<'_> {
+    struct Reserving<'b, 'ctx, 'site>(
+        &'b mut ReadContext<'ctx>,
+        &'site read_charge::Site,
+    );
+    impl Reservation for Reserving<'_, '_, '_> {
         fn reserve(&mut self, bytes: usize) -> Result<(), filament_canonical::ReservationDenied> {
-            if self.0.reserve_read(bytes as u128) {
+            if read_charge::ReadStorage::reserve(
+                self.0,
+                bytes as u128,
+                self.1.form("payload_extraction"),
+            )
+            .is_ok()
+            {
                 Ok(())
             } else {
                 Err(filament_canonical::ReservationDenied)
@@ -114,16 +123,16 @@ pub(super) fn detach_payloads(
         }
     }
     budget.set_active_locus(Some(site.locus()));
-    let before = budget.read_allocation_mark();
+    let before = read_charge::ReadStorage::held(budget);
     // The ids are the source's own, so the one failure left is a refused or
     // failed request.
     let (copy, copies) = source
-        .extract_with_reservation(&roots, &mut Reserving(budget))
+        .extract_with_reservation(&roots, &mut Reserving(budget, &site))
         .map_err(|error| match error {
             filament_canonical::ExtractError::Allocation { requested } => {
                 read_charge::allocation_failed(requested)
             }
-            _ => super::budgeted_read::denial(budget),
+            _ => read_charge::ReadStorage::denial(budget),
         })?;
     let copies_bytes = filament_exact::length_amount(
         copies
@@ -137,7 +146,7 @@ pub(super) fn detach_payloads(
     );
     // The root list's block lease is released with it.
     drop(roots);
-    let copy = read_charge::new_arc(budget, site, copy)?;
+    let copy = read_charge::new_arc_on(budget, site, copy)?;
     let mut copies = copies.into_iter();
     let result = walk(budget, &mut |_, handle| {
         if Arc::ptr_eq(&handle.document, source) {
@@ -149,7 +158,7 @@ pub(super) fn detach_payloads(
         Ok(())
     });
     drop(copies);
-    budget.release_read_allocation(copies_bytes);
+    read_charge::ReadStorage::release(budget, copies_bytes);
     result
 }
 
@@ -793,7 +802,7 @@ mod tests {
             .map(|item| CheckedJson::new(Arc::clone(&source), item.id()))
             .collect();
         let site = read_charge::Site::new(crate::PackageReadStage::Retained, 0, "json_payload");
-        let detach = |handles: &mut [CheckedJson], budget: &mut NativeJoinBudget| {
+        let detach = |handles: &mut [CheckedJson], budget: &mut ReadContext<'_>| {
             detach_payloads(&source, budget, site, &mut |budget, visit| {
                 handles
                     .iter_mut()
@@ -802,20 +811,27 @@ mod tests {
         };
 
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = filament_exact::Bounds::unbounded();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
+            let mut budget = ReadContext::bounded(&bounds, &storage);
             let mut copies = handles.clone();
             let outcome = detach(&mut copies, &mut budget);
-            (outcome, copies, budget)
+            let held = budget.read_allocation_mark();
+            let lease = budget.take_read_storage();
+            drop(budget);
+            (outcome, copies, held, lease, storage)
         };
-        let (outcome, detached, budget) = run(u64::MAX);
+        let (outcome, detached, held, retained, storage) = run(u64::MAX);
         outcome.expect("detaches");
         // The copy is held live; the root list and the copy's index are
         // scratch and are released.
-        let held = budget.read_allocation_mark();
         assert!(held >= filament_exact::length_amount(detached[0].document.retained_bytes()));
-        assert_eq!(budget.storage().live(), held);
-        let storage = budget.storage().clone();
-        drop(budget);
+        assert_eq!(storage.live(), held);
+        drop(retained);
+        assert_eq!(storage.live(), 0);
         assert_eq!(
             storage.live(),
             0,
@@ -823,15 +839,14 @@ mod tests {
         );
 
         let needed = smallest_unstopped(|limit| {
-            let (outcome, _, _) = run(limit);
+            let (outcome, _, _, _, _) = run(limit);
             outcome.as_ref().is_err_and(is_storage_failure)
         });
         assert!(needed >= held);
-        let (short, short_handles, short_budget) = run(needed - 1);
+        let (short, short_handles, _held, retained, storage) = run(needed - 1);
         assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
         drop(short_handles);
-        let storage = short_budget.storage().clone();
-        drop(short_budget);
+        drop(retained);
         assert_eq!(storage.live(), 0);
         drop(handles);
 
@@ -920,7 +935,7 @@ mod tests {
         let source = Arc::clone(value.document());
         detach_payloads(
             &source,
-            &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &mut ReadContext::new(u64::MAX),
             read_charge::Site::new(crate::PackageReadStage::Retained, 0, "json_payload"),
             &mut |budget, visit| visit(budget, &mut value),
         )

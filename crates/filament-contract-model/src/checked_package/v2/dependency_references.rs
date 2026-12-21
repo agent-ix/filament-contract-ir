@@ -482,11 +482,9 @@ impl Referrer<'_> {
         }
         let steps = at.flat_steps(member, count);
         let path = super::stage_storage::Position::from(Trail::Base(&steps));
-        // `over` only borrows the read's context for the diagnostic factory,
-        // which makes no visit.
-        let mut cx = ReadContext::over(budget.reader_budget(form));
+        let cx = budget.reader_budget(form);
         stage_storage::refuse(
-            &mut cx,
+            cx,
             &Site::new(PackageReadStage::Graph, self.position, form, path),
             Refusal::new(code, path)
                 .because(cause)
@@ -539,7 +537,7 @@ fn walk_body(
         CheckedNodeTag::from_wire(&referrer.node.node_tag).map_or("", CheckedNodeTag::as_wire);
     // The walk keeps nothing: its step chain and worklist, and every block
     // they grew through, are scratch released when the walk ends.
-    let scratch = cx.budget_mut().read_allocation_mark();
+    let scratch = cx.read_allocation_mark();
     let mut budget = Budget::node(cx, referrer.position);
     // A term stands at a step of a chain that leads back to the node's
     // body; the pointer is built from it only when a refusal needs it.
@@ -621,7 +619,7 @@ fn walk_body(
             | CheckedTerm::NominalBody(_) => {}
         }
     }
-    cx.budget_mut().release_read_scratch(scratch);
+    cx.release_read_scratch(scratch);
     Ok(())
 }
 
@@ -818,9 +816,8 @@ impl Place<'_> {
         steps
     }
 
-    /// Keep the original native work charge and its first unreserved locus. A
-    /// failed reservation reserves both actual diagnostic blocks before constructing
-    /// its scratch steps and final pointer.
+    /// Charge the strict reader's discrete work limit before constructing a
+    /// failed row's diagnostic pointer.
     fn charge(
         &self,
         work: u64,
@@ -828,22 +825,31 @@ impl Place<'_> {
         form: &'static str,
     ) -> Result<(), ValidationFailure> {
         let reader = budget.reader_budget(form);
-        reader.bounds().poll().map_err(ValidationFailure::Stopped)?;
-        if reader.visit(u128::from(work)) {
-            return Ok(());
+        match reader.charge(work, JsonPointer::root) {
+            Ok(()) => Ok(()),
+            Err(ValidationFailure::Incomplete(mut incomplete)) => {
+                let (count, pointer) = self.layout(None);
+                let bytes = count
+                    .saturating_mul(std::mem::size_of::<PointerStep<'_>>())
+                    .saturating_add(pointer)
+                    .saturating_add(std::mem::size_of::<crate::checked_package::shared::CheckedPackageIncomplete>());
+                let site = super::read_charge::Site::new(
+                    PackageReadStage::Graph,
+                    self.position,
+                    form,
+                )
+                .form("diagnostic");
+                if super::read_charge::ReadStorage::reserve(reader, bytes as u128, site).is_err() {
+                    return Err(super::read_charge::ReadStorage::denial(reader));
+                }
+                let steps = self.flat_steps(None, count);
+                incomplete.path = Some(
+                    super::stage_storage::Position::from(Trail::Base(&steps)).build(),
+                );
+                Err(ValidationFailure::Incomplete(incomplete))
+            }
+            Err(other) => Err(other),
         }
-        #[cfg(test)]
-        super::work_probe::charge_denied();
-        let (count, pointer) = self.layout(None);
-        let bytes = count
-            .saturating_mul(std::mem::size_of::<PointerStep<'_>>())
-            .saturating_add(pointer);
-        if !reader.reserve_read(bytes as u128) {
-            return Err(super::budgeted_read::denial(reader));
-        }
-        let steps = self.flat_steps(None, count);
-        let path = super::stage_storage::Position::from(Trail::Base(&steps)).build();
-        Err(super::read_charge::visit_denial(reader, path))
     }
 }
 

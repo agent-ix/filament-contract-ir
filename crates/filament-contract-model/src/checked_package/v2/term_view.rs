@@ -17,7 +17,6 @@
 use super::budgeted_read::denial;
 use super::checked_json::CheckedJson;
 use super::document_de::DecodeContext;
-use super::native_join_budget::NativeJoinBudget;
 use super::read_charge::{Denied, ReadStorage, Site};
 use super::typed_terms::TermConversionCause;
 use super::{
@@ -1772,8 +1771,6 @@ mod tests {
 
     /// The `Value` parse of a node ID the node read is checked against.
     fn node_id_from_value(
-        _budget: &mut crate::checked_package::v2::native_join_budget::NativeJoinBudget,
-        _site: crate::checked_package::v2::read_charge::Site,
         value: &Value,
         well_formed: bool,
     ) -> Result<Option<crate::checked_package::v2::CheckedNodeId>, ()> {
@@ -1892,7 +1889,7 @@ mod tests {
         ];
         for (id, expected) in cases {
             let json = CheckedJson::from_value(&id).expect("sample");
-            let mut budget = NativeJoinBudget::unlimited();
+            let mut budget = super::super::ReadContext::new(u64::MAX);
             let read = TermNode::of(&json)
                 .node_id(&mut budget, site)
                 .expect("unlimited");
@@ -1904,8 +1901,7 @@ mod tests {
             assert_eq!(class, expected, "{id}");
             for well_formed in [true, false] {
                 let old =
-                    node_id_from_value(&mut NativeJoinBudget::unlimited(), site, &id, well_formed)
-                        .expect("unlimited");
+                    node_id_from_value(&id, well_formed).expect("unlimited");
                 let new = match (&read, well_formed) {
                     (NodeIdRead::Id(id), _) | (NodeIdRead::Invalid(id), false) => Some(id.clone()),
                     _ => None,
@@ -1913,14 +1909,14 @@ mod tests {
                 assert_eq!(new, old, "{id} {well_formed}");
             }
             let needed = crate::checked_package::v2::smallest_allowance(|limit| {
-                let mut bounded = NativeJoinBudget::new(u64::MAX, limit);
+                let mut bounded = super::super::ReadContext::new(limit);
                 TermNode::of(&json).node_id(&mut bounded, site).is_ok()
             });
             if budget.read_allocation_mark() > 0 {
                 assert!(needed > 0, "{id}");
             }
             if needed > 0 {
-                let mut short = NativeJoinBudget::new(u64::MAX, needed - 1);
+                let mut short = super::super::ReadContext::new(needed - 1);
                 assert!(TermNode::of(&json).node_id(&mut short, site).is_err());
             }
         }
@@ -2035,7 +2031,7 @@ mod tests {
     /// Trace: TC-472, FR-038-AC-499.
     #[test]
     fn operand_slots_resolve_through_the_row_like_the_rewritten_value() {
-                use crate::checked_package::v2::native_join_budget::{NativeJoinBudget, PackageReadStage};
+        use crate::checked_package::v2::native_join_budget::PackageReadStage;
         use crate::checked_package::v2::node_index::resolve_value_slots;
         use crate::checked_package::v2::read_charge::Site;
         let site = Site::new(PackageReadStage::WireChecks, 0, "owner_schema");
@@ -2055,7 +2051,7 @@ mod tests {
             resolve_value_slots(
                 &mut rewritten,
                 &row,
-                &mut NativeJoinBudget::unlimited(),
+                &mut super::super::ReadContext::new(u64::MAX),
                 site,
             )
             .expect("unlimited");
@@ -2075,18 +2071,16 @@ mod tests {
         resolve_value_slots(
             &mut rewritten,
             &row,
-            &mut NativeJoinBudget::unlimited(),
+            &mut super::super::ReadContext::new(u64::MAX),
             site,
         )
         .expect("unlimited");
         let json = CheckedJson::from_value(&target).expect("id");
         let read = TermNode::of(&json)
-            .node_id_in(&mut NativeJoinBudget::unlimited(), site, &row)
+            .node_id_in(&mut super::super::ReadContext::new(u64::MAX), site, &row)
             .expect("unlimited")
             .valid();
-        let expected =
-            node_id_from_value(&mut NativeJoinBudget::unlimited(), site, &rewritten, true)
-                .expect("unlimited");
+        let expected = node_id_from_value(&rewritten, true).expect("unlimited");
         assert_eq!(read, expected);
     }
 }

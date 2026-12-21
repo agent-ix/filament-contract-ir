@@ -663,7 +663,7 @@ impl CheckedPackageV2 {
 
 #[cfg(test)]
 mod metadata_tests {
-    use super::super::native_join_budget::{NativeJoinBudget, NativeJoinLocusSource};
+    use super::super::native_join_budget::NativeJoinLocusSource;
     use super::super::{CheckedJson, CheckedProbabilisticClaim};
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
@@ -731,9 +731,12 @@ mod metadata_tests {
             sources: &source_map_index,
         };
         let run = |data: &CheckedTermDataV2, limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let bounds = budget.bounds().clone();
-            let storage = budget.storage().clone();
+            let bounds = filament_exact::Bounds::unbounded();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
+            let mut budget = ReadContext::bounded(&bounds, &storage);
             let mut result = None;
             let observed = allocation_counter::measure(|| {
                 result = Some(validate_checked_term_data(
@@ -746,38 +749,34 @@ mod metadata_tests {
                     indexes,
                     &[],
                     &[],
-                    &mut ReadContext::over(&mut budget),
+                    &mut budget,
                     &bounds,
                     &storage,
                 ));
             });
-            (
-                result.expect("the actual sidecar join ran"),
-                observed.bytes_total,
-                budget,
-            )
+            let active_locus = budget.active_locus();
+            drop(budget);
+            (result.expect("the actual sidecar join ran"), observed.bytes_total, storage, active_locus)
         };
-        let (result, _, budget) = run(&data, u64::MAX);
+        let (result, _, storage, _) = run(&data, u64::MAX);
         assert!(
             result.is_ok(),
             "the original claim occurrence joins: {result:?}"
         );
-        drop(budget);
+        assert_eq!(storage.live(), 0);
         let needed =
             smallest_unstopped(|limit| run(&data, limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
         assert!(run(&data, needed).0.is_ok());
-        let (short, _, budget) = run(&data, needed - 1);
+        let (short, _, storage, active_locus) = run(&data, needed - 1);
         assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
         drop(short);
-        let locus = budget.denial_locus().expect("the request that did not fit");
+        let locus = active_locus.expect("the request that did not fit");
         assert_eq!(
             locus.source,
             NativeJoinLocusSource::PackageRead(PackageReadStage::CheckedTermData, 0)
         );
         assert_eq!(locus.form, "checked_term_data");
-        let storage = budget.storage().clone();
-        drop(budget);
         assert_eq!(storage.live(), 0);
         let mut changed = data;
         changed.probabilistic_claims[0].occurrence.ordinal = 8;

@@ -17,8 +17,10 @@
 //! length requested.
 
 use super::native_join_budget::{
-    NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
+    NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
 };
+#[cfg(test)]
+use super::native_join_budget::NativeJoinBudget;
 use super::ReadContext;
 use crate::checked_package::common::{Step, Trail, ValidationFailure};
 use crate::checked_package::shared::{
@@ -313,8 +315,8 @@ impl<'a> Site<'a> {
 }
 
 /// The context behind a read context.
-fn budget<'m>(cx: &'m mut ReadContext<'_>) -> &'m mut NativeJoinBudget {
-    cx.budget_mut()
+fn budget<'m>(cx: &'m mut ReadContext<'_>) -> &'m mut ReadContext<'_> {
+    cx
 }
 
 /// The failure of a request of `bytes` that the allocator could not provide.
@@ -341,7 +343,7 @@ pub(super) fn reserve(
     if admitted {
         Ok(())
     } else {
-        Err(super::budgeted_read::denial(budget))
+        Err(super::read_charge::ReadStorage::denial(budget))
     }
 }
 
@@ -512,7 +514,7 @@ pub(super) fn scratch_vec<T>(
         })?
         .size();
     reserve(cx, site, bytes)?;
-    let lease = Some(budget(cx).take_read_allocation(bytes as u64));
+    let lease = Some(cx.take_read_allocation(bytes as u64));
     let mut items = Vec::new();
     items.try_reserve_exact(capacity).map_err(|_| {
         ValidationFailure::Stopped(Stop::Physical(PhysicalStop::Allocation {
@@ -572,7 +574,7 @@ fn diagnostic(
     if admitted {
         Ok(())
     } else {
-        Err(super::budgeted_read::denial(budget))
+        Err(super::read_charge::ReadStorage::denial(budget))
     }
 }
 

@@ -29,8 +29,8 @@
 
 use super::budgeted_read::denial;
 use super::checked_json::CheckedJson;
-use super::native_join_budget::{NativeJoinBudget, PackageReadStage};
-use super::read_charge::{self, Site, WalkBudget, WalkReservation};
+use super::native_join_budget::PackageReadStage;
+use super::read_charge::{self, ChargeAt, Site, WalkBudget, WalkReservation};
 use super::stage_storage::{self, Refusal};
 use super::temporal::{interval_bound_outside_pattern_node, timed_null_upper_is_closed_node};
 use super::TermNode;
@@ -57,7 +57,7 @@ fn flat_site(index: usize) -> Site {
 /// A refusal about `at`, its whole owned diagnostic charged to the read
 /// before any of it is built.
 fn flat_refusal<'a>(
-    cx: &WalkBudget<'_>,
+    cx: &dyn ChargeAt,
     position: usize,
     code: CheckedPackageRefusalCode,
     at: impl Into<stage_storage::Position<'a>>,
@@ -67,7 +67,7 @@ fn flat_refusal<'a>(
 
 /// [`flat_refusal`] located at `node`, with the `cause` this stage determined.
 fn flat_refusal_at<'a>(
-    cx: &WalkBudget<'_>,
+    cx: &dyn ChargeAt,
     position: usize,
     code: CheckedPackageRefusalCode,
     cause: Option<CheckedPackageRefusalCause>,
@@ -79,7 +79,7 @@ fn flat_refusal_at<'a>(
 
 /// [`flat_refusal_at`] charged at `site`.
 fn flat_refusal_at_site<'a>(
-    cx: &WalkBudget<'_>,
+    cx: &dyn ChargeAt,
     site: Site,
     code: CheckedPackageRefusalCode,
     cause: Option<CheckedPackageRefusalCause>,
@@ -183,14 +183,17 @@ fn transition_profile_wire_shape(operation: Option<TermNode<'_>>) -> bool {
 pub(super) fn check(
     wire: &CheckedPackageWireV2,
     bodies: &[CheckedJson],
-    budget: &mut NativeJoinBudget,
+    budget: &mut super::ReadContext<'_>,
 ) -> Result<Vec<CheckedNodeKind>, ValidationFailure> {
     let cx = WalkBudget::new(budget);
-    let mut kinds = read_charge::with_capacity(
-        &mut cx.budget(),
-        flat_site(0),
-        wire.semantic_graph.nodes.len(),
-    )?;
+    let mut kinds = {
+        let mut budget = cx.budget();
+        read_charge::with_capacity_on(
+            &mut **budget,
+            flat_site(0),
+            wire.semantic_graph.nodes.len(),
+        )?
+    };
     for (position, node) in wire.semantic_graph.nodes.iter().enumerate() {
         let kind = super::node_kind_or_fault(node).map_err(|(code, member)| {
             // These families' malformed forms precede even a bad schema
@@ -647,8 +650,11 @@ pub(super) fn check(
             )?;
         }
     }
-    let kinds = read_charge::keep(&mut cx.budget(), kinds);
-    read_charge::end_stage(&mut cx.budget());
+    let kinds = {
+        let mut budget = cx.budget();
+        read_charge::keep_on(&mut **budget, kinds)
+    };
+    cx.budget().set_active_locus(None);
     Ok(kinds)
 }
 
@@ -699,7 +705,7 @@ fn check_anchor_flat_wire<'a, V: TermSource<'a>>(
 pub(super) fn check_interval_bounds(
     wire: &CheckedPackageWireV2,
     kinds: &[CheckedNodeKind],
-    budget: &mut NativeJoinBudget,
+    budget: &mut super::ReadContext<'_>,
 ) -> Result<(), ValidationFailure> {
     for (position, (node, &kind)) in wire.semantic_graph.nodes.iter().zip(kinds).enumerate() {
         let body = TermNode::of(&node.body);
@@ -741,7 +747,7 @@ pub(super) fn check_interval_bounds(
             ));
         }
     }
-    read_charge::end_stage(budget);
+    budget.set_active_locus(None);
     Ok(())
 }
 
@@ -1162,7 +1168,7 @@ mod tests {
             .iter()
             .map(|node| node.body.clone())
             .collect::<Vec<_>>();
-        let failure = check(&wire, &bodies, &mut NativeJoinBudget::unlimited())
+        let failure = check(&wire, &bodies, &mut crate::checked_package::v2::ReadContext::new(u64::MAX))
             .expect_err("damaged wire refuses");
         let crate::checked_package::common::ValidationFailure::Refused(refusal) = failure else {
             panic!("a refusal, not an incomplete result");
@@ -1238,7 +1244,7 @@ mod tests {
             .iter()
             .map(|node| node.body.clone())
             .collect::<Vec<_>>();
-        let checked = check(&wire, &bodies, &mut NativeJoinBudget::unlimited());
+        let checked = check(&wire, &bodies, &mut crate::checked_package::v2::ReadContext::new(u64::MAX));
         assert!(checked.is_ok(), "{checked:?}");
     }
 

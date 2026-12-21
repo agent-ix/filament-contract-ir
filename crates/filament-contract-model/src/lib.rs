@@ -215,7 +215,7 @@ pub use checked_package::{
     CheckedOperationEffectProvenance, CheckedOperationEffectRef, CheckedOperationEffectRow,
     CheckedOperationModeView, CheckedOperationParameter, CheckedOperationReadError,
     CheckedOperationReadErrorCode, CheckedOperationViewError, CheckedOriginalDeclarationId,
-    CheckedOwnedNodeId, CheckedPackageBudgetedDispatchResult, CheckedPackageDispatchResult,
+    CheckedOwnedNodeId, CheckedPackageDispatchResult,
     CheckedPackageEvidence, CheckedPackageEvidenceInsertionError, CheckedPackageIncomplete,
     CheckedPackageLimit, CheckedPackageLockV2, CheckedPackageNodeRef, CheckedPackageReadLimits,
     CheckedPackageRefusal, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
@@ -304,11 +304,11 @@ pub use checked_package::{
     TimedModelForm, TypeInvariantFormRow, ValueForm, compare_checked_node_ids,
     encode_checked_package_v2, initialize_operation_catalog, is_slot_parameter_name,
     read_checked_node_id_with_budget, read_checked_package, read_checked_package_bounded,
-    read_checked_package_with_budget, with_checked_node_order,
+    with_checked_node_order,
 };
 pub use checked_package::{
-    DefinitionCatalog, read_checked_package_structural, read_checked_package_with_catalog,
-    read_checked_package_with_catalog_and_budget, read_checked_package_with_catalog_bounded,
+    DefinitionCatalog, read_checked_package_structural,
+    read_checked_package_with_catalog_bounded,
 };
 pub use checked_package::{NodeHandle, NodeIdMap};
 

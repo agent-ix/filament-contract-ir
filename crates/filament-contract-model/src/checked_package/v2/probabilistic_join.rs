@@ -603,9 +603,7 @@ impl ExactParse for ReadContext<'_> {
         bytes: usize,
     ) -> Result<filament_exact::StorageLease, ValidationFailure> {
         self.reserve(bytes)?;
-        Ok(self
-            .budget_mut()
-            .take_read_allocation(filament_exact::length_amount(bytes)))
+        Ok(self.take_read_allocation(filament_exact::length_amount(bytes)))
     }
 
     fn decimal_member(

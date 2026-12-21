@@ -91,7 +91,10 @@ fn ledger_own_operations_preserve_signature_and_witnessed_effect() {
     let ledger_id: CheckedNodeId =
         serde_json::from_value(node_id(&declaration_key("Ledger", OBJECT)))
             .expect("Ledger structural identity");
-    let witnessed = SelectedExactIdentities::from_stage_rows(
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    let witnessed = SelectedExactIdentities::from_stage_rows_bounded(
         &admitted,
         [SelectedExactDeclarationRow::new(
             ledger_id.clone(),
@@ -104,42 +107,24 @@ fn ledger_own_operations_preserve_signature_and_witnessed_effect() {
             )),
         )],
         [],
-        &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
+        &bounds,
+        &storage,
     )
     .expect("selected object identity");
-    let mut measured_budget = filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX);
     let projected = admitted
-        .project_selected_type_declarations(&witnessed, &[], &[], &mut measured_budget)
+        .project_selected_type_declarations_bounded(&witnessed, &[], &[], &bounds, &storage)
         .expect("witnessed Ledger type environment");
-    let measured = measured_budget.visits();
-    let mut exact_budget = filament_contract_model::NativeJoinBudget::new(measured, u64::MAX);
-    assert_eq!(
-        admitted.clone().project_selected_type_declarations(
-            &witnessed,
-            &[],
-            &[],
-            &mut exact_budget,
-        ),
-        Ok(projected.clone()),
-    );
-    assert_eq!(exact_budget.visits(), measured);
     let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
     let bounds = filament_contract_model::exact_fixture::bounds();
-    let mut no_storage = filament_contract_model::NativeJoinBudget::new(measured, 0)
-        .with_execution(&bounds, &storage);
     let denied = admitted
         .clone()
-        .project_selected_type_declarations(&witnessed, &[], &[], &mut no_storage)
+        .project_selected_type_declarations_bounded(&witnessed, &[], &[], &bounds, &storage)
         .expect_err("a storage bound below the live need refuses");
-    assert_eq!(
-        denied.code,
-        filament_contract_model::ExactTypeProjectionErrorCode::Stopped
-    );
     assert!(matches!(
-        denied.stop,
-        Some(filament_exact::Stop::Physical(
-            filament_exact::PhysicalStop::WorkspaceLimit { .. }
-        ))
+        denied,
+        filament_contract_model::SelectedTypeDeclarationsBoundedError::Stopped(
+            filament_exact::Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. })
+        )
     ));
     drop(denied);
     assert_eq!(storage.live(), 0);
@@ -157,24 +142,6 @@ fn ledger_own_operations_preserve_signature_and_witnessed_effect() {
     assert_eq!(object.operations()[1].name(), "payTaxed");
     assert_eq!(object.operations()[1].parameters().len(), 2);
     assert!(object.operations()[1].effect().modifies.is_empty());
-    assert_eq!(
-        admitted.clone().project_selected_type_declarations(
-            &witnessed,
-            &[],
-            &[],
-            &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX)
-        ),
-        Ok(projected.clone())
-    );
-    let exhausted = admitted
-        .project_selected_type_declarations(
-            &witnessed,
-            &[],
-            &[],
-            &mut filament_contract_model::NativeJoinBudget::new(measured - 1, u64::MAX),
-        )
-        .expect_err("finite work refuses before exposing a partial view");
-    assert_eq!(exhausted.code, ExactTypeProjectionErrorCode::ExhaustedWork);
 }
 
 #[trace("TC-464", "FR-355-AC-1", "FR-355-AC-5")]
@@ -206,15 +173,19 @@ fn complete_census_includes_unreferenced_operations_without_bodies_or_anchors() 
         assert!(op.parameters().is_empty());
         assert_eq!(op.result(), None);
     }
-    assert!(admitted
-        .model_operations(&declaration_id("Empty"), 10_000)
-        .unwrap()
-        .operations()
-        .is_empty());
-    assert!(admitted
-        .graph()
-        .nodes()
-        .all(|node| node.semantic_form().as_ref() != "operation_anchor"));
+    assert!(
+        admitted
+            .model_operations(&declaration_id("Empty"), 10_000)
+            .unwrap()
+            .operations()
+            .is_empty()
+    );
+    assert!(
+        admitted
+            .graph()
+            .nodes()
+            .all(|node| node.semantic_form().as_ref() != "operation_anchor")
+    );
     let mut changed = doc.clone();
     changed["types"][0]["operations"]
         .as_array_mut()

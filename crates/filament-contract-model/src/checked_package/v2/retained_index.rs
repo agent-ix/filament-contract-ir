@@ -2,13 +2,11 @@
 //! of row positions searched by binary search, each charged to the read's
 //! budget before it is allocated.
 
-use super::read_charge::{self, Site};
 use super::{
     CheckedNodeId, CheckedOccurrenceRole, CheckedPackageWireV2, CheckedSemanticNodeV2,
-    CheckedSourceMapEntry, NativeJoinBudget, PackageReadStage,
+    CheckedSourceMapEntry,
 };
-use crate::checked_package::common::ValidationFailure;
-use filament_exact::{Bounds, PhysicalStop, Stop, StorageBudget, StorageLease};
+use filament_exact::{Bounds, Stop, StorageBudget, StorageLease};
 use ix_trace_rs::implements;
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -161,27 +159,6 @@ impl PositionIndex {
         }
         Ok(None)
     }
-    /// The positions `0..count` sorted by `order`, with the position as the
-    /// final tie-break so the first of equal keys is found first. The block is
-    /// charged at `site` before it is requested.
-    fn sorted(
-        budget: &mut NativeJoinBudget,
-        site: Site,
-        count: usize,
-        handle_base: u64,
-        mut order: impl FnMut(usize, usize) -> Ordering,
-    ) -> Result<Self, ValidationFailure> {
-        let positions = read_charge::with_capacity(budget, site, count)?;
-        let mut positions: Vec<usize> = read_charge::keep(budget, positions);
-        positions.extend(0..count);
-        positions
-            .sort_unstable_by(|left, right| order(*left, *right).then_with(|| left.cmp(right)));
-        Ok(Self {
-            positions: positions.into_boxed_slice(),
-            handle_base,
-        })
-    }
-
     fn sorted_bounded(
         count: usize,
         handle_base: u64,
@@ -365,34 +342,19 @@ impl NodePositions for std::collections::BTreeMap<CheckedNodeId, usize> {
     }
 }
 
-/// The node index of a package's graph, charged at `Retained` /
-/// `"node_index"`.
-pub(in crate::checked_package) fn node_index(
+/// The bounded node index of a package's graph, charged directly to the
+/// supplied storage owner.
+pub(in crate::checked_package) fn node_index_bounded(
     wire: &CheckedPackageWireV2,
-    budget: &mut NativeJoinBudget,
-) -> Result<PositionIndex, ValidationFailure> {
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<(PositionIndex, StorageLease), ValidationFailure> {
     let nodes = &wire.semantic_graph.nodes;
-    let site = Site::new(PackageReadStage::Retained, 0, "node_index");
     let handle_base = admitted_handle_range(nodes.len())?;
-    PositionIndex::sorted(budget, site, nodes.len(), handle_base, |left, right| {
+    PositionIndex::sorted_bounded(nodes.len(), handle_base, bounds, storage, |left, right| {
         nodes[left].node_id.cmp(&nodes[right].node_id)
     })
-}
-
-/// The source index of a package's source map, charged at `Retained` /
-/// `"source_index"`.
-pub(in crate::checked_package) fn source_index(
-    entries: &[CheckedSourceMapEntry],
-    budget: &mut NativeJoinBudget,
-) -> Result<PositionIndex, ValidationFailure> {
-    let site = Site::new(PackageReadStage::Retained, 0, "source_index");
-    PositionIndex::sorted(budget, site, entries.len(), 0, |left, right| {
-        let (left, right) = (&entries[left], &entries[right]);
-        left.node_id
-            .cmp(&right.node_id)
-            .then_with(|| left.role.cmp(&right.role))
-            .then_with(|| left.ordinal.cmp(&right.ordinal))
-    })
+    .map_err(ValidationFailure::Stopped)
 }
 
 /// The bounded source index, with its retained table charged directly to the

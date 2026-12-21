@@ -8,7 +8,7 @@ use super::super::refinement::{
     RefinementStepArgument, RefinementStepTarget,
 };
 use super::super::traversal_budget::{self, CheckedTraversalBudget};
-use super::super::{CheckedNodeId, NativeJoinLocus};
+use super::super::CheckedNodeId;
 use super::{
     CheckedFairnessTarget, CheckedOperationMember, CheckedTerm, SelectedTermEdge, SelectedTermVisit,
 };
@@ -182,7 +182,6 @@ pub(super) fn read_owned<'a, 'b>(
 
 struct Bounded<'b, B: CheckedTraversalBudget + ?Sized, V> {
     budget: &'b mut B,
-    locus: NativeJoinLocus,
     visitor: V,
     stack_storage: StorageLease,
 }
@@ -231,7 +230,14 @@ where
                     .into(),
                 ),
             )?;
-            let incoming = traversal_budget::reserve(self.budget, bytes, self.locus)
+            self.budget
+                .bounds()
+                .poll()
+                .map_err(CheckedReferenceTraversalError::Budget)?;
+            let incoming = self
+                .budget
+                .storage()
+                .reserve(bytes as u64)
                 .map_err(CheckedReferenceTraversalError::Budget)?;
             stack.try_reserve_exact(target - stack.len()).map_err(|_| {
                 CheckedReferenceTraversalError::Budget(
@@ -335,15 +341,26 @@ pub(super) fn legacy<'a>(term: &'a CheckedTerm, visitor: &mut impl FnMut(&'a Che
 }
 
 impl CheckedTerm {
-    /// Visit reference-only targets in original term order under the caller's
-    /// original value bounds and live storage owner. The callback receives
-    /// the same caller context; its error returns unchanged. Private traversal
-    /// allocations release on success, error or cancellation.
+    /// Visit reference-only targets in original term order under kernel bounds
+    /// and the caller's live storage owner. Visitor stops remain distinct from
+    /// semantic validation outcomes. Private traversal allocations release on
+    /// success, error or cancellation.
     #[implements("FR-038-AC-667", "FR-038-AC-669")]
-    pub fn visit_reference_targets_with_budget<'a, B: CheckedTraversalBudget + ?Sized>(
+    pub fn visit_reference_targets_bounded<'a>(
+        &'a self,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+        mut visitor: impl FnMut(&'a CheckedNodeId) -> Result<(), Stop>,
+    ) -> Result<(), CheckedReferenceTraversalError<Stop>> {
+        let mut budget = super::super::traversal_budget::CheckedNativeTraversalBudget::new(
+            bounds, storage,
+        );
+        self.visit_reference_targets_core(&mut budget, |target, _| visitor(target))
+    }
+
+    fn visit_reference_targets_core<'a, B: CheckedTraversalBudget + ?Sized>(
         &'a self,
         budget: &mut B,
-        locus: NativeJoinLocus,
         visitor: impl FnMut(&'a CheckedNodeId, &mut B) -> Result<(), B::Error>,
     ) -> Result<(), CheckedReferenceTraversalError<B::Error>> {
         let stack_storage = budget
@@ -355,7 +372,6 @@ impl CheckedTerm {
             Mode::References,
             &mut Bounded {
                 budget,
-                locus,
                 visitor,
                 stack_storage,
             },

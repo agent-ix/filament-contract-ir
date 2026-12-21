@@ -10,7 +10,7 @@ use super::{
     references, same_place_path, spelling, stage_storage, text_member, typed_members, typed_target,
     word, work, Budget, CheckedNodeId, CheckedNodeKind, CheckedPackageRefusalCause,
     CheckedPackageRefusalCode, CheckedTerm, ExpressionForm, Graph, GraphIndex, MemberKind,
-    ModelOwners, NativeJoinBudget, OrderAt, Path, PathStepKind, ReadContext, Refusal, Resolved,
+    ModelOwners, OrderAt, Path, PathStepKind, ReadContext, Refusal, Resolved,
     Site, SourceOrderKey, Step, TermNode, TimedModelForm, Trail, ValidationFailure, ValueForm,
     WireFailure,
 };
@@ -42,7 +42,7 @@ pub(super) fn families(part: &CheckedTerm) -> Option<&CheckedTerm> {
 pub(super) fn wire<'a>(
     parts: &[TermNode<'a>],
     at: &Path,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
     site: Site,
     failure_at: &mut Path,
 ) -> Result<(), WireFailure> {
@@ -50,10 +50,10 @@ pub(super) fn wire<'a>(
         return Ok(());
     }
     let mut pending = super::super::stage_storage::ScratchVec::default();
-    read_charge::reserve(budget, site, &mut pending, parts.len())?;
+    read_charge::reserve_on(budget, site, &mut pending, parts.len())?;
     pending.extend(parts.iter().rev().map(|part| (*part, false)));
     while let Some((part, child)) = pending.pop() {
-        super::super::natural::work_at(&mut ReadContext::over(budget), at.site(), 1)?;
+        super::super::natural::work_at(budget, at.site(), 1)?;
         let has_families = wire_families(part).is_some();
         if !child && !has_families {
             continue;
@@ -100,7 +100,7 @@ pub(super) fn wire<'a>(
             if children.is_empty() {
                 return Err(malformed(at, failure_at));
             }
-            read_charge::reserve(budget, site, &mut pending, children.len())?;
+            read_charge::reserve_on(budget, site, &mut pending, children.len())?;
             pending.extend(children.into_iter().rev().map(|child| (child, true)));
         }
     }

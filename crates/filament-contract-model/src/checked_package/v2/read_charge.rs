@@ -86,6 +86,9 @@ pub(in crate::checked_package) trait ReadStorage {
         None
     }
 
+    /// Retains a separately leased block with this read's admitted storage.
+    fn retain(&mut self, _lease: filament_exact::StorageLease) {}
+
     /// Charges validation work before processing a wire row. The pointer is
     /// built only when the charge fails.
     fn charge_work(
@@ -137,6 +140,10 @@ impl ReadStorage for NativeJoinBudget {
         Some(self.take_read_allocation(bytes))
     }
 
+    fn retain(&mut self, lease: filament_exact::StorageLease) {
+        self.keep_read_allocation(lease);
+    }
+
     fn node_id_text(&mut self, text: &str) -> Result<(), Denied> {
         super::native_join_storage::check_text_bytes(self.bounds(), text.len()).map_err(|stop| {
             self.record_read_stop(stop);
@@ -182,6 +189,92 @@ impl ReadStorage for NativeJoinBudget {
     fn denial(&self) -> ValidationFailure {
         denial(self)
     }
+}
+
+/// Reserves exactly `count` items and returns a leased scratch vector for any
+/// read-storage owner, including the direct bounded context.
+pub(super) fn with_capacity_on<T, S: ReadStorage + ?Sized>(
+    sink: &mut S,
+    site: Site,
+    count: usize,
+) -> Result<ScratchVec<T>, ValidationFailure> {
+    let bytes = allocation_size::<T>(count)?;
+    sink.reserve(bytes as u128, site).map_err(|_| sink.denial())?;
+    let lease = sink.take(bytes as u64).ok_or_else(|| sink.denial())?;
+    let mut items = Vec::new();
+    if items.try_reserve_exact(count).is_err() {
+        return Err(allocation_failed(bytes));
+    }
+    Ok(ScratchVec::leased(items, lease))
+}
+
+/// Makes exactly `count` charged copies of `item` using a direct read sink.
+pub(super) fn filled_on<T: Clone, S: ReadStorage + ?Sized>(
+    sink: &mut S,
+    site: Site,
+    count: usize,
+    item: T,
+) -> Result<ScratchVec<T>, ValidationFailure> {
+    let mut items = with_capacity_on(sink, site, count)?;
+    items.resize(count, item);
+    Ok(items)
+}
+
+/// Keeps a leased vector's allocation with a read-storage owner.
+pub(super) fn keep_on<T, S: ReadStorage + ?Sized>(sink: &mut S, items: ScratchVec<T>) -> Vec<T> {
+    let (items, lease) = items.into_parts();
+    if let Some(lease) = lease {
+        sink.retain(lease);
+    }
+    items
+}
+
+/// Creates an Arc block through a direct read sink after its storage is held.
+pub(super) fn new_arc_on<T, S: ReadStorage + ?Sized>(
+    sink: &mut S,
+    site: Site,
+    value: T,
+) -> Result<Arc<T>, ValidationFailure> {
+    let bytes = arc_block_bytes::<T>();
+    sink.reserve(bytes as u128, site)
+        .map_err(|_| sink.denial())?;
+    Ok(Arc::new(value))
+}
+
+/// Makes room for more items in a directly charged scratch vector.
+pub(super) fn reserve_on<T, S: ReadStorage + ?Sized>(
+    sink: &mut S,
+    site: Site,
+    list: &mut ScratchVec<T>,
+    additional: usize,
+) -> Result<(), ValidationFailure> {
+    let (items, lease) = list.parts_mut();
+    let needed = items.len().saturating_add(additional);
+    let capacity = items.capacity();
+    if needed <= capacity {
+        return Ok(());
+    }
+    let target = needed.max(capacity.saturating_mul(2)).max(MINIMUM_CAPACITY);
+    let bytes = allocation_size::<T>(target)?;
+    sink.reserve(bytes as u128, site).map_err(|_| sink.denial())?;
+    let grown = sink.take(bytes as u64).ok_or_else(|| sink.denial())?;
+    if items.try_reserve_exact(target - items.len()).is_err() {
+        return Err(allocation_failed(bytes));
+    }
+    *lease = Some(grown);
+    Ok(())
+}
+
+/// Pushes one item after direct bounded storage admits any required growth.
+pub(super) fn push_on<T, S: ReadStorage + ?Sized>(
+    sink: &mut S,
+    site: Site,
+    list: &mut ScratchVec<T>,
+    item: T,
+) -> Result<(), ValidationFailure> {
+    reserve_on(sink, site, list, 1)?;
+    list.push(item);
+    Ok(())
 }
 
 /// Reserves a bare term refusal's complete payload before building its
@@ -414,6 +507,7 @@ pub(super) fn retain_vec<T>(
         .map_err(ValidationFailure::Stopped)
 }
 
+
 /// Sets no active locus: the stage is over.
 pub(super) fn end_stage(budget: &mut NativeJoinBudget) {
     budget.set_active_locus(None);
@@ -422,25 +516,26 @@ pub(super) fn end_stage(budget: &mut NativeJoinBudget) {
 /// The caller's budget, shared by the parts of one bounded walk: the walker's
 /// own stacks and the code that walks (a cursor's steps), each charged before
 /// it grows.
-pub(super) struct WalkBudget<'b> {
-    budget: RefCell<&'b mut NativeJoinBudget>,
+pub(super) struct WalkBudget<'b, B: ReadStorage + ?Sized = NativeJoinBudget> {
+    budget: RefCell<&'b mut B>,
 }
 
-impl<'b> WalkBudget<'b> {
-    pub(super) fn new(budget: &'b mut NativeJoinBudget) -> Self {
+impl<'b, B: ReadStorage + ?Sized> WalkBudget<'b, B> {
+    pub(super) fn new(budget: &'b mut B) -> Self {
         Self {
             budget: RefCell::new(budget),
         }
     }
 
     /// The budget, for the stage's own charges between walks.
-    pub(super) fn budget(&self) -> RefMut<'_, &'b mut NativeJoinBudget> {
+    pub(super) fn budget(&self) -> RefMut<'_, &'b mut B> {
         self.budget.borrow_mut()
     }
 
     /// Charges `bytes` at `site`.
     pub(super) fn charge(&self, site: Site, bytes: u128) -> Result<(), ValidationFailure> {
-        charge(&mut self.budget.borrow_mut(), site, bytes)
+        let mut budget = self.budget.borrow_mut();
+        budget.reserve(bytes, site).map_err(|_| budget.denial())
     }
 
     /// A reservation for a walk of the check at `check`; the walker's own
@@ -466,17 +561,17 @@ pub(super) trait ChargeAt {
     fn denial(&self) -> ValidationFailure;
 }
 
-impl ChargeAt for WalkBudget<'_> {
+impl<B: ReadStorage + ?Sized> ChargeAt for WalkBudget<'_, B> {
     fn charge(&self, site: Site, bytes: u128) -> Result<(), ValidationFailure> {
         WalkBudget::charge(self, site, bytes)
     }
 
     fn release(&self, bytes: u64) {
-        self.budget.borrow_mut().release_read_allocation(bytes);
+        self.budget.borrow_mut().release(bytes);
     }
 
     fn denial(&self) -> ValidationFailure {
-        denial(&self.budget())
+        self.budget.borrow().denial()
     }
 }
 

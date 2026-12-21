@@ -14,23 +14,24 @@ use filament_contract_model::{
     CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits,
     CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
     CheckedPackageV2ReadResult, CheckedTerm, ContractBodyRefusalV1, ContractFeatureRecordV1,
-    PackageReadStage,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn local_package() -> Value {
     let mut package = v2_all_families();
     let node = package["semantic_graph"]["nodes"][0].clone();
     let id = node["node_id"].clone();
     package["semantic_graph"]["nodes"] = json!([node]);
-    package["source_map"] = json!(package["source_map"]
-        .as_array()
-        .expect("source map")
-        .iter()
-        .filter(|entry| entry["node_id"] == id)
-        .cloned()
-        .collect::<Vec<_>>());
+    package["source_map"] = json!(
+        package["source_map"]
+            .as_array()
+            .expect("source map")
+            .iter()
+            .filter(|entry| entry["node_id"] == id)
+            .cloned()
+            .collect::<Vec<_>>()
+    );
     crate::support::checked_package::refresh_temporal_bindings(&mut package);
     crate::support::checked_package::rebuild_use_locations(&mut package);
     package
@@ -70,30 +71,6 @@ fn minimum_work(package: &Value) -> u64 {
         }
     }
     high
-}
-
-/// A read of the reference chain over `nodes` graph nodes under a visit limit
-/// of `work` and an unbounded storage owner.
-fn chain_read(
-    bytes: &[u8],
-    evidence: &CheckedPackageEvidence,
-    nodes: u64,
-    work: u64,
-) -> (
-    filament_contract_model::CheckedPackageV2BudgetedReadResult,
-    filament_contract_model::NativeJoinBudget,
-) {
-    let limits = CheckedPackageReadLimits {
-        bytes: 1 << 36,
-        nodes: nodes * 2,
-        edges: nodes * 16,
-        occurrences: nodes * 16,
-        diagnostics: 1 << 20,
-        work,
-    };
-    let mut budget = filament_contract_model::NativeJoinBudget::new(work, u64::MAX);
-    let result = CheckedPackageV2::read_with_budget(bytes, limits, evidence, &mut budget);
-    (result, budget)
 }
 
 fn index_of(package: &Value, tag: &str, form: &str) -> usize {
@@ -178,22 +155,24 @@ fn all_ten_shapes() -> (Value, Vec<(&'static str, usize)>) {
         .map(|node| node["node_id"].clone())
         .collect::<Vec<_>>();
     package["semantic_graph"]["nodes"] = json!(selected);
-    package["source_map"] = json!(package["source_map"]
-        .as_array()
-        .expect("source map")
-        .iter()
-        .filter(|entry| selected_ids.contains(&entry["node_id"]))
-        .cloned()
-        .collect::<Vec<_>>());
+    package["source_map"] = json!(
+        package["source_map"]
+            .as_array()
+            .expect("source map")
+            .iter()
+            .filter(|entry| selected_ids.contains(&entry["node_id"]))
+            .cloned()
+            .collect::<Vec<_>>()
+    );
     let boolean = package["semantic_graph"]["nodes"][index_of(&package, "scalar_type", "boolean")]
         ["node_id"]
         .clone();
     let integer = package["semantic_graph"]["nodes"][index_of(&package, "scalar_type", "integer")]
         ["node_id"]
         .clone();
-    let object = package["semantic_graph"]["nodes"][index_of(&package, "model", "object_type")]
-        ["node_id"]
-        .clone();
+    let object =
+        package["semantic_graph"]["nodes"][index_of(&package, "model", "object_type")]["node_id"]
+            .clone();
     let mut positions = vec![
         ("boolean", index_of(&package, "scalar_type", "boolean")),
         ("integer", index_of(&package, "scalar_type", "integer")),
@@ -1023,8 +1002,8 @@ fn derived_shape_refusal_precedes_declaration_state_temporal_abstraction_and_ope
 
     let mut unknown_temporal = v2_all_families();
     let clause = index_of(&unknown_temporal, "temporal", "temporal_clause");
-    unknown_temporal["semantic_graph"]["nodes"][clause]["body"]["operation"]["laws"][0]
-        ["definition"]["identity"] = json!("filament.fixture.temporal-profile/v1");
+    unknown_temporal["semantic_graph"]["nodes"][clause]["body"]["operation"]["laws"][0]["definition"]
+        ["identity"] = json!("filament.fixture.temporal-profile/v1");
     settle(&mut unknown_temporal);
     let CheckedPackageV2ReadResult::Refused(temporal_refusal) = read(&unknown_temporal) else {
         panic!("unknown temporal profile must refuse");
@@ -1238,9 +1217,9 @@ fn owner_free_self_option_group_obeys_closed_shape_checks() {
 #[test]
 fn lone_labelled_scalar_range_and_reference_keep_closed_shapes() {
     let (base, _) = all_ten_shapes();
-    let boolean_id = base["semantic_graph"]["nodes"][index_of(&base, "scalar_type", "boolean")]
-        ["node_id"]
-        .clone();
+    let boolean_id =
+        base["semantic_graph"]["nodes"][index_of(&base, "scalar_type", "boolean")]["node_id"]
+            .clone();
     for (tag, form) in [
         ("scalar_type", "boolean"),
         ("scalar_type", "integer"),
@@ -1263,8 +1242,8 @@ fn lone_labelled_scalar_range_and_reference_keep_closed_shapes() {
                     json!([{"term":"reference","target":boolean_id}]);
             }
             "integer_range" => {
-                malformed["semantic_graph"]["nodes"][position]["body"]["members"][0]["value"]
-                    ["value"] = json!("01");
+                malformed["semantic_graph"]["nodes"][position]["body"]["members"][0]["value"]["value"] =
+                    json!("01");
             }
             "reference" => {
                 malformed["semantic_graph"]["nodes"][position]["body"]["members"][0]["target"] =
@@ -1701,65 +1680,6 @@ fn large_cyclic_component_has_exact_first_denied_work() {
     assert_eq!(incomplete.limit, minimum - 1);
     assert_eq!(incomplete.consumed, minimum);
     assert!(incomplete.path.is_some(), "first denied position");
-}
-
-#[trace("TC-226", "FR-038-AC-149")]
-#[test]
-fn hundred_thousand_reference_chain_has_exact_first_denied_work() {
-    use filament_contract_model::{CheckedPackageV2BudgetedReadResult, NativeJoinLocusSource};
-    const LENGTH: usize = 100_000;
-    filament_contract_model::initialize_operation_catalog().expect("catalogue reads");
-    let base = v2_all_families();
-    let evidence = evidence_for(&base);
-    let base_nodes = base["semantic_graph"]["nodes"]
-        .as_array()
-        .expect("nodes")
-        .len();
-    let (bytes, _) = v2_reference_chain(LENGTH);
-    let nodes = u64::try_from(LENGTH + base_nodes).expect("node count");
-    let (ample, ample_budget) = chain_read(&bytes, &evidence, nodes, u64::MAX);
-    let CheckedPackageV2BudgetedReadResult::Admitted(package) = &ample else {
-        panic!("full chain must admit: {ample:?}");
-    };
-    assert_eq!(package.graph().node_count(), LENGTH + base_nodes);
-    let minimum = ample_budget.visits();
-    assert!(minimum > 0);
-    drop(ample);
-
-    let (exact, exact_budget) = chain_read(&bytes, &evidence, nodes, minimum);
-    let CheckedPackageV2BudgetedReadResult::Admitted(package) = &exact else {
-        panic!("exact actual chain work must admit: {exact:?}");
-    };
-    assert_eq!(package.graph().node_count(), LENGTH + base_nodes);
-    assert_eq!(exact_budget.visits(), minimum);
-    assert!(exact_budget.visit_denial().is_none());
-    drop(exact);
-
-    let (short, short_budget) = chain_read(&bytes, &evidence, nodes, minimum - 1);
-    let CheckedPackageV2BudgetedReadResult::Incomplete(incomplete) = &short else {
-        panic!("one less than actual chain work must be incomplete: {short:?}");
-    };
-    assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-    assert_eq!(incomplete.limit, minimum - 1);
-    assert_eq!(incomplete.consumed, minimum);
-    let denied = short_budget
-        .visit_denial()
-        .expect("the first denied chain visit");
-    assert_eq!(
-        u128::from(short_budget.visits()) + denied.visits,
-        u128::from(minimum)
-    );
-    let locus = short_budget
-        .denial_locus()
-        .expect("final graph owner visit");
-    let NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, index) = locus.source else {
-        panic!("final chain visit must name its graph owner: {locus:?}");
-    };
-    assert_eq!(locus.form, "declarations");
-    assert_eq!(
-        incomplete.path.as_ref().map(ToString::to_string),
-        Some(format!("/semantic_graph/nodes/{index}/owner")),
-    );
 }
 
 fn tree_group() -> (Value, usize, usize, usize) {

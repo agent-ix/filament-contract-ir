@@ -183,7 +183,6 @@ fn compare_ids(
     left.cmp_bounded(right, &mut |event| match event {
         NodeComparisonEvent::Reserve(bytes) => stage_storage::reserve(cx, site, bytes),
         NodeComparisonEvent::Step => cx
-            .budget_mut()
             .bounds()
             .poll()
             .map_err(ValidationFailure::Stopped),

@@ -6,7 +6,7 @@
 //! Implements: FR-038 strict read under caller bounds, FR-358.
 
 use super::checked_json::NoncanonicalValue;
-use super::native_join_budget::{NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource};
+use super::native_join_budget::{NativeJoinLocus, NativeJoinLocusSource};
 use super::{
     CatalogReadError, CheckedPackageEvidence, CheckedPackageV2, CheckedPackageV2ReadResult,
     PackageReadStage, ValidationFailure,
@@ -30,7 +30,7 @@ pub(super) struct ReadWithBudgetAgainst<'a> {
     pub(super) bytes: &'a [u8],
     pub(super) limits: CheckedPackageReadLimits,
     pub(super) evidence: &'a CheckedPackageEvidence,
-    pub(super) budget: &'a mut NativeJoinBudget,
+    pub(super) budget: &'a mut super::ReadContext<'a>,
 }
 
 struct AdmitWithCatalogArgs<'borrow, 'ctx> {
@@ -59,22 +59,6 @@ pub enum CheckedPackageV2BudgetedReadResult {
     CatalogUnavailable(CatalogReadError),
     /// Bounded execution stopped without deciding validity: cancellation, a
     /// value limit, a live storage bound or an allocation failure.
-    Stopped(filament_exact::Stop),
-}
-
-/// The closed result of dispatching bytes through the strict read.
-#[allow(clippy::large_enum_variant)]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum CheckedPackageBudgetedDispatchResult {
-    /// A `filament.checked-package/v2` package admitted by the V2 reader.
-    AdmittedV2(Box<CheckedPackageV2>),
-    /// The input is invalid for its selected version, or selects none.
-    Refused(CheckedPackageRefusal),
-    /// The input exceeded a structural cap, the byte limit or the visit limit.
-    Incomplete(CheckedPackageIncomplete),
-    /// The reader's operation catalog is unreadable; no input was judged.
-    CatalogUnavailable(CatalogReadError),
-    /// Bounded execution stopped without deciding validity.
     Stopped(filament_exact::Stop),
 }
 
@@ -287,19 +271,18 @@ impl CheckedPackageV2 {
             Ok(catalog) => catalog,
             Err(error) => return CheckedPackageV2BudgetedReadResult::CatalogUnavailable(error),
         };
-        let mut context = super::ReadContext::over(budget);
-        context.begin_read_storage();
-        context.begin();
+        budget.begin_read_storage();
+        budget.begin();
         let outcome = Self::admit_with_catalog(AdmitWithCatalogArgs {
             catalog,
             bytes,
             limits,
             evidence,
-            budget: &mut context,
+            budget,
             opaque_law_definitions: false,
             allow_unselected_law_definitions: false,
         });
-        Self::finish_storage(outcome, &mut context)
+        Self::finish_storage(outcome, budget)
     }
 
     #[implements("FR-038-AC-496")]
@@ -343,7 +326,8 @@ impl CheckedPackageV2 {
         let bytes = std::alloc::Layout::new::<CheckedPackageV2>()
             .pad_to_align()
             .size();
-        super::read_charge::charge(budget, site, bytes as u128)?;
+        super::read_charge::ReadStorage::reserve(budget, bytes as u128, site)
+            .map_err(|_| super::read_charge::ReadStorage::denial(budget))?;
         Ok(Box::new(self))
     }
 
@@ -384,7 +368,7 @@ impl CheckedPackageV2 {
         limits: CheckedPackageReadLimits,
         evidence: &CheckedPackageEvidence,
     ) -> CheckedPackageV2ReadResult {
-        let mut budget = NativeJoinBudget::for_reader(limits);
+        let mut budget = super::ReadContext::for_reader(limits);
         let outcome = Self::read_with_budget_against(ReadWithBudgetAgainst {
             catalog,
             bytes,
@@ -651,9 +635,8 @@ fn envelope_failure(
     match error {
         ReadError::Limit(_) => refuse_bytes_exceeded(limits.bytes, length),
         ReadError::DuplicateName { pointer, .. } => {
-            let mut cx = super::ReadContext::over(budget);
             super::stage_storage::refuse_held_pointer(
-                &mut cx,
+                budget,
                 &super::stage_storage::Site::new(
                     PackageReadStage::Envelope,
                     0,
@@ -813,14 +796,13 @@ fn nesting_cap_refusal(
             let at = Trail::Base(steps);
             let refusal =
                 super::stage_storage::Refusal::new(CheckedPackageRefusalCode::MalformedWire, at);
-            let mut cx = super::ReadContext::over(budget);
             let site = super::stage_storage::Site::new(
                 PackageReadStage::Envelope,
                 0,
                 "package_bytes",
                 super::stage_storage::Path::root(),
             );
-            return Some(super::stage_storage::refuse(&mut cx, &site, refusal));
+            return Some(super::stage_storage::refuse(budget, &site, refusal));
         }
         let frame = frames.get_mut(frame_len)?;
         *frame = Some(child);
@@ -834,9 +816,8 @@ fn reserved_bytes_refusal(
     stage: PackageReadStage,
     code: CheckedPackageRefusalCode,
 ) -> ValidationFailure {
-    let mut cx = super::ReadContext::over(budget);
     super::stage_storage::refuse_bytes(
-        &mut cx,
+        budget,
         &super::stage_storage::Site::new(
             stage,
             0,
@@ -973,7 +954,7 @@ mod canonical_verdict_tests {
     #[test]
     fn an_envelope_allocation_failure_is_a_physical_stop() {
         let limits = CheckedPackageReadLimits::bounded();
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let mut budget = super::super::ReadContext::new(u64::MAX);
         at_stage(&mut budget, PackageReadStage::Envelope, "package_bytes");
         assert_eq!(
             envelope_failure(
@@ -1002,7 +983,9 @@ mod canonical_verdict_tests {
     #[trace("TC-472", "FR-358-AC-12")]
     #[test]
     fn a_recorded_stop_replaces_the_pending_diagnostic() {
-        let mut budget = NativeJoinBudget::new(1024, 64);
+        let bounds = Bounds::unbounded();
+        let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, 64);
+        let mut budget = super::super::ReadContext::bounded(&bounds, &storage);
         budget.begin_read_storage();
         assert!(budget.reserve_read(48));
         assert!(!budget.reserve_read(32));
@@ -1027,12 +1010,11 @@ mod early_refusal_allocation_tests {
     use super::*;
     use ix_trace_rs::trace;
 
-    fn owner(bound: u64) -> (filament_exact::StorageBudget, NativeJoinBudget) {
-        let bounds = crate::exact_fixture::bounds();
-        let storage =
-            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, bound);
-        let budget = NativeJoinBudget::new(u64::MAX, u64::MAX).with_execution(&bounds, &storage);
-        (storage, budget)
+    fn owner(bound: u64) -> (Bounds, StorageBudget) {
+        (
+            crate::exact_fixture::bounds(),
+            StorageBudget::new(filament_exact::StorageClass::Workspace, bound),
+        )
     }
 
     /// An early refusal holds exactly the storage of its own diagnostic, which
@@ -1087,8 +1069,10 @@ mod early_refusal_allocation_tests {
             ),
         ] {
             let limits = CheckedPackageReadLimits::bounded();
-            let (storage, mut budget) = owner(u64::MAX);
+            let (bounds, storage) = owner(u64::MAX);
+            let mut budget = super::super::ReadContext::bounded(&bounds, &storage);
             let result = CheckedPackageV2::read_with_budget(bytes, limits, &evidence, &mut budget);
+            drop(budget);
             let CheckedPackageV2BudgetedReadResult::Refused(refusal) = &result else {
                 panic!("typed refusal: {result:?}");
             };
@@ -1108,8 +1092,10 @@ mod early_refusal_allocation_tests {
             drop(result);
             assert_eq!(storage.live(), 0, "{bytes:?}");
 
-            let (short, mut budget) = owner(held.saturating_sub(1));
+            let (bounds, short) = owner(held.saturating_sub(1));
+            let mut budget = super::super::ReadContext::bounded(&bounds, &short);
             let stopped = CheckedPackageV2::read_with_budget(bytes, limits, &evidence, &mut budget);
+            drop(budget);
             if held > 0 {
                 assert!(
                     matches!(
@@ -1137,12 +1123,12 @@ mod early_refusal_allocation_tests {
             let run = |bound| {
                 let mut pointer = String::with_capacity(capacity);
                 pointer.push_str(text);
-                let (storage, mut budget) = owner(bound);
+                let (bounds, storage) = owner(bound);
+                let mut budget = super::super::ReadContext::bounded(&bounds, &storage);
                 budget.begin_read_storage();
                 let result = {
-                    let mut cx = super::super::ReadContext::over(&mut budget);
                     super::super::stage_storage::refuse_held_pointer(
-                        &mut cx,
+                        &mut budget,
                         &super::super::stage_storage::Site::new(
                             PackageReadStage::Envelope,
                             0,
