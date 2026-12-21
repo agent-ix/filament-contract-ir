@@ -11681,7 +11681,7 @@ mod tests {
     fn leaves_defect_locked(
         identity: &str,
         leaves: Value,
-        types: Vec<CheckedSemanticNodeV2>,
+        mut types: Vec<CheckedSemanticNodeV2>,
         operands: impl IntoIterator<Item = char>,
         result: Option<char>,
         lock: &CheckedPackageLockV2,
