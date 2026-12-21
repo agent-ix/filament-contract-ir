@@ -5,9 +5,9 @@ use std::{collections::BTreeSet, fs, path::PathBuf, process::Command};
 
 use crate::support::production_scope;
 #[cfg(feature = "conformance-cli")]
-use filament_contract_model::{run_corpus, FixtureStatus, RunnerErrorCode};
+use filament_contract_model::{FixtureStatus, RunnerErrorCode, run_corpus};
 use ix_trace_rs::{implements, trace};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 #[cfg(feature = "conformance-cli")]
 use std::path::Path;
 #[cfg(feature = "conformance-cli")]
@@ -75,14 +75,16 @@ fn equality_admission_api_and_resolved_dependency_direction() {
     assert!(!edge(root, qsv));
     assert!(!edge(qsv, model));
     for ir in [root, model] {
-        assert!(resolved(&ir["id"])["deps"]
-            .as_array()
-            .expect("dependencies")
-            .iter()
-            .all(
-                |dependency| !dependency["name"].as_str().unwrap_or("").starts_with("fsl")
-                    && dependency["name"] != "filament_spec_language"
-            ));
+        assert!(
+            resolved(&ir["id"])["deps"]
+                .as_array()
+                .expect("dependencies")
+                .iter()
+                .all(
+                    |dependency| !dependency["name"].as_str().unwrap_or("").starts_with("fsl")
+                        && dependency["name"] != "filament_spec_language"
+                )
+        );
     }
 
     let raw_carrier = syn::parse_file(include_str!(
@@ -101,16 +103,19 @@ fn equality_admission_api_and_resolved_dependency_direction() {
     let Fields::Named(raw_fields) = &raw.fields else {
         panic!("raw carrier has named fields")
     };
-    assert!(raw_fields
-        .named
-        .iter()
-        .all(|field| matches!(field.vis, Visibility::Public(_))));
-    assert!(raw
-        .attrs
-        .iter()
-        .any(|attribute| attribute.path().is_ident("derive")
-            && matches!(&attribute.meta, Meta::List(meta) if meta.tokens.to_string().split(',')
-            .any(|trait_name| trait_name.trim() == "Deserialize"))));
+    assert!(
+        raw_fields
+            .named
+            .iter()
+            .all(|field| matches!(field.vis, Visibility::Public(_)))
+    );
+    assert!(
+        raw.attrs
+            .iter()
+            .any(|attribute| attribute.path().is_ident("derive")
+                && matches!(&attribute.meta, Meta::List(meta) if meta.tokens.to_string().split(',')
+            .any(|trait_name| trait_name.trim() == "Deserialize")))
+    );
 
     let qsv_root = PathBuf::from(qsv["manifest_path"].as_str().expect("FSV manifest"))
         .parent()
@@ -133,10 +138,12 @@ fn equality_admission_api_and_resolved_dependency_direction() {
     let Fields::Named(fields) = &value.fields else {
         panic!("admitted value has named private fields")
     };
-    assert!(fields
-        .named
-        .iter()
-        .all(|field| matches!(field.vis, Visibility::Inherited)));
+    assert!(
+        fields
+            .named
+            .iter()
+            .all(|field| matches!(field.vis, Visibility::Inherited))
+    );
     for item in &admitted.items {
         if let Item::Impl(implementation) = item {
             let Type::Path(path) = implementation.self_ty.as_ref() else {
@@ -207,11 +214,11 @@ fn equality_admission_api_and_resolved_dependency_direction() {
     }
 }
 
-/// The native budget is a public IR boundary with one mandatory signature for
-/// each selected-identity acquisition operation.
+/// Bounded kernel resources are the public IR boundary for selected identity
+/// acquisition.
 #[trace("FR-358-AC-6")]
 #[test]
-fn native_join_budget_public_boundary_is_cycle_free_and_mandatory() {
+fn bounded_identity_public_boundary_is_cycle_free_and_mandatory() {
     use syn::{FnArg, ImplItem, Item, Type, Visibility};
 
     let graph = metadata(&[]);
@@ -232,12 +239,7 @@ fn native_join_budget_public_boundary_is_cycle_free_and_mandatory() {
         "../../crates/filament-contract-model/src/lib.rs"
     ))
     .expect("public API syntax");
-    for name in [
-        "NativeJoinBudget",
-        "NativeJoinLocus",
-        "NativeJoinLocusSource",
-        "NativeJoinVisitDenial",
-    ] {
+    for name in ["ExactTypeProjectionBoundedError"] {
         assert!(
             public_api.items.iter().any(|item| matches!(item,
                 Item::Use(export) if matches!(export.vis, Visibility::Public(_))
@@ -251,12 +253,12 @@ fn native_join_budget_public_boundary_is_cycle_free_and_mandatory() {
     ))
     .expect("selected-identity API syntax");
     let expected = [
-        "from_stage_rows",
-        "with_source_union_rows",
-        "with_source_record_rows",
-        "with_source_tuple_rows",
-        "with_source_enum_rows",
-        "with_source_collection_rows",
+        "from_stage_rows_bounded",
+        "with_source_union_rows_bounded",
+        "with_source_record_rows_bounded",
+        "with_source_tuple_rows_bounded",
+        "with_source_enum_rows_bounded",
+        "with_source_collection_rows_bounded",
     ];
     let mut found = BTreeSet::new();
     for item in source.items {
@@ -290,12 +292,12 @@ fn native_join_budget_public_boundary_is_cycle_free_and_mandatory() {
                     if matches!(argument.ty.as_ref(), Type::Reference(reference)
                         if reference.mutability.is_some()
                             && matches!(reference.elem.as_ref(), Type::Path(path)
-                                if path.path.is_ident("NativeJoinBudget")))),
-                "{name} must end with &mut NativeJoinBudget"
+                                if path.path.is_ident("StorageBudget")))),
+                "{name} must end with &StorageBudget"
             );
             assert!(
                 matches!(method.sig.inputs.first(), Some(FnArg::Receiver(_)))
-                    == (name != "from_stage_rows"),
+                    == (name != "from_stage_rows_bounded"),
                 "{name} receiver shape"
             );
         }
@@ -435,13 +437,17 @@ fn graph_control_detects_indirect_owners_build_edges_and_cycles_but_excludes_dev
             {"id": "model", "deps": [edge("middle", Value::Null)]},
             {"id": "middle", "deps": [edge("owner", Value::Null)]},
             {"id": "owner", "deps": []}]}});
-    assert!(production_graph(&graph, "model", true)
-        .unwrap_err()
-        .contains("owner"));
+    assert!(
+        production_graph(&graph, "model", true)
+            .unwrap_err()
+            .contains("owner")
+    );
     graph["resolve"]["nodes"][1]["deps"][0]["dep_kinds"][0]["kind"] = json!("build");
-    assert!(production_graph(&graph, "model", true)
-        .unwrap_err()
-        .contains("owner"));
+    assert!(
+        production_graph(&graph, "model", true)
+            .unwrap_err()
+            .contains("owner")
+    );
     graph["resolve"]["nodes"][1]["deps"][0]["dep_kinds"][0]["kind"] = json!("dev");
     assert_eq!(
         production_graph(&graph, "model", true).unwrap(),
@@ -449,13 +455,17 @@ fn graph_control_detects_indirect_owners_build_edges_and_cycles_but_excludes_dev
     );
     graph["resolve"]["nodes"][1]["deps"] =
         json!([{"pkg": "owner", "dep_kinds": [{"kind": null, "target": "cfg(windows)"}]}]);
-    assert!(production_graph(&graph, "model", true)
-        .unwrap_err()
-        .contains("owner"));
+    assert!(
+        production_graph(&graph, "model", true)
+            .unwrap_err()
+            .contains("owner")
+    );
     graph["resolve"]["nodes"][1]["deps"] = json!([edge("model", Value::Null)]);
-    assert!(production_graph(&graph, "model", true)
-        .unwrap_err()
-        .contains("cycle"));
+    assert!(
+        production_graph(&graph, "model", true)
+            .unwrap_err()
+            .contains("cycle")
+    );
 }
 
 /// Provenance: AD-005 D-2.
@@ -492,16 +502,20 @@ fn root_manifest_has_no_fsl_or_downstream_dependency_in_any_kind() {
             !FORBIDDEN_DOWNSTREAM_CRATES.contains(&name),
             "AD-005 D-2 forbids root dependency {name}"
         );
-        assert!(!dependency["source"]
-            .as_str()
-            .unwrap_or("")
-            .contains("github.com/agent-ix/filament-spec-language"));
+        assert!(
+            !dependency["source"]
+                .as_str()
+                .unwrap_or("")
+                .contains("github.com/agent-ix/filament-spec-language")
+        );
     }
-    assert!(root["dependencies"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|dependency| dependency["name"] == "filament-contract-model"));
+    assert!(
+        root["dependencies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|dependency| dependency["name"] == "filament-contract-model")
+    );
 }
 
 #[trace("TC-041", "FR-028-AC-4")]
@@ -600,10 +614,12 @@ fn model_and_root_runner_agree_on_schema_canonical_identity_diagnostic_and_corpu
         })
         .unwrap();
     for field in ["bytes", "identity"] {
-        assert!(!canonical["actual"]["canonical"][0][field]
-            .as_str()
-            .unwrap()
-            .is_empty());
+        assert!(
+            !canonical["actual"]["canonical"][0][field]
+                .as_str()
+                .unwrap()
+                .is_empty()
+        );
     }
     let diagnostic = rows
         .iter()
@@ -1076,10 +1092,12 @@ fn production_boundary_has_no_owner_mirrors_parsers_or_admission_escape_surface(
         "feature = \"test-support\"",
         "any(test, feature = \"test-support\")",
     ] {
-        assert!(boundary(&format!(
-            "#[cfg({gate})] pub fn admit_with(callback: impl FnMut() -> bool) {{}}"
-        ))
-        .is_empty());
+        assert!(
+            boundary(&format!(
+                "#[cfg({gate})] pub fn admit_with(callback: impl FnMut() -> bool) {{}}"
+            ))
+            .is_empty()
+        );
     }
     for gate in [
         "feature = \"production-route\"",
@@ -1119,10 +1137,20 @@ fn production_boundary_has_no_owner_mirrors_parsers_or_admission_escape_surface(
     ] {
         fs::write(src.join("lib.rs"), format!("{attrs} mod hidden;")).unwrap();
         let sources = production_scope::sources(&src);
-        assert!(sources.iter().any(|source| source.path == scratch.0.join("tests/hidden.rs").canonicalize().unwrap()));
+        assert!(
+            sources
+                .iter()
+                .any(|source| source.path
+                    == scratch.0.join("tests/hidden.rs").canonicalize().unwrap())
+        );
         let mut check = Boundary::default();
-        for source in sources { check.visit_file(&source.syntax); }
-        assert!(!check.violations.is_empty(), "active redirect hid its production callback");
+        for source in sources {
+            check.visit_file(&source.syntax);
+        }
+        assert!(
+            !check.violations.is_empty(),
+            "active redirect hid its production callback"
+        );
     }
     fs::write(
         src.join("lib.rs"),
@@ -1155,9 +1183,11 @@ fn production_boundary_has_no_owner_mirrors_parsers_or_admission_escape_surface(
     )
     .unwrap();
     let sources = production_scope::sources(&src);
-    assert!(sources
-        .iter()
-        .any(|source| source.path.ends_with("bin/tool/main.rs")));
+    assert!(
+        sources
+            .iter()
+            .any(|source| source.path.ends_with("bin/tool/main.rs"))
+    );
     let mut check = Boundary::default();
     for source in sources {
         check.visit_file(&source.syntax);
@@ -1184,9 +1214,11 @@ fn production_boundary_has_no_owner_mirrors_parsers_or_admission_escape_surface(
         )
         .unwrap();
         let sources = production_scope::sources(&src);
-        assert!(sources
-            .iter()
-            .any(|source| source.path == src.join("thread_files/tls.rs").canonicalize().unwrap()));
+        assert!(
+            sources.iter().any(
+                |source| source.path == src.join("thread_files/tls.rs").canonicalize().unwrap()
+            )
+        );
         let mut check = Boundary::default();
         for source in sources {
             check.visit_file(&source.syntax);
@@ -1261,9 +1293,11 @@ fn production_boundary_has_no_owner_mirrors_parsers_or_admission_escape_surface(
             fs::remove_file(src.join("lib.rs")).unwrap();
         }
         let sources = production_scope::sources(&src);
-        assert!(sources
-            .iter()
-            .any(|source| source.path == src.join("main.rs").canonicalize().unwrap()));
+        assert!(
+            sources
+                .iter()
+                .any(|source| source.path == src.join("main.rs").canonicalize().unwrap())
+        );
         let mut check = Boundary::default();
         for source in sources {
             check.visit_file(&source.syntax);
@@ -1291,12 +1325,16 @@ fn production_boundary_has_no_owner_mirrors_parsers_or_admission_escape_surface(
     .unwrap();
     fs::write(declared.join("Cargo.toml"), "[package]\nname = \"ir-audit-scope-fixture\"\nversion = \"0.0.0\"\nedition = \"2021\"\n[workspace]\n[lib]\npath = \"library/owner.rs\"\n[[bin]]\nname = \"probe\"\npath = \"tools/probe.rs\"\n").unwrap();
     let sources = production_scope::sources(&declared.join("src"));
-    assert!(sources
-        .iter()
-        .any(|source| source.path == declared.join("library/owner.rs").canonicalize().unwrap()));
-    assert!(sources
-        .iter()
-        .any(|source| source.path == declared.join("tools/probe.rs").canonicalize().unwrap()));
+    assert!(
+        sources
+            .iter()
+            .any(|source| source.path == declared.join("library/owner.rs").canonicalize().unwrap())
+    );
+    assert!(
+        sources
+            .iter()
+            .any(|source| source.path == declared.join("tools/probe.rs").canonicalize().unwrap())
+    );
     assert!(
         !sources
             .iter()
@@ -1405,14 +1443,16 @@ fn boundary_control_rejects_copied_owner_types_parsers_callbacks_and_trust_flags
     ] {
         assert!(!boundary(source).is_empty(), "callback control {source}");
     }
-    assert!(boundary(
-        "pub trait AdmissionHook { fn validate(&self, check: &dyn Fn(&str) -> bool); }"
-    )
-    .contains("trait callback validate"));
-    assert!(boundary(
-        "trait InternalAdmissionHook { fn validate(&self, check: &dyn Fn(&str) -> bool); }"
-    )
-    .is_empty());
+    assert!(
+        boundary("pub trait AdmissionHook { fn validate(&self, check: &dyn Fn(&str) -> bool); }")
+            .contains("trait callback validate")
+    );
+    assert!(
+        boundary(
+            "trait InternalAdmissionHook { fn validate(&self, check: &dyn Fn(&str) -> bool); }"
+        )
+        .is_empty()
+    );
     for owner in ["CheckedSemanticNodeV2", "CheckedTerm"] {
         let source = format!(
             "impl {owner} {{ pub fn map_node_ids(&mut self, map: impl FnMut(&CheckedNodeId) -> Option<CheckedNodeId>) {{}} }}"
@@ -1446,29 +1486,33 @@ fn shared_cli_kit_is_confined_to_the_opt_in_conformance_binary() {
         target["name"] == "filament-contract-conformance"
             && target["required-features"] == json!(["conformance-cli"])
     }));
-    assert!(root["dependencies"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|dependency| {
-            dependency["name"] == "ix-cli-kit"
-                && dependency["kind"].is_null()
-                && dependency["optional"] == true
-        }));
+    assert!(
+        root["dependencies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|dependency| {
+                dependency["name"] == "ix-cli-kit"
+                    && dependency["kind"].is_null()
+                    && dependency["optional"] == true
+            })
+    );
     assert!(
         !production_graph(&default, root["id"].as_str().unwrap(), false)
             .unwrap()
             .contains(kit_id)
     );
-    assert!(production_graph(
-        &feature,
-        package(&feature, "filament-contract-ir")["id"]
-            .as_str()
-            .unwrap(),
-        false,
-    )
-    .unwrap()
-    .contains(kit_id));
+    assert!(
+        production_graph(
+            &feature,
+            package(&feature, "filament-contract-ir")["id"]
+                .as_str()
+                .unwrap(),
+            false,
+        )
+        .unwrap()
+        .contains(kit_id)
+    );
     assert!(
         !production_graph(&feature, model["id"].as_str().unwrap(), false)
             .unwrap()

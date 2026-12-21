@@ -7,7 +7,7 @@
 use super::frame::StepGraph;
 use super::graph_storage::GraphIndex;
 use super::model_members::DeclarationForm;
-use super::native_join_budget::{NativeJoinBudget, PackageReadStage};
+use super::native_join_budget::PackageReadStage;
 use super::stage_storage::ScratchVec;
 use super::structural::{reference_type_target_ref, typed_parameter_binding};
 use super::{
@@ -562,13 +562,12 @@ pub(super) fn retain_rows(
     nodes: &[AdmittedSemanticNodeV2],
     kinds: &[CheckedNodeKind],
     structural_keys: &[Arc<CheckedNodeId>],
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
 ) -> Result<Arc<Vec<TerminalRow>>, ValidationFailure> {
     let site = super::read_charge::Site::new(PackageReadStage::Retained, 0, "terminal_rows");
     let terminal_kind = CheckedNodeKind::Temporal(TemporalForm::Terminal);
     let count = kinds.iter().filter(|kind| **kind == terminal_kind).count();
-    let mut rows = super::read_charge::with_capacity(budget, site, count)?;
-    let mut cx = ReadContext::over(budget);
+    let mut rows = super::read_charge::with_capacity_on(budget, site, count)?;
     for (position, (node, kind)) in nodes.iter().zip(kinds).enumerate() {
         if *kind != terminal_kind {
             continue;
@@ -587,12 +586,12 @@ pub(super) fn retain_rows(
         let node_key = structural_keys
             .get(position)
             .expect("admitted terminal has a structural key");
-        super::read_charge::charge_node_id_clone(&mut cx, site, node_key)?;
+        super::read_charge::charge_node_id_clone(budget, site, node_key)?;
         let node_key = node_key.as_ref().clone();
         let model = resolve_target(
             reference(model).expect("admitted terminal model is a reference"),
             structural_keys,
-            &mut cx,
+            budget,
         )?;
         let declaration = match mode.as_str() {
             Some("any") => TerminalDeclaration::Any,
@@ -605,14 +604,14 @@ pub(super) fn retain_rows(
                         resolve_target(
                             reference(parameter).expect("admitted self parameter is a reference"),
                             structural_keys,
-                            &mut cx,
+                            budget,
                         )
                     })
                     .transpose()?;
                 let condition = resolve_target(
                     reference(condition).expect("admitted terminal condition is a reference"),
                     structural_keys,
-                    &mut cx,
+                    budget,
                 )?;
                 TerminalDeclaration::When {
                     parameter,
@@ -644,8 +643,8 @@ pub(super) fn retain_rows(
         };
         rows[at].ordinal = ordinal;
     }
-    let rows = super::read_charge::keep(budget, rows);
-    super::read_charge::new_arc(budget, site, rows)
+    let rows = super::read_charge::keep_on(budget, rows);
+    super::read_charge::new_arc_on(budget, site, rows)
 }
 
 fn resolve_target(

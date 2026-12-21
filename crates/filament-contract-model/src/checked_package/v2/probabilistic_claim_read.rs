@@ -11,7 +11,7 @@ use std::sync::Arc;
 use ix_trace_rs::implements;
 use num_bigint::BigInt;
 
-use super::native_join_budget::{NativeJoinBudget, PackageReadStage};
+use super::native_join_budget::PackageReadStage;
 use super::probabilistic_join::{bound, members, target, text};
 use super::{
     CheckedFairnessGranularity, CheckedFairnessKind, CheckedNodeId, CheckedNodeKind,
@@ -556,16 +556,15 @@ pub(super) fn retain_claims(
     nodes: &[CheckedSemanticNodeV2],
     kinds: &[CheckedNodeKind],
     structural_keys: &[Arc<CheckedNodeId>],
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
 ) -> Result<Arc<Vec<CheckedProbabilisticClaimNode>>, ValidationFailure> {
     let site = super::read_charge::Site::new(PackageReadStage::Retained, 0, "probabilistic_claims");
     let kind = CheckedNodeKind::Claim(ClaimForm::ProbabilisticClaim);
     let count = kinds.iter().filter(|held| **held == kind).count();
-    let mut rows = super::read_charge::with_capacity(budget, site, count)?;
-    let mut cx = ReadContext::over(budget);
+    let mut rows = super::read_charge::with_capacity_on(budget, site, count)?;
     let mut reader = Reader {
         keys: structural_keys,
-        cx: &mut cx,
+        cx: budget,
         site,
     };
     for (position, (node, held)) in nodes.iter().zip(kinds).enumerate() {
@@ -577,6 +576,6 @@ pub(super) fn retain_claims(
     // for every node of the package before this point; a claim pair adds no
     // comparison class that sort has not already run.
     rows.sort_unstable_by(|left, right| left.node.cmp(&right.node));
-    let rows = super::read_charge::keep(budget, rows);
-    super::read_charge::new_arc(budget, site, rows)
+    let rows = super::read_charge::keep_on(budget, rows);
+    super::read_charge::new_arc_on(budget, site, rows)
 }
