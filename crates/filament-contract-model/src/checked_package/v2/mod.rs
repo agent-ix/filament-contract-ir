@@ -3433,6 +3433,7 @@ fn validate<'a, 'wire, 'body, 'budget, 'context>(
         opaque_law_definitions,
         allow_unselected_law_definitions,
     } = args;
+    let body_table = graph_storage::BodyTable::new(bodies, &wire.semantic_graph.operand_rows);
     check_package_header(wire, budget)?;
     temporal_intervals::check_shape(wire, budget)?;
     type_invariants::check_shape(wire, budget)?;
@@ -3464,7 +3465,7 @@ fn validate<'a, 'wire, 'body, 'budget, 'context>(
         models,
         documents,
         dependencies,
-    } = validate_lock(wire, evidence, budget, limits.bytes)?;
+    } = validate_lock(wire, evidence, &body_table, budget, limits.bytes)?;
     let ValidatedGraph {
         imported_sources,
         index: graph_index,
@@ -3480,6 +3481,7 @@ fn validate<'a, 'wire, 'body, 'budget, 'context>(
         catalog,
         wire,
         bodies,
+        &body_table,
         limits,
         budget,
         &models,
@@ -3688,6 +3690,7 @@ struct LockAdmission<'a> {
 fn validate_lock<'a>(
     wire: &'a RawCheckedPackageWireV2,
     evidence: &'a CheckedPackageEvidence,
+    body_table: &graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
     bytes: u64,
 ) -> Result<LockAdmission<'a>, ValidationFailure> {
@@ -3729,7 +3732,7 @@ fn validate_lock<'a>(
     let unit_refs = if roots.is_empty() {
         no_unit_refs(cx)?
     } else {
-        let terms = identity::duration_terms(&wire.semantic_graph.nodes, cx)?;
+        let terms = identity::duration_terms(&wire.semantic_graph.nodes, body_table, cx)?;
         checked_unit_refs(&wire.semantic_graph.nodes, &terms, cx)?
     };
     let (mut models, documents) =
@@ -5192,6 +5195,7 @@ fn validate_graph<'w>(
     catalog: &operation_catalog::OperationCatalog,
     wire: &'w RawCheckedPackageWireV2,
     bodies: &[CheckedJson],
+    body_table: &graph_storage::BodyTable<'_>,
     limits: CheckedPackageReadLimits,
     cx: &mut ReadContext,
     models: &[DomainModel],
@@ -5202,7 +5206,6 @@ fn validate_graph<'w>(
     allow_unselected_law_definitions: bool,
 ) -> Result<ValidatedGraph<'w>, ValidationFailure> {
     let graph = &wire.semantic_graph;
-    let body_table = graph_storage::BodyTable::new(bodies, &graph.operand_rows);
     check_graph_version(graph)?;
     if graph.nodes.is_empty() {
         return Err(refuse(
@@ -5648,6 +5651,7 @@ fn validate_graph<'w>(
         &index,
         structural_keys,
         &wire.lock,
+        body_table,
         cx,
     );
     if let Err(failure) = binding_result {
@@ -5721,6 +5725,7 @@ fn validate_graph<'w>(
         &index,
         structural_keys,
         Some(models),
+        body_table,
         cx,
     )?;
     validate_owner_joins(wire, &kinds, &terms, models, cx)?;
@@ -5733,6 +5738,7 @@ fn validate_graph<'w>(
         &index,
         structural_keys,
         models,
+        body_table,
         cx,
     )?;
     validate_selected_type_bounds(models, &terms, structural_keys, cx)?;
@@ -5796,7 +5802,7 @@ fn validate_graph<'w>(
     validate_recursion_group_paths(&graph.nodes, cx)?;
     // FR-038 "The timed interval form" stage 2: the last graph check of the
     // nodes before the frame step.
-    validate_timed_bounds_reduced(&graph.nodes, &index, cx)?;
+    validate_timed_bounds_reduced(&graph.nodes, &index, body_table, cx)?;
     validate_protocol_references(&graph.nodes, &kinds, &index, &graph.operand_rows, cx)?;
     step_read::validate(&graph.nodes, &kinds, &terms, &index, structural_keys)?;
     // FR-322 step 2: retain each selected declaration's model declaration node key.
@@ -5823,6 +5829,7 @@ fn validate_graph<'w>(
         &index,
         structural_keys,
         &owners,
+        body_table,
         cx,
     )?;
     claim_terminal::validate_state_graph(&graph.nodes, &kinds, &terms, &index, &owners)?;
@@ -5895,7 +5902,15 @@ fn validate_graph<'w>(
         models,
         cx,
     )?;
-    abstraction::validate_abstraction(&graph.nodes, &kinds, structural_keys, &index, &owners, cx)?;
+    abstraction::validate_abstraction(
+        &graph.nodes,
+        &kinds,
+        structural_keys,
+        &index,
+        &owners,
+        body_table,
+        cx,
+    )?;
     guarantee_composition::validate(
         &graph.nodes,
         &kinds,
@@ -5908,6 +5923,7 @@ fn validate_graph<'w>(
             profile_selections: &wire.lock.profile_selections,
             generic: &generic_source_map,
         },
+        body_table,
         cx,
     )?;
     claim_terminal::validate_terminal(&graph.nodes, &kinds, &terms, &index, &owners, cx)?;
@@ -8531,17 +8547,17 @@ mod admitted_document_bridge_tests {
             check_mode: None,
             body: (),
         }];
-        let bodies =
-            graph_storage::OwnedBodies::of_values(std::slice::from_ref(&malformed), vec![vec![]]);
         let run = |limit| {
             let bounds = test_unbounded_bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 limit,
             );
+            let handles = [CheckedJson::from_value(&malformed).expect("document")];
+            let rows = [Vec::new()];
+            let body_table = graph_storage::BodyTable::new(&handles, &rows);
             let mut cx = ReadContext::bounded(&bounds, &storage);
-            bodies.attach(&mut cx);
-            identity::duration_terms(&nodes, &mut cx)
+            identity::duration_terms(&nodes, &body_table, &mut cx)
         };
         assert!(run(u64::MAX).expect("shape is deferred")[0].is_none());
         assert!(matches!(run(0), Err(ref failure) if workspace_limited(failure)));
