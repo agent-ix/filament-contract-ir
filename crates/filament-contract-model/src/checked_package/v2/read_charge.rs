@@ -3,7 +3,6 @@
 //! block is charged to the caller's budget, at the stage locus, before it is
 //! requested.
 
-use super::budgeted_read::denial;
 use super::native_join_budget::{
     NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
 };
@@ -85,6 +84,9 @@ pub(in crate::checked_package) trait ReadStorage {
     fn take(&mut self, _bytes: u64) -> Option<filament_exact::StorageLease> {
         None
     }
+
+    /// Retains a separately leased block with this read's admitted storage.
+    fn retain(&mut self, _lease: filament_exact::StorageLease) {}
 
     /// Charges validation work before processing a wire row. The pointer is
     /// built only when the charge fails.
@@ -180,8 +182,112 @@ impl ReadStorage for NativeJoinBudget {
     }
 
     fn denial(&self) -> ValidationFailure {
-        denial(self)
+        native_denial(self)
     }
+}
+
+fn native_denial(budget: &NativeJoinBudget) -> ValidationFailure {
+    if let Some(stop) = budget.read_stop() {
+        return ValidationFailure::Stopped(stop.clone());
+    }
+    let consumed = budget.visit_denial().map_or_else(
+        || u128::from(budget.visits()),
+        |denial| u128::from(budget.visits()).saturating_add(denial.visits),
+    );
+    ValidationFailure::incomplete(
+        crate::checked_package::shared::CheckedPackageLimit::Work,
+        budget.visit_limit(),
+        consumed,
+        None,
+    )
+}
+
+/// Reserves exactly `count` items and returns a leased scratch vector for any
+/// read-storage owner, including the direct bounded context.
+pub(super) fn with_capacity_on<T, S: ReadStorage + ?Sized>(
+    sink: &mut S,
+    site: Site,
+    count: usize,
+) -> Result<ScratchVec<T>, ValidationFailure> {
+    let bytes = allocation_size::<T>(count)?;
+    sink.reserve(bytes as u128, site)
+        .map_err(|_| sink.denial())?;
+    let lease = sink.take(bytes as u64).ok_or_else(|| sink.denial())?;
+    let mut items = Vec::new();
+    if items.try_reserve_exact(count).is_err() {
+        return Err(allocation_failed(bytes));
+    }
+    Ok(ScratchVec::leased(items, lease))
+}
+
+/// Makes exactly `count` charged copies of `item` using a direct read sink.
+pub(super) fn filled_on<T: Clone, S: ReadStorage + ?Sized>(
+    sink: &mut S,
+    site: Site,
+    count: usize,
+    item: T,
+) -> Result<ScratchVec<T>, ValidationFailure> {
+    let mut items = with_capacity_on(sink, site, count)?;
+    items.resize(count, item);
+    Ok(items)
+}
+
+/// Keeps a leased vector's allocation with a read-storage owner.
+pub(super) fn keep_on<T, S: ReadStorage + ?Sized>(sink: &mut S, items: ScratchVec<T>) -> Vec<T> {
+    let (items, lease) = items.into_parts();
+    if let Some(lease) = lease {
+        sink.retain(lease);
+    }
+    items
+}
+
+/// Creates an Arc block through a direct read sink after its storage is held.
+pub(super) fn new_arc_on<T, S: ReadStorage + ?Sized>(
+    sink: &mut S,
+    site: Site,
+    value: T,
+) -> Result<Arc<T>, ValidationFailure> {
+    let bytes = arc_block_bytes::<T>();
+    sink.reserve(bytes as u128, site)
+        .map_err(|_| sink.denial())?;
+    Ok(Arc::new(value))
+}
+
+/// Makes room for more items in a directly charged scratch vector.
+pub(super) fn reserve_on<T, S: ReadStorage + ?Sized>(
+    sink: &mut S,
+    site: Site,
+    list: &mut ScratchVec<T>,
+    additional: usize,
+) -> Result<(), ValidationFailure> {
+    let (items, lease) = list.parts_mut();
+    let needed = items.len().saturating_add(additional);
+    let capacity = items.capacity();
+    if needed <= capacity {
+        return Ok(());
+    }
+    let target = needed.max(capacity.saturating_mul(2)).max(MINIMUM_CAPACITY);
+    let bytes = allocation_size::<T>(target)?;
+    sink.reserve(bytes as u128, site)
+        .map_err(|_| sink.denial())?;
+    let grown = sink.take(bytes as u64).ok_or_else(|| sink.denial())?;
+    if items.try_reserve_exact(target - items.len()).is_err() {
+        return Err(allocation_failed(bytes));
+    }
+    *lease = Some(grown);
+    Ok(())
+}
+
+/// Pushes one item after direct bounded storage admits any required growth.
+pub(super) fn push_on<T, S: ReadStorage + ?Sized>(
+    sink: &mut S,
+    site: Site,
+    list: &mut ScratchVec<T>,
+    item: T,
+) -> Result<(), ValidationFailure> {
+    reserve_on(sink, site, list, 1)?;
+    list.push(item);
+    Ok(())
 }
 
 /// Reserves a bare term refusal's complete payload before building its
@@ -205,93 +311,13 @@ pub(in crate::checked_package) fn refuse_at(
 
 /// The visit limit's `incomplete` at the value `at`.
 pub(super) fn visit_denial(budget: &NativeJoinBudget, at: JsonPointer) -> ValidationFailure {
-    match denial(budget) {
+    match native_denial(budget) {
         ValidationFailure::Incomplete(mut incomplete) => {
             incomplete.path = Some(at);
             ValidationFailure::Incomplete(incomplete)
         }
         other => other,
     }
-}
-
-/// Reserves `bytes` of the read's live storage at `site`.
-pub(super) fn charge(
-    budget: &mut NativeJoinBudget,
-    site: Site,
-    bytes: u128,
-) -> Result<(), ValidationFailure> {
-    budget.set_active_locus(Some(site.locus()));
-    if budget.reserve_read(bytes) {
-        Ok(())
-    } else {
-        Err(denial(budget))
-    }
-}
-
-/// Charges `count` items of `T`.
-pub(super) fn charge_items<T>(
-    budget: &mut NativeJoinBudget,
-    site: Site,
-    count: usize,
-) -> Result<(), ValidationFailure> {
-    charge(
-        budget,
-        site,
-        (count as u128).saturating_mul(std::mem::size_of::<T>() as u128),
-    )
-}
-
-/// A vector of exactly `count` items of capacity, charged first. Its block
-/// holds its own lease, released when the vector drops; [`keep`] moves it to
-/// the read's retained storage.
-pub(super) fn with_capacity<T>(
-    budget: &mut NativeJoinBudget,
-    site: Site,
-    count: usize,
-) -> Result<ScratchVec<T>, ValidationFailure> {
-    let bytes = allocation_size::<T>(count)?;
-    charge_items::<T>(budget, site, count)?;
-    let lease = budget.take_read_allocation(bytes as u64);
-    let mut list = Vec::new();
-    if list.try_reserve_exact(count).is_err() {
-        return Err(allocation_failed(bytes));
-    }
-    Ok(ScratchVec::leased(list, lease))
-}
-
-/// A vector of `count` clones of `item`, charged first.
-pub(super) fn filled<T: Clone>(
-    budget: &mut NativeJoinBudget,
-    site: Site,
-    count: usize,
-    item: T,
-) -> Result<ScratchVec<T>, ValidationFailure> {
-    let mut list = with_capacity(budget, site, count)?;
-    list.resize(count, item);
-    Ok(list)
-}
-
-/// Pushes `item`, charging the full new capacity first when the list grows
-/// (doubling from four, reserved exactly).
-pub(super) fn push<T>(
-    budget: &mut NativeJoinBudget,
-    site: Site,
-    list: &mut ScratchVec<T>,
-    item: T,
-) -> Result<(), ValidationFailure> {
-    reserve(budget, site, list, 1)?;
-    list.push(item);
-    Ok(())
-}
-
-/// Moves `list` into a structure the read retains: its block's lease joins
-/// the read's retained storage.
-pub(super) fn keep<T>(budget: &mut NativeJoinBudget, list: ScratchVec<T>) -> Vec<T> {
-    let (items, lease) = list.into_parts();
-    if let Some(lease) = lease {
-        budget.keep_read_allocation(lease);
-    }
-    items
 }
 
 /// Pushes one item after charging the full capacity requested by a growth.
@@ -332,30 +358,14 @@ pub(super) fn charge_node_id_clone(
     sink.reserve(bytes, site).map_err(|_| sink.denial())
 }
 
-/// Makes room for `additional` more items, charging the full new capacity
-/// first when the list grows. The new block's lease replaces the old one,
-/// so the old block's storage is released with it.
-pub(super) fn reserve<T>(
-    budget: &mut NativeJoinBudget,
+/// Reserves the direct storage request for `count` items of `T`.
+pub(super) fn charge_items_on<T, S: ReadStorage + ?Sized>(
+    sink: &mut S,
     site: Site,
-    list: &mut ScratchVec<T>,
-    additional: usize,
+    count: usize,
 ) -> Result<(), ValidationFailure> {
-    let (items, lease) = list.parts_mut();
-    let needed = items.len().saturating_add(additional);
-    let capacity = items.capacity();
-    if needed <= capacity {
-        return Ok(());
-    }
-    let target = needed.max(capacity.saturating_mul(2)).max(MINIMUM_CAPACITY);
-    let new_bytes = allocation_size::<T>(target)?;
-    charge_items::<T>(budget, site, target)?;
-    let grown = budget.take_read_allocation(new_bytes as u64);
-    if items.try_reserve_exact(target - items.len()).is_err() {
-        return Err(allocation_failed(new_bytes));
-    }
-    *lease = Some(grown);
-    Ok(())
+    let bytes = allocation_size::<T>(count)?;
+    sink.reserve(bytes as u128, site).map_err(|_| sink.denial())
 }
 
 pub(super) fn allocation_size<T>(count: usize) -> Result<usize, ValidationFailure> {
@@ -387,60 +397,29 @@ pub(super) fn arc_block_bytes<T>() -> usize {
     (2 * std::mem::size_of::<usize>() + std::mem::size_of::<T>()).next_multiple_of(align)
 }
 
-/// `Arc::new(value)`, its block charged first.
-pub(super) fn new_arc<T>(
-    budget: &mut NativeJoinBudget,
-    site: Site,
-    value: T,
-) -> Result<Arc<T>, ValidationFailure> {
-    charge(budget, site, arc_block_bytes::<T>() as u128)?;
-    Ok(Arc::new(value))
-}
-
-/// Publish a retained vector's existing allocation and acquire the shared
-/// owner allocation under the same caller's storage budget.
-pub(super) fn retain_vec<T>(
-    budget: &mut NativeJoinBudget,
-    site: Site,
-    items: impl Into<ScratchVec<T>>,
-) -> Result<filament_exact::StorageBox<super::native_join_storage::Leased<Vec<T>>>, ValidationFailure>
-{
-    let items = keep(budget, items.into());
-    budget.set_active_locus(Some(site.locus()));
-    let bytes = allocation_size::<T>(items.capacity())?;
-    let lease = budget.take_read_allocation(bytes as u64);
-    let payload = super::native_join_storage::Leased::new((items, lease));
-    filament_exact::StorageBox::admitted(payload, budget.bounds(), budget.storage())
-        .map_err(ValidationFailure::Stopped)
-}
-
-/// Sets no active locus: the stage is over.
-pub(super) fn end_stage(budget: &mut NativeJoinBudget) {
-    budget.set_active_locus(None);
-}
-
 /// The caller's budget, shared by the parts of one bounded walk: the walker's
 /// own stacks and the code that walks (a cursor's steps), each charged before
 /// it grows.
-pub(super) struct WalkBudget<'b> {
-    budget: RefCell<&'b mut NativeJoinBudget>,
+pub(super) struct WalkBudget<'b, B: ReadStorage + ?Sized> {
+    budget: RefCell<&'b mut B>,
 }
 
-impl<'b> WalkBudget<'b> {
-    pub(super) fn new(budget: &'b mut NativeJoinBudget) -> Self {
+impl<'b, B: ReadStorage + ?Sized> WalkBudget<'b, B> {
+    pub(super) fn new(budget: &'b mut B) -> Self {
         Self {
             budget: RefCell::new(budget),
         }
     }
 
     /// The budget, for the stage's own charges between walks.
-    pub(super) fn budget(&self) -> RefMut<'_, &'b mut NativeJoinBudget> {
+    pub(super) fn budget(&self) -> RefMut<'_, &'b mut B> {
         self.budget.borrow_mut()
     }
 
     /// Charges `bytes` at `site`.
     pub(super) fn charge(&self, site: Site, bytes: u128) -> Result<(), ValidationFailure> {
-        charge(&mut self.budget.borrow_mut(), site, bytes)
+        let mut budget = self.budget.borrow_mut();
+        budget.reserve(bytes, site).map_err(|_| budget.denial())
     }
 
     /// A reservation for a walk of the check at `check`; the walker's own
@@ -466,17 +445,17 @@ pub(super) trait ChargeAt {
     fn denial(&self) -> ValidationFailure;
 }
 
-impl ChargeAt for WalkBudget<'_> {
+impl<B: ReadStorage + ?Sized> ChargeAt for WalkBudget<'_, B> {
     fn charge(&self, site: Site, bytes: u128) -> Result<(), ValidationFailure> {
         WalkBudget::charge(self, site, bytes)
     }
 
     fn release(&self, bytes: u64) {
-        self.budget.borrow_mut().release_read_allocation(bytes);
+        self.budget.borrow_mut().release(bytes);
     }
 
     fn denial(&self) -> ValidationFailure {
-        denial(&self.budget())
+        self.budget.borrow().denial()
     }
 }
 
@@ -600,7 +579,10 @@ pub(super) fn walk<W: filament_walk::Walk + ?Sized>(
 /// Runs a test-only term oracle with an unlimited reservation.
 #[cfg(test)]
 pub(super) fn with_unmetered_walk<R>(walk: impl FnOnce(&mut WalkReservation<'_>) -> R) -> R {
-    let mut budget = NativeJoinBudget::unlimited();
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    let mut budget = super::ReadContext::bounded(&bounds, &storage);
     let cx = WalkBudget::new(&mut budget);
     let site = Site::new(PackageReadStage::Graph, 0, "walk");
     let mut reservation = cx.reservation(site);
@@ -642,30 +624,34 @@ mod term_fault_storage_tests {
         let at = Trail::Base(&steps);
         for code in [Code::InvalidSemanticGraph, Code::MalformedWire] {
             let run = |bound: u64| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, bound);
-                budget.begin_read_storage();
+                let bounds = crate::checked_package::v2::test_unbounded_bounds();
+                let storage = filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    bound,
+                );
+                let mut cx = super::super::ReadContext::bounded(&bounds, &storage);
                 let result = refuse_at(
-                    &mut budget,
+                    &mut cx,
                     Site::new(PackageReadStage::Graph, 0, "scalar_type"),
                     code,
                     &at,
                 );
-                let held = budget.read_allocation_mark();
-                (result, held, budget)
+                let held = storage.live();
+                (result, held, cx.read_stop(), storage)
             };
-            let (result, required, ample) = run(u64::MAX);
+            let (result, required, _, ample) = run(u64::MAX);
             assert!(
                 matches!(result, ValidationFailure::Refused(ref refusal) if refusal.code == code)
             );
             assert!(required > 0);
-            assert_eq!(ample.storage().live(), required);
+            assert_eq!(ample.live(), required);
             drop(ample);
             for bound in [0, required - 1] {
-                let (result, held, short) = run(bound);
+                let (result, held, stop, short) = run(bound);
                 assert_eq!(held, 0);
-                assert_eq!(short.storage().live(), 0);
+                assert_eq!(short.live(), 0);
                 assert!(matches!(
-                    short.read_stop(),
+                    stop,
                     Some(filament_exact::Stop::Physical(
                         filament_exact::PhysicalStop::WorkspaceLimit { .. }
                     ))
@@ -688,16 +674,16 @@ mod scratch_lease_tests {
 
     /// The per-node temporaries of `nodes` nodes, each a list grown item by
     /// item and a filled table, dropped before the next node.
-    fn per_node_temporaries(
-        budget: &mut NativeJoinBudget,
+    fn per_node_temporaries<S: ReadStorage + ?Sized>(
+        budget: &mut S,
         nodes: usize,
     ) -> Result<(), ValidationFailure> {
         for node in 0..nodes {
-            let mut list = with_capacity::<u64>(budget, site(), 1)?;
+            let mut list = with_capacity_on::<u64, _>(budget, site(), 1)?;
             for item in 0..100 {
-                push(budget, site(), &mut list, item + node as u64)?;
+                push_on(budget, site(), &mut list, item + node as u64)?;
             }
-            let table = filled(budget, site(), 50, 0_u64)?;
+            let table = filled_on(budget, site(), 50, 0_u64)?;
             drop((list, table));
         }
         Ok(())
@@ -706,8 +692,14 @@ mod scratch_lease_tests {
     /// The least storage bound under which `nodes` nodes' temporaries pass.
     fn least_bound(nodes: usize) -> u64 {
         let passes = |bound: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, bound);
-            per_node_temporaries(&mut budget, nodes).is_ok()
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, bound);
+            per_node_temporaries(
+                &mut super::super::ReadContext::bounded(&bounds, &storage),
+                nodes,
+            )
+            .is_ok()
         };
         let (mut low, mut high) = (0_u64, 1 << 24);
         assert!(passes(high));
@@ -731,22 +723,28 @@ mod scratch_lease_tests {
         assert!(one > 0);
         assert_eq!(least_bound(64), one);
 
-        let mut budget = NativeJoinBudget::new(u64::MAX, one);
-        per_node_temporaries(&mut budget, 64).expect("the peak bound admits every node");
-        assert_eq!(
-            budget.storage().live(),
-            0,
-            "every temporary released its lease"
-        );
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, one);
+        per_node_temporaries(
+            &mut super::super::ReadContext::bounded(&bounds, &storage),
+            64,
+        )
+        .expect("the peak bound admits every node");
+        assert_eq!(storage.live(), 0, "every temporary released its lease");
 
-        let mut short = NativeJoinBudget::new(u64::MAX, one - 1);
-        let failure = per_node_temporaries(&mut short, 64).expect_err("one byte short stops");
+        let short_storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, one - 1);
+        let failure = per_node_temporaries(
+            &mut super::super::ReadContext::bounded(&bounds, &short_storage),
+            64,
+        )
+        .expect_err("one byte short stops");
         assert!(matches!(
             failure,
             ValidationFailure::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
         ));
-        assert_eq!(short.denial_locus(), Some(site().locus()));
-        assert_eq!(short.storage().live(), 0);
+        assert_eq!(short_storage.live(), 0);
     }
 
     /// A list grown by doubling holds only its current block: each larger
@@ -754,15 +752,18 @@ mod scratch_lease_tests {
     #[trace("TC-472", "FR-038-AC-496", "FR-038-AC-679")]
     #[test]
     fn a_grown_list_holds_only_its_current_block() {
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let mut list = with_capacity::<u64>(&mut budget, site(), 0).unwrap();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let mut cx = super::super::ReadContext::bounded(&bounds, &storage);
+        let mut list = with_capacity_on::<u64, _>(&mut cx, site(), 0).unwrap();
         for item in 0..1000 {
-            push(&mut budget, site(), &mut list, item).unwrap();
+            push_on(&mut cx, site(), &mut list, item).unwrap();
             let block = allocation_size::<u64>(list.capacity()).unwrap() as u64;
-            assert_eq!(budget.storage().live(), block);
+            assert_eq!(storage.live(), block);
         }
         drop(list);
-        assert_eq!(budget.storage().live(), 0);
+        assert_eq!(storage.live(), 0);
     }
 
     /// A kept list's lease joins the read's retained storage: it stays live
@@ -771,22 +772,24 @@ mod scratch_lease_tests {
     #[trace("TC-472", "FR-038-AC-496", "FR-038-AC-679")]
     #[test]
     fn a_kept_list_stays_live_with_the_read_retained_storage() {
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let storage = budget.storage().clone();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let mut cx = super::super::ReadContext::bounded(&bounds, &storage);
         let mut retained = Vec::new();
         for node in 0..64 {
-            let mut list = with_capacity::<u64>(&mut budget, site(), 2).unwrap();
-            push(&mut budget, site(), &mut list, node).unwrap();
-            let scratch = filled(&mut budget, site(), 10, 0_u64).unwrap();
+            let mut list = with_capacity_on::<u64, _>(&mut cx, site(), 2).unwrap();
+            push_on(&mut cx, site(), &mut list, node).unwrap();
+            let scratch = filled_on(&mut cx, site(), 10, 0_u64).unwrap();
             drop(scratch);
-            retained.push(keep(&mut budget, list));
+            retained.push(keep_on(&mut cx, list));
         }
         let held = retained
             .iter()
             .map(|list| allocation_size::<u64>(list.capacity()).unwrap() as u64)
             .sum::<u64>();
         assert_eq!(storage.live(), held);
-        drop(budget);
+        drop(cx);
         assert_eq!(storage.live(), 0);
         drop(retained);
     }
@@ -809,11 +812,14 @@ mod scratch_lease_tests {
             ordinal: 0,
         };
         let check = |bound: u64, nodes: usize| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, bound);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, bound);
+            let mut cx = super::super::ReadContext::bounded(&bounds, &storage);
             let passed = (0..nodes).all(|_| {
-                super::super::node_id_is_valid(&id, &mut budget, site()).is_ok_and(|valid| valid)
+                super::super::node_id_is_valid(&id, &mut cx, site()).is_ok_and(|valid| valid)
             });
-            (passed, budget.storage().live())
+            (passed, storage.live())
         };
         let mut one = 0;
         while !check(one, 1).0 {

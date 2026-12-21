@@ -10,7 +10,8 @@
 //! Implements: FR-038 "Budget-charged strict read", stage `WireDecode`.
 
 use super::checked_json::{CheckedJson, CHECKED_JSON_TOKEN, ROOT_BODY_TOKEN};
-use super::native_join_budget::{NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource};
+use super::native_join_budget::{NativeJoinLocus, NativeJoinLocusSource};
+use super::read_charge::ReadStorage;
 use super::PackageReadStage;
 use crate::checked_package::shared::CheckedNodeId;
 use crate::checked_package::shared::CheckedOperandEntry;
@@ -306,9 +307,9 @@ const FORMS: &[(&[&str], &str)] = &[
 ];
 
 /// What a decode shares: the retained document, the budget and the position.
-pub(in crate::checked_package) struct DecodeContext<'d> {
+pub(in crate::checked_package) struct DecodeContext<'d, 'ctx> {
     document: &'d Arc<Document>,
-    budget: RefCell<NativeJoinBudget>,
+    budget: RefCell<&'d mut super::ReadContext<'ctx>>,
     denied: Cell<bool>,
     schema_at: RefCell<Option<([Option<Segment<'d>>; TRACKED_DEPTH], usize)>>,
     schema_error: Cell<Option<Error>>,
@@ -322,19 +323,16 @@ pub(in crate::checked_package) struct DecodeContext<'d> {
     operand_row: Option<&'d [CheckedOperandEntry]>,
 }
 
-impl<'d> DecodeContext<'d> {
+impl<'d, 'ctx> DecodeContext<'d, 'ctx> {
     /// A decode over `document`, charging the budget it takes from `budget`
     /// (left as an empty placeholder until [`Self::finish`] hands it back).
     pub(in crate::checked_package) fn new(
         document: &'d Arc<Document>,
-        budget: &mut NativeJoinBudget,
+        budget: &'d mut super::ReadContext<'ctx>,
     ) -> Self {
         Self {
             document,
-            budget: RefCell::new({
-                let stand_in = budget.stand_in();
-                std::mem::replace(budget, stand_in)
-            }),
+            budget: RefCell::new(budget),
             denied: Cell::new(false),
             schema_at: RefCell::new(None),
             schema_error: Cell::new(None),
@@ -356,7 +354,7 @@ impl<'d> DecodeContext<'d> {
     /// [`Self::new`] for a decode whose every charge is made at `locus`.
     pub(in crate::checked_package) fn at_locus(
         document: &'d Arc<Document>,
-        budget: &mut NativeJoinBudget,
+        budget: &'d mut super::ReadContext<'ctx>,
         locus: NativeJoinLocus,
     ) -> Self {
         Self {
@@ -366,7 +364,7 @@ impl<'d> DecodeContext<'d> {
     }
 
     /// The deserializer for the document value `node`.
-    pub(in crate::checked_package) fn value_at(&self, node: NodeRef<'d>) -> ValueDe<'_, 'd> {
+    pub(in crate::checked_package) fn value_at(&self, node: NodeRef<'d>) -> ValueDe<'_, 'd, 'ctx> {
         ValueDe {
             node,
             context: self,
@@ -379,7 +377,7 @@ impl<'d> DecodeContext<'d> {
     pub(in crate::checked_package) fn value_by_id(
         &self,
         id: filament_canonical::NodeId,
-    ) -> Option<ValueDe<'_, 'd>> {
+    ) -> Option<ValueDe<'_, 'd, 'ctx>> {
         self.document.node(id).map(|node| self.value_at(node))
     }
 
@@ -390,10 +388,6 @@ impl<'d> DecodeContext<'d> {
     }
 
     /// Returns the budget, with every admitted charge, to its owner.
-    pub(in crate::checked_package) fn finish(self) -> NativeJoinBudget {
-        self.budget.into_inner()
-    }
-
     fn record_error(&self, error: &Error) {
         if matches!(error, Error::Denied) || self.schema_error.get().is_some() {
             return;
@@ -439,7 +433,7 @@ impl<'d> DecodeContext<'d> {
         classify: impl FnOnce(
             crate::checked_package::shared::CheckedPackageRefusalCode,
             &[crate::checked_package::common::Step<'d>],
-            &mut super::ReadContext,
+            &mut super::ReadContext<'ctx>,
         ) -> crate::checked_package::common::ValidationFailure,
     ) -> crate::checked_package::common::ValidationFailure {
         use crate::checked_package::common::Step;
@@ -495,8 +489,13 @@ impl<'d> DecodeContext<'d> {
             CheckedPackageRefusalCode::MalformedWire
         };
         let mut budget = self.budget.borrow_mut();
-        let mut cx = super::ReadContext::over(&mut budget);
-        classify(code, &steps[..length], &mut cx)
+        classify(code, &steps[..length], &mut budget)
+    }
+
+    pub(in crate::checked_package) fn denial(
+        &self,
+    ) -> crate::checked_package::common::ValidationFailure {
+        super::decode_denial(&self.budget.borrow())
     }
 
     /// Whether the budget refused a charge during the decode.
@@ -505,7 +504,7 @@ impl<'d> DecodeContext<'d> {
     }
 
     /// The deserializer for the document's root.
-    pub(in crate::checked_package) fn root(&self) -> ValueDe<'_, 'd> {
+    pub(in crate::checked_package) fn root(&self) -> ValueDe<'_, 'd, 'ctx> {
         ValueDe {
             node: self.document.root(),
             context: self,
@@ -585,12 +584,12 @@ impl<'d> DecodeContext<'d> {
 }
 
 /// Node-ID storage requests use the decode's actual stage, index and form.
-struct NodeIdStorage<'c, 'd> {
-    context: &'c DecodeContext<'d>,
+struct NodeIdStorage<'c, 'd, 'ctx> {
+    context: &'c DecodeContext<'d, 'ctx>,
 }
-impl super::read_charge::ReadStorage for NodeIdStorage<'_, '_> {
+impl super::read_charge::ReadStorage for NodeIdStorage<'_, '_, '_> {
     fn known_name(&self, text: &str) -> Option<Arc<str>> {
-        self.context.budget.borrow().known_name(text)
+        super::read_charge::ReadStorage::known_name(&**self.context.budget.borrow(), text)
     }
 
     fn reserve(
@@ -604,10 +603,7 @@ impl super::read_charge::ReadStorage for NodeIdStorage<'_, '_> {
     }
 
     fn release(&mut self, bytes: u64) {
-        self.context
-            .budget
-            .borrow_mut()
-            .release_read_allocation(bytes);
+        super::read_charge::ReadStorage::release(&mut **self.context.budget.borrow_mut(), bytes);
     }
 
     fn charge_work(
@@ -616,31 +612,23 @@ impl super::read_charge::ReadStorage for NodeIdStorage<'_, '_> {
         site: super::read_charge::Site,
         at: &mut dyn FnMut() -> JsonPointer,
     ) -> Result<(), crate::checked_package::common::ValidationFailure> {
-        let mut budget = self.context.budget.borrow_mut();
-        budget
-            .bounds()
-            .poll()
-            .map_err(crate::checked_package::common::ValidationFailure::Stopped)?;
-        let previous = budget.active_locus();
-        budget.set_active_locus(Some(site.locus()));
-        let admitted = budget.visit(u128::from(work));
-        budget.set_active_locus(previous);
-        if admitted {
-            Ok(())
-        } else {
-            Err(super::read_charge::visit_denial(&budget, at()))
-        }
+        super::read_charge::ReadStorage::charge_work(
+            &mut **self.context.budget.borrow_mut(),
+            work,
+            site,
+            at,
+        )
     }
 
     fn denial(&self) -> crate::checked_package::common::ValidationFailure {
-        super::budgeted_read::denial(&self.context.budget.borrow())
+        super::read_charge::ReadStorage::denial(&**self.context.budget.borrow())
     }
 }
 
 /// One document value as a `serde` deserializer.
-pub(in crate::checked_package) struct ValueDe<'c, 'd> {
+pub(in crate::checked_package) struct ValueDe<'c, 'd, 'ctx> {
     node: NodeRef<'d>,
-    context: &'c DecodeContext<'d>,
+    context: &'c DecodeContext<'d, 'ctx>,
     /// Whether this value is the `path` of a node ID, or a segment of one, in
     /// a decode that resolves operand slots through a row.
     slots: bool,
@@ -648,12 +636,12 @@ pub(in crate::checked_package) struct ValueDe<'c, 'd> {
     elements_reserved: bool,
 }
 
-impl<'c, 'd> ValueDe<'c, 'd> {
-    fn child(&self, node: NodeRef<'d>) -> ValueDe<'c, 'd> {
+impl<'c, 'd, 'ctx> ValueDe<'c, 'd, 'ctx> {
+    fn child(&self, node: NodeRef<'d>) -> ValueDe<'c, 'd, 'ctx> {
         self.child_with(node, true)
     }
 
-    fn child_with(&self, node: NodeRef<'d>, inherit_slots: bool) -> ValueDe<'c, 'd> {
+    fn child_with(&self, node: NodeRef<'d>, inherit_slots: bool) -> ValueDe<'c, 'd, 'ctx> {
         ValueDe {
             node,
             context: self.context,
@@ -663,7 +651,7 @@ impl<'c, 'd> ValueDe<'c, 'd> {
     }
 }
 
-impl<'de, 'c> de::Deserializer<'de> for ValueDe<'c, 'de> {
+impl<'de, 'c, 'ctx> de::Deserializer<'de> for ValueDe<'c, 'de, 'ctx> {
     type Error = Error;
 
     #[implements("FR-358-AC-12", "FR-358-AC-13")]
@@ -943,11 +931,11 @@ impl<'de, 'c> de::Deserializer<'de> for ValueDe<'c, 'de> {
 /// Decode the value before asking for its enclosing Box. A child failure
 /// never requested that box; a successful value is charged immediately before
 /// the enclosing visitor constructs it. Capture bytes before nested metadata changes.
-struct AfterBoxValue<'c, 'd> {
-    value: ValueDe<'c, 'd>,
+struct AfterBoxValue<'c, 'd, 'ctx> {
+    value: ValueDe<'c, 'd, 'ctx>,
     bytes: usize,
 }
-impl<'de, 'c> de::Deserializer<'de> for AfterBoxValue<'c, 'de> {
+impl<'de, 'c, 'ctx> de::Deserializer<'de> for AfterBoxValue<'c, 'de, 'ctx> {
     type Error = Error;
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         let context = self.value.context;
@@ -994,15 +982,15 @@ impl<'de, 'c> de::Deserializer<'de> for AfterBoxValue<'c, 'de> {
     }
 }
 
-struct Sequence<'c, 'd> {
+struct Sequence<'c, 'd, 'ctx> {
     items: Items<'d>,
     count: usize,
     position: usize,
     charged: bool,
-    parent: ValueDe<'c, 'd>,
+    parent: ValueDe<'c, 'd, 'ctx>,
 }
 
-impl<'de, 'c> SeqAccess<'de> for Sequence<'c, 'de> {
+impl<'de, 'c, 'ctx> SeqAccess<'de> for Sequence<'c, 'de, 'ctx> {
     type Error = Error;
 
     fn next_element_seed<T: DeserializeSeed<'de>>(
@@ -1037,14 +1025,14 @@ impl<'de, 'c> SeqAccess<'de> for Sequence<'c, 'de> {
     }
 }
 
-struct ClosedEnum<'c, 'd> {
-    parent: ValueDe<'c, 'd>,
+struct ClosedEnum<'c, 'd, 'ctx> {
+    parent: ValueDe<'c, 'd, 'ctx>,
     tag: &'d str,
     tag_name: &'static str,
 }
-impl<'c, 'de> de::EnumAccess<'de> for ClosedEnum<'c, 'de> {
+impl<'c, 'de, 'ctx> de::EnumAccess<'de> for ClosedEnum<'c, 'de, 'ctx> {
     type Error = Error;
-    type Variant = ClosedFields<'c, 'de>;
+    type Variant = ClosedFields<'c, 'de, 'ctx>;
     #[implements("FR-358-AC-12", "FR-358-AC-13")]
     fn variant_seed<V: DeserializeSeed<'de>>(
         self,
@@ -1068,11 +1056,11 @@ impl<'c, 'de> de::EnumAccess<'de> for ClosedEnum<'c, 'de> {
         ))
     }
 }
-struct ClosedFields<'c, 'd> {
-    parent: ValueDe<'c, 'd>,
+struct ClosedFields<'c, 'd, 'ctx> {
+    parent: ValueDe<'c, 'd, 'ctx>,
     tag_name: &'static str,
 }
-impl<'c, 'de> de::VariantAccess<'de> for ClosedFields<'c, 'de> {
+impl<'c, 'de, 'ctx> de::VariantAccess<'de> for ClosedFields<'c, 'de, 'ctx> {
     type Error = Error;
     fn unit_variant(self) -> Result<(), Error> {
         Err(Error::Invalid)
@@ -1095,7 +1083,7 @@ impl<'c, 'de> de::VariantAccess<'de> for ClosedFields<'c, 'de> {
         de::Deserializer::deserialize_any(self, visitor)
     }
 }
-impl<'c, 'de> de::Deserializer<'de> for ClosedFields<'c, 'de> {
+impl<'c, 'de, 'ctx> de::Deserializer<'de> for ClosedFields<'c, 'de, 'ctx> {
     type Error = Error;
     #[implements("FR-358-AC-12", "FR-358-AC-13")]
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
@@ -1114,10 +1102,10 @@ impl<'c, 'de> de::Deserializer<'de> for ClosedFields<'c, 'de> {
     serde::forward_to_deserialize_any! {bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct map struct enum identifier ignored_any}
 }
 
-struct Mapping<'c, 'd> {
+struct Mapping<'c, 'd, 'ctx> {
     members: Members<'d>,
     value: Option<NodeRef<'d>>,
-    parent: ValueDe<'c, 'd>,
+    parent: ValueDe<'c, 'd, 'ctx>,
     /// This object is a node ID read through an operand row: its `path`
     /// resolves operand slots.
     path_slots: bool,
@@ -1127,9 +1115,9 @@ struct Mapping<'c, 'd> {
 }
 
 /// An operand slot `{"operand": k}` read as `{"node": row[k]}`.
-struct ResolvedSlot<'c, 'de> {
+struct ResolvedSlot<'c, 'de, 'ctx> {
     entry: &'de CheckedOperandEntry,
-    context: &'c DecodeContext<'de>,
+    context: &'c DecodeContext<'de, 'ctx>,
     position: u8,
     keyed: bool,
 }
@@ -1137,12 +1125,12 @@ struct ResolvedSlot<'c, 'de> {
 /// A row entry's package name. A shared-string member takes the row's own
 /// block, which requests nothing; any other reader, serde's buffer among
 /// them, is given the text and copies it, which is charged first.
-struct RowPackage<'c, 'de> {
+struct RowPackage<'c, 'de, 'ctx> {
     package: &'de Arc<str>,
-    context: &'c DecodeContext<'de>,
+    context: &'c DecodeContext<'de, 'ctx>,
 }
 
-impl<'de> de::Deserializer<'de> for RowPackage<'_, 'de> {
+impl<'de, 'ctx> de::Deserializer<'de> for RowPackage<'_, 'de, 'ctx> {
     type Error = Error;
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
@@ -1173,7 +1161,7 @@ impl<'de> de::Deserializer<'de> for RowPackage<'_, 'de> {
     }
 }
 
-impl<'de> MapAccess<'de> for ResolvedSlot<'_, 'de> {
+impl<'de, 'ctx> MapAccess<'de> for ResolvedSlot<'_, 'de, 'ctx> {
     type Error = Error;
     fn next_key_seed<K: DeserializeSeed<'de>>(
         &mut self,
@@ -1224,7 +1212,7 @@ impl<'de> MapAccess<'de> for ResolvedSlot<'_, 'de> {
     }
 }
 
-impl<'de, 'c> MapAccess<'de> for Mapping<'c, 'de> {
+impl<'de, 'c, 'ctx> MapAccess<'de> for Mapping<'c, 'de, 'ctx> {
     type Error = Error;
 
     #[ix_trace_rs::string_edge]
@@ -1293,14 +1281,14 @@ impl<'de> de::Deserializer<'de> for KeyDe<'de> {
     }
 }
 
-struct Variant<'c, 'd> {
+struct Variant<'c, 'd, 'ctx> {
     name: &'d str,
-    value: ValueDe<'c, 'd>,
+    value: ValueDe<'c, 'd, 'ctx>,
 }
 
-impl<'de, 'c> EnumAccess<'de> for Variant<'c, 'de> {
+impl<'de, 'c, 'ctx> EnumAccess<'de> for Variant<'c, 'de, 'ctx> {
     type Error = Error;
-    type Variant = ValueDe<'c, 'de>;
+    type Variant = ValueDe<'c, 'de, 'ctx>;
 
     fn variant_seed<V: DeserializeSeed<'de>>(
         self,
@@ -1311,7 +1299,7 @@ impl<'de, 'c> EnumAccess<'de> for Variant<'c, 'de> {
     }
 }
 
-impl<'de> VariantAccess<'de> for ValueDe<'_, 'de> {
+impl<'de, 'ctx> VariantAccess<'de> for ValueDe<'_, 'de, 'ctx> {
     type Error = Error;
 
     fn unit_variant(self) -> Result<(), Error> {
@@ -1344,7 +1332,7 @@ impl<'de> VariantAccess<'de> for ValueDe<'_, 'de> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::super::intake::decode_borrowed_wire;
-    use super::super::{NativeJoinBudget, ValidationFailure};
+    use super::super::ValidationFailure;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::shared::{CheckedArtifactRef, CheckedSelection};
     use ix_trace_rs::trace;
@@ -1390,7 +1378,7 @@ pub(super) mod tests {
 
     fn decode(
         document: &Arc<filament_canonical::Document>,
-        budget: &mut NativeJoinBudget,
+        budget: &mut super::super::ReadContext<'_>,
     ) -> Result<(), ValidationFailure> {
         decode_borrowed_wire(document, budget).map(drop)
     }
@@ -1403,14 +1391,14 @@ pub(super) mod tests {
     fn the_decode_reserves_live_storage_for_wide_vectors_and_rows() {
         let bytes = wide_package();
         let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).expect("reads"));
-        let mut roomy = NativeJoinBudget::unlimited();
+        let mut roomy = super::super::ReadContext::new(u64::MAX);
         assert!(decode(&document, &mut roomy).is_ok());
         let storage = roomy.storage().clone();
         drop(roomy);
         assert_eq!(storage.live(), 0);
 
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let mut budget = super::super::ReadContext::new(limit);
             decode(&document, &mut budget)
         };
         let needed = smallest_unstopped(|limit| run(limit).as_ref().is_err_and(is_storage_failure));
@@ -1454,7 +1442,7 @@ pub(super) mod tests {
             .expect("the package encodes");
         let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).expect("reads"));
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let mut budget = super::super::ReadContext::new(limit);
             let outcome = decode(&document, &mut budget);
             let storage = budget.storage().clone();
             drop(budget);
@@ -1604,7 +1592,7 @@ pub(super) mod tests {
             filament_canonical::read(source.as_bytes(), u64::MAX).expect("nested document"),
         );
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let mut budget = super::super::ReadContext::new(limit);
             let outcome = crate::checked_package::common::decode_closed_document::<Root>(
                 &document,
                 &mut budget,
@@ -1664,7 +1652,7 @@ pub(super) mod tests {
         ] {
             let document = Arc::new(filament_canonical::read(bytes, u64::MAX).unwrap());
             let run = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+                let mut budget = super::super::ReadContext::new(limit);
                 let result = decode_closed_document::<Root>(&document, &mut budget);
                 (result, budget)
             };
@@ -1726,18 +1714,20 @@ mod nested_box_storage_tests {
         )
         .expect("document");
         let run = |body: &CheckedJson, limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let mut budget = super::super::ReadContext::new(limit);
             let result = {
                 let context = DecodeContext::new(body.document(), &mut budget);
                 let result = Envelope::deserialize(context.value_at(body.node()));
-                budget = context.finish();
                 result
             };
             (result, budget)
         };
         let stopped = |limit| {
             let (result, budget) = run(&healthy, limit);
-            result.is_err() && budget.read_stop().is_some_and(is_workspace_stop)
+            result.is_err()
+                && budget
+                    .read_stop()
+                    .is_some_and(|stop| is_workspace_stop(&stop))
         };
         let outer = (std::mem::size_of::<Payload>() + std::mem::size_of::<Leaf>() + 3) as u64;
         assert_ne!(std::mem::size_of::<Payload>(), std::mem::size_of::<Leaf>());
@@ -1759,13 +1749,17 @@ mod nested_box_storage_tests {
         drop(budget);
         let (result, budget) = run(&healthy, needed - 1);
         assert!(result.is_err());
-        assert!(budget.read_stop().is_some_and(is_workspace_stop));
+        assert!(budget
+            .read_stop()
+            .is_some_and(|stop| is_workspace_stop(&stop)));
         let storage = budget.storage().clone();
         drop(budget);
         assert_eq!(storage.live(), 0);
         let (result, budget) = run(&healthy, 0);
         assert!(result.is_err());
-        assert!(budget.read_stop().is_some_and(is_workspace_stop));
+        assert!(budget
+            .read_stop()
+            .is_some_and(|stop| is_workspace_stop(&stop)));
         assert_eq!(budget.storage().live(), 0);
         // A malformed child fails before any box is reserved.
         let (result, budget) = run(&malformed, u64::MAX);
@@ -1805,18 +1799,19 @@ mod nested_box_storage_tests {
             package: Arc::clone(&shared),
             node: 3,
         })];
-        let mut budget = NativeJoinBudget::unlimited();
+        let mut budget = super::super::ReadContext::new(u64::MAX);
         let locus =
             super::super::read_charge::Site::new(PackageReadStage::Graph, 0, "term").locus();
         let site = super::super::read_charge::Site::new(PackageReadStage::Graph, 0, "name_table");
-        let names = super::super::name_table::NameTable::build(&document, &mut budget, site)
-            .expect("the table builds");
+        let names =
+            super::super::name_table::NameTable::build_bounded(&document, &mut budget, site)
+                .expect("the table builds");
         let own = names.find("own").expect("the package name is held");
         let step = names.find("a").expect("the path name is held");
         budget.set_names(names);
         let context = DecodeContext::at_locus(&document, &mut budget, locus).with_operand_row(&row);
         let decoded = CheckedFrameModification::deserialize(context.value_at(document.root()));
-        budget = context.finish();
+        drop(context);
         drop(budget);
         let Ok(CheckedFrameModification::Relationship { declaration }) = decoded else {
             panic!("decodes a relationship grant: {decoded:?}");
@@ -1862,12 +1857,12 @@ mod nested_box_storage_tests {
             package: Arc::clone(&shared),
             node: 3,
         })];
-        let mut budget = NativeJoinBudget::unlimited();
+        let mut budget = super::super::ReadContext::new(u64::MAX);
         let locus =
             super::super::read_charge::Site::new(PackageReadStage::Graph, 0, "term").locus();
         let context = DecodeContext::at_locus(&document, &mut budget, locus).with_operand_row(&row);
         let decoded = Open::deserialize(context.value_at(document.root()));
-        budget = context.finish();
+        drop(context);
         drop(budget);
         let decoded = decoded.expect("decodes");
         let [CheckedNodePathSegment::Dependency { package, node: 3 }] = decoded.path.as_slice()
@@ -1908,7 +1903,7 @@ mod nested_box_storage_tests {
             package: Arc::clone(&shared),
             node: 3,
         })];
-        let mut budget = NativeJoinBudget::unlimited();
+        let mut budget = super::super::ReadContext::new(u64::MAX);
         let site = super::super::read_charge::Site::new(PackageReadStage::Graph, 0, "term");
         let document = json.document();
         let term = TermNode::from_ref(document.root())

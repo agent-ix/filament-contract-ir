@@ -124,7 +124,10 @@ impl CheckedSemanticNodeV2 {
         if self.node_tag.as_ref() != "claim" || self.semantic_form.as_ref() != "step_relation" {
             return None;
         }
-        let mut unmetered = ReadContext::new(u64::MAX);
+        let bounds = crate::checked_package::common::permissive_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let mut unmetered = ReadContext::bounded(&bounds, &storage);
         let parsed = view(&self.body, node_path(0).key("body"), &mut unmetered).ok()?;
         let entries = parsed.ok()?.declaration?;
         entries
@@ -439,7 +442,10 @@ fn view<'a>(
 /// The owned typed production of a step relation body. It is off the read
 /// path and holds no budget.
 fn parse(term: &CheckedTerm, at: Path<'static>) -> Option<CheckedStepRelationBody> {
-    let mut unmetered = ReadContext::new(u64::MAX);
+    let bounds = crate::checked_package::common::permissive_bounds();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    let mut unmetered = ReadContext::bounded(&bounds, &storage);
     let Ok(parsed) = view(term, at, &mut unmetered) else {
         return None;
     };

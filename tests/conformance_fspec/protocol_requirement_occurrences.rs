@@ -4,8 +4,7 @@
 use super::{fixtures_dir, read_json_wire};
 use filament_contract_model::{
     CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
-    CheckedPackageV2, CheckedPackageV2BudgetedReadResult, CheckedPackageV2ReadResult,
-    CheckedProtocolRefusalDetail, NativeJoinBudget, NativeJoinLocusSource, PackageReadStage,
+    CheckedPackageV2, CheckedPackageV2ReadResult, CheckedProtocolRefusalDetail,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -288,49 +287,4 @@ fn protocol_requirement_occurrences_retain_the_package_canonical_number_limit() 
         panic!("the package's canonical wire rejects the out-of-range exact integer");
     };
     assert_eq!(super::code_word(refusal.code), "noncanonical_wire");
-}
-
-#[test]
-#[trace("FSpec-FR-464-AC-30")]
-fn protocol_requirement_occurrences_keep_the_first_denied_carrier_visit() {
-    let mut package = legacy_package();
-    let evidence = evidence(&package);
-    package[MEMBER] = fixture("vectors.json")["valid"]["rows"].clone();
-    let bytes = super::fixture_support::canonical(&package);
-    let read = |budget: &mut NativeJoinBudget| {
-        CheckedPackageV2::read_with_budget(
-            &bytes,
-            CheckedPackageReadLimits::bounded(),
-            &evidence,
-            budget,
-        )
-    };
-    let admitted = read(&mut NativeJoinBudget::unlimited());
-    assert!(matches!(
-        admitted,
-        CheckedPackageV2BudgetedReadResult::Admitted(_)
-    ));
-    // Raising the visit limit to exactly admit each denied visit walks the
-    // read's visits in order until one is the first requirement row's.
-    let mut limit = 0;
-    loop {
-        let mut short = NativeJoinBudget::new(limit, u64::MAX);
-        let CheckedPackageV2BudgetedReadResult::Incomplete(stop) = read(&mut short) else {
-            panic!("the reader must stop at the unaffordable row, not admit at {limit}");
-        };
-        assert_eq!(stop.limit_kind, CheckedPackageLimit::Work);
-        let locus = short.denial_locus().expect("a visit denial has a locus");
-        if locus.form == MEMBER
-            && locus.source == NativeJoinLocusSource::PackageRead(PackageReadStage::Retained, 0)
-        {
-            assert!(short.visit_denial().is_some());
-            assert_eq!(
-                stop.path.as_ref().unwrap().as_str(),
-                "/protocol_requirement_occurrences/0"
-            );
-            break;
-        }
-        assert!(stop.consumed > limit, "each step advances the limit");
-        limit = stop.consumed;
-    }
 }

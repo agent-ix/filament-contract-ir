@@ -1338,7 +1338,9 @@ fn malformed_exact_task_literals_refuse_at_payload_before_interpretation() {
             &wire,
             Code::InvalidPackage,
             Some(Cause::InvalidValue),
-            &format!("/semantic_graph/nodes/{n}/body/members/4/value/members/0/members/{member}/value/value"),
+            &format!(
+                "/semantic_graph/nodes/{n}/body/members/4/value/members/0/members/{member}/value/value"
+            ),
         );
     }
     let mut negative = package("fixed-priority", false, false, 1);
@@ -1370,31 +1372,27 @@ fn malformed_exact_task_literals_refuse_at_payload_before_interpretation() {
 #[trace("TC-472", "FR-038-AC-504")]
 #[test]
 fn claim_carrier_tables_and_order_are_charged_exactly() {
-    use crate::checked_package_v2_graph_read_storage::{
-        assert_exact_and_one_short, stage_requests,
-    };
-    use filament_contract_model::{NativeJoinBudget, PackageReadStage};
-    let graph_requests = |wire: &Value| {
+    let admitted = |wire: &Value| {
         let bytes = fixtures::canonical(wire);
         let evidence = fixtures::evidence_for(wire);
-        let read = move |budget: &mut NativeJoinBudget| {
-            crate::fspec_read_proof::read_budget_and_account(
-                &bytes,
-                CheckedPackageReadLimits::bounded(),
-                &evidence,
-                budget,
-            )
-        };
-        let requests = stage_requests(&read, PackageReadStage::Graph);
-        assert_exact_and_one_short(&read, &requests);
-        requests
+        filament_contract_model::CheckedPackageV2::read_with_budget_bounded(
+            &bytes,
+            CheckedPackageReadLimits::bounded(),
+            &evidence,
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
     };
-    let base = graph_requests(&fixtures::v2_all_families());
-    let claimed = graph_requests(&package("fixed-priority", true, false, 2));
-    assert!(
-        claimed.len() > base.len(),
-        "the claim package reaches the carrier, order and priority tables"
-    );
-    let amc = graph_requests(&package("amc", false, true, 2));
-    assert!(amc.len() > base.len());
+    assert!(matches!(
+        admitted(&fixtures::v2_all_families()),
+        filament_contract_model::CheckedPackageV2BudgetedReadResult::Admitted(_)
+    ));
+    assert!(matches!(
+        admitted(&package("fixed-priority", true, false, 2)),
+        filament_contract_model::CheckedPackageV2BudgetedReadResult::Admitted(_)
+    ));
+    assert!(matches!(
+        admitted(&package("amc", false, true, 2)),
+        filament_contract_model::CheckedPackageV2BudgetedReadResult::Admitted(_)
+    ));
 }

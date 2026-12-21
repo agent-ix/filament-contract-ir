@@ -1361,49 +1361,56 @@ fn identities_without(
     fixture: &crate::checked_package_v2_owners::CompleteWitnessFixture,
     family: usize,
 ) -> filament_contract_model::SelectedExactIdentities {
-    use filament_contract_model::{NativeJoinBudget, SelectedExactIdentities};
-    let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+    use filament_contract_model::SelectedExactIdentities;
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let declarations: Vec<_> = fixture.identities.declaration_rows().cloned().collect();
     let fields = fixture.identities.field_rows().to_vec();
-    let mut selected = SelectedExactIdentities::from_stage_rows(
+    let mut selected = SelectedExactIdentities::from_stage_rows_bounded(
         &fixture.package,
         declarations,
         fields,
-        &mut budget,
+        &bounds,
+        &storage,
     )
     .expect("declarations");
     selected = selected
-        .with_admitted_type_rows(
+        .with_admitted_type_rows_bounded(
             &fixture.package,
             &fixture.tuples,
             &fixture.units,
-            &mut budget,
+            &bounds,
+            &storage,
         )
         .expect("admitted types");
     if family != 4 {
         selected = selected
-            .with_source_union_rows(
+            .with_source_union_rows_bounded(
                 &fixture.package,
                 fixture.identities.source_union_rows().cloned(),
-                &mut budget,
+                &bounds,
+                &storage,
             )
             .expect("unions");
     }
     if family != 5 {
         selected = selected
-            .with_source_record_rows(
+            .with_source_record_rows_bounded(
                 &fixture.package,
                 fixture.identities.source_record_rows().cloned(),
-                &mut budget,
+                &bounds,
+                &storage,
             )
             .expect("records");
     }
     if family != 6 {
         selected = selected
-            .with_source_tuple_rows(
+            .with_source_tuple_rows_bounded(
                 &fixture.package,
                 fixture.identities.source_tuple_rows().cloned(),
-                &mut budget,
+                &bounds,
+                &storage,
             )
             .expect("tuples");
     }
@@ -1418,9 +1425,13 @@ fn identities_without(
 #[test]
 fn record_tuple_and_union_clock_entries_follow_the_fr_367_entry_rules() {
     use crate::checked_package_v2_owners::complete_witness_fixture;
-    use filament_contract_model::{ExactTypeProjectionErrorCode as Witness, NativeJoinBudget};
+    use filament_contract_model::{
+        ExactTypeProjectionBoundedError, ExactTypeProjectionErrorCode as Witness,
+    };
     let fixture = complete_witness_fixture();
-    let ample = || NativeJoinBudget::new(u64::MAX, u64::MAX);
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage =
+        || filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let records: Vec<SelectedSourceRecordRow> =
         fixture.identities.source_record_rows().cloned().collect();
     let tuples: Vec<SelectedSourceTupleRow> =
@@ -1429,17 +1440,17 @@ fn record_tuple_and_union_clock_entries_follow_the_fr_367_entry_rules() {
         fixture.identities.source_union_rows().cloned().collect();
     let record_join = |rows: Vec<SelectedSourceRecordRow>| {
         identities_without(&fixture, 5)
-            .with_source_record_rows(&fixture.package, rows, &mut ample())
+            .with_source_record_rows_bounded(&fixture.package, rows, &bounds, &storage())
             .map(|_| ())
     };
     let tuple_join = |rows: Vec<SelectedSourceTupleRow>| {
         identities_without(&fixture, 6)
-            .with_source_tuple_rows(&fixture.package, rows, &mut ample())
+            .with_source_tuple_rows_bounded(&fixture.package, rows, &bounds, &storage())
             .map(|_| ())
     };
     let union_join = |rows: Vec<SelectedSourceUnionRow>| {
         identities_without(&fixture, 4)
-            .with_source_union_rows(&fixture.package, rows, &mut ample())
+            .with_source_union_rows_bounded(&fixture.package, rows, &bounds, &storage())
             .map(|_| ())
     };
     let clock_member = |name: &str, rendering: &str| SelectedSourceRecordMemberRow {
@@ -1451,15 +1462,17 @@ fn record_tuple_and_union_clock_entries_follow_the_fr_367_entry_rules() {
         member_type: Some(rendering.into()),
         collections: vec![],
     };
-    let refused_as =
-        |case: &str, result: Result<(), filament_contract_model::ExactTypeProjectionError>| {
-            let error = result.expect_err(case);
-            assert_eq!(
-                error.code,
-                Witness::MismatchedIdentityWitness,
-                "{case}: {error:?}"
-            );
+    let refused_as = |case: &str, result: Result<(), ExactTypeProjectionBoundedError>| {
+        let error = result.expect_err(case);
+        let ExactTypeProjectionBoundedError::Refused(error) = error else {
+            panic!("{case}: bounded operation stopped unexpectedly: {error:?}");
         };
+        assert_eq!(
+            error.code,
+            Witness::MismatchedIdentityWitness,
+            "{case}: {error:?}"
+        );
+    };
     // The record: a Clock entry beside the data entry, wrapped or not.
     for rendering in [
         CLOCK.to_owned(),
@@ -1518,7 +1531,8 @@ fn record_tuple_and_union_clock_entries_follow_the_fr_367_entry_rules() {
 #[test]
 fn a_record_clock_entry_shares_no_name_with_any_of_several_bindings() {
     use filament_contract_model::{
-        ExactTypeProjectionErrorCode as Witness, NativeJoinBudget, SelectedExactIdentities,
+        ExactTypeProjectionBoundedError, ExactTypeProjectionErrorCode as Witness,
+        SelectedExactIdentities,
     };
     let mut package = tuple_union();
     let w = nodes(&package)
@@ -1570,24 +1584,27 @@ fn a_record_clock_entry_shares_no_name_with_any_of_several_bindings() {
         ];
         row
     };
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage =
+        || filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let join = |row: SelectedSourceRecordRow| {
-        SelectedExactIdentities::from_stage_rows(
+        SelectedExactIdentities::from_stage_rows_bounded(
             &admitted_package,
             [],
             [],
-            &mut NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &bounds,
+            &storage(),
         )
         .expect("identities")
-        .with_source_record_rows(
-            &admitted_package,
-            [row],
-            &mut NativeJoinBudget::new(u64::MAX, u64::MAX),
-        )
+        .with_source_record_rows_bounded(&admitted_package, [row], &bounds, &storage())
         .map(|_| ())
     };
     join(row("c")).expect("a clock entry named for neither binding");
     for taken in ["n", "m"] {
         let error = join(row(taken)).expect_err(taken);
+        let ExactTypeProjectionBoundedError::Refused(error) = error else {
+            panic!("{taken}: bounded operation stopped unexpectedly: {error:?}");
+        };
         assert_eq!(
             error.code,
             Witness::MismatchedIdentityWitness,

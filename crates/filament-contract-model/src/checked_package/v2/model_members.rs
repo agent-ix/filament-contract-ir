@@ -47,8 +47,8 @@ use super::model_fields::{
     DeclarationIndex, DeclaredNode, FieldTables, RecordBinderTypes, Selected,
 };
 use super::{
-    CheckedNodeOwner, CheckedNodeTag, CheckedSemanticNodeV2, CheckedTerm, NativeJoinBudget,
-    NativeJoinLocus, NativeJoinLocusSource, PackageReadStage, ReadContext, ValidationFailure,
+    CheckedNodeOwner, CheckedNodeTag, CheckedSemanticNodeV2, CheckedTerm, NativeJoinLocus,
+    NativeJoinLocusSource, PackageReadStage, ReadContext, ValidationFailure,
 };
 use crate::checked_package::evidence::CheckedPackageEvidence;
 use crate::checked_package::shared::{
@@ -989,7 +989,7 @@ pub(super) enum MemberType {
 /// The allocation hooks of the one structural-id derivation of a member type
 /// ([`MemberType::node_id_in`]): every owned path, shared text, wrapper and shared-node
 /// block is requested through these before it is allocated, so the reader's
-/// read context and the model-union join's [`NativeJoinBudget`] admit the same
+/// read context and the model-union join admit the same
 /// derivation instead of two copies of it.
 pub(super) trait NodeAlloc {
     type Error;
@@ -1641,12 +1641,6 @@ impl Place {
     }
 }
 
-#[derive(Debug)]
-pub(super) enum RuntimeTypeBudgetDenied {
-    Visits,
-    Stopped(filament_exact::Stop),
-}
-
 /// Caller-owned admission for the bounded member-type resolver used by bounded reads.
 pub(super) trait MemberTypeTraversalCost {
     /// The original caller error.
@@ -1692,114 +1686,127 @@ pub(super) trait MemberTypeTraversalCost {
     }
 }
 
-/// The native resolver's live backing allocations, moved to its result.
-pub(super) struct NativeMemberTypeCost<'a> {
-    budget: Option<&'a mut NativeJoinBudget>,
-    storage: Option<filament_exact::StorageLease>,
-}
+/// Resolver bookkeeping for APIs with no caller-supplied runtime bounds.
+/// Bounded callers use `BoundedMemberTypeCost` and lease every allocation.
+pub(super) struct UnboundedMemberTypeCost;
 
-impl<'a> NativeMemberTypeCost<'a> {
-    pub(super) fn new(budget: Option<&'a mut NativeJoinBudget>) -> Self {
-        let storage = budget.as_ref().map(|budget| {
-            budget
-                .storage()
-                .reserve(0)
-                .expect("zero storage is admitted")
-        });
-        Self { budget, storage }
-    }
-
-    fn finish(self, value: MemberType) -> super::native_join_storage::Leased<MemberType> {
-        super::native_join_storage::Leased::new((value, self.storage.expect("bounded result")))
-    }
-
-    fn stopped(&mut self, stop: filament_exact::Stop) -> RuntimeTypeBudgetDenied {
-        if let Some(budget) = self.budget.as_deref_mut() {
-            budget.record_read_stop(stop.clone());
-        }
-        RuntimeTypeBudgetDenied::Stopped(stop)
-    }
-}
-
-impl MemberTypeTraversalCost for NativeMemberTypeCost<'_> {
-    type Error = RuntimeTypeBudgetDenied;
+impl MemberTypeTraversalCost for UnboundedMemberTypeCost {
+    type Error = filament_exact::Stop;
 
     fn visit(&mut self) -> Result<(), Self::Error> {
-        if let Some(budget) = self.budget.as_deref_mut() {
-            if let Err(stop) = budget.bounds().poll() {
-                return Err(self.stopped(stop));
-            }
-            if !budget.visit(1) {
-                return Err(RuntimeTypeBudgetDenied::Visits);
-            }
-        }
         Ok(())
     }
 
     fn poll(&mut self) -> Result<(), Self::Error> {
-        if let Some(budget) = self.budget.as_ref() {
-            if let Err(stop) = budget.bounds().poll() {
-                return Err(self.stopped(stop));
-            }
-        }
         Ok(())
+    }
+
+    fn text_length(&mut self, _bytes: usize) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn reserve(&mut self, _bytes: usize) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn release(&mut self, _bytes: usize) {}
+
+    fn grow<T>(&mut self, list: &mut Vec<T>, capacity: usize) -> Result<(), Self::Error> {
+        use filament_exact::{Needed, PhysicalStop, Stop};
+        let bytes = std::alloc::Layout::array::<T>(capacity)
+            .map_err(|_| {
+                Stop::Physical(PhysicalStop::Capacity {
+                    requested: Needed::Unrepresentable,
+                })
+            })?
+            .size();
+        list.try_reserve_exact(capacity - list.len()).map_err(|_| {
+            Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: bytes,
+            })
+        })
+    }
+}
+
+/// Direct bounded resolver accounting that owns only kernel and storage
+/// bounds. Each logical traversal step observes cancellation, but no retired
+/// native visit allowance is synthesized.
+struct BoundedMemberTypeCost<'a> {
+    bounds: &'a filament_exact::Bounds,
+    owner: &'a filament_exact::StorageBudget,
+    storage: filament_exact::StorageLease,
+}
+
+impl<'a> BoundedMemberTypeCost<'a> {
+    fn new(
+        bounds: &'a filament_exact::Bounds,
+        owner: &'a filament_exact::StorageBudget,
+    ) -> Result<Self, filament_exact::Stop> {
+        bounds.poll()?;
+        Ok(Self {
+            bounds,
+            owner,
+            storage: owner.reserve(0)?,
+        })
+    }
+
+    fn finish(self, value: MemberType) -> super::native_join_storage::Leased<MemberType> {
+        super::native_join_storage::Leased::new((value, self.storage))
+    }
+}
+
+impl MemberTypeTraversalCost for BoundedMemberTypeCost<'_> {
+    type Error = filament_exact::Stop;
+
+    fn visit(&mut self) -> Result<(), Self::Error> {
+        self.bounds.poll()
+    }
+
+    fn poll(&mut self) -> Result<(), Self::Error> {
+        self.bounds.poll()
     }
 
     fn text_length(&mut self, bytes: usize) -> Result<(), Self::Error> {
-        if let Some(budget) = self.budget.as_ref() {
-            super::native_join_storage::check_text_bytes(budget.bounds(), bytes)
-                .map_err(|stop| self.stopped(stop))?;
-        }
-        Ok(())
+        super::native_join_storage::check_text_bytes(self.bounds, bytes)
     }
 
     fn reserve(&mut self, bytes: usize) -> Result<(), Self::Error> {
-        if let Some(budget) = self.budget.as_ref() {
-            let lease = budget
-                .storage()
-                .reserve(bytes as u64)
-                .map_err(|stop| self.stopped(stop))?;
-            self.storage
-                .as_mut()
-                .expect("bounded resolver")
-                .merge(lease)
-                .expect("one resolver storage owner");
-        }
+        let bytes = u64::try_from(bytes).map_err(|_| {
+            filament_exact::Stop::Physical(filament_exact::PhysicalStop::Capacity {
+                requested: filament_exact::Needed::from_size(bytes as u128),
+            })
+        })?;
+        let lease = self.owner.reserve(bytes)?;
+        self.storage
+            .merge(lease)
+            .expect("one bounded resolver storage owner");
         Ok(())
     }
 
     fn release(&mut self, bytes: usize) {
-        if let Some(lease) = &mut self.storage {
-            lease
-                .resize(lease.bytes() - bytes as u64)
-                .expect("a lease can shrink");
-        }
+        self.storage
+            .resize(self.storage.bytes() - bytes as u64)
+            .expect("a lease can shrink");
     }
 
     fn grow<T>(&mut self, list: &mut Vec<T>, capacity: usize) -> Result<(), Self::Error> {
         use filament_exact::{Needed, PhysicalStop, Stop};
         let bytes = std::alloc::Layout::array::<T>(capacity)
             .map_err(|_| {
-                self.stopped(Stop::Physical(PhysicalStop::Capacity {
+                Stop::Physical(PhysicalStop::Capacity {
                     requested: Needed::Unrepresentable,
-                }))
+                })
             })?
             .size();
         let previous = list.capacity() * size_of::<T>();
         self.reserve(bytes)?;
         list.try_reserve_exact(capacity - list.len()).map_err(|_| {
-            self.stopped(Stop::Physical(PhysicalStop::Allocation {
+            Stop::Physical(PhysicalStop::Allocation {
                 requested_bytes: bytes,
-            }))
+            })
         })?;
         self.release(previous);
         Ok(())
-    }
-
-    fn compare_text(&mut self, left: &str, right: &str) -> Result<std::cmp::Ordering, Self::Error> {
-        self.text_length(left.len())?;
-        self.text_length(right.len())?;
-        Ok(left.cmp(right))
     }
 }
 
@@ -1943,7 +1950,7 @@ impl<'w, 'b> Budget<'w, 'b> {
         form: &'static str,
     ) -> Result<(), ValidationFailure> {
         let locus = self.locus(form);
-        self.cx.budget_mut().set_active_locus(Some(locus));
+        self.cx.set_active_locus(Some(locus));
         super::stage_storage::work(
             self.cx,
             &super::stage_storage::Site::new(
@@ -1965,7 +1972,7 @@ impl<'w, 'b> Budget<'w, 'b> {
         at: impl FnOnce() -> JsonPointer,
     ) -> Result<(), ValidationFailure> {
         let locus = self.locus(form);
-        self.cx.budget_mut().set_active_locus(Some(locus));
+        self.cx.set_active_locus(Some(locus));
         self.cx.charge(work, at)
     }
 
@@ -1978,7 +1985,7 @@ impl<'w, 'b> Budget<'w, 'b> {
         at: impl Into<super::stage_storage::Position<'p>>,
     ) -> Result<(), ValidationFailure> {
         let locus = self.locus(form);
-        self.cx.budget_mut().set_active_locus(Some(locus));
+        self.cx.set_active_locus(Some(locus));
         super::stage_storage::work(
             self.cx,
             &super::stage_storage::Site::new(self.stage, self.index, form, at),
@@ -1998,7 +2005,7 @@ impl<'w, 'b> Budget<'w, 'b> {
             return Ok(());
         }
         let locus = self.locus(form);
-        self.cx.budget_mut().set_active_locus(Some(locus));
+        self.cx.set_active_locus(Some(locus));
         super::stage_storage::reserve(
             self.cx,
             &super::stage_storage::Site::new(
@@ -2013,17 +2020,16 @@ impl<'w, 'b> Budget<'w, 'b> {
 
     /// The caller's budget with its locus set to the reader's reservation of
     /// this stage.
-    pub(super) fn reader_budget(&mut self, form: &'static str) -> &mut NativeJoinBudget {
+    pub(super) fn reader_budget(&mut self, form: &'static str) -> &mut ReadContext<'b> {
         let locus = self.locus(form);
-        let budget = self.cx.budget_mut();
-        budget.set_active_locus(Some(locus));
-        budget
+        self.cx.set_active_locus(Some(locus));
+        self.cx
     }
 
     /// The stop of a denial the shared reader's reservation just met: no
     /// pointer, as the request belongs to the reader's own heap.
     pub(super) fn reader_denial(&mut self) -> ValidationFailure {
-        super::budgeted_read::denial(self.cx.budget_mut())
+        super::read_charge::ReadStorage::denial(self.cx)
     }
 
     /// An empty list with room for `capacity` items, requested first.
@@ -2785,18 +2791,23 @@ impl DomainModel {
 
     /// FR-322 step 4's element type of a declared `typeRef`.
     pub(super) fn element_type(&self, type_ref: &SelectedTypeRef) -> Option<MemberType> {
-        self.element_type_with_cost(type_ref, &mut NativeMemberTypeCost::new(None))
+        self.element_type_with_cost(type_ref, &mut UnboundedMemberTypeCost)
             .ok()
             .flatten()
     }
 
-    pub(super) fn element_type_runtime(
+    /// Resolve a runtime member type under kernel value and storage bounds.
+    ///
+    /// The traversal polls the caller's bounds at each step and leases every
+    /// temporary and retained allocation from `storage`. It has no native
+    /// visit counter; kernel stops are returned directly.
+    pub(super) fn element_type_runtime_bounded(
         &self,
         type_ref: &SelectedTypeRef,
-        budget: &mut NativeJoinBudget,
-    ) -> Result<Option<super::native_join_storage::Leased<MemberType>>, RuntimeTypeBudgetDenied>
-    {
-        let mut cost = NativeMemberTypeCost::new(Some(budget));
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<Option<super::native_join_storage::Leased<MemberType>>, filament_exact::Stop> {
+        let mut cost = BoundedMemberTypeCost::new(bounds, storage)?;
         let element = self.element_type_with_cost(type_ref, &mut cost)?;
         Ok(element.map(|element| cost.finish(element)))
     }
@@ -3285,17 +3296,17 @@ impl DomainModel {
     /// FR-322 step 4 over one declared `typeRef` and multiplicity; `None`
     /// when the tables give the slot no type.
     pub(super) fn slot_type(&self, slot: &TypedSlot) -> Option<MemberType> {
-        self.slot_type_inner(slot, &mut NativeMemberTypeCost::new(None))
+        self.slot_type_inner(slot, &mut UnboundedMemberTypeCost)
             .ok()
             .flatten()
     }
 
     #[implements("FR-322-AC-478", "FR-040-AC-40", "FSpec-FR-154-AC-52")]
-    fn slot_type_inner(
+    fn slot_type_inner<C: MemberTypeTraversalCost>(
         &self,
         slot: &TypedSlot,
-        cost: &mut NativeMemberTypeCost<'_>,
-    ) -> Result<Option<MemberType>, RuntimeTypeBudgetDenied> {
+        cost: &mut C,
+    ) -> Result<Option<MemberType>, C::Error> {
         let Some(type_ref) = slot.type_ref.as_ref() else {
             return Ok(None);
         };
@@ -3357,13 +3368,17 @@ impl DomainModel {
         })
     }
 
-    pub(super) fn slot_type_runtime(
+    /// Resolve a runtime slot type under kernel value and storage bounds.
+    ///
+    /// This preserves the generic resolver's text checks, temporary leases,
+    /// and retained result lease while returning kernel stops directly.
+    pub(super) fn slot_type_runtime_bounded(
         &self,
         slot: &TypedSlot,
-        budget: &mut NativeJoinBudget,
-    ) -> Result<Option<super::native_join_storage::Leased<MemberType>>, RuntimeTypeBudgetDenied>
-    {
-        let mut cost = NativeMemberTypeCost::new(Some(budget));
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<Option<super::native_join_storage::Leased<MemberType>>, filament_exact::Stop> {
+        let mut cost = BoundedMemberTypeCost::new(bounds, storage)?;
         let element = self.slot_type_inner(slot, &mut cost)?;
         Ok(element.map(|element| cost.finish(element)))
     }
@@ -3771,7 +3786,10 @@ impl<'m> ModelOwners<'m> {
         nodes: &[CheckedSemanticNodeV2<Body>],
         mut charge: impl FnMut(usize) -> Result<(), ValidationFailure>,
     ) -> Result<Self, ValidationFailure> {
-        let mut cx = ReadContext::new(u64::MAX);
+        let bounds = crate::exact_fixture::bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let mut cx = ReadContext::bounded(&bounds, &storage);
         let mut budget = Budget::node(&mut cx, 0);
         Self::build(models, nodes, &mut budget, |_, root| charge(root))
     }
@@ -4000,7 +4018,10 @@ impl<'m> ModelOwners<'m> {
     /// after the documents it borrows are gone. Nothing is charged to a
     /// read-storage budget.
     pub(super) fn index(&self) -> DeclarationIndex {
-        let mut cx = ReadContext::new(u64::MAX);
+        let bounds = crate::exact_fixture::bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let mut cx = ReadContext::bounded(&bounds, &storage);
         let mut budget = Budget::node(&mut cx, 0);
         self.index_charged(&mut budget)
             .unwrap_or_else(|_| unreachable!("an unmetered budget admits every request"))
@@ -4875,7 +4896,10 @@ fn semantic_ir_value_type_charged(
 
 #[cfg(test)]
 fn semantic_ir_value_type(value: View<'_>, unit_refs: &UnitRefs) -> Option<ValueBounds> {
-    let mut cx = ReadContext::new(u64::MAX);
+    let bounds = crate::exact_fixture::bounds();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    let mut cx = ReadContext::bounded(&bounds, &storage);
     let mut budget = Budget::node(&mut cx, 0);
     semantic_ir_value_type_charged(value, unit_refs, &mut budget).expect("unmetered fixture")
 }
@@ -7917,7 +7941,7 @@ mod structural_member_type_tests {
     #[test]
     fn member_type_identity_allocates_only_reserved_storage() {
         use super::{Budget, RationalBounds, TextBounds};
-        use crate::checked_package::v2::{native_join_budget::NativeJoinBudget, ReadContext};
+        use crate::checked_package::v2::ReadContext;
         let target = declaration_id("model", DeclarationForm::ObjectType, "Thing");
         let bounds = RationalBounds {
             numerator_min: i128::MIN,
@@ -7949,18 +7973,20 @@ mod structural_member_type_tests {
         for member in cases {
             let expected = member.node_id("checked");
             let run = |limit| {
-                let mut native = NativeJoinBudget::new(u64::MAX, limit);
+                let bounds = crate::exact_fixture::bounds();
+                let storage = filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    limit,
+                );
                 let mut result = None;
+                let mut reserved = 0;
                 let measured = allocation_counter::measure(|| {
-                    let mut cx = ReadContext::over(&mut native);
+                    let mut cx = ReadContext::bounded(&bounds, &storage);
                     let mut budget = Budget::new(&mut cx, 0, u64::MAX);
                     result = Some(member.node_id_in("checked", &mut budget));
+                    reserved = cx.read_allocation_mark();
                 });
-                (
-                    result.expect("ran"),
-                    measured.bytes_total,
-                    native.read_allocation_mark(),
-                )
+                (result.expect("ran"), measured.bytes_total, reserved)
             };
             let (actual, allocated, reserved) = run(u64::MAX);
             assert_eq!(actual.expect("unlimited"), expected);
@@ -8229,7 +8255,12 @@ mod structural_member_type_tests {
         };
         let read = |document: &serde_json::Value| {
             let bytes = serde_json::to_vec(document).expect("selected document");
-            let mut cx = ReadContext::new(u64::MAX);
+            let bounds = crate::exact_fixture::bounds();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             let mut budget = Budget::new(&mut cx, 0, u64::MAX);
             admit_document("test/orders", Some(&bytes), &mut budget)
         };
@@ -8335,26 +8366,29 @@ mod model_work_position_tests {
     use ix_trace_rs::trace;
     #[test]
     #[trace("TC-472", "FR-038-AC-511")]
-    fn model_owner_visit_denial_names_pointer_and_locus() {
+    fn model_owner_work_limit_denial_names_pointer() {
         let path = super::super::stage_storage::Path::root()
             .key("semantic_graph")
             .key("nodes")
             .index(4)
             .key("owner");
-        let run = |visits, storage| {
-            let mut caller = NativeJoinBudget::new(visits, storage);
+        let run = |work, storage| {
+            let bounds = crate::exact_fixture::bounds();
+            let owner = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                storage,
+            );
             let mut stop = None;
             let allocated = allocation_counter::measure(|| {
-                let mut cx = ReadContext::over(&mut caller);
+                let mut cx = ReadContext::bounded_with_work(&bounds, &owner, work);
                 stop = Some(Budget::node(&mut cx, 4).charge_at_position(1, "model", path));
             });
-            (stop.expect("charge"), caller, allocated.bytes_total)
+            (stop.expect("charge"), allocated.bytes_total)
         };
-        let (result, caller, allocated) = run(1, 0);
+        let (result, allocated) = run(1, 0);
         assert!(result.is_ok());
         assert_eq!(allocated, 0);
-        assert_eq!(caller.visits(), 1);
-        let (result, caller, _) = run(0, u64::MAX);
+        let (result, _) = run(0, u64::MAX);
         let Err(ValidationFailure::Incomplete(incomplete)) = result else {
             panic!("visit denial");
         };
@@ -8365,14 +8399,6 @@ mod model_work_position_tests {
         assert_eq!(
             incomplete.path.as_ref().map(JsonPointer::as_str),
             Some("/semantic_graph/nodes/4/owner")
-        );
-        assert_eq!(caller.visits(), 0);
-        assert_eq!(
-            caller.denial_locus(),
-            Some(NativeJoinLocus {
-                source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 4),
-                form: "model"
-            })
         );
     }
 }

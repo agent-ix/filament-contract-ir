@@ -95,8 +95,6 @@ mod model_union_witness;
 mod monitor_plan;
 #[path = "../it/support/monitor_plan.rs"]
 mod monitor_plan_fixtures;
-#[path = "../it/native_join_budget.rs"]
-mod native_join_budget;
 mod node_index;
 mod node_ordinal;
 mod operation_bodies;

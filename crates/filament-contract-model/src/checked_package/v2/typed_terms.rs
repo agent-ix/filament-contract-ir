@@ -6,10 +6,10 @@
 //! byte length.
 
 use super::checked_json::{CheckedJson, PayloadVisit};
-use super::native_join_budget::NativeJoinBudget;
 use super::read_charge;
 #[cfg(test)]
 use super::BodyTerm;
+use super::ReadContext;
 use super::{
     ApplicationOperator, LawRole, LiteralKind, OperationConstraintKind, OperationMemberKind,
     OperationModeKind, StateClauseKind, StepIdentityField, StepIdentityKind,
@@ -271,7 +271,7 @@ fn projected_members_equal(left: MemberProjection<'_>, right: MemberProjection<'
 impl CheckedApplicationOperationRecord {
     fn visit_json_payloads(
         &mut self,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ReadContext<'_>,
         visit: &mut PayloadVisit<'_>,
     ) -> Result<(), ValidationFailure> {
         if let Some(member) = &mut self.member {
@@ -497,7 +497,7 @@ impl CheckedApplicationOperationRecord {
 
     pub(super) fn decode_member_ids(
         &mut self,
-        context: &super::document_de::DecodeContext<'_>,
+        context: &super::document_de::DecodeContext<'_, '_>,
     ) -> Result<(), super::document_de::Error> {
         let Some(member) = self.member.as_ref().map(super::TermNode::of) else {
             return Ok(());
@@ -654,7 +654,7 @@ impl TryFrom<Value> for Box<CheckedApplicationOperationRecord> {
 #[ix_trace_rs::string_edge]
 pub(super) fn point_from_node(
     value: super::TermNode<'_>,
-    context: &super::document_de::DecodeContext<'_>,
+    context: &super::document_de::DecodeContext<'_, '_>,
 ) -> Option<ExecutionPoint> {
     use crate::identity::ExecutionPointName;
     let kind = value.get("kind")?.as_str()?;
@@ -1669,10 +1669,12 @@ impl CheckedOperationMember {
 fn decode_standalone_integer(
     text: &str,
 ) -> Result<StorageBox<CheckedOperationInteger>, filament_exact::Stop> {
-    let budget = super::NativeJoinBudget::for_reader(super::CheckedPackageReadLimits::bounded());
-    let value = Integer::parse_canonical(text, budget.bounds(), budget.storage())?;
-    let value = CheckedOperationInteger::new(value, budget.bounds(), budget.storage())?;
-    StorageBox::admitted(value, budget.bounds(), budget.storage())
+    let execution = super::native_join_budget::JoinExecution::for_reader(
+        super::CheckedPackageReadLimits::bounded(),
+    );
+    let value = Integer::parse_canonical(text, &execution.bounds, &execution.storage)?;
+    let value = CheckedOperationInteger::new(value, &execution.bounds, &execution.storage)?;
+    StorageBox::admitted(value, &execution.bounds, &execution.storage)
 }
 
 fn decode_decimal_integer<'de, D: Deserializer<'de>>(
@@ -1697,7 +1699,7 @@ fn decode_optional_decimal_integer<'de, D: Deserializer<'de>>(
 impl CheckedApplicationOperation {
     fn visit_json_payloads(
         &mut self,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ReadContext<'_>,
         visit: &mut PayloadVisit<'_>,
     ) -> Result<(), ValidationFailure> {
         self.record.visit_json_payloads(budget, visit)
@@ -2033,7 +2035,12 @@ impl CheckedApplicationOperation {
 
     fn outside_read_raw(raw: CheckedJson) -> Result<Self, super::document_de::Error> {
         let record = if CheckedApplicationOperationRecord::wire_shape(super::TermNode::of(&raw)) {
-            let mut budget = super::NativeJoinBudget::new(u64::MAX, u64::MAX);
+            let bounds = crate::checked_package::common::permissive_bounds();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
+            let mut budget = super::ReadContext::bounded(&bounds, &storage);
             let context = super::document_de::DecodeContext::new(raw.document(), &mut budget);
             CheckedApplicationOperationRecord::deserialize(
                 context.value_by_id(raw.node().id()).expect("retained node"),
@@ -2046,7 +2053,12 @@ impl CheckedApplicationOperation {
 
     fn outside_read(mut record: CheckedApplicationOperationRecord) -> Self {
         let execution_point = if let Some(member) = record.member.clone() {
-            let mut budget = super::NativeJoinBudget::new(u64::MAX, u64::MAX);
+            let bounds = crate::checked_package::common::permissive_bounds();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
+            let mut budget = super::ReadContext::bounded(&bounds, &storage);
             let context = super::document_de::DecodeContext::new(member.document(), &mut budget);
             record
                 .decode_member_ids(&context)
@@ -2774,7 +2786,10 @@ fn map_operation_ids(
     );
 
     if let Some(member) = operation.record.member.clone() {
-        let mut budget = super::NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let bounds = crate::checked_package::common::permissive_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let mut budget = super::ReadContext::bounded(&bounds, &storage);
         let context = super::document_de::DecodeContext::new(member.document(), &mut budget);
         operation
             .record
@@ -2891,14 +2906,14 @@ impl CheckedTerm {
     /// The one worklist is charged at `site` before each growth.
     pub(super) fn visit_json_payloads(
         terms: &mut [Self],
-        budget: &mut NativeJoinBudget,
+        budget: &mut ReadContext<'_>,
         site: read_charge::Site,
         visit: &mut PayloadVisit<'_>,
     ) -> Result<(), ValidationFailure> {
         let mut pending: super::stage_storage::ScratchVec<&mut Self> =
             super::stage_storage::ScratchVec::default();
         for root in terms {
-            read_charge::push(budget, site, &mut pending, root)?;
+            read_charge::push_on(budget, site, &mut pending, root)?;
             while let Some(term) = pending.pop() {
                 match term {
                     Self::Literal { value, .. } => visit(budget, value)?,
@@ -2908,18 +2923,18 @@ impl CheckedTerm {
                         ..
                     } => {
                         operation.visit_json_payloads(budget, visit)?;
-                        read_charge::reserve(budget, site, &mut pending, arguments.len())?;
+                        read_charge::reserve_on(budget, site, &mut pending, arguments.len())?;
                         pending.extend(arguments);
                     }
                     Self::Aggregate { members, .. } => {
-                        read_charge::reserve(budget, site, &mut pending, members.len())?;
+                        read_charge::reserve_on(budget, site, &mut pending, members.len())?;
                         pending.extend(members);
                     }
                     Self::Binding { value, .. } => {
-                        read_charge::push(budget, site, &mut pending, value)?;
+                        read_charge::push_on(budget, site, &mut pending, value)?;
                     }
                     Self::ExtensionForm { clauses, .. } => {
-                        read_charge::reserve(budget, site, &mut pending, clauses.len())?;
+                        read_charge::reserve_on(budget, site, &mut pending, clauses.len())?;
                         pending.extend(clauses);
                     }
                     Self::ModelCorrespondence { members, .. } => {
@@ -5248,10 +5263,15 @@ mod tests {
             // The typed member through the production strict typed reader.
             let record = &read.record;
             let node = super::super::TermNode::of(record.member.as_ref().expect("member"));
+            let bounds = crate::exact_fixture::bounds();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
             let typed = CheckedOperationMember::from_validated_node(
                 node,
                 &record.member_ids,
-                &mut super::super::ReadContext::new(u64::MAX),
+                &mut super::super::ReadContext::bounded(&bounds, &storage),
             )
             .expect("unmetered read")
             .expect("admitted typed member");
@@ -5353,7 +5373,7 @@ mod tests {
     #[test]
     fn operation_document_decode_allocates_only_reserved_storage() {
         use super::super::read_charge::Site;
-        use super::super::{CheckedJson, NativeJoinBudget, PackageReadStage, TermNode};
+        use super::super::{CheckedJson, PackageReadStage, ReadContext, TermNode};
         let id = json!({"package":"record-test", "path":["decl", {"operand":0}], "ordinal":0});
         for (identity, member, has_point) in [
             (
@@ -5373,7 +5393,12 @@ mod tests {
             }, "result_type":id, "arguments":[]});
             let json = CheckedJson::from_serializable(&value).expect("canonical application");
             let run = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+                let bounds = crate::exact_fixture::bounds();
+                let storage = filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    limit,
+                );
+                let mut budget = ReadContext::bounded(&bounds, &storage);
                 let mut result = None;
                 let allocated = allocation_counter::measure(|| {
                     result = Some(TermNode::of(&json).decode_in(

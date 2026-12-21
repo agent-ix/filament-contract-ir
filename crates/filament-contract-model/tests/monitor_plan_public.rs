@@ -7,9 +7,8 @@ use filament_contract_model::{
     ApplicationOperator, CheckedCallableIdentity, CheckedCallableReadErrorCode,
     CheckedMonitorBufferRef, CheckedMonitorEntryRef, CheckedMonitorPlanRef, CheckedNodeId,
     CheckedNodeKind, CheckedOccurrence, CheckedOccurrenceRole, CheckedPackageV2, CheckedRational,
-    CheckedTerm, ExpressionForm, NativeJoinBudget, SelectedMonitorAuthorityRow,
-    SelectedMonitorClosureRows, SelectedMonitorTimeSource, SelectedMonitorTypeClosure,
-    SelectedMonitorTypeClosureError, SelectedMonitorTypeClosureErrorCode,
+    CheckedTerm, ExpressionForm, SelectedMonitorAuthorityRow, SelectedMonitorClosureRows,
+    SelectedMonitorTimeSource, SelectedMonitorTypeClosure, SelectedMonitorTypeClosureBoundedError,
 };
 use ix_trace_rs::trace;
 
@@ -77,13 +76,19 @@ fn plan<'a>(package: &CheckedPackageV2, plan: CheckedMonitorPlanRef<'a>) {
         equality_facts: &[],
         authority: &authority,
     };
-    let result: Result<SelectedMonitorTypeClosure<'_>, SelectedMonitorTypeClosureError> =
-        plan.project_selected_type_closure(rows, &mut NativeJoinBudget::new(0, 0));
+    let result: Result<SelectedMonitorTypeClosure<'_>, SelectedMonitorTypeClosureBoundedError> =
+        plan.project_selected_type_closure_bounded(
+            rows,
+            &filament_exact::Bounds::new(
+                filament_exact::Limits::default(),
+                filament_exact::Cancel::new(),
+            ),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0),
+        );
     let refused = result.expect_err("zero native storage refuses");
-    assert_eq!(refused.code, SelectedMonitorTypeClosureErrorCode::Stopped);
     assert!(matches!(
-        refused.stop,
-        Some(filament_exact::Stop::Physical(
+        refused,
+        SelectedMonitorTypeClosureBoundedError::Stopped(filament_exact::Stop::Physical(
             filament_exact::PhysicalStop::WorkspaceLimit { .. }
         ))
     ));

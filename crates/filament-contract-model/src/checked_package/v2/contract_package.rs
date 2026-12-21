@@ -601,7 +601,23 @@ fn decode_admitted_body(
     if let Some(nominal) = nominal {
         return Ok(super::CheckedTerm::NominalBody(Box::new(nominal)));
     }
-    let mut budget = super::NativeJoinBudget::unlimited();
+    let limit = u64::MAX;
+    let bounds = filament_exact::Bounds::new(
+        filament_exact::ValueLimits {
+            integer_bits: limit,
+            decimal_digits: limit,
+            scale_expansion: limit,
+            text_input_bytes: limit,
+            text_scalars: limit,
+            normalized_scalars: limit,
+            unit_edges: limit,
+            value_occurrences: limit,
+        },
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    let mut budget = super::ReadContext::bounded(&bounds, &storage);
     let site = super::read_charge::Site::new(super::PackageReadStage::Graph, 0, "body");
     super::TermNode::of(body)
         .decode(body.document(), &mut budget, site)
@@ -1788,10 +1804,27 @@ impl ContractPackageWireV1 {
                 )
             })
             .collect::<BTreeMap<_, _>>();
+        let limit = u64::MAX;
+        let bounds = filament_exact::Bounds::new(
+            filament_exact::ValueLimits {
+                integer_bits: limit,
+                decimal_digits: limit,
+                scale_expansion: limit,
+                text_input_bytes: limit,
+                text_scalars: limit,
+                normalized_scalars: limit,
+                unit_edges: limit,
+                value_occurrences: limit,
+            },
+            filament_exact::Cancel::new(),
+        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let mut context = super::ReadContext::bounded(&bounds, &storage);
         let projected_keys = super::node_index::rebuild_graph_keys(
             &package.wire.semantic_graph.nodes,
             |_| unreachable!("admitted V1 graph was already index-checked"),
-            &mut super::native_join_budget::NativeJoinBudget::unlimited(),
+            &mut context,
         )
         .expect("admitted V1 graph keys");
         let mut projected_positions = ProjectedPositions::new();
@@ -1943,6 +1976,7 @@ fn resolve_source_frames(
     value: &Value,
     execution: &super::native_join_budget::JoinExecution,
 ) -> Result<(Value, ContractFrameKeys), ValidationFailure> {
+    let mut context = super::ReadContext::bounded(&execution.bounds, &execution.storage);
     let graph_at = JsonPointer::root().key("semantic_graph").key("nodes");
     let graph = value["semantic_graph"]["nodes"]
         .as_array()
@@ -1990,7 +2024,7 @@ fn resolve_source_frames(
                 .key("node")
         },
         |at| ValidationFailure::refused(CheckedPackageRefusalCode::MalformedWire, at),
-        &mut super::native_join_budget::NativeJoinBudget::unlimited(),
+        &mut context,
     )?;
     let table_at = JsonPointer::root().key("source_keys");
     let table = value["source_keys"]
@@ -2020,7 +2054,7 @@ fn resolve_source_frames(
                 .key("node")
         },
         |at| ValidationFailure::refused(CheckedPackageRefusalCode::MalformedWire, at),
-        &mut super::native_join_budget::NativeJoinBudget::unlimited(),
+        &mut context,
     )?;
     let paths = source_ref_paths(value);
     for at in &paths {
@@ -2917,7 +2951,7 @@ impl ContractPackageWireV1 {
         let structural_keys = super::node_index::rebuild_graph_keys(
             nodes,
             |at| malformed(at, CheckedPackageRefusalCause::InvalidValue),
-            &mut super::native_join_budget::NativeJoinBudget::unlimited(),
+            work_cx,
         )?;
         let ranks = super::node_index::structural_ranks(
             &[&structural_keys],
@@ -3547,11 +3581,20 @@ impl ContractPackageWireV1 {
             self.semantic_graph.nodes.iter().map(|node| &node.node_id),
             &mut *cx,
         )?;
+        let body_handles = self
+            .semantic_graph
+            .nodes
+            .iter()
+            .map(|node| node.body.clone())
+            .collect::<Vec<_>>();
+        let body_rows = vec![Vec::<super::CheckedOperandEntry>::new(); body_handles.len()];
+        let body_table = super::graph_storage::BodyTable::new(&body_handles, &body_rows);
         super::structural::validate_structural_nodes(
             &self.semantic_graph.nodes,
             &kinds,
             &terms,
             &graph_index,
+            &body_table,
             &mut *cx,
         )?;
         super::identity::validate_nominal_nodes(

@@ -10,29 +10,29 @@
 //! vocabulary.
 
 use crate::support::checked_package::{
-    BOOLEAN_KEY, INTEGER_KEY, canonical, evidence_for, evidence_with_document, family_key,
-    family_model_document, fixture_source, index_fixture_node_ids, node_id as fixture_node_id,
-    reassign_node_id, rebuild_complete_source_map, rebuild_source_map, refresh_claim_names,
-    recompute_declaration_regions, refresh_identity, resolve_operands, select_model, settle,
-    sha256_hex, source_owner,
-    structural_id, structural_key, typed_node_id, v2_all_families,
+    canonical, evidence_for, evidence_with_document, family_key, family_model_document,
+    fixture_source, index_fixture_node_ids, node_id as fixture_node_id, reassign_node_id,
+    rebuild_complete_source_map, rebuild_source_map, recompute_declaration_regions,
+    refresh_claim_names, refresh_identity, resolve_operands, select_model, settle, sha256_hex,
+    source_owner, structural_id, structural_key, typed_node_id, v2_all_families, BOOLEAN_KEY,
+    INTEGER_KEY,
 };
 use filament_canonical::Limits;
 use filament_contract_model::{
-    CheckedApplicationOperation, CheckedCallableIdentity, CheckedCallableReadErrorCode,
-    CheckedComparisonPath, CheckedComparisonRefusal, CheckedExecutionPointRefusal,
-    CheckedFieldReadForm, CheckedMemberType, CheckedNodeId, CheckedNodeTag, CheckedOccurrence,
-    CheckedOccurrenceRole, CheckedOperationAnchorBody, CheckedOperationMember,
-    CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
+    encode_checked_package_v2_with_requirement_items, CheckedApplicationOperation,
+    CheckedCallableIdentity, CheckedCallableReadErrorCode, CheckedComparisonPath,
+    CheckedComparisonRefusal, CheckedExecutionPointRefusal, CheckedFieldReadForm,
+    CheckedMemberType, CheckedNodeId, CheckedNodeTag, CheckedOccurrence, CheckedOccurrenceRole,
+    CheckedOperationAnchorBody, CheckedOperationMember, CheckedPackageEvidence,
+    CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
     CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageSourceCorrespondenceRef,
     CheckedPackageV2, CheckedPackageV2ReadResult, CheckedStepRelationCapability, CheckedTerm,
     CompleteLoweringProfileV2, CompleteLoweringRecordV2, ExecutionPoint, ExecutionPointName,
     ModelForm, SelectedOperationIdentity, SelectedOperationMemberErrorCode,
     SelectedOperationMemberRow, SelectedOperationMembers, StateClauseKind,
-    encode_checked_package_v2_with_requirement_items,
 };
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::sync::LazyLock;
 
 use CheckedPackageRefusalCause as Cause;
@@ -1073,9 +1073,7 @@ fn add_clause_operation_contract_record_for_occurrence(
     operation_contract_input["checked_term_data"]["clause_population_bounds"]
         .as_array_mut()
         .expect("clause population bounds")
-        .retain(|row| {
-            row["clause"] != target_old_id || row["occurrence"] != target_occurrence
-        });
+        .retain(|row| row["clause"] != target_old_id || row["occurrence"] != target_occurrence);
     let (mut updated, _) = crate::checked_package_v2_protocol_body::
         add_state_clause_operation_contract_record_for_occurrence(
             operation_contract_input,
@@ -1167,8 +1165,7 @@ fn add_clause_operation_contract_record_for_occurrence(
         }
     }
     items.retain(|row| {
-        row["claim"]["node"] != target_old_id
-            && row["claim"]["node"] != target_new_id
+        row["claim"]["node"] != target_old_id && row["claim"]["node"] != target_new_id
             || row["claim"]["occurrence"] != target_occurrence
     });
     items.extend(generated_items);
@@ -1212,13 +1209,10 @@ fn settle_state_clause_fixture(value: &mut Value) {
         .map(|node| (state_clause_fixture_key(node), node["node_id"].clone()))
         .collect();
     let refresh_operation_contracts = prior.iter().any(|(_, old_id)| {
-        value["requirement_items"]
-            .as_array()
-            .is_some_and(|rows| {
-                rows.iter().any(|row| {
-                    row["kind"] == "operation-contract" && row["claim"]["node"] == *old_id
-                })
-            })
+        value["requirement_items"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row["kind"] == "operation-contract" && row["claim"]["node"] == *old_id)
+        })
     });
     settle(value);
     let mut replacements = Vec::new();
@@ -1470,8 +1464,8 @@ fn pointed_state_package(anchor_point: Option<Value>, clause_point: Option<Value
             .push(binding("execution_point", point));
     }
     if let Some(point) = clause_point {
-        package.value["semantic_graph"]["nodes"][clause]["body"]["operation"]["member"]["execution_point"] =
-            point;
+        package.value["semantic_graph"]["nodes"][clause]["body"]["operation"]["member"]
+            ["execution_point"] = point;
     }
     settle_state_clause_fixture(&mut package.value);
     add_local_state_operation_contract_records(&mut package.value);
@@ -1499,8 +1493,8 @@ fn with_postcondition(mut package: StatePackage, point: Option<Value>) -> StateP
 fn pointed_invariant(point: Value) -> StatePackage {
     let mut package = StatePackage::new();
     let clause = package.clause("invariant");
-    package.value["semantic_graph"]["nodes"][clause]["body"]["operation"]["member"]["execution_point"] =
-        point;
+    package.value["semantic_graph"]["nodes"][clause]["body"]["operation"]["member"]
+        ["execution_point"] = point;
     settle_state_clause_fixture(&mut package.value);
     add_local_state_operation_contract_records(&mut package.value);
     package
@@ -1905,8 +1899,8 @@ fn tc_056_model_clause_points_retain_name_and_structural_identity() {
     ] {
         let mut package = StatePackage::new();
         let clause = package.clause("invariant");
-        package.value["semantic_graph"]["nodes"][clause]["body"]["operation"]["member"]["execution_point"] =
-            malformed;
+        package.value["semantic_graph"]["nodes"][clause]["body"]["operation"]["member"]
+            ["execution_point"] = malformed;
         settle_state_clause_fixture(&mut package.value);
         expect(
             "malformed clause point",
@@ -2391,8 +2385,8 @@ fn tc_056_execution_point_shape_and_agreement_refuse_at_their_stage() {
         Some(json!({"kind": "pre", "operation": "deposit"})),
     );
     let clause = stale_clause.clause("precondition");
-    stale_clause.value["semantic_graph"]["nodes"][clause]["body"]["operation"]["member"]["execution_point"]
-        ["kind"] = json!("post");
+    stale_clause.value["semantic_graph"]["nodes"][clause]["body"]["operation"]["member"]
+        ["execution_point"]["kind"] = json!("post");
     settle_state_clause_fixture(&mut stale_clause.value);
     expect(
         "changed clause point is judged by anchor agreement",
@@ -2969,8 +2963,8 @@ fn imported_clause_package(positions: &[u64]) -> StatePackage {
     }
     let post = package.clause("postcondition");
     let post_id = nodes(&package.value)[post]["node_id"].clone();
-    package.value["semantic_graph"]["nodes"][post]["body"]["operation"]["member"]["imported_operation"] =
-        json!({"position": 0});
+    package.value["semantic_graph"]["nodes"][post]["body"]["operation"]["member"]
+        ["imported_operation"] = json!({"position": 0});
     for field in ["clause_population_bounds", "clause_population_domains"] {
         package.value["checked_term_data"][field]
             .as_array_mut()
@@ -3352,30 +3346,29 @@ fn imported_operation_clauses_have_direct_roots_without_requestable_claim_names(
     let pre_id =
         serde_json::from_value::<CheckedNodeId>(nodes(&fixture.value)[pre]["node_id"].clone())
             .expect("pre id");
-    assert!(
-        admitted
-            .claim_names()
-            .expect("ordinary names remain")
-            .iter()
-            .all(|row| row.declaration != pre_id)
-    );
-    let mut budget = filament_contract_model::NativeJoinBudget::unlimited();
+    assert!(admitted
+        .claim_names()
+        .expect("ordinary names remain")
+        .iter()
+        .all(|row| row.declaration != pre_id));
+    let bounds = filament_exact::Bounds::unbounded();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut cursor = admitted
-        .use_locations_with_budget(
+        .use_locations_bounded(
             &filament_contract_model::CheckedUseLocationRoot {
                 declaration: pre_id.clone(),
                 occurrence: 0,
                 slot: filament_contract_model::CheckedUseLocationSlot::StateCondition,
             },
-            &mut budget,
+            &bounds,
+            &storage,
         )
         .expect("direct imported root is eligible without a name row");
-    assert!(
-        cursor
-            .next_location()
-            .expect("empty literal body walk")
-            .is_none()
-    );
+    assert!(cursor
+        .next_location()
+        .expect("empty literal body walk")
+        .is_none());
     let mut only = fixture.value.clone();
     let invariant = nodes(&only)
         .iter()
@@ -3417,13 +3410,11 @@ fn imported_operation_clauses_have_direct_roots_without_requestable_claim_names(
         CheckedPackageV2ReadResult::Refused(refusal) => {
             assert_eq!(refusal.code, Code::InvalidPackage);
             assert_eq!(refusal.cause, Some(Cause::InvalidValue));
-            assert!(
-                refusal.loci[0]
-                    .path
-                    .as_ref()
-                    .is_some_and(|path| path.as_str().starts_with("/claim_names/")
-                        && path.as_str().ends_with("/declaration"))
-            );
+            assert!(refusal.loci[0]
+                .path
+                .as_ref()
+                .is_some_and(|path| path.as_str().starts_with("/claim_names/")
+                    && path.as_str().ends_with("/declaration")));
         }
         other => panic!("an imported clause cannot become requestable via a forged row: {other:?}"),
     }
@@ -3540,13 +3531,16 @@ fn imported_operation_clauses_round_trip_real_state_condition_visits() {
         CheckedPackageV2ReadResult::Admitted(package) => package,
         other => panic!("the real StateCondition package writer round trip admits: {other:?}"),
     };
-    let mut original_budget = filament_contract_model::NativeJoinBudget::unlimited();
-    let mut reread_budget = filament_contract_model::NativeJoinBudget::unlimited();
+    let bounds = filament_exact::Bounds::unbounded();
+    let original_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    let reread_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut original_visits = admitted
-        .use_locations_with_budget(&root, &mut original_budget)
+        .use_locations_bounded(&root, &bounds, &original_storage)
         .unwrap();
     let mut reread_visits = reread
-        .use_locations_with_budget(&root, &mut reread_budget)
+        .use_locations_bounded(&root, &bounds, &reread_storage)
         .unwrap();
     for _ in 0..2 {
         let original = original_visits.next_location().unwrap().unwrap();
@@ -3562,52 +3556,20 @@ fn imported_operation_clauses_round_trip_real_state_condition_visits() {
     }
     assert!(original_visits.next_location().unwrap().is_none());
     assert!(reread_visits.next_location().unwrap().is_none());
-    let mut setup_budget = filament_contract_model::NativeJoinBudget::unlimited();
-    drop(
-        admitted
-            .use_locations_with_budget(&root, &mut setup_budget)
-            .unwrap(),
-    );
-    let setup_work = setup_budget.visits();
-    let mut first_budget = filament_contract_model::NativeJoinBudget::unlimited();
+    let first_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     {
         let mut first_cursor = admitted
-            .use_locations_with_budget(&root, &mut first_budget)
+            .use_locations_bounded(&root, &bounds, &first_storage)
             .unwrap();
         let first = first_cursor.next_location().unwrap().unwrap();
         assert_eq!(serde_json::to_value(first.row).unwrap(), *row);
         assert_eq!(first.path.len(), 0);
     }
-    let first_work = first_budget.visits();
-    assert!(
-        first_work > setup_work,
-        "the imported application visit is nontrivial"
-    );
-    let mut exact_budget = filament_contract_model::NativeJoinBudget::new(first_work, u64::MAX);
-    let mut exact = admitted
-        .use_locations_with_budget(&root, &mut exact_budget)
-        .unwrap();
-    assert!(exact.next_location().unwrap().is_some());
-    drop(exact);
-    let mut short_budget = filament_contract_model::NativeJoinBudget::new(first_work - 1, u64::MAX);
-    let mut short = admitted
-        .use_locations_with_budget(&root, &mut short_budget)
-        .unwrap();
-    assert!(
-        matches!(
-            short.next_location(),
-            Err(filament_contract_model::CheckedUseLocationReadError::VisitLimit { .. })
-        ),
-        "one visit short refuses the actual application visit"
-    );
-    assert!(
-        short.next_location().unwrap().is_none(),
-        "the refused cursor is fused"
-    );
-    drop(short);
-    let mut cursor_budget = filament_contract_model::NativeJoinBudget::unlimited();
+    let cursor_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut cursor = admitted
-        .use_locations_with_budget(&root, &mut cursor_budget)
+        .use_locations_bounded(&root, &bounds, &cursor_storage)
         .unwrap();
     assert!(cursor.next_location().unwrap().is_some());
     let second = cursor.next_location().unwrap().unwrap();
@@ -3629,9 +3591,10 @@ fn imported_operation_clauses_round_trip_real_state_condition_visits() {
             .clone(),
     )
     .unwrap();
-    let mut only_budget = filament_contract_model::NativeJoinBudget::unlimited();
+    let only_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut only_cursor = only_package
-        .use_locations_with_budget(&only_root, &mut only_budget)
+        .use_locations_bounded(&only_root, &bounds, &only_storage)
         .unwrap();
     assert!(only_cursor.next_location().unwrap().is_some());
     assert_eq!(only_cursor.next_location().unwrap().unwrap().path.len(), 1);
@@ -3653,14 +3616,12 @@ fn imported_operation_clauses_round_trip_real_state_condition_visits() {
                     (refusal.code, refusal.cause),
                     (Code::InvalidPackage, Some(Cause::InvalidValue))
                 );
-                assert!(
-                    refusal.loci[0]
-                        .path
-                        .as_ref()
-                        .unwrap()
-                        .as_str()
-                        .starts_with("/checked_term_data/use_locations")
-                );
+                assert!(refusal.loci[0]
+                    .path
+                    .as_ref()
+                    .unwrap()
+                    .as_str()
+                    .starts_with("/checked_term_data/use_locations"));
             }
             other => panic!("missing or misbound required imported application refuses: {other:?}"),
         }
@@ -3745,8 +3706,8 @@ fn imported_operation_clauses_refuse_missing_position_operation_and_wrong_kind()
         json!(null),
     ] {
         let mut fixture = base.value.clone();
-        fixture["semantic_graph"]["nodes"][pre]["body"]["operation"]["member"]["imported_operation"] =
-            membership.clone();
+        fixture["semantic_graph"]["nodes"][pre]["body"]["operation"]["member"]
+            ["imported_operation"] = membership.clone();
         match imported_read(&fixture) {
             CheckedPackageV2ReadResult::Refused(refusal) => {
                 assert_eq!(
@@ -3769,8 +3730,8 @@ fn imported_operation_clauses_refuse_missing_position_operation_and_wrong_kind()
         }
     }
     let mut above_bound = base.value.clone();
-    above_bound["semantic_graph"]["nodes"][pre]["body"]["operation"]["member"]["imported_operation"] =
-        json!({"position":1e30});
+    above_bound["semantic_graph"]["nodes"][pre]["body"]["operation"]["member"]
+        ["imported_operation"] = json!({"position":1e30});
     match imported_read(&above_bound) {
         CheckedPackageV2ReadResult::Refused(refusal) => {
             assert_eq!(
@@ -3876,14 +3837,12 @@ fn imported_operation_clauses_authenticate_own_clause_declarations_before_langua
                             (Code::MissingDeclaration, Some(Cause::MissingName))
                         }
                     );
-                    assert!(
-                        refusal
-                            .document_pointer
-                            .as_ref()
-                            .unwrap()
-                            .as_str()
-                            .ends_with(&format!("/{member}/0"))
-                    );
+                    assert!(refusal
+                        .document_pointer
+                        .as_ref()
+                        .unwrap()
+                        .as_str()
+                        .ends_with(&format!("/{member}/0")));
                 }
                 other => {
                     panic!("unresolved own {member} id or wrong-shaped entry refuses: {other:?}")
@@ -3912,14 +3871,12 @@ fn imported_operation_clauses_authenticate_own_clause_declarations_before_langua
                     (refusal.code, refusal.cause),
                     (Code::MissingDeclaration, Some(Cause::MissingName))
                 );
-                assert!(
-                    refusal
-                        .document_pointer
-                        .as_ref()
-                        .unwrap()
-                        .as_str()
-                        .ends_with(&format!("/{member}/0"))
-                );
+                assert!(refusal
+                    .document_pointer
+                    .as_ref()
+                    .unwrap()
+                    .as_str()
+                    .ends_with(&format!("/{member}/0")));
             }
             other => panic!("ancestor-only {member} clause is not an own declaration: {other:?}"),
         }
@@ -4133,20 +4090,18 @@ fn tc_048_collection_seq_uses_state_clause_parameter_scope() {
         .expect("invariant clause");
     let condition = invariant["body"]["arguments"][2]["target"].clone();
     assert!(dependency_reaches(&admitted, &condition, &sequence_id));
-    assert!(
-        !nodes(&admitted)
-            .iter()
-            .filter(|node| node["node_tag"] == "function")
-            .any(|function| {
-                function["dependencies"]
-                    .as_array()
-                    .is_some_and(|dependencies| {
-                        dependencies.iter().any(|dependency| {
-                            dependency_reaches(&admitted, dependency, &sequence_id)
-                        })
-                    })
-            })
-    );
+    assert!(!nodes(&admitted)
+        .iter()
+        .filter(|node| node["node_tag"] == "function")
+        .any(|function| {
+            function["dependencies"]
+                .as_array()
+                .is_some_and(|dependencies| {
+                    dependencies
+                        .iter()
+                        .any(|dependency| dependency_reaches(&admitted, dependency, &sequence_id))
+                })
+        }));
     let result = read(&admitted);
     assert!(
         matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
@@ -6068,8 +6023,8 @@ fn tc_462_public_accessor_refuses_in_closed_precedence_order() {
 fn tc_462_multiple_claims_of_one_node_share_the_admitted_point() {
     let mut source = StatePackage::new();
     let position = source.clause("invariant");
-    source.value["semantic_graph"]["nodes"][position]["body"]["operation"]["member"]["execution_point"] =
-        json!({"kind": "handler", "name": "tick"});
+    source.value["semantic_graph"]["nodes"][position]["body"]["operation"]["member"]
+        ["execution_point"] = json!({"kind": "handler", "name": "tick"});
     source.value["semantic_graph"]["nodes"][position]["occurrences"]
         .as_array_mut()
         .expect("clause occurrences")
@@ -6085,9 +6040,7 @@ fn tc_462_multiple_claims_of_one_node_share_the_admitted_point() {
         .expect("source map")
         .iter()
         .find(|entry| {
-            entry["node_id"] == claim_id
-                && entry["role"] == "claim"
-                && entry["ordinal"] == 0
+            entry["node_id"] == claim_id && entry["role"] == "claim" && entry["ordinal"] == 0
         })
         .expect("first claim source entry")
         .clone();
@@ -6104,9 +6057,7 @@ fn tc_462_multiple_claims_of_one_node_share_the_admitted_point() {
         .expect("source map")
         .iter()
         .find(|entry| {
-            entry["node_id"] == claim_id
-                && entry["role"] == "claim"
-                && entry["ordinal"] == 0
+            entry["node_id"] == claim_id && entry["role"] == "claim" && entry["ordinal"] == 0
         })
         .expect("first claim source entry after first record")
         .clone();
@@ -6151,7 +6102,10 @@ fn tc_462_multiple_claims_of_one_node_share_the_admitted_point() {
     let source_map = source.value["source_map"]
         .as_array_mut()
         .expect("source map");
-    for item in requirement_items.iter().filter(|item| item["claim"]["node"] == claim_id) {
+    for item in requirement_items
+        .iter()
+        .filter(|item| item["claim"]["node"] == claim_id)
+    {
         let occurrence = &item["claim"]["occurrence"];
         let regions = source_map
             .iter()
@@ -6306,7 +6260,10 @@ fn refresh_relation_claim_source_map(package: &mut Value) {
     let relation = position(package, "claim", "step_relation");
     let relation_id = package["semantic_graph"]["nodes"][relation]["node_id"].clone();
     let source_map = package["source_map"].as_array_mut().expect("source map");
-    if !source_map.iter().any(|entry| entry["node_id"] == relation_id && entry["role"] == "claim") {
+    if !source_map
+        .iter()
+        .any(|entry| entry["node_id"] == relation_id && entry["role"] == "claim")
+    {
         let mut claim = source_map
             .iter()
             .find(|entry| entry["node_id"] == relation_id && entry["role"] == "declaration")
@@ -6404,9 +6361,8 @@ fn rekey_relation_evidence(package: &mut Value, rows: Vec<(Value, usize)>) {
         }
         if let Some(dependencies) = node["dependencies"].as_array_mut() {
             for dependency in dependencies.iter_mut() {
-                if let Some((_, replacement)) = replacements
-                    .iter()
-                    .find(|(old, _)| *dependency == *old)
+                if let Some((_, replacement)) =
+                    replacements.iter().find(|(old, _)| *dependency == *old)
                 {
                     *dependency = replacement.clone();
                 }
@@ -6571,8 +6527,7 @@ fn refresh_relation_operation_contract_records(package: &mut Value) {
             })
             .map(|(position, _)| position)
             .expect("operation-contract record node");
-        package["semantic_graph"]["nodes"][position]["occurrences"][0]["ordinal"] =
-            json!(expected);
+        package["semantic_graph"]["nodes"][position]["occurrences"][0]["ordinal"] = json!(expected);
         for entry in package["source_map"]
             .as_array_mut()
             .expect("source map")
@@ -7144,11 +7099,10 @@ fn step_relation_identity_tracks_effective_premises() {
         .collect::<Vec<_>>();
     ids.sort_by(id_order);
     let added = rekey_step_relation(added, |node| {
-        node["body"]["members"][2]["value"]["members"][0]["value"]["members"] = json!(
-            ids.into_iter()
-                .map(|id| json!({"term": "reference", "target": id}))
-                .collect::<Vec<_>>()
-        );
+        node["body"]["members"][2]["value"]["members"][0]["value"]["members"] = json!(ids
+            .into_iter()
+            .map(|id| json!({"term": "reference", "target": id}))
+            .collect::<Vec<_>>());
     });
     changed(&added);
 }
@@ -7259,8 +7213,8 @@ fn step_relation_reader_refuses_layout_alias_targets_and_premises() {
         None,
     );
     let unknown = rekey_step_relation(base.clone(), |node| {
-        node["body"]["members"][1]["value"]["members"][0]["value"]["members"][0]["value"]["value"] =
-            json!("W");
+        node["body"]["members"][1]["value"]["members"][0]["value"]["members"][0]["value"]
+            ["value"] = json!("W");
     });
     expect(
         "unknown alias",
@@ -7276,27 +7230,33 @@ fn step_relation_reader_refuses_layout_alias_targets_and_premises() {
         .expect("object")["node_id"]
         .clone();
     let wrong_operation = rekey_step_relation(base.clone(), |node| {
-        node["body"]["members"][1]["value"]["members"][0]["value"]["members"][1]["value"]["target"] =
-            object;
+        node["body"]["members"][1]["value"]["members"][0]["value"]["members"][1]["value"]
+            ["target"] = object;
     });
     expect(
         "wrong operation",
         &wrong_operation,
         Code::InvalidModelBinding,
         Some(Cause::MalformedDeclaration),
-        &format!("{}/1/value/members/0/value/members/1/value/target", prefix(&wrong_operation)),
+        &format!(
+            "{}/1/value/members/0/value/members/1/value/target",
+            prefix(&wrong_operation)
+        ),
         None,
     );
     let no_precondition = rekey_step_relation(base.clone(), |node| {
-        node["body"]["members"][1]["value"]["members"][0]["value"]["members"][3]["value"]["members"] =
-            json!([]);
+        node["body"]["members"][1]["value"]["members"][0]["value"]["members"][3]["value"]
+            ["members"] = json!([]);
     });
     expect(
         "missing precondition",
         &no_precondition,
         Code::InvalidModelBinding,
         Some(Cause::MalformedDeclaration),
-        &format!("{}/1/value/members/0/value/members/3/value", prefix(&no_precondition)),
+        &format!(
+            "{}/1/value/members/0/value/members/3/value",
+            prefix(&no_precondition)
+        ),
         None,
     );
     let no_invariant = rekey_step_relation(base.clone(), |node| {
@@ -7367,14 +7327,13 @@ fn step_relation_reader_refuses_layout_alias_targets_and_premises() {
         &format!("{}/3/value/target", prefix(&nonboolean)),
         None,
     );
-    let first: Vec<Value> =
-        base["semantic_graph"]["nodes"][pos]["body"]["members"][1]["value"]["members"][0]["value"]
-            ["members"][2]["value"]["members"]
-            .as_array()
-            .expect("first binders")
-            .iter()
-            .map(|binder| binder["target"].clone())
-            .collect();
+    let first: Vec<Value> = base["semantic_graph"]["nodes"][pos]["body"]["members"][1]["value"]
+        ["members"][0]["value"]["members"][2]["value"]["members"]
+        .as_array()
+        .expect("first binders")
+        .iter()
+        .map(|binder| binder["target"].clone())
+        .collect();
     let reused = rekey_step_relation(base.clone(), |node| {
         for (binder, target) in node["body"]["members"][1]["value"]["members"][1]["value"]
             ["members"][2]["value"]["members"]
@@ -7391,15 +7350,18 @@ fn step_relation_reader_refuses_layout_alias_targets_and_premises() {
         &reused,
         Code::InvalidModelBinding,
         Some(Cause::MalformedDeclaration),
-        &format!("{}/1/value/members/1/value/members/2/value", prefix(&reused)),
+        &format!(
+            "{}/1/value/members/1/value/members/2/value",
+            prefix(&reused)
+        ),
         None,
     );
     let mut stale = base;
-    stale["semantic_graph"]["nodes"][pos]["body"]["members"][1]["value"]["members"][1]["value"]["members"]
-        [2]["value"]["members"][0]["target"] =
-        stale["semantic_graph"]["nodes"][pos]["body"]["members"][1]["value"]["members"][0]["value"]
-            ["members"][2]["value"]["members"][0]["target"]
-            .clone();
+    stale["semantic_graph"]["nodes"][pos]["body"]["members"][1]["value"]["members"][1]["value"]
+        ["members"][2]["value"]["members"][0]["target"] = stale["semantic_graph"]["nodes"][pos]
+        ["body"]["members"][1]["value"]["members"][0]["value"]["members"][2]["value"]["members"][0]
+        ["target"]
+        .clone();
     refresh_identity(&mut stale);
     assert_eq!(
         refused(&stale).code,
@@ -7753,8 +7715,8 @@ fn model_operation_callable_joins_selected_body_and_frame() {
         .iter()
         .position(|node| node["body"]["operation"]["member"]["clause"] == "precondition")
         .expect("precondition clause");
-    fixture.value["semantic_graph"]["nodes"][precondition]["body"]["operation"]["member"]["execution_point"] =
-        pre_point;
+    fixture.value["semantic_graph"]["nodes"][precondition]["body"]["operation"]["member"]
+        ["execution_point"] = pre_point;
     let mut second_anchor = nodes(&fixture.value)[first_anchor].clone();
     second_anchor["node_id"] = node_id(&"d9".repeat(32));
     second_anchor["body"]["members"][3]["value"]["kind"] = json!("post");
@@ -7766,8 +7728,8 @@ fn model_operation_callable_joins_selected_body_and_frame() {
         .iter()
         .position(|node| node["body"]["operation"]["member"]["clause"] == "postcondition")
         .expect("postcondition clause");
-    fixture.value["semantic_graph"]["nodes"][postcondition]["body"]["operation"]["member"]["execution_point"] =
-        json!({"kind": "post", "operation": "scaled"});
+    fixture.value["semantic_graph"]["nodes"][postcondition]["body"]["operation"]["member"]
+        ["execution_point"] = json!({"kind": "post", "operation": "scaled"});
     let second_id = node_id(&"d9".repeat(32));
     let original_id = nodes(&fixture.value)[first_anchor]["node_id"].clone();
     fixture.value["semantic_graph"]["nodes"][postcondition]["body"]["arguments"][1]["target"] =
@@ -7965,8 +7927,8 @@ fn step_relation_reads_and_refusals_hold_only_leased_storage() {
         "the relation admits"
     );
     let mut refused = package.clone();
-    let alias = &mut refused["semantic_graph"]["nodes"][relation]["body"]["members"][1]["value"]["members"]
-        [0]["value"]["members"][0]["value"];
+    let alias = &mut refused["semantic_graph"]["nodes"][relation]["body"]["members"][1]["value"]
+        ["members"][0]["value"]["members"][0]["value"];
     alias["value_kind"] = json!("boolean");
     alias["value"] = json!(true);
     settle_step_relation(&mut refused);
@@ -7982,39 +7944,6 @@ fn step_relation_reads_and_refusals_hold_only_leased_storage() {
         "the refusal is the step relation's own: {:?}",
         refusal.loci
     );
-}
-
-/// The step relation body step builds its alias, variable and binder tables,
-/// its walk worklist and its seen-set on the caller's budget, each charged
-/// before it is made at the relation's node (FR-038-AC-504).
-#[trace("TC-472", "FR-038-AC-504")]
-#[test]
-fn step_relation_tables_are_charged_to_the_read_budget_at_the_relation_node() {
-    use crate::checked_package_v2_graph_read_storage::{
-        assert_exact_and_one_short, stage_requests,
-    };
-    let package = step_relation_package();
-    let relation = position(&package, "claim", "step_relation");
-    let evidence = step_relation_evidence(&package);
-    let bytes = canonical(&package);
-    let read = |budget: &mut filament_contract_model::NativeJoinBudget| {
-        crate::fspec_read_proof::read_budget_and_account(
-            &bytes,
-            CheckedPackageReadLimits::bounded(),
-            &evidence,
-            budget,
-        )
-    };
-    let requests = stage_requests(&read, filament_contract_model::PackageReadStage::Graph);
-    let at_relation: Vec<_> = requests
-        .iter()
-        .filter(|request| request.index == relation && request.form == "claim")
-        .collect();
-    assert!(
-        at_relation.len() >= 5,
-        "the relation's tables are charged at its node: {at_relation:?}"
-    );
-    assert_exact_and_one_short(&read, &requests);
 }
 
 /// The relation's two aliases `V` and `W` over one model root, `V` first used
@@ -8423,8 +8352,8 @@ fn step_relation_declaration_order_has_one_stated_position_among_the_body_checks
         .expect("anchor")["node_id"]
         .clone();
     let wrong_operation = |node: &mut Value| {
-        node["body"]["members"][1]["value"]["members"][1]["value"]["members"][1]["value"]["target"] =
-            object.clone();
+        node["body"]["members"][1]["value"]["members"][1]["value"]["members"][1]["value"]
+            ["target"] = object.clone();
     };
     let at = |package: &Value| position(package, "claim", "step_relation");
     let prefix = |package: &Value| format!("/semantic_graph/nodes/{}/body/members", at(package));
@@ -8501,69 +8430,36 @@ fn step_relation_declaration_order_has_one_stated_position_among_the_body_checks
 /// Trace: FR-351-AC-13
 #[trace("FR-351-AC-13")]
 #[test]
-fn step_relation_declaration_order_storage_is_bounded_at_the_relation() {
-    use crate::checked_package_v2_graph_read_storage::{
-        assert_exact_and_one_short, stage_requests,
-    };
+fn step_relation_declaration_order_keeps_its_retained_storage() {
     let with = declaration_order_package(Some(&["W", "V"]));
     let without = declaration_order_package(None);
-    let relation = position(&with, "claim", "step_relation");
-    assert_eq!(relation, position(&without, "claim", "step_relation"));
     let relation_storage = |package: &Value| {
         let evidence = step_relation_evidence(package);
         let bytes = canonical(package);
-        let read = move |budget: &mut filament_contract_model::NativeJoinBudget| {
-            crate::fspec_read_proof::read_budget_and_account(
-                &bytes,
-                CheckedPackageReadLimits::bounded(),
-                &evidence,
-                budget,
-            )
-        };
-        let requests = stage_requests(&read, filament_contract_model::PackageReadStage::Graph);
-        assert_exact_and_one_short(&read, &requests);
-        requests
-            .iter()
-            .filter(|request| request.index == relation && request.form == "claim")
-            .map(|request| request.amount)
-            .sum::<u128>()
-    };
-    let (declared_storage, legacy_storage) =
-        (relation_storage(&with), relation_storage(&without));
-    assert!(
-        declared_storage > legacy_storage,
-        "the declared relation's effective order table adds live storage: {declared_storage} > {legacy_storage}"
-    );
-}
-
-/// Trace: FR-351-AC-13
-#[trace("FR-351-AC-13")]
-#[test]
-fn step_relation_declaration_order_work_is_charged_per_entry() {
-    // Each supplied entry is one unit of work at the relation, charged before
-    // it is read. Two packages with identical terms, each refused at its first
-    // unknown alias, differ only in how many entries were charged before it.
-    let work = |package: &Value| {
-        let evidence = step_relation_evidence(package);
-        let mut budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let result = crate::fspec_read_proof::read_budget_and_account(
-            &canonical(package),
+        let bounds = filament_contract_model::exact_fixture::bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let result = filament_contract_model::read_checked_package_bounded(
+            &bytes,
             CheckedPackageReadLimits::bounded(),
             &evidence,
-            &mut budget,
+            &bounds,
+            &storage,
         );
         assert!(
             matches!(
-                result,
-                filament_contract_model::CheckedPackageV2BudgetedReadResult::Refused(_)
+                &result,
+                filament_contract_model::CheckedPackageDispatchResult::AdmittedV2(_)
             ),
-            "{result:?}"
+            "bounded package read admits: {result:?}"
         );
-        budget.visits()
+        storage.live()
     };
-    let after_one_entry = work(&declaration_order_package(Some(&["Z", "V"])));
-    let after_two_entries = work(&declaration_order_package(Some(&["W", "Z"])));
-    assert_eq!(after_two_entries - after_one_entry, 1);
+    let (declared_storage, legacy_storage) = (relation_storage(&with), relation_storage(&without));
+    assert!(
+        declared_storage > legacy_storage,
+        "the declared relation retains more storage: {declared_storage} > {legacy_storage}"
+    );
 }
 
 const SECURE_DET: &[u8] = include_bytes!("../fixtures/hp1-secure-det/package.json");

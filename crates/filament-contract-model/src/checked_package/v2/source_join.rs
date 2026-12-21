@@ -15,7 +15,6 @@ use filament_exact::{Integer, Rational, SemanticStop, Stop, StorageLease};
 use ix_trace_rs::implements;
 
 use super::model_members::{DecimalBounds, IntegerBounds, RationalBounds};
-use super::native_join_budget::{NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource};
 use super::native_join_storage::LeasedVec;
 use super::probabilistic_join::{
     bound, bounded_not_member, members, target, text, Bounded, ExactParse, NotMember,
@@ -31,8 +30,6 @@ use super::{
     ProbabilisticForm, ScalarTypeForm, ValueForm,
 };
 use crate::checked_package::shared::CheckedPackageRefusalLocation;
-
-const FORM: &str = "probabilistic_join";
 
 type Failure = SelectedSourceObjectError;
 
@@ -70,20 +67,22 @@ struct Join<'p, 'b> {
     /// The admitted source enumerations (FR-352) the join checks enumeration
     /// literals against.
     enums: &'b [SelectedSourceEnumRow],
-    /// The caller's discrete visits, value bounds and live-storage owner.
-    budget: &'b mut NativeJoinBudget,
+    /// The caller's kernel bounds and live-storage owner.
+    bounds: &'b filament_exact::Bounds,
+    storage: &'b filament_exact::StorageBudget,
 }
 
 /// Exact-number parsing with the caller's original bounds and storage.
 struct Parser<'a> {
-    budget: &'a mut NativeJoinBudget,
+    bounds: &'a filament_exact::Bounds,
+    storage: &'a filament_exact::StorageBudget,
 }
 
 impl ExactParse for Parser<'_> {
     type Error = Stop;
 
     fn exact_integer(&mut self, text: &str) -> Result<Option<Integer>, Stop> {
-        match Integer::parse_canonical(text, self.budget.bounds(), self.budget.storage()) {
+        match Integer::parse_canonical(text, self.bounds, self.storage) {
             Ok(value) => Ok(Some(value)),
             Err(Stop::Semantic(SemanticStop::IntegerSpelling)) => Ok(None),
             Err(stop) => Err(stop),
@@ -105,12 +104,7 @@ impl ExactParse for Parser<'_> {
         if denominator <= Integer::one() {
             return Ok(None);
         }
-        let reduced = Rational::from_parts(
-            &numerator,
-            &denominator,
-            self.budget.bounds(),
-            self.budget.storage(),
-        )?;
+        let reduced = Rational::from_parts(&numerator, &denominator, self.bounds, self.storage)?;
         Ok(
             (reduced.numerator() == &numerator && reduced.denominator() == &denominator)
                 .then_some((numerator, denominator)),
@@ -118,10 +112,8 @@ impl ExactParse for Parser<'_> {
     }
 
     fn charge_copy(&mut self, bytes: usize) -> Result<StorageLease, Stop> {
-        self.budget.bounds().poll()?;
-        self.budget
-            .storage()
-            .reserve(filament_exact::length_amount(bytes))
+        self.bounds.poll()?;
+        self.storage.reserve(filament_exact::length_amount(bytes))
     }
 
     fn decimal_member(
@@ -134,8 +126,8 @@ impl ExactParse for Parser<'_> {
             kind,
             coefficient,
             scale,
-            self.budget.bounds(),
-            self.budget.storage(),
+            self.bounds,
+            self.storage,
         )
     }
 }
@@ -155,7 +147,7 @@ fn natural_of(term: Option<&CheckedTerm>) -> Option<u64> {
 
 impl<'p> Join<'p, '_> {
     fn diagnostic(&self, code: SelectedSourceObjectErrorCode, at: At) -> Failure {
-        match at().build_bounded(self.budget.bounds(), self.budget.storage()) {
+        match at().build_bounded(self.bounds, self.storage) {
             Ok(path) => Failure {
                 code,
                 locus: Some(CheckedPackageRefusalLocation {
@@ -172,33 +164,25 @@ impl<'p> Join<'p, '_> {
         }
     }
 
-    /// Admits one visit of the node at `position` ahead of the work at `at`.
-    fn charge(&mut self, position: usize, at: At) -> Result<(), Failure> {
-        self.budget.bounds().poll().map_err(|stop| Failure {
+    /// Poll the caller's kernel bounds before inspecting another row.
+    fn charge(&mut self, _position: usize, _at: At) -> Result<(), Failure> {
+        self.bounds.poll().map_err(|stop| Failure {
             code: SelectedSourceObjectErrorCode::Stopped,
             locus: None,
             stop: Some(stop),
         })?;
-        self.budget.set_active_locus(Some(NativeJoinLocus {
-            source: NativeJoinLocusSource::GraphNode(position),
-            form: FORM,
-        }));
-        if self.budget.visit(1) {
-            Ok(())
-        } else {
-            Err(self.diagnostic(SelectedSourceObjectErrorCode::Incomplete, at))
-        }
+        Ok(())
     }
 
     /// One discrete inspection of text admitted under the caller's bounds.
     fn charge_text(&mut self, position: usize, length: usize, at: At) -> Result<(), Failure> {
-        super::native_join_storage::check_text_bytes(self.budget.bounds(), length).map_err(
-            |stop| Failure {
+        super::native_join_storage::check_text_bytes(self.bounds, length).map_err(|stop| {
+            Failure {
                 code: SelectedSourceObjectErrorCode::Stopped,
                 locus: None,
                 stop: Some(stop),
-            },
-        )?;
+            }
+        })?;
         self.charge(position, at)
     }
 
@@ -223,7 +207,7 @@ impl<'p> Join<'p, '_> {
     }
 
     fn vector<T>(&self) -> Result<LeasedVec<T>, Failure> {
-        LeasedVec::with_capacity(self.budget.storage(), 0).map_err(|stop| Failure {
+        LeasedVec::with_capacity(self.storage, 0).map_err(|stop| Failure {
             code: SelectedSourceObjectErrorCode::Stopped,
             locus: None,
             stop: Some(stop),
@@ -480,7 +464,8 @@ impl<'p> Join<'p, '_> {
                 continue;
             }
             let mut parser = Parser {
-                budget: &mut *self.budget,
+                bounds: self.bounds,
+                storage: self.storage,
             };
             let refused =
                 bounded_not_member(&mut parser, slot.rule, value).map_err(|stop| Failure {
@@ -825,27 +810,6 @@ impl SelectedSourceObjects<'_> {
     ///
     /// # Errors
     ///
-    /// [`SelectedSourceObjectErrorCode::InvalidValue`] at the member the
-    /// strict read would name, for the first node that disagrees with its
-    /// row; [`SelectedSourceObjectErrorCode::Incomplete`] at the first
-    /// unvisited member when `budget` denies a visit, with no partial view.
-    /// [`SelectedSourceObjectErrorCode::Stopped`] carries the original exact
-    /// value, physical or cancellation stop.
-    pub fn join_probabilistic(
-        &self,
-        enums: &[SelectedSourceEnumRow],
-        budget: &mut NativeJoinBudget,
-    ) -> Result<(), SelectedSourceObjectError> {
-        budget.begin();
-        let mut join = Join {
-            package: self.package(),
-            selected: self,
-            enums,
-            budget,
-        };
-        join.run()
-    }
-
     /// Join the package's probabilistic reads under caller-owned exact bounds.
     ///
     /// Validation refusals retain their `SelectedSourceObjectErrorCode`;
@@ -861,8 +825,14 @@ impl SelectedSourceObjects<'_> {
             locus: None,
             stop: Some(stop),
         })?;
-        let mut budget = NativeJoinBudget::unlimited().with_execution(bounds, storage);
-        self.join_probabilistic(enums, &mut budget)
+        let mut join = Join {
+            package: self.package(),
+            selected: self,
+            enums,
+            bounds,
+            storage,
+        };
+        join.run()
     }
 }
 
@@ -891,7 +861,12 @@ mod bounded_tests {
             .join_probabilistic_bounded(&[], &stopped_bounds, &storage)
             .expect_err("pre-cancelled execution must stop before an empty join");
         assert_eq!(stopped.code, SelectedSourceObjectErrorCode::Stopped);
-        assert!(matches!(stopped.stop, Some(Stop::Cancelled { cause: CancelCause::Requested })));
+        assert!(matches!(
+            stopped.stop,
+            Some(Stop::Cancelled {
+                cause: CancelCause::Requested
+            })
+        ));
 
         selected
             .join_probabilistic_bounded(

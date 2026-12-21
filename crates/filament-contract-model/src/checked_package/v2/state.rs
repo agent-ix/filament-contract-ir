@@ -99,6 +99,7 @@ pub(super) fn validate_state(
     index: &GraphIndex<'_>,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
     owners: &ModelOwners<'_>,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<Vec<ImportedSource>, ValidationFailure> {
     let graph = StepGraph {
@@ -108,7 +109,7 @@ pub(super) fn validate_state(
         owners,
         structural_keys: &[],
     };
-    validate_placement(&graph, cx)?;
+    validate_placement(&graph, body_table, cx)?;
     let anchor_count = graph
         .each(CheckedNodeKind::State(StateForm::OperationAnchor))
         .count();
@@ -121,7 +122,7 @@ pub(super) fn validate_state(
             .and_then(Option::as_ref)
             .and_then(typed_anchor_body)
             .ok_or_else(|| shape_refusal(cx, node, position))?;
-        check_anchor(node, position, &body, &graph, cx)?;
+        check_anchor(node, position, &body, &graph, body_table, cx)?;
         anchors.push((position, node, body));
     }
     cx.at_node(0, "state");
@@ -175,7 +176,7 @@ pub(super) fn validate_state(
             .and_then(Option::as_ref)
             .and_then(typed_transition_body)
             .ok_or_else(|| shape_refusal(cx, node, position))?;
-        check_transition(node, position, &body, terms, &graph, cx)?;
+        check_transition(node, position, &body, terms, &graph, body_table, cx)?;
         if repeated == Some(position) {
             return Err(refuse_at(
                 cx,
@@ -385,7 +386,9 @@ pub(super) fn validate_imported_sources(
         return Ok(());
     }
     let mut selected = cx.vec(0)?;
-    let mut cost = super::use_locations::Admission { cx };
+    let bounds = cx.bounds().clone();
+    let storage = cx.storage().clone();
+    let mut cost = super::use_locations::Admission::new(&bounds, &storage)?;
     for (expected_index, expected) in imported.iter().enumerate() {
         let key = &nodes[expected.position].node_id;
         let original = source_index.find_using(|(id, role, ordinal), original| {
@@ -397,8 +400,7 @@ pub(super) fn validate_imported_sources(
         })?;
         if let Some(original) = original {
             for region in 0..sources[original].regions.len() {
-                cost.cx
-                    .push(&mut selected, (original, region, expected_index))?;
+                cx.push(&mut selected, (original, region, expected_index))?;
             }
         }
     }
@@ -441,8 +443,7 @@ pub(super) fn validate_imported_sources(
                     Locus::Source(original),
                     &mut cost,
                 )? {
-                    cost.cx
-                        .push(&mut selected, (original, region_index, expected_index))?;
+                    cx.push(&mut selected, (original, region_index, expected_index))?;
                 }
             }
         }
@@ -453,7 +454,7 @@ pub(super) fn validate_imported_sources(
         let region = &sources[source_index].regions[region_index];
         let position = expected.position;
         frame_work(
-            cost.cx,
+            cx,
             position,
             1_u64
                 .saturating_add(region.source.authority.len() as u64)
@@ -477,7 +478,7 @@ pub(super) fn validate_imported_sources(
                 at,
             );
             return Err(super::stage_storage::refuse(
-                cost.cx,
+                cx,
                 &site,
                 super::stage_storage::Refusal::new(CheckedPackageRefusalCode::InvalidPackage, at)
                     .because(CheckedPackageRefusalCause::InvalidValue)
@@ -532,6 +533,7 @@ fn model_refusal(
 /// `state`/`state_clause` node.
 fn validate_placement(
     graph: &StepGraph<'_, '_>,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     for transition in [false, true] {
@@ -547,7 +549,9 @@ fn validate_placement(
                 Step::Index(position),
                 Step::Key("body"),
             ];
-            let (body, _) = cx.body(position).expect("graph bodies are attached");
+            let (body, _) = body_table
+                .body(position)
+                .expect("graph bodies are attached");
             let cx = std::cell::RefCell::new(&mut *cx);
             let release = |bytes| cx.borrow_mut().release(bytes);
             let scratch = WalkScratch::new(&release);
@@ -747,6 +751,7 @@ fn check_anchor(
     position: usize,
     body: &AnchorBody<'_>,
     graph: &StepGraph<'_, '_>,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let target_at = |member: usize| node_path(position).key("body").key("members").index(member);
@@ -794,7 +799,7 @@ fn check_anchor(
                 Step::Index(frame_position),
                 Step::Key("body"),
             ];
-            let (frame_node, row) = cx
+            let (frame_node, row) = body_table
                 .body(frame_position)
                 .ok_or_else(|| shape_refusal(cx, frame, position))?;
             let (frame_body, work) = read_frame_body(frame_node, row, cx, &Trail::Base(&steps))?;
@@ -1104,6 +1109,7 @@ fn check_transition(
     body: &TransitionBody,
     terms: &[Option<CheckedTerm>],
     graph: &StepGraph<'_, '_>,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let target_at = |index: usize| {
@@ -1294,7 +1300,7 @@ fn check_transition(
         Step::Index(frame_position),
         Step::Key("body"),
     ];
-    let (frame_node, row) = cx
+    let (frame_node, row) = body_table
         .body(frame_position)
         .ok_or_else(|| malformed_subject(cx))?;
     let (frame_body, work) = read_frame_body(frame_node, row, cx, &Trail::Base(&steps))?;
@@ -1441,7 +1447,7 @@ fn check_transition(
 
 #[cfg(test)]
 mod placement_budget_tests {
-    use super::super::{CheckedJson, NativeJoinBudget};
+    use super::super::{CheckedJson, ReadContext};
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use ix_trace_rs::trace;
@@ -1470,9 +1476,11 @@ mod placement_budget_tests {
             body: body.clone(),
         };
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let outcome = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 cx.at_node(3, "value");
                 let cx = std::cell::RefCell::new(&mut cx);
                 let release = |bytes| cx.borrow_mut().release(bytes);
@@ -1513,20 +1521,16 @@ mod placement_budget_tests {
             };
             // The walk's scratch is released when the walk ends, not when the
             // read's storage is dropped.
-            let held = budget.read_allocation_mark();
-            let storage = budget.storage().clone();
-            drop(budget);
-            (outcome, storage.live(), held)
+            (outcome, storage.live())
         };
-        let (outcome, live_after, held) = run(u64::MAX);
+        let (outcome, live_after) = run(u64::MAX);
         outcome.expect("placement admitted");
-        assert_eq!(held, 0, "the walk holds no storage once it ends");
         assert_eq!(live_after, 0, "the cursor's storage is released");
         let needed =
             smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
         assert!(run(needed).0.is_ok());
-        let (short, live_after, _) = run(needed - 1);
+        let (short, live_after) = run(needed - 1);
         assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
         assert_eq!(live_after, 0);
     }
@@ -1535,15 +1539,16 @@ mod placement_budget_tests {
 #[cfg(test)]
 mod frame_work_storage_tests {
     use super::super::stage_storage::Path;
-    use super::super::{
-        NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
-    };
+    use super::super::ReadContext;
     use super::*;
     use ix_trace_rs::trace;
 
     #[trace("TC-472", "FR-038-AC-508", "FR-038-AC-511")]
     #[test]
-    fn frame_work_denials_preserve_amount_path_and_inherited_locus() {
+    fn frame_work_denials_preserve_amount_and_path() {
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         for (position, amount) in [(0, 1), (23, 1), (23, 7), (1000, 43)] {
             let path = Path::root()
                 .key("semantic_graph")
@@ -1551,22 +1556,13 @@ mod frame_work_storage_tests {
                 .index(position)
                 .key("body");
             let expected_path = path.build();
-            let locus = NativeJoinLocus {
-                source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 25),
-                form: "declarations",
-            };
-            let run = |budget: &mut NativeJoinBudget| {
-                budget.set_active_locus(Some(locus));
-                let mut cx = ReadContext::over(budget);
+            let run = |limit| {
+                let mut cx = ReadContext::bounded_with_work(&bounds, &storage, limit);
                 cx.at_node(position, "state");
                 frame_work(&mut cx, position, amount)
             };
-            let mut admitted = NativeJoinBudget::new(amount, 0);
-            assert_eq!(run(&mut admitted), Ok(()));
-            assert_eq!(admitted.visits(), amount);
-            assert_eq!(admitted.storage().live(), 0);
-            let mut denied = NativeJoinBudget::new(amount - 1, u64::MAX);
-            let expected = run(&mut denied);
+            assert_eq!(run(amount), Ok(()));
+            let expected = run(amount - 1);
             let Err(ValidationFailure::Incomplete(incomplete)) = &expected else {
                 panic!("visit denial")
             };
@@ -1577,18 +1573,7 @@ mod frame_work_storage_tests {
             assert_eq!(incomplete.limit, amount - 1);
             assert_eq!(incomplete.consumed, amount);
             assert_eq!(incomplete.path.as_ref(), Some(&expected_path));
-            assert_eq!(denied.visits(), 0, "a denied visit is not counted");
-            assert_eq!(
-                denied.visit_denial(),
-                Some(super::super::NativeJoinVisitDenial {
-                    visits: u128::from(amount)
-                })
-            );
-            assert_eq!(denied.denial_locus(), Some(locus));
-            // The first denial is kept: a repeated request is denied alike.
-            assert_eq!(run(&mut denied), expected);
-            assert_eq!(denied.visits(), 0);
-            assert_eq!(denied.denial_locus(), Some(locus));
+            assert_eq!(run(amount - 1), expected, "the denial is stable");
         }
     }
 }

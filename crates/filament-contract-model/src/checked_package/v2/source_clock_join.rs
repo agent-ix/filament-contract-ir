@@ -16,9 +16,9 @@ use super::exact_projection::{
     SelectedSourceRecordRow, SelectedSourceTupleRow, SelectedSourceUnionRow,
 };
 use super::source_object::{
-    is_source_declared_object_type, SelectedClockCollectionLayer, SelectedSourceObjectError,
+    NATIVE_CLOCK, SelectedClockCollectionLayer, SelectedSourceObjectError,
     SelectedSourceObjectErrorCode, SelectedSourceObjectMember, SelectedSourceObjectRow,
-    NATIVE_CLOCK,
+    is_source_declared_object_type,
 };
 use super::source_rendering::{self as rendering, Rendered, TypeGraph};
 use super::{
@@ -26,6 +26,7 @@ use super::{
     TimedModelForm,
 };
 use crate::checked_package::shared::{CheckedPackageRefusalLocation, JsonPointer};
+use filament_exact::{Bounds, PhysicalStop, Stop, StorageBudget, StorageLease};
 
 /// The identity rows of the native records, tuples and unions of one identity
 /// file, borrowed (FR-374 "Inputs").
@@ -81,6 +82,13 @@ impl TypeGraph for CheckedPackageV2 {
 }
 
 type Failure = SelectedSourceObjectError;
+
+/// Failure from the bounded clock join: package validation refusal or kernel stop.
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum BoundedJoinError {
+    Refused(Failure),
+    Stopped(Stop),
+}
 
 fn refuse(code: SelectedSourceObjectErrorCode, pointer: JsonPointer) -> Failure {
     SelectedSourceObjectError {
@@ -153,9 +161,120 @@ pub(super) fn join(
     joined: &BTreeMap<usize, SelectedSourceObjectRow>,
     clock: SelectedSourceClockRows<'_>,
 ) -> Result<(), Failure> {
-    join_places(package, joined, clock)?;
-    join_parameters(package, joined)?;
-    check_coverage(package, joined)
+    join_with_bounds(package, joined, clock, None)
+}
+
+fn stopped(stop: Stop) -> Failure {
+    SelectedSourceObjectError {
+        code: SelectedSourceObjectErrorCode::Stopped,
+        locus: None,
+        stop: Some(stop),
+    }
+}
+
+fn poll(bounds: Option<&Bounds>) -> Result<(), Failure> {
+    if let Some(bounds) = bounds {
+        bounds.poll().map_err(stopped)?;
+    }
+    Ok(())
+}
+
+fn join_with_bounds(
+    package: &CheckedPackageV2,
+    joined: &BTreeMap<usize, SelectedSourceObjectRow>,
+    clock: SelectedSourceClockRows<'_>,
+    bounds: Option<&Bounds>,
+) -> Result<(), Failure> {
+    join_places(package, joined, clock, bounds)?;
+    join_parameters(package, joined, bounds)?;
+    check_coverage(package, joined, bounds)
+}
+
+/// The bounded sibling of [`join`]. It polls while accounting the graph and
+/// identity-row extent, reserves the join's temporary workspace up front, and
+/// keeps a kernel stop distinct from source-object validation refusal.
+pub(super) fn join_bounded(
+    package: &CheckedPackageV2,
+    joined: &BTreeMap<usize, SelectedSourceObjectRow>,
+    clock: SelectedSourceClockRows<'_>,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<(), BoundedJoinError> {
+    bounds.poll().map_err(BoundedJoinError::Stopped)?;
+    let graph = package.resolved_graph();
+    let mut scratch_items = graph.nodes.len();
+    for _ in &graph.nodes {
+        bounds.poll().map_err(BoundedJoinError::Stopped)?;
+    }
+    for row in joined.values() {
+        bounds.poll().map_err(BoundedJoinError::Stopped)?;
+        scratch_items = scratch_items
+            .saturating_add(row.members.len())
+            .saturating_add(row.operations.len())
+            .saturating_add(row.supertypes.len());
+        for _ in &row.members {
+            bounds.poll().map_err(BoundedJoinError::Stopped)?;
+        }
+        for _ in &row.operations {
+            bounds.poll().map_err(BoundedJoinError::Stopped)?;
+        }
+        for _ in &row.supertypes {
+            bounds.poll().map_err(BoundedJoinError::Stopped)?;
+        }
+    }
+    for row in clock.records {
+        bounds.poll().map_err(BoundedJoinError::Stopped)?;
+        scratch_items = scratch_items.saturating_add(row.members.len());
+        for _ in &row.members {
+            bounds.poll().map_err(BoundedJoinError::Stopped)?;
+        }
+    }
+    for row in clock.tuples {
+        bounds.poll().map_err(BoundedJoinError::Stopped)?;
+        scratch_items = scratch_items.saturating_add(row.positions.len());
+        for _ in &row.positions {
+            bounds.poll().map_err(BoundedJoinError::Stopped)?;
+        }
+    }
+    for row in clock.unions {
+        bounds.poll().map_err(BoundedJoinError::Stopped)?;
+        scratch_items = scratch_items.saturating_add(row.members.len());
+        for member in &row.members {
+            bounds.poll().map_err(BoundedJoinError::Stopped)?;
+            scratch_items = scratch_items
+                .saturating_add(member.payload_nodes.len())
+                .saturating_add(member.clock_payload.len());
+            for _ in &member.payload_nodes {
+                bounds.poll().map_err(BoundedJoinError::Stopped)?;
+            }
+            for _ in &member.clock_payload {
+                bounds.poll().map_err(BoundedJoinError::Stopped)?;
+            }
+        }
+    }
+    let requested = (scratch_items as u128)
+        .saturating_mul(std::mem::size_of::<Position<'_>>() as u128)
+        .saturating_add(
+            (joined.len() as u128)
+                .saturating_mul(std::mem::size_of::<(usize, SelectedSourceObjectRow)>() as u128),
+        );
+    let bytes = u64::try_from(requested).map_err(|_| {
+        BoundedJoinError::Stopped(Stop::Physical(PhysicalStop::Capacity {
+            requested: filament_exact::Needed::from_size(requested),
+        }))
+    })?;
+    let _scratch: StorageLease = storage.reserve(bytes).map_err(BoundedJoinError::Stopped)?;
+    bounds.poll().map_err(BoundedJoinError::Stopped)?;
+    match join_with_bounds(package, joined, clock, Some(bounds)) {
+        Ok(()) => {}
+        Err(error) if error.stop.is_some() => {
+            return Err(BoundedJoinError::Stopped(
+                error.stop.expect("checked above"),
+            ));
+        }
+        Err(error) => return Err(BoundedJoinError::Refused(error)),
+    }
+    bounds.poll().map_err(BoundedJoinError::Stopped)
 }
 
 #[ix_trace_rs::string_edge]
@@ -163,9 +282,11 @@ fn join_places(
     package: &CheckedPackageV2,
     joined: &BTreeMap<usize, SelectedSourceObjectRow>,
     clock: SelectedSourceClockRows<'_>,
+    bounds: Option<&Bounds>,
 ) -> Result<(), Failure> {
     let graph = package.resolved_graph();
     for (position, node) in graph.nodes.iter().enumerate() {
+        poll(bounds)?;
         if package.kinds.get(position) != Some(&CheckedNodeKind::TimedModel(TimedModelForm::Place))
         {
             continue;
@@ -194,6 +315,7 @@ fn join_places(
         let mut depth = 0_usize;
         let mut product: Option<Vec<Position<'_>>> = None;
         for (index, (step, row)) in steps.iter().zip(rows).enumerate() {
+            poll(bounds)?;
             let at = || {
                 node_pointer(position)
                     .key("body")
@@ -239,7 +361,7 @@ fn join_places(
                                     package.position_of(target).map_or(Slots::None, Slots::Node);
                             } else {
                                 let Some(entry) =
-                                    clock_entry(package, joined, clock, declared, name)
+                                    clock_entry(package, joined, clock, declared, name, bounds)?
                                 else {
                                     return Err(bad());
                                 };
@@ -263,17 +385,20 @@ fn join_places(
                                     ) else {
                                         continue;
                                     };
-                                    let Some(row) = tuple_row(package, clock, declared) else {
+                                    let Some(row) = tuple_row(package, clock, declared, bounds)?
+                                    else {
                                         return Err(bad());
                                     };
-                                    row.positions
-                                        .iter()
-                                        .map(|position| Position {
+                                    let mut positions = Vec::with_capacity(row.positions.len());
+                                    for position in &row.positions {
+                                        poll(bounds)?;
+                                        positions.push(Position {
                                             type_node: position.type_node.as_ref(),
                                             member_type: position.member_type.as_deref(),
                                             collections: &position.collections,
-                                        })
-                                        .collect()
+                                        });
+                                    }
+                                    positions
                                 }
                             };
                             let Some(found) = ordinal
@@ -282,7 +407,7 @@ fn join_places(
                             else {
                                 return Err(bad());
                             };
-                            if !position_matches(package, found, member_type) {
+                            if !position_matches(package, found, member_type, bounds)? {
                                 return Err(bad());
                             }
                             slots = slots_of(package, found);
@@ -296,40 +421,53 @@ fn join_places(
                             ) else {
                                 continue;
                             };
-                            let Some(row) = union_row(package, clock, declared) else {
+                            let Some(row) = union_row(package, clock, declared, bounds)? else {
                                 return Err(bad());
                             };
-                            let Some(member) = row
-                                .members
-                                .iter()
-                                .find(|member| member.member.identifier() == name)
-                            else {
+                            let mut selected_member = None;
+                            for member in &row.members {
+                                poll(bounds)?;
+                                if member.member.identifier() == name {
+                                    selected_member = Some(member);
+                                    break;
+                                }
+                            }
+                            let Some(member) = selected_member else {
                                 return Err(bad());
                             };
-                            let positions = payload_positions(member);
+                            let positions = payload_positions(member, bounds)?;
                             if positions.is_empty() {
                                 return Err(bad());
                             }
-                            let parts: Vec<Rendered> = positions
-                                .iter()
-                                .map(|position| position_rendering(package, position))
-                                .collect();
-                            let agrees = if parts.iter().any(|part| part == &Rendered::Unknown) {
+                            let mut parts = Vec::with_capacity(positions.len());
+                            for position in &positions {
+                                poll(bounds)?;
+                                parts.push(position_rendering(package, position, bounds)?);
+                            }
+                            let mut unknown = false;
+                            for part in &parts {
+                                poll(bounds)?;
+                                unknown |= part == &Rendered::Unknown;
+                            }
+                            let mut interim = false;
+                            for part in &parts {
+                                poll(bounds)?;
+                                interim |= part == &Rendered::Interim;
+                            }
+                            let agrees = if unknown {
                                 false
-                            } else if parts.len() > 1
-                                && parts.iter().any(|part| part == &Rendered::Interim)
-                            {
+                            } else if parts.len() > 1 && interim {
                                 // Only a product's whole text may skip a part
                                 // FSpec FR-789 gives no rendering yet.
                                 true
                             } else {
-                                let texts: Vec<&str> = parts
-                                    .iter()
-                                    .filter_map(|part| match part {
-                                        Rendered::Known(text) => Some(text.as_str()),
-                                        _ => None,
-                                    })
-                                    .collect();
+                                let mut texts = Vec::with_capacity(parts.len());
+                                for part in &parts {
+                                    poll(bounds)?;
+                                    if let Rendered::Known(text) = part {
+                                        texts.push(text.as_str());
+                                    }
+                                }
                                 match (parts.len(), texts.as_slice()) {
                                     (1, [only]) => *only == member_type,
                                     (1, _) => false,
@@ -383,27 +521,41 @@ fn clock_entry<'r>(
     clock: SelectedSourceClockRows<'r>,
     declared: usize,
     name: &str,
-) -> Option<EntryRef<'r>> {
+    bounds: Option<&Bounds>,
+) -> Result<Option<EntryRef<'r>>, Failure> {
     if let Some(row) = joined.get(&declared) {
-        return row
-            .members
-            .iter()
-            .find(|member| member.name.as_ref() == name)
-            .map(EntryRef::from_member);
+        for member in &row.members {
+            poll(bounds)?;
+            if member.name.as_ref() == name {
+                return Ok(Some(EntryRef::from_member(member)));
+            }
+        }
+        return Ok(None);
     }
-    let id = &package.resolved_graph().nodes.get(declared)?.node_id;
-    clock
-        .records
-        .iter()
-        .find(|row| &row.structural_node == id)?
-        .members
-        .iter()
-        .find(|member| member.admitted_name.as_ref() == name)
-        .map(|member| EntryRef {
-            type_node: member.type_node.as_ref(),
-            member_type: member.member_type.clone(),
-            collections: &member.collections,
-        })
+    let Some(id) = package
+        .resolved_graph()
+        .nodes
+        .get(declared)
+        .map(|node| &node.node_id)
+    else {
+        return Ok(None);
+    };
+    for row in clock.records {
+        poll(bounds)?;
+        if &row.structural_node == id {
+            for member in &row.members {
+                poll(bounds)?;
+                if member.admitted_name.as_ref() == name {
+                    return Ok(Some(EntryRef {
+                        type_node: member.type_node.as_ref(),
+                        member_type: member.member_type.clone(),
+                        collections: &member.collections,
+                    }));
+                }
+            }
+        }
+    }
+    Ok(None)
 }
 
 struct EntryRef<'r> {
@@ -426,72 +578,111 @@ fn tuple_row<'r>(
     package: &CheckedPackageV2,
     clock: SelectedSourceClockRows<'r>,
     declared: usize,
-) -> Option<&'r SelectedSourceTupleRow> {
-    let id = &package.resolved_graph().nodes.get(declared)?.node_id;
-    clock.tuples.iter().find(|row| &row.structural_node == id)
+    bounds: Option<&Bounds>,
+) -> Result<Option<&'r SelectedSourceTupleRow>, Failure> {
+    let Some(id) = package
+        .resolved_graph()
+        .nodes
+        .get(declared)
+        .map(|node| &node.node_id)
+    else {
+        return Ok(None);
+    };
+    for row in clock.tuples {
+        poll(bounds)?;
+        if &row.structural_node == id {
+            return Ok(Some(row));
+        }
+    }
+    Ok(None)
 }
 
 fn union_row<'r>(
     package: &CheckedPackageV2,
     clock: SelectedSourceClockRows<'r>,
     declared: usize,
-) -> Option<&'r SelectedSourceUnionRow> {
-    let id = &package.resolved_graph().nodes.get(declared)?.node_id;
-    clock.unions.iter().find(|row| &row.structural_node == id)
+    bounds: Option<&Bounds>,
+) -> Result<Option<&'r SelectedSourceUnionRow>, Failure> {
+    let Some(id) = package
+        .resolved_graph()
+        .nodes
+        .get(declared)
+        .map(|node| &node.node_id)
+    else {
+        return Ok(None);
+    };
+    for row in clock.unions {
+        poll(bounds)?;
+        if &row.structural_node == id {
+            return Ok(Some(row));
+        }
+    }
+    Ok(None)
 }
 
 /// The payload positions of a union member by ordinal: its clock positions at
 /// their ordinals and its data positions in the others, in order.
-fn payload_positions(
-    member: &super::exact_projection::SelectedUnionMemberRow,
-) -> Vec<Position<'_>> {
+fn payload_positions<'r>(
+    member: &'r super::exact_projection::SelectedUnionMemberRow,
+    bounds: Option<&Bounds>,
+) -> Result<Vec<Position<'r>>, Failure> {
     let total = member.payload_nodes.len() + member.clock_payload.len();
     let mut data = member.payload_nodes.iter();
-    (0..total)
-        .map(|ordinal| {
-            match member
-                .clock_payload
-                .iter()
-                .find(|entry| usize::try_from(entry.ordinal) == Ok(ordinal))
-            {
-                Some(entry) => Position {
-                    type_node: None,
-                    member_type: Some(&entry.member_type),
-                    collections: &entry.collections,
-                },
-                None => Position {
-                    type_node: data.next(),
-                    member_type: None,
-                    collections: &[],
-                },
+    let mut positions = Vec::with_capacity(total);
+    for ordinal in 0..total {
+        poll(bounds)?;
+        let mut clock_position = None;
+        for entry in &member.clock_payload {
+            poll(bounds)?;
+            if usize::try_from(entry.ordinal) == Ok(ordinal) {
+                clock_position = Some(entry);
+                break;
             }
-        })
-        .collect()
+        }
+        positions.push(match clock_position {
+            Some(entry) => Position {
+                type_node: None,
+                member_type: Some(&entry.member_type),
+                collections: &entry.collections,
+            },
+            None => Position {
+                type_node: data.next(),
+                member_type: None,
+                collections: &[],
+            },
+        });
+    }
+    Ok(positions)
 }
 
 /// A position's rendering: a clock position's own, a data position's from its
 /// type node.
-fn position_rendering(package: &CheckedPackageV2, position: &Position<'_>) -> Rendered {
-    match (position.member_type, position.type_node) {
+fn position_rendering(
+    package: &CheckedPackageV2,
+    position: &Position<'_>,
+    bounds: Option<&Bounds>,
+) -> Result<Rendered, Failure> {
+    Ok(match (position.member_type, position.type_node) {
         (Some(rendered), None) => Rendered::Known(rendered.to_owned()),
-        (None, Some(node)) => package
-            .position_of(node)
-            .and_then(|at| rendering::render(package, at, &mut || Ok::<(), ()>(())).ok())
-            .unwrap_or(Rendered::Unknown),
+        (None, Some(node)) => match package.position_of(node) {
+            Some(at) => rendering::render(package, at, &mut || poll(bounds))?,
+            None => Rendered::Unknown,
+        },
         _ => Rendered::Unknown,
-    }
+    })
 }
 
 fn position_matches(
     package: &CheckedPackageV2,
     position: &Position<'_>,
     member_type: &str,
-) -> bool {
-    match position_rendering(package, position) {
+    bounds: Option<&Bounds>,
+) -> Result<bool, Failure> {
+    Ok(match position_rendering(package, position, bounds)? {
         Rendered::Known(rendered) => rendered == member_type,
         // A range, a text bound or a quantity can never hold a Clock.
         Rendered::Interim | Rendered::Unknown => false,
-    }
+    })
 }
 
 fn slots_of<'r>(package: &CheckedPackageV2, position: &Position<'r>) -> Slots<'r> {
@@ -510,38 +701,47 @@ fn operation_entry<'r>(
     joined: &'r BTreeMap<usize, SelectedSourceObjectRow>,
     root: usize,
     operation: &str,
-) -> Option<&'r [Box<str>]> {
+    bounds: Option<&Bounds>,
+) -> Result<Option<&'r [Box<str>]>, Failure> {
     let mut seen = std::collections::BTreeSet::new();
     let mut queue = std::collections::VecDeque::from([root]);
     while let Some(position) = queue.pop_front() {
+        poll(bounds)?;
         if !seen.insert(position) {
             continue;
         }
-        let row = joined.get(&position)?;
-        if let Some(entry) = row.operations.iter().find(|entry| {
-            entry
+        let Some(row) = joined.get(&position) else {
+            return Ok(None);
+        };
+        for entry in &row.operations {
+            poll(bounds)?;
+            if entry
                 .identity
                 .strip_prefix(row.source_identity.as_ref())
                 .and_then(|rest| rest.strip_prefix("::"))
                 == Some(operation)
-        }) {
-            return Some(&entry.clock_parameters);
+            {
+                return Ok(Some(&entry.clock_parameters));
+            }
         }
-        queue.extend(
-            row.supertypes
-                .iter()
-                .filter_map(|id| package.position_of(id)),
-        );
+        for id in &row.supertypes {
+            poll(bounds)?;
+            if let Some(position) = package.position_of(id) {
+                queue.push_back(position);
+            }
+        }
     }
-    None
+    Ok(None)
 }
 
 fn join_parameters(
     package: &CheckedPackageV2,
     joined: &BTreeMap<usize, SelectedSourceObjectRow>,
+    bounds: Option<&Bounds>,
 ) -> Result<(), Failure> {
     let graph = package.resolved_graph();
     for position in 0..graph.nodes.len() {
+        poll(bounds)?;
         let is_reset = match package.kinds.get(position) {
             Some(CheckedNodeKind::TimedModel(TimedModelForm::Reset)) => true,
             Some(CheckedNodeKind::TimedModel(TimedModelForm::Constraint)) => false,
@@ -574,10 +774,18 @@ fn join_parameters(
                 node_pointer(position).key("body").key("members").index(2),
             )
         };
-        let Some(clocks) = operation_entry(package, joined, root, operation) else {
+        let Some(clocks) = operation_entry(package, joined, root, operation, bounds)? else {
             return Err(at_parameter());
         };
-        if !clocks.iter().any(|name| name.as_ref() == parameter) {
+        let mut has_parameter = false;
+        for name in clocks {
+            poll(bounds)?;
+            if name.as_ref() == parameter {
+                has_parameter = true;
+                break;
+            }
+        }
+        if !has_parameter {
             return Err(at_parameter());
         }
         if !is_reset {
@@ -587,19 +795,40 @@ fn join_parameters(
         let writes_clock = target(bound(anchor_body, 2))
             .and_then(|id| package.position_of(id))
             .and_then(|frame| package.term_at(frame))
-            .is_some_and(|frame| match frame {
-                CheckedTerm::Frame { modifies, .. } => modifies.iter().any(|entry| {
-                    matches!(entry, CheckedFrameModification::Field { declaration, name, .. }
-                    if declaration == root_id
-                        && joined.get(&root).is_some_and(|row| {
-                            row.members.iter().any(|member| {
-                                member.name.as_ref() == name.as_ref()
-                                    && member.member_type.as_deref() == Some(NATIVE_CLOCK)
-                            })
-                        }))
-                }),
-                _ => false,
-            });
+            .map(|frame| match frame {
+                CheckedTerm::Frame { modifies, .. } => {
+                    let mut writes_clock = false;
+                    for entry in modifies {
+                        poll(bounds)?;
+                        if let CheckedFrameModification::Field {
+                            declaration, name, ..
+                        } = entry
+                        {
+                            if declaration != root_id {
+                                continue;
+                            }
+                            if let Some(row) = joined.get(&root) {
+                                for member in &row.members {
+                                    poll(bounds)?;
+                                    if member.name.as_ref() == name.as_ref()
+                                        && member.member_type.as_deref() == Some(NATIVE_CLOCK)
+                                    {
+                                        writes_clock = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if writes_clock {
+                            break;
+                        }
+                    }
+                    Ok::<bool, Failure>(writes_clock)
+                }
+                _ => Ok(false),
+            })
+            .transpose()?
+            .unwrap_or(false);
         if !writes_clock {
             return Err(refuse(
                 SelectedSourceObjectErrorCode::TimedNodeReference,
@@ -621,6 +850,7 @@ fn join_parameters(
 fn check_coverage(
     package: &CheckedPackageV2,
     joined: &BTreeMap<usize, SelectedSourceObjectRow>,
+    bounds: Option<&Bounds>,
 ) -> Result<(), Failure> {
     let Some(rows) = package.operation_body_rows() else {
         return Ok(());
@@ -628,8 +858,10 @@ fn check_coverage(
     let carrier = || JsonPointer::root().key("operation_bodies");
     let graph = package.resolved_graph();
     for (&position, row) in joined {
+        poll(bounds)?;
         let id = &graph.nodes[position].node_id;
         for entry in &row.operations {
+            poll(bounds)?;
             let Some(operation) = entry
                 .identity
                 .strip_prefix(row.source_identity.as_ref())
@@ -637,9 +869,14 @@ fn check_coverage(
             else {
                 continue;
             };
-            let covered = rows
-                .iter()
-                .any(|carried| &carried.declaring == id && carried.operation.as_ref() == operation);
+            let mut covered = false;
+            for carried in rows {
+                poll(bounds)?;
+                if &carried.declaring == id && carried.operation.as_ref() == operation {
+                    covered = true;
+                    break;
+                }
+            }
             if !covered {
                 return Err(refuse(
                     SelectedSourceObjectErrorCode::InvalidValue,
@@ -649,19 +886,26 @@ fn check_coverage(
         }
     }
     for (index, carried) in rows.iter().enumerate() {
+        poll(bounds)?;
         let Some(position) = package.position_of(&carried.declaring) else {
             continue;
         };
         let Some(row) = joined.get(&position) else {
             continue;
         };
-        let listed = row.operations.iter().any(|entry| {
-            entry
+        let mut listed = false;
+        for entry in &row.operations {
+            poll(bounds)?;
+            if entry
                 .identity
                 .strip_prefix(row.source_identity.as_ref())
                 .and_then(|rest| rest.strip_prefix("::"))
                 == Some(carried.operation.as_ref())
-        });
+            {
+                listed = true;
+                break;
+            }
+        }
         if !listed {
             return Err(refuse(
                 SelectedSourceObjectErrorCode::InvalidValue,

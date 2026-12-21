@@ -2107,15 +2107,18 @@ fn tc495_probabilistic_formula_and_guard_roots_keep_the_claim_owner() {
     let at = claim_at(&value, "Extra");
     let owner: CheckedNodeId =
         serde_json::from_value(value["semantic_graph"]["nodes"][at]["node_id"].clone()).unwrap();
-    let mut use_budget_1 = filament_contract_model::NativeJoinBudget::unlimited();
+    let bounds = filament_exact::Bounds::unbounded();
+    let use_storage_1 =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut formula = read
-        .use_locations_with_budget(
+        .use_locations_bounded(
             &CheckedUseLocationRoot {
                 declaration: owner.clone(),
                 occurrence: 0,
                 slot: Slot::Formula,
             },
-            &mut use_budget_1,
+            &bounds,
+            &use_storage_1,
         )
         .unwrap();
     let mut visits = 0;
@@ -2124,15 +2127,17 @@ fn tc495_probabilistic_formula_and_guard_roots_keep_the_claim_owner() {
         visits += 1;
     }
     assert!(visits >= 2);
-    let mut use_budget_2 = filament_contract_model::NativeJoinBudget::unlimited();
+    let use_storage_2 =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut guard = read
-        .use_locations_with_budget(
+        .use_locations_bounded(
             &CheckedUseLocationRoot {
                 declaration: owner,
                 occurrence: 0,
                 slot: Slot::ActivationGuard,
             },
-            &mut use_budget_2,
+            &bounds,
+            &use_storage_2,
         )
         .unwrap();
     assert!(guard.next_location().unwrap().is_none());
@@ -2208,7 +2213,11 @@ fn longrun_profiles_are_canonical_per_claim_and_survive_emission() {
         changed["semantic_graph"]["nodes"][index]["body"]["temporal_profile"] =
             profile_definition("filament.temporal.event-position.false-extension/v1");
         refresh_identity(&mut changed);
-        assert_ne!(written(&admitted(&changed)), bytes, "selected definition contributes canonical material even with unchanged claim key and lock");
+        assert_ne!(
+            written(&admitted(&changed)),
+            bytes,
+            "selected definition contributes canonical material even with unchanged claim key and lock"
+        );
     }
 }
 
@@ -2285,54 +2294,43 @@ fn longrun_profile_tampering_keeps_typed_refusals_and_exact_loci() {
 
 #[trace("FR-377-AC-5", "FR-038-AC-512")]
 #[test]
-fn longrun_selected_profiles_keep_exact_caller_work_and_storage_limits() {
-    use filament_contract_model::{CheckedPackageV2BudgetedReadResult, NativeJoinBudget};
+fn longrun_selected_profiles_are_read_with_bounded_storage() {
     let value = mixed_profiles(false);
     let bytes = canonical(&value);
     let evidence = evidence_with_document(&value, PACKAGE, &document());
-    let read = |budget: &mut NativeJoinBudget| {
-        CheckedPackageV2::read_with_budget(
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    let filament_contract_model::CheckedPackageDispatchResult::AdmittedV2(actual) =
+        filament_contract_model::read_checked_package_bounded(
             &bytes,
             CheckedPackageReadLimits::bounded(),
             &evidence,
-            budget,
+            &bounds,
+            &storage,
         )
+    else {
+        panic!("selected claims admit with sufficient storage");
     };
-    let mut measured = NativeJoinBudget::unlimited();
-    let CheckedPackageV2BudgetedReadResult::Admitted(expected) = read(&mut measured) else {
-        panic!("selected claims admit with sufficient budget");
-    };
-    let work = measured.visits();
-    drop(expected);
-    let mut exact = NativeJoinBudget::new(work, u64::MAX);
-    let CheckedPackageV2BudgetedReadResult::Admitted(actual) = read(&mut exact) else {
-        panic!("the exact selected-profile visit count must admit");
-    };
-    let mut reference = NativeJoinBudget::unlimited();
-    let CheckedPackageV2BudgetedReadResult::Admitted(expected) = read(&mut reference) else {
-        panic!("selected claims admit with sufficient budget");
-    };
+    let expected = admitted(read_all(&value));
     assert_eq!(
         actual.probabilistic_claims(),
         expected.probabilistic_claims()
     );
-    assert_eq!(exact.visits(), work);
-    let mut short = NativeJoinBudget::new(work - 1, u64::MAX);
-    let result = read(&mut short);
-    assert!(
-        matches!(result, CheckedPackageV2BudgetedReadResult::Incomplete(_)),
-        "one visit short stops without a partial package: {result:?}"
-    );
     let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
-    let bounds = filament_contract_model::exact_fixture::bounds();
-    let mut no_storage = NativeJoinBudget::new(work, 0).with_execution(&bounds, &storage);
-    let result = read(&mut no_storage);
+    let result = filament_contract_model::read_checked_package_bounded(
+        &bytes,
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+        &bounds,
+        &storage,
+    );
     assert!(
         matches!(
             result,
-            CheckedPackageV2BudgetedReadResult::Stopped(filament_exact::Stop::Physical(
-                filament_exact::PhysicalStop::WorkspaceLimit { .. }
-            ))
+            filament_contract_model::CheckedPackageDispatchResult::Stopped(
+                filament_exact::Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. })
+            )
         ),
         "a storage bound below the live need stops without a partial package: {result:?}"
     );

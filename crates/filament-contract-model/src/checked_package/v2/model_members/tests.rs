@@ -787,22 +787,22 @@ fn inherited_operation_binders_use_named_receiver_and_retained_result() {
         .expect("inherited operation");
     assert_eq!(recommend, signature[..2].to_vec());
     let run = |limit| {
-        let mut native = NativeJoinBudget::new(u64::MAX, limit);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
         let mut result = None;
+        let mut charged = 0;
         let measured = allocation_counter::measure(|| {
-            let mut cx = ReadContext::over(&mut native);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             result = Some(model.effective_operation_binder_types_with(
                 GADGET,
                 "act",
                 true,
                 &mut Budget::new(&mut cx, 0, BYTES),
             ));
+            charged = cx.read_allocation_mark();
         });
-        (
-            result.expect("ran"),
-            measured.bytes_total,
-            native.read_allocation_mark(),
-        )
+        (result.expect("ran"), measured.bytes_total, charged)
     };
     let (actual, allocated, charged) = run(u64::MAX);
     assert_eq!(actual.expect("unlimited"), Some(signature.clone()));
@@ -1986,39 +1986,35 @@ fn runtime_member_helpers_precharge_each_owned_layer_and_unit_handle() {
     fn check(
         expected: MemberType,
         mut read: impl FnMut(
-            &mut NativeJoinBudget,
+            &filament_exact::Bounds,
+            &filament_exact::StorageBudget,
         ) -> Result<
             Option<super::super::native_join_storage::Leased<MemberType>>,
-            RuntimeTypeBudgetDenied,
+            filament_exact::Stop,
         >,
     ) {
-        let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let result = read(&mut ample).unwrap();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let ample =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let result = read(&bounds, &ample).unwrap();
         assert_eq!(result.as_deref(), Some(&expected));
-        let live = ample.storage().live();
+        let live = ample.live();
         drop(result);
-        assert_eq!(ample.storage().live(), 0);
-        let visits = ample.visits();
-        assert!(visits > 0);
-        let mut exact = NativeJoinBudget::new(visits, u64::MAX);
-        assert_eq!(read(&mut exact).unwrap().as_deref(), Some(&expected));
-        assert_eq!(exact.visits(), visits);
+        assert_eq!(ample.live(), 0);
+        let exact =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, live);
+        assert_eq!(read(&bounds, &exact).unwrap().as_deref(), Some(&expected));
         for storage in 0..live {
-            let mut short = NativeJoinBudget::new(visits, storage);
+            let short = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                storage,
+            );
             assert!(
-                read(&mut short).is_err(),
+                read(&bounds, &short).is_err(),
                 "storage {storage} must refuse before ownership"
             );
-            assert!(matches!(
-                short.read_stop(),
-                Some(filament_exact::Stop::Physical(_))
-            ));
-            assert_eq!(short.storage().live(), 0);
+            assert_eq!(short.live(), 0);
         }
-        let mut short = NativeJoinBudget::new(visits - 1, u64::MAX);
-        assert!(read(&mut short).is_err());
-        assert!(short.visit_denial().is_some());
-        assert_eq!(short.storage().live(), 0);
     }
 
     let unit_node = |name: &str| CheckedNodeId {
@@ -2048,15 +2044,14 @@ fn runtime_member_helpers_precharge_each_owned_layer_and_unit_handle() {
         json!({"identity":"ix://acme/orders/ClockRef", "kind":"reference", "target":"ix://filament/native/Clock"}),
         json!({"identity":"ix://acme/orders/MaybeClockRef", "kind":"option", "inner":"ix://acme/orders/ClockRef"}),
     ]), &unit_refs).unwrap();
-    let mut no_key_storage = NativeJoinBudget::new(u64::MAX, 0);
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
+    let no_key_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
+    let mut no_key_cost = BoundedMemberTypeCost::new(&bounds, &no_key_storage).unwrap();
     model
-        .duration_unit_node(&mut NativeMemberTypeCost::new(Some(&mut no_key_storage)))
+        .duration_unit_node(&mut no_key_cost)
         .expect_err("the canonical duration lookup key needs paid temporary text storage");
-    assert_eq!(no_key_storage.storage().live(), 0);
-    assert!(matches!(
-        no_key_storage.read_stop(),
-        Some(filament_exact::Stop::Physical(_))
-    ));
+    assert_eq!(no_key_storage.live(), 0);
     for (type_ref, expected) in [
         (
             SelectedTypeRef::Declared("ix://acme/orders/ClockRef".into()),
@@ -2087,8 +2082,8 @@ fn runtime_member_helpers_precharge_each_owned_layer_and_unit_handle() {
             })),
         ),
     ] {
-        check(expected, |budget| {
-            model.element_type_runtime(&type_ref, budget)
+        check(expected, |bounds, storage| {
+            model.element_type_runtime_bounded(&type_ref, bounds, storage)
         });
     }
     let slot = &model.object_types[WIDGET].fields[0].slot;
@@ -2098,7 +2093,7 @@ fn runtime_member_helpers_precharge_each_owned_layer_and_unit_handle() {
             element: Box::new(MemberType::Integer),
             bounds: Some((0, 3)),
         },
-        |budget| model.slot_type_runtime(slot, budget),
+        |bounds, storage| model.slot_type_runtime_bounded(slot, bounds, storage),
     );
 }
 
@@ -2172,24 +2167,16 @@ fn runtime_and_ordinary_slots_share_all_multiplicity_decisions() {
         let model = read(&document(vec![object_type(WIDGET, &[], vec![field])])).unwrap();
         let slot = &model.object_types[WIDGET].fields[0].slot;
         assert_eq!(model.slot_type(slot), expected);
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         assert_eq!(
             model
-                .slot_type_runtime(slot, &mut budget)
+                .slot_type_runtime_bounded(slot, &bounds, &storage)
                 .unwrap()
                 .as_deref(),
             expected.as_ref()
         );
-        let visits = budget.visits();
-        let mut exact = NativeJoinBudget::new(visits, u64::MAX);
-        assert_eq!(
-            model
-                .slot_type_runtime(slot, &mut exact)
-                .unwrap()
-                .as_deref(),
-            expected.as_ref()
-        );
-        assert_eq!(exact.visits(), visits);
     }
 }
 
@@ -2243,10 +2230,12 @@ fn runtime_duration_lookup_preserves_exact_owner_and_global_selection() {
         };
         let model = read_with_unit_refs(&source, &unit_refs_of(refs)).unwrap();
         assert_eq!(model.own_seconds_declared, owns_seconds);
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         assert_eq!(
             model
-                .element_type_runtime(&duration, &mut budget)
+                .element_type_runtime_bounded(&duration, &bounds, &storage)
                 .unwrap()
                 .as_deref(),
             expected.clone().map(MemberType::Quantity).as_ref()
@@ -2281,22 +2270,22 @@ fn selected_member_type_parsers_reserve_every_owned_byte() {
             _ => model.field_type(&field),
         };
         let run = |limit| {
-            let mut native = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let mut result = None;
+            let mut charged = 0;
             let measured = allocation_counter::measure(|| {
-                let mut cx = ReadContext::over(&mut native);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 let mut budget = Budget::new(&mut cx, 0, u64::MAX);
                 result = Some(match case {
                     0 | 1 => model.element_type_in(&references[case], &mut budget),
                     2 => model.slot_type_charged(&field.slot, false, &mut budget, "member_type"),
                     _ => model.field_type_charged(&field, &mut budget, "member_type"),
                 });
+                charged = cx.read_allocation_mark();
             });
-            (
-                result.expect("ran"),
-                measured.bytes_total,
-                native.read_allocation_mark(),
-            )
+            (result.expect("ran"), measured.bytes_total, charged)
         };
         let (actual, allocated, charged) = run(u64::MAX);
         assert_eq!(actual.expect("unlimited"), expected);
@@ -2349,10 +2338,12 @@ fn selected_type_bounds_allocate_only_reserved_storage() {
     keys.push(std::sync::Arc::clone(integer));
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     let run = |limit| {
-        let mut native = NativeJoinBudget::new(u64::MAX, limit);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
         let mut result = None;
         let measured = allocation_counter::measure(|| {
-            let mut cx = ReadContext::over(&mut native);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             result = Some(cx.with_validation_scratch(|cx| {
                 super::super::structural::validate_selected_type_bounds(
                     std::slice::from_ref(&model),
@@ -2362,11 +2353,11 @@ fn selected_type_bounds_allocate_only_reserved_storage() {
                 )
             }));
         });
-        (result.expect("ran"), measured.bytes_max, native)
+        (result.expect("ran"), measured.bytes_max, storage)
     };
-    let (actual, peak, native) = run(u64::MAX);
+    let (actual, peak, storage) = run(u64::MAX);
     actual.expect("valid selected bounds");
-    assert_eq!(native.storage().live(), 0, "validation scratch is released");
+    assert_eq!(storage.live(), 0, "validation scratch is released");
     let needed = smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
     assert!(needed > 0);
     assert!(
@@ -2374,14 +2365,12 @@ fn selected_type_bounds_allocate_only_reserved_storage() {
         "the live heap stays within the reserved peak: {peak} > {needed}"
     );
     run(needed).0.expect("exact limit");
-    let (short, _, native) = run(needed - 1);
+    let (short, _, storage) = run(needed - 1);
     assert!(
         short.as_ref().is_err_and(is_storage_failure),
         "one short: {short:?}"
     );
     drop(short);
-    let storage = native.storage().clone();
-    drop(native);
     assert_eq!(storage.live(), 0, "a stopped read leaves nothing live");
 }
 
@@ -2412,10 +2401,13 @@ fn selected_clock_rendering_and_duration_lookup_reserve_owned_storage() {
     ];
     for (case, expected) in expected.into_iter().enumerate() {
         let run = |limit| {
-            let mut native = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let mut outcome = None;
+            let mut charged = 0;
             let measured = allocation_counter::measure(|| {
-                let mut cx = ReadContext::over(&mut native);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 let mut budget = Budget::new(&mut cx, 0, BYTES);
                 outcome = Some(if case == 2 {
                     model
@@ -2426,12 +2418,9 @@ fn selected_clock_rendering_and_duration_lookup_reserve_owned_storage() {
                         .clock_type_name_in(&refs[case], &mut budget)
                         .map(Output::Clock)
                 });
+                charged = cx.read_allocation_mark();
             });
-            (
-                outcome.expect("ran"),
-                measured.bytes_total,
-                native.read_allocation_mark(),
-            )
+            (outcome.expect("ran"), measured.bytes_total, charged)
         };
         let (actual, allocated, charged) = run(u64::MAX);
         assert_eq!(actual.expect("unlimited"), expected);
@@ -2957,9 +2946,11 @@ fn a_decimal_policy_on_a_field_parameter_or_result_derives_its_member_type() {
     };
     let act = operation("/act");
     let runtime = |slot: &TypedSlot| {
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let element = model
-            .slot_type_runtime(slot, &mut budget)
+            .slot_type_runtime_bounded(slot, &bounds, &storage)
             .expect("no limit");
         let expected = model.slot_type(slot);
         assert_eq!(element.as_deref(), expected.as_ref());
@@ -3012,15 +3003,14 @@ fn clock_map_type_walk_charges_every_named_layer_on_clock_and_data_exit() {
                 depth == 0,
                 "each named layer needs prepaid work, including a non-Clock exit"
             );
-            let mut runtime = NativeJoinBudget::new(u64::MAX, u64::MAX);
-            let result = model.element_type_runtime(&selected, &mut runtime).unwrap();
-            // The runtime path also pays one unit to classify the leaf.
-            assert_eq!(runtime.visits(), depth + 2);
-            let mut tight = NativeJoinBudget::new(2, u64::MAX);
-            assert_eq!(
-                model.element_type_runtime(&selected, &mut tight).is_ok(),
-                depth == 0
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
             );
+            let result = model
+                .element_type_runtime_bounded(&selected, &bounds, &storage)
+                .unwrap();
             assert_eq!(
                 result.as_deref(),
                 if leaf.ends_with("/Clock") {

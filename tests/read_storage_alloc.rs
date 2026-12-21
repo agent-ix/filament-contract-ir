@@ -27,7 +27,6 @@ use filament_contract_model::{
     initialize_operation_catalog, CheckedPackageEvidence, CheckedPackageLimit,
     CheckedPackageReadLimits, CheckedPackageRefusalCode, CheckedPackageV2,
     CheckedPackageV2BudgetedReadResult as Budgeted, CheckedPackageV2ReadResult as Plain,
-    NativeJoinLocus, NativeJoinLocusSource, NativeJoinVisitDenial, PackageReadStage,
 };
 use filament_exact::{PhysicalStop, Stop, StorageBudget, StorageClass};
 use fspec_read_proof::{
@@ -620,16 +619,14 @@ fn original_dedicated_counter_observes_only_its_original_read() {
 #[path = "it/support/canonical_class_denial.rs"]
 mod canonical_class_denial;
 
-/// The work limit at which a read stops at `path` with its first denial at
-/// `locus`: the read is incomplete for `work`, publishes its pointer under a
-/// lease, and a storage bound below that lease stops it instead.
+/// The work limit at which a read is incomplete at `path`: it publishes the
+/// pointer under a lease, and a storage bound below that lease stops it.
 fn assert_work_denial(
     label: &str,
     bytes: &[u8],
     evidence: &CheckedPackageEvidence,
     work: u64,
     path: &str,
-    locus: NativeJoinLocus,
 ) {
     initialize_operation_catalog().expect("catalogue gate");
     let limits = CheckedPackageReadLimits {
@@ -649,16 +646,6 @@ fn assert_work_denial(
         Some(path),
         "{label}"
     );
-    assert_eq!(
-        budget.denial_locus(),
-        Some(locus),
-        "{label}: preserve the caller's inherited first-denial locus"
-    );
-    assert_eq!(
-        budget.visit_denial(),
-        Some(NativeJoinVisitDenial { visits: 1 })
-    );
-    assert_eq!(budget.visits(), work);
     let live = execution.storage.live();
     assert!(live > 0, "{label}: the pointer is held under a lease");
     drop(budget);
@@ -678,10 +665,10 @@ fn assert_work_denial(
 #[test]
 fn nominal_validation_work_denial_holds_its_original_body_pointer() {
     // The work limit that lands the denial on the nominal body pointer. The
-    // read admits 20 visits before join stage 4 (edge existence), which
+    // read admits 20 work units before join stage 4 (edge existence), which
     // admits 1 + dependencies per in-stage node of this four-node fixture
-    // (2 + 1 + 1 + 1 = 5); the nominal join's first visit is node 3's body
-    // and its second node 2's body.
+    // (2 + 1 + 1 + 1 = 5); the nominal join's first work unit is node 3's
+    // body and its second is node 2's body.
     const WORK: u64 = 20 + 5 + 1;
     let wire = v2_nominal();
     assert_work_denial(
@@ -690,10 +677,6 @@ fn nominal_validation_work_denial_holds_its_original_body_pointer() {
         &evidence_for(&wire),
         WORK,
         "/semantic_graph/nodes/2/body",
-        NativeJoinLocus {
-            source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 0),
-            form: "dependency_order",
-        },
     );
 }
 
@@ -724,10 +707,6 @@ fn imported_nominals_work_denial_holds_its_original_graph_pointer() {
         &evidence,
         WORK,
         "/semantic_graph/nodes",
-        NativeJoinLocus {
-            source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 0),
-            form: "dependency_order",
-        },
     );
 }
 
@@ -741,10 +720,6 @@ fn dependency_closure_work_denial_holds_its_original_lock_pointer() {
         &evidence,
         1,
         "/lock/dependency_selections/0",
-        NativeJoinLocus {
-            source: NativeJoinLocusSource::PackageRead(PackageReadStage::Lock, 0),
-            form: "dependencies",
-        },
     );
 }
 

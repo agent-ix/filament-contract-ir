@@ -17,6 +17,7 @@ use super::ReadContext;
 use crate::checked_package::common::{node_pointer, ValidationFailure};
 use crate::checked_package::shared::CheckedNodeId;
 use crate::checked_package::shared::CheckedOperandEntry;
+use filament_exact::{Bounds, PhysicalStop, Stop, StorageBudget};
 use ix_trace_rs::implements;
 use std::cmp::Ordering;
 
@@ -55,6 +56,21 @@ impl ReadSite {
 pub(super) struct BodyTable<'b> {
     handles: &'b [CheckedJson],
     rows: &'b [Vec<CheckedOperandEntry>],
+}
+
+impl<'b> BodyTable<'b> {
+    pub(super) fn new(handles: &'b [CheckedJson], rows: &'b [Vec<CheckedOperandEntry>]) -> Self {
+        Self { handles, rows }
+    }
+
+    pub(super) fn body(
+        &self,
+        position: usize,
+    ) -> Option<(TermNode<'b>, &'b [CheckedOperandEntry])> {
+        let handle = self.handles.get(position)?;
+        let row = self.rows.get(position).map_or(&[][..], Vec::as_slice);
+        Some((TermNode::of(handle), row))
+    }
 }
 
 /// A read context as the sink the node views charge their heap requests to.
@@ -140,8 +156,12 @@ impl<'b> ReadContext<'b> {
         })?;
         let row = table.rows.get(position).map_or(&[][..], Vec::as_slice);
         let node = TermNode::of(handle);
-        let (budget, site) = self.budget_and_site();
-        node.decode_in(handle.document(), budget, site, row)
+        let site = super::read_charge::Site::new(
+            PackageReadStage::Graph,
+            position,
+            self.site.map_or("graph_body", |site| site.form),
+        );
+        node.decode_in(handle.document(), self, site, row)
     }
 
     /// The node ID `term` spells, its operand slots read through `row`; the
@@ -232,10 +252,8 @@ impl<'b> ReadContext<'b> {
             &self.execution.bounds,
             &self.execution.storage,
         );
-        let (budget, site) = self.budget_and_site();
-        budget.set_active_locus(Some(site.locus()));
         if let Err(ValidationFailure::Stopped(stop)) = &ranks {
-            budget.record_stop(stop);
+            self.record_stop(stop);
         }
         ranks
     }
@@ -250,26 +268,10 @@ impl<'b> ReadContext<'b> {
         id: &CheckedNodeId,
     ) -> Result<Option<usize>, ValidationFailure> {
         let probe = ranks.rank_probe_bounded(id, &self.execution.bounds, &self.execution.storage);
-        let (budget, site) = self.budget_and_site();
-        budget.set_active_locus(Some(site.locus()));
         probe.map_err(|stop| {
-            budget.record_stop(&stop);
+            self.record_stop(&stop);
             ValidationFailure::Stopped(stop)
         })
-    }
-
-    /// The read's context and the site now reserved, for a library that
-    /// reserves on a context directly.
-    pub(super) fn budget_and_site(
-        &mut self,
-    ) -> (&mut super::NativeJoinBudget, super::read_charge::Site) {
-        let (index, form) = self
-            .site
-            .map_or((0, "graph_ranks"), |site| (site.index, site.form));
-        (
-            self.source.budget_mut(),
-            super::read_charge::Site::new(PackageReadStage::Graph, index, form),
-        )
     }
 
     /// The site now charged.
@@ -295,16 +297,10 @@ impl<'b> ReadContext<'b> {
             form: "graph",
             value: SiteValue::Package,
         });
-        let budget = self.source.budget_mut();
-        let previous = budget.active_locus();
-        budget.set_active_locus(Some(site.locus(form.unwrap_or(site.form))));
-        let admitted = budget.reserve_read(bytes);
-        budget.set_active_locus(previous);
-        if admitted {
-            Ok(())
-        } else {
-            Err(super::budgeted_read::denial(budget))
-        }
+        let site = super::read_charge::Site::new(PackageReadStage::Graph, site.index, site.form)
+            .form(form.unwrap_or(site.form));
+        super::read_charge::ReadStorage::reserve(self, bytes, site)
+            .map_err(|_| super::read_charge::ReadStorage::denial(self))
     }
 
     /// Admits `bytes` of heap before the check requests it.
@@ -329,7 +325,7 @@ impl<'b> ReadContext<'b> {
     pub(super) fn vec<T>(&mut self, capacity: usize) -> Result<ScratchVec<T>, ValidationFailure> {
         let bytes = read_charge::allocation_size::<T>(capacity)?;
         self.reserve_items::<T>(capacity)?;
-        let lease = self.budget_mut().take_read_allocation(bytes as u64);
+        let lease = self.take_read_allocation(bytes as u64);
         let mut items = Vec::new();
         if items.try_reserve_exact(capacity).is_err() {
             return Err(read_charge::allocation_failed(bytes));
@@ -342,7 +338,7 @@ impl<'b> ReadContext<'b> {
     pub(super) fn retained<T>(&mut self, items: ScratchVec<T>) -> Vec<T> {
         let (items, lease) = items.into_parts();
         if let Some(lease) = lease {
-            self.budget_mut().keep_read_allocation(lease);
+            self.keep_read_allocation(lease);
         }
         items
     }
@@ -386,7 +382,7 @@ impl<'b> ReadContext<'b> {
         let target = needed.max(items.capacity().saturating_mul(2)).max(4);
         let new_bytes = read_charge::allocation_size::<T>(target)?;
         self.reserve_items::<T>(target)?;
-        let grown = self.budget_mut().take_read_allocation(new_bytes as u64);
+        let grown = self.take_read_allocation(new_bytes as u64);
         if items.try_reserve_exact(target - items.len()).is_err() {
             return Err(read_charge::allocation_failed(new_bytes));
         }
@@ -423,8 +419,8 @@ impl<'b> ReadContext<'b> {
         left.cmp_bounded(right, &mut |event| match event {
             NodeComparisonEvent::Reserve(bytes) => self.reserve(bytes),
             NodeComparisonEvent::Step => self
-                .budget_mut()
-                .bounds()
+                .execution
+                .bounds
                 .poll()
                 .map_err(ValidationFailure::Stopped),
         })
@@ -793,8 +789,8 @@ impl super::use_location_walk::Charge for IndexSort<'_, '_> {
     #[implements("FR-038-AC-508")]
     fn visit(&mut self, _: super::CheckedUseLocationLocus, _: u64) -> Result<(), Self::Error> {
         self.cx
-            .budget_mut()
-            .bounds()
+            .execution
+            .bounds
             .poll()
             .map_err(ValidationFailure::Stopped)
     }
@@ -877,13 +873,80 @@ impl<'g> GraphIndex<'g> {
             .capacity()
             .saturating_mul(std::mem::size_of::<(&CheckedNodeId, usize)>())
             .saturating_add(walked.capacity().saturating_mul(std::mem::size_of::<u32>()));
-        let scratch = Some(cx.budget_mut().take_read_allocation(bytes as u64));
+        let scratch = Some(cx.take_read_allocation(bytes as u64));
         Ok(Self {
             entries: entries.into_boxed_slice(),
             walked: std::cell::RefCell::new(walked),
             walk: std::cell::Cell::new(0),
             ranks: None,
             _scratch: scratch,
+        })
+    }
+
+    /// Builds a graph index under kernel bounds and a live storage owner.
+    ///
+    /// The complete retained tables are reserved before allocation. Every
+    /// comparison polls the caller's bounds, and a kernel stop is returned
+    /// without being converted into a validation refusal.
+    pub(super) fn build_bounded(
+        ids: impl ExactSizeIterator<Item = &'g CheckedNodeId>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, Stop> {
+        bounds.poll()?;
+        let count = ids.len();
+        let entry_bytes = count
+            .checked_mul(std::mem::size_of::<(&CheckedNodeId, usize)>())
+            .ok_or(Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: usize::MAX,
+            }))?;
+        let walked_bytes = count
+            .checked_mul(std::mem::size_of::<u32>())
+            .ok_or(Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: usize::MAX,
+            }))?;
+        let bytes = entry_bytes.checked_add(walked_bytes).ok_or(Stop::Physical(
+            PhysicalStop::Allocation {
+                requested_bytes: usize::MAX,
+            },
+        ))?;
+        let lease = storage.reserve(u64::try_from(bytes).map_err(|_| {
+            Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: bytes,
+            })
+        })?)?;
+
+        let mut entries = Vec::new();
+        entries.try_reserve_exact(count).map_err(|_| {
+            Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: entry_bytes,
+            })
+        })?;
+        entries.extend(ids.enumerate().map(|(position, id)| (id, position)));
+        let mut stop = None;
+        entries.sort_unstable_by(|left, right| {
+            if let Err(error) = bounds.poll() {
+                stop.get_or_insert(error);
+            }
+            left.0.cmp(right.0).then_with(|| left.1.cmp(&right.1))
+        });
+        if let Some(stop) = stop {
+            return Err(stop);
+        }
+        bounds.poll()?;
+        let mut walked = Vec::new();
+        walked.try_reserve_exact(count).map_err(|_| {
+            Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: walked_bytes,
+            })
+        })?;
+        walked.resize(count, 0_u32);
+        Ok(Self {
+            entries: entries.into_boxed_slice(),
+            walked: std::cell::RefCell::new(walked),
+            walk: std::cell::Cell::new(0),
+            ranks: None,
+            _scratch: Some(lease),
         })
     }
 
@@ -906,7 +969,7 @@ impl<'g> GraphIndex<'g> {
         let bytes = ranks
             .capacity()
             .saturating_mul(std::mem::size_of::<usize>());
-        let scratch = Some(cx.budget_mut().take_read_allocation(bytes as u64));
+        let scratch = Some(cx.take_read_allocation(bytes as u64));
         for key in structural_keys {
             let Some(rank) = table.rank_index(key) else {
                 return Ok(self);
@@ -1324,6 +1387,7 @@ pub(super) fn node_form(tag: &str) -> &'static str {
 mod chain_walk_tests {
     use super::GraphIndex;
     use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment};
+    use filament_exact::StorageBudget;
     use ix_trace_rs::trace;
 
     fn id(name: &str) -> CheckedNodeId {
@@ -1364,10 +1428,10 @@ mod chain_walk_tests {
         use crate::checked_package::common::storage_probe::{
             is_storage_failure, smallest_unstopped,
         };
-        use crate::NativeJoinBudget;
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut cx = ReadContext::over(&mut budget);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             let mut items: super::ScratchVec<u64> = super::ScratchVec::default();
             let mut outcome = Vec::new();
             let mut stopped = false;
@@ -1410,12 +1474,11 @@ mod chain_walk_tests {
         use crate::checked_package::common::storage_probe::{
             is_storage_failure, smallest_unstopped,
         };
-        use crate::NativeJoinBudget;
         const ITEMS: u64 = 40;
         let rows = |count: usize, limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let storage = budget.storage().clone();
-            let mut cx = ReadContext::over(&mut budget);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             for _ in 0..count {
                 let mut row = cx.vec::<u64>(0)?;
                 for item in 0..ITEMS {
@@ -1438,9 +1501,9 @@ mod chain_walk_tests {
         assert!(rows(64, one - 1).is_err_and(|failure| is_storage_failure(&failure)));
 
         // A kept block joins the read's retained storage and stays leased.
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let storage = budget.storage().clone();
-        let mut cx = ReadContext::over(&mut budget);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let mut cx = ReadContext::bounded(&bounds, &storage);
         let mut row = cx.vec::<u64>(0).expect("room");
         cx.push(&mut row, 7).expect("room");
         let held = storage.live();
@@ -1458,7 +1521,6 @@ mod chain_walk_tests {
             "the retained lease outlives the vector it covered"
         );
         drop(cx);
-        drop(budget);
         assert_eq!(storage.live(), 0);
     }
 }
@@ -1466,10 +1528,11 @@ mod chain_walk_tests {
 #[cfg(test)]
 mod rank_tests {
     use crate::checked_package::common::storage_probe::smallest_unstopped;
+    use crate::checked_package::common::ValidationFailure;
     use crate::checked_package::shared::node_order_tests::corpus;
     use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment as Segment};
-    use crate::checked_package::v2::native_join_budget::NativeJoinBudget;
     use crate::checked_package::v2::ReadContext;
+    use filament_exact::{Bounds, StorageBudget, StorageClass};
     use ix_trace_rs::trace;
     use std::sync::Arc;
 
@@ -1494,12 +1557,13 @@ mod rank_tests {
     }
 
     fn ranks_of(keys: &[Arc<CheckedNodeId>]) -> Vec<usize> {
-        let budget = NativeJoinBudget::unlimited();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let table = filament_exact::NodeRankTable::build_bounded(
             keys.iter().map(|key| &**key),
             keys.len(),
-            budget.bounds(),
-            budget.storage(),
+            &bounds,
+            &storage,
         )
         .expect("graph keys rank");
         keys.iter()
@@ -1553,15 +1617,14 @@ mod rank_tests {
                 ordinal: position % 3,
             });
         }
-        let keys = crate::checked_package::v2::node_index::rebuild_keys(
-            ids.len(),
-            |position| &ids[position],
-            |_, _| crate::checked_package::shared::JsonPointer::root(),
-            |_| unreachable!("acyclic table"),
-            &mut NativeJoinBudget::unlimited(),
-        )
-        .expect("keys rebuild");
-        assert_ranks_match_order(&keys);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+        let index =
+            super::GraphIndex::build_bounded(ids.iter(), &bounds, &storage).expect("keys rebuild");
+        assert_eq!(
+            index.entries.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            ids.iter().collect::<Vec<_>>()
+        );
     }
 
     /// The graph's rank table is reserved through the caller's budget before
@@ -1573,16 +1636,17 @@ mod rank_tests {
     fn graph_ranks_reserve_every_block_first() {
         let keys = keys_of(&corpus());
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut cx = ReadContext::over(&mut budget);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(StorageClass::Workspace, limit);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             cx.at_node(0, "node");
-            let index = super::GraphIndex::build(keys.iter().map(AsRef::as_ref), &mut cx)
-                .and_then(|index| index.with_ranks(&keys, &mut cx));
+            let index =
+                super::GraphIndex::build_bounded(keys.iter().map(AsRef::as_ref), &bounds, &storage)
+                    .map_err(ValidationFailure::Stopped)
+                    .and_then(|index| index.with_ranks(&keys, &mut cx));
             let ranked = index.as_ref().is_ok_and(|index| index.rank_at(0).is_some());
             let failed = index.is_err();
             drop(index);
-            let storage = budget.storage().clone();
-            drop(budget);
             (ranked, failed, storage.live())
         };
         let (ranked, failed, live_after) = run(u64::MAX);
@@ -1606,7 +1670,7 @@ mod rank_tests {
     #[trace("TC-472", "FR-038-AC-673")]
     #[test]
     fn a_reserved_probe_admits_and_is_refused_by_a_zero_bound_at_the_graph_site() {
-        use filament_exact::{PhysicalStop, Stop, StorageBudget, StorageClass};
+        use filament_exact::{Bounds, PhysicalStop, Stop, StorageBudget, StorageClass};
         let leaf = Arc::new(CheckedNodeId {
             package: "p".into(),
             path: vec![Segment::Name("leaf".into())],
@@ -1621,12 +1685,13 @@ mod rank_tests {
             ordinal: 0,
         });
         let keys = [leaf, Arc::clone(&holder)];
-        let context = NativeJoinBudget::unlimited();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let table_storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let table = filament_exact::NodeRankTable::build_bounded(
             keys.iter().map(|key| &**key),
             keys.len(),
-            context.bounds(),
-            context.storage(),
+            &bounds,
+            &table_storage,
         )
         .expect("the table builds");
         // Equal to `holder`, sharing none of its storage.
@@ -1644,9 +1709,8 @@ mod rank_tests {
         };
         let run = |limit: u64| {
             let owner = StorageBudget::new(StorageClass::Workspace, limit);
-            let mut budget = NativeJoinBudget::unlimited().with_execution(context.bounds(), &owner);
             let rank = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &owner);
                 cx.at_node(3, "dependency_order");
                 cx.probe_rank(&table, &probe)
             };
@@ -1661,14 +1725,13 @@ mod rank_tests {
             )))
         ));
         // A member is ranked by its storage and requests nothing.
-        let (rank, member) = {
+        let member_rank = {
             let owner = StorageBudget::new(StorageClass::Workspace, 0);
-            let mut budget = NativeJoinBudget::unlimited().with_execution(context.bounds(), &owner);
-            let rank = ReadContext::over(&mut budget).probe_rank(&table, &holder);
-            (rank, budget)
+            let rank = ReadContext::bounded(&bounds, &owner).probe_rank(&table, &holder);
+            assert_eq!(owner.live(), 0);
+            rank
         };
-        assert_eq!(rank.ok(), Some(table.rank_index(&holder)));
-        assert_eq!(member.storage().live(), 0);
+        assert_eq!(member_rank.ok(), Some(table.rank_index(&holder)));
     }
 
     /// A 16,000-level shared chain ranks with every child before its parent
@@ -1695,9 +1758,8 @@ mod rank_tests {
 
 #[cfg(test)]
 mod denial_pointer_tests {
-    use super::super::native_join_budget::NativeJoinBudget;
     use super::*;
-    use filament_exact::{PhysicalStop, Stop};
+    use filament_exact::{Bounds, PhysicalStop, Stop, StorageBudget, StorageClass};
     use ix_trace_rs::trace;
 
     #[trace("TC-472", "FR-038-AC-510")]
@@ -1710,9 +1772,10 @@ mod denial_pointer_tests {
         ] {
             for limit in [0, 27] {
                 let request = u128::from(limit) + 1;
-                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+                let bounds = crate::checked_package::v2::test_unbounded_bounds();
+                let storage = StorageBudget::new(StorageClass::Workspace, limit);
                 let result = {
-                    let mut cx = ReadContext::over(&mut budget);
+                    let mut cx = ReadContext::bounded(&bounds, &storage);
                     cx.restore_site(Some(ReadSite {
                         index: 7,
                         form: "claim",
@@ -1721,7 +1784,18 @@ mod denial_pointer_tests {
                     let first = cx.reserve_as(request, None);
                     // A later request at another site keeps the first denial.
                     cx.at_node(99, "later");
-                    assert!(cx.reserve_as(request, None).is_err());
+                    let later = cx.reserve_as(request, None);
+                    assert!(later.is_err());
+                    assert_eq!(
+                        cx.read_stop().as_ref(),
+                        first.as_ref().err().and_then(|error| {
+                            if let ValidationFailure::Stopped(stop) = error {
+                                Some(stop)
+                            } else {
+                                None
+                            }
+                        })
+                    );
                     first
                 };
                 let Err(ValidationFailure::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit {
@@ -1732,35 +1806,27 @@ mod denial_pointer_tests {
                     panic!("oversized request must stop: {result:?}");
                 };
                 assert_eq!(bound, limit);
-                let locus = budget.denial_locus().expect("first locus");
-                assert_eq!(
-                    locus.source,
-                    NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 7)
-                );
-                assert_eq!(locus.form, "claim");
-                assert_eq!(budget.storage().live(), 0);
+                assert_eq!(storage.live(), 0);
             }
         }
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0);
-        let mut cx = ReadContext::over(&mut budget);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage = StorageBudget::new(StorageClass::Workspace, 0);
+        let mut cx = ReadContext::bounded(&bounds, &storage);
         cx.at_node(8, "claim");
         let failure = cx.reserve_as(1, Some("exact_number")).unwrap_err();
         assert!(
             matches!(failure, ValidationFailure::Stopped(_)),
             "{failure:?}"
         );
-        assert_eq!(
-            budget.denial_locus().expect("library locus").form,
-            "exact_number"
-        );
+        assert_eq!(storage.live(), 0);
     }
 }
 
 #[cfg(test)]
 mod comparison_bound_tests {
     use super::super::stage_storage::Path;
-    use super::super::NativeJoinBudget;
     use super::*;
+    use filament_exact::{Bounds, StorageBudget, StorageClass};
     use ix_trace_rs::trace;
 
     fn id(name: &str) -> CheckedNodeId {
@@ -1773,8 +1839,8 @@ mod comparison_bound_tests {
 
     #[test]
     #[trace("FR-038-AC-597", "FR-038-AC-663", "FR-038-AC-508")]
-    fn strict_graph_index_keeps_native_runs_and_only_reserves_allocator_blocks() {
-        fn build(len: usize, reversed: bool, work: u64) -> Result<(u64, u64), ValidationFailure> {
+    fn strict_graph_index_reserves_storage_and_preserves_node_order() {
+        fn build(len: usize, reversed: bool) -> Result<(Vec<CheckedNodeId>, u64), Stop> {
             let ids: Vec<_> = (0..len)
                 .map(|ordinal| {
                     let mut key = id("one-shared-name");
@@ -1788,107 +1854,73 @@ mod comparison_bound_tests {
             } else {
                 input.rotate_left(len / 2);
             }
-            let mut budget = NativeJoinBudget::new(work, 1_000_000);
-            let mut cx = ReadContext::over(&mut budget);
-            let index = GraphIndex::build(input.iter().copied(), &mut cx)?;
-            assert_eq!(
-                index.entries.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
-                ids.iter().collect::<Vec<_>>()
-            );
-            Ok((budget.visits(), budget.storage().live()))
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(StorageClass::Workspace, 1_000_000);
+            let index = GraphIndex::build_bounded(input.iter().copied(), &bounds, &storage)?;
+            let ordered = index.entries.iter().map(|(id, _)| (**id).clone()).collect();
+            drop(index);
+            Ok((ordered, storage.live()))
         }
         for reversed in [false, true] {
-            let (small, small_storage) = build(100, reversed, 100_000).unwrap();
-            let (large, large_storage) = build(200, reversed, 100_000).unwrap();
-            eprintln!("native index runs reversed={reversed}: work {small}->{large}, storage {small_storage}->{large_storage}");
-            assert!(
-                large <= 2 * small + 100,
-                "native comparator work: {small} -> {large}"
+            let (ordered, live) = build(100, reversed).unwrap();
+            assert_eq!(
+                ordered,
+                (0..100)
+                    .map(|ordinal| {
+                        let mut key = id("one-shared-name");
+                        key.ordinal = ordinal;
+                        key
+                    })
+                    .collect::<Vec<_>>()
             );
-            assert!(large_storage <= 2 * small_storage + 100);
-            assert_eq!((small, large), (0, 0));
-            assert_eq!(build(200, reversed, 0).unwrap().0, 0);
+            assert_eq!(live, 0);
         }
-    }
-
-    #[test]
-    #[trace("FR-038-AC-508", "FR-358-AC-12", "FR-358-AC-13")]
-    fn strict_graph_comparison_preserves_validation_work_and_allocator_ownership() {
-        let (left, right) = (id("first"), id("second"));
-        let mut budget = NativeJoinBudget::new(0, 0);
-        let mut cx = ReadContext::over(&mut budget);
-        cx.at_node(7, "expression");
-        assert!(cx.compare_ids(&left, &right).unwrap().is_lt());
-        assert_eq!(budget.visits(), 0);
-        assert_eq!(budget.storage().live(), 0);
-        assert_eq!(budget.visit_denial(), None);
-
-        let mut own = ReadContext::new(0);
-        assert!(own.compare_ids(&left, &right).unwrap().is_lt());
-        assert_eq!(own.consumed(), 0);
     }
 
     #[test]
     #[trace("FR-038-AC-508", "FR-358-AC-11")]
-    fn strict_work_adapter_keeps_actual_site_and_restores_prior_locus() {
-        let previous = NativeJoinLocus {
-            source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 9),
-            form: "previous",
-        };
+    fn strict_graph_work_limit_reports_the_actual_refusal_pointer() {
         let site = Site::new(PackageReadStage::CheckedTermData, 3, "actual-row");
-        for earlier in [false, true] {
-            let mut budget = NativeJoinBudget::new(1, 0);
-            budget.set_active_locus(Some(previous));
-            if earlier {
-                assert!(!budget.visit(2));
-            }
-            let mut cx = ReadContext::over(&mut budget);
-            // An earlier denial is sticky: no later visit is admitted.
-            let first = ReadStorage::charge_work(&mut cx, 1, site, &mut || Path::root().build());
-            assert_eq!(first.is_err(), earlier);
-            let failure = ReadStorage::charge_work(&mut cx, 1, site, &mut || {
-                Path::root().key("actual").index(3).build()
-            })
-            .unwrap_err();
-            assert!(matches!(failure, ValidationFailure::Incomplete(
-                    crate::checked_package::shared::CheckedPackageIncomplete { path: Some(ref path), .. })
-                if path.as_str() == "/actual/3"));
-            assert_eq!(budget.visits(), if earlier { 0 } else { 1 });
-            assert_eq!(budget.active_locus(), Some(previous));
-            assert_eq!(
-                budget.denial_locus(),
-                Some(if earlier { previous } else { site.locus() })
-            );
-            assert_eq!(
-                budget.visit_denial().unwrap().visits,
-                if earlier { 2 } else { 1 }
-            );
-        }
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+        let mut cx = ReadContext::bounded_with_work(&bounds, &storage, 1);
+        ReadStorage::charge_work(&mut cx, 1, site, &mut || Path::root().build())
+            .expect("the first work unit is admitted");
+        let failure = ReadStorage::charge_work(&mut cx, 1, site, &mut || {
+            Path::root().key("actual").index(3).build()
+        })
+        .unwrap_err();
+        assert!(matches!(
+            failure,
+            ValidationFailure::Incomplete(
+                crate::checked_package::shared::CheckedPackageIncomplete {
+                    path: Some(ref path),
+                    limit_kind: crate::checked_package::shared::CheckedPackageLimit::Work,
+                    ..
+                }
+            ) if path.as_str() == "/actual/3"
+        ));
     }
 
     #[test]
     #[trace("FR-038-AC-508", "FR-038-AC-663", "FR-038-AC-664")]
-    fn graph_index_reuses_an_admitted_native_order_and_keeps_fallback_order_exact() {
+    fn graph_index_orders_ascending_and_reversed_inputs_identically() {
         let ids: Vec<_> = (0..64)
             .map(|position| id(&format!("key-{position:03}")))
             .collect();
         let ascending: Vec<_> = ids.iter().collect();
         let reversed: Vec<_> = ids.iter().rev().collect();
-        fn read<'a>(input: &[&'a CheckedNodeId]) -> (Vec<&'a CheckedNodeId>, u64) {
-            let mut budget = NativeJoinBudget::new(1_000_000, 1_000_000);
-            let mut cx = ReadContext::over(&mut budget);
-            let index = GraphIndex::build(input.iter().copied(), &mut cx).unwrap();
+        fn read<'a>(input: &[&'a CheckedNodeId]) -> Vec<&'a CheckedNodeId> {
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(StorageClass::Workspace, 1_000_000);
+            let index =
+                GraphIndex::build_bounded(input.iter().copied(), &bounds, &storage).unwrap();
             let ordered: Vec<_> = index.entries.iter().map(|(id, _)| *id).collect();
-            (ordered, budget.visits())
+            ordered
         }
-        let (first, fast) = read(&ascending);
-        let (second, fallback) = read(&reversed);
+        let first = read(&ascending);
+        let second = read(&reversed);
         assert_eq!(first, ascending);
         assert_eq!(second, ascending);
-        assert_eq!(
-            (fast, fallback),
-            (0, 0),
-            "graph preparation precedes validation visits"
-        );
     }
 }

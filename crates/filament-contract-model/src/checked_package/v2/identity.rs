@@ -1556,8 +1556,8 @@ enum BodyInput<'a> {
 
 impl<'a> BodyInput<'a> {
     /// The body of graph node `position` of the graph being validated.
-    fn of_graph(position: usize, cx: &ReadContext<'a>) -> Self {
-        Self::Document(cx.body(position))
+    fn of_graph(position: usize, body_table: &super::graph_storage::BodyTable<'a>) -> Self {
+        Self::Document(body_table.body(position))
     }
 
     /// The string member `name` of an object body.
@@ -1672,18 +1672,20 @@ impl<'a> BodyInput<'a> {
 /// document: a body outside the closed forms is refused at the node's body.
 fn read_nominal_body(
     position: usize,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<NominalBody, ValidationFailure> {
-    BodyInput::of_graph(position, cx).nominal(position, cx)
+    BodyInput::of_graph(position, body_table).nominal(position, cx)
 }
 
 /// [`read_nominal_body`] for a caller that treats a body outside the closed
 /// forms as absent; a refusal of the budget still stops the read.
 pub(super) fn nominal_body_if_closed(
     position: usize,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<Option<NominalBody>, ValidationFailure> {
-    match read_nominal_body(position, cx) {
+    match read_nominal_body(position, body_table, cx) {
         Ok(body) => Ok(Some(body)),
         Err(ValidationFailure::Refused(_)) => Ok(None),
         Err(stopped) => Err(stopped),
@@ -2376,6 +2378,7 @@ impl ExactRatio {
 /// stage owns their shape refusal; a denied reservation always stops the read.
 pub(super) fn duration_terms<B>(
     nodes: &[CheckedSemanticNodeV2<B>],
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<ScratchVec<Option<super::CheckedTerm>>, ValidationFailure> {
     let mut terms = cx.vec(nodes.len())?;
@@ -2383,7 +2386,7 @@ pub(super) fn duration_terms<B>(
         let body = if node.node_tag.as_ref() == "scalar_type"
             && matches!(node.semantic_form.as_ref(), "unit" | "dimension")
         {
-            nominal_body_if_closed(position, cx)?
+            nominal_body_if_closed(position, body_table, cx)?
         } else {
             None
         };
@@ -2392,7 +2395,7 @@ pub(super) fn duration_terms<B>(
             cx.reserve(bytes)?;
             // The box lives exactly as long as the list, which never grows:
             // its storage joins the list's lease and is released with it.
-            let boxed = cx.budget_mut().take_read_allocation(bytes as u64);
+            let boxed = cx.take_read_allocation(bytes as u64);
             match terms.parts_mut().1 {
                 Some(lease) => lease
                     .merge(boxed)
@@ -3572,7 +3575,7 @@ mod tests {
     use super::super::RawSemanticNodeV2 as CheckedSemanticNodeV2;
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
-    use crate::NativeJoinBudget;
+    use filament_exact::{Bounds, StorageBudget, StorageClass};
     use ix_trace_rs::trace;
     use serde_json::json;
 
@@ -3604,8 +3607,9 @@ mod tests {
         assert!(joined_with_slashes(&[], ""));
         let (a, b, c) = (id("p", "a"), id("p", "b"), id("q", "a"));
         let run = |limit: u64, expected: &[&CheckedNodeId], actual: &[CheckedNodeId]| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut cx = ReadContext::over(&mut budget);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(StorageClass::Workspace, limit);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             same_ids(expected.iter().copied(), expected.len(), actual, &mut cx)
         };
         let cases: [(&[&CheckedNodeId], Vec<CheckedNodeId>); 5] = [
@@ -3616,8 +3620,9 @@ mod tests {
             (&[], vec![]),
         ];
         let clone_stopped = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let cloned = ReadContext::over(&mut budget).clone_id(&a);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(StorageClass::Workspace, limit);
+            let cloned = ReadContext::bounded(&bounds, &storage).clone_id(&a);
             if let Ok(copy) = &cloned {
                 assert_eq!(copy, &a);
             }
@@ -3686,12 +3691,19 @@ mod tests {
         let second = unit("s", Some(&root.node_id), ("3", "3"));
         let wrong = unit("s", Some(&root.node_id), ("2", "1"));
         let measure = |nodes: &[CheckedSemanticNodeV2], limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let bodies =
                 super::super::graph_storage::OwnedBodies::of(nodes).expect("canonical bodies");
-            let mut cx = ReadContext::over(&mut budget);
+            let handles = nodes
+                .iter()
+                .map(|node| node.body.clone())
+                .collect::<Vec<_>>();
+            let rows = vec![Vec::new(); handles.len()];
+            let body_table = super::super::graph_storage::BodyTable::new(&handles, &rows);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             bodies.attach(&mut cx);
-            duration_terms(nodes, &mut cx)
+            duration_terms(nodes, &body_table, &mut cx)
                 .and_then(|terms| duration_unit_key(nodes, &terms, "ix://filament/unit/s", &mut cx))
         };
         for (nodes, resolves) in [
@@ -3770,7 +3782,10 @@ mod tests {
             "units":[{"identity":"ix://acme/rpc/unit/ms","name":"ms",
                 "dimension":"ix://acme/rpc/dimension/Time","scale":"1/1000","offset":"0"}]
         });
-        let mut cx = ReadContext::new(u64::MAX);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let mut cx = ReadContext::bounded(&bounds, &storage);
         let mut budget = super::super::model_members::Budget::new(&mut cx, 0, 1 << 20);
         let unit_refs = crate::checked_package::v2::model_members::UnitRefs::default();
         let model = super::super::model_members::read_semantic_ir(
@@ -3800,15 +3815,21 @@ mod tests {
             nodes
                 .iter()
                 .map(|node| (node.owner.as_ref(), &node.node_id)),
-            &mut ReadContext::new(u64::MAX),
+            &mut ReadContext::bounded(&bounds, &storage),
         )
         .expect("model node table");
         let bodies = super::super::graph_storage::OwnedBodies::of(nodes).expect("canonical bodies");
-        let mut cx = ReadContext::new(u64::MAX);
+        let handles = nodes
+            .iter()
+            .map(|node| node.body.clone())
+            .collect::<Vec<_>>();
+        let rows = vec![Vec::new(); handles.len()];
+        let body_table = super::super::graph_storage::BodyTable::new(&handles, &rows);
+        let mut cx = ReadContext::bounded(&bounds, &storage);
         bodies.attach(&mut cx);
         let record = record_from_node(
             &unit,
-            BodyInput::of_graph(1, &cx),
+            BodyInput::of_graph(1, &body_table),
             NominalKind::Unit,
             1,
             &[model],
@@ -3837,12 +3858,16 @@ mod tests {
         .expect("canonical malformed body");
         let malformed_bodies = super::super::graph_storage::OwnedBodies::of([&malformed])
             .expect("canonical malformed body");
-        let mut malformed_cx = ReadContext::new(u64::MAX);
+        let malformed_handles = [malformed.body.clone()];
+        let malformed_rows = [Vec::new()];
+        let malformed_body_table =
+            super::super::graph_storage::BodyTable::new(&malformed_handles, &malformed_rows);
+        let mut malformed_cx = ReadContext::bounded(&bounds, &storage);
         malformed_bodies.attach(&mut malformed_cx);
         assert!(matches!(
             record_from_node(
                 &malformed,
-                BodyInput::of_graph(0, &malformed_cx),
+                BodyInput::of_graph(0, &malformed_body_table),
                 NominalKind::Unit,
                 1,
                 &[],
@@ -3875,8 +3900,11 @@ mod tests {
             .enumerate()
             .map(|(position, node)| (&node.node_id, position))
             .collect::<GraphIndex<'_>>();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         assert!(matches!(
-            super::super::validate_declaration_names(&declarations, &kinds, &index, &mut ReadContext::new(u64::MAX)),
+            super::super::validate_declaration_names(&declarations, &kinds, &index, &mut ReadContext::bounded(&bounds, &storage)),
             Err(ValidationFailure::Refused(refusal))
                 if refusal.code == CheckedPackageRefusalCode::AmbiguousDeclaration
                     && refusal.cause == Some(crate::CheckedPackageRefusalCause::AmbiguousName)
@@ -4164,7 +4192,12 @@ mod tests {
         let mut closed = 0;
         for (slotted, resolved) in &bodies {
             let handle = CheckedJson::from_serializable(slotted).expect("canonical");
-            let mut cx = ReadContext::new(u64::MAX);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             let read =
                 NominalBody::from_document(TermNode::of(&handle), &row, &at, &node_at, &mut cx);
             let expected = NominalBody::from_value(resolved, at());
@@ -4185,12 +4218,11 @@ mod tests {
     /// Every list, name, number text and ID a nominal body keeps is reserved
     /// from the live storage bound before it is allocated: the bodies hold
     /// live storage until dropped, the smallest sufficient bound admits and
-    /// one byte below stops with the storage bound at the graph locus
+    /// one byte below stops with the storage bound
     /// (FR-038-AC-504).
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
     fn nominal_body_reserves_live_storage_before_it_allocates() {
-        use super::super::native_join_budget::{NativeJoinLocusSource, PackageReadStage};
         let id = |name: &str| json!({"package":"example","path":[name,{"operand":0}],"ordinal":0});
         let rational = |n: &str, d: &str| json!({"numerator":n,"denominator":d});
         let bodies = [
@@ -4213,57 +4245,43 @@ mod tests {
         let at = || JsonPointer::root().key("body");
         let node_at = || JsonPointer::root();
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let mut read = Vec::with_capacity(handles.len());
             let mut stopped = false;
-            {
-                let mut cx = ReadContext::over(&mut budget);
-                cx.at_node(2, "scalar_type");
-                for handle in &handles {
-                    match NominalBody::from_document(
-                        TermNode::of(handle),
-                        &row,
-                        &at,
-                        &node_at,
-                        &mut cx,
-                    ) {
-                        Ok(body) => read.push(body),
-                        Err(failure) => {
-                            stopped = is_storage_failure(&failure);
-                            break;
-                        }
+            let mut cx = ReadContext::bounded(&bounds, &storage);
+            cx.at_node(2, "scalar_type");
+            for handle in &handles {
+                match NominalBody::from_document(TermNode::of(handle), &row, &at, &node_at, &mut cx)
+                {
+                    Ok(body) => read.push(body),
+                    Err(failure) => {
+                        stopped = is_storage_failure(&failure);
+                        break;
                     }
                 }
             }
             let complete = read.len() == handles.len();
-            let held = budget.storage().live();
-            let locus = budget.denial_locus();
-            let storage = budget.storage().clone();
+            let held = storage.live();
             drop(read);
-            drop(budget);
+            drop(cx);
             (
                 complete.then_some(handles.len()),
                 stopped,
                 held,
-                locus,
                 storage.live(),
             )
         };
-        let (read, _, held, _, live_after) = run(u64::MAX);
+        let (read, _, held, live_after) = run(u64::MAX);
         assert_eq!(read, Some(4));
         assert!(held > 0, "the read bodies hold live storage");
         assert_eq!(live_after, 0);
         let needed = smallest_unstopped(|limit| run(limit).1);
         assert!(needed > 0);
         assert_eq!(run(needed).0, read, "the smallest sufficient bound admits");
-        let (short, stopped, _, locus, live_after) = run(needed - 1);
+        let (short, stopped, _, live_after) = run(needed - 1);
         assert_eq!(short, None, "one byte short stops");
         assert!(stopped, "with the typed storage stop");
         assert_eq!(live_after, 0);
-        let locus = locus.expect("a denied request has a locus");
-        assert_eq!(
-            locus.source,
-            NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 2)
-        );
     }
 }

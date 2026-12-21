@@ -1,7 +1,7 @@
 //! An exact index of an admitted package's dependency closure.
 
-use super::read_charge::{self, Site};
-use super::{CheckedPackageV2, NativeJoinBudget, PackageReadStage};
+use super::read_charge::{self, ReadStorage, Site};
+use super::{CheckedPackageV2, PackageReadStage, ReadContext};
 use crate::checked_package::common::ValidationFailure;
 use ix_trace_rs::implements;
 use std::sync::Arc;
@@ -72,7 +72,7 @@ impl ClosureIndex {
     /// allocated.
     pub(super) fn from_direct(
         packages: &[Arc<CheckedPackageV2>],
-        budget: &mut NativeJoinBudget,
+        budget: &mut ReadContext<'_>,
     ) -> Result<Self, ValidationFailure> {
         if packages.is_empty() {
             return Ok(Self::default());
@@ -83,18 +83,19 @@ impl ClosureIndex {
                 .saturating_add(package.closure_index.len())
         });
         let mut unique: super::stage_storage::ScratchVec<&Arc<CheckedPackageV2>> =
-            read_charge::with_capacity(budget, site, candidates)?;
+            read_charge::with_capacity_on(budget, site, candidates)?;
         for package in packages {
             unique.push(package);
             unique.extend(package.closure_index.iter());
         }
         unique.sort_unstable_by(|left, right| left.name().cmp(right.name()));
         unique.dedup_by(|left, right| left.name() == right.name());
-        read_charge::charge(
+        ReadStorage::reserve(
             budget,
-            site,
             arc_slice_bytes::<Arc<CheckedPackageV2>>(unique.len()),
-        )?;
+            site,
+        )
+        .map_err(|_| budget.denial())?;
         let packages: Arc<[Arc<CheckedPackageV2>]> = unique.iter().copied().cloned().collect();
         Ok(Self {
             packages: Some(packages),

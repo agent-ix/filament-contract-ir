@@ -40,6 +40,13 @@ pub struct CheckedRefinementStepRowRegion {
 mod unit_record_binder_tests {
     use super::super::{CheckedNodeKind, CompositeTypeForm, ReadContext};
     use super::*;
+
+    fn unbounded_context() -> ReadContext<'static> {
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        ReadContext::bounded(&bounds, &storage)
+    }
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use ix_trace_rs::trace;
     use serde_json::json;
@@ -100,7 +107,7 @@ mod unit_record_binder_tests {
             &nodes,
             CatalogSignatures::External(&retained),
             Path::root(),
-            &mut ReadContext::new(u64::MAX),
+            &mut unbounded_context(),
         )
         .unwrap();
         assert_eq!(known(signature), [boolean.clone(), option, nested.clone()]);
@@ -109,7 +116,7 @@ mod unit_record_binder_tests {
             &nodes,
             CatalogSignatures::External(&retained),
             Path::root(),
-            &mut ReadContext::new(u64::MAX),
+            &mut unbounded_context(),
         )
         .unwrap();
         assert_eq!(known(signature), [boolean], "a scalar remains one binder");
@@ -128,7 +135,7 @@ mod unit_record_binder_tests {
                 &nodes,
                 CatalogSignatures::External(&retained),
                 Path::root(),
-                &mut ReadContext::new(u64::MAX)
+                &mut unbounded_context()
             )
             .unwrap()
         )
@@ -144,7 +151,7 @@ mod unit_record_binder_tests {
                 &nodes,
                 CatalogSignatures::External(&retained),
                 Path::root(),
-                &mut ReadContext::new(u64::MAX)
+                &mut unbounded_context()
             )
             .unwrap(),
             BinderSignature::Malformed
@@ -153,16 +160,20 @@ mod unit_record_binder_tests {
 
     #[trace("FR-038-AC-325", "FR-038-AC-504", "FR-038-AC-511")]
     #[test]
-    fn unit_record_signature_reserves_copies_and_visits_every_lookup_and_field() {
+    fn unit_record_signature_reserves_copies_under_bounds() {
         let key = id("record");
         let other = id("unrelated");
         let field = id("Boolean");
         let fields = body(&[("z", &field, false), ("a", &field, true)]);
         let nodes = [record(&other, &fields), record(&key, &fields)];
-        let run = |work, storage| {
-            let mut budget = crate::NativeJoinBudget::new(work, storage);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let run = |storage_bound| {
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                storage_bound,
+            );
             let result = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 cx.at_node(7, "refinement");
                 graph_record_binder_types(
                     &key,
@@ -171,66 +182,27 @@ mod unit_record_binder_tests {
                     &mut cx,
                 )
             };
-            (result, budget)
+            (result, storage)
         };
-        let (result, budget) = run(u64::MAX, u64::MAX);
+        let (result, storage) = run(u64::MAX);
         assert_eq!(known(result.unwrap().unwrap()), [field.clone(), field]);
-        let work = budget.visits();
         assert_eq!(
-            work, 5,
-            "two identity lookups, two fields and optional binding"
-        );
-        let held = budget.storage().clone();
-        drop(budget);
-        assert_eq!(
-            held.live(),
+            storage.live(),
             0,
             "the signature's copies are released with its owner"
         );
-        let storage = smallest_unstopped(|limit| {
-            run(u64::MAX, limit)
-                .0
-                .as_ref()
-                .is_err_and(is_storage_failure)
-        });
+        let storage =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(storage > 0, "the signature copies reserve live storage");
-        assert!(
-            run(work, storage).0.is_ok(),
-            "the sufficient bounds succeed"
-        );
-        let (result, budget) = run(u64::MAX, storage - 1);
+        assert!(run(storage).0.is_ok(), "the sufficient bounds succeed");
+        let (result, held) = run(storage - 1);
         assert!(
             result.as_ref().is_err_and(is_storage_failure),
             "a short storage bound publishes no signature: {:?}",
             result.as_ref().err()
         );
-        let held = budget.storage().clone();
         drop(result);
-        drop(budget);
         assert_eq!(held.live(), 0);
-        let (result, budget) = run(work - 1, u64::MAX);
-        let Err(ValidationFailure::Incomplete(incomplete)) = result else {
-            panic!(
-                "a short visit limit is incomplete: {:?}",
-                result.as_ref().err()
-            );
-        };
-        assert_eq!(
-            incomplete.path.as_ref().unwrap().as_str(),
-            "/semantic_graph/nodes/7/body/class_catalog"
-        );
-        assert!(budget.visits() < work);
-        assert_eq!(
-            budget.denial_locus(),
-            Some(super::super::NativeJoinLocus {
-                source: super::super::NativeJoinLocusSource::PackageRead(
-                    super::super::PackageReadStage::Graph,
-                    7
-                ),
-                form: "refinement",
-            }),
-            "denial keeps the original caller locus"
-        );
     }
 
     #[trace("FR-038-AC-325", "FSpec-FR-375-AC-23", "FSpec-FR-432-AC-14")]
@@ -275,7 +247,7 @@ mod unit_record_binder_tests {
         let super::super::CheckedPackageV2ReadResult::Admitted(package) = read else {
             panic!("original producer must admit: {read:?}");
         };
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = unbounded_context();
         let nodes = dependency_protocol_nodes(&package, &mut cx).unwrap();
         let root = nodes.iter().find(|node| matches!(node.owner, Some(super::super::CheckedNodeOwner::ModelRoot { identity }) if identity.as_ref() == "example/lock")).unwrap();
         let clause = nodes
@@ -5144,6 +5116,13 @@ mod tests {
     use ix_trace_rs::trace;
     use serde_json::json;
 
+    fn unbounded_context() -> super::super::ReadContext<'static> {
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        super::super::ReadContext::bounded(&bounds, &storage)
+    }
+
     #[trace("TC-472", "FR-038-AC-500", "FR-038-AC-511")]
     #[test]
     fn refinement_row_walks_reserve_the_callers_live_storage() {
@@ -5162,10 +5141,13 @@ mod tests {
         });
         let typed = CheckedTerm::decode_admitted(&wire).expect("closed refinement");
         let document = super::super::CheckedJson::from_value(&wire).expect("document");
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit| {
-            let mut budget = super::super::NativeJoinBudget::new(u64::MAX, limit);
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let outcome = {
-                let cx = super::super::read_charge::WalkBudget::new(&mut budget);
+                let mut context = super::super::ReadContext::bounded(&bounds, &storage);
+                let cx = super::super::read_charge::WalkBudget::new(&mut context);
                 let site = super::super::read_charge::Site::new(
                     super::super::PackageReadStage::WireChecks,
                     7,
@@ -5179,33 +5161,21 @@ mod tests {
                 );
                 checked
             };
-            let locus = budget.denial_locus();
-            let storage = budget.storage().clone();
-            drop(budget);
-            (outcome, locus, storage.live())
+            (outcome, storage.live())
         };
-        let (outcome, _, live_after) = run(u64::MAX);
+        let (outcome, live_after) = run(u64::MAX);
         outcome.expect("refinement rows admitted");
         assert_eq!(live_after, 0, "the row walk's storage is released");
         let needed =
             smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0, "the row walk reserves live storage");
         run(needed).0.expect("the smallest sufficient bound admits");
-        let (outcome, locus, live_after) = run(needed - 1);
+        let (outcome, live_after) = run(needed - 1);
         assert!(
             outcome.as_ref().is_err_and(is_storage_failure),
             "one byte short stops with the storage bound: {outcome:?}"
         );
         assert_eq!(live_after, 0);
-        let locus = locus.expect("denied row walk locus");
-        assert_eq!(
-            locus.source,
-            super::super::NativeJoinLocusSource::PackageRead(
-                super::super::PackageReadStage::WireChecks,
-                7
-            )
-        );
-        assert!(matches!(locus.form, "refinement" | "walk"));
     }
 
     fn channel_classes(delivery: &str) -> Option<Vec<String>> {
@@ -5223,7 +5193,7 @@ mod tests {
             &[argument],
             &clause,
             &name,
-            &mut super::super::ReadContext::new(u64::MAX),
+            &mut unbounded_context(),
         )
         .expect("unmetered class derivation")
         .map(|classes| classes.into_iter().map(|class| class.name).collect())
@@ -5282,12 +5252,14 @@ mod tests {
             "ensure": []
         }))
         .expect("closed refinement");
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit: u64| {
-            let mut budget = crate::NativeJoinBudget::new(u64::MAX, limit);
-            let found =
-                local_dependencies(&body, &mut super::super::ReadContext::over(&mut budget));
-            let storage = budget.storage().clone();
-            drop(budget);
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
+            let found = local_dependencies(
+                &body,
+                &mut super::super::ReadContext::bounded(&bounds, &storage),
+            );
             (found, storage.live())
         };
         let (found, live_after) = run(u64::MAX);
@@ -5393,9 +5365,13 @@ mod tests {
         ];
         let retained = super::super::model_fields::RetainedModels::default();
         let at = Path::root();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         for package in [None, Some("dependency/package")] {
             let run = |limit| {
-                let mut budget = crate::NativeJoinBudget::new(u64::MAX, limit);
+                let storage = filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    limit,
+                );
                 let result = protocol_classes(
                     &nodes,
                     &root,
@@ -5403,12 +5379,10 @@ mod tests {
                     package,
                     CatalogSignatures::External(&retained),
                     at,
-                    &mut super::super::ReadContext::over(&mut budget),
+                    &mut super::super::ReadContext::bounded(&bounds, &storage),
                 );
                 // The classes hold their block's lease while they are alive.
                 let result = result.map(|classes| classes.into_parts().0);
-                let storage = budget.storage().clone();
-                drop(budget);
                 (result, storage.live())
             };
             let (result, live_after) = run(u64::MAX);

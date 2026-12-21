@@ -82,13 +82,19 @@ fn join_error(
     node: &CheckedNodeId,
     code: Code,
 ) {
-    let error = SelectedExactIdentities::from_stage_rows(
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage = filament_contract_model::exact_fixture::storage();
+    let error = SelectedExactIdentities::from_stage_rows_bounded(
         admitted,
         declarations,
         fields,
-        &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
+        &bounds,
+        &storage,
     )
     .expect_err("invalid producer rows must not yield a projection witness");
+    let filament_contract_model::ExactTypeProjectionBoundedError::Refused(error) = error else {
+        panic!("invalid producer rows should refuse, not stop: {error:?}");
+    };
     assert_eq!(error.code, code, "{error:?}");
     assert_eq!(error.requested.as_deref(), Some(node));
     assert_eq!(error.at.as_deref(), Some(node));
@@ -175,10 +181,11 @@ fn main() {
         panic!("object id");
     };
     let projection = admitted
-        .project_exact_type(
+        .project_exact_type_bounded(
             &record.structural_node,
             &witnesses,
-            &mut filament_contract_model::NativeJoinBudget::new(256, u64::MAX),
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_contract_model::exact_fixture::storage(),
         )
         .expect("external consumer projects the genuine record");
     assert_eq!(
@@ -235,10 +242,11 @@ fn main() {
         .expect("emitted object-reference type");
     assert_eq!(
         admitted
-            .project_exact_type(
+            .project_exact_type_bounded(
                 &reference.node_id,
                 &witnesses,
-                &mut filament_contract_model::NativeJoinBudget::new(256, u64::MAX)
+                &filament_contract_model::exact_fixture::bounds(),
+                &filament_contract_model::exact_fixture::storage(),
             )
             .expect("external reference consumer")
             .value_type(),
@@ -250,18 +258,20 @@ fn main() {
         .filter(|row| row.structural_node != object.structural_node)
         .cloned()
         .collect::<Vec<_>>();
-    let absent_object = SelectedExactIdentities::from_stage_rows(
+    let absent_object = SelectedExactIdentities::from_stage_rows_bounded(
         &admitted,
         absent_object_rows,
         fields.clone(),
-        &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
+        &filament_contract_model::exact_fixture::bounds(),
+        &filament_contract_model::exact_fixture::storage(),
     )
     .expect("record witnesses still join without the object row");
     let error = admitted
-        .project_exact_type(
+        .project_exact_type_bounded(
             &reference.node_id,
             &absent_object,
-            &mut filament_contract_model::NativeJoinBudget::new(256, u64::MAX),
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_contract_model::exact_fixture::storage(),
         )
         .expect_err("reference projection cannot default a missing object identity");
     assert_eq!(error.code, Code::UnavailableIdentityWitness);
@@ -269,10 +279,11 @@ fn main() {
     assert_eq!(error.at.as_deref(), Some(&object.structural_node));
 
     let absent = admitted
-        .project_exact_type(
+        .project_exact_type_bounded(
             &record.structural_node,
             &SelectedExactIdentities::empty(),
-            &mut filament_contract_model::NativeJoinBudget::new(256, u64::MAX),
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_contract_model::exact_fixture::storage(),
         )
         .expect_err("no authoritative declaration witness");
     assert_eq!(absent.code, Code::UnavailableIdentityWitness);
@@ -286,18 +297,20 @@ fn main() {
         .cloned()
         .collect::<Vec<_>>();
     assert_eq!(missing_fields.len() + 1, fields.len());
-    let missing = SelectedExactIdentities::from_stage_rows(
+    let missing = SelectedExactIdentities::from_stage_rows_bounded(
         &admitted,
         declarations.clone(),
         missing_fields,
-        &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
+        &filament_contract_model::exact_fixture::bounds(),
+        &filament_contract_model::exact_fixture::storage(),
     )
     .expect("other genuine producer rows still join");
     let error = admitted
-        .project_exact_type(
+        .project_exact_type_bounded(
             &record.structural_node,
             &missing,
-            &mut filament_contract_model::NativeJoinBudget::new(256, u64::MAX),
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_contract_model::exact_fixture::storage(),
         )
         .expect_err("missing inherited field refuses whole projection");
     assert_eq!(error.code, Code::UnavailableIdentityWitness);

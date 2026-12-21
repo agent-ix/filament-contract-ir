@@ -24,6 +24,7 @@
 use super::{
     ApplicationOperator, LawRole, OperationConstraintKind, OperationMemberKind, OperationModeKind,
 };
+use filament_exact::StorageLease;
 use serde::Deserialize;
 use std::sync::Arc;
 
@@ -250,14 +251,15 @@ impl<'de> Deserialize<'de> for OperationConstraint {
 
 /// Reads a fresh production catalog, owned by the caller.
 pub(super) fn production_catalog() -> Result<CatalogRef, CatalogReadError> {
-    read_catalog(CATALOG_BYTES).map(|catalog| CatalogRef(Arc::new(catalog)))
+    read_catalog(CATALOG_BYTES).map(|catalog| CatalogRef::new(catalog, None))
 }
 
-/// Reads a fresh production catalog through the read's caller budget.
-pub(super) fn read_catalog_budgeted(
-    budget: &mut super::NativeJoinBudget,
-) -> Result<CatalogRef, super::operation_catalog_index::CatalogStop> {
-    super::operation_catalog_index::read_catalog_budgeted(CATALOG_BYTES, budget)
+/// Reads the production catalog directly under kernel bounds and live storage.
+pub(super) fn read_catalog_bounded(
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<CatalogRef, super::operation_catalog_index::CatalogBoundedStop> {
+    super::operation_catalog_index::read_catalog_bounded(CATALOG_BYTES, bounds, storage)
 }
 
 /// Owns a catalog supplied by a test that injects an unavailable catalog.
@@ -266,7 +268,7 @@ pub(super) fn available(
     read: &'static Result<OperationCatalog, CatalogReadError>,
 ) -> Result<CatalogRef, CatalogReadError> {
     read.as_ref()
-        .map(|catalog| CatalogRef(Arc::new(catalog.clone())))
+        .map(|catalog| CatalogRef::new(catalog.clone(), None))
         .map_err(Clone::clone)
 }
 
@@ -281,13 +283,27 @@ pub fn initialize_operation_catalog() -> Result<(), CatalogReadError> {
 
 /// The owned catalog an admitted package was read against. Packages compare
 /// equal by content, not by catalog allocation.
+pub(super) struct CatalogAllocation {
+    pub(super) catalog: OperationCatalog,
+    _storage: Option<StorageLease>,
+}
+
 #[derive(Clone)]
-pub(super) struct CatalogRef(pub(super) Arc<OperationCatalog>);
+pub(super) struct CatalogRef(pub(super) Arc<CatalogAllocation>);
+
+impl CatalogRef {
+    pub(super) fn new(catalog: OperationCatalog, storage: Option<StorageLease>) -> Self {
+        Self(Arc::new(CatalogAllocation {
+            catalog,
+            _storage: storage,
+        }))
+    }
+}
 
 impl std::ops::Deref for CatalogRef {
     type Target = OperationCatalog;
     fn deref(&self) -> &OperationCatalog {
-        &self.0
+        &self.0.catalog
     }
 }
 
@@ -592,50 +608,6 @@ mod tests {
             format!("operations[{index}].constraints[1].kind")
         );
         assert!(error.message().contains("not_carried"), "{error}");
-    }
-
-    /// FR-038-AC-515: on the budgeted entry an unreadable catalog returns
-    /// `CatalogUnavailable` before any visit or reservation, leaving the
-    /// context as it was.
-    // This injects an already-produced catalog error to check outcome dispatch.
-    // Fresh catalog storage reservation is exercised by operation_catalog_index.
-    #[trace("TC-472", "FR-038-AC-515")]
-    #[test]
-    fn tc_472_an_unreadable_catalog_leaves_the_budgeted_entrys_context_unchanged() {
-        use super::super::{
-            CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
-            CheckedPackageV2BudgetedReadResult, NativeJoinBudget,
-        };
-        let mut edited: serde_json::Value =
-            serde_json::from_str(CATALOG_BYTES).expect("the production catalog is JSON");
-        let index = edited["operations"]
-            .as_array()
-            .expect("operations")
-            .iter()
-            .position(|entry| entry["identity"] == "filament.op.collection.sum.carried_quantity")
-            .expect("the carried-quantity sum is catalogued");
-        edited["operations"][index]["constraints"][1]["kind"] = serde_json::json!("not_carried");
-        let unreadable: &'static Result<OperationCatalog, CatalogReadError> =
-            Box::leak(Box::new(read_catalog(&edited.to_string())));
-        let mut budget = NativeJoinBudget::new(5, 7);
-        let result = CheckedPackageV2::read_with_budget_against(
-            super::super::budgeted_read::ReadWithBudgetAgainst {
-                catalog: unreadable,
-                bytes: b"not even a package",
-                limits: CheckedPackageReadLimits::bounded(),
-                evidence: &CheckedPackageEvidence::default(),
-                budget: &mut budget,
-            },
-        );
-        assert!(matches!(
-            result,
-            CheckedPackageV2BudgetedReadResult::CatalogUnavailable(_)
-        ));
-        assert_eq!(budget.visits(), 0);
-        assert_eq!(budget.visit_limit(), 5);
-        assert_eq!(budget.storage().live(), 0);
-        assert_eq!(budget.visit_denial(), None);
-        assert_eq!(budget.denial_locus(), None);
     }
 
     /// FR-035-AC-36, FR-038-AC-519: the FR-330 contract-package read gates on

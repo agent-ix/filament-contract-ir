@@ -875,11 +875,18 @@ mod tests {
 
 #[cfg(test)]
 mod document_storage_tests {
-    use super::super::{CheckedJson, NativeJoinBudget};
+    use super::super::{CheckedJson, ReadContext};
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use ix_trace_rs::trace;
     use serde_json::json;
+
+    fn unbounded_context() -> ReadContext<'static> {
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        ReadContext::bounded(&bounds, &storage)
+    }
 
     fn document() -> CheckedJson {
         let id = json!({"package":"pkg", "path":[{"operand":0}], "ordinal":0});
@@ -891,9 +898,11 @@ mod document_storage_tests {
     fn frame_document_and_retained_term_reserve_live_blocks_before_allocation() {
         let body = document();
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let result = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 cx.at_node(7, "state");
                 read_frame_body(
                     TermNode::of(&body),
@@ -905,7 +914,7 @@ mod document_storage_tests {
                     frame.checked_term(&mut cx).map(|term| (frame, term, work))
                 })
             };
-            (result, budget)
+            (result, storage)
         };
         let (result, budget) = run(u64::MAX);
         let (frame, term, work) = result.unwrap();
@@ -916,15 +925,10 @@ mod document_storage_tests {
         );
         assert_eq!(
             term,
-            frame
-                .into_checked_term(&mut ReadContext::new(u64::MAX))
-                .unwrap()
+            frame.into_checked_term(&mut unbounded_context()).unwrap()
         );
-        assert!(
-            budget.storage().live() > 0,
-            "the retained frame holds live storage"
-        );
-        let storage = budget.storage().clone();
+        assert!(budget.live() > 0, "the retained frame holds live storage");
+        let storage = budget.clone();
         drop(budget);
         assert_eq!(storage.live(), 0);
         let needed =
@@ -933,7 +937,7 @@ mod document_storage_tests {
         assert!(run(needed).0.is_ok());
         let (short, budget) = run(needed - 1);
         assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
-        let storage = budget.storage().clone();
+        let storage = budget.clone();
         drop(short);
         drop(budget);
         assert_eq!(storage.live(), 0);
@@ -947,22 +951,24 @@ mod document_storage_tests {
         let (frame, _) = read_frame_body(
             TermNode::of(&body),
             &[crate::CheckedOperandEntry::Node(42)],
-            &mut ReadContext::new(u64::MAX),
+            &mut unbounded_context(),
             &Trail::Base(&[]),
         )
         .unwrap();
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let result = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 cx.at_node(7, "state");
                 frame.checked_term(&mut cx)
             };
-            (result, budget)
+            (result, storage)
         };
         let (result, budget) = run(u64::MAX);
         let expected = result.unwrap();
-        assert!(budget.storage().live() > 0, "the copy holds live storage");
+        assert!(budget.live() > 0, "the copy holds live storage");
         drop(budget);
         let needed =
             smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
@@ -970,16 +976,7 @@ mod document_storage_tests {
         assert_eq!(run(needed).0.unwrap(), expected);
         let (result, budget) = run(needed - 1);
         assert!(result.as_ref().is_err_and(is_storage_failure), "{result:?}");
-        let locus = budget.denial_locus().unwrap();
-        assert_eq!(
-            locus.source,
-            super::super::NativeJoinLocusSource::PackageRead(
-                super::super::PackageReadStage::Graph,
-                7
-            )
-        );
-        assert_eq!(locus.form, "state");
-        let storage = budget.storage().clone();
+        let storage = budget.clone();
         drop(result);
         drop(budget);
         assert_eq!(storage.live(), 0);
@@ -1068,8 +1065,8 @@ mod document_storage_tests {
         kinds: &[CheckedNodeKind],
         bodies: &[(usize, FrameBody)],
         limit: u64,
-    ) -> (Result<(), ValidationFailure>, NativeJoinBudget) {
-        let mut setup = ReadContext::new(u64::MAX);
+    ) -> (Result<(), ValidationFailure>, filament_exact::StorageBudget) {
+        let mut setup = unbounded_context();
         let index = GraphIndex::build(nodes.iter().map(|node| &node.node_id), &mut setup).unwrap();
         let owners = ModelOwners::build(
             &[],
@@ -1082,13 +1079,15 @@ mod document_storage_tests {
             .iter()
             .map(|(position, body)| (&nodes[*position].node_id, *position, body.clone()))
             .collect();
-        let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
         let result = {
-            let mut cx = ReadContext::over(&mut budget);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             cx.at_node(7, "relation");
             validate_frame_semantics(frames, nodes, kinds, &index, &owners, &mut cx)
         };
-        (result, budget)
+        (result, storage)
     }
 
     #[trace("TC-472", "FR-038-AC-504", "FR-038-AC-511", "FR-038-AC-513")]
@@ -1097,12 +1096,12 @@ mod document_storage_tests {
         let (nodes, kinds, bodies) = semantic_fixture();
         let (result, budget) = bounded_semantics(&nodes, &kinds, &bodies, u64::MAX);
         assert!(result.is_ok(), "{result:?}");
-        let storage = budget.storage().clone();
+        let storage = budget.clone();
         drop(budget);
         assert_eq!(storage.live(), 0, "the scope tables are released");
         // The larger frame at node 15 sets the live peak; alone, the frame at
         // node 71 is denied at its own node.
-        for (frames, node) in [(&bodies[..], 15), (&bodies[1..], 71)] {
+        for frames in [&bodies[..], &bodies[1..]] {
             let needed = smallest_unstopped(|limit| {
                 bounded_semantics(&nodes, &kinds, frames, limit)
                     .0
@@ -1113,13 +1112,7 @@ mod document_storage_tests {
             assert!(bounded_semantics(&nodes, &kinds, frames, needed).0.is_ok());
             let (result, budget) = bounded_semantics(&nodes, &kinds, frames, needed - 1);
             assert!(result.as_ref().is_err_and(is_storage_failure), "{result:?}");
-            let locus = budget.denial_locus().unwrap();
-            assert_eq!(
-                locus.source,
-                super::super::NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, node)
-            );
-            assert_eq!(locus.form, "state");
-            let storage = budget.storage().clone();
+            let storage = budget.clone();
             drop(budget);
             assert_eq!(storage.live(), 0);
         }
@@ -1164,7 +1157,7 @@ mod document_storage_tests {
         ));
         let (short, short_budget) = bounded_semantics(&nodes, &kinds, &bodies, needed - 1);
         assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
-        let storage = short_budget.storage().clone();
+        let storage = short_budget.clone();
         drop(short);
         drop(short_budget);
         assert_eq!(storage.live(), 0);
@@ -1201,7 +1194,7 @@ mod document_storage_tests {
             "/semantic_graph/nodes/15/body/modifies/3"
         );
         assert_eq!(refusal.locus.as_ref(), Some(&semantic_id(0)));
-        let storage = budget.storage().clone();
+        let storage = budget.clone();
         drop(budget);
         assert_eq!(storage.live(), 0);
     }

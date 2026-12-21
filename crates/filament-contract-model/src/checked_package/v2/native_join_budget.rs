@@ -45,7 +45,6 @@ impl ReadAllocationGroup {
         }
     }
 }
-
 /// Value admission and live storage for the original caller's execution.
 #[derive(Clone, Debug)]
 pub(super) struct JoinExecution {
@@ -449,11 +448,11 @@ impl NativeJoinBudget {
     }
 }
 
-/// Compact private refusal; the context records its cause.
+/// Compact private refusal; the context records whether a visit was denied.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct NativeReadDenied;
 
-/// Poll cancellation and admit `visits` discrete visits.
+/// Poll cancellation and admit `visits` discrete visits for a legacy native join.
 pub(super) fn read_visit(
     budget: &mut NativeJoinBudget,
     visits: u128,
@@ -462,193 +461,5 @@ pub(super) fn read_visit(
         Ok(())
     } else {
         Err(NativeReadDenied)
-    }
-}
-
-/// Admit each structural-key visit before using the key in a native join.
-pub(super) fn read_node_work(
-    budget: &mut NativeJoinBudget,
-    node: &super::CheckedNodeId,
-) -> Result<(), NativeReadDenied> {
-    read_visit(budget, 1)?;
-    super::native_join_storage::check_text_bytes(budget.bounds(), node.package.len()).map_err(
-        |stop| {
-            budget.record_read_stop(stop);
-            NativeReadDenied
-        },
-    )?;
-    for segment in &node.path {
-        read_visit(budget, 1)?;
-        if let super::CheckedNodePathSegment::Name(name) = segment {
-            super::native_join_storage::check_text_bytes(budget.bounds(), name.len()).map_err(
-                |stop| {
-                    budget.record_read_stop(stop);
-                    NativeReadDenied
-                },
-            )?;
-        }
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use filament_exact::{CancelCause, StorageClass};
-    use ix_trace_rs::trace;
-
-    fn owned(bound: u64) -> (Bounds, StorageBudget, NativeJoinBudget) {
-        let bounds =
-            JoinExecution::for_reader(super::super::CheckedPackageReadLimits::bounded()).bounds;
-        let storage = StorageBudget::new(StorageClass::Workspace, bound);
-        let budget = NativeJoinBudget::new(4, u64::MAX).with_execution(&bounds, &storage);
-        (bounds, storage, budget)
-    }
-
-    #[test]
-    #[trace("FR-358-AC-4", "FR-358-AC-18")]
-    fn discrete_visits_stop_at_the_limit_and_keep_admitted_counts() {
-        let mut budget = NativeJoinBudget::new(4, 0);
-        let locus = NativeJoinLocus {
-            source: NativeJoinLocusSource::GraphNode(7),
-            form: "visit",
-        };
-        budget.set_active_locus(Some(locus));
-        assert!(budget.visit(3));
-        assert!(!budget.visit(2));
-        assert_eq!(budget.visits(), 3);
-        assert_eq!(
-            budget.visit_denial(),
-            Some(NativeJoinVisitDenial { visits: 2 })
-        );
-        assert_eq!(budget.denial_locus(), Some(locus));
-        // The first denial is kept until the next operation begins.
-        assert!(!budget.visit(1));
-        budget.begin();
-        assert_eq!(budget.visit_denial(), None);
-        assert!(budget.visit(1));
-        assert_eq!(budget.visits(), 4);
-        assert!(!budget.visit(1));
-    }
-
-    /// An external adapter's or preparer's refused step keeps its original
-    /// coordinate as the denial locus, and resolving it allocates nothing: the
-    /// storage bound is zero and no storage is live.
-    #[test]
-    #[trace("TC-471", "FR-358-AC-10")]
-    fn external_loci_keep_their_original_coordinate_without_allocating() {
-        let sources = [
-            NativeJoinLocusSource::AdapterRow(4),
-            NativeJoinLocusSource::AuthorityRow,
-            NativeJoinLocusSource::PreparationSelection(7),
-            NativeJoinLocusSource::PreparationOutput(9),
-            NativeJoinLocusSource::MonitorAuthority,
-        ];
-        for source in sources {
-            let locus = NativeJoinLocus {
-                source,
-                form: "external form",
-            };
-            let mut exact = NativeJoinBudget::new(2 + 5, 0);
-            exact.set_active_locus(Some(locus));
-            assert!(exact.visit(2) && exact.visit(5));
-            assert_eq!((exact.visit_denial(), exact.denial_locus()), (None, None));
-
-            let mut short = NativeJoinBudget::new(2 + 5 - 1, 0);
-            short.set_active_locus(Some(locus));
-            assert!(short.visit(2));
-            assert!(!short.visit(5));
-            assert_eq!(short.visits(), 2);
-            assert_eq!(
-                short.visit_denial(),
-                Some(NativeJoinVisitDenial { visits: 5 })
-            );
-            assert_eq!(short.denial_locus(), Some(locus));
-            assert_eq!(short.storage().live(), 0);
-        }
-    }
-
-    #[test]
-    #[trace("FR-358-AC-12", "FR-358-AC-14")]
-    fn read_storage_is_a_live_lease_released_on_drop_and_transferred_on_publish() {
-        let (_bounds, storage, mut budget) = owned(64);
-        budget.begin_read_storage();
-        assert!(budget.reserve_read(40));
-        assert_eq!(storage.live(), 40);
-        // Scratch shrinks the group back to the retained bytes.
-        budget.release_read_scratch(16);
-        assert_eq!(storage.live(), 16);
-        assert!(budget.reserve_read(48));
-        assert_eq!(storage.live(), 64);
-        budget.release_read_allocation(48);
-        assert_eq!(storage.live(), 16);
-        // A retained allocation moves out with its own lease.
-        let retained = budget.take_read_allocation(10);
-        assert_eq!(retained.bytes(), 10);
-        assert_eq!(budget.read_allocation_mark(), 6);
-        let rest = budget.take_read_storage().expect("the read holds storage");
-        assert_eq!(storage.live(), 16);
-        drop(rest);
-        assert_eq!(storage.live(), 10);
-        drop(retained);
-        assert_eq!(storage.live(), 0);
-    }
-
-    #[test]
-    #[trace("FR-358-AC-8", "FR-358-AC-13", "FR-358-AC-14")]
-    fn a_denied_reservation_is_a_typed_stop_that_adds_no_live_storage() {
-        let (_bounds, storage, mut budget) = owned(32);
-        budget.begin_read_storage();
-        assert!(budget.reserve_read(24));
-        assert!(!budget.reserve_read(9));
-        assert_eq!(storage.live(), 24);
-        assert!(matches!(
-            budget.read_stop(),
-            Some(Stop::Physical(PhysicalStop::WorkspaceLimit {
-                bound: 32,
-                ..
-            }))
-        ));
-        // The first stop is kept; later requests do not replace it.
-        assert!(!budget.reserve_read(1));
-        assert!(matches!(
-            budget.read_stop(),
-            Some(Stop::Physical(PhysicalStop::WorkspaceLimit {
-                bound: 32,
-                ..
-            }))
-        ));
-        drop(budget);
-        assert_eq!(storage.live(), 0);
-    }
-
-    #[test]
-    #[trace("FR-358-AC-2", "FR-358-AC-8")]
-    fn cancellation_stops_the_read_before_any_reservation() {
-        let (bounds, storage, mut budget) = owned(64);
-        budget.begin_read_storage();
-        bounds.cancel().cancel(CancelCause::Deadline);
-        assert!(!budget.reserve_read(8));
-        assert_eq!(storage.live(), 0);
-        assert_eq!(
-            budget.read_stop(),
-            Some(&Stop::Cancelled {
-                cause: CancelCause::Deadline
-            })
-        );
-        assert!(read_visit(&mut budget, 1).is_err());
-        assert_eq!(budget.visits(), 0);
-    }
-
-    #[test]
-    #[trace("FR-358-AC-14")]
-    fn the_context_shares_the_original_bounds_and_storage_owner() {
-        let (bounds, storage, budget) = owned(64);
-        assert_eq!(budget.storage().bound(), 64);
-        let lease = budget.storage().reserve(5).expect("room");
-        assert_eq!(storage.live(), 5);
-        drop(lease);
-        bounds.cancel().cancel(CancelCause::Deadline);
-        assert!(budget.bounds().poll().is_err());
     }
 }

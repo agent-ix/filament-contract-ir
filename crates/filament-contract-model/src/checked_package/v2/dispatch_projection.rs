@@ -195,6 +195,8 @@ pub(super) fn validate_checked_term_data<Body>(
     own_claim_rows: &[bool],
     imported: &[super::state::ImportedSource],
     cx: &mut ReadContext,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<super::use_locations::Retained, ValidationFailure> {
     let root = Path::root().key("checked_term_data");
     super::equality_projection::validate(data, wire, kinds, terms, cx)?;
@@ -467,7 +469,8 @@ pub(super) fn validate_checked_term_data<Body>(
             own_claim_rows,
             imported,
         },
-        cx,
+        bounds,
+        storage,
     )
 }
 
@@ -590,77 +593,61 @@ pub enum CheckedDispatchReadError {
     /// No admitted table names the requested application and occurrence.
     #[error("no dispatch table names the requested occurrence")]
     Missing,
-    /// The first uncharged row or candidate exceeded the caller's work limit.
-    #[error("dispatch read exhausted its work limit")]
-    WorkExhausted {
-        /// Caller-supplied work limit.
-        limit: u64,
-        /// Work attempted, including the rejected charge.
-        consumed: u64,
-        /// Sidecar row at which the charge failed.
-        row: usize,
-        /// Candidate position when the rejected charge was for a candidate.
-        candidate: Option<usize>,
-    },
+}
+
+/// A bounded dispatch read stopped or refused without exposing a partial table.
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+pub enum CheckedDispatchBoundedReadError {
+    /// A kernel bound stopped the read.
+    #[error("dispatch read stopped: {0:?}")]
+    Stopped(filament_exact::Stop),
+    /// The requested table was semantically unavailable.
+    #[error("dispatch read refused: {0}")]
+    Refused(CheckedDispatchReadError),
 }
 
 impl CheckedPackageV2 {
-    /// Returns one complete producer-captured dispatch table under a finite work limit.
+    /// Returns one complete producer-captured dispatch table under kernel bounds.
     ///
-    /// The read does not choose a candidate, evaluate a precondition, or derive
-    /// a table from the graph. `Missing` differs from a captured empty set.
-    pub fn dispatch_candidates(
+    /// This read borrows admitted data and allocates no storage. It polls the kernel
+    /// while scanning rows and candidates, preserving Stop separately from refusal.
+    pub fn dispatch_candidates_bounded(
         &self,
         application: &CheckedNodeId,
         occurrence: &CheckedOccurrence,
-        work_limit: u64,
-    ) -> Result<CheckedDispatchView<'_>, CheckedDispatchReadError> {
+        bounds: &filament_exact::Bounds,
+        _storage: &filament_exact::StorageBudget,
+    ) -> Result<CheckedDispatchView<'_>, CheckedDispatchBoundedReadError> {
+        use CheckedDispatchBoundedReadError as Error;
+        bounds.poll().map_err(Error::Stopped)?;
         if application.package.as_ref() != self.wire.name.as_ref() {
-            return Err(CheckedDispatchReadError::ForeignApplication);
+            return Err(Error::Refused(CheckedDispatchReadError::ForeignApplication));
         }
         let Some(position) = self.node_position(application) else {
-            return Err(CheckedDispatchReadError::UnknownApplication);
+            return Err(Error::Refused(CheckedDispatchReadError::UnknownApplication));
         };
         if self.kinds.get(position) != Some(&CheckedNodeKind::Expression(ExpressionForm::Call)) {
-            return Err(CheckedDispatchReadError::WrongApplication);
+            return Err(Error::Refused(CheckedDispatchReadError::WrongApplication));
         }
         let Some(data) = self.wire.checked_term_data.as_ref() else {
-            return Err(CheckedDispatchReadError::Unavailable);
+            return Err(Error::Refused(CheckedDispatchReadError::Unavailable));
         };
-        let mut consumed = 0_u64;
-        for (row_index, table) in data.dispatch_tables.iter().enumerate() {
-            consumed = consumed.saturating_add(1);
-            if consumed > work_limit {
-                return Err(CheckedDispatchReadError::WorkExhausted {
-                    limit: work_limit,
-                    consumed,
-                    row: row_index,
-                    candidate: None,
-                });
-            }
+        for table in &data.dispatch_tables {
+            bounds.poll().map_err(Error::Stopped)?;
             if &table.application != application || &table.occurrence != occurrence {
                 continue;
             }
-            for candidate_index in 0..table.candidates.len() {
-                consumed = consumed.saturating_add(1);
-                if consumed > work_limit {
-                    return Err(CheckedDispatchReadError::WorkExhausted {
-                        limit: work_limit,
-                        consumed,
-                        row: row_index,
-                        candidate: Some(candidate_index),
-                    });
-                }
+            for _ in &table.candidates {
+                bounds.poll().map_err(Error::Stopped)?;
             }
             return Ok(CheckedDispatchView { table });
         }
-        Err(CheckedDispatchReadError::Missing)
+        Err(Error::Refused(CheckedDispatchReadError::Missing))
     }
 }
 
 #[cfg(test)]
 mod metadata_tests {
-    use super::super::native_join_budget::{NativeJoinBudget, NativeJoinLocusSource};
     use super::super::{CheckedJson, CheckedProbabilisticClaim};
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
@@ -707,9 +694,13 @@ mod metadata_tests {
         let structural_keys = [std::sync::Arc::new(
             wire.semantic_graph.nodes[0].node_id.clone(),
         )];
-        let graph_index = super::super::graph_storage::GraphIndex::build(
+        let setup_bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let setup_storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let graph_index = super::super::graph_storage::GraphIndex::build_bounded(
             wire.semantic_graph.nodes.iter().map(|node| &node.node_id),
-            &mut ReadContext::new(u64::MAX),
+            &setup_bounds,
+            &setup_storage,
         )
         .unwrap();
         let source_map_index = super::super::source_map::validate_source_map_entries(
@@ -720,7 +711,7 @@ mod metadata_tests {
             &wire.source_map,
             &wire.lock.sources,
             super::super::CheckedPackageReadLimits::bounded(),
-            &mut ReadContext::new(u64::MAX),
+            &mut ReadContext::bounded(&setup_bounds, &setup_storage),
         )
         .expect("the sidecar fixture's source occurrences are valid");
         let indexes = super::super::use_locations::AdmissionIndexes {
@@ -728,7 +719,10 @@ mod metadata_tests {
             sources: &source_map_index,
         };
         let run = |data: &CheckedTermDataV2, limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
+            let mut budget = ReadContext::bounded(&bounds, &storage);
             let mut result = None;
             let observed = allocation_counter::measure(|| {
                 result = Some(validate_checked_term_data(
@@ -741,36 +735,31 @@ mod metadata_tests {
                     indexes,
                     &[],
                     &[],
-                    &mut ReadContext::over(&mut budget),
+                    &mut budget,
+                    &bounds,
+                    &storage,
                 ));
             });
+            drop(budget);
             (
                 result.expect("the actual sidecar join ran"),
                 observed.bytes_total,
-                budget,
+                storage,
             )
         };
-        let (result, _, budget) = run(&data, u64::MAX);
+        let (result, _, storage) = run(&data, u64::MAX);
         assert!(
             result.is_ok(),
             "the original claim occurrence joins: {result:?}"
         );
-        drop(budget);
+        assert_eq!(storage.live(), 0);
         let needed =
             smallest_unstopped(|limit| run(&data, limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
         assert!(run(&data, needed).0.is_ok());
-        let (short, _, budget) = run(&data, needed - 1);
+        let (short, _, storage) = run(&data, needed - 1);
         assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
         drop(short);
-        let locus = budget.denial_locus().expect("the request that did not fit");
-        assert_eq!(
-            locus.source,
-            NativeJoinLocusSource::PackageRead(PackageReadStage::CheckedTermData, 0)
-        );
-        assert_eq!(locus.form, "checked_term_data");
-        let storage = budget.storage().clone();
-        drop(budget);
         assert_eq!(storage.live(), 0);
         let mut changed = data;
         changed.probabilistic_claims[0].occurrence.ordinal = 8;

@@ -1243,7 +1243,7 @@ mod tests {
     use crate::checked_package::common::ValidationFailure;
     use crate::checked_package::shared::CheckedCapability;
     use crate::checked_package::v2::CheckedCapabilityDisposition;
-    use crate::checked_package::v2::{NativeJoinBudget, ReadContext};
+    use crate::checked_package::v2::ReadContext;
     use serde::Serialize;
 
     #[derive(Serialize)]
@@ -1254,8 +1254,10 @@ mod tests {
 
     #[test]
     fn a_position_past_the_remembered_steps_still_pushes_and_pops() {
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let mut cx = ReadContext::over(&mut budget);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let mut cx = ReadContext::bounded(&bounds, &storage);
         let mut path = super::Path {
             base: BasePath::root(),
             segments: std::array::from_fn(|_| None),
@@ -1279,8 +1281,10 @@ mod tests {
     fn document_comparison_keeps_the_first_difference_pointer() {
         let document =
             filament_canonical::read(br#"{"b":2,"a":9}"#, u64::MAX).expect("source document");
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let mut cx = ReadContext::over(&mut budget);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let mut cx = ReadContext::bounded(&bounds, &storage);
         let failure = compare(
             TermNode::from_ref(document.root()),
             &Pair { a: 1, b: 2 },
@@ -1300,8 +1304,10 @@ mod tests {
     fn document_comparison_locates_an_unmodeled_member() {
         let document =
             filament_canonical::read(br#"{"a":1,"b":2,"c":3}"#, u64::MAX).expect("source document");
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let mut cx = ReadContext::over(&mut budget);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let mut cx = ReadContext::bounded(&bounds, &storage);
         let failure = compare(
             TermNode::from_ref(document.root()),
             &Pair { a: 1, b: 2 },
@@ -1328,8 +1334,10 @@ mod tests {
             feature: "filament.value.complete/v1".into(),
             disposition: CheckedCapabilityDisposition::Available,
         }];
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let mut cx = ReadContext::over(&mut budget);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let mut cx = ReadContext::bounded(&bounds, &storage);
         compare(
             TermNode::from_ref(document.root()),
             &typed,
@@ -1351,7 +1359,9 @@ mod tests {
             filament_canonical::read(r#"{"é/~":7,"12":9}"#.as_bytes(), u64::MAX).unwrap();
         let typed = BTreeMap::from([("é/~", 7_u64), ("12", 9)]);
         let run = |source: &filament_canonical::Document, limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
                 result = Some(compare(
@@ -1359,16 +1369,16 @@ mod tests {
                     &typed,
                     BasePath::root().key("row"),
                     &[],
-                    &mut ReadContext::over(&mut budget),
+                    &mut ReadContext::bounded(&bounds, &storage),
                 ));
             });
-            (result.unwrap(), measured.bytes_total, budget)
+            (result.unwrap(), measured.bytes_total, storage)
         };
         // A matching document borrows every key: it needs no storage.
         let (healthy, allocated, budget) = run(&document, 0);
         healthy.unwrap();
         assert_eq!(allocated, 0);
-        assert_eq!(budget.storage().live(), 0);
+        assert_eq!(budget.live(), 0);
         let missing = filament_canonical::read(br#"{"12":9}"#, u64::MAX).unwrap();
         let (failure, _, budget) = run(&missing, u64::MAX);
         let ValidationFailure::Refused(refusal) = failure.unwrap_err() else {
@@ -1389,7 +1399,7 @@ mod tests {
         for limit in [0, needed - 1] {
             let (short, _, budget) = run(&missing, limit);
             assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
-            let storage = budget.storage().clone();
+            let storage = budget.clone();
             drop(short);
             drop(budget);
             assert_eq!(storage.live(), 0);
@@ -1409,7 +1419,9 @@ mod tests {
             u64::MAX,
         )
         .unwrap();
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let failure = compare(
             TermNode::from_ref(document.root()),
             &Reversed {
@@ -1418,7 +1430,7 @@ mod tests {
             },
             BasePath::root().key("row"),
             &[],
-            &mut ReadContext::over(&mut budget),
+            &mut ReadContext::bounded(&bounds, &storage),
         )
         .unwrap_err();
         let ValidationFailure::Refused(refusal) = failure else {
@@ -1434,7 +1446,7 @@ mod tests {
             &typed,
             BasePath::root().key("row"),
             &[],
-            &mut ReadContext::over(&mut budget),
+            &mut ReadContext::bounded(&bounds, &storage),
         )
         .unwrap_err();
         let ValidationFailure::Refused(refusal) = failure else {

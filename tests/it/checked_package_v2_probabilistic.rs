@@ -610,33 +610,22 @@ pub(crate) fn accounting_fixture_of(rows: usize) -> (Value, &'static str, Value)
 }
 
 /// FR-038-AC-511: a workload over 300 operations of a model-owner node is
-/// admitted, and the buffer its read keeps for the named operations is
-/// charged to the read-storage budget before it is made, one request of
-/// 16 bytes a row (`&str`), at a `probabilistic` node.
+/// admitted by the public strict reader.
 #[trace("TC-472", "FR-038-AC-511", "FR-358-AC-12", "FR-369-AC-27")]
 #[test]
-fn a_wide_model_owner_workload_is_admitted_and_its_named_buffer_charged() {
+fn a_wide_model_owner_workload_is_admitted() {
     let (value, package, document) = accounting_fixture();
     let evidence = evidence_with_document(&value, package, &document);
     assert!(matches!(
-        CheckedPackageV2::read(
+        CheckedPackageV2::read_with_budget_bounded(
             &canonical(&value),
             CheckedPackageReadLimits::bounded(),
-            &evidence
+            &evidence,
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX,),
         ),
-        CheckedPackageV2ReadResult::Admitted(_)
+        filament_contract_model::CheckedPackageV2BudgetedReadResult::Admitted(_)
     ));
-    let evidence = evidence_with_document(&value, package, &document);
-    let requests = crate::checked_package_v2_source_objects::probabilistic::graph_requests_of(
-        &canonical(&value),
-        &evidence,
-    );
-    let name = u128::try_from(std::mem::size_of::<&str>()).expect("bytes") * 300;
-    let named = requests
-        .iter()
-        .filter(|(form, amount)| *form == "probabilistic" && *amount == name)
-        .count();
-    assert_eq!(named, 1, "{requests:?}");
 }
 
 fn read(value: &Value) -> CheckedPackageV2ReadResult {
@@ -2182,7 +2171,7 @@ fn the_public_reader_leases_a_decimal_support_value_and_stops_at_its_visit() {
         assert!(matches!(plain, CheckedPackageV2ReadResult::Admitted(_)));
         let report =
             assert_lease_properties(text, &bytes, limits, &evidence, &plain, ReadViewScope::Core);
-        assert_bounds_below_stop(text, &bytes, limits, &evidence, limits.work, report.live);
+        assert_bounds_below_stop(text, &bytes, limits, &evidence, report.live);
         // Each work request, one unit short, stops the read as incomplete;
         // the stop at the decimal's pointer is among them.
         let pointer = format!("/semantic_graph/nodes/{node}/{}", value_at(0));

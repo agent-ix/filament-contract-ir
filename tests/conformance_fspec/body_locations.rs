@@ -65,9 +65,10 @@ fn shared_record_parents_preserve_two_visits_of_one_application_occurrence() {
     assert_eq!((rows[0].term_ordinal, rows[1].term_ordinal), (0, 1));
     let filament_contract_model::CheckedBodyLocationOrigin::FunctionBody { function, .. } =
         &rows[0].location.origin;
-    let mut budget = filament_contract_model::NativeJoinBudget::unlimited();
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage = filament_contract_model::exact_fixture::storage();
     let mut cursor = admitted
-        .body_locations_with_budget(function, &mut budget)
+        .body_locations_with_native_budget(function, &bounds, &storage)
         .unwrap();
     let first = cursor.next_location().unwrap().unwrap();
     assert_eq!(
@@ -149,9 +150,10 @@ fn every_published_body_location_vector_runs_through_the_strict_reader() {
             let filament_contract_model::CheckedBodyLocationOrigin::FunctionBody {
                 function, ..
             } = &rows[0].location.origin;
-            let mut budget = filament_contract_model::NativeJoinBudget::unlimited();
+            let bounds = filament_contract_model::exact_fixture::bounds();
+            let storage = filament_contract_model::exact_fixture::storage();
             let mut cursor = admitted
-                .body_locations_with_budget(function, &mut budget)
+                .body_locations_with_native_budget(function, &bounds, &storage)
                 .unwrap();
             for visit in 0..18 {
                 let location = cursor

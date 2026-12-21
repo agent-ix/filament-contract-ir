@@ -3243,8 +3243,7 @@ mod tests {
         use super::{walk_owner_expression, OwnerWalkTask};
         use crate::checked_package::shared::{CheckedOccurrence, CheckedOccurrenceRole};
         use crate::checked_package::v2::{
-            CheckedJson, GraphIndex, NativeJoinBudget, PackageReadStage, RawSemanticNodeV2,
-            ReadContext,
+            CheckedJson, GraphIndex, PackageReadStage, RawSemanticNodeV2, ReadContext,
         };
 
         let id = |name: &str| -> CheckedNodeId {
@@ -3300,8 +3299,10 @@ mod tests {
             .enumerate()
             .map(|(position, id)| (id, position))
             .collect();
-        let mut budget = NativeJoinBudget::new(1_000_000, 1 << 16);
-        let mut cx = ReadContext::over(&mut budget);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let mut cx = ReadContext::bounded(&bounds, &storage);
         let at = Path::root();
         let site = Site::new(PackageReadStage::Graph, 0, "requirement_items", at);
         let mut visits = vec![0_usize; 3];
@@ -3347,8 +3348,7 @@ mod tests {
         use super::{walk_owner_expression, OwnerWalkTask};
         use crate::checked_package::shared::{CheckedOccurrence, CheckedOccurrenceRole};
         use crate::checked_package::v2::{
-            CheckedJson, GraphIndex, NativeJoinBudget, PackageReadStage, RawSemanticNodeV2,
-            ReadContext,
+            CheckedJson, GraphIndex, PackageReadStage, RawSemanticNodeV2, ReadContext,
         };
 
         let id = |name: &str| -> CheckedNodeId {
@@ -3407,10 +3407,12 @@ mod tests {
             .enumerate()
             .map(|(position, id)| (id, position))
             .collect();
-        let mut budget = NativeJoinBudget::new(1_000_000, 1 << 16);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut visits = vec![0_usize; 3];
         {
-            let mut cx = ReadContext::over(&mut budget);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             let at = Path::root();
             let site = Site::new(PackageReadStage::Graph, 0, "requirement_items", at);
             let mut charged = vec![usize::MAX; 3];
@@ -3445,11 +3447,6 @@ mod tests {
             visits,
             [1, 2, 2],
             "the shared node and its leaf are walked twice"
-        );
-        assert_eq!(
-            budget.visits(),
-            3,
-            "one visit per node for the owner, as before the guard"
         );
     }
 

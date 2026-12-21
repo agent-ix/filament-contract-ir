@@ -348,7 +348,7 @@ pub(super) fn check_shape<Body>(
             id_visits(id, &mut || work(cx, row, path.key(member), 1))?;
             let valid = super::node_id_is_valid(
                 id,
-                cx.budget_mut(),
+                cx,
                 super::read_charge::Site::new(
                     PackageReadStage::WireChecks,
                     row,
@@ -365,7 +365,7 @@ pub(super) fn check_shape<Body>(
             })?;
             let valid = super::node_id_is_valid(
                 id,
-                cx.budget_mut(),
+                cx,
                 super::read_charge::Site::new(
                     PackageReadStage::WireChecks,
                     row,
@@ -702,18 +702,30 @@ impl CheckedPackageV2 {
     ///
     /// This O(1) borrow preserves absence, present emptiness and row order. It
     /// performs no validation, allocation or budget use and carries no checked
-    /// semantic meaning. Use `type_invariant_forms_with_budget` for semantic
-    /// reading under the original caller's bounding and cancellation.
+    /// semantic meaning. Use `type_invariant_forms_bounded` for semantic
+    /// reading under kernel bounds and live storage limits.
     #[implements("FR-379-AC-6")]
     pub fn type_invariant_form_rows(&self) -> Option<&[TypeInvariantFormRow]> {
         self.wire.type_invariant_forms.as_deref()
     }
 
-    /// Borrow the complete admitted table under the caller's original bounding
-    /// and cancellation. `None` is unavailable; `Some([])` is complete empty.
-    /// The returned rows, clauses and bodies all belong to this package.
+    /// Borrow the complete admitted table under kernel bounds and live storage
+    /// limits. `None` is unavailable; `Some([])` is complete empty. The
+    /// returned rows, clauses and bodies all belong to this package.
     #[implements("FR-379-AC-2", "FR-379-AC-4")]
-    pub fn type_invariant_forms_with_budget<B: CheckedTraversalBudget + ?Sized>(
+    pub fn type_invariant_forms_bounded(
+        &self,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<
+        Option<super::LeasedVec<BorrowedTypeInvariantForm<'_>>>,
+        CheckedReferenceTraversalError<filament_exact::Stop>,
+    > {
+        let mut budget = traversal_budget::CheckedNativeTraversalBudget::new(bounds, storage);
+        self.type_invariant_forms_core(&mut budget)
+    }
+
+    fn type_invariant_forms_core<B: CheckedTraversalBudget + ?Sized>(
         &self,
         budget: &mut B,
     ) -> Result<

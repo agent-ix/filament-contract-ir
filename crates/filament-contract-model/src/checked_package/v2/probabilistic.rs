@@ -5,7 +5,6 @@
 //! ordered bindings of each of the four forms and the value rules that need
 //! no other node.
 
-use super::native_join_budget::NativeJoinBudget;
 use super::natural::coprime;
 use super::read_charge;
 use super::stage_storage::{self, Refusal, Site};
@@ -93,14 +92,14 @@ pub(super) fn check_wire(
     node: &CheckedSemanticNodeV2,
     form: ProbabilisticForm,
     position: usize,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
 ) -> Result<(), ValidationFailure> {
     let at = node_path(position);
     match check_node(node, form, at, budget) {
         Ok(()) => Ok(()),
         Err(Fail::Storage(failure)) => Err(failure),
         Err(Fail::Wire(failed)) => Err(stage_storage::refuse(
-            &mut ReadContext::over(budget),
+            budget,
             &failed.site(),
             Refusal::new(CheckedPackageRefusalCode::MalformedWire, failed.trail()),
         )),
@@ -108,17 +107,13 @@ pub(super) fn check_wire(
             let mut refusal =
                 Refusal::new(CheckedPackageRefusalCode::InvalidPackage, failed.trail());
             refusal.cause = Some(CheckedPackageRefusalCause::InvalidValue);
-            Err(stage_storage::refuse(
-                &mut ReadContext::over(budget),
-                &failed.site(),
-                refusal,
-            ))
+            Err(stage_storage::refuse(budget, &failed.site(), refusal))
         }
     }
 }
 
-fn visit(budget: &mut NativeJoinBudget, at: Path) -> Result<(), Fail> {
-    stage_storage::work(&mut ReadContext::over(budget), &at.site(), 1)?;
+fn visit(budget: &mut ReadContext<'_>, at: Path) -> Result<(), Fail> {
+    stage_storage::work(budget, &at.site(), 1)?;
     Ok(())
 }
 
@@ -127,7 +122,7 @@ fn check_node(
     node: &CheckedSemanticNodeV2,
     form: ProbabilisticForm,
     at: Path,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
 ) -> Result<(), Fail> {
     visit(budget, at)?;
     if node.recursion_group.is_some() {
@@ -161,7 +156,7 @@ fn check_node(
             if support.len() == 0 {
                 return Err(invalid(b[3].1.key("members")));
             }
-            let mut seen = read_charge::with_capacity(
+            let mut seen = read_charge::with_capacity_on(
                 budget,
                 read_charge::Site::new(PackageReadStage::WireChecks, at.holder(), "probabilistic"),
                 support.len(),
@@ -176,7 +171,7 @@ fn check_node(
             }
             // A support value that repeats an earlier one is refused at the
             // later row, in declared order.
-            let mut ordered = read_charge::with_capacity(
+            let mut ordered = read_charge::with_capacity_on(
                 budget,
                 read_charge::Site::new(PackageReadStage::WireChecks, at.holder(), "probabilistic"),
                 seen.len(),
@@ -398,7 +393,7 @@ fn exact_parts(spelling: &str) -> Option<(bool, &str, &str)> {
 /// spelling that is not one, a negative value and, when `positive`, zero are
 /// `invalid-value` (FR-640 Reader rules 2, 3 and 5).
 #[ix_trace_rs::string_edge]
-fn weight(budget: &mut NativeJoinBudget, bound: Bound<'_>, positive: bool) -> Result<(), Fail> {
+fn weight(budget: &mut ReadContext<'_>, bound: Bound<'_>, positive: bool) -> Result<(), Fail> {
     let at = bound.1;
     let spelling = spelling(bound, LiteralKind::Rational)?;
     let Some((negative, numerator, denominator)) = exact_parts(spelling) else {
@@ -408,12 +403,7 @@ fn weight(budget: &mut NativeJoinBudget, bound: Bound<'_>, positive: bool) -> Re
     if negative || (zero && positive) {
         return Err(invalid(at.key("value")));
     }
-    if !coprime(
-        numerator,
-        denominator,
-        &mut ReadContext::over(budget),
-        at.site(),
-    )? {
+    if !coprime(numerator, denominator, budget, at.site())? {
         return Err(invalid(at.key("value")));
     }
     Ok(())
@@ -435,8 +425,8 @@ fn quantity(bound: Bound<'_>) -> Result<(), Fail> {
 mod tests {
     use super::super::flat_wire::check;
     use super::super::{
-        CheckedNodeKind, CheckedNodeTag, JsonPointer, NativeJoinBudget, ProbabilisticForm,
-        RawCheckedPackageWireV2, TermNode,
+        CheckedNodeKind, CheckedNodeTag, JsonPointer, ProbabilisticForm, RawCheckedPackageWireV2,
+        ReadContext,
     };
     use crate::checked_package::common::ValidationFailure;
     use crate::checked_package::shared::{CheckedPackageRefusalCause, CheckedPackageRefusalCode};
@@ -565,7 +555,11 @@ mod tests {
             .iter()
             .map(|node| node.body.clone())
             .collect::<Vec<_>>();
-        check(&wire, &bodies, &mut NativeJoinBudget::unlimited()).map(|_| wire)
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let mut context = ReadContext::bounded(&bounds, &storage);
+        check(&wire, &bodies, &mut context).map(|_| wire)
     }
 
     fn refusal(
@@ -1042,132 +1036,5 @@ mod tests {
             &wire(vec![node("delay_distribution", other)]),
             "/semantic_graph/nodes/0/body/members/3/value/members/0/value",
         );
-    }
-
-    /// The reader charges one visit per node and one per support, weight or
-    /// delay member before inspecting it, and stops at the first uncharged one.
-    #[trace("TC-476", "FR-369-AC-5")]
-    #[test]
-    fn one_visit_is_charged_per_node_and_per_member() {
-        let ample = || NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let limited = |work| NativeJoinBudget::new(work, u64::MAX);
-        let wire_of = |form: &str, body: Value| {
-            let wire: RawCheckedPackageWireV2 =
-                serde_json::from_value(wire(vec![node(form, body)])).expect("wire");
-            wire
-        };
-        let run = |budget: &mut NativeJoinBudget, form: &str, body: Value| {
-            let wire = wire_of(form, body);
-            let CheckedNodeKind::Probabilistic(kind) =
-                CheckedNodeKind::decode(CheckedNodeTag::Probabilistic, form).expect("a form")
-            else {
-                panic!("a probabilistic kind");
-            };
-            super::check_wire(&wire.semantic_graph.nodes[0], kind, 0, budget)
-        };
-        let work = |form: &str, body: Value| {
-            let mut budget = ample();
-            run(&mut budget, form, body).expect("admits");
-            budget.visits()
-        };
-        // The work one exact weight costs, measured on its own.
-        let weight_work = |spelling: &str| {
-            let wire = wire_of("workload", workload(spelling));
-            let body = TermNode::of(&wire.semantic_graph.nodes[0].body);
-            let rows = body
-                .get("members")
-                .and_then(TermNode::items)
-                .expect("members");
-            let weights = rows
-                .last()
-                .expect("weights binding")
-                .get("value")
-                .expect("value");
-            let row = weights
-                .get("members")
-                .and_then(TermNode::items)
-                .and_then(|mut rows| rows.next())
-                .expect("a weights row");
-            let weight_term = row
-                .get("members")
-                .and_then(TermNode::items)
-                .and_then(|rows| rows.last())
-                .and_then(|binding| binding.get("value"))
-                .expect("the weight");
-            let mut budget = ample();
-            super::weight(&mut budget, (weight_term, super::node_path(0)), false)
-                .unwrap_or_else(|_| panic!("a valid weight"));
-            budget.visits()
-        };
-        // Exact arithmetic is held to the value limits, not visits.
-        let w = weight_work("1");
-        assert_eq!(w, 0);
-        let workload_rows = |rows: usize| {
-            let mut body = workload("1");
-            let row = body["members"][2]["value"]["members"][0].clone();
-            body["members"][2]["value"]["members"] = json!(vec![row; rows]);
-            body
-        };
-        // The node is one visit; each row is one visit and its weight.
-        assert_eq!(work("workload", workload_rows(0)), 1);
-        assert_eq!(work("workload", workload_rows(1)), 1 + (1 + w));
-        assert_eq!(work("workload", workload_rows(3)), 1 + 3 * (1 + w));
-        assert_eq!(work("reward", reward()), 1);
-        let support = |rows: Vec<&str>| {
-            random_parameter(
-                rows.into_iter()
-                    .map(|value| support_row(value, "1"))
-                    .collect(),
-            )
-        };
-        assert_eq!(
-            work("random_parameter", support(vec!["1", "2", "3"]))
-                - work("random_parameter", support(vec!["1", "2"])),
-            1 + w
-        );
-        let discrete = |rows: Vec<&str>| {
-            delay(
-                "discrete",
-                aggregate(
-                    rows.into_iter()
-                        .map(|delay| discrete_row(delay, "1"))
-                        .collect(),
-                ),
-            )
-        };
-        assert_eq!(
-            work("delay_distribution", discrete(vec!["1", "2", "3"]))
-                - work("delay_distribution", discrete(vec!["1", "2"])),
-            1 + w
-        );
-        // A budget that holds the node visit but not the first row's refuses
-        // at that row, with no partial view.
-        let mut budget = limited(1);
-        let failure = run(&mut budget, "workload", workload_rows(2)).expect_err("short");
-        assert!(
-            matches!(failure, ValidationFailure::Incomplete(_)),
-            "{failure:?}"
-        );
-        assert_eq!(budget.visits(), 1);
-        assert!(budget.visit_denial().is_some());
-        let mut none = limited(0);
-        run(&mut none, "reward", reward()).expect_err("no allowance for the node");
-        assert_eq!(none.visits(), 0);
-        // A budget one unit short of the total is denied at the last charge.
-        for (form, body) in [
-            ("workload", workload_rows(2)),
-            ("random_parameter", support(vec!["1", "2"])),
-            ("delay_distribution", discrete(vec!["1", "2"])),
-        ] {
-            let total = work(form, body.clone());
-            let mut short = limited(total - 1);
-            let failure = run(&mut short, form, body).expect_err("one unit short");
-            assert!(
-                matches!(failure, ValidationFailure::Incomplete(_)),
-                "{form}: {failure:?}"
-            );
-            assert!(short.visits() < total, "{form}");
-            assert!(short.visit_denial().is_some(), "{form}");
-        }
     }
 }

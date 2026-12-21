@@ -4,16 +4,14 @@
 //! bisection. Every strict-read allocation is charged to its caller. The
 //! separate document-deserializer helper serves explicit validation and V1.
 
-use super::document_de::DecodeContext;
-use super::native_join_budget::NativeJoinBudget;
 use super::operation_catalog::{CatalogReadError, OperationCatalogEntry};
 use super::{CheckedArtifactRef, LawRole, OperationModeKind};
-use filament_canonical::Node;
+use filament_canonical::{Node, ReadError, Reservation, ReservationDenied};
+use filament_exact::{Bounds, Cancel, Stop, StorageBudget, StorageLease, ValueLimits};
 use serde::de::{Deserializer, MapAccess, Visitor};
 use serde::Deserialize;
 use std::borrow::Borrow;
 use std::marker::PhantomData;
-use std::sync::Arc;
 
 /// A table of `(key, value)` rows sorted by key.
 type Table<K, V> = Vec<(K, V)>;
@@ -149,45 +147,29 @@ impl OperationCatalog {
 /// `law_roles` entry that is not exactly `{authority, identity}`, return an
 /// error naming the entry; nothing here panics on supplied bytes.
 pub(super) fn read_catalog(bytes: &str) -> Result<OperationCatalog, CatalogReadError> {
-    let document =
-        filament_canonical::read(bytes.as_bytes(), u64::MAX).map_err(|error| CatalogReadError {
-            path: ".".to_owned(),
-            message: error.to_string(),
-        })?;
-    let document = Arc::new(document);
-    let mut budget = NativeJoinBudget::unlimited();
-    let context = DecodeContext::new(&document, &mut budget);
-    let wire: OperationCatalogWire =
-        serde_path_to_error::deserialize(context.root()).map_err(|error| {
-            // A closed vocabulary's decode error does not echo the word (the
-            // package reader classifies by message), so the catalog read names
-            // the offending word from the bytes it was given.
-            let mut at = Some(document.root());
-            for segment in error.path() {
-                at = at.and_then(|current| match (segment, current.node()) {
-                    (serde_path_to_error::Segment::Seq { index }, Node::Array(mut items)) => {
-                        items.nth(*index)
-                    }
-                    (serde_path_to_error::Segment::Map { key }, Node::Object(mut members)) => {
-                        members
-                            .find(|(name, _)| *name == key.as_str())
-                            .map(|(_, member)| member)
-                    }
-                    _ => None,
-                });
-            }
-            let word = at
-                .and_then(|node| match node.node() {
-                    Node::String(text) => Some(format!(" (word `{text}`)")),
-                    _ => None,
-                })
-                .unwrap_or_default();
-            CatalogReadError {
-                path: error.path().to_string(),
-                message: format!("{}{word}", error.inner()),
-            }
-        })?;
-    Ok(index_catalog(wire))
+    let limit = u64::MAX;
+    let bounds = Bounds::new(
+        ValueLimits {
+            integer_bits: limit,
+            decimal_digits: limit,
+            scale_expansion: limit,
+            text_input_bytes: limit,
+            text_scalars: limit,
+            normalized_scalars: limit,
+            unit_edges: limit,
+            value_occurrences: limit,
+        },
+        Cancel::new(),
+    );
+    let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    match read_catalog_bounded(bytes, &bounds, &storage) {
+        Ok(catalog) => Ok((*catalog).clone()),
+        Err(CatalogBoundedStop::Unavailable { error, .. }) => Err(error),
+        Err(CatalogBoundedStop::Stopped(stop)) => Err(CatalogReadError::new(
+            ".",
+            format!("catalog read stopped: {stop:?}"),
+        )),
+    }
 }
 
 fn index_catalog(wire: OperationCatalogWire) -> OperationCatalog {
@@ -205,10 +187,80 @@ fn index_catalog(wire: OperationCatalogWire) -> OperationCatalog {
     }
 }
 
-/// Catalog admission stopped by its bytes or by the caller's budget.
-pub(super) enum CatalogStop {
-    Unavailable(CatalogReadError),
-    Budget(super::ValidationFailure),
+pub(super) enum CatalogBoundedStop {
+    Unavailable {
+        error: CatalogReadError,
+        _storage: StorageLease,
+    },
+    Stopped(Stop),
+}
+
+fn catalog_refusal(
+    path: String,
+    message: String,
+    storage: &StorageBudget,
+    mut retained: Option<StorageLease>,
+) -> CatalogBoundedStop {
+    let diagnostic = match storage.reserve(path.len().saturating_add(message.len()) as u64) {
+        Ok(diagnostic) => diagnostic,
+        Err(stop) => return CatalogBoundedStop::Stopped(stop),
+    };
+    if let Some(retained) = &mut retained {
+        retained
+            .merge(diagnostic)
+            .expect("catalog uses one storage owner");
+    } else {
+        retained = Some(diagnostic);
+    }
+    CatalogBoundedStop::Unavailable {
+        error: CatalogReadError { path, message },
+        _storage: retained.expect("catalog diagnostic reserves a lease"),
+    }
+}
+
+struct CatalogReservation<'a> {
+    bounds: &'a Bounds,
+    storage: &'a StorageBudget,
+    lease: Option<StorageLease>,
+    stop: Option<Stop>,
+}
+
+impl Reservation for CatalogReservation<'_> {
+    fn reserve(&mut self, bytes: usize) -> Result<(), ReservationDenied> {
+        if let Err(stop) = self.bounds.poll() {
+            self.stop = Some(stop);
+            return Err(ReservationDenied);
+        }
+        match self.storage.reserve(bytes as u64) {
+            Ok(incoming) => {
+                if let Some(lease) = &mut self.lease {
+                    lease
+                        .merge(incoming)
+                        .expect("catalog uses one storage owner");
+                } else {
+                    self.lease = Some(incoming);
+                }
+                Ok(())
+            }
+            Err(stop) => {
+                self.stop = Some(stop);
+                Err(ReservationDenied)
+            }
+        }
+    }
+
+    fn request(
+        &mut self,
+        request: filament_canonical::ReservationRequest,
+    ) -> Result<(), ReservationDenied> {
+        match request {
+            filament_canonical::ReservationRequest::Capacity { bytes } => self.reserve(bytes),
+            _ => self.bounds.poll().map_err(|stop| {
+                self.stop = Some(stop);
+                ReservationDenied
+            }),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -259,7 +311,7 @@ impl std::fmt::Display for CatalogPath<'_> {
 }
 
 enum CatalogDecodeError<'d> {
-    Denied,
+    Stopped(filament_exact::Stop),
     Shape {
         message: &'static str,
         word: Option<&'d str>,
@@ -285,7 +337,9 @@ type CatalogResultOf<'d, T> = Result<T, CatalogDecodeError<'d>>;
 /// The typed catalog decode borrows the canonical document and owns only the
 /// fields it charges to the caller before requesting each allocation.
 struct CatalogDecoder<'b, 'd> {
-    budget: &'b mut NativeJoinBudget,
+    bounds: &'b filament_exact::Bounds,
+    storage: &'b filament_exact::StorageBudget,
+    retained: Option<filament_exact::StorageLease>,
     path: CatalogPath<'d>,
 }
 
@@ -303,11 +357,19 @@ impl<'d> CatalogDecoder<'_, 'd> {
         }
     }
     fn reserve(&mut self, bytes: usize) -> CatalogResultOf<'d, ()> {
-        if self.budget.reserve_read(bytes as u128) {
-            Ok(())
+        self.bounds.poll().map_err(CatalogDecodeError::Stopped)?;
+        let incoming = self
+            .storage
+            .reserve(bytes as u64)
+            .map_err(CatalogDecodeError::Stopped)?;
+        if let Some(retained) = &mut self.retained {
+            retained
+                .merge(incoming)
+                .expect("catalog uses one storage owner");
         } else {
-            Err(CatalogDecodeError::Denied)
+            self.retained = Some(incoming);
         }
+        Ok(())
     }
     fn members(
         &self,
@@ -642,106 +704,125 @@ impl<'d> CatalogValue<'d> for OperationCatalogWire {
 
 /// Parses a fresh catalog and retains it under the caller's read-storage
 /// account. The catalog has no process-global allocation or hidden budget.
-pub(super) fn read_catalog_budgeted(
+pub(super) fn read_catalog_bounded(
     bytes: &str,
-    budget: &mut NativeJoinBudget,
-) -> Result<super::operation_catalog::CatalogRef, CatalogStop> {
-    use super::budgeted_read::{self, ReadStorageReservation};
-    use super::native_join_budget::{NativeJoinLocus, NativeJoinLocusSource, PackageReadStage};
-    use super::read_charge;
-    let locus = NativeJoinLocus {
-        source: NativeJoinLocusSource::PackageRead(PackageReadStage::Envelope, 0),
-        form: "operation_catalog",
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<super::operation_catalog::CatalogRef, CatalogBoundedStop> {
+    bounds.poll().map_err(CatalogBoundedStop::Stopped)?;
+    let mut reservation = CatalogReservation {
+        bounds,
+        storage,
+        lease: None,
+        stop: None,
     };
-    budget.set_active_locus(Some(locus));
-    let before = budget.read_allocation_mark();
     let document = match filament_canonical::read_with_reservation(
         bytes.as_bytes(),
         u64::MAX,
-        &mut ReadStorageReservation(budget),
+        &mut reservation,
     ) {
         Ok(document) => document,
-        Err(filament_canonical::ReadError::ReservationDenied { .. }) => {
-            return Err(CatalogStop::Budget(budgeted_read::denial(budget)));
+        Err(ReadError::ReservationDenied { .. }) => {
+            return Err(CatalogBoundedStop::Stopped(
+                reservation.stop.take().unwrap_or(Stop::Physical(
+                    filament_exact::PhysicalStop::Allocation {
+                        requested_bytes: bytes.len(),
+                    },
+                )),
+            ));
         }
-        Err(filament_canonical::ReadError::Allocation { requested }) => {
-            return Err(CatalogStop::Budget(read_charge::allocation_failed(
-                requested,
+        Err(ReadError::Allocation { requested }) => {
+            return Err(CatalogBoundedStop::Stopped(Stop::Physical(
+                filament_exact::PhysicalStop::Allocation {
+                    requested_bytes: requested,
+                },
             )));
         }
-        Err(error) => return Err(catalog_error(budget, &error)),
-    };
-    let document_bytes = filament_exact::length_amount(document.retained_bytes());
-    budget.release_read_scratch(before.saturating_add(document_bytes));
-    let (decoded, path) = {
-        let mut reader = CatalogDecoder {
-            budget,
-            path: CatalogPath::root(),
-        };
-        let decoded = OperationCatalogWire::read(document.root(), &mut reader);
-        (decoded, reader.path)
-    };
-    let wire = match decoded {
-        Ok(wire) => wire,
-        Err(CatalogDecodeError::Denied) => {
-            return Err(CatalogStop::Budget(budgeted_read::denial(budget)));
-        }
-        Err(CatalogDecodeError::Shape { message, word }) => {
-            return Err(catalog_error_at(
-                budget,
-                &path,
-                &CatalogMessage { message, word },
+        Err(error) => {
+            return Err(catalog_refusal(
+                ".".to_owned(),
+                error.to_string(),
+                storage,
+                reservation.lease.take(),
             ));
         }
     };
-    if !budget.reserve_read(read_charge::arc_block_bytes::<OperationCatalog>() as u128) {
-        return Err(CatalogStop::Budget(budgeted_read::denial(budget)));
-    }
-    let catalog = super::operation_catalog::CatalogRef(Arc::new(index_catalog(wire)));
-    drop(document);
-    budget.release_read_allocation(document_bytes);
-    budget.set_active_locus(None);
-    Ok(catalog)
-}
-
-fn catalog_error(budget: &mut NativeJoinBudget, error: &impl std::fmt::Display) -> CatalogStop {
-    catalog_error_at(budget, &".", error)
-}
-
-fn catalog_error_at(
-    budget: &mut NativeJoinBudget,
-    path: &impl std::fmt::Display,
-    error: &impl std::fmt::Display,
-) -> CatalogStop {
-    use std::fmt::Write;
-    struct Count(usize);
-    impl std::fmt::Write for Count {
-        fn write_str(&mut self, text: &str) -> std::fmt::Result {
-            self.0 = self.0.saturating_add(text.len());
-            Ok(())
+    let document_storage = reservation.lease.take();
+    let mut decoder = CatalogDecoder {
+        bounds,
+        storage,
+        retained: Some(storage.reserve(0).map_err(CatalogBoundedStop::Stopped)?),
+        path: CatalogPath::root(),
+    };
+    let decoded = OperationCatalogWire::read(document.root(), &mut decoder);
+    let path = decoder.path;
+    let wire = match decoded {
+        Ok(wire) => wire,
+        Err(CatalogDecodeError::Stopped(stop)) => {
+            return Err(CatalogBoundedStop::Stopped(stop));
         }
-    }
-    let mut message_size = Count(0);
-    let mut path_size = Count(0);
-    let _ = write!(message_size, "{error}");
-    let _ = write!(path_size, "{path}");
-    if !budget.reserve_read(message_size.0.saturating_add(path_size.0) as u128) {
-        return CatalogStop::Budget(super::budgeted_read::denial(budget));
-    }
-    let mut message = String::with_capacity(message_size.0);
-    let mut location = String::with_capacity(path_size.0);
-    let _ = write!(message, "{error}");
-    let _ = write!(location, "{path}");
-    CatalogStop::Unavailable(CatalogReadError {
-        path: location,
-        message,
-    })
+        Err(CatalogDecodeError::Shape { message, word }) => {
+            return Err(catalog_refusal(
+                path.to_string(),
+                CatalogMessage { message, word }.to_string(),
+                storage,
+                decoder.retained.take(),
+            ));
+        }
+    };
+    decoder
+        .reserve(
+            super::read_charge::arc_block_bytes::<super::operation_catalog::CatalogAllocation>()
+                as usize,
+        )
+        .map_err(|error| match error {
+            CatalogDecodeError::Stopped(stop) => CatalogBoundedStop::Stopped(stop),
+            _ => unreachable!("direct catalog reserve has no denial or shape error"),
+        })?;
+    let catalog_storage = decoder.retained.take();
+    let catalog = super::operation_catalog::CatalogRef::new(index_catalog(wire), catalog_storage);
+    drop((document, document_storage));
+    Ok(catalog)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use filament_exact::{CancelCause, PhysicalStop, StorageClass};
     use ix_trace_rs::trace;
+
+    #[trace("TC-472", "FR-038-AC-515")]
+    #[test]
+    fn bounded_catalog_keeps_unavailable_distinct_from_stop() {
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+        let Ok(catalog) = read_catalog_bounded(
+            super::super::operation_catalog::CATALOG_BYTES,
+            &bounds,
+            &storage,
+        ) else {
+            panic!("the published catalog reads under ample storage");
+        };
+        assert!(storage.live() > 0, "the retained catalog owns its storage");
+        drop(catalog);
+        assert_eq!(storage.live(), 0, "dropping the catalog releases storage");
+
+        assert!(matches!(
+            read_catalog_bounded("{}", &bounds, &storage),
+            Err(CatalogBoundedStop::Unavailable { .. })
+        ));
+
+        let stopped_bounds = crate::checked_package::v2::test_unbounded_bounds();
+        stopped_bounds.cancel().cancel(CancelCause::Requested);
+        assert!(matches!(
+            read_catalog_bounded(
+                super::super::operation_catalog::CATALOG_BYTES,
+                &stopped_bounds,
+                &storage,
+            ),
+            Err(CatalogBoundedStop::Stopped(Stop::Cancelled { .. }))
+        ));
+    }
 
     #[trace("TC-1862", "FR-772-AC-2")]
     #[test]
@@ -827,69 +908,62 @@ mod tests {
 
     /// Every catalog read owns its tables and reserves live storage, including
     /// the retained shared catalog, before making its requests: the catalog
-    /// holds live storage until its owner drops, a bound below the need stops
-    /// with the typed storage stop, and a denied request allocates nothing.
+    /// holds live storage until its owner drops, and a bound below the need
+    /// stops with the typed storage stop.
     #[trace("TC-472", "FR-038-AC-511", "FR-038-AC-515")]
     #[test]
     fn owned_catalog_holds_live_storage_and_stops_below_its_need() {
-        use crate::checked_package::common::storage_probe::{
-            is_storage_failure, smallest_unstopped,
-        };
+        use crate::checked_package::common::storage_probe::smallest_unstopped;
         fn measure(
             limit: u64,
         ) -> (
-            Result<super::super::operation_catalog::CatalogRef, CatalogStop>,
-            u64,
-            NativeJoinBudget,
+            Result<super::super::operation_catalog::CatalogRef, CatalogBoundedStop>,
+            StorageBudget,
         ) {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut result = None;
-            let allocations = allocation_counter::measure(|| {
-                result = Some(super::super::operation_catalog::read_catalog_budgeted(
-                    &mut budget,
-                ));
-            });
-            (
-                result.expect("catalog was read"),
-                allocations.bytes_total,
-                budget,
-            )
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(StorageClass::Workspace, limit);
+            let result = read_catalog_bounded(
+                super::super::operation_catalog::CATALOG_BYTES,
+                &bounds,
+                &storage,
+            );
+            (result, storage)
         }
         let stopped = |limit| {
-            matches!(measure(limit).0, Err(CatalogStop::Budget(ref failure))
-                if is_storage_failure(failure))
+            matches!(
+                measure(limit).0,
+                Err(CatalogBoundedStop::Stopped(Stop::Physical(
+                    PhysicalStop::WorkspaceLimit { .. }
+                )))
+            )
         };
-        let (result, _, unlimited) = measure(u64::MAX);
+        let (result, unlimited) = measure(u64::MAX);
         assert!(result.is_ok(), "the published catalog is valid");
         assert!(
-            unlimited.storage().live() > 0,
+            unlimited.live() > 0,
             "the retained catalog holds live storage"
         );
-        let storage = unlimited.storage().clone();
         drop(result);
-        drop(unlimited);
-        assert_eq!(storage.live(), 0, "the catalog's storage is released");
+        assert_eq!(unlimited.live(), 0, "the catalog's storage is released");
         let needed = smallest_unstopped(stopped);
         assert!(needed > 0);
-        let (result, _, _) = measure(needed);
+        let (result, _) = measure(needed);
         assert!(result.is_ok(), "the smallest sufficient bound admits");
-        let (result, _, short) = measure(needed - 1);
+        let (result, short) = measure(needed - 1);
         assert!(
-            matches!(&result, Err(CatalogStop::Budget(failure)) if is_storage_failure(failure)),
+            matches!(
+                &result,
+                Err(CatalogBoundedStop::Stopped(Stop::Physical(
+                    PhysicalStop::WorkspaceLimit { .. }
+                )))
+            ),
             "one below the catalog's need stops with the storage bound"
         );
-        assert_eq!(
-            short.denial_locus().map(|locus| locus.form),
-            Some("operation_catalog")
-        );
-        let storage = short.storage().clone();
         drop(result);
-        drop(short);
-        assert_eq!(storage.live(), 0);
-        let (result, allocated, zero) = measure(0);
-        assert!(matches!(&result, Err(CatalogStop::Budget(_))));
-        assert_eq!(allocated, 0, "a denied catalog request allocates nothing");
-        assert_eq!(zero.storage().live(), 0);
+        assert_eq!(short.live(), 0);
+        let (result, zero) = measure(0);
+        assert!(matches!(&result, Err(CatalogBoundedStop::Stopped(_))));
+        assert_eq!(zero.live(), 0);
         // Every bound below the need stops.
         for limit in (0..needed).step_by(usize::try_from(needed / 64 + 1).unwrap_or(1)) {
             assert!(stopped(limit), "catalog bound {limit}");
@@ -980,48 +1054,52 @@ mod tests {
             ));
         }
         for (bytes, expected_path) in cases {
-            use crate::checked_package::common::storage_probe::{
-                is_storage_failure, smallest_unstopped,
-            };
+            use crate::checked_package::common::storage_probe::smallest_unstopped;
             let measure = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-                let outcome = read_catalog_budgeted(&bytes, &mut budget);
-                (outcome, budget)
+                let bounds = crate::checked_package::v2::test_unbounded_bounds();
+                let storage = StorageBudget::new(StorageClass::Workspace, limit);
+                let outcome = read_catalog_bounded(&bytes, &bounds, &storage);
+                (outcome, storage)
             };
             let (outcome, unlimited) = measure(u64::MAX);
-            let Err(CatalogStop::Unavailable(error)) = outcome else {
+            let Err(CatalogBoundedStop::Unavailable { error, .. }) = &outcome else {
                 panic!("the corrupted catalog is unavailable");
             };
             assert_eq!(error.path(), expected_path.as_str());
             assert!(
-                unlimited.storage().live() > 0,
+                unlimited.live() > 0,
                 "earlier requests and the diagnostic hold live storage"
             );
-            let storage = unlimited.storage().clone();
-            drop(unlimited);
-            assert_eq!(storage.live(), 0);
+            drop(outcome);
+            assert_eq!(unlimited.live(), 0);
             let needed = smallest_unstopped(|limit| {
-                matches!(measure(limit).0, Err(CatalogStop::Budget(ref failure))
-                    if is_storage_failure(failure))
+                matches!(
+                    measure(limit).0,
+                    Err(CatalogBoundedStop::Stopped(Stop::Physical(
+                        PhysicalStop::WorkspaceLimit { .. }
+                    )))
+                )
             });
             assert!(needed > 0, "the diagnostic reserves storage");
-            let (outcome, _) = measure(needed);
+            let (outcome, exact) = measure(needed);
             assert!(
-                matches!(outcome, Err(CatalogStop::Unavailable(_))),
+                matches!(outcome, Err(CatalogBoundedStop::Unavailable { .. })),
                 "the smallest sufficient bound returns the catalog error"
             );
+            drop(outcome);
+            assert_eq!(exact.live(), 0);
             let (outcome, short) = measure(needed - 1);
             assert!(
-                matches!(&outcome, Err(CatalogStop::Budget(failure)) if is_storage_failure(failure)),
+                matches!(
+                    &outcome,
+                    Err(CatalogBoundedStop::Stopped(Stop::Physical(
+                        PhysicalStop::WorkspaceLimit { .. }
+                    )))
+                ),
                 "one byte below returns the storage stop"
             );
-            assert_eq!(
-                short.denial_locus().map(|locus| locus.form),
-                Some("operation_catalog")
-            );
-            let storage = short.storage().clone();
-            drop(short);
-            assert_eq!(storage.live(), 0);
+            drop(outcome);
+            assert_eq!(short.live(), 0);
         }
     }
 
@@ -1032,8 +1110,9 @@ mod tests {
     fn owned_catalog_preserves_the_published_typed_catalog() {
         let bytes = super::super::operation_catalog::CATALOG_BYTES;
         let legacy = read_catalog(bytes).expect("existing catalog reads");
-        let mut budget = NativeJoinBudget::unlimited();
-        let Ok(owned) = read_catalog_budgeted(bytes, &mut budget) else {
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+        let Ok(owned) = read_catalog_bounded(bytes, &bounds, &storage) else {
             panic!("owned catalog reads");
         };
         assert_eq!(

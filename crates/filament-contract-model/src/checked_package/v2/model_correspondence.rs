@@ -331,54 +331,93 @@ fn charge_work(
 
 #[cfg(test)]
 mod tests {
-    use super::super::native_join_budget::{NativeJoinBudget, NativeJoinLocus, PackageReadStage};
+    use super::super::native_join_budget::PackageReadStage;
     use super::super::read_charge::Denied;
     use super::super::{CheckedJson, TermNode};
     use super::*;
     use crate::checked_package::shared::JsonPointer;
-    use filament_exact::{PhysicalStop, Stop};
+    use filament_exact::{Bounds, PhysicalStop, Stop, StorageBudget, StorageClass, StorageLease};
     use ix_trace_rs::trace;
     use serde_json::json;
-    use std::sync::Arc;
 
     struct Requests {
-        budget: NativeJoinBudget,
-        blocks: [Option<(u128, NativeJoinLocus)>; 256],
+        bounds: Bounds,
+        storage: StorageBudget,
+        leases: Vec<(u64, StorageLease)>,
+        stop: Option<Stop>,
+        blocks: [Option<u128>; 256],
         count: usize,
     }
 
     impl ReadStorage for Requests {
-        fn reserve(&mut self, bytes: u128, site: Site) -> Result<(), Denied> {
+        fn known_name(&self, _text: &str) -> Option<std::sync::Arc<str>> {
+            None
+        }
+
+        fn reserve(&mut self, bytes: u128, _site: Site) -> Result<(), Denied> {
             if bytes != 0 {
                 let slot = self
                     .blocks
                     .get_mut(self.count)
                     .expect("fixture request capacity");
-                *slot = Some((bytes, site.locus()));
+                *slot = Some(bytes);
                 self.count += 1;
             }
-            self.budget.reserve(bytes, site)
+            let Ok(bytes) = u64::try_from(bytes) else {
+                self.stop = Some(Stop::Physical(PhysicalStop::Allocation {
+                    requested_bytes: usize::MAX,
+                }));
+                return Err(Denied);
+            };
+            match self.storage.reserve(bytes) {
+                Ok(lease) => {
+                    self.leases.push((bytes, lease));
+                    Ok(())
+                }
+                Err(stop) => {
+                    self.stop = Some(stop);
+                    Err(Denied)
+                }
+            }
         }
 
         fn release(&mut self, bytes: u64) {
-            self.budget.release_read_allocation(bytes);
+            if let Some(position) = self
+                .leases
+                .iter()
+                .rposition(|(reserved, _)| *reserved == bytes)
+            {
+                drop(self.leases.remove(position));
+            }
+        }
+
+        fn node_id_work(&mut self, _units: u128) -> Result<(), Denied> {
+            self.bounds.poll().map_err(|stop| {
+                self.stop = Some(stop);
+                Denied
+            })
+        }
+
+        fn node_id_text(&mut self, text: &str) -> Result<(), Denied> {
+            super::super::native_join_storage::check_text_bytes(&self.bounds, text.len()).map_err(
+                |stop| {
+                    self.stop = Some(stop);
+                    Denied
+                },
+            )
         }
 
         fn charge_work(
             &mut self,
-            work: u64,
-            site: Site,
-            at: &mut dyn FnMut() -> JsonPointer,
+            _work: u64,
+            _site: Site,
+            _at: &mut dyn FnMut() -> JsonPointer,
         ) -> Result<(), ValidationFailure> {
-            self.budget.charge_work(work, site, at)
+            self.bounds.poll().map_err(ValidationFailure::Stopped)
         }
 
         fn denial(&self) -> ValidationFailure {
-            self.budget.denial()
-        }
-
-        fn known_name(&self, text: &str) -> Option<Arc<str>> {
-            self.budget.known_name(text)
+            ValidationFailure::Stopped(self.stop.clone().expect("a stop is recorded on denial"))
         }
     }
 
@@ -400,7 +439,10 @@ mod tests {
 
     fn run(body: &CheckedJson, limit: u64) -> (Result<u64, ValidationFailure>, u64, Requests) {
         let mut requests = Requests {
-            budget: NativeJoinBudget::new(1_048_576, limit),
+            bounds: crate::checked_package::v2::test_unbounded_bounds(),
+            storage: StorageBudget::new(StorageClass::Workspace, limit),
+            leases: Vec::new(),
+            stop: None,
             blocks: [None; 256],
             count: 0,
         };
@@ -428,12 +470,7 @@ mod tests {
         let (result, _, requests) = run(&body, 1_048_576);
         result.unwrap();
         assert!(requests.count > 0, "the scan requests storage");
-        let storage = requests.budget.storage().clone();
-        let loci: Vec<NativeJoinLocus> = requests.blocks[..requests.count]
-            .iter()
-            .flatten()
-            .map(|(_, locus)| *locus)
-            .collect();
+        let storage = requests.storage.clone();
         drop(requests);
         assert_eq!(storage.live(), 0);
         let needed = (0..)
@@ -451,9 +488,8 @@ mod tests {
                 ),
                 "a bound of {bound} below the need is the live storage stop"
             );
-            let locus = denied.budget.denial_locus().expect("the denial is located");
-            assert!(loci.contains(&locus), "denied at {locus:?}");
-            let storage = denied.budget.storage().clone();
+            assert!(denied.stop.is_some(), "the storage stop is retained");
+            let storage = denied.storage.clone();
             drop(denied);
             assert_eq!(storage.live(), 0);
         }
@@ -474,8 +510,7 @@ mod tests {
         let Stop::Physical(PhysicalStop::Allocation { requested_bytes }) = stop.clone() else {
             panic!("the stop is the allocation failure, not a storage denial: {stop:?}");
         };
-        let (bytes, _) =
-            requests.blocks[requests.count - 1].expect("the failed block was reserved");
+        let bytes = requests.blocks[requests.count - 1].expect("the failed block was reserved");
         assert_eq!(bytes, requested_bytes as u128);
         assert_eq!(
             super::super::contract_package::ContractRootViewError::from(
@@ -520,7 +555,14 @@ mod tests {
         }))
         .unwrap();
         let expected = filament_canonical::to_vec(&id, Limits::new(1_048_576)).unwrap();
-        let mut budget = NativeJoinBudget::new(1_048_576, 1_048_576);
+        let mut budget = Requests {
+            bounds: crate::checked_package::v2::test_unbounded_bounds(),
+            storage: StorageBudget::new(StorageClass::Workspace, 1_048_576),
+            leases: Vec::new(),
+            stop: None,
+            blocks: [None; 256],
+            count: 0,
+        };
         let encoded = encode_node_ref(
             &id,
             &mut budget,

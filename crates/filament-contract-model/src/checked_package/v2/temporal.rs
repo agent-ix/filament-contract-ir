@@ -97,10 +97,10 @@ pub(in crate::checked_package) fn references_refused_node(
     while let Some(term) = pending.pop() {
         if let Some(TermView::Reference { target }) = term.view() {
             // The target ID's storage is reserved before it is allocated.
-            let (budget, site) = cx.budget_and_site();
+            let site = super::read_charge::Site::new(super::PackageReadStage::Graph, 0, "details");
             let id = target
-                .node_id(budget, site)
-                .map_err(|_| super::budgeted_read::denial(budget))?;
+                .node_id(cx, site)
+                .map_err(|_| super::budgeted_read::denial(cx))?;
             if id.valid().is_some_and(|id| refused_target(&id)) {
                 return Ok(true);
             }
@@ -409,13 +409,14 @@ pub(super) fn timed_null_upper_is_closed_node(operation: TermNode<'_>) -> bool {
 pub(super) fn validate_timed_bounds_reduced(
     nodes: &[CheckedSemanticNodeV2],
     index: &GraphIndex<'_>,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     for &position in index.values() {
         let Some(node) = nodes.get(position) else {
             continue;
         };
-        let Some((body, _row)) = cx.body(position) else {
+        let Some((body, _row)) = body_table.body(position) else {
             continue;
         };
         let Some(super::TermView::Application { operation, .. }) = body.view() else {
@@ -3422,6 +3423,13 @@ mod tests {
     use ix_trace_rs::trace;
     use serde_json::json;
 
+    fn unbounded_context() -> ReadContext<'static> {
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        ReadContext::bounded(&bounds, &storage)
+    }
+
     /// FR-322-AC-17: the history member is a closed identity with a local
     /// declaration node and an identifier field name.
     #[trace("FR-322-AC-17")]
@@ -3476,7 +3484,9 @@ mod tests {
             Step::Index(7),
             Step::Key("body"),
         ];
-        let mut budget = super::super::NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut visited = 0;
         let result = validate_term(
             TermNode::of(&body),
@@ -3488,7 +3498,7 @@ mod tests {
                 Ok(())
             },
             super::super::read_charge::ids(
-                &mut budget,
+                &mut super::super::ReadContext::bounded(&bounds, &storage),
                 super::super::PackageReadStage::Graph,
                 7,
                 "temporal",
@@ -3536,19 +3546,23 @@ mod tests {
                 body,
             ),
         ] {
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let run = |limit| {
-                let mut budget = super::super::NativeJoinBudget::new(u64::MAX, limit);
+                let storage = filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    limit,
+                );
                 let result = temporal_fault(
-                    &mut ReadContext::over(&mut budget),
+                    &mut ReadContext::bounded(&bounds, &storage),
                     7,
                     code,
                     cause,
                     at,
                     &node,
                 );
-                (result, budget)
+                (result, storage)
             };
-            let (result, budget) = run(u64::MAX);
+            let (result, storage) = run(u64::MAX);
             let ValidationFailure::Refused(refusal) = &result else {
                 panic!("profile fault")
             };
@@ -3556,23 +3570,15 @@ mod tests {
             assert_eq!(refusal.cause, Some(cause));
             assert_eq!(refusal.loci[0].path.as_ref().unwrap(), &at.build());
             // The refusal holds its diagnostic's live storage until dropped.
-            assert!(budget.storage().live() > 0);
-            drop(budget);
+            assert!(storage.live() > 0);
             let needed = smallest_unstopped(|limit| is_storage_failure(&run(limit).0));
             assert!(needed > 0);
             assert_eq!(run(needed).0, result);
-            let (short, budget) = run(needed - 1);
+            drop(result);
+            assert_eq!(storage.live(), 0);
+            let (short, storage) = run(needed - 1);
             assert!(is_storage_failure(&short), "{short:?}");
-            let locus = budget.denial_locus().unwrap();
-            assert_eq!(locus.form, "diagnostic");
-            assert_eq!(
-                locus.source,
-                super::super::NativeJoinLocusSource::PackageRead(
-                    super::super::PackageReadStage::Graph,
-                    7
-                )
-            );
-            assert_eq!(budget.storage().live(), 0);
+            assert_eq!(storage.live(), 0);
         }
     }
 
@@ -3589,7 +3595,7 @@ mod tests {
             references_refused_node(
                 TermNode::of(&json),
                 |node| node == &target,
-                &mut ReadContext::new(u64::MAX),
+                &mut unbounded_context(),
             )
             .ok()
         };
@@ -3623,14 +3629,14 @@ mod tests {
             {"term": "reference", "target": id('b')},
         ]});
         let json = CheckedJson::from_serializable(&value).expect("document");
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit: u64| {
-            let mut budget = crate::NativeJoinBudget::new(u64::MAX, limit);
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let walked = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 references_refused_node(TermNode::of(&json), |_| false, &mut cx)
             };
-            let storage = budget.storage().clone();
-            drop(budget);
             (walked, storage.live())
         };
         let (walked, live_after) = run(u64::MAX);
@@ -3796,7 +3802,7 @@ mod tests {
                 bindings: None,
                 claim_names: None,
             },
-            &mut ReadContext::new(1_000),
+            &mut unbounded_context(),
         )
     }
 
@@ -3834,11 +3840,16 @@ mod tests {
             owners: &owners,
             structural_keys: &[],
         };
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit| {
-            let mut budget = crate::NativeJoinBudget::new(u64::MAX, limit);
-            let result = placement_defect(0, &graph, &terms, &mut ReadContext::over(&mut budget));
-            let storage = budget.storage().clone();
-            drop(budget);
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
+            let result = placement_defect(
+                0,
+                &graph,
+                &terms,
+                &mut ReadContext::bounded(&bounds, &storage),
+            );
             (result, storage.live())
         };
         let (result, live_after) = run(u64::MAX);
@@ -3922,18 +3933,26 @@ mod tests {
                 owners: &owners,
                 structural_keys: &[],
             };
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let run = |limit| {
-                let mut budget = super::super::NativeJoinBudget::new(u64::MAX, limit);
-                let result =
-                    placement_defect(0, &graph, &terms, &mut ReadContext::over(&mut budget));
-                (result, budget)
+                let storage = filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    limit,
+                );
+                let result = placement_defect(
+                    0,
+                    &graph,
+                    &terms,
+                    &mut ReadContext::bounded(&bounds, &storage),
+                );
+                (result, storage)
             };
             let stopped =
                 |result: &Result<Option<ValidationFailure>, ValidationFailure>| match result {
                     Err(failure) | Ok(Some(failure)) => is_storage_failure(failure),
                     Ok(None) => false,
                 };
-            let (result, budget) = run(u64::MAX);
+            let (result, storage) = run(u64::MAX);
             let Ok(Some(ValidationFailure::Refused(refusal))) = &result else {
                 panic!("route {route} must refuse operator placement")
             };
@@ -3949,13 +3968,9 @@ mod tests {
                 "/semantic_graph/nodes/0"
             );
             assert!(
-                budget.storage().live() > 0,
+                storage.live() > 0,
                 "route {route} holds its diagnostic's live storage"
             );
-            assert_eq!(budget.visits(), 0, "placement adds no logical work");
-            let storage = budget.storage().clone();
-            drop(budget);
-            assert_eq!(storage.live(), 0);
             let needed = smallest_unstopped(|limit| stopped(&run(limit).0));
             assert!(needed > 0);
             assert_eq!(
@@ -3963,29 +3978,18 @@ mod tests {
                 result,
                 "the smallest sufficient bound retains the complete fault"
             );
+            drop(result);
+            assert_eq!(storage.live(), 0);
             for limit in [needed - 1, 0] {
-                let (stopped_result, budget) = run(limit);
+                let (stopped_result, storage) = run(limit);
                 assert!(stopped(&stopped_result), "{stopped_result:?}");
-                assert_eq!(budget.visits(), 0);
-                assert_eq!(budget.storage().live(), 0);
-                if limit > 0 || route < 3 {
-                    let locus = budget.denial_locus().expect("diagnostic denial locus");
-                    assert_eq!(locus.form, "diagnostic");
-                    assert_eq!(
-                        locus.source,
-                        super::super::NativeJoinLocusSource::PackageRead(
-                            super::super::PackageReadStage::Graph,
-                            0
-                        )
-                    );
-                }
-                let (repeated, repeated_budget) = run(limit);
+                assert_eq!(storage.live(), 0);
+                let (repeated, repeated_storage) = run(limit);
                 assert_eq!(
                     repeated, stopped_result,
                     "the same allowance retains its first stop"
                 );
-                assert_eq!(repeated_budget.visits(), budget.visits());
-                assert_eq!(repeated_budget.denial_locus(), budget.denial_locus());
+                assert_eq!(repeated_storage.live(), 0);
             }
         }
     }

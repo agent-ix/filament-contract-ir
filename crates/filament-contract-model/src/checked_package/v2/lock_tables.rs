@@ -562,7 +562,7 @@ fn merge_durations(
 mod tests {
     use super::*;
     use crate::checked_package::v2::PackageReadStage;
-    use crate::{NativeJoinBudget, NativeJoinLocusSource};
+    use crate::NativeJoinLocusSource;
     use ix_trace_rs::trace;
     use serde_json::json;
 
@@ -573,19 +573,25 @@ mod tests {
         live_after: u64,
     }
 
+    fn with_unbounded_context<T>(run: impl FnOnce(&mut ReadContext) -> T) -> T {
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        run(&mut ReadContext::bounded(&bounds, &storage))
+    }
+
     fn run_under<T>(
         allowance: u64,
         input: T,
         body: impl FnOnce(T, &mut ReadContext) -> Result<(), ValidationFailure>,
     ) -> Run {
-        let mut budget = NativeJoinBudget::new(u64::MAX, allowance);
-        let failure = {
-            let mut cx = ReadContext::over(&mut budget);
-            body(input, &mut cx).err()
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, allowance);
+        let (failure, locus) = {
+            let mut cx = ReadContext::bounded(&bounds, &storage);
+            (body(input, &mut cx).err(), cx.active_locus())
         };
-        let locus = budget.denial_locus();
-        let storage = budget.storage().clone();
-        drop(budget);
         Run {
             failure,
             locus,
@@ -631,11 +637,9 @@ mod tests {
             source_unit: None,
             clock: super::super::ClockConfiguration::Timed { unit: "s".into() },
         }];
-        let error = validate_dependency_clock_selections(
-            Some(&selections),
-            Some(&bindings),
-            &mut ReadContext::new(u64::MAX),
-        )
+        let error = with_unbounded_context(|cx| {
+            validate_dependency_clock_selections(Some(&selections), Some(&bindings), cx)
+        })
         .expect_err("different configurations for a shared name conflict");
         let ValidationFailure::Refused(refusal) = error else {
             panic!("expected a typed conflicting-definition refusal");
@@ -661,11 +665,9 @@ mod tests {
             clock: selections[0].clock.clone(),
             ..bindings[0].clone()
         }];
-        validate_dependency_clock_selections(
-            Some(&selections),
-            Some(&matching),
-            &mut ReadContext::new(u64::MAX),
-        )
+        with_unbounded_context(|cx| {
+            validate_dependency_clock_selections(Some(&selections), Some(&matching), cx)
+        })
         .expect("equal named clock configurations agree");
     }
 
@@ -814,13 +816,13 @@ mod tests {
         ];
         assert_lock_bounded(|| (), |(), cx| selected_model_roots(&nodes, cx).map(drop));
         assert_lock_bounded(|| (), |(), cx| checked_unit_refs(&nodes, &[], cx).map(drop));
-        let roots = selected_model_roots(&nodes, &mut ReadContext::new(u64::MAX)).expect("roots");
+        let roots = with_unbounded_context(|cx| selected_model_roots(&nodes, cx)).expect("roots");
         assert_eq!(
             roots,
             vec![("acme/billing", 4), ("acme/orders", 0)],
             "roots in identity order"
         );
-        let refs = checked_unit_refs(&nodes, &[], &mut ReadContext::new(u64::MAX)).expect("refs");
+        let refs = with_unbounded_context(|cx| checked_unit_refs(&nodes, &[], cx)).expect("refs");
         assert_eq!(
             refs.keys().map(AsRef::as_ref).collect::<Vec<&str>>(),
             [
@@ -846,7 +848,7 @@ mod tests {
             model_root(3, "a"),
         ];
         let Err(ValidationFailure::Refused(refusal)) =
-            selected_model_roots(&nodes, &mut ReadContext::new(u64::MAX))
+            with_unbounded_context(|cx| selected_model_roots(&nodes, cx))
         else {
             panic!("a repeated root refuses");
         };
@@ -870,7 +872,7 @@ mod tests {
             source_unit(0, &["filament", "m"]),
             source_unit(1, &["filament", "kg"]),
         ];
-        let refs = checked_unit_refs(&nodes, &[], &mut ReadContext::new(u64::MAX)).expect("refs");
+        let refs = with_unbounded_context(|cx| checked_unit_refs(&nodes, &[], cx)).expect("refs");
         let model =
             model_tests::read_with_unit_refs(&model_tests::document(vec![]), &refs).expect("model");
         assert_lock_bounded(
@@ -898,7 +900,7 @@ mod tests {
             )],
             vec![model.clone()],
         );
-        merge_durations(&refs, extras, &mut models, &mut ReadContext::new(u64::MAX))
+        with_unbounded_context(|cx| merge_durations(&refs, extras, &mut models, cx))
             .expect("merged");
         assert_eq!(models[0].unit_refs.len(), refs.len() + 1);
         assert!(models[0]

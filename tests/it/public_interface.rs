@@ -1127,7 +1127,8 @@ fn fsl_package(package: &Value) -> bool {
 #[test]
 fn exact_projection_public_surface_and_dependencies_remain_model_owned() {
     use filament_contract_model::{
-        CheckedPackageV2, ExactTypeProjection, ExactTypeProjectionError, SelectedExactIdentities,
+        CheckedPackageV2, ExactTypeProjection, ExactTypeProjectionBoundedError,
+        SelectedExactIdentities, SelectedTypeDeclarationsBoundedError,
     };
 
     // These function types bind the externally callable read to the model
@@ -1136,30 +1137,29 @@ fn exact_projection_public_surface_and_dependencies_remain_model_owned() {
         &CheckedPackageV2,
         &CheckedNodeId,
         &SelectedExactIdentities,
-        &mut filament_contract_model::NativeJoinBudget,
-    ) -> Result<ExactTypeProjection, ExactTypeProjectionError> =
-        CheckedPackageV2::project_exact_type;
+        &filament_exact::Bounds,
+        &filament_exact::StorageBudget,
+    ) -> Result<ExactTypeProjection, ExactTypeProjectionBoundedError> =
+        CheckedPackageV2::project_exact_type_bounded;
     let _: fn(&ExactTypeProjection) -> &filament_exact::ValueType = ExactTypeProjection::value_type;
     type RuntimeProjectionResult = Result<
         filament_contract_model::SelectedTypeDeclarations,
-        filament_contract_model::SelectedTypeDeclarationsError,
+        SelectedTypeDeclarationsBoundedError,
     >;
     let _: fn(
         &CheckedPackageV2,
         &SelectedExactIdentities,
         &[filament_contract_model::SelectedTupleDeclarationRow],
         &[filament_contract_model::SelectedSourceUnitRow],
-        &mut filament_contract_model::NativeJoinBudget,
-    ) -> RuntimeProjectionResult = CheckedPackageV2::project_selected_type_declarations;
+        &filament_exact::Bounds,
+        &filament_exact::StorageBudget,
+    ) -> RuntimeProjectionResult = CheckedPackageV2::project_selected_type_declarations_bounded;
 
     let exports = exported_items();
     assert_eq!(exports, expected_items(), "model public-item inventory");
     for item in [
         "ExactTypeProjection",
-        "ExactTypeProjectionError",
-        "ExactTypeProjectionErrorCode",
-        "NativeJoinLocus",
-        "NativeJoinLocusSource",
+        "ExactTypeProjectionBoundedError",
         "SelectedExactIdentities",
         "SelectedRecordFieldView",
         "SelectedRecordView",
@@ -1186,8 +1186,14 @@ fn exact_projection_public_surface_and_dependencies_remain_model_owned() {
     assert_eq!(
         projection_methods,
         BTreeSet::from([
-            "node", "type_node", "value_type", "record_view", "source_record_view",
-            "source_tuple_view", "source_enum_view", "work",
+            "node",
+            "type_node",
+            "value_type",
+            "record_view",
+            "source_record_view",
+            "source_tuple_view",
+            "source_enum_view",
+            "work",
         ]),
         "projection exposes only borrowed type reads and charged work, no expression constructor, checker or evaluator"
     );
@@ -1431,8 +1437,10 @@ fn tc_456_public_schema_and_model_names_are_portable() {
         "pub struct Std001Code; impl Std001Code { pub const EXTRA_SOLVER: &'static str = \"solver\"; }",
     ] {
         let extracted = source_items(&parse_model_source(source, "Rust adverse control"));
-        assert!(!inventory_violations(&extracted).is_empty(),
-            "Rust adverse control escaped: {source}");
+        assert!(
+            !inventory_violations(&extracted).is_empty(),
+            "Rust adverse control escaped: {source}"
+        );
     }
 }
 

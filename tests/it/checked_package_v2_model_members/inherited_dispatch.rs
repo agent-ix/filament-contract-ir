@@ -758,9 +758,7 @@ fn genuine_fsl_d10_retains_static_context_and_complete_selected_family() {
     let application: CheckedNodeId =
         serde_json::from_value(expected["application"].clone()).unwrap();
     let occurrence = serde_json::from_value(expected["occurrence"].clone()).unwrap();
-    let view = admitted
-        .dispatch_candidates(&application, &occurrence, 3)
-        .expect("full family");
+    let view = super::bounded_dispatch(&admitted, &application, &occurrence).expect("full family");
     assert_eq!(serde_json::to_value(view.table).unwrap(), *expected);
     assert_eq!(
         serde_json::to_value(&view.table.context.path)

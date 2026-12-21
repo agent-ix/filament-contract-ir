@@ -13,9 +13,9 @@ use super::{
     CheckedFrameModification, CheckedNodeId, CheckedNodeKind, CheckedNodeOwner,
     CheckedNodePathSegment, CheckedOperationEffect, CheckedOperationEffectProvenance,
     CheckedPackageV2, CheckedRational, CheckedScopedDeletion, DimensionTerm,
-    ExactTypeProjectionError, ExactTypeProjectionErrorCode, NativeJoinBudget, NativeJoinLocus,
-    NativeJoinLocusSource, ScalarTypeForm, SelectedExactIdentities, SelectedExactIdentity,
-    SelectedRecordView, SelectedSourceUnitRow, SelectedTupleDeclarationRow,
+    ExactTypeProjectionError, ExactTypeProjectionErrorCode, NativeJoinLocus, NativeJoinLocusSource,
+    ScalarTypeForm, SelectedExactIdentities, SelectedExactIdentity, SelectedRecordView,
+    SelectedSourceUnitRow, SelectedTupleDeclarationRow,
 };
 use filament_exact::{
     EffectiveId, Integer, NodeKey, PathSegmentView, Presence, Stop, StorageBox, StorageLease,
@@ -448,33 +448,14 @@ impl SelectedTypeDeclarationsError {
             }
         }
     }
-
-    fn exhausted(budget: &NativeJoinBudget) -> Self {
-        if let Some(stop) = budget.read_stop() {
-            return Self {
-                code: ExactTypeProjectionErrorCode::Stopped,
-                at: None,
-                form: None,
-                denied_locus: budget.denial_locus(),
-                stop: Some(stop.clone()),
-            };
-        }
-        Self {
-            code: ExactTypeProjectionErrorCode::ExhaustedWork,
-            at: None,
-            form: None,
-            denied_locus: budget.denial_locus(),
-            stop: None,
-        }
-    }
 }
 
-struct ProjectionBudget<'a> {
-    budget: &'a mut NativeJoinBudget,
+struct ProjectionBudget<'borrow, 'bounds> {
+    budget: &'borrow mut super::exact_projection::ProjectionBudget<'bounds>,
     output: StorageLease,
 }
 
-impl ProjectionBudget<'_> {
+impl ProjectionBudget<'_, '_> {
     fn stop(&self, stop: Stop) -> SelectedTypeDeclarationsError {
         SelectedTypeDeclarationsError {
             code: ExactTypeProjectionErrorCode::Stopped,
@@ -646,29 +627,21 @@ impl ProjectionBudget<'_> {
 
     fn charge(
         &mut self,
-        _at: &CheckedNodeId,
+        at: &CheckedNodeId,
         form: &'static str,
     ) -> Result<(), SelectedTypeDeclarationsError> {
         self.form(form);
-        self.visit(1)
+        self.visit(at, 1)
     }
 
-    fn visit(&mut self, visits: u128) -> Result<(), SelectedTypeDeclarationsError> {
+    fn visit(
+        &mut self,
+        at: &CheckedNodeId,
+        visits: u128,
+    ) -> Result<(), SelectedTypeDeclarationsError> {
         self.budget
-            .bounds()
-            .poll()
-            .map_err(|stop| SelectedTypeDeclarationsError {
-                code: ExactTypeProjectionErrorCode::Stopped,
-                at: None,
-                form: None,
-                denied_locus: None,
-                stop: Some(stop),
-            })?;
-        if self.budget.visit(visits) {
-            Ok(())
-        } else {
-            Err(SelectedTypeDeclarationsError::exhausted(self.budget))
-        }
+            .charge(at, at, "runtime_projection", visits)
+            .map_err(|error| self.exact_error(error))
     }
 
     fn visits(
@@ -677,7 +650,14 @@ impl ProjectionBudget<'_> {
         count: usize,
     ) -> Result<(), SelectedTypeDeclarationsError> {
         self.form(form);
-        self.visit(u128::try_from(count).unwrap_or(u128::MAX))
+        let count = u128::try_from(count).unwrap_or(u128::MAX);
+        for _ in 0..count {
+            self.budget
+                .bounds()
+                .poll()
+                .map_err(|stop| self.stop(stop))?;
+        }
+        Ok(())
     }
 
     fn check_text(&mut self, text: &str) -> Result<(), SelectedTypeDeclarationsError> {
@@ -801,7 +781,9 @@ impl ProjectionBudget<'_> {
 
     fn exact_read<T>(
         &mut self,
-        read: impl FnOnce(&mut NativeJoinBudget) -> Result<T, ExactTypeProjectionError>,
+        read: impl FnOnce(
+            &mut super::exact_projection::ProjectionBudget<'_>,
+        ) -> Result<T, ExactTypeProjectionError>,
     ) -> Result<T, ExactTypeProjectionError> {
         let previous_locus = self.budget.active_locus();
         let result = read(self.budget);
@@ -810,9 +792,6 @@ impl ProjectionBudget<'_> {
     }
 
     fn exact_error(&mut self, error: ExactTypeProjectionError) -> SelectedTypeDeclarationsError {
-        if error.code == ExactTypeProjectionErrorCode::ExhaustedWork && error.stop.is_none() {
-            return SelectedTypeDeclarationsError::exhausted(self.budget);
-        }
         // Moving the Exact locus and form adds no owned payload.
         SelectedTypeDeclarationsError {
             code: error.code,
@@ -830,9 +809,6 @@ impl ProjectionBudget<'_> {
     ) -> SelectedTypeDeclarationsError {
         if error.stop.is_some() {
             return self.exact_error(error);
-        }
-        if error.code == ExactTypeProjectionErrorCode::ExhaustedWork && error.stop.is_none() {
-            return SelectedTypeDeclarationsError::exhausted(self.budget);
         }
         let form = match DiagnosticText::copy(form, self.budget.bounds(), self.budget.storage()) {
             Ok(form) => form,
@@ -855,7 +831,7 @@ fn projected_field_type(
     optional: bool,
     at: &CheckedNodeId,
     form: &'static str,
-    ctx: &mut ProjectionBudget<'_>,
+    ctx: &mut ProjectionBudget<'_, '_>,
 ) -> Result<ValueType, SelectedTypeDeclarationsError> {
     let member_type = member_type
         .ok_or_else(|| ctx.error(ExactTypeProjectionErrorCode::UnsupportedExactType, at, form))?;
@@ -885,14 +861,14 @@ impl CheckedPackageV2 {
     /// Identity rows must originate from
     /// the stage selecting the same documents; IR checks their structural join
     /// but cannot authenticate an opaque Exact key supplied by another caller.
-    /// The caller budget limits discrete visits; owned storage is leased from its
-    /// storage owner and released when the view drops.
+    /// Kernel bounds and live storage are shared across the whole projection;
+    /// owned storage is leased from its owner and released when the view drops.
     pub fn project_selected_type_declarations(
         &self,
         identities: &SelectedExactIdentities,
         tuple_rows: &[SelectedTupleDeclarationRow],
         source_unit_rows: &[SelectedSourceUnitRow],
-        budget: &mut NativeJoinBudget,
+        budget: &mut super::exact_projection::ProjectionBudget<'_>,
     ) -> Result<SelectedTypeDeclarations, SelectedTypeDeclarationsError> {
         self.project_type_declarations_for_nodes(
             identities,
@@ -912,7 +888,7 @@ impl CheckedPackageV2 {
         bounds: &filament_exact::Bounds,
         storage: &filament_exact::StorageBudget,
     ) -> Result<SelectedTypeDeclarations, SelectedTypeDeclarationsBoundedError> {
-        let mut budget = NativeJoinBudget::unlimited().with_execution(bounds, storage);
+        let mut budget = super::exact_projection::ProjectionBudget::new(bounds, storage);
         self.project_selected_type_declarations(
             identities,
             tuple_rows,
@@ -928,7 +904,7 @@ impl CheckedPackageV2 {
         identities: &SelectedExactIdentities,
         tuple_rows: &[SelectedTupleDeclarationRow],
         source_unit_rows: &[SelectedSourceUnitRow],
-        budget: &mut NativeJoinBudget,
+        budget: &mut super::exact_projection::ProjectionBudget<'_>,
         reached: Option<&[CheckedNodeId]>,
     ) -> Result<SelectedTypeDeclarations, SelectedTypeDeclarationsError> {
         budget.begin();
@@ -1031,7 +1007,7 @@ impl CheckedPackageV2 {
                 {
                     let projection = ctx
                         .exact_read(|budget| {
-                            self.project_exact_type(&node.node_id, identities, budget)
+                            self.project_exact_type_core(&node.node_id, identities, budget)
                         })
                         .map_err(|error| ctx.exact_error(error))?;
                     if projection.source_enum_view().is_none() {
@@ -1259,11 +1235,22 @@ impl CheckedPackageV2 {
                 }
             }
             // The checked join remains the sole semantic tuple/unit authority.
-            let admitted_identities = ctx
-                .exact_read(|budget| {
-                    identities.with_admitted_type_rows(self, tuple_rows, source_unit_rows, budget)
-                })
-                .map_err(|error| ctx.exact_error(error))?;
+            let admitted_identities = identities
+                .with_admitted_type_rows_bounded(
+                    self,
+                    tuple_rows,
+                    source_unit_rows,
+                    ctx.budget.bounds(),
+                    ctx.budget.storage(),
+                )
+                .map_err(|error| match error {
+                    super::exact_projection::ExactTypeProjectionBoundedError::Refused(error) => {
+                        ctx.exact_error(error)
+                    }
+                    super::exact_projection::ExactTypeProjectionBoundedError::Stopped(stop) => {
+                        ctx.stop(stop)
+                    }
+                })?;
             for (index, row) in tuple_rows.iter().enumerate() {
                 ctx.activate(
                     NativeJoinLocusSource::TupleRow(index),
@@ -1478,8 +1465,12 @@ impl CheckedPackageV2 {
                         for position in positions {
                             ctx.charge(id, "tuple_position")?;
                             let member_type = model
-                                .element_type_runtime(position, ctx.budget)
-                                .map_err(|_| SelectedTypeDeclarationsError::exhausted(ctx.budget))?
+                                .element_type_runtime_bounded(
+                                    position,
+                                    ctx.budget.bounds(),
+                                    ctx.budget.storage(),
+                                )
+                                .map_err(|stop| ctx.stop(stop))?
                                 .ok_or_else(|| {
                                     ctx.error(
                                         ExactTypeProjectionErrorCode::UnsupportedExactType,
@@ -1515,7 +1506,7 @@ impl CheckedPackageV2 {
                     }
                     DeclarationForm::RecordValueType => {
                         let projection = self
-                            .project_exact_type(id, identities, ctx.budget)
+                            .project_exact_type_core(id, identities, ctx.budget)
                             .map_err(|error| ctx.exact_error(error))?;
                         let view = projection.record_view().ok_or_else(|| {
                             ctx.error(
@@ -1568,10 +1559,13 @@ impl CheckedPackageV2 {
                                         "object_operation_parameter_name",
                                     )
                                 })?;
-                                let member_type =
-                                    model.slot_type_runtime(parameter, ctx.budget).map_err(
-                                        |_| SelectedTypeDeclarationsError::exhausted(ctx.budget),
-                                    )?;
+                                let member_type = model
+                                    .slot_type_runtime_bounded(
+                                        parameter,
+                                        ctx.budget.bounds(),
+                                        ctx.budget.storage(),
+                                    )
+                                    .map_err(|stop| ctx.stop(stop))?;
                                 let value_type = projected_field_type(
                                     self,
                                     identities,
@@ -1595,10 +1589,12 @@ impl CheckedPackageV2 {
                                 .map(|slot| {
                                     ctx.charge(id, "object_operation_result")?;
                                     let member_type = model
-                                        .slot_type_runtime(slot, ctx.budget)
-                                        .map_err(|_| {
-                                            SelectedTypeDeclarationsError::exhausted(ctx.budget)
-                                        })?;
+                                        .slot_type_runtime_bounded(
+                                            slot,
+                                            ctx.budget.bounds(),
+                                            ctx.budget.storage(),
+                                        )
+                                        .map_err(|stop| ctx.stop(stop))?;
                                     projected_field_type(
                                         self,
                                         identities,
@@ -1842,41 +1838,37 @@ impl CheckedPackageV2 {
                     .map_err(|stop| ctx.stop(stop))?;
             }
             let unit_read = self
-                .read_unit_definition_runtime(
+                .read_unit_definition_runtime_bounded(
                     &requested_units,
                     &nominal_rows,
-                    &requested_positions,
                     &mut dimension_positions,
-                    ctx.budget,
+                    ctx.budget.bounds(),
+                    ctx.budget.storage(),
                 )
-                .map_err(|error| {
-                    if let Some(stop) = error.stop {
-                        return ctx.stop(stop);
+                .map_err(|error| match error {
+                    super::NominalReadBoundedError::Stopped(stop) => ctx.stop(stop),
+                    super::NominalReadBoundedError::Refused(error) => {
+                        let code = match error.code {
+                            NominalReadCode::MissingNode => {
+                                ExactTypeProjectionErrorCode::UnknownNode
+                            }
+                            NominalReadCode::MissingWitness => {
+                                ExactTypeProjectionErrorCode::UnavailableIdentityWitness
+                            }
+                            NominalReadCode::ForeignWitness => {
+                                ExactTypeProjectionErrorCode::MismatchedIdentityWitness
+                            }
+                            NominalReadCode::ConflictingWitness => {
+                                ExactTypeProjectionErrorCode::ConflictingIdentityWitness
+                            }
+                            NominalReadCode::UnsupportedForm
+                            | NominalReadCode::UnresolvedConversion => {
+                                ExactTypeProjectionErrorCode::UnsupportedExactType
+                            }
+                            NominalReadCode::Stopped => ExactTypeProjectionErrorCode::Stopped,
+                        };
+                        ctx.error(code, error.node, "selected_source_unit")
                     }
-                    if ctx.budget.read_stop().is_some() || ctx.budget.visit_denial().is_some() {
-                        return SelectedTypeDeclarationsError::exhausted(ctx.budget);
-                    }
-                    let code = match error.code {
-                        NominalReadCode::MissingNode => ExactTypeProjectionErrorCode::UnknownNode,
-                        NominalReadCode::MissingWitness => {
-                            ExactTypeProjectionErrorCode::UnavailableIdentityWitness
-                        }
-                        NominalReadCode::ForeignWitness => {
-                            ExactTypeProjectionErrorCode::MismatchedIdentityWitness
-                        }
-                        NominalReadCode::ConflictingWitness => {
-                            ExactTypeProjectionErrorCode::ConflictingIdentityWitness
-                        }
-                        NominalReadCode::UnsupportedForm
-                        | NominalReadCode::UnresolvedConversion => {
-                            ExactTypeProjectionErrorCode::UnsupportedExactType
-                        }
-                        NominalReadCode::LimitReached => {
-                            ExactTypeProjectionErrorCode::ExhaustedWork
-                        }
-                        NominalReadCode::Stopped => ExactTypeProjectionErrorCode::Stopped,
-                    };
-                    ctx.error(code, error.node, "selected_source_unit")
                 })?;
             ctx.package_locus("runtime_unit_results");
 
@@ -1940,7 +1932,7 @@ impl CheckedPackageV2 {
                     |model_identity: &str,
                      original: &str,
                      form: ScalarTypeForm,
-                     ctx: &mut ProjectionBudget<'_>,
+                     ctx: &mut ProjectionBudget<'_, '_>,
                      at: &CheckedNodeId|
                      -> Result<&CheckedNodeId, SelectedTypeDeclarationsError> {
                         for candidate in reached {
@@ -2093,7 +2085,7 @@ impl CheckedPackageV2 {
                         .transpose()?;
                     let ratio =
                     |raw: &str,
-                     ctx: &mut ProjectionBudget<'_>|
+                     ctx: &mut ProjectionBudget<'_, '_>|
                      -> Result<CheckedRational, SelectedTypeDeclarationsError> {
                         ctx.check_text(raw)?;
                         let (numerator, denominator) = raw.split_once('/').unwrap_or((raw, "1"));
@@ -2168,5 +2160,27 @@ impl CheckedPackageV2 {
         })();
         budget.set_active_locus(previous_locus);
         result
+    }
+
+    /// Project only the declarations reached by an already-admitted closure
+    /// under the caller's kernel and live storage bounds.
+    pub(super) fn project_type_declarations_for_nodes_bounded(
+        &self,
+        identities: &SelectedExactIdentities,
+        tuple_rows: &[SelectedTupleDeclarationRow],
+        source_unit_rows: &[SelectedSourceUnitRow],
+        reached: &[CheckedNodeId],
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<SelectedTypeDeclarations, SelectedTypeDeclarationsBoundedError> {
+        let mut budget = super::exact_projection::ProjectionBudget::new(bounds, storage);
+        self.project_type_declarations_for_nodes(
+            identities,
+            tuple_rows,
+            source_unit_rows,
+            &mut budget,
+            Some(reached),
+        )
+        .map_err(bounded_declarations_error)
     }
 }

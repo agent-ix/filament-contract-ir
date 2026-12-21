@@ -4395,15 +4395,13 @@ pub fn read_under_storage_steps(
     evidence: &CheckedPackageEvidence,
     limits: CheckedPackageReadLimits,
 ) -> filament_contract_model::CheckedPackageV2BudgetedReadResult {
-    use filament_contract_model::{
-        CheckedPackageV2BudgetedReadResult as Budgeted, NativeJoinBudget,
-    };
+    use filament_contract_model::CheckedPackageV2BudgetedReadResult as Budgeted;
     let read = |bound: u64| {
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, bound);
         let bounds = filament_contract_model::exact_fixture::bounds();
-        let mut budget = NativeJoinBudget::new(u64::MAX, bound).with_execution(&bounds, &storage);
-        let result = CheckedPackageV2::read_with_budget(bytes, limits, evidence, &mut budget);
+        let result =
+            CheckedPackageV2::read_with_budget_bounded(bytes, limits, evidence, &bounds, &storage);
         (result, storage)
     };
     let completes = |result: &Budgeted| !matches!(result, Budgeted::Stopped(_));

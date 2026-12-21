@@ -55,10 +55,11 @@ mod source_probe {
     }
 }
 
-pub(in crate::checked_package) fn source_index(
+pub(in crate::checked_package) fn source_index_bounded(
     entries: &[CheckedSourceMapEntry],
-    budget: &mut super::v2::NativeJoinBudget,
-) -> Result<PositionIndex, super::common::ValidationFailure> {
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<(PositionIndex, filament_exact::StorageLease), filament_exact::Stop> {
     #[cfg(test)]
     {
         source_probe::built();
@@ -66,7 +67,7 @@ pub(in crate::checked_package) fn source_index(
             source_probe::build_entry();
         }
     }
-    super::v2::retained_source_positions(entries, budget)
+    super::v2::retained_source_positions_bounded(entries, bounds, storage)
 }
 
 fn selected_source<'a>(
@@ -436,8 +437,10 @@ mod source_index_tests {
                 })
                 .collect();
             source_probe::reset();
-            let positions = source_index(&sources, &mut crate::NativeJoinBudget::unlimited())
-                .expect("unlimited budget");
+            let bounds = crate::exact_fixture::bounds();
+            let storage = crate::exact_fixture::storage();
+            let (positions, _lease) =
+                source_index_bounded(&sources, &bounds, &storage).expect("bounded index");
             assert_eq!(source_probe::builds(), 1);
             assert_eq!(source_probe::build_entries(), entries as u64);
             for requests in [2, 4, 8] {

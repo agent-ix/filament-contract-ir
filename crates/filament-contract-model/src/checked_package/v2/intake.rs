@@ -12,7 +12,6 @@
 //! structural node identities.
 
 use super::checked_json::RootBodyHandle;
-use super::NativeJoinBudget;
 use super::TermNode;
 use super::{
     CheckedDeclaration, CheckedDiagnosticCause, CheckedDiagnosticCode, CheckedDiagnosticStage,
@@ -32,6 +31,14 @@ use filament_canonical::Document;
 use ix_trace_rs::implements;
 use serde::{Deserialize, Deserializer};
 use std::sync::Arc;
+
+#[cfg(test)]
+fn test_context(storage_bound: u64) -> super::ReadContext<'static> {
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, storage_bound);
+    super::ReadContext::bounded(&bounds, &storage)
+}
 
 /// Check a present position ordinal before semantic graph validation.
 #[ix_trace_rs::string_edge]
@@ -247,7 +254,7 @@ fn decoded_block_bytes<T>(items: &[T]) -> u64 {
 #[ix_trace_rs::string_edge]
 pub(super) fn decode_borrowed_wire(
     document: &Arc<Document>,
-    budget: &mut NativeJoinBudget,
+    budget: &mut super::ReadContext<'_>,
 ) -> Result<(RawCheckedPackageWireV2, Vec<CheckedJson>), ValidationFailure> {
     let wire: BorrowedWire =
         decode_closed_document_with_classifier(document, budget, |code, steps, cx| {
@@ -260,12 +267,12 @@ pub(super) fn decode_borrowed_wire(
     {
         return Err(malformed(
             super::stage_storage::Path::root().key("schedulability_claims"),
-            &mut super::ReadContext::over(budget),
+            budget,
         ));
     }
     let graph = wire.semantic_graph;
     let diagnostics = wire.diagnostics;
-    let mut nodes = super::read_charge::with_capacity(
+    let mut nodes = super::read_charge::with_capacity_on(
         budget,
         super::read_charge::Site::new(
             super::PackageReadStage::WireDecode,
@@ -276,7 +283,7 @@ pub(super) fn decode_borrowed_wire(
     )?;
     // The node bodies as handles into the retained document; validators read
     // these directly through TermNode.
-    let mut bodies = super::read_charge::with_capacity(
+    let mut bodies = super::read_charge::with_capacity_on(
         budget,
         super::read_charge::Site::new(
             super::PackageReadStage::WireDecode,
@@ -307,7 +314,7 @@ pub(super) fn decode_borrowed_wire(
                 node_pointer(position),
             ));
         }
-        let mut dependencies = super::read_charge::with_capacity(
+        let mut dependencies = super::read_charge::with_capacity_on(
             budget,
             super::read_charge::Site::new(
                 super::PackageReadStage::WireDecode,
@@ -318,14 +325,14 @@ pub(super) fn decode_borrowed_wire(
         )?;
         let decoded_dependencies = decoded_block_bytes(&node.dependencies);
         dependencies.extend(node.dependencies.into_iter().map(|id| id.0));
-        budget.release_read_allocation(decoded_dependencies);
+        super::read_charge::ReadStorage::release(budget, decoded_dependencies);
         nodes.push(RawSemanticNodeV2 {
             node_id: node.node_id.0,
             schema_version: node.schema_version,
             node_tag: node.node_tag,
             semantic_form: node.semantic_form,
             semantic_type: node.semantic_type.0,
-            dependencies: super::read_charge::keep(budget, dependencies),
+            dependencies: super::read_charge::keep_on(budget, dependencies),
             occurrences: node.occurrences,
             recursion_group: node.recursion_group,
             declaration: node.declaration.flatten(),
@@ -335,8 +342,8 @@ pub(super) fn decode_borrowed_wire(
             body,
         });
     }
-    budget.release_read_allocation(decoded_nodes);
-    let mut diagnostic_entries = super::read_charge::with_capacity(
+    super::read_charge::ReadStorage::release(budget, decoded_nodes);
+    let mut diagnostic_entries = super::read_charge::with_capacity_on(
         budget,
         super::read_charge::Site::new(
             super::PackageReadStage::WireDecode,
@@ -355,10 +362,10 @@ pub(super) fn decode_borrowed_wire(
             loci: entry.loci,
         });
     }
-    budget.release_read_allocation(decoded_entries);
-    let nodes = super::read_charge::keep(budget, nodes);
-    let bodies = super::read_charge::keep(budget, bodies);
-    let diagnostic_entries = super::read_charge::keep(budget, diagnostic_entries);
+    super::read_charge::ReadStorage::release(budget, decoded_entries);
+    let nodes = super::read_charge::keep_on(budget, nodes);
+    let bodies = super::read_charge::keep_on(budget, bodies);
+    let diagnostic_entries = super::read_charge::keep_on(budget, diagnostic_entries);
     let envelope = CheckedPackageEnvelope {
         contract_version: wire.contract_version,
         name: wire.name,
@@ -767,10 +774,9 @@ fn malformed(
 pub(super) fn check_lossless_source(
     document: &Document,
     wire: &RawCheckedPackageWireV2,
-    budget: &mut NativeJoinBudget,
+    budget: &mut super::ReadContext<'_>,
 ) -> Result<(), ValidationFailure> {
-    let mut cx = super::ReadContext::over(budget);
-    let cx = &mut cx;
+    let cx = budget;
     let root = TermNode::from_ref(document.root());
     let root_at = super::stage_storage::Path::root();
     compare_root(root, "capability_report", &wire.capability_report, &[], cx)?;
@@ -1072,10 +1078,10 @@ mod lossless_budget_tests {
         let value = fixture::v2_all_families();
         let bytes = fixture::canonical(&value);
         let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).unwrap());
-        let mut decode_budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let mut decode_budget = test_context(u64::MAX);
         let (mut wire, _bodies) = decode_borrowed_wire(&document, &mut decode_budget).unwrap();
         let run = |wire: &RawCheckedPackageWireV2, limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let mut budget = test_context(limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
                 result = Some(check_lossless_source(&document, wire, &mut budget));
@@ -1133,7 +1139,7 @@ mod lossless_budget_tests {
             diagnostics: 1 << 24,
             work: u64::MAX,
         };
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let mut budget = test_context(u64::MAX);
         let result = CheckedPackageV2::read_with_budget(&bytes, limits, &evidence, &mut budget);
         let CheckedPackageV2BudgetedReadResult::Refused(refusal) = result else {
             panic!("the original null owner is not silently dropped: {result:?}");
@@ -1160,13 +1166,8 @@ mod schema_policy_tests {
         expected_path: &str,
     ) {
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let failure = classify_wire_fault(
-                document,
-                code,
-                steps,
-                &mut super::super::ReadContext::over(&mut budget),
-            );
+            let mut budget = test_context(limit);
+            let failure = classify_wire_fault(document, code, steps, &mut budget);
             (failure, budget)
         };
         let (failure, budget) = run(u64::MAX);
@@ -1319,13 +1320,8 @@ mod schema_policy_tests {
             ];
             let expected = format!("/semantic_graph/nodes/0/{member}");
             verify(&document, UnknownMember, &steps, MalformedWire, &expected);
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0);
-            let stopped = classify_wire_fault(
-                &document,
-                UnknownMember,
-                &steps,
-                &mut super::super::ReadContext::over(&mut budget),
-            );
+            let mut budget = test_context(0);
+            let stopped = classify_wire_fault(&document, UnknownMember, &steps, &mut budget);
             assert!(workspace_limited(&stopped), "{stopped:?}");
         }
         for member in ["digest_domain", "revision"] {
@@ -1376,7 +1372,7 @@ mod schema_policy_tests {
         wire["temporal_clause_names"] = serde_json::json!([{"unknown":false}]);
         let bytes = fixture::canonical(&wire);
         let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).unwrap());
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let mut budget = test_context(u64::MAX);
         let ValidationFailure::Refused(refusal) =
             decode_borrowed_wire(&document, &mut budget).unwrap_err()
         else {
@@ -1415,7 +1411,7 @@ mod schema_policy_tests {
             let evidence = fixture::evidence_for(&wire);
             let bytes = fixture::canonical(&wire);
             let run = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+                let mut budget = test_context(limit);
                 let storage = budget.storage().clone();
                 let result = CheckedPackageV2::read_with_budget(
                     &bytes,
@@ -1488,7 +1484,7 @@ mod schema_policy_tests {
             work: u64::MAX,
         };
         let run = |storage| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, storage);
+            let mut budget = test_context(storage);
             let owner = budget.storage().clone();
             let result = CheckedPackageV2::read_with_budget(&bytes, limits, &evidence, &mut budget);
             (result, owner)

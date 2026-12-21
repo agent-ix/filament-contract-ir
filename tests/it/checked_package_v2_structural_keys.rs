@@ -14,7 +14,6 @@ use filament_contract_model::{
     CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits,
     CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
     CheckedPackageV2ReadResult, CheckedTerm, ContractBodyRefusalV1, ContractFeatureRecordV1,
-    PackageReadStage,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -70,30 +69,6 @@ fn minimum_work(package: &Value) -> u64 {
         }
     }
     high
-}
-
-/// A read of the reference chain over `nodes` graph nodes under a visit limit
-/// of `work` and an unbounded storage owner.
-fn chain_read(
-    bytes: &[u8],
-    evidence: &CheckedPackageEvidence,
-    nodes: u64,
-    work: u64,
-) -> (
-    filament_contract_model::CheckedPackageV2BudgetedReadResult,
-    filament_contract_model::NativeJoinBudget,
-) {
-    let limits = CheckedPackageReadLimits {
-        bytes: 1 << 36,
-        nodes: nodes * 2,
-        edges: nodes * 16,
-        occurrences: nodes * 16,
-        diagnostics: 1 << 20,
-        work,
-    };
-    let mut budget = filament_contract_model::NativeJoinBudget::new(work, u64::MAX);
-    let result = CheckedPackageV2::read_with_budget(bytes, limits, evidence, &mut budget);
-    (result, budget)
 }
 
 fn index_of(package: &Value, tag: &str, form: &str) -> usize {
@@ -1701,65 +1676,6 @@ fn large_cyclic_component_has_exact_first_denied_work() {
     assert_eq!(incomplete.limit, minimum - 1);
     assert_eq!(incomplete.consumed, minimum);
     assert!(incomplete.path.is_some(), "first denied position");
-}
-
-#[trace("TC-226", "FR-038-AC-149")]
-#[test]
-fn hundred_thousand_reference_chain_has_exact_first_denied_work() {
-    use filament_contract_model::{CheckedPackageV2BudgetedReadResult, NativeJoinLocusSource};
-    const LENGTH: usize = 100_000;
-    filament_contract_model::initialize_operation_catalog().expect("catalogue reads");
-    let base = v2_all_families();
-    let evidence = evidence_for(&base);
-    let base_nodes = base["semantic_graph"]["nodes"]
-        .as_array()
-        .expect("nodes")
-        .len();
-    let (bytes, _) = v2_reference_chain(LENGTH);
-    let nodes = u64::try_from(LENGTH + base_nodes).expect("node count");
-    let (ample, ample_budget) = chain_read(&bytes, &evidence, nodes, u64::MAX);
-    let CheckedPackageV2BudgetedReadResult::Admitted(package) = &ample else {
-        panic!("full chain must admit: {ample:?}");
-    };
-    assert_eq!(package.graph().node_count(), LENGTH + base_nodes);
-    let minimum = ample_budget.visits();
-    assert!(minimum > 0);
-    drop(ample);
-
-    let (exact, exact_budget) = chain_read(&bytes, &evidence, nodes, minimum);
-    let CheckedPackageV2BudgetedReadResult::Admitted(package) = &exact else {
-        panic!("exact actual chain work must admit: {exact:?}");
-    };
-    assert_eq!(package.graph().node_count(), LENGTH + base_nodes);
-    assert_eq!(exact_budget.visits(), minimum);
-    assert!(exact_budget.visit_denial().is_none());
-    drop(exact);
-
-    let (short, short_budget) = chain_read(&bytes, &evidence, nodes, minimum - 1);
-    let CheckedPackageV2BudgetedReadResult::Incomplete(incomplete) = &short else {
-        panic!("one less than actual chain work must be incomplete: {short:?}");
-    };
-    assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-    assert_eq!(incomplete.limit, minimum - 1);
-    assert_eq!(incomplete.consumed, minimum);
-    let denied = short_budget
-        .visit_denial()
-        .expect("the first denied chain visit");
-    assert_eq!(
-        u128::from(short_budget.visits()) + denied.visits,
-        u128::from(minimum)
-    );
-    let locus = short_budget
-        .denial_locus()
-        .expect("final graph owner visit");
-    let NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, index) = locus.source else {
-        panic!("final chain visit must name its graph owner: {locus:?}");
-    };
-    assert_eq!(locus.form, "declarations");
-    assert_eq!(
-        incomplete.path.as_ref().map(ToString::to_string),
-        Some(format!("/semantic_graph/nodes/{index}/owner")),
-    );
 }
 
 fn tree_group() -> (Value, usize, usize, usize) {

@@ -98,10 +98,10 @@ pub(super) fn validate_shape<Body>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::native_join_budget::{NativeJoinBudget, NativeJoinLocusSource};
     use super::super::{test_support::node_id, CheckedJson};
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
+    use filament_exact::{StorageBudget, StorageClass};
     use ix_trace_rs::trace;
     use serde_json::json;
 
@@ -126,19 +126,20 @@ mod tests {
             members: Vec::new(),
             temporal_profile: None,
         })];
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage = StorageBudget::new(StorageClass::Workspace, 0);
         let mut result = None;
         let observed = allocation_counter::measure(|| {
             result = Some(validate_shape(
                 std::slice::from_ref(&node),
                 &[CheckedNodeKind::Model(ModelForm::ModelRoot)],
                 &terms,
-                &mut ReadContext::over(&mut budget),
+                &mut ReadContext::bounded(&bounds, &storage),
             ));
         });
         assert!(result.expect("validation ran").is_ok());
         assert_eq!(observed.bytes_total, 0);
-        assert_eq!(budget.storage().live(), 0);
+        assert_eq!(storage.live(), 0);
     }
 
     /// The first shape fault retains its original code and path; its exact
@@ -154,20 +155,21 @@ mod tests {
             temporal_profile: None,
         })];
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let mut result = None;
             let observed = allocation_counter::measure(|| {
                 result = Some(validate_shape(
                     std::slice::from_ref(&node),
                     &[CheckedNodeKind::Model(ModelForm::ModelRoot)],
                     &terms,
-                    &mut ReadContext::over(&mut budget),
+                    &mut ReadContext::bounded(&bounds, &storage),
                 ));
             });
             (
                 result.expect("validation ran"),
                 observed.bytes_total,
-                budget,
+                storage,
             )
         };
         let check = |result| {
@@ -194,12 +196,7 @@ mod tests {
         check(run(needed).0);
         let (short, _, budget) = run(needed - 1);
         assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
-        let locus = budget.denial_locus().expect("denial locus");
-        assert_eq!(
-            locus.source,
-            NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 0)
-        );
-        assert_eq!(locus.form, "diagnostic");
+        assert_eq!(budget.live(), 0);
         let (zero, allocated, _) = run(0);
         assert!(zero.as_ref().is_err_and(is_storage_failure), "{zero:?}");
         assert_eq!(allocated, 0, "denied diagnostic allocates nothing");

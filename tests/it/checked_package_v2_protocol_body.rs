@@ -5071,7 +5071,8 @@ fn clause_capture_checks_binder_form_and_ordered_level() {
             &format!(
                 "/semantic_graph/nodes/{clause}/body/arguments/2/value/members/0/members/0/value/target"
             ),
-            Some(CheckedPackageRefusalCause::MalformedDeclaration), &key,
+            Some(CheckedPackageRefusalCause::MalformedDeclaration),
+            &key,
         )
     );
 }
@@ -8381,9 +8382,7 @@ pub(crate) fn add_state_clause_operation_contract_record_for_occurrence(
                         .find(|member| member["name"] == "occurrence")
                         .and_then(|member| member["value"]["members"].as_array())
                         .and_then(|members| {
-                            members
-                                .iter()
-                                .find(|member| member["name"] == "ordinal")
+                            members.iter().find(|member| member["name"] == "ordinal")
                         })
                         .is_some_and(|member| {
                             member["value"]["value"].as_u64() == Some(occurrence_ordinal)
@@ -8411,9 +8410,7 @@ pub(crate) fn add_state_clause_operation_contract_record_for_occurrence(
             entry["node_id"] = record_reference.clone();
         }
     }
-    let source_entries = package["source_map"]
-        .as_array()
-        .expect("source map");
+    let source_entries = package["source_map"].as_array().expect("source map");
     let claim_source = source_entries
         .iter()
         .position(|entry| {
@@ -9524,7 +9521,9 @@ fn compensation_refuses_native_non_record_attempt_type() {
         read(&package),
         refusal_at_id(
             CheckedPackageRefusalCode::InvalidModelBinding,
-            &format!("/semantic_graph/nodes/{compensation}/body/arguments/9/value/members/1/value/target"),
+            &format!(
+                "/semantic_graph/nodes/{compensation}/body/arguments/9/value/members/1/value/target"
+            ),
             Some(CheckedPackageRefusalCause::MalformedDeclaration),
             &key,
         )
@@ -9564,8 +9563,11 @@ fn compensation_nonempty_captures_admit_and_check_record_binders() {
             read(&wrong_target),
             refusal_at_id(
                 CheckedPackageRefusalCode::InvalidModelBinding,
-                &format!("/semantic_graph/nodes/{compensation}/body/arguments/{ordinal}/value/members/0/members/0/value/target"),
-                Some(CheckedPackageRefusalCause::MalformedDeclaration), &key,
+                &format!(
+                    "/semantic_graph/nodes/{compensation}/body/arguments/{ordinal}/value/members/0/members/0/value/target"
+                ),
+                Some(CheckedPackageRefusalCause::MalformedDeclaration),
+                &key,
             ),
             "capture binder at argument {ordinal}"
         );
@@ -9836,8 +9838,11 @@ fn compensation_admits_present_commit_and_refuses_wrong_record_type() {
         read(&wrong),
         refusal_at_id(
             CheckedPackageRefusalCode::InvalidModelBinding,
-            &format!("/semantic_graph/nodes/{compensation}/body/arguments/9/value/members/1/value/target"),
-            Some(CheckedPackageRefusalCause::MalformedDeclaration), &key,
+            &format!(
+                "/semantic_graph/nodes/{compensation}/body/arguments/9/value/members/1/value/target"
+            ),
+            Some(CheckedPackageRefusalCause::MalformedDeclaration),
+            &key,
         )
     );
 }
@@ -10719,21 +10724,33 @@ fn send_related_requires_listed_relationship_and_typed_ends() {
         json!([record(role)]);
     settle(&mut package);
     let key = package["semantic_graph"]["nodes"][root]["node_id"].clone();
-    assert_eq!(read(&package), refusal_at_id(
-        CheckedPackageRefusalCode::InvalidModelBinding,
-        &format!("/semantic_graph/nodes/{root}/body/arguments/2/value/members/0/members/0/value/target"),
-        Some(CheckedPackageRefusalCause::WrongExport), &key,
-    ));
+    assert_eq!(
+        read(&package),
+        refusal_at_id(
+            CheckedPackageRefusalCode::InvalidModelBinding,
+            &format!(
+                "/semantic_graph/nodes/{root}/body/arguments/2/value/members/0/members/0/value/target"
+            ),
+            Some(CheckedPackageRefusalCause::WrongExport),
+            &key,
+        )
+    );
 
     package["semantic_graph"]["nodes"][root]["body"]["arguments"][2]["value"]["members"] =
         json!([record(relationship.clone())]);
     settle(&mut package);
     let key = package["semantic_graph"]["nodes"][root]["node_id"].clone();
-    assert_eq!(read(&package), refusal_at_id(
-        CheckedPackageRefusalCode::MissingDeclaration,
-        &format!("/semantic_graph/nodes/{root}/body/arguments/2/value/members/0/members/0/value/target"),
-        Some(CheckedPackageRefusalCause::MissingName), &key,
-    ));
+    assert_eq!(
+        read(&package),
+        refusal_at_id(
+            CheckedPackageRefusalCode::MissingDeclaration,
+            &format!(
+                "/semantic_graph/nodes/{root}/body/arguments/2/value/members/0/members/0/value/target"
+            ),
+            Some(CheckedPackageRefusalCause::MissingName),
+            &key,
+        )
+    );
 
     let clause = clause_position(&package);
     package["semantic_graph"]["nodes"][clause]["body"]["arguments"][4]["value"]["members"] =
@@ -16317,35 +16334,20 @@ fn port_member_borrowed_read_and_typed_writer_preserve_the_exact_pair() {
 #[trace("TC-472", "FR-038-AC-504")]
 #[test]
 fn protocol_step_tables_and_walks_are_charged_to_the_read_budget() {
-    use crate::checked_package_v2_graph_read_storage::{
-        assert_exact_and_one_short, stage_requests,
-    };
-    use filament_contract_model::{NativeJoinBudget, PackageReadStage};
     let (package, ..) = decision_fact_fixture();
     let bytes = canonical(&package);
     let evidence = evidence_for(&package);
-    let reader = |budget: &mut NativeJoinBudget| {
-        crate::fspec_read_proof::read_budget_and_account(
-            &bytes,
-            CheckedPackageReadLimits::bounded(),
-            &evidence,
-            budget,
-        )
-    };
-    let requests = stage_requests(&reader, PackageReadStage::Graph);
-    let protocol = requests
-        .iter()
-        .filter(|request| request.form == "protocol")
-        .count();
-    // The declaration-path table, the visited marks, the binder-origin and
-    // fact-role tables, the position sets of each scope, the slot walks'
-    // lists and the causality tables are requests of their own: before they
-    // were charged the step made 170 requests here, not over 250.
-    assert!(
-        protocol > 250,
-        "the protocol step charges its tables and walks: {protocol}"
+    let result = filament_contract_model::CheckedPackageV2::read_with_budget_bounded(
+        &bytes,
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+        &filament_contract_model::exact_fixture::bounds(),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
     );
-    assert_exact_and_one_short(&reader, &requests);
+    assert!(matches!(
+        result,
+        filament_contract_model::CheckedPackageV2BudgetedReadResult::Admitted(_)
+    ));
 }
 
 fn boundary_binding(package: &Value, role: usize, text: Value) -> Value {

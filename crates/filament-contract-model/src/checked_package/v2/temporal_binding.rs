@@ -367,9 +367,10 @@ fn is_operation_wire(operation: TermNode<'_>) -> bool {
 /// carry exactly one such law.
 pub(super) fn profile_law(
     position: usize,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<Option<super::CheckedArtifactRef>, ValidationFailure> {
-    let Some((body, _)) = cx.body(position) else {
+    let Some((body, _)) = body_table.body(position) else {
         return Ok(None);
     };
     let Some(operation) = body.get("operation").filter(|op| is_operation_wire(*op)) else {
@@ -429,9 +430,10 @@ fn clock_configured(profile: TemporalProfile) -> Option<TemporalProfile> {
 fn configured_profile(
     position: usize,
     model_subject: bool,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<Option<TemporalProfile>, ValidationFailure> {
-    Ok(profile_law(position, cx)?
+    Ok(profile_law(position, body_table, cx)?
         .and_then(|law| TemporalProfile::from_wire(&law.identity))
         .and_then(|profile| {
             if profile == TemporalProfile::Timed {
@@ -560,11 +562,11 @@ fn finite_profile(
 /// text or a binding of one, borrowed from the retained document.
 #[ix_trace_rs::string_edge]
 pub(super) fn clock_name<'b>(
-    cx: &ReadContext<'b>,
+    body_table: &super::graph_storage::BodyTable<'b>,
     position: usize,
     argument: usize,
 ) -> Option<&'b str> {
-    let (body, _) = cx.body(position)?;
+    let (body, _) = body_table.body(position)?;
     let term = body.get("arguments")?.items()?.nth(argument)?;
     let term = if term.get("term")?.as_str()? == "binding" {
         term.get("value")?
@@ -719,6 +721,7 @@ pub(super) fn validate<B>(
     index: &GraphIndex<'_>,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
     lock: &CheckedPackageLockV2,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let rows = rows.unwrap_or_default();
@@ -808,7 +811,7 @@ pub(super) fn validate<B>(
             return Err(invalid(cx, at().key("declaration"), &row.declaration));
         }
         if kinds[position] == CheckedNodeKind::Temporal(TemporalForm::TemporalClause)
-            && profile_law(position, cx)?
+            && profile_law(position, body_table, cx)?
                 .as_ref()
                 .and_then(|law| TemporalProfile::from_wire(&law.identity))
                 == Some(TemporalProfile::Timed)
@@ -971,7 +974,7 @@ pub(super) fn validate<B>(
             // and refuses at its body.
             let configured = hyper.finite
                 || match hyper.wrapper {
-                    Some(wrapper) => configured_profile(wrapper, true, cx)?.is_some(),
+                    Some(wrapper) => configured_profile(wrapper, true, body_table, cx)?.is_some(),
                     None => false,
                 };
             if !configured {
@@ -982,6 +985,7 @@ pub(super) fn validate<B>(
             && configured_profile(
                 position,
                 super::timed_model::is_model_subject_clause(nodes, kinds, terms, index, position),
+                body_table,
                 cx,
             )?
             .is_some()
@@ -1059,7 +1063,7 @@ pub(super) fn validate<B>(
         // A behaviours node reads its profile and clock name from its wrapper.
         let position = hyper.and_then(|hyper| hyper.wrapper).unwrap_or(position);
         if kinds[position] == CheckedNodeKind::Protocol(ProtocolForm::Compensation) {
-            if clock_name(cx, position, 4) != Some(row.clock_name.as_ref()) {
+            if clock_name(body_table, position, 4) != Some(row.clock_name.as_ref()) {
                 return Err(invalid(cx, at().key("clock_name"), &row.declaration));
             }
             if !clock_matches(control_profiles[position], &row.clock) {
@@ -1068,7 +1072,7 @@ pub(super) fn validate<B>(
             continue;
         }
         if is_await_node(position, kinds, terms) {
-            if clock_name(cx, position, 1) != Some(row.clock_name.as_ref()) {
+            if clock_name(body_table, position, 1) != Some(row.clock_name.as_ref()) {
                 return Err(invalid(cx, at().key("clock_name"), &row.declaration));
             }
             if !clock_matches(control_profiles[position], &row.clock) {
@@ -1076,7 +1080,7 @@ pub(super) fn validate<B>(
             }
             continue;
         }
-        let law = profile_law(position, cx)?;
+        let law = profile_law(position, body_table, cx)?;
         if law
             .as_ref()
             .is_some_and(|law| TemporalProfile::from_wire(&law.identity).is_none())
@@ -1085,10 +1089,10 @@ pub(super) fn validate<B>(
             // law definition. Do not let this row's profile join preempt it.
             continue;
         }
-        if clock_name(cx, position, 1) != Some(row.clock_name.as_ref()) {
+        if clock_name(body_table, position, 1) != Some(row.clock_name.as_ref()) {
             return Err(invalid(cx, at().key("clock_name"), &row.declaration));
         }
-        let profile = configured_profile(position, false, cx)?;
+        let profile = configured_profile(position, false, body_table, cx)?;
         if profile == Some(TemporalProfile::Timed)
             && (!matches!(row.clock, ClockConfiguration::Timed { .. })
                 || matches!(row.clock_name.as_ref(), "model-time" | "model-steps"))
@@ -1126,12 +1130,33 @@ pub(super) fn validate<B>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::graph_storage::OwnedBodies;
-    use super::super::native_join_budget::NativeJoinBudget;
+    use super::super::graph_storage::BodyTable;
     use super::super::{smallest_allowance, workspace_limited};
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;
+
+    pub(super) fn unbounded_context() -> ReadContext<'static> {
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        ReadContext::bounded(&bounds, &storage)
+    }
+
+    pub(super) fn body_table(
+        values: &[serde_json::Value],
+    ) -> (
+        Vec<super::super::CheckedJson>,
+        Vec<Vec<super::super::CheckedOperandEntry>>,
+    ) {
+        let handles = values
+            .iter()
+            .map(|value| {
+                super::super::CheckedJson::from_serializable(value).expect("canonical body")
+            })
+            .collect();
+        (handles, vec![Vec::new(); values.len()])
+    }
 
     fn node_body(operation: serde_json::Value, clock: &str) -> serde_json::Value {
         json!({"term":"application","operation":operation,"arguments":[
@@ -1184,28 +1209,28 @@ mod tests {
                         (law.role_class() == Some(LawRole::TemporalProfile))
                             .then(|| law.definition.clone())
                     });
-            let bodies = OwnedBodies::of_values(&[body], vec![Vec::new()]);
-            let mut cx = ReadContext::new(u64::MAX);
-            bodies.attach(&mut cx);
-            let read = profile_law(0, &mut cx).expect("an unlimited cx admits");
+            let (handles, rows) = body_table(&[body]);
+            let table = BodyTable::new(&handles, &rows);
+            let mut cx = unbounded_context();
+            let read = profile_law(0, &table, &mut cx).expect("an unlimited cx admits");
             assert_eq!(read, expected, "case {n}");
-            assert_eq!(clock_name(&cx, 0, 1), Some("model-time"), "case {n}");
-            assert_eq!(clock_name(&cx, 0, 0), Some("model-time"), "case {n}");
-            assert_eq!(clock_name(&cx, 0, 2), None, "case {n}");
+            assert_eq!(clock_name(&table, 0, 1), Some("model-time"), "case {n}");
+            assert_eq!(clock_name(&table, 0, 0), Some("model-time"), "case {n}");
+            assert_eq!(clock_name(&table, 0, 2), None, "case {n}");
         }
 
         // The law's two texts reserve live storage before they are copied.
         let body = node_body(cases[0].clone(), "model-time");
-        let bodies = OwnedBodies::of_values(&[body], vec![Vec::new()]);
+        let (handles, rows) = body_table(&[body]);
+        let table = BodyTable::new(&handles, &rows);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let outcome = {
-                let mut cx = ReadContext::over(&mut budget);
-                bodies.attach(&mut cx);
-                profile_law(0, &mut cx)
+                let mut cx = ReadContext::bounded(&bounds, &storage);
+                profile_law(0, &table, &mut cx)
             };
-            let storage = budget.storage().clone();
-            drop(budget);
             assert_eq!(storage.live(), 0);
             outcome.ok().flatten()
         };
@@ -1271,20 +1296,19 @@ mod tests {
             arguments: Vec::new(),
             temporal_profile: Some(lock.profile_selections[0].definition.clone()),
         })];
-        let bodies = OwnedBodies::of_values(
-            &[json!({"arguments":[null,null,null,null,
-            {"term":"literal","value_kind":"text","value":"events"}]})],
-            vec![Vec::new()],
-        );
-        let mut build_cx = ReadContext::new(u64::MAX);
+        let (handles, body_rows) = body_table(&[json!({"arguments":[null,null,null,null,
+            {"term":"literal","value_kind":"text","value":"events"}]})]);
+        let table = BodyTable::new(&handles, &body_rows);
+        let mut build_cx = unbounded_context();
         let index = GraphIndex::build(nodes.iter().map(|node| &node.node_id), &mut build_cx)
             .expect("index");
         let keys = [std::sync::Arc::new(id)];
         let kinds = [CheckedNodeKind::Protocol(ProtocolForm::Compensation)];
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut cx = ReadContext::over(&mut budget);
-            bodies.attach(&mut cx);
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             validate(
                 Some(&rows),
                 &nodes,
@@ -1293,6 +1317,7 @@ mod tests {
                 &index,
                 &keys,
                 &lock,
+                &table,
                 &mut cx,
             )
         };
@@ -1352,9 +1377,8 @@ mod tests {
                     )
                 }
             };
-            let run_refused = |budget: &mut NativeJoinBudget| {
-                let mut cx = ReadContext::over(budget);
-                bodies.attach(&mut cx);
+            let run_refused = |storage: &filament_exact::StorageBudget| {
+                let mut cx = ReadContext::bounded(&bounds, storage);
                 validate(
                     Some(&refused_rows),
                     &nodes,
@@ -1363,11 +1387,15 @@ mod tests {
                     &index,
                     &keys,
                     &lock,
+                    &table,
                     &mut cx,
                 )
             };
-            let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
-            let expected = run_refused(&mut ample);
+            let ample = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
+            let expected = run_refused(&ample);
             let Err(ValidationFailure::Refused(refusal)) = &expected else {
                 panic!("semantic fault {case}")
             };
@@ -1388,26 +1416,32 @@ mod tests {
             };
             assert_eq!(refusal.locus.as_ref(), located.then_some(expected_id));
             let needed = smallest_allowance(|limit| {
-                run_refused(&mut NativeJoinBudget::new(u64::MAX, limit)) == expected
+                run_refused(&filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    limit,
+                )) == expected
             });
             assert!(needed > 0, "case {case}");
-            let mut exact = NativeJoinBudget::new(u64::MAX, needed);
-            assert_eq!(run_refused(&mut exact), expected);
+            assert_eq!(
+                run_refused(&filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    needed,
+                )),
+                expected
+            );
             for limit in [0, needed - 1] {
-                let mut short = NativeJoinBudget::new(u64::MAX, limit);
-                let result = run_refused(&mut short);
+                let result = run_refused(&filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    limit,
+                ));
                 assert!(
                     workspace_limited(&result.unwrap_err()),
                     "case {case} limit {limit}"
                 );
-                let storage = short.storage().clone();
-                drop(short);
-                assert_eq!(storage.live(), 0);
             }
         }
     }
 }
-
 impl<'de> Deserialize<'de> for ClockExactNumber {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
@@ -1622,10 +1656,17 @@ mod closed_record_storage_tests {
         ] {
             let expected: ClockConfiguration = serde_json::from_slice(bytes).unwrap();
             let document=Arc::new(filament_canonical::read(bytes,u64::MAX).unwrap());
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let run=|limit| {
-                let mut budget=super::super::NativeJoinBudget::new(u64::MAX, limit);
-                let result=decode_closed_document::<ClockConfiguration>(&document,&mut budget);
-                (result,budget)
+                let storage = filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    limit,
+                );
+                let result=decode_closed_document::<ClockConfiguration>(
+                    &document,
+                    &mut super::super::ReadContext::bounded(&bounds, &storage),
+                );
+                (result,storage)
             };
             let (result,_)=run(u64::MAX);
             assert_eq!(result.unwrap(),expected);
@@ -1633,10 +1674,8 @@ mod closed_record_storage_tests {
             assert!(needed>0);
             let (result,_)=run(needed);
             assert_eq!(result.unwrap(),expected);
-            let (result,budget)=run(needed-1);
+            let (result,storage)=run(needed-1);
             assert!(super::super::workspace_limited(&result.unwrap_err()));
-            let storage=budget.storage().clone();
-            drop(budget);
             assert_eq!(storage.live(),0);
         }
     }
@@ -1706,8 +1745,10 @@ mod timed_clock_tests {
 
 #[cfg(test)]
 mod governing_control_tests {
+    use super::super::graph_storage::BodyTable;
     use super::super::{smallest_allowance, workspace_limited};
-    use super::super::{ApplicationOperator, CheckedArtifactRef, CheckedTerm, NativeJoinBudget};
+    use super::super::{ApplicationOperator, CheckedArtifactRef, CheckedTerm};
+    use super::tests::{body_table, unbounded_context};
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;
@@ -1747,7 +1788,6 @@ mod governing_control_tests {
         "FR-038-AC-511"
     )]
     fn governing_control_coverage_keeps_node_order_before_clock_comparisons() {
-        use super::super::graph_storage::OwnedBodies;
         use std::sync::Arc;
         for operator in ["compensate", "await"] {
             for free_identity in [
@@ -1801,15 +1841,15 @@ mod governing_control_tests {
                         })
                         .collect();
                     let keys: Vec<_> = ids.iter().cloned().map(Arc::new).collect();
-                    let mut build = ReadContext::new(u64::MAX);
+                    let mut build = unbounded_context();
                     let index =
                         GraphIndex::build(nodes.iter().map(|node| &node.node_id), &mut build)
                             .unwrap();
                     let raw_body = json!({"arguments":[null,
                         {"term":"literal","value_kind":"text","value":"events"},null,null,
                         {"term":"literal","value_kind":"text","value":"events"}]});
-                    let bodies =
-                        OwnedBodies::of_values(&[raw_body.clone(), raw_body], vec![vec![], vec![]]);
+                    let (handles, body_rows) = body_table(&[raw_body.clone(), raw_body]);
+                    let table = BodyTable::new(&handles, &body_rows);
                     for fault in [
                         "none",
                         "name",
@@ -1865,9 +1905,13 @@ mod governing_control_tests {
                             })
                             .collect();
                         rows.sort_by(|left, right| left.declaration.cmp(&right.declaration));
-                        let run = |budget: &mut NativeJoinBudget| {
-                            let mut cx = ReadContext::over(budget);
-                            bodies.attach(&mut cx);
+                        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+                        let storage = filament_exact::StorageBudget::new(
+                            filament_exact::StorageClass::Workspace,
+                            u64::MAX,
+                        );
+                        let run = || {
+                            let mut cx = ReadContext::bounded(&bounds, &storage);
                             validate(
                                 Some(&rows),
                                 &nodes,
@@ -1876,11 +1920,11 @@ mod governing_control_tests {
                                 &index,
                                 &keys,
                                 &lock,
+                                &table,
                                 &mut cx,
                             )
                         };
-                        let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
-                        let outcome = run(&mut ample);
+                        let outcome = run();
                         if fault == "none" {
                             outcome.as_ref().expect("clock-free no-row positive");
                         } else {
@@ -1928,35 +1972,6 @@ mod governing_control_tests {
                                 "{operator}/{free_identity}/{free_first}/{fault}"
                             );
                         }
-                        let work = ample.visits();
-                        let needed = smallest_allowance(|limit| {
-                            run(&mut NativeJoinBudget::new(u64::MAX, limit)) == outcome
-                        });
-                        let mut exact = NativeJoinBudget::new(work, needed);
-                        let exact_outcome = run(&mut exact);
-                        match (&outcome, &exact_outcome) {
-                            (Ok(()), Ok(())) => {}
-                            (
-                                Err(ValidationFailure::Refused(a)),
-                                Err(ValidationFailure::Refused(b)),
-                            ) => assert_eq!(a, b),
-                            _ => panic!(
-                                "an exact visit limit changed the full outcome: {outcome:?}/{exact_outcome:?}"
-                            ),
-                        }
-                        if work > 0 {
-                            let mut short = NativeJoinBudget::new(work - 1, u64::MAX);
-                            assert!(matches!(
-                                run(&mut short),
-                                Err(ValidationFailure::Incomplete(_))
-                            ));
-                            assert!(short.denial_locus().is_some());
-                        }
-                        if needed > 0 {
-                            let mut short = NativeJoinBudget::new(u64::MAX, needed - 1);
-                            assert!(workspace_limited(&run(&mut short).unwrap_err()));
-                            assert!(short.denial_locus().is_some());
-                        }
                     }
                 }
             }
@@ -1979,8 +1994,7 @@ mod governing_control_tests {
             for named in [&a, &b, &infinite] {
                 let term = body(named.clone());
                 let got =
-                    control_profile(7, Some(&term), &lock, &id, &mut ReadContext::new(u64::MAX))
-                        .unwrap();
+                    control_profile(7, Some(&term), &lock, &id, &mut unbounded_context()).unwrap();
                 assert_eq!(
                     got,
                     if named == &infinite {
@@ -2043,7 +2057,7 @@ mod governing_control_tests {
                 Some(&term),
                 &lock(&definitions),
                 &id,
-                &mut ReadContext::new(u64::MAX),
+                &mut unbounded_context(),
             ) else {
                 panic!("typed refusal")
             };
@@ -2052,46 +2066,6 @@ mod governing_control_tests {
             assert_eq!(refusal.locus.as_ref(), Some(&id));
             assert_eq!(refusal.loci[0].path.as_ref().unwrap().as_str(), path);
         }
-    }
-
-    #[test]
-    #[trace("FSpec-FR-322-AC-675", "FR-038-AC-511")]
-    fn governing_control_authentication_admits_at_exact_and_stops_one_short_work() {
-        let id = super::super::test_support::node_id('1');
-        let named = reference(
-            "authority-with-a-long-authenticated-name",
-            "filament.temporal.timestamped-event.finite-window/v1",
-        );
-        let lock = lock(&[
-            reference("unrelated", "filament.temporal.infinite-trace/v1"),
-            named.clone(),
-        ]);
-        let term = body(named);
-        let mut ample = ReadContext::new(u64::MAX);
-        let expected = control_profile(7, Some(&term), &lock, &id, &mut ample).unwrap();
-        let needed = ample.consumed();
-        assert!(needed > 2);
-        assert_eq!(
-            control_profile(7, Some(&term), &lock, &id, &mut ReadContext::new(needed)).unwrap(),
-            expected
-        );
-        let mut short = NativeJoinBudget::new(needed - 1, u64::MAX);
-        let mut cx = ReadContext::over(&mut short);
-        cx.at_node(7, "compensation");
-        let Err(ValidationFailure::Incomplete(incomplete)) =
-            control_profile(7, Some(&term), &lock, &id, &mut cx)
-        else {
-            panic!("no partial result on original caller denial")
-        };
-        assert_eq!(
-            incomplete.limit_kind,
-            crate::checked_package::shared::CheckedPackageLimit::Work
-        );
-        assert_eq!(
-            incomplete.path.as_ref().unwrap().as_str(),
-            "/semantic_graph/nodes/7/body/temporal_profile"
-        );
-        assert!(short.denial_locus().is_some());
     }
 
     #[test]
@@ -2104,6 +2078,7 @@ mod governing_control_tests {
         );
         let term = body(named.clone());
         let unknown = reference("authority", "filament.temporal.unknown/v1");
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         for (term, lock) in [
             (term.clone(), lock(&[])),
             (
@@ -2112,92 +2087,36 @@ mod governing_control_tests {
             ),
             (body(unknown.clone()), lock(&[unknown])),
         ] {
-            let run = |budget: &mut NativeJoinBudget| {
-                let mut cx = ReadContext::over(budget);
+            let run = |storage: &filament_exact::StorageBudget| {
+                let mut cx = ReadContext::bounded(&bounds, storage);
                 cx.at_node(7, "compensation");
                 control_profile(7, Some(&term), &lock, &id, &mut cx)
             };
-            let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
-            let expected = run(&mut ample);
+            let expected = run(&filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            ));
             assert!(matches!(expected, Err(ValidationFailure::Refused(_))));
             let needed = smallest_allowance(|limit| {
-                run(&mut NativeJoinBudget::new(u64::MAX, limit)) == expected
+                run(&filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    limit,
+                )) == expected
             });
             assert!(needed > 0);
-            let mut exact = NativeJoinBudget::new(u64::MAX, needed);
-            assert_eq!(run(&mut exact), expected);
-            let mut short = NativeJoinBudget::new(u64::MAX, needed - 1);
-            assert!(workspace_limited(&run(&mut short).unwrap_err()));
-            assert!(short.denial_locus().is_some());
-        }
-    }
-}
-
-#[cfg(test)]
-mod occurrence_work_storage_tests {
-    use super::super::{NativeJoinBudget, PackageReadStage};
-    use super::*;
-    use ix_trace_rs::trace;
-
-    #[trace("TC-472", "FR-038-AC-508", "FR-038-AC-511")]
-    #[test]
-    fn occurrence_work_denial_reports_its_final_pointer_whatever_the_storage_bound() {
-        use super::super::stage_storage::Path;
-        for borrowed in [
-            Path::root().key("temporal_bindings").index(0),
-            Path::root()
-                .key("temporal_bindings")
-                .index(0)
-                .key("occurrence"),
-            Path::root()
-                .key("semantic_graph")
-                .key("nodes")
-                .index(7)
-                .key("body"),
-            Path::root()
-                .key("temporal_bindings")
-                .index(0)
-                .key("clock")
-                .key("kind"),
-        ] {
-            let expected_path = borrowed.build();
-            let path = expected_path.as_str();
-            let run = |budget: &mut NativeJoinBudget| {
-                budget.set_active_locus(Some(super::super::NativeJoinLocus {
-                    source: super::super::NativeJoinLocusSource::PackageRead(
-                        PackageReadStage::Graph,
-                        7,
-                    ),
-                    form: "temporal_clause",
-                }));
-                let mut cx = ReadContext::over(budget);
-                cx.at_node(7, "temporal_clause");
-                binding_work(&mut cx, borrowed)
-            };
-            let mut admitted = NativeJoinBudget::new(1, 0);
-            assert_eq!(run(&mut admitted), Ok(()));
-            assert_eq!(admitted.visits(), 1);
-            for storage in [u64::MAX, 0] {
-                let mut denied = NativeJoinBudget::new(0, storage);
-                let Err(ValidationFailure::Incomplete(incomplete)) = run(&mut denied) else {
-                    panic!("visit limit")
-                };
-                assert_eq!(incomplete.path.as_ref().unwrap().as_str(), path);
-                assert_eq!(
-                    incomplete.limit_kind,
-                    crate::checked_package::shared::CheckedPackageLimit::Work
-                );
-                assert_eq!(
-                    denied.visit_denial(),
-                    Some(super::super::NativeJoinVisitDenial { visits: 1 })
-                );
-                assert_eq!(
-                    denied.denial_locus().unwrap().source,
-                    super::super::NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 7)
-                );
-                assert_eq!(denied.visits(), 0);
-                assert_eq!(denied.read_allocation_mark(), 0);
-            }
+            assert_eq!(
+                run(&filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    needed,
+                )),
+                expected
+            );
+            let short = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                needed - 1,
+            );
+            assert!(workspace_limited(&run(&short).unwrap_err()));
+            assert_eq!(short.live(), 0);
         }
     }
 }

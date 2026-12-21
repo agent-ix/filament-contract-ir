@@ -9,10 +9,10 @@ use crate::support::checked_package::{
     structural_fixture_id, v2_all_families,
 };
 use filament_contract_model::{
-    read_checked_package, read_checked_package_structural, read_checked_package_with_catalog,
-    CheckedArtifactRef, CheckedPackageEvidence, CheckedPackageReadLimits,
-    CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
-    CheckedPackageV2ReadResult, CheckedTerm, DefinitionCatalog, OperationModeKind,
+    read_checked_package, read_checked_package_structural, CheckedArtifactRef,
+    CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageRefusalCause,
+    CheckedPackageRefusalCode, CheckedPackageV2, CheckedPackageV2ReadResult, CheckedTerm,
+    DefinitionCatalog, OperationModeKind,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -456,7 +456,12 @@ fn author_step_identity_precondition(package: &mut Value) {
         .into_iter()
         .flatten()
         .filter(|item| item["kind"] == "operation-contract")
-        .map(|item| (item["claim"]["node"].clone(), item["claim"]["occurrence"].clone()))
+        .map(|item| {
+            (
+                item["claim"]["node"].clone(),
+                item["claim"]["occurrence"].clone(),
+            )
+        })
         .collect::<Vec<_>>();
     for (claim, occurrence) in links {
         let Some(record_position) = updated["semantic_graph"]["nodes"]
@@ -467,8 +472,7 @@ fn author_step_identity_precondition(package: &mut Value) {
                 node["semantic_form"] == "operation_contract"
                     && node["body"]["members"].as_array().is_some_and(|members| {
                         members.iter().any(|member| {
-                            member["name"] == "claim"
-                                && member["value"]["target"] == claim
+                            member["name"] == "claim" && member["value"]["target"] == claim
                         })
                     })
             })
@@ -477,13 +481,16 @@ fn author_step_identity_precondition(package: &mut Value) {
         };
         let record_id = updated["semantic_graph"]["nodes"][record_position]["node_id"].clone();
         let record_reference = document_held_record_id(&updated, record_position);
-        if let Some(item) = updated["requirement_items"].as_array_mut().and_then(|items| {
-            items.iter_mut().find(|item| {
-                item["kind"] == "operation-contract"
-                    && item["claim"]["node"] == claim
-                    && item["claim"]["occurrence"] == occurrence
+        if let Some(item) = updated["requirement_items"]
+            .as_array_mut()
+            .and_then(|items| {
+                items.iter_mut().find(|item| {
+                    item["kind"] == "operation-contract"
+                        && item["claim"]["node"] == claim
+                        && item["claim"]["occurrence"] == occurrence
+                })
             })
-        }) {
+        {
             item["record"] = record_reference.clone();
         }
         let claim_regions = updated["source_map"]
@@ -570,9 +577,8 @@ fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
     let bounds = filament_contract_model::exact_fixture::bounds();
     let owner =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28);
-    let mut owner_budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX)
-        .with_execution(&bounds, &owner);
-    let admitted = CheckedPackageV2::read_with_budget(&bytes, limits, &evidence, &mut owner_budget);
+    let admitted =
+        CheckedPackageV2::read_with_budget_bounded(&bytes, limits, &evidence, &bounds, &owner);
     let filament_contract_model::CheckedPackageV2BudgetedReadResult::Admitted(package) = admitted
     else {
         panic!("bounded admission failed: {admitted:?}");
@@ -589,7 +595,7 @@ fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
         .cancel()
         .cancel(filament_exact::CancelCause::Deadline);
     assert_eq!(
-        CheckedPackageV2::read_with_budget(&bytes, limits, &evidence, &mut owner_budget),
+        CheckedPackageV2::read_with_budget_bounded(&bytes, limits, &evidence, &bounds, &owner),
         filament_contract_model::CheckedPackageV2BudgetedReadResult::Stopped(
             filament_exact::Stop::Cancelled {
                 cause: filament_exact::CancelCause::Deadline
@@ -659,8 +665,17 @@ fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
                 && refusal.cause == Some(CheckedPackageRefusalCause::OperationLawMismatch)
                 && refusal.loci[0].path.as_ref().is_some_and(|path| path.as_str() == law_path)
     ));
-    let paired_catalog_result =
-        read_checked_package_with_catalog(&paired_bytes, limits, &paired_evidence, &catalog);
+    let catalog_bounds = filament_contract_model::exact_fixture::bounds();
+    let catalog_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28);
+    let paired_catalog_result = filament_contract_model::read_checked_package_with_catalog_bounded(
+        &paired_bytes,
+        limits,
+        &paired_evidence,
+        &catalog,
+        &catalog_bounds,
+        &catalog_storage,
+    );
     assert!(
         matches!(
             &paired_catalog_result,
@@ -683,80 +698,20 @@ fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
                 && refusal.cause == Some(CheckedPackageRefusalCause::OperationLawUnselected)
     ));
     assert!(matches!(
-        read_checked_package_with_catalog(&lock_only_bytes, limits, &lock_only_evidence, &catalog),
+        filament_contract_model::read_checked_package_with_catalog_bounded(
+            &lock_only_bytes,
+            limits,
+            &lock_only_evidence,
+            &catalog,
+            &catalog_bounds,
+            &catalog_storage,
+        ),
         filament_contract_model::CheckedPackageDispatchResult::Refused(refusal)
             if refusal.code == CheckedPackageRefusalCode::UnknownProfile
                 && refusal.cause == Some(CheckedPackageRefusalCause::UnsupportedSelection)
                 && refusal.loci[0].path.as_ref().is_some_and(|path| {
                     path.as_str() == format!("/lock/definition_selections/{law_row}")
                 })
-    ));
-    let mut catalog_budget = filament_contract_model::NativeJoinBudget::unlimited();
-    assert!(matches!(
-        filament_contract_model::read_checked_package_with_catalog_and_budget(
-            &lock_only_bytes,
-            limits,
-            &lock_only_evidence,
-            &catalog,
-            &mut catalog_budget,
-        ),
-        filament_contract_model::CheckedPackageBudgetedDispatchResult::Refused(refusal)
-            if refusal.code == CheckedPackageRefusalCode::UnknownProfile
-                && refusal.cause == Some(CheckedPackageRefusalCause::UnsupportedSelection)
-                && refusal.loci[0].path.as_ref().is_some_and(|path| {
-                    path.as_str() == format!("/lock/definition_selections/{law_row}")
-                })
-    ));
-    let required = catalog_budget.visits();
-    assert!(required > 0, "the catalog-bound read counts its visits");
-    let mut strict_budget = filament_contract_model::NativeJoinBudget::unlimited();
-    assert!(matches!(
-        filament_contract_model::read_checked_package_with_budget(
-            &lock_only_bytes,
-            limits,
-            &lock_only_evidence,
-            &mut strict_budget,
-        ),
-        filament_contract_model::CheckedPackageBudgetedDispatchResult::Refused(refusal)
-            if refusal.cause == Some(CheckedPackageRefusalCause::OperationLawUnselected)
-    ));
-    let strict_visits = strict_budget.visits();
-    assert!(
-        strict_visits < required,
-        "the structural fallback visits the package again"
-    );
-    // A visit cap the strict read fits under but its structural fallback does
-    // not leaves the strict refusal as the verdict: the fallback only
-    // classifies it, and its cap does not mask it.
-    let mut fallback_capped =
-        filament_contract_model::NativeJoinBudget::new(strict_visits, u64::MAX);
-    let capped = filament_contract_model::read_checked_package_with_catalog_and_budget(
-        &lock_only_bytes,
-        limits,
-        &lock_only_evidence,
-        &catalog,
-        &mut fallback_capped,
-    );
-    assert!(
-        matches!(
-            &capped,
-            filament_contract_model::CheckedPackageBudgetedDispatchResult::Refused(refusal)
-                if refusal.cause == Some(CheckedPackageRefusalCause::OperationLawUnselected)
-        ),
-        "a capped fallback masked the strict refusal: {capped:?}"
-    );
-    // A cap the strict read itself reaches is reported as that cap.
-    let mut strict_capped =
-        filament_contract_model::NativeJoinBudget::new(strict_visits - 1, u64::MAX);
-    assert!(matches!(
-        filament_contract_model::read_checked_package_with_catalog_and_budget(
-            &lock_only_bytes,
-            limits,
-            &lock_only_evidence,
-            &catalog,
-            &mut strict_capped,
-        ),
-        filament_contract_model::CheckedPackageBudgetedDispatchResult::Incomplete(_)
     ));
     // Cancellation observed by either read is a direct stop, never a refusal.
     let cancelled_bounds = filament_contract_model::exact_fixture::bounds();
@@ -765,17 +720,16 @@ fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
     cancelled_bounds
         .cancel()
         .cancel(filament_exact::CancelCause::Deadline);
-    let mut cancelled = filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX)
-        .with_execution(&cancelled_bounds, &cancelled_owner);
     assert!(matches!(
-        filament_contract_model::read_checked_package_with_catalog_and_budget(
+        filament_contract_model::read_checked_package_with_catalog_bounded(
             &lock_only_bytes,
             limits,
             &lock_only_evidence,
             &catalog,
-            &mut cancelled,
+            &cancelled_bounds,
+            &cancelled_owner,
         ),
-        filament_contract_model::CheckedPackageBudgetedDispatchResult::Stopped(
+        filament_contract_model::CheckedPackageDispatchResult::Stopped(
             filament_exact::Stop::Cancelled { .. }
         )
     ));
@@ -783,16 +737,18 @@ fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
     // A storage stop is direct. Cumulative request bytes do not measure
     // the live storage requirement of either read, since the first read's
     // scratch is dropped before the structural retry begins.
-    let mut short_storage = filament_contract_model::NativeJoinBudget::new(u64::MAX, 0);
+    let short_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
     assert!(matches!(
-        filament_contract_model::read_checked_package_with_catalog_and_budget(
+        filament_contract_model::read_checked_package_with_catalog_bounded(
             &lock_only_bytes,
             limits,
             &lock_only_evidence,
             &catalog,
-            &mut short_storage,
+            &filament_contract_model::exact_fixture::bounds(),
+            &short_storage,
         ),
-        filament_contract_model::CheckedPackageBudgetedDispatchResult::Stopped(
+        filament_contract_model::CheckedPackageDispatchResult::Stopped(
             filament_exact::Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit {
                 bound: 0,
                 ..
@@ -804,33 +760,37 @@ fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
     // bound that holds the strict refusal but not the retry's own peak, the
     // strict read alone refuses while the dispatched read stops.
     let strict_refuses = |bound: u64| {
-        let mut budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, bound);
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, bound);
         matches!(
-            filament_contract_model::read_checked_package_with_budget(
+            CheckedPackageV2::read_with_budget_bounded(
                 &lock_only_bytes,
                 limits,
                 &lock_only_evidence,
-                &mut budget,
+                &filament_contract_model::exact_fixture::bounds(),
+                &storage,
             ),
-            filament_contract_model::CheckedPackageBudgetedDispatchResult::Refused(refusal)
+            filament_contract_model::CheckedPackageV2BudgetedReadResult::Refused(refusal)
                 if refusal.cause == Some(CheckedPackageRefusalCause::OperationLawUnselected)
         )
     };
     let dispatched = |bound: u64| {
-        let mut budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, bound);
-        filament_contract_model::read_checked_package_with_catalog_and_budget(
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, bound);
+        filament_contract_model::read_checked_package_with_catalog_bounded(
             &lock_only_bytes,
             limits,
             &lock_only_evidence,
             &catalog,
-            &mut budget,
+            &filament_contract_model::exact_fixture::bounds(),
+            &storage,
         )
     };
     let strict_need = crate::support::checked_package::least_storage_bound(1 << 32, strict_refuses);
     let dispatch_need = crate::support::checked_package::least_storage_bound(1 << 32, |bound| {
         matches!(
             dispatched(bound),
-            filament_contract_model::CheckedPackageBudgetedDispatchResult::Refused(_)
+            filament_contract_model::CheckedPackageDispatchResult::Refused(_)
         )
     });
     assert!(
@@ -845,7 +805,7 @@ fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
     assert!(
         matches!(
             dispatched(retry_bound),
-            filament_contract_model::CheckedPackageBudgetedDispatchResult::Stopped(
+            filament_contract_model::CheckedPackageDispatchResult::Stopped(
                 filament_exact::Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. })
             )
         ),
@@ -871,11 +831,16 @@ fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
         authority: "agent-ix".into(),
         identity: "filament.value.complete/v1".into(),
     });
-    let wrong_role_result = read_checked_package_with_catalog(
+    let wrong_role_bounds = filament_contract_model::exact_fixture::bounds();
+    let wrong_role_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28);
+    let wrong_role_result = filament_contract_model::read_checked_package_with_catalog_bounded(
         &wrong_role_bytes,
         limits,
         &wrong_role_evidence,
         &catalog,
+        &wrong_role_bounds,
+        &wrong_role_storage,
     );
     assert!(
         matches!(

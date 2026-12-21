@@ -7,6 +7,7 @@ use super::{
     CheckedTerm, FunctionForm, LiteralKind, SelectedOperationIdentity,
     SelectedOperationMemberErrorCode, SelectedOperationMembers, StateForm, ValueForm,
 };
+use filament_exact::{Bounds, Needed, PhysicalStop, Stop, StorageBudget, StorageLease};
 use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
@@ -136,6 +137,27 @@ pub struct CheckedCallableReadError {
     pub work: u64,
 }
 
+/// A bounded callable parse refusal or kernel Stop.
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+pub enum CheckedCallableBoundedError {
+    /// The callable body was semantically refused.
+    #[error(transparent)]
+    Refused(CheckedCallableReadError),
+    /// Kernel value or storage bounds stopped the parse.
+    #[error("callable parse stopped: {0:?}")]
+    Stopped(Stop),
+}
+
+/// Parsed callable facts whose owned parameter IDs retain their storage lease.
+pub(super) struct ParsedFunctionBounded<'a> {
+    pub(super) function: ParsedFunction<'a>,
+    pub(super) _storage: StorageLease,
+}
+
+fn checked_node_id_bytes(id: &CheckedNodeId) -> u64 {
+    super::native_join_storage::node_owned_bytes(id)
+}
+
 pub(super) struct Budget {
     work: u64,
     limit: u64,
@@ -196,6 +218,135 @@ pub(super) fn parse_function<'a>(
     budget: &mut Budget,
 ) -> Result<ParsedFunction<'a>, CheckedCallableReadError> {
     function_body(package, node, budget, BodyRootPolicy::Ordinary)
+}
+
+/// Direct bounded parse of an ordinary function body. Parameter IDs are
+/// reserved before they are cloned and the returned lease remains live with
+/// the parsed facts.
+pub(super) fn parse_function_bounded<'a>(
+    package: &'a CheckedPackageV2,
+    node: &CheckedNodeId,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<ParsedFunctionBounded<'a>, CheckedCallableBoundedError> {
+    bounds
+        .poll()
+        .map_err(CheckedCallableBoundedError::Stopped)?;
+    let refuse = || {
+        CheckedCallableBoundedError::Refused(CheckedCallableReadError {
+            code: CheckedCallableReadErrorCode::MalformedBody,
+            locus: node.clone(),
+            work: 0,
+        })
+    };
+    let Some(CheckedTerm::Aggregate { members, .. }) = package.term(node) else {
+        return Err(refuse());
+    };
+    let mut parameters = None;
+    let mut body = None;
+    let mut clause = None;
+    let mut lease = storage
+        .reserve(0)
+        .map_err(CheckedCallableBoundedError::Stopped)?;
+    for member in members {
+        bounds
+            .poll()
+            .map_err(CheckedCallableBoundedError::Stopped)?;
+        let CheckedTerm::Binding { name, value, .. } = member else {
+            return Err(refuse());
+        };
+        match name.kind() {
+            CheckedBindingNameKind::Parameters => {
+                let CheckedTerm::Aggregate { members, .. } = value.as_ref() else {
+                    return Err(refuse());
+                };
+                let mut requested = (members.len() as u128)
+                    .saturating_mul(std::mem::size_of::<CheckedNodeId>() as u128);
+                for parameter in members {
+                    bounds
+                        .poll()
+                        .map_err(CheckedCallableBoundedError::Stopped)?;
+                    let CheckedTerm::Reference { target } = parameter else {
+                        return Err(refuse());
+                    };
+                    if package.node_kind(target)
+                        != Some(CheckedNodeKind::Value(ValueForm::Parameter))
+                        || !reference_owner_matches(package, node, target)
+                    {
+                        return Err(refuse());
+                    }
+                    requested = requested.saturating_add(checked_node_id_bytes(target) as u128);
+                }
+                let requested = u64::try_from(requested).map_err(|_| {
+                    CheckedCallableBoundedError::Stopped(Stop::Physical(PhysicalStop::Capacity {
+                        requested: Needed::from_size(requested),
+                    }))
+                })?;
+                bounds
+                    .poll()
+                    .map_err(CheckedCallableBoundedError::Stopped)?;
+                let next = storage
+                    .reserve(requested)
+                    .map_err(CheckedCallableBoundedError::Stopped)?;
+                lease.merge(next).expect("callable leases share an owner");
+                let mut ordered = Vec::with_capacity(members.len());
+                for parameter in members {
+                    bounds
+                        .poll()
+                        .map_err(CheckedCallableBoundedError::Stopped)?;
+                    let CheckedTerm::Reference { target } = parameter else {
+                        return Err(refuse());
+                    };
+                    ordered.push(target.clone());
+                }
+                if parameters.replace(ordered).is_some() {
+                    return Err(refuse());
+                }
+            }
+            CheckedBindingNameKind::Body => {
+                let CheckedTerm::Reference { target } = value.as_ref() else {
+                    return Err(refuse());
+                };
+                if !BodyRootPolicy::Ordinary.accepts(package.node_kind(target))
+                    || !reference_owner_matches(package, node, target)
+                    || body.is_some()
+                {
+                    return Err(refuse());
+                }
+                let bytes = checked_node_id_bytes(target);
+                bounds
+                    .poll()
+                    .map_err(CheckedCallableBoundedError::Stopped)?;
+                let next = storage
+                    .reserve(bytes)
+                    .map_err(CheckedCallableBoundedError::Stopped)?;
+                lease.merge(next).expect("callable leases share an owner");
+                body = Some(target.clone());
+            }
+            CheckedBindingNameKind::Clause => {
+                let CheckedTerm::Literal {
+                    value_kind: LiteralKind::Text,
+                    value,
+                    ..
+                } = value.as_ref()
+                else {
+                    return Err(refuse());
+                };
+                if clause.replace(value.as_str().ok_or_else(refuse)?).is_some() {
+                    return Err(refuse());
+                }
+            }
+            CheckedBindingNameKind::Optional | CheckedBindingNameKind::Other(_) => {}
+        }
+    }
+    Ok(ParsedFunctionBounded {
+        function: ParsedFunction {
+            parameters: parameters.unwrap_or_default(),
+            body,
+            clause,
+        },
+        _storage: lease,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -894,6 +1045,245 @@ mod tests {
                 .code,
             CheckedCallableReadErrorCode::UnknownNode,
         );
+    }
+
+    /// Trace: FR-368-AC-5, FR-368-AC-7.
+    #[trace("FR-368-AC-5", "FR-368-AC-7")]
+    #[test]
+    fn bounded_source_callable_keeps_refusal_distinct_from_stop() {
+        use super::super::source_object::{
+            SelectedSourceObjectOperation, SelectedSourceObjectRow, SelectedSourceObjects,
+        };
+        use super::super::source_operation::{
+            CheckedSourceOperationCallableBoundedError, SelectedSourceOperationRow,
+        };
+        use filament_exact::{CancelCause, Stop, StorageBudget, StorageClass};
+
+        let package = fixture(true);
+        let anchor = node_id('6');
+        let storage = StorageBudget::new(StorageClass::Workspace, 1 << 20);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let selected =
+            super::super::source_operation::SelectedSourceOperations::from_stage_rows_bounded(
+                &package,
+                [],
+                &bounds,
+                &storage,
+            )
+            .expect("empty source-operation selection");
+        assert!(matches!(
+            package.source_operation_callable_bounded(&selected, &anchor, &bounds, &storage,),
+            Err(CheckedSourceOperationCallableBoundedError::Refused(
+                CheckedCallableReadError {
+                    code: CheckedCallableReadErrorCode::UnavailableWitness,
+                    ..
+                }
+            ))
+        ));
+
+        let stopped = crate::checked_package::v2::test_unbounded_bounds();
+        stopped.cancel().cancel(CancelCause::Requested);
+        assert!(matches!(
+            package.source_operation_callable_bounded(&selected, &anchor, &stopped, &storage,),
+            Err(CheckedSourceOperationCallableBoundedError::Stopped(
+                Stop::Cancelled {
+                    cause: CancelCause::Requested
+                }
+            ))
+        ));
+
+        let mut source_package = fixture(true);
+        {
+            let wire = std::sync::Arc::make_mut(&mut source_package.wire);
+            let context = &mut wire.semantic_graph.nodes[0];
+            context.node_tag = "model".into();
+            context.semantic_form = "object_type".into();
+            context.declaration = Some(super::super::CheckedDeclaration {
+                qualified_name: vec!["Widget".into()],
+            });
+            context.owner = Some(super::super::CheckedNodeOwner::Source {
+                authority: "test".into(),
+                identity: "source".into(),
+            });
+            wire.semantic_graph.nodes[3].declaration = Some(super::super::CheckedDeclaration {
+                qualified_name: vec!["Widget".into(), "advance".into(), "body".into()],
+            });
+            let mut second_function = wire.semantic_graph.nodes[3].clone();
+            second_function.node_id = node_id('9');
+            second_function.declaration = Some(super::super::CheckedDeclaration {
+                qualified_name: vec!["Widget".into(), "retreat".into(), "body".into()],
+            });
+            wire.semantic_graph.nodes.push(second_function);
+            let mut second_anchor = wire.semantic_graph.nodes[5].clone();
+            second_anchor.node_id = node_id('8');
+            second_anchor.body = CheckedTerm::aggregate(vec![
+                CheckedTerm::binding("context", CheckedTerm::reference(node_id('1'))),
+                CheckedTerm::binding(
+                    "operation",
+                    CheckedTerm::literal_text(node_id('1'), "retreat"),
+                ),
+                CheckedTerm::binding("frame", CheckedTerm::reference(node_id('5'))),
+            ]);
+            wire.semantic_graph.nodes.push(second_anchor);
+        }
+        std::sync::Arc::make_mut(&mut source_package.kinds)[0] =
+            super::super::CheckedNodeKind::Model(super::super::ModelForm::ObjectType);
+        std::sync::Arc::make_mut(&mut source_package.kinds).extend([
+            super::super::CheckedNodeKind::Function(super::super::FunctionForm::PureFunction),
+            super::super::CheckedNodeKind::State(StateForm::OperationAnchor),
+        ]);
+        source_package.node_index = std::sync::Arc::new(retained_node_index(&source_package.wire));
+        let selected_storage = StorageBudget::new(StorageClass::Workspace, 1 << 20);
+        let selected =
+            super::super::source_operation::SelectedSourceOperations::from_stage_rows_bounded(
+                &source_package,
+                [
+                    SelectedSourceOperationRow {
+                        source_authority: "test".into(),
+                        source_identity: "Widget::advance".into(),
+                        anchor_id: node_id('6'),
+                        structural_node: node_id('6'),
+                    },
+                    SelectedSourceOperationRow {
+                        source_authority: "test".into(),
+                        source_identity: "Widget::retreat".into(),
+                        anchor_id: node_id('8'),
+                        structural_node: node_id('8'),
+                    },
+                ],
+                &bounds,
+                &selected_storage,
+            )
+            .expect("admitted source-operation witness");
+        let storage_denied = StorageBudget::new(StorageClass::Workspace, 0);
+        assert!(matches!(
+            source_package.source_operation_callable_bounded(
+                &selected,
+                &anchor,
+                &bounds,
+                &storage_denied,
+            ),
+            Err(CheckedSourceOperationCallableBoundedError::Stopped(
+                Stop::Physical(_)
+            ))
+        ));
+
+        let source_objects = SelectedSourceObjects::from_stage_rows_bounded(
+            &source_package,
+            [SelectedSourceObjectRow {
+                structural_node: node_id('1'),
+                source_authority: "test".into(),
+                source_identity: "Widget".into(),
+                is_abstract: false,
+                supertypes: Vec::new(),
+                identity_fields: Vec::new(),
+                members: Vec::new(),
+                populations: Vec::new(),
+                operations: vec![
+                    SelectedSourceObjectOperation {
+                        identity: "Widget::advance".into(),
+                        query: false,
+                        clock_parameters: Vec::new(),
+                        parameters: Vec::new(),
+                    },
+                    SelectedSourceObjectOperation {
+                        identity: "Widget::retreat".into(),
+                        query: false,
+                        clock_parameters: Vec::new(),
+                        parameters: Vec::new(),
+                    },
+                ],
+            }],
+            super::super::source_clock_join::SelectedSourceClockRows::EMPTY,
+            &bounds,
+            &selected_storage,
+        )
+        .expect("admitted source-object operation signature");
+        let census_storage = StorageBudget::new(StorageClass::Workspace, 1 << 20);
+        let census = source_package
+            .source_operations_bounded(
+                &source_objects,
+                &selected,
+                &node_id('1'),
+                &bounds,
+                &census_storage,
+            )
+            .expect("complete bounded operation census");
+        assert_eq!(census.operations().len(), 2);
+        assert_eq!(census.operations()[0].identity(), "Widget::advance");
+        assert_eq!(census.operations()[1].identity(), "Widget::retreat");
+        assert!(census_storage.live() > 0);
+        drop(census);
+        assert_eq!(census_storage.live(), 0);
+
+        let callable_storage = StorageBudget::new(StorageClass::Workspace, 1 << 20);
+        let callable = source_package
+            .source_operation_callable_bounded(&selected, &anchor, &bounds, &callable_storage)
+            .expect("bounded source callable");
+        let callable = callable.callable().expect("admitted callable");
+        assert_eq!(callable.parameters, vec![node_id('2')]);
+        assert_eq!(callable.body, node_id('3'));
+        assert_eq!(callable.context, Some(node_id('1')));
+        assert_eq!(callable.frame, Some(node_id('5')));
+        assert!(callable_storage.live() > 0);
+    }
+
+    /// Trace: FR-367-AC-5, FR-367-AC-8, FR-368-AC-7.
+    #[trace("FR-367-AC-5", "FR-367-AC-8", "FR-368-AC-7")]
+    #[test]
+    fn bounded_source_operation_census_keeps_refusal_distinct_from_stop() {
+        use super::super::source_object::SelectedSourceObjects;
+        use super::super::source_operation::{
+            CheckedSourceOperationBoundedReadError, SelectedSourceOperations,
+        };
+        use filament_exact::{CancelCause, Stop, StorageBudget, StorageClass};
+
+        let package = fixture(true);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage = StorageBudget::new(StorageClass::Workspace, 1 << 20);
+        let objects = SelectedSourceObjects::from_stage_rows_bounded(
+            &package,
+            [],
+            super::super::source_clock_join::SelectedSourceClockRows::EMPTY,
+            &bounds,
+            &storage,
+        )
+        .expect("empty source object selection");
+        let operations =
+            SelectedSourceOperations::from_stage_rows_bounded(&package, [], &bounds, &storage)
+                .expect("empty source operation selection");
+        assert!(matches!(
+            package.source_operations_bounded(
+                &objects,
+                &operations,
+                &node_id('9'),
+                &bounds,
+                &storage,
+            ),
+            Err(CheckedSourceOperationBoundedReadError::Refused(
+                super::super::source_operation::CheckedSourceOperationReadError {
+                    code: super::super::source_operation::CheckedSourceOperationReadErrorCode::UnknownContext,
+                    ..
+                }
+            ))
+        ));
+
+        let stopped = crate::checked_package::v2::test_unbounded_bounds();
+        stopped.cancel().cancel(CancelCause::Requested);
+        assert!(matches!(
+            package.source_operations_bounded(
+                &objects,
+                &operations,
+                &node_id('1'),
+                &stopped,
+                &storage,
+            ),
+            Err(CheckedSourceOperationBoundedReadError::Stopped(
+                Stop::Cancelled {
+                    cause: CancelCause::Requested
+                }
+            ))
+        ));
     }
 
     /// Trace: FR-038-AC-426, FR-354-AC-7.

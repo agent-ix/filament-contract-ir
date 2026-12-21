@@ -38,6 +38,20 @@ type EffectCase = (
     String,
 );
 type DispatchCase = (&'static str, Box<dyn Fn(&mut Value)>, String);
+
+fn bounded_dispatch<'a>(
+    package: &'a CheckedPackageV2,
+    application: &CheckedNodeId,
+    occurrence: &filament_contract_model::CheckedOccurrence,
+) -> Result<
+    filament_contract_model::CheckedDispatchView<'a>,
+    filament_contract_model::CheckedDispatchBoundedReadError,
+> {
+    let bounds = filament_exact::Bounds::unbounded();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    package.dispatch_candidates_bounded(application, occurrence, &bounds, &storage)
+}
 type BodyCase = (
     &'static str,
     Box<dyn Fn(&mut Value)>,
@@ -1533,9 +1547,8 @@ fn source_dispatch_table_reads_context_candidate_order_and_clause_identities() {
     let read_package = admitted(&package);
     let occurrence =
         serde_json::from_value(dispatch_row(&package)["occurrence"].clone()).expect("occurrence");
-    let view = read_package
-        .dispatch_candidates(&id(DISPATCH_CALL), &occurrence, 16)
-        .expect("the source table");
+    let view =
+        bounded_dispatch(&read_package, &id(DISPATCH_CALL), &occurrence).expect("the source table");
     assert_eq!(view.table.context, id("qualified:Order"));
     assert_eq!(view.table.operation.declaring, id("qualified:Order"));
     let keys: Vec<_> = view
@@ -2024,8 +2037,7 @@ fn a_model_dispatch_table_reads_unchanged_beside_a_source_table() {
         let admitted_package = admitted(&package);
         let occurrence = serde_json::from_value(json!({"role": "expression", "ordinal": 0}))
             .expect("occurrence");
-        let table = admitted_package
-            .dispatch_candidates(&id(MODEL_CALL), &occurrence, 16)
+        let table = bounded_dispatch(&admitted_package, &id(MODEL_CALL), &occurrence)
             .expect("the model table")
             .table
             .clone();

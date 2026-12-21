@@ -14,21 +14,31 @@ pub(super) fn retained_vector<T>(items: Vec<T>) -> RetainedVector<T> {
 
 /// The node index of a fixture package, charged to no one.
 pub(super) fn retained_node_index(wire: &CheckedPackageWireV2) -> PositionIndex {
-    retained_index::node_index(wire, &mut NativeJoinBudget::unlimited()).expect("unlimited budget")
+    let bounds = crate::exact_fixture::bounds();
+    let storage = crate::exact_fixture::storage();
+    let (index, _lease) = retained_index::node_index_bounded(wire, &bounds, &storage)
+        .expect("unbounded fixture storage");
+    index
 }
 
 /// The source index of a fixture package, charged to no one.
 pub(super) fn retained_source_index(wire: &CheckedPackageWireV2) -> PositionIndex {
-    crate::checked_package::selected_population::source_index(
+    let bounds = crate::exact_fixture::bounds();
+    let storage = crate::exact_fixture::storage();
+    let (index, _lease) = crate::checked_package::selected_population::source_index_bounded(
         &wire.source_map,
-        &mut NativeJoinBudget::unlimited(),
+        &bounds,
+        &storage,
     )
-    .expect("unlimited budget")
+    .expect("unbounded fixture storage");
+    index
 }
 
 impl CheckedPackageV2 {
     pub(super) fn retain_original_admission(self) -> Self {
-        self.retain_admission(&mut NativeJoinBudget::unlimited())
+        let bounds = crate::exact_fixture::bounds();
+        let storage = crate::exact_fixture::storage();
+        self.retain_admission(&mut ReadContext::bounded(&bounds, &storage))
             .expect("unlimited budget")
     }
 
