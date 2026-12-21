@@ -4176,6 +4176,8 @@ pub(super) fn project_wrapped_record_field_type_bounded_core(
                 let kind = match kind {
                     CheckedCollectionKind::Sequence => CollectionKind::Sequence,
                     CheckedCollectionKind::Set => CollectionKind::Set,
+                    CheckedCollectionKind::Bag => CollectionKind::Bag,
+                    CheckedCollectionKind::OrderedSet => CollectionKind::OrderedSet,
                 };
                 let bound = match bounds {
                     Some((lower, upper)) => Some(

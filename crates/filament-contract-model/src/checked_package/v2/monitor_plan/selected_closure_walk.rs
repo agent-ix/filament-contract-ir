@@ -187,8 +187,7 @@ impl CheckedMonitorPlanRef<'_> {
                         follow(role, target)
                     }
                 }
-            })
-            .map_err(BoundedRuntimeWalkError::Stopped)?;
+            })?;
         }
         Ok(SelectedGraphWalk { nodes })
     }

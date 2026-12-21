@@ -3402,14 +3402,14 @@ struct ValidatedGraph<'w> {
     own_claim_rows: stage_storage::ScratchVec<bool>,
 }
 
-struct ValidationArgs<'a> {
+struct ValidationArgs<'a, 'budget, 'context> {
     catalog: &'a operation_catalog::OperationCatalog,
     wire: &'a RawCheckedPackageWireV2,
     bodies: &'a [CheckedJson],
     document: &'a filament_canonical::Document,
     limits: CheckedPackageReadLimits,
     evidence: &'a CheckedPackageEvidence,
-    budget: &'a mut ReadContext<'a>,
+    budget: &'budget mut ReadContext<'context>,
     opaque_law_definitions: bool,
     allow_unselected_law_definitions: bool,
 }
@@ -3418,7 +3418,7 @@ struct ValidationArgs<'a> {
 #[implements("FR-038-AC-677", "FSpec-FR-322-AC-665")]
 #[implements("FSpec-FR-341-AC-26")]
 #[implements("FR-038-AC-656")]
-fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFailure> {
+fn validate(args: ValidationArgs<'_, '_, '_>) -> Result<ValidatedPackage, ValidationFailure> {
     let ValidationArgs {
         catalog,
         wire,

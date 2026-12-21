@@ -879,7 +879,7 @@ impl SelectedExactIdentities {
 
     /// Join model rows for a caller's already-walked set of reached roots.
     /// This keeps disconnected roots in one atomic join under the same bounds.
-    pub(super) fn with_model_union_rows_reached_set_bounded(
+    pub(in crate::checked_package::v2) fn with_model_union_rows_reached_set_bounded(
         &self,
         package: &CheckedPackageV2,
         tuple_rows: &[SelectedTupleDeclarationRow],

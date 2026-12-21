@@ -231,12 +231,16 @@ where
             self.budget
                 .bounds()
                 .poll()
-                .map_err(CheckedReferenceTraversalError::Budget)?;
+                .map_err(|stop| {
+                    CheckedReferenceTraversalError::Budget(B::Error::from(stop))
+                })?;
             let incoming = self
                 .budget
                 .storage()
                 .reserve(bytes as u64)
-                .map_err(CheckedReferenceTraversalError::Budget)?;
+                .map_err(|stop| {
+                    CheckedReferenceTraversalError::Budget(B::Error::from(stop))
+                })?;
             stack.try_reserve_exact(target - stack.len()).map_err(|_| {
                 CheckedReferenceTraversalError::Budget(
                     <B::Error as From<Stop>>::from(Stop::Physical(PhysicalStop::Allocation {
