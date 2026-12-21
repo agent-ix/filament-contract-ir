@@ -12,8 +12,9 @@
 use crate::support::checked_package::{
     BOOLEAN_KEY, INTEGER_KEY, canonical, evidence_for, evidence_with_document, family_key,
     family_model_document, fixture_source, index_fixture_node_ids, node_id as fixture_node_id,
-    reassign_node_id, rebuild_complete_source_map, rebuild_source_map, recompute_declaration_regions,
-    refresh_claim_names, refresh_identity, resolve_operands, select_model, settle, sha256_hex, source_owner,
+    reassign_node_id, rebuild_complete_source_map, rebuild_source_map, refresh_claim_names,
+    recompute_declaration_regions, refresh_identity, resolve_operands, select_model, settle,
+    sha256_hex, source_owner,
     structural_id, structural_key, typed_node_id, v2_all_families,
 };
 use filament_canonical::Limits;
@@ -6395,6 +6396,93 @@ fn refresh_relation_operation_contract_records(package: &mut Value) {
         {
             entry["node_id"] = current_held.clone();
             if let Some(regions) = &claim_regions {
+                entry["regions"] = regions.clone();
+            }
+        }
+    }
+}
+
+fn refresh_relation_operation_contract_records(package: &mut Value) {
+    let graph_nodes = nodes(package);
+    let replacements = graph_nodes
+        .iter()
+        .filter(|node| node["semantic_form"] == "operation_contract")
+        .map(|node| {
+            let member = |name: &str| {
+                node["body"]["members"]
+                    .as_array()
+                    .expect("operation-contract members")
+                    .iter()
+                    .find(|entry| entry["name"] == name)
+                    .expect("operation-contract member")["value"]
+                    .clone()
+            };
+            let claim = member("claim")["target"].clone();
+            let occurrence = member("occurrence");
+            let occurrence_members = occurrence["members"]
+                .as_array()
+                .expect("operation-contract occurrence members");
+            let role = occurrence_members
+                .iter()
+                .find(|entry| entry["name"] == "role")
+                .expect("occurrence role")["value"]["value"]
+                .clone();
+            let ordinal = occurrence_members
+                .iter()
+                .find(|entry| entry["name"] == "ordinal")
+                .expect("occurrence ordinal")["value"]["value"]
+                .as_u64()
+                .expect("ordinal value");
+            let result_bound = member("result_bound")["target"].clone();
+            let claim_position = graph_nodes
+                .iter()
+                .position(|candidate| candidate["node_id"] == claim)
+                .expect("operation-contract claim position");
+            let bound_position = graph_nodes
+                .iter()
+                .position(|candidate| candidate["node_id"] == result_bound)
+                .expect("operation-contract bound position");
+            let path = json!([
+                "claim", "operation_contract", {"node": claim_position}, role,
+                ordinal.to_string(), "bound", {"node": bound_position}, "invariant", "true",
+                "operation", "none", "objects", "0", "populations", "0", "extent", "bounded"
+            ]);
+            let expected = structural_id(
+                package["name"].as_str().expect("package name"),
+                path.as_array().expect("identity path").clone(),
+                0,
+            );
+            (node["node_id"].clone(), expected, claim, role, ordinal)
+        })
+        .collect::<Vec<_>>();
+
+    for (old, expected, claim, role, ordinal) in replacements {
+        if old != expected {
+            reassign_node_id(package, &old, &expected);
+        }
+        let claim_regions = package["source_map"]
+            .as_array()
+            .expect("source map")
+            .iter()
+            .find(|entry| {
+                entry["node_id"] == claim && entry["role"] == role && entry["ordinal"] == ordinal
+            })
+            .map(|entry| entry["regions"].clone());
+        for item in package["requirement_items"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .filter(|item| item["claim"]["node"] == claim)
+        {
+            item["record"] = expected.clone();
+        }
+        if let Some(regions) = claim_regions {
+            for entry in package["source_map"]
+                .as_array_mut()
+                .expect("source map")
+                .iter_mut()
+                .filter(|entry| entry["node_id"] == expected && entry["role"] == "generated")
+            {
                 entry["regions"] = regions.clone();
             }
         }
