@@ -2,7 +2,7 @@
 //! Bounded borrowed nominal reads for FR-354. Identity payloads originate in
 //! the FSL stage; a caller-created row alone grants no producer authority.
 
-use super::super::native_join_storage::{LeasedVec, check_text_bytes};
+use super::super::native_join_storage::{check_text_bytes, LeasedVec};
 use super::super::{
     CheckedDeclaration, CheckedNodeId, CheckedNodeOwner, CheckedNodePathSegment, CheckedPackageV2,
     CheckedSemanticNodeV2, CheckedTerm,
