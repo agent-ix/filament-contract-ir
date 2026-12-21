@@ -1919,11 +1919,11 @@ fn tc495_state_condition_locations_join_each_exact_claim_occurrence() {
             slot: Slot::StateCondition,
         };
         let bounds = filament_exact::Bounds::unbounded();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
-        let mut cursor = read.use_locations_bounded(&root, &bounds, &storage).unwrap();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let mut cursor = read
+            .use_locations_bounded(&root, &bounds, &storage)
+            .unwrap();
         while let Some(view) = cursor.next_location().unwrap() {
             assert_eq!(view.row.root, root);
         }

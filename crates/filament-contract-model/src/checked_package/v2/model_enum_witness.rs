@@ -193,10 +193,6 @@ fn bounded_enum_error(mut error: SelectedModelEnumError) -> SelectedModelEnumBou
     }
 }
 
-fn bounded_enum_budget(bounds: &Bounds, storage: &StorageBudget) -> NativeJoinBudget {
-    NativeJoinBudget::unlimited().with_execution(bounds, storage)
-}
-
 /// Validated model enum stage rows for one admitted checked package instance.
 ///
 /// A caller-created Exact key remains a producer claim. This index verifies
@@ -225,26 +221,66 @@ impl From<Stop> for RuntimeEnumError {
     }
 }
 struct EnumVisits<'b> {
-    native: &'b mut NativeJoinBudget,
+    native: Option<&'b mut NativeJoinBudget>,
+    bounds: Bounds,
+    storage: StorageBudget,
 }
 impl EnumVisits<'_> {
+    fn edit<T: storage::IdentityRow>(
+        &mut self,
+        rows: &storage::IdentityRows<T>,
+    ) -> Result<storage::IdentityRowEdit<T>, RuntimeEnumError> {
+        if let Some(native) = self.native.as_deref_mut() {
+            rows.edit(native).map_err(row_error)
+        } else {
+            rows.edit_bounded(&self.bounds, &self.storage)
+                .map_err(RuntimeEnumError::Stopped)
+        }
+    }
+    fn insert_claim<T: storage::IdentityRow>(
+        &mut self,
+        rows: &mut storage::IdentityRowEdit<T>,
+        row: storage::RowClaim<'_, T>,
+    ) -> Result<(), RuntimeEnumError> {
+        if let Some(native) = self.native.as_deref_mut() {
+            rows.insert_claim(row, native).map_err(row_error)
+        } else {
+            rows.insert_claim_bounded(row, &self.bounds, &self.storage)
+                .map_err(RuntimeEnumError::Stopped)
+        }
+    }
+    fn publish<T: storage::IdentityRow>(
+        &mut self,
+        rows: storage::IdentityRowEdit<T>,
+    ) -> Result<storage::IdentityRows<T>, RuntimeEnumError> {
+        if let Some(native) = self.native.as_deref_mut() {
+            rows.publish(native).map_err(row_error)
+        } else {
+            rows.publish_bounded(&self.bounds, &self.storage)
+                .map_err(RuntimeEnumError::Stopped)
+        }
+    }
     fn row(&mut self, index: usize, form: &'static str) {
-        self.native.set_active_locus(Some(NativeJoinLocus {
-            source: NativeJoinLocusSource::ReachedRow(index),
-            form,
-        }));
+        if let Some(native) = self.native.as_deref_mut() {
+            native.set_active_locus(Some(NativeJoinLocus {
+                source: NativeJoinLocusSource::ReachedRow(index),
+                form,
+            }));
+        }
     }
     fn inspect(&mut self, node: &CheckedNodeId) -> Result<(), RuntimeEnumError> {
-        self.native.bounds().poll()?;
+        self.bounds.poll()?;
         self.text(&node.package)
     }
     fn text(&mut self, text: &str) -> Result<(), RuntimeEnumError> {
-        storage::check_text_bytes(self.native.bounds(), text.len())?;
+        storage::check_text_bytes(&self.bounds, text.len())?;
         Ok(())
     }
     fn visit(&mut self, node: &CheckedNodeId) -> Result<(), RuntimeEnumError> {
         self.inspect(node)?;
-        read_visit(self.native, 1)?;
+        if let Some(native) = self.native.as_deref_mut() {
+            read_visit(native, 1)?;
+        }
         Ok(())
     }
     fn refusal(
@@ -252,7 +288,7 @@ impl EnumVisits<'_> {
         code: SelectedModelEnumErrorCode,
         node: &CheckedNodeId,
     ) -> RuntimeEnumError {
-        match super::DiagnosticNode::copy(node, self.native.bounds(), self.native.storage()) {
+        match super::DiagnosticNode::copy(node, &self.bounds, &self.storage) {
             Ok(node) => RuntimeEnumError::Semantic(SelectedModelEnumError {
                 code,
                 node: Some(node),
@@ -265,7 +301,11 @@ impl EnumVisits<'_> {
     fn public_error(&self, error: RuntimeEnumError) -> SelectedModelEnumError {
         let (code, stop) = match error {
             RuntimeEnumError::Semantic(error) => return error,
-            RuntimeEnumError::Native(_) => match self.native.read_stop() {
+            RuntimeEnumError::Native(_) => match self
+                .native
+                .as_deref()
+                .and_then(NativeJoinBudget::read_stop)
+            {
                 Some(stop) => (SelectedModelEnumErrorCode::Stopped, Some(stop.clone())),
                 None => (SelectedModelEnumErrorCode::WorkLimit, None),
             },
@@ -276,6 +316,10 @@ impl EnumVisits<'_> {
             node: None,
             stop,
         }
+    }
+
+    fn storage(&self) -> &StorageBudget {
+        &self.storage
     }
 }
 
@@ -291,7 +335,11 @@ impl<'a> SelectedModelEnums<'a> {
         budget: &mut NativeJoinBudget,
     ) -> Result<Self, SelectedModelEnumError> {
         budget.begin();
-        let mut cx = EnumVisits { native: budget };
+        let mut cx = EnumVisits {
+            bounds: budget.bounds().clone(),
+            storage: budget.storage().clone(),
+            native: Some(budget),
+        };
         Self::from_stage_rows_inner(
             package,
             declarations.into_iter().map(storage::RowClaim::Owned),
@@ -313,9 +361,18 @@ impl<'a> SelectedModelEnums<'a> {
         bounds
             .poll()
             .map_err(SelectedModelEnumBoundedError::Stopped)?;
-        let mut budget = bounded_enum_budget(bounds, storage);
-        Self::from_stage_rows(package, declarations, members, &mut budget)
-            .map_err(bounded_enum_error)
+        let mut cx = EnumVisits {
+            native: None,
+            bounds: bounds.clone(),
+            storage: storage.clone(),
+        };
+        Self::from_stage_rows_inner(
+            package,
+            declarations.into_iter().map(storage::RowClaim::Owned),
+            members.into_iter().map(storage::RowClaim::Owned),
+            &mut cx,
+        )
+        .map_err(|error| bounded_enum_error(cx.public_error(error)))
     }
 
     fn from_stage_rows_inner<'r>(
@@ -324,11 +381,9 @@ impl<'a> SelectedModelEnums<'a> {
         members: impl IntoIterator<Item = storage::RowClaim<'r, SelectedModelEnumMemberRow>>,
         cx: &mut EnumVisits<'_>,
     ) -> Result<Self, RuntimeEnumError> {
-        let mut selected_declarations = storage::IdentityRows::default()
-            .edit(cx.native)
-            .map_err(row_error)?;
-        let mut original_declarations = storage::LeasedVec::with_capacity(cx.native.storage(), 0)?;
-        let mut exact_keys = storage::LeasedVec::with_capacity(cx.native.storage(), 0)?;
+        let mut selected_declarations = cx.edit(&storage::IdentityRows::default())?;
+        let mut original_declarations = storage::LeasedVec::with_capacity(cx.storage(), 0)?;
+        let mut exact_keys = storage::LeasedVec::with_capacity(cx.storage(), 0)?;
         for (index, row) in declarations.into_iter().enumerate() {
             cx.row(index, "model_enum_declaration");
             let node = &row.structural_node;
@@ -367,17 +422,11 @@ impl<'a> SelectedModelEnums<'a> {
             {
                 return Err(cx.refusal(SelectedModelEnumErrorCode::ConflictingWitness, node));
             }
-            selected_declarations
-                .insert_claim(row, cx.native)
-                .map_err(row_error)?;
+            cx.insert_claim(&mut selected_declarations, row)?;
         }
-        let declarations = selected_declarations
-            .publish(cx.native)
-            .map_err(row_error)?;
-        let mut selected_members = storage::IdentityRows::default()
-            .edit(cx.native)
-            .map_err(row_error)?;
-        let mut original_members = storage::LeasedVec::with_capacity(cx.native.storage(), 0)?;
+        let declarations = cx.publish(selected_declarations)?;
+        let mut selected_members = cx.edit(&storage::IdentityRows::default())?;
+        let mut original_members = storage::LeasedVec::with_capacity(cx.storage(), 0)?;
         for (index, row) in members.into_iter().enumerate() {
             cx.row(index, "model_enum_member");
             let node = &row.structural_node;
@@ -434,11 +483,9 @@ impl<'a> SelectedModelEnums<'a> {
             {
                 return Err(cx.refusal(SelectedModelEnumErrorCode::ConflictingWitness, node));
             }
-            selected_members
-                .insert_claim(row, cx.native)
-                .map_err(row_error)?;
+            cx.insert_claim(&mut selected_members, row)?;
         }
-        let members = selected_members.publish(cx.native).map_err(row_error)?;
+        let members = cx.publish(selected_members)?;
         drop(original_members);
         Ok(Self {
             package,
@@ -455,7 +502,11 @@ impl<'a> SelectedModelEnums<'a> {
         budget: &mut NativeJoinBudget,
     ) -> Result<&SelectedModelEnumDeclarationRow, SelectedModelEnumError> {
         budget.begin();
-        let mut cx = EnumVisits { native: budget };
+        let mut cx = EnumVisits {
+            bounds: budget.bounds().clone(),
+            storage: budget.storage().clone(),
+            native: Some(budget),
+        };
         self.read_declaration_inner(package, node, &mut cx)
             .map_err(|error| cx.public_error(error))
     }
@@ -472,9 +523,9 @@ impl<'a> SelectedModelEnums<'a> {
         bounds
             .poll()
             .map_err(SelectedModelEnumBoundedError::Stopped)?;
-        let mut budget = bounded_enum_budget(bounds, storage);
-        self.read_declaration(package, node, &mut budget)
-            .map_err(bounded_enum_error)
+        let mut cx = EnumVisits { native: None, bounds: bounds.clone(), storage: storage.clone() };
+        self.read_declaration_inner(package, node, &mut cx)
+            .map_err(|error| bounded_enum_error(cx.public_error(error)))
     }
 
     fn read_declaration_inner(
@@ -497,7 +548,11 @@ impl<'a> SelectedModelEnums<'a> {
         budget: &mut NativeJoinBudget,
     ) -> Result<&SelectedModelEnumMemberRow, SelectedModelEnumError> {
         budget.begin();
-        let mut cx = EnumVisits { native: budget };
+        let mut cx = EnumVisits {
+            bounds: budget.bounds().clone(),
+            storage: budget.storage().clone(),
+            native: Some(budget),
+        };
         self.read_member_inner(package, node, &mut cx)
             .map_err(|error| cx.public_error(error))
     }
@@ -514,9 +569,9 @@ impl<'a> SelectedModelEnums<'a> {
         bounds
             .poll()
             .map_err(SelectedModelEnumBoundedError::Stopped)?;
-        let mut budget = bounded_enum_budget(bounds, storage);
-        self.read_member(package, node, &mut budget)
-            .map_err(bounded_enum_error)
+        let mut cx = EnumVisits { native: None, bounds: bounds.clone(), storage: storage.clone() };
+        self.read_member_inner(package, node, &mut cx)
+            .map_err(|error| bounded_enum_error(cx.public_error(error)))
     }
 
     fn read_member_inner(
@@ -539,7 +594,11 @@ impl<'a> SelectedModelEnums<'a> {
         budget: &mut NativeJoinBudget,
     ) -> Result<(), SelectedModelEnumError> {
         budget.begin();
-        let mut cx = EnumVisits { native: budget };
+        let mut cx = EnumVisits {
+            bounds: budget.bounds().clone(),
+            storage: budget.storage().clone(),
+            native: Some(budget),
+        };
         self.read_shape_inner(package, row, &mut cx)
             .map_err(|error| cx.public_error(error))
     }
@@ -556,9 +615,9 @@ impl<'a> SelectedModelEnums<'a> {
         bounds
             .poll()
             .map_err(SelectedModelEnumBoundedError::Stopped)?;
-        let mut budget = bounded_enum_budget(bounds, storage);
-        self.read_shape(package, row, &mut budget)
-            .map_err(bounded_enum_error)
+        let mut cx = EnumVisits { native: None, bounds: bounds.clone(), storage: storage.clone() };
+        self.read_shape_inner(package, row, &mut cx)
+            .map_err(|error| bounded_enum_error(cx.public_error(error)))
     }
     fn read_shape_inner(
         &self,
@@ -600,7 +659,7 @@ impl<'a> SelectedModelEnums<'a> {
         if declared_cases.len() != row.cases.len() {
             return Err(cx.refusal(SelectedModelEnumErrorCode::MismatchedWitness, node));
         }
-        let mut cases = storage::LeasedVec::with_capacity(cx.native.storage(), 0)?;
+        let mut cases = storage::LeasedVec::with_capacity(cx.storage(), 0)?;
         for (index, ((case, variant), canonical_name)) in row
             .cases
             .iter()
@@ -676,14 +735,46 @@ pub(super) fn join_shapes_runtime<'a>(
     required: impl IntoIterator<Item = &'a CheckedNodeId>,
     budget: &mut NativeJoinBudget,
 ) -> Result<storage::LeasedVec<SelectedModelEnumShapeRow>, RuntimeEnumError> {
-    let mut cx = EnumVisits { native: budget };
+    let mut cx = EnumVisits {
+        bounds: budget.bounds().clone(),
+        storage: budget.storage().clone(),
+        native: Some(budget),
+    };
+    join_shapes_runtime_inner(package, rows, required, &mut cx)
+}
+
+pub(super) fn join_shapes_runtime_bounded<'a>(
+    package: &CheckedPackageV2,
+    rows: SelectedModelEnumRows<'_>,
+    required: impl IntoIterator<Item = &'a CheckedNodeId>,
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<storage::LeasedVec<SelectedModelEnumShapeRow>, SelectedModelEnumBoundedError> {
+    bounds
+        .poll()
+        .map_err(SelectedModelEnumBoundedError::Stopped)?;
+    let mut cx = EnumVisits {
+        native: None,
+        bounds: bounds.clone(),
+        storage: storage.clone(),
+    };
+    join_shapes_runtime_inner(package, rows, required, &mut cx)
+        .map_err(|error| bounded_enum_error(cx.public_error(error)))
+}
+
+fn join_shapes_runtime_inner<'a>(
+    package: &CheckedPackageV2,
+    rows: SelectedModelEnumRows<'_>,
+    required: impl IntoIterator<Item = &'a CheckedNodeId>,
+    cx: &mut EnumVisits<'_>,
+) -> Result<storage::LeasedVec<SelectedModelEnumShapeRow>, RuntimeEnumError> {
     let enums = SelectedModelEnums::from_stage_rows_inner(
         package,
         rows.declarations.iter().map(storage::RowClaim::Borrowed),
         rows.members.iter().map(storage::RowClaim::Borrowed),
-        &mut cx,
+        cx,
     )?;
-    let mut selected = storage::LeasedVec::with_capacity(cx.native.storage(), 0)?;
+    let mut selected = storage::LeasedVec::with_capacity(cx.storage(), 0)?;
     for (index, row) in rows.shapes.iter().enumerate() {
         cx.row(index, "model_enum_shape_join");
         cx.visit(&row.structural_node)?;
@@ -698,7 +789,7 @@ pub(super) fn join_shapes_runtime<'a>(
                 ));
             }
         }
-        enums.read_shape_inner(package, row, &mut cx)?;
+        enums.read_shape_inner(package, row, cx)?;
         cx.inspect(&row.structural_node)?;
         cx.text(&row.selected_document)?;
         cx.text(&row.original_identity)?;
@@ -708,14 +799,14 @@ pub(super) fn join_shapes_runtime<'a>(
             cx.text(&case.member_original_identity)?;
             cx.text(case.variant.case())?;
         }
-        let (row, lease) = storage::RowCopy::new(cx.native.storage())?.model_enum(row)?;
+        let (row, lease) = storage::RowCopy::new(cx.storage())?.model_enum(row)?;
         selected.push(row)?;
         selected.retain_payload(lease);
     }
     for (index, id) in required.into_iter().enumerate() {
         cx.row(index, "model_enum_required_shape");
         cx.visit(id)?;
-        if is_enum_runtime(package, id, &mut cx)? != Some(true) {
+        if is_enum_runtime(package, id, cx)? != Some(true) {
             continue;
         }
         let mut found = false;

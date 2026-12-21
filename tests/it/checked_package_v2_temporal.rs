@@ -7188,7 +7188,8 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
         slot: Slot::Formula,
     };
     let bounds = filament_exact::Bounds::unbounded();
-    let use_storage_1 = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    let use_storage_1 =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut cursor = read
         .use_locations_bounded(&root, &bounds, &use_storage_1)
         .unwrap();
@@ -7211,7 +7212,8 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
         occurrence: 0,
         slot: Slot::Formula,
     };
-    let use_storage_2 = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    let use_storage_2 =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     assert!(matches!(
         read.use_locations_bounded(&wrapper_root, &bounds, &use_storage_2),
         Err(filament_contract_model::CheckedUseLocationReadError::MissingRoot)
@@ -7225,7 +7227,8 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
         occurrence: 0,
         slot: Slot::HyperBody,
     };
-    let use_storage_3 = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    let use_storage_3 =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut body = finite_read
         .use_locations_bounded(&finite_root, &bounds, &use_storage_3)
         .unwrap();
@@ -7395,7 +7398,10 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
             other => panic!("distinct aggregate component associations must admit: {other:?}"),
         };
         for (root, application, region, coordinate) in associations {
-            let use_storage_4 = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+            let use_storage_4 = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
             let mut cursor = aggregate_read
                 .use_locations_bounded(&root, &bounds, &use_storage_4)
                 .unwrap();
@@ -7448,7 +7454,8 @@ fn tc495_temporal_guard_capture_and_both_hyper_match_domains_have_exact_slots() 
     let owner: CheckedNodeId =
         serde_json::from_value(nodes(&package)[at]["node_id"].clone()).unwrap();
     for slot in [Slot::ActivationGuard, Slot::Capture { index: 0 }] {
-        let use_storage_5 = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let use_storage_5 =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut cursor = read
             .use_locations_bounded(
                 &CheckedUseLocationRoot {
@@ -7534,7 +7541,10 @@ fn tc495_temporal_guard_capture_and_both_hyper_match_domains_have_exact_slots() 
             std::iter::once(Slot::HyperMatch { index: 0 }).chain(finite.then_some(Slot::HyperBody))
         {
             let bounds = filament_exact::Bounds::unbounded();
-            let use_storage_6 = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+            let use_storage_6 = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
             let mut cursor = read
                 .use_locations_bounded(
                     &CheckedUseLocationRoot {

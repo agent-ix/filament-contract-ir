@@ -1606,25 +1606,28 @@ impl SelectedExactIdentities {
 
 impl SelectedExactIdentities {
     /// The same join over a closure the caller already walked and reserved.
-    pub(in crate::checked_package::v2) fn with_model_union_rows_over(
+    pub(in crate::checked_package::v2) fn with_model_union_rows_over_bounded(
         &self,
         package: &CheckedPackageV2,
         tuple_rows: &[SelectedTupleDeclarationRow],
         union_rows: &[SelectedModelUnionRow],
         closure: &[CheckedNodeId],
-        budget: &mut ProjectionBudget<'_>,
-    ) -> Result<Self, ExactTypeProjectionError> {
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, super::ExactTypeProjectionBoundedError> {
         let Some(first) = closure.iter().next() else {
             return Ok(self.clone());
         };
+        let mut budget = ProjectionBudget::new(bounds, storage);
         self.join_model_unions_framed(
             package,
             tuple_rows,
             union_rows,
             Extent::Set(closure),
             first,
-            budget,
+            &mut budget,
         )
+        .map_err(super::bounded_projection_error)
     }
 }
 

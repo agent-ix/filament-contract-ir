@@ -2335,11 +2335,12 @@ mod tests {
             .find(|row| row.structural_node == *model)
             .expect("subject row")
             .exact_identity = identity;
-        plan.layout_context(
+        plan.layout_context_bounded(
             &parts.view(&authority),
             &clock,
             0,
-            &mut NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &crate::exact_fixture::bounds(),
+            &crate::exact_fixture::storage(),
         )
         .expect("the layout reads")
         .subject()
@@ -2542,30 +2543,28 @@ mod tests {
     #[trace("TC-471", "FR-361-AC-4")]
     #[test]
     fn identity_text_keeps_the_original_live_storage_owner() {
-        use super::super::layout_context::node_identity_text;
+        use super::super::layout_context::node_identity_text_bounded;
         use filament_exact::{PhysicalStop, Stop, StorageBudget, StorageClass};
         let key = key(
             "identity much longer than sixty-four bytes: 0123456789012345678901234567890123456789",
         );
         let bounds = crate::exact_fixture::bounds();
         let owner = StorageBudget::new(StorageClass::Workspace, 1 << 20);
-        let budget = NativeJoinBudget::new(u64::MAX, u64::MAX).with_execution(&bounds, &owner);
-        let rendered = node_identity_text(&key, &budget).unwrap();
+        let rendered = node_identity_text_bounded(&key, &bounds, &owner).unwrap();
         assert_eq!(rendered.as_str(), crate::exact_fixture::node_text(&key));
         assert!(owner.live() > 0);
         drop(rendered);
         assert_eq!(owner.live(), 0);
 
         let denied_owner = StorageBudget::new(StorageClass::Workspace, 0);
-        let denied =
-            NativeJoinBudget::new(u64::MAX, u64::MAX).with_execution(&bounds, &denied_owner);
-        let error = node_identity_text(&key, &denied).unwrap_err();
+        let error = node_identity_text_bounded(&key, &bounds, &denied_owner).unwrap_err();
         assert!(matches!(
-            error.stop,
-            Some(Stop::Physical(PhysicalStop::WorkspaceLimit {
+            error,
+            crate::SelectedMonitorTypeClosureBoundedError::Stopped(Stop::Physical(
+                PhysicalStop::WorkspaceLimit {
                 bound: 0,
                 ..
-            }))
+            })
         ));
         assert_eq!(denied_owner.live(), 0);
     }
@@ -2582,21 +2581,26 @@ mod tests {
         };
         let timed = package.node(timed_root).expect("the timed root");
         assert!(timed.declaration.is_some());
-        let name = super::super::layout_context::declared_name(
+        let bounds = crate::exact_fixture::bounds();
+        let name = super::super::layout_context::declared_name_bounded(
             &package,
             timed_root,
-            &mut NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &bounds,
+            &crate::exact_fixture::storage(),
         )
         .expect("declared");
         assert_eq!(name.as_ref(), "Example.Timed");
-        let bounds = crate::exact_fixture::bounds();
         let owner = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             "Example.Timed".len() as u64,
         );
-        let mut exact = NativeJoinBudget::new(u64::MAX, u64::MAX).with_execution(&bounds, &owner);
-        let measured =
-            super::super::layout_context::declared_name(&package, timed_root, &mut exact).unwrap();
+        let measured = super::super::layout_context::declared_name_bounded(
+            &package,
+            timed_root,
+            &bounds,
+            &owner,
+        )
+        .unwrap();
         assert_eq!(owner.live(), "Example.Timed".len() as u64);
         drop(measured);
         assert_eq!(owner.live(), 0);
@@ -2604,14 +2608,20 @@ mod tests {
             filament_exact::StorageClass::Workspace,
             "Example.Timed".len() as u64 - 1,
         );
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX).with_execution(&bounds, &short);
-        let error = super::super::layout_context::declared_name(&package, timed_root, &mut budget)
-            .unwrap_err();
+        let error = super::super::layout_context::declared_name_bounded(
+            &package,
+            timed_root,
+            &bounds,
+            &short,
+        )
+        .unwrap_err();
         assert!(matches!(
-            error.stop,
-            Some(filament_exact::Stop::Physical(
-                filament_exact::PhysicalStop::WorkspaceLimit { .. }
-            ))
+            error,
+            crate::SelectedMonitorTypeClosureBoundedError::Stopped(
+                filament_exact::Stop::Physical(
+                    filament_exact::PhysicalStop::WorkspaceLimit { .. }
+                )
+            )
         ));
         assert_eq!(short.live(), 0);
     }

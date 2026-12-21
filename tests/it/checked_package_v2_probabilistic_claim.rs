@@ -2108,10 +2108,8 @@ fn tc495_probabilistic_formula_and_guard_roots_keep_the_claim_owner() {
     let owner: CheckedNodeId =
         serde_json::from_value(value["semantic_graph"]["nodes"][at]["node_id"].clone()).unwrap();
     let bounds = filament_exact::Bounds::unbounded();
-    let use_storage_1 = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let use_storage_1 =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut formula = read
         .use_locations_bounded(
             &CheckedUseLocationRoot {
@@ -2129,10 +2127,8 @@ fn tc495_probabilistic_formula_and_guard_roots_keep_the_claim_owner() {
         visits += 1;
     }
     assert!(visits >= 2);
-    let use_storage_2 = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let use_storage_2 =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut guard = read
         .use_locations_bounded(
             &CheckedUseLocationRoot {

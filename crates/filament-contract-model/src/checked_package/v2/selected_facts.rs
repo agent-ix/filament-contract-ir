@@ -4,7 +4,9 @@
 //! Bounded reads of explicitly selected model and equality facts (FR-357-AC-5..8).
 
 use super::equality_projection::{EqualityRows, LeasedEqualityDecision};
-use super::exact_projection::project_record_field_type;
+use super::exact_projection::{
+    project_record_field_type, project_record_field_type_bounded_core, ProjectionBudget,
+};
 use super::model_members::MemberType;
 use super::native_join_storage::{
     copy_declaration_row, copy_field_row, copy_node, copy_text, LeasedVec,
@@ -217,7 +219,7 @@ impl SelectedFactsError {
 }
 
 struct FactWalk<'b> {
-    native: &'b mut NativeJoinBudget,
+    native: Option<&'b mut NativeJoinBudget>,
     bounds: Bounds,
     owner: StorageBudget,
 }
@@ -225,12 +227,14 @@ struct FactWalk<'b> {
 impl FactWalk<'_> {
     fn charge(&mut self, at: &CheckedNodeId) -> Result<(), SelectedFactsError> {
         self.bounds.poll().map_err(SelectedFactsError::stopped)?;
-        if !self.native.visit(1) {
-            return Err(SelectedFactsError::new(
-                SelectedFactsErrorCode::ExhaustedWork,
-                at,
-                self,
-            ));
+        if let Some(native) = self.native.as_deref_mut() {
+            if !native.visit(1) {
+                return Err(SelectedFactsError::new(
+                    SelectedFactsErrorCode::ExhaustedWork,
+                    at,
+                    self,
+                ));
+            }
         }
         Ok(())
     }
@@ -304,6 +308,21 @@ fn exact_error(
     }
 }
 
+fn exact_bounded_error(
+    error: super::ExactTypeProjectionBoundedError,
+    cx: &FactWalk<'_>,
+    fallback: &CheckedNodeId,
+) -> SelectedFactsError {
+    match error {
+        super::ExactTypeProjectionBoundedError::Stopped(stop) => {
+            SelectedFactsError::stopped(stop)
+        }
+        super::ExactTypeProjectionBoundedError::Refused(error) => {
+            exact_error(error, cx, fallback)
+        }
+    }
+}
+
 fn equality_error(
     error: AdmittedEqualityReadError,
     fallback: &CheckedNodeId,
@@ -336,6 +355,22 @@ fn equality_error(
     }
 }
 
+fn equality_bounded_error(
+    error: super::AdmittedEqualityBoundedReadError,
+    fallback: &CheckedNodeId,
+    occurrence: &CheckedOccurrence,
+    cx: &FactWalk<'_>,
+) -> SelectedFactsError {
+    match error {
+        super::AdmittedEqualityBoundedReadError::Stopped(stop) => {
+            SelectedFactsError::stopped(stop)
+        }
+        super::AdmittedEqualityBoundedReadError::Refused(error) => {
+            equality_error(error, fallback, occurrence, cx)
+        }
+    }
+}
+
 impl CheckedPackageV2 {
     /// Read complete, explicitly selected model and equality facts under the caller's visit limit and storage owner.
     ///
@@ -352,8 +387,17 @@ impl CheckedPackageV2 {
         let mut cx = FactWalk {
             bounds: native_budget.bounds().clone(),
             owner: native_budget.storage().clone(),
-            native: native_budget,
+            native: Some(native_budget),
         };
+        self.project_selected_facts_with_walk(ids, rows, cx)
+    }
+
+    fn project_selected_facts_with_walk(
+        &self,
+        ids: SelectedFactIds<'_>,
+        rows: SelectedFactRows<'_>,
+        mut cx: FactWalk<'_>,
+    ) -> Result<SelectedFacts, SelectedFactsError> {
         let owner = cx.owner.clone();
         let mut selected_declarations =
             LeasedVec::with_capacity(&owner, 0).map_err(SelectedFactsError::stopped)?;
@@ -483,16 +527,32 @@ impl CheckedPackageV2 {
             cx.charge(&id.record)?;
             let (join_row, field_storage) =
                 copy_field_row(row, &owner).map_err(SelectedFactsError::stopped)?;
-            let identities = SelectedExactIdentities::admit_stage_rows(
-                self,
-                declaration_rows.into_iter().flatten(),
-                [(join_row, Some(field_storage))],
-                cx.native,
-            )
-            .map_err(|error| exact_error(error, &cx, &id.record))?;
+            let identities = if let Some(native) = cx.native.as_deref_mut() {
+                SelectedExactIdentities::admit_stage_rows(
+                    self,
+                    declaration_rows.into_iter().flatten(),
+                    [(join_row, Some(field_storage))],
+                    native,
+                )
+                .map_err(|error| exact_error(error, &cx, &id.record))?
+            } else {
+                let declaration_refs = declaration_rows
+                    .iter()
+                    .flatten()
+                    .map(|(row, _)| row);
+                let field_rows = [join_row];
+                SelectedExactIdentities::from_stage_rows_ref_bounded(
+                    self,
+                    declaration_refs,
+                    field_rows.iter(),
+                    &cx.bounds,
+                    &owner,
+                )
+                .map_err(|error| exact_bounded_error(error, &cx, &id.record))?
+            };
             cx.charge(&id.record)?;
-            let value_type =
-                project_record_field_type(self, &identities, member_type, &id.record, cx.native)
+            let value_type = if let Some(native) = cx.native.as_deref_mut() {
+                project_record_field_type(self, &identities, member_type, &id.record, native)
                     .map_err(|exact| {
                         let code = exact.code;
                         let mut error = exact_error(exact, &cx, &id.record);
@@ -501,7 +561,26 @@ impl CheckedPackageV2 {
                             error.exact_code = Some(code);
                         }
                         error
-                    })?;
+                    })?
+            } else {
+                let mut budget = ProjectionBudget::new(&cx.bounds, &owner);
+                project_record_field_type_bounded_core(
+                    self,
+                    &identities,
+                    member_type,
+                    &id.record,
+                    &mut budget,
+                )
+                .map_err(|exact| {
+                    let code = exact.code;
+                    let mut error = exact_error(exact, &cx, &id.record);
+                    if error.stop.is_none() {
+                        error = cx.field_error(error, &id.original_identity);
+                        error.exact_code = Some(code);
+                    }
+                    error
+                })?
+            };
             cx.text(&id.record, field.name)?;
             cx.charge(&id.record)?;
             let (row, row_lease) =
@@ -570,16 +649,28 @@ impl CheckedPackageV2 {
                     units.push(row).map_err(SelectedFactsError::stopped)?;
                 }
             }
-            let decision = self
-                .admitted_equality_in(
+            let decision = if let Some(native) = cx.native.as_deref_mut() {
+                self.admitted_equality_in(
                     &id.application,
                     &id.occurrence,
                     EqualityRows::All(std::slice::from_ref(application_row)),
                     EqualityRows::Selected(&facts),
                     EqualityRows::Selected(&units),
-                    cx.native,
+                    native,
                 )
-                .map_err(|error| equality_error(error, &id.application, &id.occurrence, &cx))?;
+                .map_err(|error| equality_error(error, &id.application, &id.occurrence, &cx))?
+            } else {
+                self.admitted_equality_bounded(
+                    &id.application,
+                    &id.occurrence,
+                    std::slice::from_ref(application_row),
+                    &facts,
+                    &units,
+                    &cx.bounds,
+                    &owner,
+                )
+                .map_err(|error| equality_bounded_error(error, &id.application, &id.occurrence, &cx))?
+            };
             let (application, lease) =
                 copy_node(&id.application, &owner).map_err(SelectedFactsError::stopped)?;
             selected_equalities
@@ -614,8 +705,12 @@ impl CheckedPackageV2 {
         storage: &StorageBudget,
     ) -> Result<SelectedFacts, SelectedFactsError> {
         bounds.poll().map_err(SelectedFactsError::stopped)?;
-        let mut budget = NativeJoinBudget::unlimited().with_execution(bounds, storage);
-        self.project_selected_facts(ids, rows, &mut budget)
+        let cx = FactWalk {
+            native: None,
+            bounds: bounds.clone(),
+            owner: storage.clone(),
+        };
+        self.project_selected_facts_with_walk(ids, rows, cx)
     }
 
     fn selected_fact_declaration<'i, 'r>(
@@ -663,8 +758,19 @@ impl CheckedPackageV2 {
         cx.charge(id)?;
         let (owned, storage) =
             copy_declaration_row(row, &cx.owner).map_err(SelectedFactsError::stopped)?;
-        SelectedExactIdentities::admit_stage_rows(self, [(owned, Some(storage))], [], cx.native)
-            .map_err(|error| exact_error(error, cx, id))?;
+        if let Some(native) = cx.native.as_deref_mut() {
+            SelectedExactIdentities::admit_stage_rows(self, [(owned, Some(storage))], [], native)
+                .map_err(|error| exact_error(error, cx, id))?;
+        } else {
+            SelectedExactIdentities::from_stage_rows_bounded(
+                self,
+                [owned],
+                [],
+                &cx.bounds,
+                &cx.owner,
+            )
+            .map_err(|error| exact_bounded_error(error, cx, id))?;
+        }
         joined
             .insert(insert_at, (id, row))
             .map_err(SelectedFactsError::stopped)?;
