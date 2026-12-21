@@ -237,13 +237,13 @@ pub use model_population_catalog::{
     CheckedModelPopulationMemberUnresolved, CheckedSelectedModelPopulations,
 };
 pub use monitor_plan::{
-    CheckedMonitorBufferRef, CheckedMonitorClock, CheckedMonitorClockRead,
-    CheckedMonitorClockReadError, CheckedMonitorClockReadErrorCode, CheckedMonitorEntryRef,
-    CheckedMonitorPlanRef, SelectedMonitorAuthorityComponent, SelectedMonitorAuthorityErrorCode,
-    SelectedMonitorAuthorityReceipt, SelectedMonitorAuthorityRow, SelectedMonitorAuthorityRowError,
-    SelectedMonitorClosureRows, SelectedMonitorLayoutContext, SelectedMonitorTimeSource,
-    SelectedMonitorTypeClosure, SelectedMonitorTypeClosureError,
-    SelectedMonitorTypeClosureErrorCode,
+    CheckedMonitorBufferRef, CheckedMonitorClock, CheckedMonitorClockBoundedReadError,
+    CheckedMonitorClockRead, CheckedMonitorClockReadError, CheckedMonitorClockReadErrorCode,
+    CheckedMonitorEntryRef, CheckedMonitorPlanRef, SelectedMonitorAuthorityComponent,
+    SelectedMonitorAuthorityErrorCode, SelectedMonitorAuthorityReceipt,
+    SelectedMonitorAuthorityRow, SelectedMonitorAuthorityRowError, SelectedMonitorClosureRows,
+    SelectedMonitorLayoutContext, SelectedMonitorTimeSource, SelectedMonitorTypeClosure,
+    SelectedMonitorTypeClosureError, SelectedMonitorTypeClosureErrorCode,
 };
 pub use native_join_budget::{
     NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, NativeJoinVisitDenial,
