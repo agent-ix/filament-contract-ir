@@ -203,8 +203,27 @@ pub(super) fn join_bounded(
     bounds.poll().map_err(BoundedJoinError::Stopped)?;
     let graph = package.resolved_graph();
     let mut scratch_items = graph.nodes.len();
+    let mut product_items = 0_usize;
     for _ in &graph.nodes {
         bounds.poll().map_err(BoundedJoinError::Stopped)?;
+    }
+    for (position, _) in graph.nodes.iter().enumerate() {
+        bounds.poll().map_err(BoundedJoinError::Stopped)?;
+        if package.kinds.get(position) != Some(&CheckedNodeKind::TimedModel(TimedModelForm::Place))
+        {
+            continue;
+        }
+        let Some(body) = package.term_at(position) else {
+            continue;
+        };
+        for _ in bound(body, 1).map(members).unwrap_or_default() {
+            bounds.poll().map_err(BoundedJoinError::Stopped)?;
+            scratch_items = scratch_items.saturating_add(1);
+        }
+        for _ in bound(body, 2).map(members).unwrap_or_default() {
+            bounds.poll().map_err(BoundedJoinError::Stopped)?;
+            scratch_items = scratch_items.saturating_add(1);
+        }
     }
     for row in joined.values() {
         bounds.poll().map_err(BoundedJoinError::Stopped)?;
@@ -232,6 +251,7 @@ pub(super) fn join_bounded(
     for row in clock.tuples {
         bounds.poll().map_err(BoundedJoinError::Stopped)?;
         scratch_items = scratch_items.saturating_add(row.positions.len());
+        product_items = product_items.saturating_add(row.positions.len());
         for _ in &row.positions {
             bounds.poll().map_err(BoundedJoinError::Stopped)?;
         }
@@ -241,9 +261,12 @@ pub(super) fn join_bounded(
         scratch_items = scratch_items.saturating_add(row.members.len());
         for member in &row.members {
             bounds.poll().map_err(BoundedJoinError::Stopped)?;
-            scratch_items = scratch_items
-                .saturating_add(member.payload_nodes.len())
+            let member_product_items = member
+                .payload_nodes
+                .len()
                 .saturating_add(member.clock_payload.len());
+            scratch_items = scratch_items.saturating_add(member_product_items);
+            product_items = product_items.saturating_add(member_product_items);
             for _ in &member.payload_nodes {
                 bounds.poll().map_err(BoundedJoinError::Stopped)?;
             }
@@ -252,6 +275,10 @@ pub(super) fn join_bounded(
             }
         }
     }
+    // Product parsing can keep prior/product vectors alive alongside the
+    // payload-position, rendering-parts and text vectors. Reserve four
+    // complete candidate extents in addition to the input-row census above.
+    scratch_items = scratch_items.saturating_add(product_items.saturating_mul(4));
     let requested = (scratch_items as u128)
         .saturating_mul(std::mem::size_of::<Position<'_>>() as u128)
         .saturating_add(

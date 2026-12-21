@@ -14,13 +14,13 @@
 //! Implements: FR-038 "Budget-charged strict read", FR-322.
 
 use super::model_members::{
-    arc_bytes, node_id_bytes, Budget, DomainModel, SortedMap, UnitRefs, DURATION_RESOLVED_PREFIX,
+    Budget, DURATION_RESOLVED_PREFIX, DomainModel, SortedMap, UnitRefs, arc_bytes, node_id_bytes,
 };
 use super::{
-    identity, member_pointer, refuse, CheckedDependencyClockSelection, CheckedDependencySelection,
-    CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedNodeTag, CheckedPackageRefusalCause,
-    CheckedPackageRefusalCode, CheckedRefinementInternal, RawSemanticNodeV2, ReadContext,
-    ScalarTypeForm, TemporalBinding, ValidationFailure,
+    CheckedDependencyClockSelection, CheckedDependencySelection, CheckedNodeId, CheckedNodeKind,
+    CheckedNodeOwner, CheckedNodeTag, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
+    CheckedRefinementInternal, RawSemanticNodeV2, ReadContext, ScalarTypeForm, TemporalBinding,
+    ValidationFailure, identity, member_pointer, refuse,
 };
 use crate::checked_package::common::{is_nonempty, node_pointer};
 use ix_trace_rs::string_edge;
@@ -561,8 +561,8 @@ fn merge_durations(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::checked_package::v2::PackageReadStage;
     use crate::NativeJoinLocusSource;
+    use crate::checked_package::v2::PackageReadStage;
     use ix_trace_rs::trace;
     use serde_json::json;
 
@@ -903,9 +903,11 @@ mod tests {
         with_unbounded_context(|cx| merge_durations(&refs, extras, &mut models, cx))
             .expect("merged");
         assert_eq!(models[0].unit_refs.len(), refs.len() + 1);
-        assert!(models[0]
-            .unit_refs
-            .contains_key("ix://filament/resolved-duration/ix://filament/unit/filament/s"));
+        assert!(
+            models[0]
+                .unit_refs
+                .contains_key("ix://filament/resolved-duration/ix://filament/unit/filament/s")
+        );
         // No unit named `s`: the scratch and the empty extras are all it asks.
         assert_lock_bounded(
             || vec![model.clone()],

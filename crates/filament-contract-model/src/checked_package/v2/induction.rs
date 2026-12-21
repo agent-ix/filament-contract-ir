@@ -268,8 +268,15 @@ pub(super) fn validate(
         let Some(key) = keys.get(position) else {
             return Err(failure(cx, owner, position));
         };
-        let [CheckedNodePathSegment::Name(family), CheckedNodePathSegment::Name(form), CheckedNodePathSegment::Name(name), CheckedNodePathSegment::Node(property), CheckedNodePathSegment::Node(base), CheckedNodePathSegment::Node(step), CheckedNodePathSegment::Node(order)] =
-            key.path.as_slice()
+        let [
+            CheckedNodePathSegment::Name(family),
+            CheckedNodePathSegment::Name(form),
+            CheckedNodePathSegment::Name(name),
+            CheckedNodePathSegment::Node(property),
+            CheckedNodePathSegment::Node(base),
+            CheckedNodePathSegment::Node(step),
+            CheckedNodePathSegment::Node(order),
+        ] = key.path.as_slice()
         else {
             return Err(failure(cx, owner, position));
         };
@@ -589,12 +596,14 @@ mod tests {
             panic!("one denied step must preserve the original incomplete outcome");
         };
         assert_eq!(record.limit_kind, super::super::CheckedPackageLimit::Work);
-        assert!(record
-            .path
-            .as_ref()
-            .unwrap()
-            .as_str()
-            .starts_with("/semantic_graph/nodes/10"));
+        assert!(
+            record
+                .path
+                .as_ref()
+                .unwrap()
+                .as_str()
+                .starts_with("/semantic_graph/nodes/10")
+        );
     }
 
     #[test]

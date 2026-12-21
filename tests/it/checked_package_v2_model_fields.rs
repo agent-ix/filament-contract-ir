@@ -12,8 +12,7 @@ use crate::support::checked_package::{
 };
 use filament_contract_model::{
     CheckedCollectionKind, CheckedMemberType, CheckedModelFieldsError, CheckedModelObjectFields,
-    CheckedModelPopulationCatalogError, CheckedModelPopulationCatalogLimitKind,
-    CheckedModelPopulationCatalogLimits, CheckedModelPopulationMemberUnresolved,
+    CheckedModelPopulationCatalogBoundedError, CheckedModelPopulationMemberUnresolved,
     CheckedModelRecordFieldsError, CheckedNodeId, CheckedNodePathSegment, CheckedOccurrence,
     CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits,
     CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
@@ -25,7 +24,7 @@ use filament_contract_model::{
 };
 use filament_exact::{
     CardinalityBound, CollectionKind, CollectionType, Integer, MemberOwner, NodeKey,
-    OriginalDeclarationKey, PathSegment, Presence, UnitId, ValueType,
+    PathSegment, Presence, UnitId, ValueType,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -104,13 +103,8 @@ fn selected_population_catalog_keeps_unused_origins_and_full_effective_type_ids(
         CheckedPackageV2ReadResult::Admitted(package) => package,
         other => panic!("expected admitted selected populations, got {other:?}"),
     };
-    let generous = CheckedModelPopulationCatalogLimits {
-        work: 1_000_000,
-        entries: 100,
-    };
     let catalog = admitted
-        .selected_model_population_catalog(
-            generous,
+        .selected_model_population_catalog_bounded(
             &filament_contract_model::exact_fixture::bounds(),
             &filament_contract_model::exact_fixture::storage(),
         )
@@ -153,71 +147,14 @@ fn selected_population_catalog_keeps_unused_origins_and_full_effective_type_ids(
         populations[1].members()[0].original_identity(),
         orders("Widget")
     );
-    // Independently count 2 roots, 2 populations, 3 members, 4 alias lookups
-    // and three owned FR-150 type identities (Gadget, Widget, Widget).
-    let expected_work = 11
-        + 3 * IDENTITY.len()
-        + orders("Gadget").len()
-        + 2 * orders("Widget").len()
-        + 3 * std::mem::size_of::<OriginalDeclarationKey>();
-    let expected_work = u64::try_from(expected_work).expect("fixture work fits u64");
-    assert_eq!(catalog.work(), expected_work);
-    assert_eq!(catalog.entries(), 7);
-    let exact = CheckedModelPopulationCatalogLimits {
-        work: expected_work,
-        entries: 7,
-    };
-    assert_eq!(
-        admitted.selected_model_population_catalog(
-            exact,
-            &filament_contract_model::exact_fixture::bounds(),
-            &filament_contract_model::exact_fixture::storage()
-        ),
-        Ok(catalog.clone())
-    );
     let cloned = admitted.clone();
     assert_eq!(
-        cloned.selected_model_population_catalog(
-            exact,
+        cloned.selected_model_population_catalog_bounded(
             &filament_contract_model::exact_fixture::bounds(),
             &filament_contract_model::exact_fixture::storage()
         ),
         Ok(catalog.clone())
     );
-    let one_less_work = CheckedModelPopulationCatalogLimits {
-        work: exact.work - 1,
-        ..exact
-    };
-    assert!(matches!(
-        admitted.selected_model_population_catalog(one_less_work, &filament_contract_model::exact_fixture::bounds(), &filament_contract_model::exact_fixture::storage()),
-        Err(CheckedModelPopulationCatalogError::Limit {
-            kind: CheckedModelPopulationCatalogLimitKind::Work,
-            limit,
-            consumed,
-            locus,
-        }) if limit == exact.work - 1 && consumed == exact.work
-            && locus.model_identity == IDENTITY
-            && locus.root == &graph_roots[0].1
-            && locus.population == Some(orders("Reserve").as_str())
-            && locus.member == Some(orders("Widget").as_str())
-    ));
-    let one_less_entry = CheckedModelPopulationCatalogLimits {
-        entries: exact.entries - 1,
-        ..exact
-    };
-    assert!(matches!(
-        admitted.selected_model_population_catalog(one_less_entry, &filament_contract_model::exact_fixture::bounds(), &filament_contract_model::exact_fixture::storage()),
-        Err(CheckedModelPopulationCatalogError::Limit {
-            kind: CheckedModelPopulationCatalogLimitKind::Entries,
-            limit,
-            consumed,
-            locus,
-        }) if limit == exact.entries - 1 && consumed == exact.entries
-            && locus.model_identity == IDENTITY
-            && locus.root == &graph_roots[0].1
-            && locus.population == Some(orders("Reserve").as_str())
-            && locus.member == Some(orders("Widget").as_str())
-    ));
 }
 
 /// Trace: FR-038-AC-475.
@@ -240,13 +177,9 @@ fn selected_population_catalog_refuses_wrong_kind_without_partial_result() {
             "path": "spec/populations.md", "startLine": 1, "startColumn": 1}},
     }]);
     let admitted = admit(&selected, &[], &[]);
-    let limits = CheckedModelPopulationCatalogLimits {
-        work: 1_000_000,
-        entries: 100,
-    };
     assert!(matches!(
-        admitted.selected_model_population_catalog(limits, &filament_contract_model::exact_fixture::bounds(), &filament_contract_model::exact_fixture::storage()),
-        Err(CheckedModelPopulationCatalogError::UnresolvedMember {
+        admitted.selected_model_population_catalog_bounded(&filament_contract_model::exact_fixture::bounds(), &filament_contract_model::exact_fixture::storage()),
+        Err(CheckedModelPopulationCatalogBoundedError::UnresolvedMember {
             locus,
             reason: CheckedModelPopulationMemberUnresolved::WrongKind,
         }) if locus.model_identity == IDENTITY
@@ -290,11 +223,8 @@ fn selected_population_catalog_classifies_retained_namespace_as_wrong_kind() {
     }]);
     let admitted = admit(&selected, &[], &[]);
     assert!(matches!(
-        admitted.selected_model_population_catalog(CheckedModelPopulationCatalogLimits {
-            work: 1_000_000,
-            entries: 100,
-        }, &filament_contract_model::exact_fixture::bounds(), &filament_contract_model::exact_fixture::storage()),
-        Err(CheckedModelPopulationCatalogError::UnresolvedMember {
+        admitted.selected_model_population_catalog_bounded(&filament_contract_model::exact_fixture::bounds(), &filament_contract_model::exact_fixture::storage()),
+        Err(CheckedModelPopulationCatalogBoundedError::UnresolvedMember {
             locus,
             reason: CheckedModelPopulationMemberUnresolved::WrongKind,
         }) if locus.model_identity == IDENTITY

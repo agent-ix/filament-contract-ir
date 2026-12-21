@@ -40,11 +40,11 @@
 //! its order key refuses as `invalid_semantic_graph` at the frame body,
 //! located at the frame node. The first frame carrying a defect is reported.
 
+use super::PackageReadStage;
 use super::graph_storage::GraphIndex;
 use super::identity::is_identifier;
 use super::model_members::{MemberKind, ModelOwners, ModelRefusal};
 use super::stage_storage::{self, Path, Refusal, Site};
-use super::PackageReadStage;
 use super::{
     BodyTerm, CheckedFieldScope, CheckedFrameModification, CheckedNodeKind, CheckedScopedDeletion,
     CheckedTerm, FrameEntryKind, ModelForm, RawSemanticNodeV2 as CheckedSemanticNodeV2,
@@ -1116,10 +1116,12 @@ mod document_storage_tests {
             drop(budget);
             assert_eq!(storage.live(), 0);
         }
-        assert!(bounded_semantics(&nodes, &kinds, &bodies, 0)
-            .0
-            .as_ref()
-            .is_err_and(is_storage_failure));
+        assert!(
+            bounded_semantics(&nodes, &kinds, &bodies, 0)
+                .0
+                .as_ref()
+                .is_err_and(is_storage_failure)
+        );
     }
 
     #[trace("TC-472", "FR-038-AC-504", "FR-038-AC-511", "TC-053", "TC-056")]

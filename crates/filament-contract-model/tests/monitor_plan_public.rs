@@ -4,7 +4,7 @@
 //! FR-019-AC-23: default-feature external consumer of the borrowed monitor API.
 
 use filament_contract_model::{
-    ApplicationOperator, CheckedCallableIdentity, CheckedCallableReadErrorCode,
+    ApplicationOperator, CheckedCallableBoundedError, CheckedCallableIdentity,
     CheckedMonitorBufferRef, CheckedMonitorEntryRef, CheckedMonitorPlanRef, CheckedNodeId,
     CheckedNodeKind, CheckedOccurrence, CheckedOccurrenceRole, CheckedPackageV2, CheckedRational,
     CheckedTerm, ExpressionForm, SelectedMonitorAuthorityRow, SelectedMonitorClosureRows,
@@ -211,9 +211,17 @@ fn default_feature_consumer_reads_an_actual_admitted_monitor_plan() {
         ["4", "7"]
     );
     assert_eq!(view.on_gap().parameter_types().len(), 2);
+    let bounds = filament_exact::Bounds::new(
+        filament_exact::Limits::default(),
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
     let selected = view
         .on_gap()
-        .callable(u64::MAX)
+        .callable_bounded(&bounds, &storage)
         .expect("admitted entry callable");
     let callable = selected.callable().expect("entry has a body");
     assert_eq!(
@@ -241,13 +249,22 @@ fn default_feature_consumer_reads_an_actual_admitted_monitor_plan() {
     assert_eq!(callable.frame, None);
     let exact = view
         .on_gap()
-        .callable(selected.work())
-        .expect("exact work limit");
+        .callable_bounded(&bounds, &storage)
+        .expect("bounded callable read");
     assert_eq!(exact, selected);
-    let denied = view.on_gap().callable(selected.work() - 1).unwrap_err();
-    assert_eq!(denied.code, CheckedCallableReadErrorCode::WorkLimit);
-    assert_eq!(denied.work, selected.work());
-    assert_eq!(denied.locus, *view.on_gap().node_id());
+    let cancelled = filament_exact::Bounds::new(
+        filament_exact::Limits::default(),
+        filament_exact::Cancel::new(),
+    );
+    cancelled.cancel().cancel(filament_exact::CancelCause::Requested);
+    assert!(matches!(
+        view.on_gap().callable_bounded(&cancelled, &storage),
+        Err(CheckedCallableBoundedError::Stopped(
+            filament_exact::Stop::Cancelled {
+                cause: filament_exact::CancelCause::Requested
+            }
+        ))
+    ));
     let cloned = package.clone();
     assert_eq!(
         cloned
@@ -255,7 +272,7 @@ fn default_feature_consumer_reads_an_actual_admitted_monitor_plan() {
             .next()
             .unwrap()
             .on_gap()
-            .callable(selected.work()),
+            .callable_bounded(&bounds, &storage),
         Ok(selected.clone())
     );
     let CheckedTerm::Aggregate { members, .. } = view.on_gap().body() else {

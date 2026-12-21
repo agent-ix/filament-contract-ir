@@ -21,7 +21,7 @@ use filament_checked::model::temporal::TimeSourceKind;
 use filament_contract_model::{
     CheckedMonitorClock, CheckedNodeId, CheckedOccurrence,
     CheckedOccurrenceRole, CheckedPackageDispatchResult, CheckedPackageReadLimits,
-    CheckedPackageV2, CheckedRational, NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource,
+    CheckedPackageV2, CheckedRational, NativeJoinLocus, NativeJoinLocusSource,
     SelectedMonitorAuthorityComponent, SelectedMonitorAuthorityErrorCode,
     SelectedMonitorAuthorityRow, SelectedMonitorClosureRows, SelectedMonitorTimeSource,
     SelectedMonitorTypeClosure, SelectedMonitorTypeClosureBoundedError,
@@ -126,7 +126,7 @@ fn root_of(fsl: &std::path::Path, time_source: &str) -> PlanRoot {
 }
 
 #[test]
-fn current_ir_reader_admits_exact_fsl_v031_emission_bytes() {
+fn current_ir_reader_admits_exact_fsl_bounded_exec_emission_bytes() {
     let fsl = fsl_dir();
     let document = domain_document(fsl.as_path());
     let root = root_of(
@@ -151,7 +151,7 @@ fn current_ir_reader_admits_exact_fsl_v031_emission_bytes() {
         current_ir::CheckedPackageDispatchResult::AdmittedV2(package) => {
             assert_eq!(package.monitor_plans().count(), 1);
         }
-        other => panic!("current IR refused FSL v0.3.1 package bytes: {other:?}"),
+        other => panic!("current IR refused FSL track/bounded-exec package bytes: {other:?}"),
     }
 }
 
@@ -215,7 +215,41 @@ struct Emitted {
     expected_progress: Vec<u8>,
 }
 
-fn emit(fsl: &std::path::Path, time_source: &str) -> Emitted {
+#[derive(Debug)]
+enum ProjectError {
+    Stopped(filament_exact::Stop),
+    AdapterRefusal {
+        phase: &'static str,
+        source: Box<dyn std::error::Error>,
+    },
+    Closure(SelectedMonitorTypeClosureBoundedError),
+}
+
+fn row_error(phase: &'static str, error: fsl_package_base::NativeRowError) -> ProjectError {
+    if let Some(stop) = error.stop() {
+        ProjectError::Stopped(stop.clone())
+    } else {
+        ProjectError::AdapterRefusal {
+            phase,
+            source: Box::new(error),
+        }
+    }
+}
+
+fn identity_error(error: fsl_package_read::IdentityFileRefusal) -> ProjectError {
+    match error {
+        fsl_package_read::IdentityFileRefusal::Rows(error) => row_error("identity rows", error),
+        other => ProjectError::AdapterRefusal {
+            phase: "identity rows",
+            source: Box::new(other),
+        },
+    }
+}
+
+fn emit(
+    fsl: &std::path::Path,
+    time_source: &str,
+) -> Result<Emitted, fsl_analyze::monitor_root::PlanAuthorityRefusal> {
     let root = root_of(fsl, time_source);
     let (progress, subject) = observation::admitted(Some(vec![row(&root)]));
     let expected_progress = progress.association_canonical_bytes().unwrap().to_vec();
@@ -229,7 +263,8 @@ fn emit(fsl: &std::path::Path, time_source: &str) -> Emitted {
     let observation_clock: clock::Selection = observation::clock();
     let observation_source = observation::source();
     let selection_subject: &SubjectSelection = &subject;
-    let mut authority_budget = NativeJoinBudget::unlimited();
+    let bounds = current_ir::exact_fixture::bounds();
+    let storage = current_ir::exact_fixture::storage();
     let authority = root
         .admit_authority(
             PlanAuthoritySelection {
@@ -241,18 +276,14 @@ fn emit(fsl: &std::path::Path, time_source: &str) -> Emitted {
             },
             Some(progress),
             caps(),
-            &mut authority_budget,
-            NativeJoinLocus {
-                source: NativeJoinLocusSource::ReachedRow(0),
-                form: "fsl_authority_selection",
-            },
-        )
-        .expect("FSL admits the same-emission authority");
-    Emitted {
+            &bounds,
+            &storage,
+        )?;
+    Ok(Emitted {
         authority,
         expected_order,
         expected_progress,
-    }
+    })
 }
 
 /// The IR row a driver builds from FSL's authority, changing no byte or value.
@@ -285,31 +316,33 @@ fn project<'a>(
     row: &'a SelectedMonitorAuthorityRow<'a>,
     bounds: &filament_exact::Bounds,
     storage: &filament_exact::StorageBudget,
-) -> Result<SelectedMonitorTypeClosure<'a>, SelectedMonitorTypeClosureBoundedError> {
+) -> Result<SelectedMonitorTypeClosure<'a>, ProjectError> {
     let root = authority.root();
     let emission = root.emission();
-    let mut prepare = NativeJoinBudget::unlimited();
     let identities = Box::leak(Box::new(
-        fsl_package_read::source_read::identity_rows(emission, package, &mut prepare)
-            .expect("same-emission identity rows"),
+        fsl_package_read::source_read::identity_rows(emission, package, bounds, storage)
+            .map_err(identity_error)?,
     ));
     let equality = Box::leak(Box::new(
-        fsl_package_read::source_read::equality_witness(emission, package, &mut prepare)
-            .expect("same-emission equality rows"),
+        fsl_package_read::source_read::equality_witness(emission, package, bounds, storage)
+            .map_err(|error| row_error("equality rows", error))?,
+    ));
+    let prepare = Box::leak(Box::new(
+        fsl_package_base::NativeLedger::new(bounds, storage).map_err(ProjectError::Stopped)?,
     ));
     let enums: &'static _ = Vec::leak(
         fsl_package_read::source_read::selected_rows::selected_source_enum_rows(
             emission,
-            &mut prepare,
+            prepare,
         )
-            .expect("source enum adapter"),
+        .map_err(|error| row_error("source enum rows", error))?,
     );
     let shapes: &'static _ = Vec::leak(
         fsl_package_read::source_read::selected_rows::selected_ir_model_enum_shape_rows(
             emission,
-            &mut prepare,
+            prepare,
         )
-            .expect("model enum adapter"),
+        .map_err(|error| row_error("model enum shapes", error))?,
     );
     let collections: &'static _ = Vec::leak(
         emission
@@ -319,15 +352,16 @@ fn project<'a>(
             .map(|(index, collection)| {
                 fsl_package_base::selected_source_collection_row_to_ir(
                     collection,
-                    &mut prepare,
+                    bounds,
+                    storage,
                     NativeJoinLocus {
                         source: NativeJoinLocusSource::AdapterRow(index),
                         form: "monitor_source_collection_row",
                     },
                 )
-                .expect("source collection adapter")
+                .map_err(|error| row_error("source collection rows", error))
             })
-            .collect(),
+            .collect::<Result<Vec<_>, _>>()?,
     );
     package
         .monitor_plans()
@@ -355,28 +389,33 @@ fn project<'a>(
             bounds,
             storage,
         )
+        .map_err(ProjectError::Closure)
 }
 
 fn project_default<'a>(
     authority: &'a AdmittedPlanAuthority,
     package: &'a CheckedPackageV2,
     row: &'a SelectedMonitorAuthorityRow<'a>,
-) -> Result<SelectedMonitorTypeClosure<'a>, SelectedMonitorTypeClosureBoundedError> {
+) -> Result<SelectedMonitorTypeClosure<'a>, ProjectError> {
     let bounds = current_ir::exact_fixture::bounds();
     let storage = current_ir::exact_fixture::storage();
     project(authority, package, row, &bounds, &storage)
 }
 
-fn refusal(error: &SelectedMonitorTypeClosureBoundedError) -> &SelectedMonitorTypeClosureError {
+fn refusal(error: &ProjectError) -> &SelectedMonitorTypeClosureError {
     match error {
-        SelectedMonitorTypeClosureBoundedError::Refused(error) => error,
-        SelectedMonitorTypeClosureBoundedError::Stopped(stop) => {
+        ProjectError::Closure(SelectedMonitorTypeClosureBoundedError::Refused(error)) => error,
+        ProjectError::Closure(SelectedMonitorTypeClosureBoundedError::Stopped(stop))
+        | ProjectError::Stopped(stop) => {
             panic!("expected an authority refusal, operation stopped: {stop:?}")
+        }
+        ProjectError::AdapterRefusal { phase, source } => {
+            panic!("expected an authority refusal, {phase} adapter refused: {source}")
         }
     }
 }
 
-fn code(error: &SelectedMonitorTypeClosureBoundedError) -> SelectedMonitorAuthorityErrorCode {
+fn code(error: &ProjectError) -> SelectedMonitorAuthorityErrorCode {
     let error = refusal(error);
     match error.code {
         SelectedMonitorTypeClosureErrorCode::Authority(code) => code,
@@ -403,7 +442,7 @@ fn genuine_fsl_authority_binds_dense_and_tick_emissions() {
         ),
         ("dense", "time M dense unit ms;", None),
     ] {
-        let emitted = emit(fsl, declaration);
+        let emitted = emit(fsl, declaration).expect("FSL admits the same-emission authority");
         let authority = &emitted.authority;
         let package = authority.admitted_package();
         let row = ir_row(authority);
@@ -493,7 +532,7 @@ fn genuine_fsl_authority_binds_dense_and_tick_emissions() {
         assert!(
             matches!(
                 project(authority, package, &row, &bounds, &no_storage),
-                Err(SelectedMonitorTypeClosureBoundedError::Stopped(
+                Err(ProjectError::Stopped(
                     filament_exact::Stop::Physical(
                         filament_exact::PhysicalStop::WorkspaceLimit { .. }
                     )
@@ -512,7 +551,8 @@ fn mismatched_emissions_refuse_with_typed_authority_errors() {
     let emitted = emit(
         fsl,
         "time M tick M::ConfigVersion::attemptUpdate period 2 ms unit ms;",
-    );
+    )
+    .expect("FSL admits the same-emission authority");
     let authority = &emitted.authority;
     let package = authority.admitted_package();
     let plan = package.monitor_plans().next().unwrap();
@@ -623,7 +663,7 @@ fn mismatched_emissions_refuse_with_typed_authority_errors() {
     );
 
     // The dense emission's authority refuses the tick emission's package.
-    let dense = emit(fsl, "time M dense unit ms;");
+    let dense = emit(fsl, "time M dense unit ms;").expect("FSL admits dense authority");
     let dense_row = ir_row(&dense.authority);
     let error = project_default(authority, package, &dense_row).unwrap_err();
     assert_eq!(
@@ -664,7 +704,8 @@ fn genuine_authority_leases_a_large_clause_and_its_refusal_diagnostic() {
     let emitted = emit(
         fsl_dir().as_path(),
         "time M tick M::ConfigVersion::attemptUpdate period 2 ms unit ms;",
-    );
+    )
+    .expect("FSL admits the same-emission authority");
     let authority = &emitted.authority;
     let package = authority.admitted_package();
     let plan = package.monitor_plans().next().unwrap();

@@ -51,8 +51,8 @@ use std::{
 };
 
 use serde::{
-    de::{self, Visitor},
     Deserialize, Deserializer, Serialize, Serializer,
+    de::{self, Visitor},
 };
 
 use crate::DiagnosticCode;

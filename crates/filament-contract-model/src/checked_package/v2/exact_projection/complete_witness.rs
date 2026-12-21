@@ -8,11 +8,11 @@ use super::super::{
     CheckedTerm, CompositeTypeForm, ScalarTypeForm,
 };
 use super::{
-    charge_native_text_pair, charge_source_union_text, check_native_text, exact_collection_kind,
-    poll_projection_step, selected_declaration_error, selected_declaration_error_budgeted,
-    witness_error, witness_error_with_budget, ExactTypeProjectionError,
-    ExactTypeProjectionErrorCode, ProjectionBudget, SelectedExactIdentities, SelectedExactIdentity,
-    SelectedSourceUnitRow, SelectedTupleDeclarationRow,
+    ExactTypeProjectionError, ExactTypeProjectionErrorCode, ProjectionBudget,
+    SelectedExactIdentities, SelectedExactIdentity, SelectedSourceUnitRow,
+    SelectedTupleDeclarationRow, charge_native_text_pair, charge_source_union_text,
+    check_native_text, exact_collection_kind, poll_projection_step, selected_declaration_error,
+    selected_declaration_error_budgeted, witness_error, witness_error_with_budget,
 };
 use filament_exact::{NodeKey, UnitId};
 use ix_trace_rs::implements;
@@ -62,7 +62,6 @@ impl SelectedExactIdentities {
         else {
             return self.empty_source_join(package, budget);
         };
-        budget.begin();
         (|| {
             self.check_binding(package, budget, at)?;
             let mut selected = self.clone();
@@ -168,18 +167,6 @@ impl SelectedExactIdentities {
         })()
     }
 
-    /// Join model-tuple and source-unit producer rows under the caller's shared budget.
-    pub fn with_admitted_type_rows(
-        &self,
-        package: &CheckedPackageV2,
-        tuple_rows: &[SelectedTupleDeclarationRow],
-        source_unit_rows: &[SelectedSourceUnitRow],
-        budget: &mut super::super::NativeJoinBudget,
-    ) -> Result<Self, ExactTypeProjectionError> {
-        let mut projection = ProjectionBudget::over_native(budget);
-        self.with_admitted_type_rows_core(package, tuple_rows, source_unit_rows, &mut projection)
-    }
-
     /// Join model-tuple and source-unit rows under caller value and storage bounds.
     pub fn with_admitted_type_rows_bounded(
         &self,
@@ -207,7 +194,6 @@ impl SelectedExactIdentities {
         let Some(at) = self.join_locus(package) else {
             return self.empty_source_join(package, budget);
         };
-        budget.begin();
         (|| {
             self.check_binding(package, budget, at)?;
             self.validate_contents(package, budget, at)?;

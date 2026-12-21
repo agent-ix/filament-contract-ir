@@ -148,8 +148,8 @@ fn each_text_bounded<'d>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::PackageReadStage;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use filament_exact::{StorageBudget, StorageClass};
     use ix_trace_rs::trace;
 

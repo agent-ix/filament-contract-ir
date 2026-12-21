@@ -1755,11 +1755,7 @@ fn source_candidate_selection_keys_refuse_unless_they_name_a_source_type_of_the_
 fn the_source_object_read_refuses_a_candidate_outside_the_context_family() {
     // `Sub` redefines `deposit` for `Order`: the base table admits.
     let base = admitted(&dispatch_package());
-    SelectedSourceObjects::from_stage_rows(
-        &base,
-        complete_rows(),
-        filament_contract_model::SelectedSourceClockRows::EMPTY,
-    )
+    bounded_source_rows(&base, complete_rows())
     .expect("Sub is a subtype");
 
     // `Other` is a third source type with its own `deposit` body.
@@ -1799,11 +1795,7 @@ fn the_source_object_read_refuses_a_candidate_outside_the_context_family() {
         "a subtype row that does not reach the context"
     );
     // Reaching the context through a transitive supertype admits.
-    SelectedSourceObjects::from_stage_rows(
-        &package,
-        rows_with(vec![id("qualified:Sub")], order()),
-        filament_contract_model::SelectedSourceClockRows::EMPTY,
-    )
+    bounded_source_rows(&package, rows_with(vec![id("qualified:Sub")], order()))
     .expect("Other reaches Order through Sub");
     // A clause function is declared under the candidate's type or a supertype.
     let with_body = |candidate: usize, body: &str| {
@@ -1814,11 +1806,7 @@ fn the_source_object_read_refuses_a_candidate_outside_the_context_family() {
         admitted(&package)
     };
     let inherited = with_body(1, "qualified:Order/deposit/body");
-    SelectedSourceObjects::from_stage_rows(
-        &inherited,
-        complete_rows(),
-        filament_contract_model::SelectedSourceClockRows::EMPTY,
-    )
+    bounded_source_rows(&inherited, complete_rows())
     .expect("Sub inherits Order's deposit");
     let upside_down = with_body(0, "qualified:Sub/deposit/body");
     assert_eq!(
@@ -1860,14 +1848,23 @@ fn an_anchor_reads_only_the_body_function_of_its_own_type() {
     settle(&mut package);
     let package = admitted(&package);
     let anchor = anchor_of(&package);
-    let rows = SelectedSourceOperations::from_stage_rows(
+    let bounds = filament_exact::Bounds::new(
+        filament_exact::Limits::default(),
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
+    let rows = SelectedSourceOperations::from_stage_rows_bounded(
         &package,
         [operation_row(&package, "Order::deposit")],
-        64,
+        &bounds,
+        &storage,
     )
     .expect("the valid row");
     let read = package
-        .source_operation_callable(&rows, &anchor, 256)
+        .source_operation_callable_bounded(&rows, &anchor, &bounds, &storage)
         .expect("Order's own body");
     assert_eq!(
         read.callable().expect("callable").body,
@@ -1883,24 +1880,21 @@ fn an_anchor_reads_only_the_body_function_of_its_own_type() {
     nodes_mut(&mut only_sub).push(source_type("Sub", &["total"], &fixture_source()));
     settle(&mut only_sub);
     let only_sub = admitted(&only_sub);
-    let rows = SelectedSourceOperations::from_stage_rows(
+    let rows = SelectedSourceOperations::from_stage_rows_bounded(
         &only_sub,
         [operation_row(&only_sub, "Order::deposit")],
-        64,
+        &bounds,
+        &storage,
     )
     .expect("the valid row");
     let error = only_sub
-        .source_operation_callable(&rows, &anchor_of(&only_sub), 4096)
+        .source_operation_callable_bounded(&rows, &anchor_of(&only_sub), &bounds, &storage)
         .expect_err("no Order body");
-    assert_eq!(
-        error.code,
-        CheckedCallableReadErrorCode::MissingSelectedJoin
-    );
-    assert_eq!(
-        error.work,
-        1 + only_sub.graph().node_count() as u64,
-        "the anchor plus one unit per scanned node"
-    );
+    assert!(matches!(
+        error,
+        filament_contract_model::CheckedSourceOperationCallableBoundedError::Refused(error)
+            if error.code == CheckedCallableReadErrorCode::MissingSelectedJoin
+    ));
 }
 
 /// The least `work` limit under which the package reads.
@@ -2268,13 +2262,24 @@ fn complete_rows() -> Vec<SelectedSourceObjectRow> {
 }
 
 fn code_of(package: &CheckedPackageV2, rows: Vec<SelectedSourceObjectRow>) -> RowError {
-    SelectedSourceObjects::from_stage_rows(
+    bounded_source_rows(package, rows)
+        .expect_err("the supply must be refused")
+        .code
+}
+
+fn bounded_source_rows<'a>(
+    package: &'a CheckedPackageV2,
+    rows: impl IntoIterator<Item = SelectedSourceObjectRow>,
+) -> Result<SelectedSourceObjects<'a>, filament_contract_model::SelectedSourceObjectError> {
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage = filament_contract_model::exact_fixture::storage();
+    SelectedSourceObjects::from_stage_rows_bounded(
         package,
         rows,
         filament_contract_model::SelectedSourceClockRows::EMPTY,
+        &bounds,
+        &storage,
     )
-    .expect_err("the supply must be refused")
-    .code
 }
 
 /// Trace: FR-367-AC-5.
@@ -2282,11 +2287,7 @@ fn code_of(package: &CheckedPackageV2, rows: Vec<SelectedSourceObjectRow>) -> Ro
 #[test]
 fn a_complete_row_set_exposes_every_source_type_through_a_typed_read() {
     let package = two_types();
-    let rows = SelectedSourceObjects::from_stage_rows(
-        &package,
-        complete_rows(),
-        filament_contract_model::SelectedSourceClockRows::EMPTY,
-    )
+    let rows = bounded_source_rows(&package, complete_rows())
     .expect("the complete supply");
     assert_eq!(rows.rows().len(), 2);
     let order = rows
@@ -2439,11 +2440,7 @@ fn rows_whose_members_or_supertypes_the_package_does_not_support_are_unknown() {
     let mut pair_row = row("Pair", vec![], &[]);
     pair_row.members = vec![member("total"), member("count")];
     let order_row = row("Order", vec![], &[]);
-    SelectedSourceObjects::from_stage_rows(
-        &two_fields,
-        [order_row.clone(), pair_row.clone()],
-        filament_contract_model::SelectedSourceClockRows::EMPTY,
-    )
+    bounded_source_rows(&two_fields, [order_row.clone(), pair_row.clone()])
     .expect("members in body order");
     pair_row.members = vec![member("count"), member("total")];
     assert_eq!(
@@ -2509,9 +2506,22 @@ fn operation_code(
     package: &CheckedPackageV2,
     rows: Vec<SelectedSourceOperationRow>,
 ) -> OperationError {
-    SelectedSourceOperations::from_stage_rows(package, rows, 64)
+    let bounds = filament_exact::Bounds::new(
+        filament_exact::Limits::default(),
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
+    match SelectedSourceOperations::from_stage_rows_bounded(package, rows, &bounds, &storage)
         .expect_err("the rows must be refused")
-        .code
+    {
+        filament_contract_model::SelectedSourceOperationBoundedError::Refused(error) => error.code,
+        filament_contract_model::SelectedSourceOperationBoundedError::Stopped(stop) => {
+            panic!("ample bounds stop unexpectedly: {stop:?}")
+        }
+    }
 }
 
 /// Trace: FR-368-AC-1, FR-368-AC-2.
@@ -2520,14 +2530,23 @@ fn operation_code(
 fn a_source_anchor_reads_its_joined_row_and_is_unavailable_without_one() {
     let package = admitted(&callable_package());
     let anchor = anchor_of(&package);
-    let rows = SelectedSourceOperations::from_stage_rows(
+    let bounds = filament_exact::Bounds::new(
+        filament_exact::Limits::default(),
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
+    let rows = SelectedSourceOperations::from_stage_rows_bounded(
         &package,
         [operation_row(&package, "Order::deposit")],
-        64,
+        &bounds,
+        &storage,
     )
     .expect("the valid row");
     let read = package
-        .source_operation_callable(&rows, &anchor, 256)
+        .source_operation_callable_bounded(&rows, &anchor, &bounds, &storage)
         .expect("the joined callable");
     let callable = read.callable().expect("a callable");
     assert_eq!(
@@ -2547,22 +2566,30 @@ fn a_source_anchor_reads_its_joined_row_and_is_unavailable_without_one() {
     assert_eq!(callable.body, id(&family_key("dddd")));
 
     // Without a row the source anchor stays unavailable.
-    let empty = SelectedSourceOperations::from_stage_rows(&package, [], 0).expect("empty");
-    assert_eq!(
-        package
-            .source_operation_callable(&empty, &anchor, 256)
-            .expect_err("no row")
-            .code,
-        CheckedCallableReadErrorCode::UnavailableWitness
-    );
-    let none = SelectedOperationMembers::from_stage_rows(&package, [], 0).expect("empty");
-    assert_eq!(
-        package
-            .callable_table(&none, 256)
-            .expect_err("no model row")
-            .code,
-        CheckedCallableReadErrorCode::UnavailableWitness
-    );
+    let empty = SelectedSourceOperations::from_stage_rows_bounded(
+        &package,
+        [],
+        &bounds,
+        &storage,
+    )
+    .expect("empty");
+    assert!(matches!(
+        package.source_operation_callable_bounded(&empty, &anchor, &bounds, &storage),
+        Err(filament_contract_model::CheckedSourceOperationCallableBoundedError::Refused(error))
+            if error.code == CheckedCallableReadErrorCode::UnavailableWitness
+    ));
+    let none = SelectedOperationMembers::from_stage_rows_bounded(
+        &package,
+        [],
+        &bounds,
+        &storage,
+    )
+    .expect("empty");
+    assert!(matches!(
+        package.callable_table_bounded(&none, &bounds, &storage),
+        Err(filament_contract_model::CheckedCallableBoundedError::Refused(error))
+            if error.code == CheckedCallableReadErrorCode::UnavailableWitness
+    ));
 }
 
 /// The body-independent source census reads the signature witness, in source
@@ -2624,7 +2651,15 @@ fn source_operation_signature_census_does_not_require_a_body() {
         Some(filament_contract_model::OperationBody::NoBody)
     ));
     let quote_anchor = id("fixture/src/quote-anchor");
-    let selected_operations = SelectedSourceOperations::from_stage_rows(
+    let bounds = filament_exact::Bounds::new(
+        filament_exact::Limits::default(),
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
+    let selected_operations = SelectedSourceOperations::from_stage_rows_bounded(
         &package,
         [
             operation_row(&package, "Order::deposit"),
@@ -2638,7 +2673,8 @@ fn source_operation_signature_census_does_not_require_a_body() {
                 structural_node: quote_anchor.clone(),
             },
         ],
-        64,
+        &bounds,
+        &storage,
     )
     .expect("the selected source operation");
     let mut source = row("Order", vec![], &[]);
@@ -2654,22 +2690,24 @@ fn source_operation_signature_census_does_not_require_a_body() {
         clock_parameters: Vec::new(),
         parameters: Vec::new(),
     });
-    let selected_objects = SelectedSourceObjects::from_stage_rows(
+    let selected_objects = SelectedSourceObjects::from_stage_rows_bounded(
         &package,
         [source],
         filament_contract_model::SelectedSourceClockRows::EMPTY,
+        &bounds,
+        &storage,
     )
     .expect("the source signature witness");
 
     let census = package
-        .source_operations(
+        .source_operations_bounded(
             &selected_objects,
             &selected_operations,
             &id("qualified:Order"),
-            64,
+            &bounds,
+            &storage,
         )
         .expect("a complete body-independent census");
-    assert_eq!(census.work(), 9);
     assert_eq!(census.operations().len(), 2);
     let operation = &census.operations()[0];
     assert_eq!(operation.identity(), "Order::deposit");
@@ -2702,26 +2740,39 @@ fn source_operation_signature_census_does_not_require_a_body() {
     assert_eq!(query.anchor(), &quote_anchor);
     assert!(query.parameters().is_empty());
 
-    let error = package
-        .source_operations(
+    let cancelled = filament_exact::Bounds::new(
+        filament_exact::Limits::default(),
+        filament_exact::Cancel::new(),
+    );
+    cancelled
+        .cancel()
+        .cancel(filament_exact::CancelCause::Requested);
+    assert!(matches!(
+        package.source_operations_bounded(
             &selected_objects,
             &selected_operations,
             &id("qualified:Order"),
-            8,
-        )
-        .expect_err("the denied signature visit returns no partial census");
-    assert_eq!(error.code, CheckedSourceOperationReadErrorCode::WorkLimit);
-    assert_eq!(error.work, 9);
+            &cancelled,
+            &storage,
+        ),
+        Err(filament_contract_model::CheckedSourceOperationBoundedReadError::Stopped(
+            filament_exact::Stop::Cancelled { cause: filament_exact::CancelCause::Requested }
+        ))
+    ));
 
-    let missing = SelectedSourceOperations::from_stage_rows(&package, [], 0)
+    let missing = SelectedSourceOperations::from_stage_rows_bounded(&package, [], &bounds, &storage)
         .expect("an empty witness is a valid selected set");
-    assert_eq!(
-        package
-            .source_operations(&selected_objects, &missing, &id("qualified:Order"), 64,)
-            .expect_err("a declared operation without its anchor witness refuses")
-            .code,
-        CheckedSourceOperationReadErrorCode::UnavailableSignature
-    );
+    assert!(matches!(
+        package.source_operations_bounded(
+            &selected_objects,
+            &missing,
+            &id("qualified:Order"),
+            &bounds,
+            &storage,
+        ),
+        Err(filament_contract_model::CheckedSourceOperationBoundedError::Refused(error))
+            if error.code == CheckedSourceOperationReadErrorCode::UnavailableSignature
+    ));
 }
 
 /// Trace: FR-368-AC-3.
@@ -2852,15 +2903,31 @@ fn source_and_model_rows_do_not_cross_and_model_rows_read_unchanged() {
     );
     // A model row for a source anchor.
     let source = admitted(&callable_package());
-    let refused_row =
-        SelectedOperationMembers::from_stage_rows(&source, [model_row(anchor_of(&source))], 16)
-            .expect_err("a source anchor has no model member");
-    assert_eq!(refused_row.code, OperationError::UnavailableWitness);
+    let bounds = filament_exact::Bounds::unbounded();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    assert!(matches!(
+        SelectedOperationMembers::from_stage_rows_bounded(
+            &source,
+            [model_row(anchor_of(&source))],
+            &bounds,
+            &storage,
+        ),
+        Err(filament_contract_model::SelectedOperationMemberBoundedError::Refused(
+            error, _
+        )) if error.code == OperationError::UnavailableWitness
+    ));
     // The model row for the model anchor still reads beside the source type.
-    let rows =
-        SelectedOperationMembers::from_stage_rows(&package, [model_row(model_anchor.clone())], 16)
-            .expect("the model row joins");
-    let read = rows.read(&package, &model_anchor).expect("the model row");
+    let rows = SelectedOperationMembers::from_stage_rows_bounded(
+        &package,
+        [model_row(model_anchor.clone())],
+        &bounds,
+        &storage,
+    )
+    .expect("the model row joins");
+    let read = rows
+        .read_bounded(&package, &model_anchor, &bounds, &storage)
+        .expect("the model row");
     assert_eq!(
         read.original_operation_identity.as_ref(),
         "ix://test/families/Account/deposit"
@@ -2888,19 +2955,29 @@ fn a_row_needs_an_effects_row_only_when_the_carrier_is_present() {
     let mut named = callable_package();
     named["operation_effects"] = source_rows();
     let package = admitted(&named);
-    SelectedSourceOperations::from_stage_rows(
+    let bounds = filament_exact::Bounds::new(
+        filament_exact::Limits::default(),
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
+    SelectedSourceOperations::from_stage_rows_bounded(
         &package,
         [operation_row(&package, "Order::deposit")],
-        64,
+        &bounds,
+        &storage,
     )
     .expect("the carrier names the operation");
     // Absent: the row joins and no effect is read.
     let package = admitted(&callable_package());
     assert!(package.operation_effects().is_none());
-    SelectedSourceOperations::from_stage_rows(
+    SelectedSourceOperations::from_stage_rows_bounded(
         &package,
         [operation_row(&package, "Order::deposit")],
-        64,
+        &bounds,
+        &storage,
     )
     .expect("no carrier, no comparison");
 }

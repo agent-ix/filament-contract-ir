@@ -3,11 +3,11 @@
 //! Vector origin/path/term facts remain authoritative owner data, read in place.
 
 use crate::fixture_support::{canonical, evidence_for, refresh_identity};
-use filament_contract_model::CheckedProtocolLocationReadError;
 use filament_contract_model::{
-    CheckedOccurrence, CheckedPackageReadLimits, CheckedPackageRefusalCause,
+    CheckedNodeId, CheckedOccurrence, CheckedPackageReadLimits, CheckedPackageRefusalCause,
     CheckedPackageRefusalCode, CheckedPackageV2, CheckedPackageV2ReadResult,
 };
+use filament_contract_model::{CheckedProtocolLocationBoundedError, CheckedProtocolLocationReadError};
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 use std::{fs, path::PathBuf};
@@ -50,6 +50,23 @@ fn admitted(wire: &Value) -> Box<CheckedPackageV2> {
     }
 }
 
+fn bounded_location<'a>(
+    package: &'a CheckedPackageV2,
+    application: &CheckedNodeId,
+    occurrence: &CheckedOccurrence,
+    term_ordinal: u64,
+) -> Result<&'a filament_contract_model::CheckedProtocolSemanticLocation, CheckedProtocolLocationBoundedError> {
+    let bounds = filament_exact::Bounds::new(
+        filament_exact::Limits::default(),
+        filament_exact::Cancel::new(),
+    );
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
+    package.protocol_location_bounded(application, occurrence, term_ordinal, &bounds, &storage)
+}
+
 #[test]
 #[trace("TC-058", "TC-048", "FR-354-AC-9", "FR-038-AC-448")]
 fn every_published_protocol_location_vector_runs_through_the_strict_reader() {
@@ -80,12 +97,11 @@ fn every_published_protocol_location_vector_runs_through_the_strict_reader() {
             .graph()
             .node(position)
             .expect("graph position exists");
-        let row = package
-            .protocol_location(
+        let row = bounded_location(
+                &package,
                 &node.node_id,
                 &node.occurrences()[0],
                 selected["term_ordinal"].as_u64().unwrap(),
-                100,
             )
             .unwrap();
         assert_eq!(
@@ -206,8 +222,7 @@ fn published_leaf_graphs_keep_their_application_location_admissible() {
             .node(position)
             .expect("graph position exists");
         assert!(
-            package
-                .protocol_location(&application.node_id, &application.occurrences()[0], 0, 100)
+            bounded_location(&package, &application.node_id, &application.occurrences()[0], 0)
                 .is_ok(),
             "{id}: published application row must remain admissible"
         );
@@ -259,8 +274,7 @@ fn witnessed_interior_gap_refuses_and_new_occurrence_restarts_at_zero() {
         .node(position)
         .expect("graph position exists");
     for occurrence in node.occurrences() {
-        let row = package
-            .protocol_location(&node.node_id, occurrence, 0, 100)
+        let row = bounded_location(&package, &node.node_id, occurrence, 0)
             .unwrap();
         assert_eq!(&row.occurrence, occurrence);
         assert_eq!(row.term_ordinal, 0);
@@ -278,11 +292,9 @@ fn published_locations_preserve_distinct_semantic_terms_on_one_application() {
         .node(position)
         .expect("graph position exists");
     let occurrence = &node.occurrences()[0];
-    let first = package
-        .protocol_location(&node.node_id, occurrence, 0, 100)
+    let first = bounded_location(&package, &node.node_id, occurrence, 0)
         .unwrap();
-    let second = package
-        .protocol_location(&node.node_id, occurrence, 1, 100)
+    let second = bounded_location(&package, &node.node_id, occurrence, 1)
         .unwrap();
     assert_eq!(
         serde_json::to_value(&first.location).unwrap(),
@@ -298,13 +310,12 @@ fn published_locations_preserve_distinct_semantic_terms_on_one_application() {
     assert_eq!(second.term_ordinal, 1);
     assert!(std::ptr::eq(
         first,
-        package
-            .protocol_location(&node.node_id, occurrence, 0, 100)
+        bounded_location(&package, &node.node_id, occurrence, 0)
             .unwrap()
     ));
     assert_eq!(
-        package.protocol_location(&node.node_id, occurrence, 2, 100),
-        Err(CheckedProtocolLocationReadError::Missing)
+        bounded_location(&package, &node.node_id, occurrence, 2),
+        Err(CheckedProtocolLocationBoundedError::Refused(CheckedProtocolLocationReadError::Missing))
     );
 }
 
@@ -318,8 +329,7 @@ fn published_named_type_origin_is_returned_without_source_region_inference() {
         .graph()
         .node(position)
         .expect("graph position exists");
-    let row = package
-        .protocol_location(&node.node_id, &node.occurrences()[0], 0, 100)
+    let row = bounded_location(&package, &node.node_id, &node.occurrences()[0], 0)
         .unwrap();
     assert_eq!(
         serde_json::to_value(&row.location).unwrap(),
@@ -449,33 +459,46 @@ fn unknown_origin_and_noncanonical_child_ordinals_never_admit() {
 
 #[test]
 #[trace("TC-058", "FR-354-AC-9")]
-fn bounded_read_returns_complete_borrowed_path_only_at_the_exact_work_limit() {
+fn bounded_read_returns_complete_path_and_preserves_kernel_stop() {
     let (wire, position) = fixture(vec![positive("PL-01-root"), positive("PL-02-child")]);
     let package = admitted(&wire);
     let node = &package
         .graph()
         .node(position)
         .expect("graph position exists");
-    // Two inspected rows plus the selected row's two child indices.
-    assert!(package
-        .protocol_location(&node.node_id, &node.occurrences()[0], 1, 4)
-        .is_ok());
-    assert_eq!(
-        package.protocol_location(&node.node_id, &node.occurrences()[0], 1, 3),
-        Err(CheckedProtocolLocationReadError::WorkExhausted {
-            limit: 3,
-            consumed: 4,
-            row: 1,
-            child: Some(1)
-        })
+    assert!(bounded_location(&package, &node.node_id, &node.occurrences()[0], 1).is_ok());
+    let cancelled = filament_exact::Bounds::new(
+        filament_exact::Limits::default(),
+        filament_exact::Cancel::new(),
     );
+    cancelled
+        .cancel()
+        .cancel(filament_exact::CancelCause::Requested);
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
+    assert!(matches!(
+        package.protocol_location_bounded(
+            &node.node_id,
+            &node.occurrences()[0],
+            1,
+            &cancelled,
+            &storage,
+        ),
+        Err(CheckedProtocolLocationBoundedError::Stopped(
+            filament_exact::Stop::Cancelled {
+                cause: filament_exact::CancelCause::Requested
+            }
+        ))
+    ));
     let absent = CheckedOccurrence {
         ordinal: 999,
         ..node.occurrences()[0].clone()
     };
     assert_eq!(
-        package.protocol_location(&node.node_id, &absent, 0, 100),
-        Err(CheckedProtocolLocationReadError::Missing)
+        bounded_location(&package, &node.node_id, &absent, 0),
+        Err(CheckedProtocolLocationBoundedError::Refused(CheckedProtocolLocationReadError::Missing))
     );
 }
 
@@ -486,8 +509,8 @@ fn absent_capture_and_present_empty_capture_have_distinct_typed_reads() {
     let empty = admitted(&wire);
     let node = &empty.graph().node(position).expect("graph position exists");
     assert_eq!(
-        empty.protocol_location(&node.node_id, &node.occurrences()[0], 0, 100),
-        Err(CheckedProtocolLocationReadError::Missing)
+        bounded_location(&empty, &node.node_id, &node.occurrences()[0], 0),
+        Err(CheckedProtocolLocationBoundedError::Refused(CheckedProtocolLocationReadError::Missing))
     );
     wire.as_object_mut().unwrap().remove("checked_term_data");
     let absent = admitted(&wire);
@@ -496,8 +519,8 @@ fn absent_capture_and_present_empty_capture_have_distinct_typed_reads() {
         .node(position)
         .expect("graph position exists");
     assert_eq!(
-        absent.protocol_location(&node.node_id, &node.occurrences()[0], 0, 100),
-        Err(CheckedProtocolLocationReadError::Unavailable)
+        bounded_location(&absent, &node.node_id, &node.occurrences()[0], 0),
+        Err(CheckedProtocolLocationBoundedError::Refused(CheckedProtocolLocationReadError::Unavailable))
     );
 }
 
@@ -515,8 +538,7 @@ fn valid_large_child_indices_remain_exact_canonical_owner_values() {
         .graph()
         .node(position)
         .expect("graph position exists");
-    let row = package
-        .protocol_location(&node.node_id, &node.occurrences()[0], 1, 100)
+    let row = bounded_location(&package, &node.node_id, &node.occurrences()[0], 1)
         .unwrap();
     assert_eq!(
         serde_json::to_value(&row.location).unwrap()["path"],

@@ -582,7 +582,7 @@ mod tests {
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::evidence::CheckedExtensionDefinition;
     use crate::checked_package::v2::{
-        test_support::node_id, BoundedDomainForm, ExtensionForm, ModelForm, ValueForm,
+        BoundedDomainForm, ExtensionForm, ModelForm, ValueForm, test_support::node_id,
     };
     use ix_trace_rs::trace;
     use serde_json::json;

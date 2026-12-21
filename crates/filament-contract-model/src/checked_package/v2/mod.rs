@@ -16,10 +16,10 @@ mod checked_json;
 pub(super) mod document_de;
 pub(in crate::checked_package) use budgeted_read::denial as decode_denial;
 pub use checked_json::{CheckedJson, CheckedJsonError};
-pub(in crate::checked_package) use document_de::{exact_vec, DecodeContext};
+pub(in crate::checked_package) use document_de::{DecodeContext, exact_vec};
 mod model_operations;
 pub use model_operations::{
-    CheckedModelOperation, CheckedModelOperations, CheckedModelOperationsBounded,
+    CheckedModelOperation, CheckedModelOperationsBounded,
     CheckedOperationParameter, CheckedOperationReadBoundedError, CheckedOperationReadError,
     CheckedOperationReadErrorCode,
 };
@@ -67,7 +67,7 @@ mod natural;
 mod node_index;
 mod node_lookup;
 mod node_order;
-pub use node_order::{with_checked_node_order, CheckedNodeOrderIndex, CheckedNodeOrderRank};
+pub use node_order::{CheckedNodeOrderIndex, CheckedNodeOrderRank, with_checked_node_order};
 mod probabilistic;
 mod probabilistic_claim_read;
 mod probabilistic_join;
@@ -92,19 +92,19 @@ pub use requirement_records::{
 mod retained_index;
 #[cfg(test)]
 mod structural_order_oracle;
-pub use node_index::{resolve_held_id, HeldIdRefusal, HeldIn};
+pub use node_index::{HeldIdRefusal, HeldIn, resolve_held_id};
 mod operation_catalog;
 mod operation_catalog_index;
 pub(in crate::checked_package) mod read_charge;
-pub use operation_catalog::{initialize_operation_catalog, CatalogReadError};
+pub use operation_catalog::{CatalogReadError, initialize_operation_catalog};
 use read_charge::ReadStorage as _;
 mod body_location_read;
 mod node_id_read;
 mod traversal_budget;
-pub use node_id_read::{read_checked_node_id_with_budget, CheckedOwnedNodeId};
+pub use node_id_read::{CheckedOwnedNodeId, read_checked_node_id_with_budget};
 pub use traversal_budget::{
-    compare_ids as compare_checked_node_ids, CheckedNativeTraversalBudget,
-    CheckedNodeComparisonError, CheckedNodeComparisonErrorCode, CheckedTraversalBudget,
+    CheckedNativeTraversalBudget, CheckedNodeComparisonError, CheckedNodeComparisonErrorCode,
+    CheckedTraversalBudget, compare_ids as compare_checked_node_ids,
 };
 mod body_locations;
 mod use_location_read;
@@ -191,8 +191,9 @@ pub use body_location_read::{
     CheckedBodyLocationReadError, CheckedBodyLocationsWithBudget,
 };
 pub use callable::{
-    CheckedCallable, CheckedCallableIdentity, CheckedCallableRead, CheckedCallableReadError,
-    CheckedCallableReadErrorCode, CheckedCallableTable,
+    CheckedCallable, CheckedCallableBoundedError, CheckedCallableBoundedRead,
+    CheckedCallableIdentity, CheckedCallableReadError, CheckedCallableReadErrorCode,
+    CheckedCallableTableBounded, CheckedCallableTableBoundedError,
 };
 pub use checked_term_data::*;
 pub use comparison_operands::{
@@ -255,9 +256,8 @@ pub use model_fields::{
     CheckedVariantPayloadType,
 };
 pub use model_population_catalog::{
-    CheckedModelPopulation, CheckedModelPopulationCatalog, CheckedModelPopulationCatalogBounded,
-    CheckedModelPopulationCatalogBoundedError, CheckedModelPopulationCatalogError,
-    CheckedModelPopulationCatalogLimitKind, CheckedModelPopulationCatalogLimits,
+    CheckedModelPopulation, CheckedModelPopulationCatalogBounded,
+    CheckedModelPopulationCatalogBoundedError,
     CheckedModelPopulationCatalogLocus, CheckedModelPopulationMember,
     CheckedModelPopulationMemberUnresolved, CheckedSelectedModelPopulations,
 };
@@ -271,13 +271,12 @@ pub use monitor_plan::{
     SelectedMonitorTypeClosureBoundedError, SelectedMonitorTypeClosureError,
     SelectedMonitorTypeClosureErrorCode,
 };
-pub use native_join_budget::{
-    NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, NativeJoinVisitDenial,
-    PackageReadStage,
-};
+pub use native_join_budget::{NativeJoinLocus, NativeJoinLocusSource, PackageReadStage};
 pub use native_join_storage::{DiagnosticNode, DiagnosticText, LeasedVec};
 pub use nominal_reads::NominalReadBoundedError;
-pub use protocol_locations::CheckedProtocolLocationReadError;
+pub use protocol_locations::{
+    CheckedProtocolLocationBoundedError, CheckedProtocolLocationReadError,
+};
 pub use protocol_requirement_occurrences::{
     CheckedProtocolRequirementOccurrence, ProtocolRequirementOccurrenceRow,
     UnavailableProtocolRequirementProvenance,
@@ -287,8 +286,8 @@ pub use selected_facts::{
     SelectedFactIds, SelectedFactRows, SelectedFacts, SelectedFactsError, SelectedFactsErrorCode,
 };
 pub use timed_model::{
-    clock_predicate_part_order, CheckedModelTimeRead, CheckedModelTimeReadError,
-    CheckedModelTimeReadErrorCode,
+    CheckedModelTimeBoundedError, CheckedModelTimeBoundedRead, CheckedModelTimeReadError,
+    CheckedModelTimeReadErrorCode, clock_predicate_part_order,
 };
 mod exact_projection;
 pub use claim_names::ClaimNameRow;
@@ -310,8 +309,9 @@ pub use operation_effects::{
     CheckedOperationEffectRef, CheckedOperationEffectRow,
 };
 pub use operation_witness::{
-    SelectedOperationIdentity, SelectedOperationMemberError, SelectedOperationMemberErrorCode,
-    SelectedOperationMemberRow, SelectedOperationMembers,
+    SelectedOperationIdentity, SelectedOperationMemberBoundedError, SelectedOperationMemberError,
+    SelectedOperationMemberErrorCode, SelectedOperationMemberRow, SelectedOperationMembers,
+    SelectedOperationMembersBounded,
 };
 pub use parameter_declaration::{CheckedParameterDeclaration, CheckedParameterDeclarationError};
 pub use protocol_body::{
@@ -356,7 +356,7 @@ pub use source_object::{
 pub use source_operation::{
     CheckedSourceOperation, CheckedSourceOperationBoundedReadError,
     CheckedSourceOperationCallableBounded, CheckedSourceOperationCallableBoundedError,
-    CheckedSourceOperationReadError, CheckedSourceOperationReadErrorCode, CheckedSourceOperations,
+    CheckedSourceOperationReadError, CheckedSourceOperationReadErrorCode,
     CheckedSourceOperationsBounded, SelectedSourceOperationBoundedError,
     SelectedSourceOperationRow, SelectedSourceOperations, SelectedSourceOperationsBounded,
 };
@@ -373,28 +373,28 @@ pub use vocabulary::*;
 
 use crate::identity::ExecutionPoint;
 use closure_index::ClosureIndex;
-use dependency_references::{admit_dependencies, check_derived_closure, SuppliedDependencies};
+use dependency_references::{SuppliedDependencies, admit_dependencies, check_derived_closure};
 use graph_storage::GraphIndex;
 use ix_trace_rs::implements;
 use ix_trace_rs::string_edge;
-use operations::{validate_operations, OperationNodeOrder};
+use operations::{OperationNodeOrder, validate_operations};
 use owner::{validate_owner_joins, validate_owner_schema};
 pub use retained_index::NodeHandle;
 pub use retained_index::NodeIdMap;
 pub(in crate::checked_package) use retained_index::{
-    source_index_bounded as retained_source_positions_bounded, PositionIndex,
+    PositionIndex, source_index_bounded as retained_source_positions_bounded,
 };
 use source_map::validate_source_map_entries;
 use stage_storage::ScratchVec;
 use structural::{validate_derived_type_shapes, validate_selected_type_bounds};
 use temporal::{
-    validate_hyperproperties, validate_temporal, validate_timed_bounds_reduced, TemporalContext,
+    TemporalContext, validate_hyperproperties, validate_temporal, validate_timed_bounds_reduced,
 };
 
 use super::common::{
-    count, exceeds, is_nonempty, node_pointer, validate_definition_ref, validate_locked_source,
-    validate_term, Ids, ReferenceMember, ReferenceSite, ReferenceVisitor, Step, TermGrammar, Trail,
-    ValidationFailure,
+    Ids, ReferenceMember, ReferenceSite, ReferenceVisitor, Step, TermGrammar, Trail,
+    ValidationFailure, count, exceeds, is_nonempty, node_pointer, validate_definition_ref,
+    validate_locked_source, validate_term,
 };
 use super::evidence::CheckedPackageEvidence;
 use super::shared::{
@@ -411,9 +411,9 @@ use lock_tables::{
     validate_dependency_clock_selections, validate_dependency_selections,
     validate_refinement_internals, validate_required_features,
 };
-use model_fields::{build_field_tables, DeclarationIndex, RetainedModels};
+use model_fields::{DeclarationIndex, RetainedModels, build_field_tables};
 use model_members::{
-    admit_selection, Budget, DomainModel, ModelOwners, SelectionFailure, UnitRefs,
+    Budget, DomainModel, ModelOwners, SelectionFailure, UnitRefs, admit_selection,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 #[cfg(test)]
@@ -4805,16 +4805,18 @@ impl<'a> DeclarationName<'a> {
     fn bytes(self) -> impl Iterator<Item = u8> + 'a {
         let mut part = 0;
         let mut offset = 0;
-        std::iter::from_fn(move || loop {
-            let text = self.part(part)?;
-            if let Some(&byte) = text.as_bytes().get(offset) {
-                offset += 1;
-                return Some(byte);
-            }
-            part += 1;
-            offset = 0;
-            if self.part(part).is_some() {
-                return Some(b'/');
+        std::iter::from_fn(move || {
+            loop {
+                let text = self.part(part)?;
+                if let Some(&byte) = text.as_bytes().get(offset) {
+                    offset += 1;
+                    return Some(byte);
+                }
+                part += 1;
+                offset = 0;
+                if self.part(part).is_some() {
+                    return Some(b'/');
+                }
             }
         })
     }
@@ -6784,7 +6786,7 @@ fn validate_diagnostics(
 #[cfg(test)]
 mod test_support {
     use super::{CheckedNodeId, CheckedPackageWireV2, CheckedTerm};
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     /// Whether `FILAMENT_SPECIFICATION_DIR` names a specification checkout.
     /// A test that reads published FSpec vectors returns early, with this
@@ -6904,12 +6906,12 @@ mod test_support {
 #[cfg(test)]
 mod tests {
     use super::{
-        body_grammar, node_pointer, reference_requires_cycle_edge, smallest_allowance,
-        validate_recursion, validate_recursion_group_paths, validate_value_body, workspace_limited,
         BodyGrammar, CheckedDependencySelection, CheckedNodeKind, CheckedPackageRefusalCode,
-        CheckedSemanticNodeV2, CorrespondenceForm, EdgeSite, ExpressionForm, ReadContext,
-        ReferenceMember, ReferenceSite, StateForm, Step, Trail, ValidationFailure,
-        DEPENDENCY_SELECTION_MEMBERS,
+        CheckedSemanticNodeV2, CorrespondenceForm, DEPENDENCY_SELECTION_MEMBERS, EdgeSite,
+        ExpressionForm, ReadContext, ReferenceMember, ReferenceSite, StateForm, Step, Trail,
+        ValidationFailure, body_grammar, node_pointer, reference_requires_cycle_edge,
+        smallest_allowance, validate_recursion, validate_recursion_group_paths,
+        validate_value_body, workspace_limited,
     };
     use ix_trace_rs::trace;
     use serde_json::json;
@@ -7068,11 +7070,13 @@ mod tests {
             internal: internal.iter().map(|name| (*name).into()).collect(),
         };
         assert!(refinement_internals(None).is_ok());
-        assert!(refinement_internals(Some(&[
-            row("A", &["memory drain", "memory flush"]),
-            row("B", &["protocol call"]),
-        ]))
-        .is_ok());
+        assert!(
+            refinement_internals(Some(&[
+                row("A", &["memory drain", "memory flush"]),
+                row("B", &["protocol call"]),
+            ]))
+            .is_ok()
+        );
         let invalid = [
             (vec![], CheckedPackageRefusalCode::MalformedWire),
             (
@@ -7113,10 +7117,12 @@ mod tests {
             let ValidationFailure::Refused(refusal) = failure else {
                 panic!("expected a typed refusal");
             };
-            assert!(refusal
-                .loci
-                .iter()
-                .all(|location| location.source_region.is_none()));
+            assert!(
+                refusal
+                    .loci
+                    .iter()
+                    .all(|location| location.source_region.is_none())
+            );
             refusal
                 .loci
                 .iter()
@@ -7212,11 +7218,13 @@ mod tests {
 
         let declared = member('a', "A", true);
         let anonymous = member('b', "A", false);
-        assert!(validate_recursion_group_paths(
-            &[declared.clone(), anonymous.clone()],
-            &mut super::ReadContext::new(u64::MAX)
-        )
-        .is_ok());
+        assert!(
+            validate_recursion_group_paths(
+                &[declared.clone(), anonymous.clone()],
+                &mut super::ReadContext::new(u64::MAX)
+            )
+            .is_ok()
+        );
         assert_recursion_refusal(
             validate_recursion_group_paths(
                 &[declared.clone(), member('b', "other", false)],
@@ -7242,22 +7250,26 @@ mod tests {
         );
 
         // With no declared member the reader has no path anchor to invent.
-        assert!(validate_recursion_group_paths(
-            &[member('a', "first", false), member('b', "second", false),],
-            &mut super::ReadContext::new(u64::MAX)
-        )
-        .is_ok());
+        assert!(
+            validate_recursion_group_paths(
+                &[member('a', "first", false), member('b', "second", false),],
+                &mut super::ReadContext::new(u64::MAX)
+            )
+            .is_ok()
+        );
         // Several declared nodes each retain their own path, and an anonymous
         // member has no unique declared path to inherit.
-        assert!(validate_recursion_group_paths(
-            &[
-                declared,
-                member('c', "C", true),
-                member('b', "chosen", false),
-            ],
-            &mut super::ReadContext::new(u64::MAX)
-        )
-        .is_ok());
+        assert!(
+            validate_recursion_group_paths(
+                &[
+                    declared,
+                    member('c', "C", true),
+                    member('b', "chosen", false),
+                ],
+                &mut super::ReadContext::new(u64::MAX)
+            )
+            .is_ok()
+        );
     }
 
     #[trace("TC-472", "FR-038-AC-511")]
@@ -8854,7 +8866,7 @@ mod imported_body_document_tests {
     use super::*;
     use crate::checked_package::shared::CheckedDependencyOperand;
     use ix_trace_rs::trace;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use std::sync::Arc;
 
     /// An imported body is compared as its retained typed term, written back

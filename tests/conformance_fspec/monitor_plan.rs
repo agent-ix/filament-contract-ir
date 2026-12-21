@@ -341,8 +341,10 @@ fn monitor_plan_reads_timed_model_source_and_exact_unit() {
         ordinal: 0,
     };
     let clock = read_clock(plan, plan.clause(), &occurrence).expect("Timed model clock");
+    let model_bounds = filament_contract_model::exact_fixture::bounds();
+    let model_storage = filament_contract_model::exact_fixture::storage();
     let model_time = package
-        .model_time_for_clause(plan.clause(), 100)
+        .model_time_for_clause_bounded(plan.clause(), &model_bounds, &model_storage)
         .expect("bounded source read")
         .expect("model subject");
     assert_eq!(

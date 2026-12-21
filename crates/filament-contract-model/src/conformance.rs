@@ -7,20 +7,19 @@ use std::{
 };
 
 use jsonschema::{Draft, JSONSchema};
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Map, Value, json};
 
 use crate::{
-    classify_coverage, ArtifactId, ArtifactTrace, CanonicalOutput, CanonicalProfile, ClauseRef,
-    ContractPackage, Diagnostic, DiagnosticCode, ReferenceBody, RequirementRef, SourceSpan,
-    MAX_SEMANTIC_COLLECTION_ITEMS, MAX_SEMANTIC_DEPTH, MAX_SEMANTIC_NODES, MAX_WIRE_JSON_DEPTH,
+    ArtifactId, ArtifactTrace, CanonicalOutput, CanonicalProfile, ClauseRef, ContractPackage,
+    Diagnostic, DiagnosticCode, MAX_SEMANTIC_COLLECTION_ITEMS, MAX_SEMANTIC_DEPTH,
+    MAX_SEMANTIC_NODES, MAX_WIRE_JSON_DEPTH, ReferenceBody, RequirementRef, SourceSpan,
+    classify_coverage,
 };
 
 pub const CONFORMANCE_PROTOCOL: &str = "filament.contract.conformance-jsonl/v1";
-pub const PACKAGE_SCHEMA_ID: &str =
-    "https://agent-ix.github.io/filament-contract-ir/schemas/contract-package-reference-v1.schema.json";
-pub const CONFORMANCE_SCHEMA_ID: &str =
-    "https://agent-ix.github.io/filament-contract-ir/schemas/contract-conformance-fixture-v1.schema.json";
+pub const PACKAGE_SCHEMA_ID: &str = "https://agent-ix.github.io/filament-contract-ir/schemas/contract-package-reference-v1.schema.json";
+pub const CONFORMANCE_SCHEMA_ID: &str = "https://agent-ix.github.io/filament-contract-ir/schemas/contract-conformance-fixture-v1.schema.json";
 pub const MAX_CONFORMANCE_FILE_BYTES: u64 = 16_777_216;
 pub const MAX_CONFORMANCE_TOTAL_BYTES: u64 = 67_108_864;
 pub const MAX_CONFORMANCE_FIXTURES: u32 = 10_000;

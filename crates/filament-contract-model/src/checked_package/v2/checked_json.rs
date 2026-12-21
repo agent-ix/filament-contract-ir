@@ -8,8 +8,8 @@
 //! into one document holding only their subtrees, so the package document is
 //! dropped. Implements: FR-038 "The `CheckedJson` payload type".
 
-use super::read_charge;
 use super::ReadContext;
+use super::read_charge;
 use crate::checked_package::common::ValidationFailure;
 use filament_canonical::{
     Document, Encode, Error as CanonicalError, Items, Limits, Members, Node, NodeId, NodeRef,

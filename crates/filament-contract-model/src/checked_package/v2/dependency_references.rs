@@ -44,7 +44,7 @@ use super::{
     CheckedDependencySelection, CheckedNodeKind, CheckedNodeTag, CheckedPackageV2, CheckedTerm,
     RawSemanticNodeV2 as CheckedSemanticNodeV2, ReadContext, ValueForm,
 };
-use crate::checked_package::common::{count, Step as PointerStep, Trail, ValidationFailure};
+use crate::checked_package::common::{Step as PointerStep, Trail, ValidationFailure, count};
 use crate::checked_package::evidence::CheckedPackageEvidence;
 use crate::checked_package::shared::{
     CheckedNodeId, CheckedNodePathSegment, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
@@ -1193,7 +1193,7 @@ mod tests {
 #[cfg(test)]
 mod allocation_tests {
     use super::{
-        admit_dependencies, CheckedDependencySelection, CheckedPackageEvidence, ReadContext,
+        CheckedDependencySelection, CheckedPackageEvidence, ReadContext, admit_dependencies,
     };
     use crate::checked_package::common::ValidationFailure;
     use crate::checked_package::shared::{

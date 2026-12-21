@@ -10,7 +10,7 @@ use super::model_fields::RetainedModels;
 use super::model_members::Budget;
 use super::native_join_budget::PackageReadStage;
 use super::operation_effects::{
-    first_repeated, has_uncovered_operation, join_member, key_of, sorted_keys, Key,
+    Key, first_repeated, has_uncovered_operation, join_member, key_of, sorted_keys,
 };
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{CheckedJson, CheckedSemanticNodeV2, RawCheckedPackageWireV2};

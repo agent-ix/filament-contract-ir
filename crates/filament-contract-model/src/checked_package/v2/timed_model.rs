@@ -3,6 +3,7 @@
 
 //! Closed timed-model node wire shapes checked before identity validation.
 
+use super::TermNode;
 use super::graph_storage::{GraphIndex, ResolvedKey, SortedTable};
 use super::model_members::{
     Budget, CollectionKind, DomainModel, FieldDecl, MemberKind, ModelFailure, ModelOwners,
@@ -11,7 +12,6 @@ use super::model_members::{
 use super::read_charge::{self, Site};
 use super::stage_storage::ScratchVec;
 use super::stage_storage::{self, Refusal};
-use super::TermNode;
 use super::{
     CheckedNodeId, CheckedNodeOwner, CheckedTerm, ExecutionPoint, LiteralKind,
     RawSemanticNodeV2 as CheckedSemanticNodeV2, TimedModelForm,
@@ -57,7 +57,12 @@ impl Path {
     }
     fn site(&self) -> stage_storage::Site<'_> {
         let index = match self.steps[..self.len] {
-            [Step::Key("semantic_graph"), Step::Key("nodes"), Step::Index(index), ..] => index,
+            [
+                Step::Key("semantic_graph"),
+                Step::Key("nodes"),
+                Step::Index(index),
+                ..,
+            ] => index,
             _ => 0,
         };
         stage_storage::Site::new(self.stage, index, "timed_model", self.trail())
@@ -3586,41 +3591,31 @@ pub(super) fn anchor_operation_text<'a>(
     })
 }
 
-/// A checked model-time binding borrowed from one admitted Timed clause.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct CheckedModelTimeRead<'a> {
+/// Work-free bounded model-time binding borrowed from retained admission.
+#[derive(Debug, Eq, PartialEq)]
+pub struct CheckedModelTimeBoundedRead<'a> {
     clause: &'a CheckedNodeId,
     timed_root: &'a CheckedNodeId,
     model: &'a CheckedNodeId,
     source: &'a CheckedNodeId,
     unit: &'a CheckedNodeId,
-    work: u64,
 }
 
-impl<'a> CheckedModelTimeRead<'a> {
-    /// The Timed clause read by this call.
+impl<'a> CheckedModelTimeBoundedRead<'a> {
     pub fn clause(&self) -> &'a CheckedNodeId {
         self.clause
     }
-    /// The checked timed-model root.
     pub fn timed_root(&self) -> &'a CheckedNodeId {
         self.timed_root
     }
-    /// The clause's selected model subject.
     pub fn model(&self) -> &'a CheckedNodeId {
         self.model
     }
-    /// The root's checked time source.
     pub fn source(&self) -> &'a CheckedNodeId {
         self.source
     }
-    /// The source's exact admitted time unit.
     pub fn unit(&self) -> &'a CheckedNodeId {
         self.unit
-    }
-    /// Work charged by this read.
-    pub fn work(&self) -> u64 {
-        self.work
     }
 }
 
@@ -3629,8 +3624,6 @@ impl<'a> CheckedModelTimeRead<'a> {
 pub enum CheckedModelTimeReadErrorCode {
     /// The supplied node is not an admitted Timed clause.
     WrongClause,
-    /// The next inspection exceeds the caller's finite allowance.
-    WorkLimit,
 }
 
 /// No partial model-time binding is returned on a read refusal.
@@ -3641,34 +3634,31 @@ pub struct CheckedModelTimeReadError {
     pub code: CheckedModelTimeReadErrorCode,
     /// The first uncharged node, or the wrong clause.
     pub at: Box<CheckedNodeId>,
-    /// Work consumed before refusal.
-    pub work: u64,
-    /// First refused charge, zero for a semantic refusal.
-    pub attempted_work: u64,
+}
+
+/// A bounded model-time read refusal or exact kernel Stop.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum CheckedModelTimeBoundedError {
+    /// The supplied node is not an admitted Timed clause.
+    #[error(transparent)]
+    Refused(CheckedModelTimeReadError),
+    /// Kernel cancellation or value bounds stopped the read.
+    #[error("model-time read stopped: {0:?}")]
+    Stopped(filament_exact::Stop),
 }
 
 impl super::CheckedPackageV2 {
-    /// Read the checked source for one Timed model clause under a finite work limit.
-    /// A Timed trace clause returns `None`: it reads no checked model, and its clock is its `timed` row.
-    pub fn model_time_for_clause(
+    /// Read one Timed model clause under kernel bounds. This borrows retained
+    /// identities and needs no additional storage reservation.
+    pub fn model_time_for_clause_bounded(
         &self,
         clause: &CheckedNodeId,
-        work_limit: u64,
-    ) -> Result<Option<CheckedModelTimeRead<'_>>, CheckedModelTimeReadError> {
-        let mut work = 0;
-        let mut charge = |at: &CheckedNodeId| {
-            if work >= work_limit {
-                return Err(CheckedModelTimeReadError {
-                    code: CheckedModelTimeReadErrorCode::WorkLimit,
-                    at: Box::new(at.clone()),
-                    work,
-                    attempted_work: 1,
-                });
-            }
-            work += 1;
-            Ok(())
-        };
-        charge(clause)?;
+        bounds: &filament_exact::Bounds,
+        _storage: &filament_exact::StorageBudget,
+    ) -> Result<Option<CheckedModelTimeBoundedRead<'_>>, CheckedModelTimeBoundedError> {
+        bounds
+            .poll()
+            .map_err(CheckedModelTimeBoundedError::Stopped)?;
         let timed = self.node_kind(clause)
             == Some(CheckedNodeKind::Temporal(TemporalForm::TemporalClause))
             && self.term(clause).is_some_and(|term| {
@@ -3678,21 +3668,22 @@ impl super::CheckedPackageV2 {
                             == Some(TemporalProfile::Timed))))
             });
         if !timed {
-            return Err(CheckedModelTimeReadError {
-                code: CheckedModelTimeReadErrorCode::WrongClause,
-                at: Box::new(clause.clone()),
-                work,
-                attempted_work: 0,
-            });
+            return Err(CheckedModelTimeBoundedError::Refused(
+                CheckedModelTimeReadError {
+                    code: CheckedModelTimeReadErrorCode::WrongClause,
+                    at: Box::new(clause.clone()),
+                },
+            ));
         }
-        let selected = admitted_model_time(self, clause, &mut charge)?;
-        Ok(selected.map(|binding| CheckedModelTimeRead {
+        let binding = admitted_model_time(self, clause, &mut |_at: &CheckedNodeId| {
+            bounds.poll().map_err(CheckedModelTimeBoundedError::Stopped)
+        })?;
+        Ok(binding.map(|binding| CheckedModelTimeBoundedRead {
             clause: &self.node(clause).expect("admitted Timed clause").node_id,
             timed_root: binding.timed_root,
             model: binding.model,
             source: binding.source,
             unit: binding.unit,
-            work,
         }))
     }
 }
@@ -4604,7 +4595,7 @@ mod tests {
     use crate::checked_package::v2::{smallest_allowance, workspace_limited};
     use filament_exact::{StorageBudget, StorageClass};
     use ix_trace_rs::trace;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use std::collections::BTreeSet;
     use std::path::Path as FilePath;
 
@@ -4894,12 +4885,16 @@ mod tests {
                 .as_str()
                 .expect("published selected package reference"),
         );
-        assert!(nodes
-            .iter()
-            .any(|(_, _, form)| *form == TimedModelForm::Place));
-        assert!(nodes
-            .iter()
-            .any(|(_, _, form)| *form == TimedModelForm::Guard));
+        assert!(
+            nodes
+                .iter()
+                .any(|(_, _, form)| *form == TimedModelForm::Place)
+        );
+        assert!(
+            nodes
+                .iter()
+                .any(|(_, _, form)| *form == TimedModelForm::Guard)
+        );
         for (position, node, form) in &nodes {
             let run = |limit| {
                 let bounds = crate::checked_package::v2::test_unbounded_bounds();

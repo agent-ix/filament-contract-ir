@@ -857,8 +857,11 @@ fn checked_term_sidecar_refuses_unowned_equality_and_admits_protocol_rows() {
     let application = serde_json::from_value(call).expect("application identity");
     let occurrence =
         serde_json::from_value(json!({"role":"type", "ordinal":0})).expect("occurrence");
+    let bounds = filament_exact::Bounds::unbounded();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let row = checked
-        .protocol_location(&application, &occurrence, 0, 1)
+        .protocol_location_bounded(&application, &occurrence, 0, &bounds, &storage)
         .expect("captured protocol row");
     assert_eq!(
         serde_json::to_value(row).unwrap(),

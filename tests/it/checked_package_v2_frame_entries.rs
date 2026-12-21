@@ -72,6 +72,71 @@ pub(super) fn read(value: &Value) -> CheckedPackageV2ReadResult {
     )
 }
 
+fn operation_bounds_storage() -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+    (
+        filament_exact::Bounds::unbounded(),
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+    )
+}
+
+fn selected_operation_members<'a>(
+    package: &'a CheckedPackageV2,
+    rows: impl IntoIterator<Item = SelectedOperationMemberRow>,
+) -> Result<
+    filament_contract_model::SelectedOperationMembersBounded<'a>,
+    filament_contract_model::SelectedOperationMemberBoundedError,
+> {
+    let (bounds, storage) = operation_bounds_storage();
+    SelectedOperationMembers::from_stage_rows_bounded(package, rows, &bounds, &storage)
+}
+
+fn callable_table(
+    package: &CheckedPackageV2,
+    selected: &filament_contract_model::SelectedOperationMembersBounded<'_>,
+) -> Result<
+    filament_contract_model::CheckedCallableTableBounded,
+    filament_contract_model::CheckedCallableBoundedError,
+> {
+    let (bounds, storage) = operation_bounds_storage();
+    package.callable_table_bounded(selected, &bounds, &storage)
+}
+
+fn read_selected_operation_member<'a>(
+    selected: &'a filament_contract_model::SelectedOperationMembersBounded<'_>,
+    package: &CheckedPackageV2,
+    anchor: &CheckedNodeId,
+) -> Result<
+    &'a SelectedOperationMemberRow,
+    filament_contract_model::SelectedOperationMemberBoundedError,
+> {
+    let (bounds, storage) = operation_bounds_storage();
+    selected.read_bounded(package, anchor, &bounds, &storage)
+}
+
+fn operation_member_code(
+    error: filament_contract_model::SelectedOperationMemberBoundedError,
+) -> SelectedOperationMemberErrorCode {
+    match error {
+        filament_contract_model::SelectedOperationMemberBoundedError::Refused(error, _) => {
+            error.code
+        }
+        filament_contract_model::SelectedOperationMemberBoundedError::Stopped(stop) => {
+            panic!("expected operation-member refusal, stopped with {stop:?}")
+        }
+    }
+}
+
+fn callable_code(
+    error: filament_contract_model::CheckedCallableBoundedError,
+) -> CheckedCallableReadErrorCode {
+    match error {
+        filament_contract_model::CheckedCallableBoundedError::Refused(error) => error.code,
+        filament_contract_model::CheckedCallableBoundedError::Stopped(stop) => {
+            panic!("expected callable refusal, stopped with {stop:?}")
+        }
+    }
+}
+
 fn step_model_document() -> Value {
     let mut document = family_model_document();
     let mut low_field = document["types"][0]["fields"][0].clone();
@@ -7508,67 +7573,72 @@ fn selected_operation_member_rows_join_only_admitted_model_anchors() {
             "scaled",
         ),
     };
-    let selected = SelectedOperationMembers::from_stage_rows(&admitted, [row.clone()], 16)
+    let selected = selected_operation_members(&admitted, [row.clone()])
         .expect("matching selected operation row");
     assert_eq!(
-        selected.read(&admitted, &anchor).expect("admitted row"),
+        read_selected_operation_member(&selected, &admitted, &anchor).expect("admitted row"),
         &row
     );
     assert_eq!(
-        selected
-            .read(&admitted.clone(), &anchor)
-            .expect_err("index belongs to one admission")
-            .code,
+        operation_member_code(
+            read_selected_operation_member(&selected, &admitted.clone(), &anchor)
+                .expect_err("index belongs to one admission"),
+        ),
         SelectedOperationMemberErrorCode::ForeignPackage
     );
+    let empty_selection = selected_operation_members(&admitted, []).expect("empty selection");
     assert_eq!(
-        SelectedOperationMembers::from_stage_rows(&admitted, [], 0)
-            .expect("empty selection")
-            .read(&admitted, &anchor)
-            .expect_err("missing stage witness")
-            .code,
+        operation_member_code(
+            read_selected_operation_member(&empty_selection, &admitted, &anchor)
+                .expect_err("missing stage witness"),
+        ),
         SelectedOperationMemberErrorCode::UnavailableWitness
     );
 
     let mut wrong_document = row.clone();
     wrong_document.selected_document = "foreign/orders".into();
     assert_eq!(
-        SelectedOperationMembers::from_stage_rows(&admitted, [wrong_document], 16)
-            .expect_err("wrong selected document")
-            .code,
+        operation_member_code(
+            selected_operation_members(&admitted, [wrong_document])
+                .expect_err("wrong selected document"),
+        ),
         SelectedOperationMemberErrorCode::MismatchedWitness
     );
     let mut wrong_form = row.clone();
     wrong_form.declaring_form = ModelForm::StateMachine;
     assert_eq!(
-        SelectedOperationMembers::from_stage_rows(&admitted, [wrong_form], 16)
-            .expect_err("wrong declaring form")
-            .code,
+        operation_member_code(
+            selected_operation_members(&admitted, [wrong_form])
+                .expect_err("wrong declaring form"),
+        ),
         SelectedOperationMemberErrorCode::MismatchedWitness
     );
     let mut foreign_anchor = row.clone();
     foreign_anchor.anchor =
         serde_json::from_value(node_id(&"ee".repeat(32))).expect("foreign anchor identity");
     assert_eq!(
-        SelectedOperationMembers::from_stage_rows(&admitted, [foreign_anchor], 16)
-            .expect_err("foreign anchor")
-            .code,
+        operation_member_code(
+            selected_operation_members(&admitted, [foreign_anchor])
+                .expect_err("foreign anchor"),
+        ),
         SelectedOperationMemberErrorCode::UnknownAnchor
     );
     let mut wrong_member = row.clone();
     wrong_member.original_operation_identity = format!("{ORDER_NODE}/reset").into();
     assert_eq!(
-        SelectedOperationMembers::from_stage_rows(&admitted, [wrong_member], 16)
-            .expect_err("wrong original operation")
-            .code,
+        operation_member_code(
+            selected_operation_members(&admitted, [wrong_member])
+                .expect_err("wrong original operation"),
+        ),
         SelectedOperationMemberErrorCode::MismatchedWitness
     );
     let mut wrong_selected_name = row.clone();
     wrong_selected_name.selected_operation_identity.operation = "reset".into();
     assert_eq!(
-        SelectedOperationMembers::from_stage_rows(&admitted, [wrong_selected_name], 16)
-            .expect_err("wrong selected operation name")
-            .code,
+        operation_member_code(
+            selected_operation_members(&admitted, [wrong_selected_name])
+                .expect_err("wrong selected operation name"),
+        ),
         SelectedOperationMemberErrorCode::MismatchedWitness
     );
     let mut wrong_selected_declaring = row.clone();
@@ -7579,21 +7649,36 @@ fn selected_operation_member_rows_join_only_admitted_model_anchors() {
         filament_contract_model::exact_fixture::original(ORDERS, SUB_NODE),
     );
     assert_eq!(
-        SelectedOperationMembers::from_stage_rows(&admitted, [wrong_selected_declaring], 16)
-            .expect_err("wrong selected declaring type")
-            .code,
+        operation_member_code(
+            selected_operation_members(&admitted, [wrong_selected_declaring])
+                .expect_err("wrong selected declaring type"),
+        ),
         SelectedOperationMemberErrorCode::MismatchedWitness
     );
     assert_eq!(
-        SelectedOperationMembers::from_stage_rows(&admitted, [row.clone(), row.clone()], 16)
-            .expect_err("duplicate anchor witness")
-            .code,
+        operation_member_code(
+            selected_operation_members(&admitted, [row.clone(), row.clone()])
+                .expect_err("duplicate anchor witness"),
+        ),
         SelectedOperationMemberErrorCode::ConflictingWitness
     );
-    let exhausted = SelectedOperationMembers::from_stage_rows(&admitted, [row], 1)
-        .expect_err("operation scan needs another work charge");
-    assert_eq!(exhausted.code, SelectedOperationMemberErrorCode::WorkLimit);
-    assert_eq!((exhausted.consumed_work, exhausted.attempted_work), (1, 1));
+    let stopped_bounds = filament_exact::Bounds::unbounded();
+    stopped_bounds
+        .cancel()
+        .cancel(filament_exact::CancelCause::Requested);
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    assert!(matches!(
+        SelectedOperationMembers::from_stage_rows_bounded(
+            &admitted,
+            [row],
+            &stopped_bounds,
+            &storage,
+        ),
+        Err(filament_contract_model::SelectedOperationMemberBoundedError::Stopped(
+            filament_exact::Stop::Cancelled { .. }
+        ))
+    ));
 
     let mut source = StatePackage::new();
     let object = source.at("model", "object_type");
@@ -7627,10 +7712,10 @@ fn selected_operation_member_rows_join_only_admitted_model_anchors() {
         .node_id()
         .into_owned();
     assert_eq!(
-        selected
-            .read(&source_package, &source_anchor)
-            .expect_err("foreign source package")
-            .code,
+        operation_member_code(
+            read_selected_operation_member(&selected, &source_package, &source_anchor)
+                .expect_err("foreign source package"),
+        ),
         SelectedOperationMemberErrorCode::ForeignPackage
     );
     let source_row = SelectedOperationMemberRow {
@@ -7648,9 +7733,10 @@ fn selected_operation_member_rows_join_only_admitted_model_anchors() {
         ),
     };
     assert_eq!(
-        SelectedOperationMembers::from_stage_rows(&source_package, [source_row], 16)
-            .expect_err("source anchor has no selected model member")
-            .code,
+        operation_member_code(
+            selected_operation_members(&source_package, [source_row])
+                .expect_err("source anchor has no selected model member"),
+        ),
         SelectedOperationMemberErrorCode::UnavailableWitness
     );
 }
@@ -7784,37 +7870,40 @@ fn model_operation_callable_joins_selected_body_and_frame() {
     let mut other_row = row.clone();
     other_row.anchor = other_anchor_id.clone();
     let selected =
-        SelectedOperationMembers::from_stage_rows(&admitted, [row.clone(), other_row.clone()], 32)
+        selected_operation_members(&admitted, [row.clone(), other_row.clone()])
             .expect("selected operation witness");
-    let table = admitted
-        .callable_table(&selected, 100_000)
+    let table = callable_table(&admitted, &selected)
         .expect("joined callables");
     let cloned = admitted.clone();
     let cloned_selected =
-        SelectedOperationMembers::from_stage_rows(&cloned, [row.clone(), other_row.clone()], 32)
+        selected_operation_members(&cloned, [row.clone(), other_row.clone()])
             .expect("clone witness");
     assert_eq!(
-        admitted.callable_table(&selected, 100_000),
-        cloned.callable_table(&cloned_selected, 100_000)
+        callable_table(&admitted, &selected),
+        callable_table(&cloned, &cloned_selected)
     );
-    let one_under = admitted
-        .callable_table(&selected, table.work() - 1)
-        .expect_err("operation work one under");
-    assert_eq!(one_under.code, CheckedCallableReadErrorCode::WorkLimit);
-    assert_eq!(one_under.work, table.work());
-    let missing = SelectedOperationMembers::from_stage_rows(&admitted, [], 0).unwrap();
+    let stopped_bounds = filament_exact::Bounds::unbounded();
+    stopped_bounds
+        .cancel()
+        .cancel(filament_exact::CancelCause::Requested);
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    assert!(matches!(
+        admitted.callable_table_bounded(&selected, &stopped_bounds, &storage),
+        Err(filament_contract_model::CheckedCallableBoundedError::Stopped(
+            filament_exact::Stop::Cancelled { .. }
+        ))
+    ));
+    let missing = selected_operation_members(&admitted, []).unwrap();
     assert_eq!(
-        admitted
-            .callable_table(&missing, 100_000)
-            .expect_err("missing row")
-            .code,
+        callable_code(callable_table(&admitted, &missing).expect_err("missing row")),
         CheckedCallableReadErrorCode::UnavailableWitness
     );
     assert_eq!(
-        admitted
-            .callable_table(&cloned_selected, 100_000)
-            .expect_err("foreign package witness")
-            .code,
+        callable_code(
+            callable_table(&admitted, &cloned_selected)
+                .expect_err("foreign package witness"),
+        ),
         CheckedCallableReadErrorCode::ForeignSelectedJoin
     );
     let operation_row = table.rows().iter().find(|row| {
@@ -7852,14 +7941,9 @@ fn model_operation_callable_joins_selected_body_and_frame() {
         CheckedPackageV2ReadResult::Admitted(package) => package,
         other => panic!("empty frame fixture admission: {other:?}"),
     };
-    let empty_selected = SelectedOperationMembers::from_stage_rows(
-        &empty_admitted,
-        [row.clone(), other_row.clone()],
-        32,
-    )
+    let empty_selected = selected_operation_members(&empty_admitted, [row.clone(), other_row.clone()])
     .expect("empty frame witness");
-    let empty_table = empty_admitted
-        .callable_table(&empty_selected, 100_000)
+    let empty_table = callable_table(&empty_admitted, &empty_selected)
         .expect("empty frame callable");
     let operation = empty_table.rows().iter().find(|row| {
         matches!(&row.identity, CheckedCallableIdentity::Operation { anchor, .. } if anchor == &anchor_id)
@@ -7891,11 +7975,10 @@ fn model_operation_callable_joins_selected_body_and_frame() {
         other => panic!("bodyless clause fixture admission: {other:?}"),
     };
     let bodyless_selected =
-        SelectedOperationMembers::from_stage_rows(&bodyless_admitted, [row, other_row], 32)
+        selected_operation_members(&bodyless_admitted, [row, other_row])
             .expect("bodyless witness");
     assert_eq!(
-        bodyless_admitted
-            .callable_table(&bodyless_selected, 100_000)
+        callable_table(&bodyless_admitted, &bodyless_selected)
             .expect_err("operation body is absent")
             .code,
         CheckedCallableReadErrorCode::MissingBody,

@@ -11,18 +11,25 @@ use super::super::model_members::{
     DeclarationForm, MemberType, NativeName, NativeTypeRef, NodeAlloc,
 };
 use super::super::native_join_storage as storage;
-use super::super::{CheckedNodeId, CheckedPackageV2, NativeJoinLocusSource};
+use super::super::{CheckedNodeId, CheckedPackageV2};
 use super::{
     ExactTypeProjectionBoundedError, ExactTypeProjectionError, ExactTypeProjectionErrorCode,
     ProjectionBudget, SelectedExactIdentities, SelectedExactIdentity, SelectedTupleDeclarationRow,
 };
 use filament_exact::{
-    Bounds, Needed, NodeKey, OriginalDeclarationKey, PhysicalStop, QuantityCarrier, Stop,
-    StorageBudget, StorageLease, UnionMember, UnitId, ValueType,
+    Bounds, Needed, NodeKey, OriginalDeclarationKey, PhysicalStop, Stop, StorageBudget,
+    StorageLease, UnionMember, UnitId, ValueType,
 };
 use ix_trace_rs::implements;
 
 type Res<T> = Result<T, ExactTypeProjectionError>;
+
+fn poll(budget: &ProjectionBudget<'_>) -> Res<()> {
+    budget
+        .bounds()
+        .poll()
+        .map_err(ProjectionBudget::stopped)
+}
 
 /// One case's payload, in one of the three closed forms of FR-830.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -135,7 +142,7 @@ fn preflight_value_type(
 ) -> Res<()> {
     let mut current = value;
     loop {
-        budget.charge(at, at, "native_type_footprint", 1)?;
+        poll(budget)?;
         match current {
             ValueType::Option(payload) => current = payload.payload(),
             ValueType::Collection(collection) => current = collection.element(),
@@ -144,40 +151,36 @@ fn preflight_value_type(
                 for variant in shape.variants() {
                     storage::check_text_bytes(budget.bounds(), variant.case().len())
                         .map_err(ProjectionBudget::stopped)?;
-                    budget.charge(at, at, "native_enum_footprint", 1)?;
+                    poll(budget)?;
                 }
                 return Ok(());
             }
             ValueType::Reference(effective) => {
                 for original in effective.owner_chain() {
                     check_texts(budget, &[original.package(), original.node()])?;
-                    budget.charge(at, at, "native_effective_footprint", 1)?;
+                    poll(budget)?;
                 }
                 return Ok(());
             }
             ValueType::Quantity(unit) => return preflight_unit(unit, budget, at),
             ValueType::CarriedQuantity(carried) => {
                 preflight_unit(carried.unit(), budget, at)?;
-                let work = match carried.carrier() {
-                    QuantityCarrier::Decimal(_) | QuantityCarrier::Integer { .. } => 2,
-                    QuantityCarrier::Rational(_) => 4,
-                };
-                budget.charge(at, at, "native_numeric_footprint", work)?;
+                poll(budget)?;
                 return Ok(());
             }
             ValueType::BoundedQuantity(bounded) => {
                 preflight_unit(bounded.unit(), budget, at)?;
                 for _ in bounded.min().into_iter().chain(bounded.max()) {
-                    budget.charge(at, at, "native_quantity_footprint", 2)?;
+                    poll(budget)?;
                 }
                 return Ok(());
             }
             ValueType::Int(_) | ValueType::Decimal(_) => {
-                budget.charge(at, at, "native_numeric_footprint", 2)?;
+                poll(budget)?;
                 return Ok(());
             }
             ValueType::Rational(_) => {
-                budget.charge(at, at, "native_numeric_footprint", 4)?;
+                poll(budget)?;
                 return Ok(());
             }
             ValueType::Boolean
@@ -196,10 +199,10 @@ fn preflight_value_type(
     }
 }
 
-fn preflight_unit(unit: &UnitId, budget: &mut ProjectionBudget<'_>, at: &CheckedNodeId) -> Res<()> {
+fn preflight_unit(unit: &UnitId, budget: &mut ProjectionBudget<'_>, _at: &CheckedNodeId) -> Res<()> {
     if let UnitId::Compound(terms) = unit {
         for _ in terms.iter() {
-            budget.charge(at, at, "native_unit_footprint", 1)?;
+            poll(budget)?;
         }
     }
     Ok(())
@@ -210,7 +213,7 @@ fn preflight_unit(unit: &UnitId, budget: &mut ProjectionBudget<'_>, at: &Checked
 /// before it is allocated, at the payload node it is derived for.
 struct PayloadNodeAlloc<'a, 'b> {
     budget: &'a mut ProjectionBudget<'b>,
-    at: &'a CheckedNodeId,
+    _at: &'a CheckedNodeId,
     retained: StorageLease,
     scratch: StorageLease,
 }
@@ -218,11 +221,11 @@ struct PayloadNodeAlloc<'a, 'b> {
 impl NodeAlloc for PayloadNodeAlloc<'_, '_> {
     type Error = ExactTypeProjectionError;
 
-    fn request(&mut self, bytes: usize, form: &'static str) -> Res<()> {
+    fn request(&mut self, bytes: usize, _form: &'static str) -> Res<()> {
         if bytes == 0 {
             return Ok(());
         }
-        self.budget.charge(self.at, self.at, form, 1)?;
+        poll(self.budget)?;
         let lease = self
             .budget
             .storage
@@ -253,9 +256,9 @@ impl NodeAlloc for PayloadNodeAlloc<'_, '_> {
         Ok(result)
     }
 
-    fn push<T>(&mut self, list: &mut Vec<T>, item: T, form: &'static str) -> Res<()> {
+    fn push<T>(&mut self, list: &mut Vec<T>, item: T, _form: &'static str) -> Res<()> {
         if list.len() == list.capacity() {
-            self.budget.charge(self.at, self.at, form, 1)?;
+            poll(self.budget)?;
             let target = list.capacity().saturating_mul(2).max(4);
             let bytes = target
                 .checked_mul(std::mem::size_of::<T>())
@@ -280,8 +283,8 @@ impl NodeAlloc for PayloadNodeAlloc<'_, '_> {
         Ok(())
     }
 
-    fn clone_id(&mut self, id: &CheckedNodeId, form: &'static str) -> Res<CheckedNodeId> {
-        self.budget.charge(self.at, self.at, form, 1)?;
+    fn clone_id(&mut self, id: &CheckedNodeId, _form: &'static str) -> Res<CheckedNodeId> {
+        poll(self.budget)?;
         let (id, lease) =
             storage::copy_node(id, &self.budget.storage).map_err(ProjectionBudget::stopped)?;
         self.retained
@@ -304,23 +307,6 @@ impl AsRef<CheckedNodeId> for PayloadNode<'_> {
             Self::Owned(node) => node,
         }
     }
-}
-
-fn at_locus(budget: &mut ProjectionBudget<'_>, source: NativeJoinLocusSource, form: &'static str) {
-    budget.set_active_locus(Some(super::super::NativeJoinLocus { source, form }));
-}
-
-/// Locate the following closure charges at the admitted graph node being
-/// closed: a reached closure walks package nodes, not sidecar rows, so the node
-/// is the actual coordinate of the edge examined.
-fn at_closure_node(
-    package: &CheckedPackageV2,
-    budget: &mut ProjectionBudget<'_>,
-    node: &CheckedNodeId,
-    form: &'static str,
-) {
-    let _ = (package, node);
-    at_locus(budget, NativeJoinLocusSource::Package, form);
 }
 
 /// The one package node a member type's edge names, when it names one.
@@ -360,17 +346,17 @@ enum Owner<'a> {
 struct HandleIndex<'a>(storage::LeasedVec<(&'a NodeKey, Owner<'a>)>);
 
 impl<'a> HandleIndex<'a> {
-    /// Index one handle: its work, then its container storage, before it lands.
+    /// Index one handle, reserving its container storage before it lands.
     fn add(
         &mut self,
-        first: &CheckedNodeId,
-        at: &CheckedNodeId,
+        _first: &CheckedNodeId,
+        _at: &CheckedNodeId,
         key: &'a NodeKey,
         owner: Owner<'a>,
-        form: &'static str,
+        _form: &'static str,
         budget: &mut ProjectionBudget<'_>,
     ) -> Res<()> {
-        budget.charge(first, at, form, 1)?;
+        poll(budget)?;
         let index = self.0.partition_point(|(prior, _)| *prior <= key);
         self.0
             .insert(index, (key, owner))
@@ -417,7 +403,7 @@ impl SelectedExactIdentities {
         budget: &mut ProjectionBudget<'_>,
         at: &CheckedNodeId,
     ) -> Res<()> {
-        budget.charge(at, at, "identity_package_binding", 1)?;
+        poll(budget)?;
         let Some(binding) = package.admission_binding.as_ref() else {
             return Err(fail(
                 budget,
@@ -438,7 +424,7 @@ impl SelectedExactIdentities {
                 "/admission_binding",
             ));
         }
-        budget.charge(at, at, "identity_admitted_buffers", 7)?;
+        poll(budget)?;
         if !binding.retains(package) {
             return Err(fail(
                 budget,
@@ -455,51 +441,15 @@ impl SelectedExactIdentities {
         ProjectionBudget::stopped(stop)
     }
 
-    /// The members a visited declaration scans: its cases, tuple positions or
-    /// effective fields, plus the node itself.
-    fn model_union_scan_units(package: &CheckedPackageV2, id: &CheckedNodeId) -> u128 {
-        let Some(entry) = package.models.selected_declaration_entry(id) else {
-            return 1;
-        };
-        let Some(model) = package.models.selected_models().get(entry.selection) else {
-            return 1;
-        };
-        let members = match entry.form {
-            DeclarationForm::VariantType => model
-                .variant_types
-                .get(&entry.node)
-                .map_or(0, |cases| cases.len()),
-            DeclarationForm::TupleValueType => model
-                .tuple_types
-                .get(&entry.node)
-                .map_or(0, |positions| positions.len()),
-            DeclarationForm::RecordValueType => package
-                .models
-                .selected_record_fields(id)
-                .map_or(0, |(_, fields)| fields.len()),
-            DeclarationForm::ObjectType => package
-                .models
-                .selected_object_fields(id)
-                .map_or(0, |(_, fields)| fields.len()),
-            _ => 0,
-        };
-        1u128.saturating_add(u128::try_from(members).unwrap_or(u128::MAX))
-    }
-
-    /// Enter one newly visited declaration: its whole scan (node, cases,
-    /// positions or fields) is reserved as work and its set entry and stack slot as
-    /// storage before either is made. The node is borrowed from the package.
+    /// Enter one newly visited declaration, reserving its set entry and stack
+    /// slot before either is made. The node is borrowed from the package.
     fn model_union_enter<'p>(
-        package: &CheckedPackageV2,
         target: &'p CheckedNodeId,
-        start: &CheckedNodeId,
         visited: &mut storage::LeasedVec<&'p CheckedNodeId>,
         pending: &mut storage::LeasedVec<&'p CheckedNodeId>,
         budget: &mut ProjectionBudget<'_>,
     ) -> Res<()> {
-        at_closure_node(package, budget, target, "model_union_closure_node");
-        let units = Self::model_union_scan_units(package, target);
-        budget.charge(start, target, "model_union_closure_node", units)?;
+        poll(budget)?;
         visited
             .insert_unique(target)
             .map_err(ProjectionBudget::stopped)?;
@@ -509,12 +459,10 @@ impl SelectedExactIdentities {
 
     /// Follow one typed member's edge. One edge per typed member is reserved (a
     /// scalar leaf's edge ends at its type node); only a declaration or
-    /// reference target is entered, and the edge is the last charge of its step.
+    /// reference target is entered.
     fn model_union_follow<'p>(
         package: &'p CheckedPackageV2,
         member: &MemberType,
-        at: &CheckedNodeId,
-        start: &CheckedNodeId,
         visited: &mut storage::LeasedVec<&'p CheckedNodeId>,
         pending: &mut storage::LeasedVec<&'p CheckedNodeId>,
         budget: &mut ProjectionBudget<'_>,
@@ -525,11 +473,10 @@ impl SelectedExactIdentities {
         }
         if let Some(node) = member_target(member).and_then(|target| package.node(target)) {
             if !visited.binary_search(&&node.node_id).is_ok() {
-                Self::model_union_enter(package, &node.node_id, start, visited, pending, budget)?;
+                Self::model_union_enter(&node.node_id, visited, pending, budget)?;
             }
         }
-        at_closure_node(package, budget, at, "model_union_closure_edge");
-        budget.charge(start, at, "model_union_closure_edge", 1)
+        poll(budget)
     }
 
     /// The closure of `start`: case payloads, tuple positions and record or
@@ -544,15 +491,12 @@ impl SelectedExactIdentities {
         let Some(start_node) = package.node(start) else {
             return Err(absent_node(package, budget, start, "/scope/request"));
         };
-        at_closure_node(package, budget, start, "model_union_closure");
         let mut visited = storage::LeasedVec::with_capacity(budget.storage(), 0)
             .map_err(ProjectionBudget::stopped)?;
         let mut pending = storage::LeasedVec::with_capacity(budget.storage(), 0)
             .map_err(ProjectionBudget::stopped)?;
         Self::model_union_enter(
-            package,
             &start_node.node_id,
-            start,
             &mut visited,
             &mut pending,
             budget,
@@ -571,7 +515,6 @@ impl SelectedExactIdentities {
                             let Some(payload) = &case.payload else {
                                 continue;
                             };
-                            at_closure_node(package, budget, id, "model_union_closure_type");
                             let member = model
                                 .element_type_runtime_bounded(
                                     payload,
@@ -583,8 +526,6 @@ impl SelectedExactIdentities {
                                 Self::model_union_follow(
                                     package,
                                     &member,
-                                    id,
-                                    start,
                                     &mut visited,
                                     &mut pending,
                                     budget,
@@ -596,7 +537,6 @@ impl SelectedExactIdentities {
                 DeclarationForm::TupleValueType => {
                     if let Some(positions) = model.tuple_types.get(&entry.node) {
                         for position in positions {
-                            at_closure_node(package, budget, id, "model_union_closure_type");
                             let member = model
                                 .element_type_runtime_bounded(
                                     position,
@@ -608,8 +548,6 @@ impl SelectedExactIdentities {
                                 Self::model_union_follow(
                                     package,
                                     &member,
-                                    id,
-                                    start,
                                     &mut visited,
                                     &mut pending,
                                     budget,
@@ -625,8 +563,6 @@ impl SelectedExactIdentities {
                                 Self::model_union_follow(
                                     package,
                                     member,
-                                    id,
-                                    start,
                                     &mut visited,
                                     &mut pending,
                                     budget,
@@ -642,8 +578,6 @@ impl SelectedExactIdentities {
                                 Self::model_union_follow(
                                     package,
                                     member,
-                                    id,
-                                    start,
                                     &mut visited,
                                     &mut pending,
                                     budget,
@@ -667,11 +601,6 @@ impl SelectedExactIdentities {
         first: &CheckedNodeId,
         budget: &mut ProjectionBudget<'_>,
     ) -> Res<HandleIndex<'a>> {
-        at_locus(
-            budget,
-            NativeJoinLocusSource::Package,
-            "model_union_handle_index",
-        );
         let mut index = HandleIndex(
             storage::LeasedVec::with_capacity(budget.storage(), 0)
                 .map_err(ProjectionBudget::stopped)?,
@@ -685,7 +614,7 @@ impl SelectedExactIdentities {
                 | SelectedExactIdentity::DeclaredUnit(UnitId::Declared(key)) => {
                     index.add(first, node, key, Owner::Retained(node), form, budget)?
                 }
-                _ => budget.charge(first, node, form, 1)?,
+                _ => poll(budget)?,
             }
         }
         for (id, row) in self.admitted_tuples.iter() {
@@ -765,11 +694,6 @@ impl SelectedExactIdentities {
             )?;
         }
         for (k, row) in tuple_rows.iter().enumerate() {
-            at_locus(
-                budget,
-                NativeJoinLocusSource::ModelTupleRow(k),
-                "model_tuple_handle",
-            );
             let owner = Owner::Row(Channel::Tuple, k);
             let node = &row.structural_node;
             index.add(
@@ -782,11 +706,6 @@ impl SelectedExactIdentities {
             )?;
         }
         for (k, row) in union_rows.iter().enumerate() {
-            at_locus(
-                budget,
-                NativeJoinLocusSource::ModelUnionRow(k),
-                "model_union_handle",
-            );
             let owner = Owner::Row(Channel::Union, k);
             let node = &row.structural_node;
             index.add(first, node, &row.type_handle, owner, form, budget)?;
@@ -911,11 +830,6 @@ impl SelectedExactIdentities {
         first: &CheckedNodeId,
         budget: &mut ProjectionBudget<'_>,
     ) -> Res<Self> {
-        at_locus(
-            budget,
-            NativeJoinLocusSource::Package,
-            "model_union_binding",
-        );
         self.check_model_union_binding(package, budget, first)?;
 
         // Preflight: the handle index of every retained and supplied witness.
@@ -923,22 +837,12 @@ impl SelectedExactIdentities {
         // Common pass: every row of both channels, whatever the scope.
         for (k, row) in tuple_rows.iter().enumerate() {
             let id = &row.structural_node;
-            at_locus(
-                budget,
-                NativeJoinLocusSource::ModelTupleRow(k),
-                "model_tuples_row",
-            );
-            budget.charge(id, id, "model_tuples_row", 1)?;
+            poll(budget)?;
             check_texts(budget, &[&row.selected_document, &row.original_identity])?;
         }
         for (k, row) in union_rows.iter().enumerate() {
             let id = &row.structural_node;
-            at_locus(
-                budget,
-                NativeJoinLocusSource::ModelUnionRow(k),
-                "model_unions_row",
-            );
-            budget.charge(id, id, "model_unions_row", 1)?;
+            poll(budget)?;
             check_texts(budget, &[&row.selected_document])?;
         }
         let scope = match extent {
@@ -974,23 +878,21 @@ impl SelectedExactIdentities {
         me: (Channel, usize),
         exempt: Option<&CheckedNodeId>,
         in_row: &dyn Fn(Channel, usize) -> bool,
-        first: &CheckedNodeId,
-        at: &CheckedNodeId,
         budget: &mut ProjectionBudget<'_>,
     ) -> Res<bool> {
         let start = index.0.partition_point(|(prior, _)| *prior < key);
         let end = index.0.partition_point(|(prior, _)| *prior <= key);
         let owners = &index.0[start..end];
-        budget.charge(
-            first,
-            at,
-            "model_union_handle_probe",
-            u128::try_from(owners.len()).unwrap_or(u128::MAX),
-        )?;
-        Ok(owners.iter().any(|(_, owner)| match *owner {
-            Owner::Retained(node) => exempt != Some(node),
-            Owner::Row(channel, k) => (channel, k) < me && in_row(channel, k),
-        }))
+        for (_, owner) in owners {
+            poll(budget)?;
+            if match *owner {
+                Owner::Retained(node) => exempt != Some(node),
+                Owner::Row(channel, k) => (channel, k) < me && in_row(channel, k),
+            } {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The model-tuple stage: every tuple row of the scope, in sidecar order,
@@ -1017,13 +919,8 @@ impl SelectedExactIdentities {
             if !scope.contains(id) {
                 continue;
             }
-            at_locus(
-                budget,
-                NativeJoinLocusSource::ModelTupleRow(k),
-                "model_tuple_row",
-            );
             let at = |tail: &str| format!("/model_tuples/{k}{tail}");
-            budget.charge(id, id, "model_tuple_row", 1)?;
+            poll(budget)?;
             let Some((document, original, form)) = package.models.selected_declaration(id) else {
                 return Err(if package.node(id).is_some() {
                     fail(
@@ -1036,9 +933,9 @@ impl SelectedExactIdentities {
                     absent_node(package, budget, id, &at("/structural_node"))
                 });
             };
-            budget.charge(id, id, "model_tuple_document", 1)?;
+            poll(budget)?;
             check_texts(budget, &[document, &row.selected_document])?;
-            budget.charge(id, id, "model_tuple_original", 1)?;
+            poll(budget)?;
             check_texts(budget, &[original, &row.original_identity])?;
             for (wrong, tail) in [
                 (form != DeclarationForm::TupleValueType, "/structural_node"),
@@ -1060,7 +957,7 @@ impl SelectedExactIdentities {
                     ));
                 }
             }
-            budget.charge(id, id, "model_tuple_unique", 1)?;
+            poll(budget)?;
             if seen.binary_search(&id).is_ok() {
                 return Err(fail(
                     budget,
@@ -1072,7 +969,7 @@ impl SelectedExactIdentities {
             seen.insert_unique(id).map_err(ProjectionBudget::stopped)?;
             let mut exempt = None;
             if let Some(prior) = self.admitted_tuples.get(id) {
-                budget.charge(id, id, "model_tuple_existing", 1)?;
+                poll(budget)?;
                 check_texts(budget, &[&row.selected_document, &row.original_identity])?;
                 if prior != row {
                     return Err(fail(
@@ -1090,8 +987,6 @@ impl SelectedExactIdentities {
                 (Channel::Tuple, k),
                 exempt,
                 in_row,
-                first,
-                id,
                 budget,
             )? {
                 return Err(fail(
@@ -1142,12 +1037,7 @@ impl SelectedExactIdentities {
             if !scope.contains(id) {
                 continue;
             }
-            at_locus(
-                budget,
-                NativeJoinLocusSource::ModelUnionRow(k),
-                "model_union_retain",
-            );
-            budget.charge(id, id, "model_union_retain", 1)?;
+            poll(budget)?;
             if edited.contains_key(id) {
                 continue;
             }
@@ -1168,12 +1058,7 @@ impl SelectedExactIdentities {
             if !scope.contains(id) {
                 continue;
             }
-            at_locus(
-                budget,
-                NativeJoinLocusSource::ModelUnionRow(k),
-                "model_union_row",
-            );
-            budget.charge(id, id, "model_union_row", 1)?;
+            poll(budget)?;
             if before.model_unions.contains_key(id) || seen.binary_search(&id).is_ok() {
                 return Err(fail(
                     budget,
@@ -1189,7 +1074,7 @@ impl SelectedExactIdentities {
                     (&row.type_handle, "/type_handle"),
                     (&row.settled_key, "/settled_key"),
                 ] {
-                    if Self::model_union_collides(index, key, me, None, in_row, first, id, budget)?
+                    if Self::model_union_collides(index, key, me, None, in_row, budget)?
                     {
                         return Err(fail(
                             budget,
@@ -1217,13 +1102,8 @@ impl SelectedExactIdentities {
         first: &CheckedNodeId,
         budget: &mut ProjectionBudget<'_>,
     ) -> Res<()> {
-        at_locus(
-            budget,
-            NativeJoinLocusSource::Package,
-            "model_union_coverage",
-        );
         let visit = |id: &CheckedNodeId, budget: &mut ProjectionBudget<'_>| -> Res<()> {
-            budget.charge(first, id, "model_union_coverage", 1)?;
+            poll(budget)?;
             let Some(entry) = package.models.selected_declaration_entry(id) else {
                 return Ok(());
             };
@@ -1233,18 +1113,7 @@ impl SelectedExactIdentities {
                     tuple: true,
                 },
                 DeclarationForm::VariantType => {
-                    let cases = package
-                        .models
-                        .selected_models()
-                        .get(entry.selection)
-                        .and_then(|model| model.variant_types.get(&entry.node))
-                        .map_or(0, |cases| cases.len());
-                    budget.charge(
-                        first,
-                        id,
-                        "model_union_coverage_family",
-                        u128::try_from(cases).unwrap_or(u128::MAX),
-                    )?;
+                    poll(budget)?;
                     if package.models.variant_family(id) != Some("union") {
                         return Ok(());
                     }
@@ -1330,7 +1199,7 @@ impl SelectedExactIdentities {
         let Some(model) = package.models.selected_models().get(entry.selection) else {
             return Err(absent_node(package, budget, id, &at("/structural_node")));
         };
-        budget.charge(id, id, "model_union_document", 1)?;
+        poll(budget)?;
         check_texts(budget, &[&row.selected_document, &model.identity])?;
         if row.selected_document.as_ref() != model.identity.as_ref() {
             return Err(fail(
@@ -1348,7 +1217,7 @@ impl SelectedExactIdentities {
         let mut seen = storage::LeasedVec::<&str>::with_capacity(budget.storage(), 0)
             .map_err(ProjectionBudget::stopped)?;
         for (j, case) in row.cases.iter().enumerate() {
-            budget.charge(id, id, "model_union_census", 1)?;
+            poll(budget)?;
             check_texts(budget, &[&case.name])?;
             if seen.binary_search(&case.name.as_ref()).is_ok() {
                 return Err(fail(
@@ -1369,12 +1238,7 @@ impl SelectedExactIdentities {
             seen.insert_unique(case.name.as_ref())
                 .map_err(ProjectionBudget::stopped)?;
         }
-        budget.charge(
-            id,
-            id,
-            "model_union_census",
-            u128::try_from(document_cases.len()).unwrap_or(u128::MAX),
-        )?;
+        poll(budget)?;
         if seen.len() != document_cases.len() {
             return Err(fail(
                 budget,
@@ -1384,7 +1248,7 @@ impl SelectedExactIdentities {
             ));
         }
         for (j, pair) in row.cases.windows(2).enumerate() {
-            budget.charge(id, id, "model_union_order", 1)?;
+            poll(budget)?;
             check_texts(budget, &[&pair[0].name, &pair[1].name])?;
             if pair[0].name.as_bytes() >= pair[1].name.as_bytes() {
                 return Err(fail(
@@ -1400,7 +1264,7 @@ impl SelectedExactIdentities {
             let document_case = document_cases
                 .get(case.name.as_ref())
                 .expect("the census proved the case");
-            budget.charge(id, id, "model_union_case", 1)?;
+            poll(budget)?;
             check_texts(
                 budget,
                 &[
@@ -1512,7 +1376,7 @@ impl SelectedExactIdentities {
                             &case_at("/payload/node"),
                         ));
                     };
-                    budget.charge(id, node, "model_union_payload_node", 1)?;
+                    poll(budget)?;
                     if supplied != expected.as_ref() {
                         return Err(fail(
                             budget,
@@ -1581,7 +1445,7 @@ impl SelectedExactIdentities {
             .map_err(ProjectionBudget::stopped)?;
         let mut alloc = PayloadNodeAlloc {
             budget,
-            at,
+            _at: at,
             retained,
             scratch,
         };

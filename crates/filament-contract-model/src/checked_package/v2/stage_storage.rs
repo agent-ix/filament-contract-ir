@@ -16,13 +16,13 @@
 //! counted from them and reserved, and only then is a block of exactly that
 //! length requested.
 
-use super::native_join_budget::{NativeJoinLocus, NativeJoinLocusSource, PackageReadStage};
 use super::ReadContext;
+use super::native_join_budget::{NativeJoinLocus, NativeJoinLocusSource, PackageReadStage};
 use crate::checked_package::common::{Step, Trail, ValidationFailure};
 use crate::checked_package::shared::{
-    push_index, push_key, CheckedNodeId, CheckedNodePathSegment, CheckedPackageIncomplete,
-    CheckedPackageLimit, CheckedPackageRefusal, CheckedPackageRefusalCause,
-    CheckedPackageRefusalCode, CheckedPackageRefusalLocation, JsonPointer,
+    CheckedNodeId, CheckedNodePathSegment, CheckedPackageIncomplete, CheckedPackageLimit,
+    CheckedPackageRefusal, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
+    CheckedPackageRefusalLocation, JsonPointer, push_index, push_key,
 };
 use filament_exact::{Needed, PhysicalStop, Stop, StorageLease};
 use std::mem::size_of;
@@ -53,9 +53,12 @@ impl<'a> Path<'a> {
     /// or parsing an owned diagnostic pointer.
     pub(super) fn graph_node_index(&self) -> Option<usize> {
         match self.steps() {
-            [Step::Key("semantic_graph"), Step::Key("nodes"), Step::Index(index), ..] => {
-                Some(*index)
-            }
+            [
+                Step::Key("semantic_graph"),
+                Step::Key("nodes"),
+                Step::Index(index),
+                ..,
+            ] => Some(*index),
             _ => None,
         }
     }
@@ -898,10 +901,10 @@ mod tests {
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::evidence::CheckedPackageEvidence;
     use crate::checked_package::v2::{
-        test_support::node_id, CheckedNodeKind, ExtensionForm, RawCheckedPackageWireV2, ValueForm,
+        CheckedNodeKind, ExtensionForm, RawCheckedPackageWireV2, ValueForm, test_support::node_id,
     };
     use ix_trace_rs::trace;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     fn wire(report: &[&str], required: &[&str]) -> RawCheckedPackageWireV2 {
         let definition = json!({"authority": "test", "identity": "stage"});

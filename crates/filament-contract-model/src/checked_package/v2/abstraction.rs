@@ -45,14 +45,14 @@
 //! this package's source and is joined by kind alone.
 
 use super::flat_wire::scan_members;
-use super::frame::{join, StepGraph};
+use super::frame::{StepGraph, join};
 use super::graph_storage::GraphIndex;
 use super::identity::is_identifier;
 use super::model_members::{
     Budget, MemberKind, MemberType, ModelOwners, ModelRefusal, Owner, Resolved,
 };
 use super::native_join_budget::PackageReadStage;
-use super::native_join_storage::{copy_node, Leased};
+use super::native_join_storage::{Leased, copy_node};
 use super::rust_spelling::{is_rust_field, is_rust_identifier, is_rust_path, is_rust_receiver};
 use super::stage_storage::{self, Path, Refusal, Site as ChargeSite};
 use super::state::resolve_operation;
@@ -62,7 +62,7 @@ use super::{
     ModelForm, ReadContext, RelationForm, ScalarTypeForm,
 };
 use crate::checked_package::common::{
-    validate_term, Ids, ReferenceVisitor, TermGrammar, Trail, ValidationFailure,
+    Ids, ReferenceVisitor, TermGrammar, Trail, ValidationFailure, validate_term,
 };
 use crate::checked_package::shared::CheckedOperandEntry;
 use crate::checked_package::shared::{
@@ -1262,8 +1262,10 @@ fn matches_scalar_type(expected: &CheckedNodeId, actual: CheckedNodeKind) -> boo
     let CheckedNodeKind::ScalarType(actual) = actual else {
         return false;
     };
-    let [CheckedNodePathSegment::Name(family), CheckedNodePathSegment::Name(form)] =
-        expected.path.as_slice()
+    let [
+        CheckedNodePathSegment::Name(family),
+        CheckedNodePathSegment::Name(form),
+    ] = expected.path.as_slice()
     else {
         return false;
     };
@@ -2038,7 +2040,7 @@ fn check_keys(
 
 #[cfg(test)]
 mod document_storage_tests {
-    use super::super::{test_support::node_id, CheckedJson, CheckedNodeOwner};
+    use super::super::{CheckedJson, CheckedNodeOwner, test_support::node_id};
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use filament_exact::{Bounds, StorageBudget, StorageClass};
@@ -2076,7 +2078,7 @@ mod document_storage_tests {
     #[test]
     fn value_view_members_resolve_enum_union_and_tuple_members_by_kind() {
         use super::super::model_members::tests::{document, read};
-        use super::super::model_members::{declaration_id, DeclarationForm};
+        use super::super::model_members::{DeclarationForm, declaration_id};
 
         const PAIR: &str = "ix://acme/orders/Pair";
         const STATUS: &str = "ix://acme/orders/Status";
@@ -2597,7 +2599,7 @@ mod document_storage_tests {
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
     fn abstraction_model_resolution_drift_keeps_diagnostic_and_one_short_storage_stop() {
-        use super::super::model_members::tests::{document, object_type, read, WIDGET};
+        use super::super::model_members::tests::{WIDGET, document, object_type, read};
         let models = [read(&document(vec![object_type(WIDGET, &[], vec![])])).unwrap()];
         let mut declaring = node(json!({"term":"aggregate","members":[]}));
         declaring.node_tag = "model".into();
