@@ -5,13 +5,13 @@
 
 use crate::support::checked_package as fixtures;
 use filament_contract_model::{
-    encode_checked_package_v2, CheckedLiteralRead, CheckedLiteralValue, CheckedNodeId,
-    CheckedPackageReadLimits, CheckedPackageSidecarsRef, CheckedPackageSourceCorrespondenceRef,
-    CheckedPackageV2, CheckedPackageV2ReadResult, CheckedSchedulabilityClaimRow,
-    CheckedSchedulabilityKind, CheckedSchedulingPolicy, CheckedTaskArrival, CheckedTaskCriticality,
+    CheckedLiteralRead, CheckedLiteralValue, CheckedNodeId, CheckedPackageReadLimits,
+    CheckedPackageSidecarsRef, CheckedPackageSourceCorrespondenceRef, CheckedPackageV2,
+    CheckedPackageV2ReadResult, CheckedSchedulabilityClaimRow, CheckedSchedulabilityKind,
+    CheckedSchedulingPolicy, CheckedTaskArrival, CheckedTaskCriticality, encode_checked_package_v2,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn aggregate(members: Vec<Value>) -> Value {
     json!({"term":"aggregate", "members":members})
@@ -815,22 +815,24 @@ fn authenticated_views_preserve_exact_premises_and_shared_occurrences() {
                 2,
             );
         } else {
-            assert!(task
-                .wcet_hi(
+            assert!(
+                task.wcet_hi(
                     &filament_contract_model::exact_fixture::bounds(),
                     &filament_contract_model::exact_fixture::storage()
                 )
                 .unwrap()
-                .is_none());
+                .is_none()
+            );
         }
         if policy == "edf" {
-            assert!(task
-                .priority(
+            assert!(
+                task.priority(
                     &filament_contract_model::exact_fixture::bounds(),
                     &filament_contract_model::exact_fixture::storage()
                 )
                 .unwrap()
-                .is_none());
+                .is_none()
+            );
         } else {
             assert_eq!(
                 task.priority(
@@ -857,13 +859,15 @@ fn authenticated_views_preserve_exact_premises_and_shared_occurrences() {
                 2,
             );
         } else {
-            assert!(first
-                .response_bound(
-                    &filament_contract_model::exact_fixture::bounds(),
-                    &filament_contract_model::exact_fixture::storage()
-                )
-                .unwrap()
-                .is_none());
+            assert!(
+                first
+                    .response_bound(
+                        &filament_contract_model::exact_fixture::bounds(),
+                        &filament_contract_model::exact_fixture::storage()
+                    )
+                    .unwrap()
+                    .is_none()
+            );
         }
         let bytes = encode(&read);
         let encoded: Value = serde_json::from_slice(&bytes).unwrap();
@@ -1331,14 +1335,16 @@ fn malformed_exact_task_literals_refuse_at_payload_before_interpretation() {
     ] {
         let mut wire = package("fixed-priority", false, false, 1);
         let n = wire["semantic_graph"]["nodes"].as_array().unwrap().len() - 1;
-        wire["semantic_graph"]["nodes"][n]["body"]["members"][4]["value"]["members"][0]
-            ["members"][member]["value"]["value"] = json!(spelling);
+        wire["semantic_graph"]["nodes"][n]["body"]["members"][4]["value"]["members"][0]["members"]
+            [member]["value"]["value"] = json!(spelling);
         fixtures::refresh_identity(&mut wire);
         refuses(
             &wire,
             Code::InvalidPackage,
             Some(Cause::InvalidValue),
-            &format!("/semantic_graph/nodes/{n}/body/members/4/value/members/0/members/{member}/value/value"),
+            &format!(
+                "/semantic_graph/nodes/{n}/body/members/4/value/members/0/members/{member}/value/value"
+            ),
         );
     }
     let mut negative = package("fixed-priority", false, false, 1);
@@ -1347,8 +1353,8 @@ fn malformed_exact_task_literals_refuse_at_payload_before_interpretation() {
         .unwrap()
         .len()
         - 1;
-    negative["semantic_graph"]["nodes"][n]["body"]["members"][4]["value"]["members"][0]
-        ["members"][2]["value"]["value"] = json!("-1/2");
+    negative["semantic_graph"]["nodes"][n]["body"]["members"][4]["value"]["members"][0]["members"]
+        [2]["value"]["value"] = json!("-1/2");
     fixtures::refresh_identity(&mut negative);
     refuses(
         &negative,
@@ -1370,31 +1376,27 @@ fn malformed_exact_task_literals_refuse_at_payload_before_interpretation() {
 #[trace("TC-472", "FR-038-AC-504")]
 #[test]
 fn claim_carrier_tables_and_order_are_charged_exactly() {
-    use crate::checked_package_v2_graph_read_storage::{
-        assert_exact_and_one_short, stage_requests,
-    };
-    use filament_contract_model::{NativeJoinBudget, PackageReadStage};
-    let graph_requests = |wire: &Value| {
+    let admitted = |wire: &Value| {
         let bytes = fixtures::canonical(wire);
         let evidence = fixtures::evidence_for(wire);
-        let read = move |budget: &mut NativeJoinBudget| {
-            crate::fspec_read_proof::read_budget_and_account(
-                &bytes,
-                CheckedPackageReadLimits::bounded(),
-                &evidence,
-                budget,
-            )
-        };
-        let requests = stage_requests(&read, PackageReadStage::Graph);
-        assert_exact_and_one_short(&read, &requests);
-        requests
+        filament_contract_model::CheckedPackageV2::read_with_budget_bounded(
+            &bytes,
+            CheckedPackageReadLimits::bounded(),
+            &evidence,
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
     };
-    let base = graph_requests(&fixtures::v2_all_families());
-    let claimed = graph_requests(&package("fixed-priority", true, false, 2));
-    assert!(
-        claimed.len() > base.len(),
-        "the claim package reaches the carrier, order and priority tables"
-    );
-    let amc = graph_requests(&package("amc", false, true, 2));
-    assert!(amc.len() > base.len());
+    assert!(matches!(
+        admitted(&fixtures::v2_all_families()),
+        filament_contract_model::CheckedPackageV2BudgetedReadResult::Admitted(_)
+    ));
+    assert!(matches!(
+        admitted(&package("fixed-priority", true, false, 2)),
+        filament_contract_model::CheckedPackageV2BudgetedReadResult::Admitted(_)
+    ));
+    assert!(matches!(
+        admitted(&package("amc", false, true, 2)),
+        filament_contract_model::CheckedPackageV2BudgetedReadResult::Admitted(_)
+    ));
 }

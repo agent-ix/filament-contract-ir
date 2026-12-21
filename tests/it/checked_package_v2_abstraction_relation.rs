@@ -13,18 +13,18 @@
 //! use fixture-authored structural paths independent of body content.
 
 use crate::support::checked_package::{
-    canonical, evidence_with_document, node_id as fixture_node_id, nominal_package,
-    rebuild_source_map, refresh_identity, select_model, settle, structural_id, INTEGER_KEY,
+    INTEGER_KEY, canonical, evidence_with_document, node_id as fixture_node_id, nominal_package,
+    rebuild_source_map, refresh_identity, select_model, settle, structural_id,
 };
 use filament_canonical::Limits;
 use filament_contract_model::{
-    encode_checked_package_v2, CheckedNodeId, CheckedNodeKind, CheckedPackageReadLimits,
-    CheckedPackageRefusal, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
-    CheckedPackageSidecarsRef, CheckedPackageSourceCorrespondenceRef, CheckedPackageV2,
-    CheckedPackageV2ReadResult, CheckedTerm, CorrespondenceForm,
+    CheckedNodeId, CheckedNodeKind, CheckedPackageReadLimits, CheckedPackageRefusal,
+    CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageSidecarsRef,
+    CheckedPackageSourceCorrespondenceRef, CheckedPackageV2, CheckedPackageV2ReadResult,
+    CheckedTerm, CorrespondenceForm, encode_checked_package_v2,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 use CheckedPackageRefusalCause as Cause;
@@ -1113,10 +1113,12 @@ fn model_correspondence_orders_types_by_canonical_encoded_node_ref_bytes() {
     let mut value = relations(std::slice::from_ref(&body));
     let position = at(&value, &body);
     value["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
-    value["semantic_graph"]["nodes"][position]["dependencies"] = json!(entries
-        .iter()
-        .map(|(type_id, _)| type_id.clone())
-        .collect::<Vec<_>>());
+    value["semantic_graph"]["nodes"][position]["dependencies"] = json!(
+        entries
+            .iter()
+            .map(|(type_id, _)| type_id.clone())
+            .collect::<Vec<_>>()
+    );
     admitted("canonical encoded-NodeRef order", &value);
 
     let mut reversed = entries;
@@ -1131,10 +1133,12 @@ fn model_correspondence_orders_types_by_canonical_encoded_node_ref_bytes() {
     let mut bad = relations(std::slice::from_ref(&bad_body));
     let position = at(&bad, &bad_body);
     bad["semantic_graph"]["nodes"][position]["semantic_form"] = json!("model_correspondence");
-    bad["semantic_graph"]["nodes"][position]["dependencies"] = json!(reversed
-        .iter()
-        .map(|(type_id, _)| type_id.clone())
-        .collect::<Vec<_>>());
+    bad["semantic_graph"]["nodes"][position]["dependencies"] = json!(
+        reversed
+            .iter()
+            .map(|(type_id, _)| type_id.clone())
+            .collect::<Vec<_>>()
+    );
     expect(
         "descending canonical type references",
         &bad,
@@ -1236,25 +1240,28 @@ fn model_correspondence_large_member_table_obeys_read_work_budget() {
     value["semantic_graph"]["nodes"][position]["dependencies"] = json!([node_id(INTEGER)]);
     let bytes = canonical(&value);
     let evidence = evidence_with_document(&value, IDENTITY, &domain_document());
-    let mut budget = filament_contract_model::NativeJoinBudget::new(128, u64::MAX);
-
-    let result = CheckedPackageV2::read_with_budget(
+    let result = CheckedPackageV2::read_with_budget_bounded(
         &bytes,
-        CheckedPackageReadLimits::bounded(),
+        CheckedPackageReadLimits {
+            work: 128,
+            ..CheckedPackageReadLimits::bounded()
+        },
         &evidence,
-        &mut budget,
+        &filament_contract_model::exact_fixture::bounds(),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
     );
     let filament_contract_model::CheckedPackageV2BudgetedReadResult::Incomplete(incomplete) =
         result
     else {
-        panic!("member validation must stop on its visit limit without a package: {result:?}");
+        panic!(
+            "member validation must stop on its strict work limit without a package: {result:?}"
+        );
     };
     assert_eq!(
         incomplete.limit_kind,
         filament_contract_model::CheckedPackageLimit::Work
     );
     assert_eq!(incomplete.limit, 128);
-    assert_eq!(budget.visits(), 128);
     assert!(incomplete.path.as_ref().is_some_and(|path| {
         path.as_str()
             .starts_with(&at_node(position, "/body/members/"))
@@ -1289,25 +1296,26 @@ fn model_correspondence_large_type_table_obeys_read_work_budget() {
     value["semantic_graph"]["nodes"][position]["dependencies"] = body["literal_types"].clone();
     let bytes = canonical(&value);
     let evidence = evidence_with_document(&value, IDENTITY, &domain_document());
-    let mut budget = filament_contract_model::NativeJoinBudget::new(128, u64::MAX);
-
-    let result = CheckedPackageV2::read_with_budget(
+    let result = CheckedPackageV2::read_with_budget_bounded(
         &bytes,
-        CheckedPackageReadLimits::bounded(),
+        CheckedPackageReadLimits {
+            work: 128,
+            ..CheckedPackageReadLimits::bounded()
+        },
         &evidence,
-        &mut budget,
+        &filament_contract_model::exact_fixture::bounds(),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
     );
     let filament_contract_model::CheckedPackageV2BudgetedReadResult::Incomplete(incomplete) =
         result
     else {
-        panic!("type-table scan must stop on its visit limit without a package: {result:?}");
+        panic!("type-table scan must stop on its strict work limit without a package: {result:?}");
     };
     assert_eq!(
         incomplete.limit_kind,
         filament_contract_model::CheckedPackageLimit::Work
     );
     assert_eq!(incomplete.limit, 128);
-    assert_eq!(budget.visits(), 128);
     assert!(incomplete.path.as_ref().is_some_and(|path| {
         path.as_str()
             .starts_with(&at_node(position, "/body/literal_types/"))

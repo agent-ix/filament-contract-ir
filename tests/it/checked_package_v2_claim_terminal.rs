@@ -9,15 +9,15 @@ use crate::support::checked_package::{
     source_owner, v2_all_families,
 };
 use filament_contract_model::{
-    encode_checked_package_v2, CheckedCapability, CheckedDiagnosticsV2, CheckedNodeId,
-    CheckedOccurrence, CheckedPackageLimit, CheckedPackageLockV2, CheckedPackageReadLimits,
-    CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code, CheckedPackageV2,
-    CheckedPackageV2BudgetedReadResult, CheckedPackageV2ReadResult, CheckedSemanticGraphV2,
-    CheckedSourceMapEntry, CheckedTermDataV2, NativeJoinBudget, TerminalDeclaration, TerminalRow,
+    CheckedCapability, CheckedDiagnosticsV2, CheckedNodeId, CheckedOccurrence, CheckedPackageLimit,
+    CheckedPackageLockV2, CheckedPackageReadLimits, CheckedPackageRefusalCause as Cause,
+    CheckedPackageRefusalCode as Code, CheckedPackageV2, CheckedPackageV2BudgetedReadResult,
+    CheckedPackageV2ReadResult, CheckedSemanticGraphV2, CheckedSourceMapEntry, CheckedTermDataV2,
+    TerminalDeclaration, TerminalRow, encode_checked_package_v2,
 };
 use ix_trace_rs::trace;
 use serde::de::DeserializeOwned;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::OnceLock;
 
 /// The all-family fixture with its selected model's `model_root` node, the node
@@ -702,10 +702,12 @@ fn terminal_rows_retain_structural_order_and_round_trip() {
         },
     ];
     assert_eq!(admitted_package.terminal_rows(), expected);
-    assert!(admitted_package
-        .terminal_rows()
-        .iter()
-        .all(|row| row.model != model_k_key));
+    assert!(
+        admitted_package
+            .terminal_rows()
+            .iter()
+            .all(|row| row.model != model_k_key)
+    );
 
     let reread = reread_written_with_population(&package);
     assert_eq!(reread.terminal_rows(), expected);
@@ -778,9 +780,10 @@ fn terminal_rows_retain_structural_order_and_round_trip() {
         CheckedPackageV2ReadResult::Refused(value) => {
             assert_eq!(value.code, Code::IllTyped);
             assert_eq!(value.cause, Some(Cause::OperatorIneligible));
-            assert!(value.loci[0].path.as_ref().is_some_and(|path| path
-                .as_str()
-                .ends_with("/body/members/2/value/members/0/target")));
+            assert!(value.loci[0].path.as_ref().is_some_and(|path| {
+                path.as_str()
+                    .ends_with("/body/members/2/value/members/0/target")
+            }));
         }
         other => panic!("expected M's multiply populated self to refuse, got {other:?}"),
     }
@@ -1826,22 +1829,27 @@ fn terminal_self_population_scan_obeys_work_limit() {
             Some(population_path.as_str())
         );
 
-        let mut budget = NativeJoinBudget::new(work, u64::MAX);
         let CheckedPackageV2BudgetedReadResult::Incomplete(denied) =
-            CheckedPackageV2::read_with_budget(
+            CheckedPackageV2::read_with_budget_bounded(
                 &canonical(&wrong_self),
-                CheckedPackageReadLimits::bounded(),
+                CheckedPackageReadLimits {
+                    work,
+                    ..CheckedPackageReadLimits::bounded()
+                },
                 &evidence,
-                &mut budget,
+                &filament_contract_model::exact_fixture::bounds(),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    u64::MAX,
+                ),
             )
         else {
-            panic!("the caller visit limit stops at the same population/member visit");
+            panic!("the strict work limit stops at the same population/member visit");
         };
         assert_eq!(denied.limit_kind, CheckedPackageLimit::Work);
         assert_eq!(denied.limit, work);
         assert_eq!(denied.consumed, work + 1);
         assert_eq!(denied.path, incomplete.path);
-        assert_eq!(budget.visits(), work);
     }
 }
 
@@ -2142,10 +2150,12 @@ fn terminal_admits_a_boolean_literal_condition() {
     match read_with_population(&with_self) {
         CheckedPackageV2ReadResult::Refused(value) => {
             assert_eq!(value.code, Code::InvalidSemanticGraph, "{value:?}");
-            assert!(value.loci[0]
-                .path
-                .as_ref()
-                .is_some_and(|path| path.as_str().ends_with("/body/members/2")));
+            assert!(
+                value.loci[0]
+                    .path
+                    .as_ref()
+                    .is_some_and(|path| path.as_str().ends_with("/body/members/2"))
+            );
         }
         other => panic!("expected a self parameter the literal never reads to refuse, {other:?}"),
     }
@@ -2167,10 +2177,12 @@ fn terminal_admits_a_boolean_literal_condition() {
         CheckedPackageV2ReadResult::Refused(value) => {
             assert_eq!(value.code, Code::IllTyped, "{value:?}");
             assert_eq!(value.cause, Some(Cause::OperatorIneligible));
-            assert!(value.loci[0]
-                .path
-                .as_ref()
-                .is_some_and(|path| path.as_str().ends_with("/body/members/3/value/target")));
+            assert!(
+                value.loci[0]
+                    .path
+                    .as_ref()
+                    .is_some_and(|path| path.as_str().ends_with("/body/members/3/value/target"))
+            );
         }
         other => panic!("expected the parameter condition to refuse, {other:?}"),
     }
