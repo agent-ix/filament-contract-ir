@@ -335,6 +335,9 @@ fn admits(package: &Value) {
 /// or rekeys local clause nodes. Existing population payloads remain attached
 /// to their clause whenever its identity is still present.
 pub(super) fn reconcile_clause_population_rows(package: &mut Value) {
+    if !package["checked_term_data"].is_object() {
+        return;
+    }
     let clauses: Vec<(Value, Value, bool, bool)> = package["semantic_graph"]["nodes"]
         .as_array()
         .into_iter()
@@ -444,17 +447,19 @@ pub(super) fn author_state_clause_population_records(package: &mut Value) {
                             .is_some_and(|occurrences| occurrences.contains(&row["claim"]["occurrence"]))
                 })
         })
-        .map(|(position, node)| (position, node["node_id"].clone()))
-        .collect::<Vec<_>>();
-    let clause_ids = clauses
-        .iter()
-        .map(|(_, clause)| clause.clone())
+        .map(|(_, node)| node["node_id"].clone())
         .collect::<Vec<_>>();
     if let Some(rows) = package["checked_term_data"]["clause_population_bounds"].as_array_mut() {
-        rows.retain(|row| !clause_ids.contains(&row["clause"]));
+        rows.retain(|row| !clauses.contains(&row["clause"]));
     }
     let mut authored = Vec::new();
-    for (position, _) in clauses {
+    for clause in clauses {
+        let position = package["semantic_graph"]["nodes"]
+            .as_array()
+            .expect("semantic nodes")
+            .iter()
+            .position(|node| node["node_id"] == clause)
+            .expect("current state clause position");
         let (updated, _) = crate::checked_package_v2_protocol_body::add_state_clause_operation_contract_record(
             std::mem::take(package),
             position,
@@ -1883,6 +1888,16 @@ fn genuine_monitor_base_fold_is_admitted_without_removing_semantics() {
     // occurrences".
     crate::support::checked_package::align_model_declarations(&mut fixture);
     reconcile_clause_population_rows(&mut fixture);
+    let temporal_clause = fixture["temporal_clause_names"][0]["declaration"].clone();
+    fixture["checked_term_data"]["clause_population_domains"][0]["domains"] = json!([{
+        "model": "example/config-version",
+        "population": "ix://example/config-version/config_history",
+        "maximum": null
+    }]);
+    assert_eq!(
+        fixture["checked_term_data"]["clause_population_domains"][0]["clause"],
+        temporal_clause
+    );
     let bytes = canonical(&fixture);
     let mut evidence = filament_contract_model::CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
@@ -2266,6 +2281,11 @@ fn monitor_root_location_join_admits_under_one_million_work() {
             .all(|occurrence| published.contains(occurrence)));
     }
     reconcile_clause_population_rows(&mut fixture);
+    fixture["checked_term_data"]["clause_population_domains"][0]["domains"] = json!([{
+        "model": "example/config-version",
+        "population": "ix://example/config-version/config_history",
+        "maximum": null
+    }]);
     let mut evidence = filament_contract_model::CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
     evidence
