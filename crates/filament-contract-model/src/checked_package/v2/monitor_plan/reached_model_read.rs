@@ -639,9 +639,10 @@ pub(super) mod tests {
     };
     use crate::{
         SelectedModelEnumErrorCode, SelectedModelUnionPayload, SelectedMonitorClosureRows,
-        SelectedMonitorTypeClosureBoundedError, SelectedMonitorTypeClosureError,
+        SelectedMonitorTypeClosureBoundedError,
         SelectedMonitorTypeClosureErrorCode,
     };
+    use super::super::selected_type_closure::SelectedMonitorTypeClosure;
     use filament_exact::{
         CollectionKind, CollectionType, MemberOwner, NodeKey, PathSegment, Presence, UnitId,
         ValueType,
@@ -703,7 +704,8 @@ pub(super) mod tests {
         admitted_monitor_with_variant(false)
     }
 
-    pub(super) fn admitted_monitor_for_closure() -> CheckedPackageV2 {
+    pub(in crate::checked_package::v2::monitor_plan) fn admitted_monitor_for_closure(
+    ) -> CheckedPackageV2 {
         admitted_monitor_for_closure_with_status("integer")
     }
 
@@ -1950,7 +1952,11 @@ pub(super) mod tests {
         union_subject.declarations[at].exact_identity = SelectedExactIdentity::Union(key("U"));
         cases.push(("union subject", union_subject, model));
         for (name, parts, node) in &cases {
-            let error = read(parts).expect_err(name);
+            let SelectedMonitorTypeClosureBoundedError::Refused(error) =
+                read(parts).expect_err(name)
+            else {
+                panic!("{name}: expected a refusal")
+            };
             assert_eq!(
                 error.code,
                 SelectedMonitorTypeClosureErrorCode::Authority(LayoutIdentityUnavailable),

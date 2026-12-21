@@ -602,7 +602,9 @@ mod bounded_clock_tests {
 
         let node = CheckedNodeId {
             package: "package".into(),
-            path: vec![super::CheckedNodePathSegment::Name("clause".into())],
+            path: vec![crate::checked_package::v2::CheckedNodePathSegment::Name(
+                "clause".into(),
+            )],
             ordinal: 0,
         };
         let refused = clock.error(CheckedMonitorClockReadErrorCode::WrongRole, &node);
@@ -638,7 +640,9 @@ mod bounded_clock_tests {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let wrong_clause = CheckedNodeId {
             package: clause.package.clone(),
-            path: vec![super::CheckedNodePathSegment::Name("other-clause".into())],
+            path: vec![crate::checked_package::v2::CheckedNodePathSegment::Name(
+                "other-clause".into(),
+            )],
             ordinal: 0,
         };
         let refusal = plan

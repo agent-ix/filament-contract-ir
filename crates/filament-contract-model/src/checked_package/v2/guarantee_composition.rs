@@ -1444,7 +1444,7 @@ mod document_storage_tests {
     use super::super::{CheckedJson, test_support::node_id};
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
-    use filament_exact::{Bounds, StorageBudget, StorageClass};
+    use filament_exact::{StorageBudget, StorageClass};
     use ix_trace_rs::trace;
     use serde_json::json;
 
@@ -1471,6 +1471,7 @@ mod document_storage_tests {
                 .collect::<super::super::graph_storage::GraphIndex<'_>>();
             let handles = [nodes[0].body.clone()];
             let rows = [vec![]];
+            let body_table = super::super::graph_storage::BodyTable::new(&handles, &rows);
             let owners = ModelOwners::default();
             let dependencies = SuppliedDependencies::default();
             // The index of the source map is built by the caller, on its own budget.
@@ -1493,7 +1494,6 @@ mod document_storage_tests {
                 let mut result = None;
                 let measured = allocation_counter::measure(|| {
                     let mut cx = ReadContext::bounded(&bounds, &storage);
-                    cx.attach_bodies(&handles, &rows);
                     let generic = |_: &mut ReadContext| Ok(());
                     result = Some(validate(
                         &nodes,
@@ -1507,6 +1507,7 @@ mod document_storage_tests {
                             profile_selections: &[],
                             generic: &generic,
                         },
+                        &body_table,
                         &mut cx,
                     ));
                 });
@@ -1568,6 +1569,7 @@ mod document_storage_tests {
                 .collect::<super::super::graph_storage::GraphIndex<'_>>();
             let handles: Vec<_> = nodes.iter().map(|node| node.body.clone()).collect();
             let rows = vec![vec![]; count];
+            let body_table = super::super::graph_storage::BodyTable::new(&handles, &rows);
             let owners = ModelOwners::default();
             let dependencies = SuppliedDependencies::default();
             let bounds = crate::checked_package::v2::test_unbounded_bounds();
@@ -1586,7 +1588,6 @@ mod document_storage_tests {
             .unwrap();
             let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
             let mut cx = ReadContext::bounded(&bounds, &storage);
-            cx.attach_bodies(&handles, &rows);
             let calls = std::cell::Cell::new(0_u32);
             let generic = |_: &mut ReadContext| {
                 calls.set(calls.get() + 1);
@@ -1604,6 +1605,7 @@ mod document_storage_tests {
                     profile_selections: &[],
                     generic: &generic,
                 },
+                &body_table,
                 &mut cx,
             )
             .unwrap();

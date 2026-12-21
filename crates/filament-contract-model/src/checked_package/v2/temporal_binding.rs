@@ -1136,7 +1136,7 @@ mod tests {
     use ix_trace_rs::trace;
     use serde_json::json;
 
-    fn unbounded_context() -> ReadContext<'static> {
+    pub(super) fn unbounded_context() -> ReadContext<'static> {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
@@ -1145,7 +1145,7 @@ mod tests {
         ReadContext::bounded(&bounds, &storage)
     }
 
-    fn body_table(
+    pub(super) fn body_table(
         values: &[serde_json::Value],
     ) -> (
         Vec<super::super::CheckedJson>,
@@ -1751,6 +1751,8 @@ mod timed_clock_tests {
 
 #[cfg(test)]
 mod governing_control_tests {
+    use super::tests::{body_table, unbounded_context};
+    use super::super::graph_storage::BodyTable;
     use super::super::{smallest_allowance, workspace_limited};
     use super::super::{ApplicationOperator, CheckedArtifactRef, CheckedTerm};
     use super::*;

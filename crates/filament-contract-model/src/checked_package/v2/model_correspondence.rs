@@ -350,6 +350,10 @@ mod tests {
     }
 
     impl ReadStorage for Requests {
+        fn known_name(&self, _text: &str) -> Option<std::sync::Arc<str>> {
+            None
+        }
+
         fn reserve(&mut self, bytes: u128, _site: Site) -> Result<(), Denied> {
             if bytes != 0 {
                 let slot = self

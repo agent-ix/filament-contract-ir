@@ -4870,7 +4870,7 @@ mod tests {
         for limit in [needed - 1, 0] {
             let (result, storage, _) = run(limit);
             assert!(workspace_limited(&result.unwrap_err()));
-            assert_eq!(storage.live(), 0);
+            assert_eq!(budget.live(), 0);
         }
     }
 
@@ -5057,7 +5057,7 @@ mod tests {
             let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let mut cx = ReadContext::bounded(&bounds, &storage);
-            let body_table = super::graph_storage::BodyTable::new(
+            let body_table = super::super::graph_storage::BodyTable::new(
                 &bodies,
                 &wire.semantic_graph.operand_rows,
             );
@@ -5085,7 +5085,7 @@ mod tests {
         for limit in [needed - 1, 0] {
             let (result, storage, _) = run(limit);
             assert!(workspace_limited(&result.unwrap_err()));
-            assert_eq!(storage.live(), 0);
+            assert_eq!(budget.live(), 0);
         }
     }
 
@@ -5301,7 +5301,7 @@ mod tests {
         for limit in [needed - 1, 0] {
             let (outcome, storage, _) = run(limit);
             assert!(workspace_limited(&outcome.unwrap_err()));
-            assert_eq!(storage.live(), 0);
+            assert_eq!(budget.live(), 0);
         }
     }
 
@@ -5347,7 +5347,7 @@ mod tests {
         for limit in [needed - 1, 0] {
             let (result, budget) = run(limit);
             assert!(workspace_limited(&result.unwrap_err()));
-            assert_eq!(storage.live(), 0);
+            assert_eq!(budget.live(), 0);
         }
     }
 
@@ -5372,7 +5372,7 @@ mod tests {
         for limit in [needed - 1, 0] {
             let (result, budget) = run(limit);
             assert!(workspace_limited(&result.unwrap_err()));
-            assert_eq!(storage.live(), 0);
+            assert_eq!(budget.live(), 0);
         }
     }
 
@@ -5444,7 +5444,7 @@ mod tests {
         for limit in [needed - 1, 0] {
             let (result, budget) = run(limit);
             assert!(workspace_limited(&result.unwrap_err()));
-            assert_eq!(storage.live(), 0);
+            assert_eq!(budget.live(), 0);
         }
     }
 
