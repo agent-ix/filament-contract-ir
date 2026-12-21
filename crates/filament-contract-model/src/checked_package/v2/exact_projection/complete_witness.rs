@@ -8,11 +8,11 @@ use super::super::{
     CheckedTerm, CompositeTypeForm, NativeJoinBudget, NativeJoinLocusSource, ScalarTypeForm,
 };
 use super::{
+    ExactTypeProjectionError, ExactTypeProjectionErrorCode, SelectedExactIdentities,
+    SelectedExactIdentity, SelectedSourceUnitRow, SelectedTupleDeclarationRow,
     charge_native_text_pair, charge_native_work, charge_source_union_text, check_native_text,
     exact_collection_kind, selected_declaration_error, selected_declaration_error_budgeted,
-    witness_error, witness_error_with_budget, ExactTypeProjectionError,
-    ExactTypeProjectionErrorCode, SelectedExactIdentities, SelectedExactIdentity,
-    SelectedSourceUnitRow, SelectedTupleDeclarationRow,
+    witness_error, witness_error_with_budget,
 };
 use filament_exact::{NodeKey, UnitId};
 
@@ -198,6 +198,21 @@ impl SelectedExactIdentities {
             }
             Ok(rebound)
         })()
+    }
+
+    /// Validate every retained row and the package-derived completeness domain under kernel bounds.
+    ///
+    /// A validation refusal and a kernel stop remain distinct outcomes. The
+    /// input witness is unchanged on either outcome.
+    pub fn validate_and_rebind_bounded(
+        &self,
+        package: &CheckedPackageV2,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<Self, super::ExactTypeProjectionBoundedError> {
+        let mut budget = super::bounded_projection_budget(bounds, storage);
+        self.validate_and_rebind(package, &mut budget)
+            .map_err(super::bounded_projection_error)
     }
 
     pub(super) fn check_handle(
@@ -1351,6 +1366,48 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn validate_and_rebind_bounded_distinguishes_refusal_from_stop() {
+        let (package, ids) = super::super::super::relationship_end::tests::admitted();
+        let object = &ids[&'a'];
+        let (document, original, _) = package.models.selected_declaration(object).unwrap();
+        let selected = SelectedExactIdentities::from_stage_rows(
+            &package,
+            [SelectedExactDeclarationRow::new(
+                object.clone(),
+                document,
+                SelectedExactDeclarationForm::ObjectType,
+                original,
+                SelectedExactIdentity::Object(crate::exact_fixture::effective(
+                    None,
+                    crate::exact_fixture::original(document, original),
+                )),
+            )],
+            [],
+            &mut NativeJoinBudget::new(u64::MAX, u64::MAX),
+        )
+        .unwrap();
+        let storage = crate::exact_fixture::storage();
+        let cancelled = crate::exact_fixture::bounds();
+        cancelled
+            .cancel()
+            .cancel(filament_exact::CancelCause::Requested);
+        assert!(matches!(
+            selected.validate_and_rebind_bounded(&package, &cancelled, &storage),
+            Err(super::super::ExactTypeProjectionBoundedError::Stopped(
+                filament_exact::Stop::Cancelled {
+                    cause: filament_exact::CancelCause::Requested
+                }
+            ))
+        ));
+        let mut stale = package.clone();
+        *Arc::make_mut(&mut stale.models) = Default::default();
+        assert!(matches!(
+            selected.validate_and_rebind_bounded(&stale, &crate::exact_fixture::bounds(), &storage),
+            Err(super::super::ExactTypeProjectionBoundedError::Refused(_))
+        ));
     }
     #[trace("TC-467", "FR-352-AC-24", "FR-352-AC-26")]
     #[test]

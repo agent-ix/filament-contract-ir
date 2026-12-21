@@ -845,4 +845,60 @@ impl SelectedSourceObjects<'_> {
         };
         join.run()
     }
+
+    /// Join the package's probabilistic reads under caller-owned exact bounds.
+    ///
+    /// Validation refusals retain their `SelectedSourceObjectErrorCode`;
+    /// kernel stops retain the original value in `SelectedSourceObjectError::stop`.
+    pub fn join_probabilistic_bounded(
+        &self,
+        enums: &[SelectedSourceEnumRow],
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<(), SelectedSourceObjectError> {
+        bounds.poll().map_err(|stop| SelectedSourceObjectError {
+            code: SelectedSourceObjectErrorCode::Stopped,
+            locus: None,
+            stop: Some(stop),
+        })?;
+        let mut budget = NativeJoinBudget::unlimited().with_execution(bounds, storage);
+        self.join_probabilistic(enums, &mut budget)
+    }
+}
+
+#[cfg(test)]
+mod bounded_tests {
+    use super::*;
+    use filament_exact::{CancelCause, Stop};
+
+    fn fixture_package() -> CheckedPackageV2 {
+        super::super::relationship_end::tests::admitted().0
+    }
+
+    #[test]
+    fn bounded_probabilistic_join_distinguishes_stop_from_empty_success() {
+        let package = fixture_package();
+        let selected = SelectedSourceObjects::from_stage_rows(
+            &package,
+            [],
+            super::super::source_clock_join::SelectedSourceClockRows::EMPTY,
+        )
+        .expect("empty package has no source rows");
+        let storage = crate::exact_fixture::storage();
+        let stopped_bounds = crate::exact_fixture::bounds();
+        stopped_bounds.cancel().cancel(CancelCause::Requested);
+        let stopped = selected
+            .join_probabilistic_bounded(&[], &stopped_bounds, &storage)
+            .expect_err("pre-cancelled execution must stop before an empty join");
+        assert_eq!(stopped.code, SelectedSourceObjectErrorCode::Stopped);
+        assert!(matches!(stopped.stop, Some(Stop::Cancelled { cause: CancelCause::Requested })));
+
+        selected
+            .join_probabilistic_bounded(
+                &[],
+                &crate::exact_fixture::bounds(),
+                &crate::exact_fixture::storage(),
+            )
+            .expect("unbounded empty join succeeds");
+    }
 }

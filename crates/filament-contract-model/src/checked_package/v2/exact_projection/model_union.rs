@@ -15,13 +15,13 @@ use super::super::{
     CheckedNodeId, CheckedPackageV2, NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource,
 };
 use super::{
-    charge_native_work, exact_diagnostic, ExactDiagnosticForm, ExactTypeProjectionError,
-    ExactTypeProjectionErrorCode, SelectedExactIdentities, SelectedExactIdentity,
-    SelectedTupleDeclarationRow,
+    ExactDiagnosticForm, ExactTypeProjectionError, ExactTypeProjectionErrorCode,
+    SelectedExactIdentities, SelectedExactIdentity, SelectedTupleDeclarationRow,
+    charge_native_work, exact_diagnostic,
 };
 use filament_exact::{
-    Needed, NodeKey, OriginalDeclarationKey, PhysicalStop, Stop, StorageLease, UnionMember, UnitId,
-    ValueType,
+    Bounds, Needed, NodeKey, OriginalDeclarationKey, PhysicalStop, Stop, StorageBudget,
+    StorageLease, UnionMember, UnitId, ValueType,
 };
 
 type Res<T> = Result<T, ExactTypeProjectionError>;
@@ -732,6 +732,24 @@ impl SelectedExactIdentities {
             ModelUnionScope::Reached(requested) => Extent::Requested(requested),
         };
         self.join_model_unions_framed(package, tuple_rows, union_rows, extent, first, budget)
+    }
+
+    /// Join selected tuple and union rows under kernel value and storage bounds.
+    ///
+    /// A validation refusal and a kernel stop remain distinct outcomes. The
+    /// input witness is unchanged on either outcome.
+    pub fn with_model_union_rows_bounded(
+        &self,
+        package: &CheckedPackageV2,
+        tuple_rows: &[SelectedTupleDeclarationRow],
+        union_rows: &[SelectedModelUnionRow],
+        scope: ModelUnionScope<'_>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, super::ExactTypeProjectionBoundedError> {
+        let mut budget = super::bounded_projection_budget(bounds, storage);
+        self.with_model_union_rows(package, tuple_rows, union_rows, scope, &mut budget)
+            .map_err(super::bounded_projection_error)
     }
 
     fn join_model_unions_framed(
@@ -1865,5 +1883,46 @@ mod tests {
             }
         }
         assert!(projected >= 15, "projected {projected}");
+    }
+
+    #[test]
+    fn model_union_rows_bounded_distinguishes_refusal_from_stop() {
+        let (package, ids) = super::super::super::relationship_end::tests::admitted();
+        let witness = SelectedExactIdentities::empty();
+        let unknown: CheckedNodeId = serde_json::from_value(serde_json::json!({
+            "package": "missing", "path": ["node"], "ordinal": 0
+        }))
+        .unwrap();
+        let storage = crate::exact_fixture::storage();
+        let cancelled = crate::exact_fixture::bounds();
+        cancelled
+            .cancel()
+            .cancel(filament_exact::CancelCause::Requested);
+        assert!(matches!(
+            witness.with_model_union_rows_bounded(
+                &package,
+                &[],
+                &[],
+                ModelUnionScope::Reached(&ids[&'a']),
+                &cancelled,
+                &storage,
+            ),
+            Err(super::super::ExactTypeProjectionBoundedError::Stopped(
+                filament_exact::Stop::Cancelled {
+                    cause: filament_exact::CancelCause::Requested
+                }
+            ))
+        ));
+        assert!(matches!(
+            witness.with_model_union_rows_bounded(
+                &package,
+                &[],
+                &[],
+                ModelUnionScope::Reached(&unknown),
+                &crate::exact_fixture::bounds(),
+                &storage,
+            ),
+            Err(super::super::ExactTypeProjectionBoundedError::Refused(_))
+        ));
     }
 }

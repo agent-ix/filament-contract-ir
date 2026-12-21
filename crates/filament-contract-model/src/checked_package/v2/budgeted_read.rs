@@ -12,13 +12,14 @@ use super::{
     PackageReadStage, ValidationFailure,
 };
 use crate::checked_package::common::{
-    exceeds, refuse_bytes_exceeded, Step, Trail, JSON_NESTING_LIMIT,
+    JSON_NESTING_LIMIT, Step, Trail, exceeds, refuse_bytes_exceeded,
 };
 use crate::checked_package::shared::{
     CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
     CheckedPackageRefusalCode, JsonPointer,
 };
 use filament_canonical::{Document, ReadError, Reservation, ReservationDenied};
+use filament_exact::{Bounds, StorageBudget};
 use ix_trace_rs::{implements, trace};
 
 /// Inputs to the test-only strict read against a pre-read catalog result.
@@ -95,6 +96,19 @@ impl CheckedPackageV2 {
         Self::read_with_budget_mode(bytes, limits, evidence, budget, false, false)
     }
 
+    /// Reads one canonical V2 value under caller value, cancellation, and
+    /// live storage bounds, with no discrete work counter.
+    pub fn read_with_budget_bounded(
+        bytes: &[u8],
+        limits: CheckedPackageReadLimits,
+        evidence: &CheckedPackageEvidence,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> CheckedPackageV2BudgetedReadResult {
+        let mut budget = NativeJoinBudget::unlimited().with_execution(bounds, storage);
+        Self::read_with_budget(bytes, limits, evidence, &mut budget)
+    }
+
     /// Reads with law definitions treated as opaque values joined only to lock rows.
     pub fn read_structural_with_budget(
         bytes: &[u8],
@@ -103,6 +117,19 @@ impl CheckedPackageV2 {
         budget: &mut NativeJoinBudget,
     ) -> CheckedPackageV2BudgetedReadResult {
         Self::read_with_budget_mode(bytes, limits, evidence, budget, true, false)
+    }
+
+    /// Reads structurally consistent V2 data under caller value,
+    /// cancellation, and live storage bounds, with no work counter.
+    pub fn read_structural_with_budget_bounded(
+        bytes: &[u8],
+        limits: CheckedPackageReadLimits,
+        evidence: &CheckedPackageEvidence,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> CheckedPackageV2BudgetedReadResult {
+        let mut budget = NativeJoinBudget::unlimited().with_execution(bounds, storage);
+        Self::read_structural_with_budget(bytes, limits, evidence, &mut budget)
     }
 
     /// Reads the catalog-only structural fallback under the caller's budget.
@@ -1126,5 +1153,41 @@ mod early_refusal_allocation_tests {
                 assert_eq!(storage.live(), 0);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod bounded_budgeted_entry_tests {
+    use super::*;
+    use filament_exact::{CancelCause, StorageClass};
+
+    #[test]
+    fn bounded_strict_and_structural_reads_keep_refusal_and_stop_distinct() {
+        let evidence = CheckedPackageEvidence::new();
+        let limits = CheckedPackageReadLimits::bounded();
+        let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+        let bounds = crate::exact_fixture::bounds();
+        assert!(matches!(
+            CheckedPackageV2::read_with_budget_bounded(b"{}", limits, &evidence, &bounds, &storage),
+            CheckedPackageV2BudgetedReadResult::Refused(_)
+        ));
+        assert!(matches!(
+            CheckedPackageV2::read_structural_with_budget_bounded(
+                b"{}", limits, &evidence, &bounds, &storage
+            ),
+            CheckedPackageV2BudgetedReadResult::Refused(_)
+        ));
+
+        bounds.cancel().cancel(CancelCause::Requested);
+        assert!(matches!(
+            CheckedPackageV2::read_with_budget_bounded(b"{}", limits, &evidence, &bounds, &storage),
+            CheckedPackageV2BudgetedReadResult::Stopped(filament_exact::Stop::Cancelled { .. })
+        ));
+        assert!(matches!(
+            CheckedPackageV2::read_structural_with_budget_bounded(
+                b"{}", limits, &evidence, &bounds, &storage
+            ),
+            CheckedPackageV2BudgetedReadResult::Stopped(filament_exact::Stop::Cancelled { .. })
+        ));
     }
 }

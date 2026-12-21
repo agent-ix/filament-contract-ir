@@ -2,13 +2,13 @@
 //! Bounded borrowed nominal reads for FR-354. Identity payloads originate in
 //! the FSL stage; a caller-created row alone grants no producer authority.
 
-use super::super::native_join_storage::{check_text_bytes, LeasedVec};
+use super::super::native_join_storage::{LeasedVec, check_text_bytes};
 use super::super::{
     CheckedDeclaration, CheckedNodeId, CheckedNodeOwner, CheckedNodePathSegment, CheckedPackageV2,
     CheckedSemanticNodeV2, CheckedTerm, NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource,
 };
 use super::{CheckedRational, DimensionTerm, NominalBodyKind};
-use filament_exact::{NodeKey, Stop, UnitId};
+use filament_exact::{Bounds, NodeKey, Stop, StorageBudget, UnitId};
 
 /// A producer-issued identity with its closed nominal form.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -78,6 +78,29 @@ pub struct NominalReadError<'a> {
     pub node: &'a CheckedNodeId,
     /// Original value, cancellation or physical stop.
     pub stop: Option<filament_exact::Stop>,
+}
+
+/// Result of a bounded nominal read, preserving execution stops as a distinct
+/// outcome from semantic refusal.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum NominalReadBoundedError<'a> {
+    /// The requested nominal view is missing or disagrees with admission.
+    #[error(transparent)]
+    Refused(NominalReadError<'a>),
+    /// Kernel value, cancellation, or storage bounds stopped the read.
+    #[error("nominal read stopped: {0:?}")]
+    Stopped(Stop),
+}
+
+fn bounded_nominal_error<'a>(mut error: NominalReadError<'a>) -> NominalReadBoundedError<'a> {
+    match error.stop.take() {
+        Some(stop) => NominalReadBoundedError::Stopped(stop),
+        None => NominalReadBoundedError::Refused(error),
+    }
+}
+
+fn bounded_nominal_budget(bounds: &Bounds, storage: &StorageBudget) -> NativeJoinBudget {
+    NativeJoinBudget::unlimited().with_execution(bounds, storage)
 }
 
 struct Budget<'b> {
@@ -310,6 +333,21 @@ impl CheckedPackageV2 {
         native_budget: &mut NativeJoinBudget,
     ) -> Result<UnitDefinitionRead<'a>, NominalReadError<'a>> {
         self.read_unit_definition_inner(requested, rows, None, None, native_budget)
+    }
+
+    /// Read a complete selected unit conversion closure under kernel bounds
+    /// and the caller's live storage owner, without a work counter.
+    pub fn read_unit_definition_bounded<'a>(
+        &'a self,
+        requested: &'a [CheckedNodeId],
+        rows: &'a [NominalDeclarationRow<'a>],
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<UnitDefinitionRead<'a>, NominalReadBoundedError<'a>> {
+        bounds.poll().map_err(NominalReadBoundedError::Stopped)?;
+        let mut budget = bounded_nominal_budget(bounds, storage);
+        self.read_unit_definition(requested, rows, &mut budget)
+            .map_err(bounded_nominal_error)
     }
 
     pub(crate) fn read_unit_definition_runtime<'a>(
@@ -596,5 +634,87 @@ impl CheckedPackageV2 {
             ordered,
             members,
         })
+    }
+
+    /// Read one enum and its witnessed members under kernel bounds and the
+    /// caller's live storage owner, without a work counter.
+    pub fn read_enum_index_bounded<'a>(
+        &'a self,
+        selected: &NominalDeclarationRow<'a>,
+        rows: &'a [EnumMemberRow<'a>],
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<EnumRead<'a>, NominalReadBoundedError<'a>> {
+        bounds.poll().map_err(NominalReadBoundedError::Stopped)?;
+        let mut budget = bounded_nominal_budget(bounds, storage);
+        self.read_enum_index(selected, rows, &mut budget)
+            .map_err(bounded_nominal_error)
+    }
+}
+
+#[cfg(test)]
+mod bounded_nominal_read_tests {
+    use super::*;
+
+    #[test]
+    fn bounded_nominal_entries_keep_refusal_and_stop_distinct() {
+        let package = crate::checked_package::v2::composite_operands::tests::package();
+        let node = package
+            .node_ids_ascending()
+            .next()
+            .expect("fixture package has a graph node")
+            .clone();
+        let storage = crate::exact_fixture::storage();
+        let bounds = crate::exact_fixture::bounds();
+        let requested = [node.clone()];
+        let missing = package
+            .read_unit_definition_bounded(&requested, &[], &bounds, &storage)
+            .expect_err("requested unit requires a declaration row");
+        assert!(matches!(
+            missing,
+            NominalReadBoundedError::Refused(NominalReadError {
+                code: NominalReadCode::MissingWitness,
+                ..
+            })
+        ));
+
+        let owner = CheckedNodeOwner::ModelRoot {
+            identity: "document".into(),
+        };
+        let declaration = CheckedDeclaration {
+            qualified_name: vec![],
+        };
+        let key = crate::exact_fixture::node_key(
+            "bounded-nominal-test",
+            vec![filament_exact::PathSegment::Text("enum".into())],
+            0,
+        )
+        .unwrap();
+        let selected = NominalDeclarationRow {
+            node: &node,
+            owner: &owner,
+            declaration: &declaration,
+            identity: NominalIdentity::Enum(&key),
+        };
+        let missing_enum = package
+            .read_enum_index_bounded(&selected, &[], &bounds, &storage)
+            .expect_err("fixture node is not a declared nominal source enum");
+        assert!(matches!(
+            missing_enum,
+            NominalReadBoundedError::Refused(NominalReadError { .. })
+        ));
+
+        let stopped_bounds = crate::exact_fixture::bounds();
+        stopped_bounds
+            .cancel()
+            .cancel(filament_exact::CancelCause::Requested);
+        assert!(matches!(
+            package.read_unit_definition_bounded(&[], &[], &stopped_bounds, &storage),
+            Err(NominalReadBoundedError::Stopped(Stop::Cancelled { .. }))
+        ));
+        assert!(matches!(
+            package.read_enum_index_bounded(&selected, &[], &stopped_bounds, &storage),
+            Err(NominalReadBoundedError::Stopped(Stop::Cancelled { .. }))
+        ));
     }
 }

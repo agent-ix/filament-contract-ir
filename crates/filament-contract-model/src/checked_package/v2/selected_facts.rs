@@ -601,6 +601,23 @@ impl CheckedPackageV2 {
         })
     }
 
+    /// Project explicitly selected model and equality facts under caller-owned exact bounds.
+    ///
+    /// Validation refusals retain their `SelectedFactsErrorCode`; an execution
+    /// stop is returned with code `Stopped` and the original kernel stop in
+    /// `SelectedFactsError::stop`.
+    pub fn project_selected_facts_bounded(
+        &self,
+        ids: SelectedFactIds<'_>,
+        rows: SelectedFactRows<'_>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<SelectedFacts, SelectedFactsError> {
+        bounds.poll().map_err(SelectedFactsError::stopped)?;
+        let mut budget = NativeJoinBudget::unlimited().with_execution(bounds, storage);
+        self.project_selected_facts(ids, rows, &mut budget)
+    }
+
     fn selected_fact_declaration<'i, 'r>(
         &self,
         id: &'i CheckedNodeId,
@@ -652,6 +669,53 @@ impl CheckedPackageV2 {
             .insert(insert_at, (id, row))
             .map_err(SelectedFactsError::stopped)?;
         Ok(row)
+    }
+}
+
+#[cfg(test)]
+mod bounded_tests {
+    use super::*;
+    use filament_exact::{CancelCause, Stop};
+
+    fn fixture_package() -> CheckedPackageV2 {
+        super::super::relationship_end::tests::admitted().0
+    }
+
+    #[test]
+    fn bounded_selected_facts_keeps_refusal_distinct_from_stop() {
+        let package = fixture_package();
+        let ids = [serde_json::from_value(serde_json::json!({
+            "package": package.name(), "path": ["unselected"], "ordinal": 0
+        })).unwrap()];
+        let bounds = crate::exact_fixture::bounds();
+        let storage = crate::exact_fixture::storage();
+        let refusal = package.project_selected_facts_bounded(
+            SelectedFactIds { declarations: &ids, fields: &[], equalities: &[] },
+            SelectedFactRows {
+                declarations: &[], fields: &[], source_units: &[],
+                equality_applications: &[], equality_facts: &[],
+            },
+            &bounds,
+            &storage,
+        )
+            .expect_err("unknown selected node must remain a validation refusal");
+        assert_eq!(refusal.code, SelectedFactsErrorCode::UnknownNode);
+        assert!(refusal.stop.is_none());
+
+        let bounds = crate::exact_fixture::bounds();
+        bounds.cancel().cancel(CancelCause::Requested);
+        let stopped = package.project_selected_facts_bounded(
+            SelectedFactIds { declarations: &ids, fields: &[], equalities: &[] },
+            SelectedFactRows {
+                declarations: &[], fields: &[], source_units: &[],
+                equality_applications: &[], equality_facts: &[],
+            },
+            &bounds,
+            &storage,
+        )
+            .expect_err("pre-cancelled execution must stop");
+        assert_eq!(stopped.code, SelectedFactsErrorCode::Stopped);
+        assert!(matches!(stopped.stop, Some(Stop::Cancelled { cause: CancelCause::Requested })));
     }
 }
 
