@@ -1047,7 +1047,6 @@ fn held_operation_contract_record_id(value: &Value, position: usize) -> Value {
     }
     id
 }
-
 fn add_clause_operation_contract_record(value: &mut Value, claim_position: usize) {
     let prior_clauses: Vec<_> = nodes(value)
         .iter()
@@ -7228,6 +7227,7 @@ fn bound_step_relation_package() -> Value {
 #[test]
 fn step_relation_bound_implementation_requests_code_claim_and_checks_frame() {
     let package = bound_step_relation_package();
+    eprintln!("requirement items: {}", package["requirement_items"]);
     let admitted = match read(&package) {
         CheckedPackageV2ReadResult::Admitted(package) => package,
         other => panic!("bound relation must admit: {other:?}"),
