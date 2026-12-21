@@ -3359,15 +3359,20 @@ fn imported_operation_clauses_have_direct_roots_without_requestable_claim_names(
             .iter()
             .all(|row| row.declaration != pre_id)
     );
-    let mut budget = filament_contract_model::NativeJoinBudget::unlimited();
+    let bounds = filament_exact::Bounds::unbounded();
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
     let mut cursor = admitted
-        .use_locations_with_budget(
+        .use_locations_bounded(
             &filament_contract_model::CheckedUseLocationRoot {
                 declaration: pre_id.clone(),
                 occurrence: 0,
                 slot: filament_contract_model::CheckedUseLocationSlot::StateCondition,
             },
-            &mut budget,
+            &bounds,
+            &storage,
         )
         .expect("direct imported root is eligible without a name row");
     assert!(
@@ -3540,13 +3545,20 @@ fn imported_operation_clauses_round_trip_real_state_condition_visits() {
         CheckedPackageV2ReadResult::Admitted(package) => package,
         other => panic!("the real StateCondition package writer round trip admits: {other:?}"),
     };
-    let mut original_budget = filament_contract_model::NativeJoinBudget::unlimited();
-    let mut reread_budget = filament_contract_model::NativeJoinBudget::unlimited();
+    let bounds = filament_exact::Bounds::unbounded();
+    let original_storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
+    let reread_storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
     let mut original_visits = admitted
-        .use_locations_with_budget(&root, &mut original_budget)
+        .use_locations_bounded(&root, &bounds, &original_storage)
         .unwrap();
     let mut reread_visits = reread
-        .use_locations_with_budget(&root, &mut reread_budget)
+        .use_locations_bounded(&root, &bounds, &reread_storage)
         .unwrap();
     for _ in 0..2 {
         let original = original_visits.next_location().unwrap().unwrap();
@@ -3562,52 +3574,24 @@ fn imported_operation_clauses_round_trip_real_state_condition_visits() {
     }
     assert!(original_visits.next_location().unwrap().is_none());
     assert!(reread_visits.next_location().unwrap().is_none());
-    let mut setup_budget = filament_contract_model::NativeJoinBudget::unlimited();
-    drop(
-        admitted
-            .use_locations_with_budget(&root, &mut setup_budget)
-            .unwrap(),
+    let first_storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
     );
-    let setup_work = setup_budget.visits();
-    let mut first_budget = filament_contract_model::NativeJoinBudget::unlimited();
     {
         let mut first_cursor = admitted
-            .use_locations_with_budget(&root, &mut first_budget)
+            .use_locations_bounded(&root, &bounds, &first_storage)
             .unwrap();
         let first = first_cursor.next_location().unwrap().unwrap();
         assert_eq!(serde_json::to_value(first.row).unwrap(), *row);
         assert_eq!(first.path.len(), 0);
     }
-    let first_work = first_budget.visits();
-    assert!(
-        first_work > setup_work,
-        "the imported application visit is nontrivial"
+    let cursor_storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
     );
-    let mut exact_budget = filament_contract_model::NativeJoinBudget::new(first_work, u64::MAX);
-    let mut exact = admitted
-        .use_locations_with_budget(&root, &mut exact_budget)
-        .unwrap();
-    assert!(exact.next_location().unwrap().is_some());
-    drop(exact);
-    let mut short_budget = filament_contract_model::NativeJoinBudget::new(first_work - 1, u64::MAX);
-    let mut short = admitted
-        .use_locations_with_budget(&root, &mut short_budget)
-        .unwrap();
-    assert!(
-        matches!(
-            short.next_location(),
-            Err(filament_contract_model::CheckedUseLocationReadError::VisitLimit { .. })
-        ),
-        "one visit short refuses the actual application visit"
-    );
-    assert!(
-        short.next_location().unwrap().is_none(),
-        "the refused cursor is fused"
-    );
-    drop(short);
-    let mut cursor_budget = filament_contract_model::NativeJoinBudget::unlimited();
     let mut cursor = admitted
-        .use_locations_with_budget(&root, &mut cursor_budget)
+        .use_locations_bounded(&root, &bounds, &cursor_storage)
         .unwrap();
     assert!(cursor.next_location().unwrap().is_some());
     let second = cursor.next_location().unwrap().unwrap();
@@ -3629,9 +3613,12 @@ fn imported_operation_clauses_round_trip_real_state_condition_visits() {
             .clone(),
     )
     .unwrap();
-    let mut only_budget = filament_contract_model::NativeJoinBudget::unlimited();
+    let only_storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
     let mut only_cursor = only_package
-        .use_locations_with_budget(&only_root, &mut only_budget)
+        .use_locations_bounded(&only_root, &bounds, &only_storage)
         .unwrap();
     assert!(only_cursor.next_location().unwrap().is_some());
     assert_eq!(only_cursor.next_location().unwrap().unwrap().path.len(), 1);

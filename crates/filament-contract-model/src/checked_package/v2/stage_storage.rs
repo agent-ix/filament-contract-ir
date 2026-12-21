@@ -691,7 +691,7 @@ impl<'a> Refusal<'a> {
 
     /// The heap the refusal owns: the boxed record, its one location, the
     /// pointer and the located node's clone.
-    fn bytes(&self) -> usize {
+    pub(super) fn bytes(&self) -> usize {
         size_of::<CheckedPackageRefusal>()
             .saturating_add(size_of::<CheckedPackageRefusalLocation>())
             .saturating_add(self.path.pointer_len())
@@ -709,7 +709,7 @@ impl<'a> Refusal<'a> {
     }
 
     /// Builds only after the caller has admitted the complete diagnostic.
-    fn build(self) -> ValidationFailure {
+    pub(super) fn build(self) -> ValidationFailure {
         let path = self.path.build();
         if let (true, Some(locus)) = (self.unheld_definition, self.locus) {
             return ValidationFailure::unknown_extension_definition(path, locus.clone());
@@ -741,6 +741,32 @@ pub(super) fn refuse(
         return stop;
     }
     refusal.build()
+}
+
+/// Builds an owned refusal after directly reserving its diagnostic under the
+/// caller's kernel bounds and storage owner.
+pub(super) fn refuse_bounded(
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+    refusal: Refusal<'_>,
+) -> ValidationFailure {
+    if let Err(stop) = bounds.poll() {
+        return ValidationFailure::Stopped(stop);
+    }
+    let requested_bytes = refusal.bytes();
+    let Ok(bytes) = u64::try_from(requested_bytes) else {
+        return ValidationFailure::Stopped(Stop::Physical(PhysicalStop::Allocation {
+            requested_bytes,
+        }));
+    };
+    match storage.reserve(bytes) {
+        Ok(lease) => {
+            let failure = refusal.build();
+            drop(lease);
+            failure
+        }
+        Err(stop) => ValidationFailure::Stopped(stop),
+    }
 }
 
 /// A walk's refusal, reserved through its existing caller-owned diagnostic sink

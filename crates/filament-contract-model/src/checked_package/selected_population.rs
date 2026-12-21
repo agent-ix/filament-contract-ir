@@ -9,6 +9,7 @@ use super::{
     CheckedNodeId, CheckedOccurrence, CheckedOccurrenceRole, CheckedPackageV2,
     CheckedSourceMapEntry, CheckedSourceRef, CheckedSourceRegion,
 };
+use crate::checked_package::common::ValidationFailure;
 
 #[cfg(test)]
 mod source_probe {
@@ -68,6 +69,21 @@ pub(in crate::checked_package) fn source_index_bounded(
         }
     }
     super::v2::retained_source_positions_bounded(entries, bounds, storage)
+}
+
+/// Source index used by the strict reader's still-budgeted retained path.
+pub(in crate::checked_package) fn source_index(
+    entries: &[CheckedSourceMapEntry],
+    budget: &mut super::v2::NativeJoinBudget,
+) -> Result<PositionIndex, ValidationFailure> {
+    #[cfg(test)]
+    {
+        source_probe::built();
+        for _ in entries {
+            source_probe::build_entry();
+        }
+    }
+    super::v2::retained_source_positions(entries, budget)
 }
 
 fn selected_source<'a>(

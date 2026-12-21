@@ -1918,8 +1918,12 @@ fn tc495_state_condition_locations_join_each_exact_claim_occurrence() {
             occurrence: name.occurrence.ordinal,
             slot: Slot::StateCondition,
         };
-        let mut budget = filament_contract_model::NativeJoinBudget::unlimited();
-        let mut cursor = read.use_locations_with_budget(&root, &mut budget).unwrap();
+        let bounds = filament_exact::Bounds::unbounded();
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
+        let mut cursor = read.use_locations_bounded(&root, &bounds, &storage).unwrap();
         while let Some(view) = cursor.next_location().unwrap() {
             assert_eq!(view.row.root, root);
         }

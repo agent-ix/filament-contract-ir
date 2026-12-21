@@ -2107,15 +2107,20 @@ fn tc495_probabilistic_formula_and_guard_roots_keep_the_claim_owner() {
     let at = claim_at(&value, "Extra");
     let owner: CheckedNodeId =
         serde_json::from_value(value["semantic_graph"]["nodes"][at]["node_id"].clone()).unwrap();
-    let mut use_budget_1 = filament_contract_model::NativeJoinBudget::unlimited();
+    let bounds = filament_exact::Bounds::unbounded();
+    let use_storage_1 = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
     let mut formula = read
-        .use_locations_with_budget(
+        .use_locations_bounded(
             &CheckedUseLocationRoot {
                 declaration: owner.clone(),
                 occurrence: 0,
                 slot: Slot::Formula,
             },
-            &mut use_budget_1,
+            &bounds,
+            &use_storage_1,
         )
         .unwrap();
     let mut visits = 0;
@@ -2124,15 +2129,19 @@ fn tc495_probabilistic_formula_and_guard_roots_keep_the_claim_owner() {
         visits += 1;
     }
     assert!(visits >= 2);
-    let mut use_budget_2 = filament_contract_model::NativeJoinBudget::unlimited();
+    let use_storage_2 = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
     let mut guard = read
-        .use_locations_with_budget(
+        .use_locations_bounded(
             &CheckedUseLocationRoot {
                 declaration: owner,
                 occurrence: 0,
                 slot: Slot::ActivationGuard,
             },
-            &mut use_budget_2,
+            &bounds,
+            &use_storage_2,
         )
         .unwrap();
     assert!(guard.next_location().unwrap().is_none());

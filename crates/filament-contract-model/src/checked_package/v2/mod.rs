@@ -3143,9 +3143,12 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
     let flat_kinds = flat_wire::check(wire, bodies, budget)?;
     if let Some(data) = wire.checked_term_data.as_ref() {
         clause_populations::shape(data, &mut ReadContext::over(budget))?;
+        let bounds = budget.bounds().clone();
+        let storage = budget.storage().clone();
         use_locations::shape(
             data.use_locations.as_deref().unwrap_or_default(),
-            &mut ReadContext::over(budget),
+            &bounds,
+            &storage,
         )?;
     }
     let structural_keys = node_index::check(document, wire, evidence, budget)?;
@@ -3157,6 +3160,8 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
     );
     drop(flat_kinds);
     budget.release_read_allocation(flat_bytes);
+    let bounds = budget.bounds().clone();
+    let storage = budget.storage().clone();
     let mut cx = ReadContext::over(budget);
     cx.attach_bodies(bodies, &wire.semantic_graph.operand_rows);
     let LockAdmission {
@@ -3292,6 +3297,8 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
             &own_claim_rows,
             &imported_sources,
             &mut cx,
+            &bounds,
+            &storage,
         )?
     } else {
         cx.with_validation_scratch(|cx| require_probabilistic_sidecar(&kinds, cx))?;
@@ -3307,7 +3314,8 @@ fn validate(args: ValidationArgs<'_>) -> Result<ValidatedPackage, ValidationFail
                 own_claim_rows: &own_claim_rows,
                 imported: &imported_sources,
             },
-            &mut cx,
+            &bounds,
+            &storage,
         )?
     };
     cx.with_validation_scratch(|cx| {

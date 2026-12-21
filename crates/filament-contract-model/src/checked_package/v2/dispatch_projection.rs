@@ -195,6 +195,8 @@ pub(super) fn validate_checked_term_data<Body>(
     own_claim_rows: &[bool],
     imported: &[super::state::ImportedSource],
     cx: &mut ReadContext,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<super::use_locations::Retained, ValidationFailure> {
     let root = Path::root().key("checked_term_data");
     super::equality_projection::validate(data, wire, kinds, terms, cx)?;
@@ -467,7 +469,8 @@ pub(super) fn validate_checked_term_data<Body>(
             own_claim_rows,
             imported,
         },
-        cx,
+        bounds,
+        storage,
     )
 }
 
@@ -729,6 +732,8 @@ mod metadata_tests {
         };
         let run = |data: &CheckedTermDataV2, limit| {
             let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = budget.bounds().clone();
+            let storage = budget.storage().clone();
             let mut result = None;
             let observed = allocation_counter::measure(|| {
                 result = Some(validate_checked_term_data(
@@ -742,6 +747,8 @@ mod metadata_tests {
                     &[],
                     &[],
                     &mut ReadContext::over(&mut budget),
+                    &bounds,
+                    &storage,
                 ));
             });
             (

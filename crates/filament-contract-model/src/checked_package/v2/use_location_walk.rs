@@ -1162,7 +1162,7 @@ mod tests {
 
         use filament_exact::{Bounds, CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass, StorageLease};
         let needed = measured.reserved() as u64;
-        let bounds = Bounds::unbounded();
+        let bounds = crate::exact_fixture::bounds();
         let exact_storage = StorageBudget::new(StorageClass::Workspace, needed);
         let mut exact_charge = BoundedComparison::new(&bounds, &exact_storage);
         assert_eq!(cmp_ids(&left, &right, at, &mut exact_charge), Ok(Ordering::Equal));
@@ -1181,7 +1181,7 @@ mod tests {
         drop(short_charge);
         assert_eq!(short_storage.live(), 0);
 
-        let cancelled_bounds = Bounds::unbounded();
+        let cancelled_bounds = crate::exact_fixture::bounds();
         cancelled_bounds.cancel().cancel(CancelCause::Deadline);
         let cancelled_storage = StorageBudget::new(StorageClass::Workspace, needed);
         let mut cancelled_charge = BoundedComparison::new(&cancelled_bounds, &cancelled_storage);
@@ -1306,7 +1306,7 @@ mod tests {
         let term = CheckedTerm::Reference {
             target: ids[0].clone(),
         };
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::exact_fixture::bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             1 << 30,
@@ -1390,7 +1390,7 @@ mod tests {
             TemporalForm::TemporalClause,
             TemporalForm::Formula,
         ];
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::exact_fixture::bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             1 << 30,
@@ -1432,7 +1432,7 @@ mod tests {
     #[trace("TC-495", "FR-038-AC-659")]
     fn tc495_a_hundred_thousand_deltas_retain_one_current_path() {
         use super::super::{CheckedKeyOrdinal, CheckedUseLocation};
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::exact_fixture::bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             1 << 30,
