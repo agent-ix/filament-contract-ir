@@ -47,23 +47,26 @@ impl From<filament_exact::Stop> for BoundedRuntimeWalkError {
     }
 }
 
-impl CheckedMonitorPlanRef<'_> {
+impl<'a> CheckedMonitorPlanRef<'a> {
     /// Internal prerequisite only: reached graph IDs are not a type closure.
     pub(super) fn selected_graph_walk_bounded(
         &self,
         bounds: &filament_exact::Bounds,
         storage_budget: &filament_exact::StorageBudget,
     ) -> Result<SelectedGraphWalk, BoundedRuntimeWalkError> {
-        let mut pending = storage::LeasedVec::with_capacity(storage_budget, 0)
+        let mut pending: storage::LeasedVec<&'a CheckedNodeId> =
+            storage::LeasedVec::with_capacity(storage_budget, 0)
             .map_err(BoundedRuntimeWalkError::Stopped)?;
-        let mut seen_nodes = storage::LeasedVec::with_capacity(storage_budget, 0)
+        let mut seen_nodes: storage::LeasedVec<&'a CheckedNodeId> =
+            storage::LeasedVec::with_capacity(storage_budget, 0)
             .map_err(BoundedRuntimeWalkError::Stopped)?;
-        let mut seen_edges = storage::LeasedVec::with_capacity(storage_budget, 0)
+        let mut seen_edges: storage::LeasedVec<(&'a CheckedNodeId, EdgeRole, &'a CheckedNodeId)> =
+            storage::LeasedVec::with_capacity(storage_budget, 0)
             .map_err(BoundedRuntimeWalkError::Stopped)?;
         let mut nodes = storage::LeasedVec::with_capacity(storage_budget, 0)
             .map_err(BoundedRuntimeWalkError::Stopped)?;
         let poll = || bounds.poll().map_err(BoundedRuntimeWalkError::Stopped);
-        let mut seed = |id: &CheckedNodeId| -> Result<(), BoundedRuntimeWalkError> {
+        let mut seed = |id: &'a CheckedNodeId| -> Result<(), BoundedRuntimeWalkError> {
             poll()?;
             pending.push(id).map_err(BoundedRuntimeWalkError::Stopped)
         };
@@ -120,9 +123,11 @@ impl CheckedMonitorPlanRef<'_> {
                 .push(id_copy)
                 .map_err(BoundedRuntimeWalkError::Stopped)?;
             nodes.retain_payload(lease);
-            let canonical = &node.node_id;
+            let canonical: &'a CheckedNodeId = &node.node_id;
             let mut follow =
-                |role: EdgeRole, target: &CheckedNodeId| -> Result<(), BoundedRuntimeWalkError> {
+                |role: EdgeRole,
+                 target: &'a CheckedNodeId|
+                 -> Result<(), BoundedRuntimeWalkError> {
                     poll()?;
                     let edge = (canonical, role, target);
                     if seen_edges.binary_search(&edge).is_ok() {
