@@ -2851,7 +2851,7 @@ fn imported_application_package(imported_only: bool) -> (Value, Value) {
         .unwrap();
     fixture.value["semantic_graph"]["nodes"][clause]["body"]["arguments"][2] =
         json!({"term":"reference","target":outer});
-    settle(&mut fixture.value);
+    settle_state_clause_fixture(&mut fixture.value);
     if !imported_only {
         refresh_invariant_operation_contract_record(&mut fixture.value);
     }
@@ -3033,7 +3033,7 @@ fn imported_operation_clauses_keep_foreign_gaps_and_reject_whole_missing_operati
                     .get("imported_operation")
                     .is_none()
         });
-    settle(&mut absent);
+    settle_state_clause_fixture(&mut absent);
     remove_imported_names(&mut absent);
     let root = position(&absent, "model", "model_root");
     match imported_read(&absent) {
@@ -3100,7 +3100,7 @@ fn imported_operation_clauses_have_direct_roots_without_requestable_claim_names(
             node["node_tag"] != "claim"
                 && node["body"]["operation"]["member"]["clause"] != "invariant"
         });
-    settle(&mut only);
+    settle_state_clause_fixture(&mut only);
     remove_imported_names(&mut only);
     assert!(
         only.get("claim_names").is_none(),
@@ -3486,7 +3486,7 @@ fn imported_operation_clauses_refuse_missing_position_operation_and_wrong_kind()
     let anchor = position(&missing, "state", "operation_anchor");
     missing["semantic_graph"]["nodes"][anchor]["body"]["members"][1]["value"]["value"] =
         json!("no_such_operation");
-    settle(&mut missing);
+    settle_state_clause_fixture(&mut missing);
     remove_imported_names(&mut missing);
     match imported_read(&missing) {
         CheckedPackageV2ReadResult::Refused(refusal) => {
@@ -3503,7 +3503,7 @@ fn imported_operation_clauses_refuse_missing_position_operation_and_wrong_kind()
     let at = base.clause("invariant");
     invariant["semantic_graph"]["nodes"][at]["body"]["operation"]["member"]["imported_operation"] =
         json!({"position": 0});
-    settle(&mut invariant);
+    settle_state_clause_fixture(&mut invariant);
     remove_imported_names(&mut invariant);
     match imported_read(&invariant) {
         CheckedPackageV2ReadResult::Refused(refusal) => {
@@ -7041,7 +7041,7 @@ fn model_operation_callable_joins_selected_body_and_frame() {
         .as_array_mut()
         .expect("postcondition dependencies")
         .sort_by(id_order);
-    settle(&mut fixture.value);
+    settle_state_clause_fixture(&mut fixture.value);
     let admitted = match read_model(&fixture.value) {
         CheckedPackageV2ReadResult::Admitted(package) => package,
         other => panic!("body function fixture admission: {other:?}"),
