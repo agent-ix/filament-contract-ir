@@ -6038,6 +6038,7 @@ fn validate_graph<'w>(
         &wire.source_map,
         &owners,
         models,
+        body_table,
         cx,
     )?;
     let schedulability_claim_index = schedulability::validate_carrier(
