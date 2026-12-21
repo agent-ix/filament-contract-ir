@@ -1755,8 +1755,7 @@ fn source_candidate_selection_keys_refuse_unless_they_name_a_source_type_of_the_
 fn the_source_object_read_refuses_a_candidate_outside_the_context_family() {
     // `Sub` redefines `deposit` for `Order`: the base table admits.
     let base = admitted(&dispatch_package());
-    bounded_source_rows(&base, complete_rows())
-    .expect("Sub is a subtype");
+    bounded_source_rows(&base, complete_rows()).expect("Sub is a subtype");
 
     // `Other` is a third source type with its own `deposit` body.
     let mut package = dispatch_package();
@@ -1796,7 +1795,7 @@ fn the_source_object_read_refuses_a_candidate_outside_the_context_family() {
     );
     // Reaching the context through a transitive supertype admits.
     bounded_source_rows(&package, rows_with(vec![id("qualified:Sub")], order()))
-    .expect("Other reaches Order through Sub");
+        .expect("Other reaches Order through Sub");
     // A clause function is declared under the candidate's type or a supertype.
     let with_body = |candidate: usize, body: &str| {
         let mut package = dispatch_package();
@@ -1806,8 +1805,7 @@ fn the_source_object_read_refuses_a_candidate_outside_the_context_family() {
         admitted(&package)
     };
     let inherited = with_body(1, "qualified:Order/deposit/body");
-    bounded_source_rows(&inherited, complete_rows())
-    .expect("Sub inherits Order's deposit");
+    bounded_source_rows(&inherited, complete_rows()).expect("Sub inherits Order's deposit");
     let upside_down = with_body(0, "qualified:Sub/deposit/body");
     assert_eq!(
         code_of(&upside_down, complete_rows()),
@@ -1852,10 +1850,8 @@ fn an_anchor_reads_only_the_body_function_of_its_own_type() {
         filament_exact::Limits::default(),
         filament_exact::Cancel::new(),
     );
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let rows = SelectedSourceOperations::from_stage_rows_bounded(
         &package,
         [operation_row(&package, "Order::deposit")],
@@ -2287,8 +2283,7 @@ fn bounded_source_rows<'a>(
 #[test]
 fn a_complete_row_set_exposes_every_source_type_through_a_typed_read() {
     let package = two_types();
-    let rows = bounded_source_rows(&package, complete_rows())
-    .expect("the complete supply");
+    let rows = bounded_source_rows(&package, complete_rows()).expect("the complete supply");
     assert_eq!(rows.rows().len(), 2);
     let order = rows
         .read(&package, &id("qualified:Order"))
@@ -2441,7 +2436,7 @@ fn rows_whose_members_or_supertypes_the_package_does_not_support_are_unknown() {
     pair_row.members = vec![member("total"), member("count")];
     let order_row = row("Order", vec![], &[]);
     bounded_source_rows(&two_fields, [order_row.clone(), pair_row.clone()])
-    .expect("members in body order");
+        .expect("members in body order");
     pair_row.members = vec![member("count"), member("total")];
     assert_eq!(
         code_of(&two_fields, vec![order_row, pair_row]),
@@ -2510,10 +2505,8 @@ fn operation_code(
         filament_exact::Limits::default(),
         filament_exact::Cancel::new(),
     );
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     match SelectedSourceOperations::from_stage_rows_bounded(package, rows, &bounds, &storage)
         .expect_err("the rows must be refused")
     {
@@ -2534,10 +2527,8 @@ fn a_source_anchor_reads_its_joined_row_and_is_unavailable_without_one() {
         filament_exact::Limits::default(),
         filament_exact::Cancel::new(),
     );
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let rows = SelectedSourceOperations::from_stage_rows_bounded(
         &package,
         [operation_row(&package, "Order::deposit")],
@@ -2566,25 +2557,15 @@ fn a_source_anchor_reads_its_joined_row_and_is_unavailable_without_one() {
     assert_eq!(callable.body, id(&family_key("dddd")));
 
     // Without a row the source anchor stays unavailable.
-    let empty = SelectedSourceOperations::from_stage_rows_bounded(
-        &package,
-        [],
-        &bounds,
-        &storage,
-    )
-    .expect("empty");
+    let empty = SelectedSourceOperations::from_stage_rows_bounded(&package, [], &bounds, &storage)
+        .expect("empty");
     assert!(matches!(
         package.source_operation_callable_bounded(&empty, &anchor, &bounds, &storage),
         Err(filament_contract_model::CheckedSourceOperationCallableBoundedError::Refused(error))
             if error.code == CheckedCallableReadErrorCode::UnavailableWitness
     ));
-    let none = SelectedOperationMembers::from_stage_rows_bounded(
-        &package,
-        [],
-        &bounds,
-        &storage,
-    )
-    .expect("empty");
+    let none = SelectedOperationMembers::from_stage_rows_bounded(&package, [], &bounds, &storage)
+        .expect("empty");
     assert!(matches!(
         package.callable_table_bounded(&none, &bounds, &storage),
         Err(filament_contract_model::CheckedCallableBoundedError::Refused(error))
@@ -2655,10 +2636,8 @@ fn source_operation_signature_census_does_not_require_a_body() {
         filament_exact::Limits::default(),
         filament_exact::Cancel::new(),
     );
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let selected_operations = SelectedSourceOperations::from_stage_rows_bounded(
         &package,
         [
@@ -2755,13 +2734,18 @@ fn source_operation_signature_census_does_not_require_a_body() {
             &cancelled,
             &storage,
         ),
-        Err(filament_contract_model::CheckedSourceOperationBoundedReadError::Stopped(
-            filament_exact::Stop::Cancelled { cause: filament_exact::CancelCause::Requested }
-        ))
+        Err(
+            filament_contract_model::CheckedSourceOperationBoundedReadError::Stopped(
+                filament_exact::Stop::Cancelled {
+                    cause: filament_exact::CancelCause::Requested
+                }
+            )
+        )
     ));
 
-    let missing = SelectedSourceOperations::from_stage_rows_bounded(&package, [], &bounds, &storage)
-        .expect("an empty witness is a valid selected set");
+    let missing =
+        SelectedSourceOperations::from_stage_rows_bounded(&package, [], &bounds, &storage)
+            .expect("an empty witness is a valid selected set");
     assert!(matches!(
         package.source_operations_bounded(
             &selected_objects,
@@ -2959,10 +2943,8 @@ fn a_row_needs_an_effects_row_only_when_the_carrier_is_present() {
         filament_exact::Limits::default(),
         filament_exact::Cancel::new(),
     );
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     SelectedSourceOperations::from_stage_rows_bounded(
         &package,
         [operation_row(&package, "Order::deposit")],

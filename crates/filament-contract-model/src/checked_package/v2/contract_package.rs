@@ -19,19 +19,19 @@ pub use scalar_operands::{
 };
 
 use super::dependency_references::{
-    DependencyReferences, Referrer, SuppliedDependencies, check_derived_closure,
+    check_derived_closure, DependencyReferences, Referrer, SuppliedDependencies,
 };
 use super::encode::{elements, encoded, member as encode_member};
 use super::lower::{
-    CONTRACT_PACKAGE_VERSION, CompleteContractNodeV2, CompleteLoweringProfileV2,
-    CompleteLoweringRecordV2, ContractPackageDependencyV2, LoweringProfileRef, NodeSourceMaps,
+    CompleteContractNodeV2, CompleteLoweringProfileV2, CompleteLoweringRecordV2,
+    ContractPackageDependencyV2, LoweringProfileRef, NodeSourceMaps, CONTRACT_PACKAGE_VERSION,
 };
 use super::{
     CheckedNodeKind, CheckedNodeTag, CheckedPackageLockV2, CheckedPackageV2, CheckedSelectionRole,
     CheckedTerm, RawSemanticNodeV2 as CheckedSemanticNodeV2,
 };
 use crate::checked_package::common::{
-    Step, Trail, ValidationFailure, read_typed_prefix, strict_parse,
+    read_typed_prefix, strict_parse, Step, Trail, ValidationFailure,
 };
 use crate::checked_package::shared::CheckedOperandEntry;
 use crate::checked_package::shared::{
@@ -2756,7 +2756,7 @@ fn cause_admitted(code: CheckedPackageRefusalCode, cause: CheckedPackageRefusalC
 
 #[cfg(test)]
 mod refusal_cause_tests {
-    use super::{CheckedPackageRefusalCause, CheckedPackageRefusalCode, cause_admitted};
+    use super::{cause_admitted, CheckedPackageRefusalCause, CheckedPackageRefusalCode};
 
     #[test]
     fn stale_node_key_requires_invalid_package() {

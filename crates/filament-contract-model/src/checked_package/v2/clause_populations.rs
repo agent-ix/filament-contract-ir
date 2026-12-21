@@ -10,7 +10,7 @@ use super::dispatch_projection::{data_site, fail, invalid};
 use super::graph_storage::GraphIndex;
 use super::model_fields::{RetainedModels, Selected};
 use super::model_members::{Budget, DeclarationForm, DomainModel};
-use super::requirement_records::{CapabilityKind, operation_record_populations};
+use super::requirement_records::{operation_record_populations, CapabilityKind};
 use super::stage_storage::{self, Path, Refusal};
 use super::structural::{
     reference_type_target_ref, typed_binding, typed_clause_body, typed_reference,

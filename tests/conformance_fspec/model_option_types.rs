@@ -115,10 +115,8 @@ fn published_option_field_types_match_canonical_domains() {
         filament_exact::Limits::default(),
         filament_exact::Cancel::new(),
     );
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut seen = BTreeSet::new();
     for case in field_queries {
         let name = case["name"].as_str().unwrap();

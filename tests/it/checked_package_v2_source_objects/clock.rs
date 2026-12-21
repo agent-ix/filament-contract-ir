@@ -327,12 +327,7 @@ fn coverage_rows() -> Vec<SelectedSourceObjectRow> {
 
 fn cover(package: &Value) -> Result<(), SelectedSourceObjectError> {
     let admitted = admitted(package);
-    selected_rows(
-        &admitted,
-        coverage_rows(),
-        SelectedSourceClockRows::EMPTY,
-    )
-    .map(|_| ())
+    selected_rows(&admitted, coverage_rows(), SelectedSourceClockRows::EMPTY).map(|_| ())
 }
 
 #[trace("TC-482", "FR-375-AC-1")]

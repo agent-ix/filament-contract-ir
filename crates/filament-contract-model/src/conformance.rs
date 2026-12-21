@@ -7,14 +7,13 @@ use std::{
 };
 
 use jsonschema::{Draft, JSONSchema};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::{Map, Value, json};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde_json::{json, Map, Value};
 
 use crate::{
-    ArtifactId, ArtifactTrace, CanonicalOutput, CanonicalProfile, ClauseRef, ContractPackage,
-    Diagnostic, DiagnosticCode, MAX_SEMANTIC_COLLECTION_ITEMS, MAX_SEMANTIC_DEPTH,
-    MAX_SEMANTIC_NODES, MAX_WIRE_JSON_DEPTH, ReferenceBody, RequirementRef, SourceSpan,
-    classify_coverage,
+    classify_coverage, ArtifactId, ArtifactTrace, CanonicalOutput, CanonicalProfile, ClauseRef,
+    ContractPackage, Diagnostic, DiagnosticCode, ReferenceBody, RequirementRef, SourceSpan,
+    MAX_SEMANTIC_COLLECTION_ITEMS, MAX_SEMANTIC_DEPTH, MAX_SEMANTIC_NODES, MAX_WIRE_JSON_DEPTH,
 };
 
 pub const CONFORMANCE_PROTOCOL: &str = "filament.contract.conformance-jsonl/v1";

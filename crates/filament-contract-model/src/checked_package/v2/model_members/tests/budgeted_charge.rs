@@ -178,13 +178,11 @@ fn population_keys_are_reserved_before_both_retained_copies_are_allocated() {
     }]);
     let model = read(&selected).expect("selected population reads");
     assert!(model.populations.contains(POPULATION));
-    assert!(
-        model
-            .population_members
-            .get(POPULATION)
-            .expect("retained population members")
-            .contains(WIDGET)
-    );
+    assert!(model
+        .population_members
+        .get(POPULATION)
+        .expect("retained population members")
+        .contains(WIDGET));
 
     let unlimited = run(&selected, u64::MAX);
     assert!(unlimited.admitted);

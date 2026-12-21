@@ -9,9 +9,9 @@ use super::graph_storage::GraphIndex;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::temporal_clause_names::TemporalClauseName;
 use super::{
-    CheckedNodeId, CheckedNodeKind, CheckedOccurrence, CheckedOccurrenceRole, CheckedTerm,
-    ClaimForm, CorrespondenceForm, RawSemanticNodeV2, ReadContext, RelationForm, StateForm,
-    TemporalForm, identity::is_identifier, structural::typed_admitted_reference,
+    identity::is_identifier, structural::typed_admitted_reference, CheckedNodeId, CheckedNodeKind,
+    CheckedOccurrence, CheckedOccurrenceRole, CheckedTerm, ClaimForm, CorrespondenceForm,
+    RawSemanticNodeV2, ReadContext, RelationForm, StateForm, TemporalForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{

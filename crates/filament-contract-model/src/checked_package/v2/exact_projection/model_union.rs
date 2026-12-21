@@ -25,10 +25,7 @@ use ix_trace_rs::implements;
 type Res<T> = Result<T, ExactTypeProjectionError>;
 
 fn poll(budget: &ProjectionBudget<'_>) -> Res<()> {
-    budget
-        .bounds()
-        .poll()
-        .map_err(ProjectionBudget::stopped)
+    budget.bounds().poll().map_err(ProjectionBudget::stopped)
 }
 
 /// One case's payload, in one of the three closed forms of FR-830.
@@ -199,7 +196,11 @@ fn preflight_value_type(
     }
 }
 
-fn preflight_unit(unit: &UnitId, budget: &mut ProjectionBudget<'_>, _at: &CheckedNodeId) -> Res<()> {
+fn preflight_unit(
+    unit: &UnitId,
+    budget: &mut ProjectionBudget<'_>,
+    _at: &CheckedNodeId,
+) -> Res<()> {
     if let UnitId::Compound(terms) = unit {
         for _ in terms.iter() {
             poll(budget)?;
@@ -495,12 +496,7 @@ impl SelectedExactIdentities {
             .map_err(ProjectionBudget::stopped)?;
         let mut pending = storage::LeasedVec::with_capacity(budget.storage(), 0)
             .map_err(ProjectionBudget::stopped)?;
-        Self::model_union_enter(
-            &start_node.node_id,
-            &mut visited,
-            &mut pending,
-            budget,
-        )?;
+        Self::model_union_enter(&start_node.node_id, &mut visited, &mut pending, budget)?;
         while let Some(id) = pending.pop() {
             let Some(entry) = package.models.selected_declaration_entry(id) else {
                 continue;
@@ -758,7 +754,7 @@ impl SelectedExactIdentities {
     /// A validation refusal and a kernel stop remain distinct outcomes. The
     /// input witness is unchanged on either outcome.
     #[implements("FR-358-AC-17", "FR-358-AC-18")]
-    pub fn with_model_union_rows(
+    pub fn with_model_union_rows_bounded(
         &self,
         package: &CheckedPackageV2,
         tuple_rows: &[SelectedTupleDeclarationRow],
@@ -1074,8 +1070,7 @@ impl SelectedExactIdentities {
                     (&row.type_handle, "/type_handle"),
                     (&row.settled_key, "/settled_key"),
                 ] {
-                    if Self::model_union_collides(index, key, me, None, in_row, budget)?
-                    {
+                    if Self::model_union_collides(index, key, me, None, in_row, budget)? {
                         return Err(fail(
                             budget,
                             ExactTypeProjectionErrorCode::ConflictingIdentityWitness,
@@ -1899,7 +1894,7 @@ mod tests {
             .cancel()
             .cancel(filament_exact::CancelCause::Requested);
         assert!(matches!(
-            witness.with_model_union_rows(
+            witness.with_model_union_rows_bounded(
                 &package,
                 &[],
                 &[],
@@ -1914,7 +1909,7 @@ mod tests {
             ))
         ));
         assert!(matches!(
-            witness.with_model_union_rows(
+            witness.with_model_union_rows_bounded(
                 &package,
                 &[],
                 &[],

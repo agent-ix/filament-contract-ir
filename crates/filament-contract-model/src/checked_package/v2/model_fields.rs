@@ -18,16 +18,16 @@
 //! `DomainModel::ancestors` gives: the component and every type reachable from
 //! it, a member of a cycle being among its own ancestors.
 
-use super::NativeJoinLocus;
 use super::model_members::{
-    Budget, CollectionKind, DeclarationForm, DomainModel, FieldBearingTypeDecl, FieldDecl,
-    MemberType, MemberTypeTraversalCost, ModelOperationClass, NativeTypeRef, Owner,
-    RelationshipDecl, SelectedTypeRef, SelectedVariantCase, SortedMap, SortedSet,
-    UnboundedMemberTypeCost, arc_bytes, arc_str_bytes, check_declaration_node,
-    checked_member_type_bytes, field_decl_bytes, member_name, relationship_decl_bytes, units,
+    arc_bytes, arc_str_bytes, check_declaration_node, checked_member_type_bytes, field_decl_bytes,
+    member_name, relationship_decl_bytes, units, Budget, CollectionKind, DeclarationForm,
+    DomainModel, FieldBearingTypeDecl, FieldDecl, MemberType, MemberTypeTraversalCost,
+    ModelOperationClass, NativeTypeRef, Owner, RelationshipDecl, SelectedTypeRef,
+    SelectedVariantCase, SortedMap, SortedSet, UnboundedMemberTypeCost,
 };
 use super::native_join_storage::{DiagnosticText, Leased, LeasedVec};
 use super::traversal_budget::{self, CheckedTraversalBudget};
+use super::NativeJoinLocus;
 use super::{CheckedNodeId, CheckedPackageV2, CheckedTerm, PackageReadStage, ReadContext};
 use crate::checked_package::common::ValidationFailure;
 use filament_exact::{Needed, PhysicalStop, Stop, StorageBox, StorageLease};

@@ -38,11 +38,11 @@
 //! Implements: FR-038 "Implementation guarantee and component composition bodies".
 
 use super::abstraction::{
-    Defect, Parse, Site, ascending, closed, conflict, defect_failure, entries, failure, identifier,
-    is_object_type, model_refusal, node_key, path, text,
+    ascending, closed, conflict, defect_failure, entries, failure, identifier, is_object_type,
+    model_refusal, node_key, path, text, Defect, Parse, Site,
 };
 use super::dependency_references::SuppliedDependencies;
-use super::frame::{StepGraph, join};
+use super::frame::{join, StepGraph};
 use super::guarantee_terms::{granularity_spelling, kind_spelling};
 use super::model_members::{Budget, MemberKind, ModelOwners, ModelRefusal, Resolved};
 use super::native_join_budget::PackageReadStage;
@@ -1441,7 +1441,7 @@ fn check_composition_members<Body: super::model_members::EmptyAggregateBody>(
 
 #[cfg(test)]
 mod document_storage_tests {
-    use super::super::{CheckedJson, test_support::node_id};
+    use super::super::{test_support::node_id, CheckedJson};
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use filament_exact::{StorageBudget, StorageClass};

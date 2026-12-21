@@ -1,12 +1,12 @@
-use super::super::CheckedSemanticNodeV2;
 use super::super::model_members::tests::{
-    BYTES, ORDERS, RECORDED, differential_document, differential_documents, document, field,
-    multiplicity, object_type, read,
+    differential_document, differential_documents, document, field, multiplicity, object_type,
+    read, BYTES, ORDERS, RECORDED,
 };
 use super::super::model_members::{
-    Budget, DeclarationForm, MemberKind, ModelFailure, ModelOwners, declaration_id, probe,
-    read_semantic_ir, view_of,
+    declaration_id, probe, read_semantic_ir, view_of, Budget, DeclarationForm, MemberKind,
+    ModelFailure, ModelOwners,
 };
+use super::super::CheckedSemanticNodeV2;
 use super::*;
 use crate::checked_package::shared::CheckedPackageLimit;
 use crate::checked_package::v2::{CheckedNodeKind, ScalarTypeForm};
@@ -14,7 +14,7 @@ use filament_exact::{
     Bounds, CancelCause, MemberOwner, PathSegment, PhysicalStop, Stop, StorageBudget, StorageClass,
 };
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 fn context(work_limit: u64) -> ReadContext<'static> {
@@ -225,13 +225,11 @@ fn funded_model_tuple_positions_retain_empty_and_unmapped_slots_and_typed_stops(
         .get_mut(tuple_key.as_str())
         .expect("selected tuple table")
         .clear();
-    assert!(
-        empty
-            .model_tuple_positions_with_budget(&node, &mut TupleReadBudget::default(), LOCUS)
-            .expect("empty retained tuple")
-            .positions()
-            .is_empty()
-    );
+    assert!(empty
+        .model_tuple_positions_with_budget(&node, &mut TupleReadBudget::default(), LOCUS)
+        .expect("empty retained tuple")
+        .positions()
+        .is_empty());
 
     let unknown = MemberType::Uuid
         .node_id("checked")
@@ -2164,7 +2162,7 @@ fn tc_472_declaration_tables_allocate_exactly_what_they_request() {
 #[trace("TC-472", "FR-038-AC-502")]
 #[test]
 fn tc_472_retained_operations_and_relationships_allocate_exactly_what_they_request() {
-    use crate::checked_package::v2::model_members::tests::{GADGET, WIDGET, relationship};
+    use crate::checked_package::v2::model_members::tests::{relationship, GADGET, WIDGET};
     let parameter = |name: &str, type_ref: &str, lower: u64, upper: Option<u64>| {
         json!({"identity": format!("{WIDGET}/act/{name}"), "name": name, "presence":"required",
             "typeRef": type_ref, "multiplicity": multiplicity(lower, upper)})
@@ -2322,12 +2320,10 @@ fn retained_operation_classes_allocate_exactly_what_they_request() {
             assert_eq!(classes.len(), 1);
             assert_eq!(classes[0].object.as_ref(), "Widget");
             assert_eq!(classes[0].operation.as_ref(), "act");
-            assert!(
-                classes[0]
-                    .binder_types
-                    .as_ref()
-                    .is_some_and(|types| types.len() == 2)
-            );
+            assert!(classes[0]
+                .binder_types
+                .as_ref()
+                .is_some_and(|types| types.len() == 2));
             Ok(())
         },
     );
