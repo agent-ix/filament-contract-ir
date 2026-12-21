@@ -153,45 +153,45 @@ pub use binding::{
     BoundClause, BoundPackage, EXECUTABLE_PROJECTION_FORMAT, EXECUTABLE_PROJECTION_SCHEMA,
 };
 pub use canonical::{
-    CANONICAL_PROFILE, CanonicalBody, CanonicalBytes, CanonicalKind, CanonicalOutput,
-    CanonicalProfile,
+    CanonicalBody, CanonicalBytes, CanonicalKind, CanonicalOutput, CanonicalProfile,
+    CANONICAL_PROFILE,
 };
 pub use certificate_identity::{
     CertificateNodeId, CertificateNodeIdError, CertificatePathSegment, MAX_CERTIFICATE_NODE_ORDINAL,
 };
 pub use certificate_member::CertificateMember;
+pub use checked_package::clock_predicate_part_order;
 pub use checked_package::CheckedInduction;
 pub use checked_package::NominalReadBoundedError;
-pub use checked_package::clock_predicate_part_order;
 pub use checked_package::{
-    AdmissionBinding, BorrowedTypeInvariantForm, BoundDirection, BoundedDomainForm,
-    CHECKED_PACKAGE_V2, CONTRACT_PACKAGE_VERSION, CatalogReadError, CheckMode,
+    compare_checked_node_ids, encode_checked_package_v2, initialize_operation_catalog,
+    is_slot_parameter_name, read_checked_node_id_with_budget, read_checked_package,
+    read_checked_package_bounded, with_checked_node_order, AdmissionBinding,
+    BorrowedTypeInvariantForm, BoundDirection, BoundedDomainForm, CatalogReadError, CheckMode,
     CheckedArtifactLocator, CheckedArtifactRef, CheckedAuthoredCompositeDomain,
     CheckedBodyLocation, CheckedBodyLocationCursorError, CheckedBodyLocationCursorErrorCode,
     CheckedBodyLocationOrigin, CheckedBodyLocationRead, CheckedBodyLocationReadError,
     CheckedBodyLocationsWithBudget, CheckedBodySemanticLocation, CheckedBorrowedModelField,
     CheckedBorrowedModelObjectFields, CheckedBorrowedModelRecordField,
     CheckedBorrowedModelRecordFields, CheckedCallable, CheckedCallableBoundedError,
-    CheckedCallableBoundedRead, CheckedCallableIdentity,
-    CheckedCallableReadError, CheckedCallableReadErrorCode,
-    CheckedCallableTableBounded, CheckedCallableTableBoundedError, CheckedCanonicalIntegerBound,
-    CheckedCapability,
-    CheckedCapabilityDisposition, CheckedClauseComparison, CheckedClausePopulation,
-    CheckedClausePopulationBound, CheckedClausePopulationBounds, CheckedClausePopulationDomain,
-    CheckedClausePopulationDomains, CheckedCollectionKind, CheckedComparisonClauseKind,
-    CheckedComparisonError, CheckedComparisonObservation, CheckedComparisonOperand,
-    CheckedComparisonOperandIdentity, CheckedComparisonOperandKind, CheckedComparisonOperator,
-    CheckedComparisonPath, CheckedComparisonRead, CheckedComparisonRefusal,
-    CheckedCompositeChildEdge, CheckedCompositeDomainKey, CheckedCompositeDomainPosition,
-    CheckedCompositeOperand, CheckedCompositeOperandDomain, CheckedCompositeOperandError,
-    CheckedCompositeOperands, CheckedCompositeOperator, CheckedCompositeShapeEntry,
-    CheckedCompoundEqualityUnitTerm, CheckedDeclaration, CheckedDeclaredNodeId,
-    CheckedDelayDistribution, CheckedDelayFamily, CheckedDelayQuantity,
-    CheckedDependencyClockSelection, CheckedDependencySelection, CheckedDiagnosticCause,
-    CheckedDiagnosticCode, CheckedDiagnosticStage, CheckedDiagnosticV2, CheckedDiagnosticsV2,
-    CheckedDimensionOperand, CheckedDispatchBoundedReadError, CheckedDispatchCandidate,
-    CheckedDispatchCandidateTable, CheckedDispatchReadError, CheckedDispatchView,
-    CheckedEffectiveId, CheckedEqualityDecision, CheckedEqualityEnumMember,
+    CheckedCallableBoundedRead, CheckedCallableIdentity, CheckedCallableReadError,
+    CheckedCallableReadErrorCode, CheckedCallableTableBounded, CheckedCallableTableBoundedError,
+    CheckedCanonicalIntegerBound, CheckedCapability, CheckedCapabilityDisposition,
+    CheckedClauseComparison, CheckedClausePopulation, CheckedClausePopulationBound,
+    CheckedClausePopulationBounds, CheckedClausePopulationDomain, CheckedClausePopulationDomains,
+    CheckedCollectionKind, CheckedComparisonClauseKind, CheckedComparisonError,
+    CheckedComparisonObservation, CheckedComparisonOperand, CheckedComparisonOperandIdentity,
+    CheckedComparisonOperandKind, CheckedComparisonOperator, CheckedComparisonPath,
+    CheckedComparisonRead, CheckedComparisonRefusal, CheckedCompositeChildEdge,
+    CheckedCompositeDomainKey, CheckedCompositeDomainPosition, CheckedCompositeOperand,
+    CheckedCompositeOperandDomain, CheckedCompositeOperandError, CheckedCompositeOperands,
+    CheckedCompositeOperator, CheckedCompositeShapeEntry, CheckedCompoundEqualityUnitTerm,
+    CheckedDeclaration, CheckedDeclaredNodeId, CheckedDelayDistribution, CheckedDelayFamily,
+    CheckedDelayQuantity, CheckedDependencyClockSelection, CheckedDependencySelection,
+    CheckedDiagnosticCause, CheckedDiagnosticCode, CheckedDiagnosticStage, CheckedDiagnosticV2,
+    CheckedDiagnosticsV2, CheckedDimensionOperand, CheckedDispatchBoundedReadError,
+    CheckedDispatchCandidate, CheckedDispatchCandidateTable, CheckedDispatchReadError,
+    CheckedDispatchView, CheckedEffectiveId, CheckedEqualityDecision, CheckedEqualityEnumMember,
     CheckedEqualityOperandDecision, CheckedEqualityOperator, CheckedEqualitySchedule,
     CheckedEqualityTermPathStep, CheckedExtensionClauseSchema, CheckedExtensionDefinition,
     CheckedExtensionGrammarSchema, CheckedExtensionNodeSchema, CheckedExtensionProduction,
@@ -199,12 +199,11 @@ pub use checked_package::{
     CheckedKeyOrdinal, CheckedMemberType, CheckedMemberTypeReader, CheckedMemberTypeView,
     CheckedModelField, CheckedModelFieldReadError, CheckedModelFieldReadErrorCode,
     CheckedModelFieldsError, CheckedModelObjectFields, CheckedModelOperation,
-    CheckedModelOperationsBounded, CheckedModelPopulation,
-    CheckedModelPopulationCatalogBounded, CheckedModelPopulationCatalogBoundedError,
-    CheckedModelPopulationCatalogLocus, CheckedModelPopulationMember,
-    CheckedModelPopulationMemberUnresolved, CheckedModelRecordField, CheckedModelRecordFields,
-    CheckedModelRecordFieldsError, CheckedModelTimeBoundedError, CheckedModelTimeBoundedRead,
-    CheckedModelTimeReadError, CheckedModelTimeReadErrorCode,
+    CheckedModelOperationsBounded, CheckedModelPopulation, CheckedModelPopulationCatalogBounded,
+    CheckedModelPopulationCatalogBoundedError, CheckedModelPopulationCatalogLocus,
+    CheckedModelPopulationMember, CheckedModelPopulationMemberUnresolved, CheckedModelRecordField,
+    CheckedModelRecordFields, CheckedModelRecordFieldsError, CheckedModelTimeBoundedError,
+    CheckedModelTimeBoundedRead, CheckedModelTimeReadError, CheckedModelTimeReadErrorCode,
     CheckedModelTuplePosition, CheckedModelTuplePositions, CheckedModelTupleReadError,
     CheckedModelTupleReadErrorCode, CheckedMonitorBufferRef, CheckedMonitorClock,
     CheckedMonitorClockBoundedReadError, CheckedMonitorClockRead, CheckedMonitorClockReadError,
@@ -244,8 +243,8 @@ pub use checked_package::{
     CheckedSemanticNodeView, CheckedSourceMapEntry, CheckedSourceOperation,
     CheckedSourceOperationBoundedReadError, CheckedSourceOperationCallableBounded,
     CheckedSourceOperationCallableBoundedError, CheckedSourceOperationReadError,
-    CheckedSourceOperationReadErrorCode, CheckedSourceOperationsBounded,
-    CheckedSourceRef, CheckedSourceRegion, CheckedStepExecution, CheckedStepRelationBody,
+    CheckedSourceOperationReadErrorCode, CheckedSourceOperationsBounded, CheckedSourceRef,
+    CheckedSourceRegion, CheckedStepExecution, CheckedStepRelationBody,
     CheckedStepRelationCapability, CheckedStepRelationObligationIdentity, CheckedSupportValue,
     CheckedTaskArrival, CheckedTaskCriticality, CheckedTemporalIntervalSource, CheckedTermDataV2,
     CheckedTraversalBudget, CheckedTypeArgumentRefusalDetail, CheckedUnitConversionEdge,
@@ -306,36 +305,35 @@ pub use checked_package::{
     SelectedTypeRecord, SelectedTypeTuple, SelectedTypeUnit, SelectedUnionClockPayloadRow,
     SelectedUnionMemberRow, StateForm, StepIdentityField, StepIdentityKind, StepReadSet,
     TemporalBinding, TemporalClauseName, TemporalForm, TerminalDeclaration, TerminalRow,
-    TimedModelForm, TypeInvariantFormRow, ValueForm, compare_checked_node_ids,
-    encode_checked_package_v2, initialize_operation_catalog, is_slot_parameter_name,
-    read_checked_node_id_with_budget, read_checked_package, read_checked_package_bounded,
-    with_checked_node_order,
+    TimedModelForm, TypeInvariantFormRow, ValueForm, CHECKED_PACKAGE_V2, CONTRACT_PACKAGE_VERSION,
 };
 pub use checked_package::{
-    DefinitionCatalog, read_checked_package_structural, read_checked_package_with_catalog_bounded,
+    read_checked_package_structural, read_checked_package_with_catalog_bounded, DefinitionCatalog,
 };
 pub use checked_package::{NodeHandle, NodeIdMap};
 
 pub use checked_package::{
-    CapabilityKind, DomainKey, DomainKind, OperationContractRecord, OperationPopulation,
-    PathConditionFrame, PathConditionFrameId, PathConditionIter, PathConditionView,
-    RequirementExtent, RequirementGuard, RequirementItemRow, RequirementRecord,
-    ValueValidityRecord, encode_checked_package_v2_with_path_condition_frames,
+    encode_checked_package_v2_with_path_condition_frames,
     encode_checked_package_v2_with_protocol_requirement_occurrences,
     encode_checked_package_v2_with_requirement_items,
-    encode_checked_package_v2_with_type_invariant_forms,
+    encode_checked_package_v2_with_type_invariant_forms, CapabilityKind, DomainKey, DomainKind,
+    OperationContractRecord, OperationPopulation, PathConditionFrame, PathConditionFrameId,
+    PathConditionIter, PathConditionView, RequirementExtent, RequirementGuard, RequirementItemRow,
+    RequirementRecord, ValueValidityRecord,
 };
 
 pub use checked_package::CheckedFieldReadForm;
 pub use checked_package::CheckedImportedOperationClause;
 pub use checked_package::{
-    AdmittedEqualityBoundedReadError, AdmittedEqualityReadError, AdmittedEqualityReadErrorCode,
-    EqualityDimensionRole, EqualityFactWitness, EqualityOperandTypeRole, EqualityUnitRole,
-    EqualityWitnessKind, LeasedEqualityDecision, SelectedEqualityApplicationRow,
-    SelectedEqualityFactRow,
+    encode_checked_package_v2_with_protocol_correlation_occurrences,
+    CheckedProtocolRequirementOccurrence, ProtocolCorrelationGroup, ProtocolCorrelationProvenance,
+    ProtocolCorrelationReadError, ProtocolCorrelationRow, ProtocolCorrelationTable,
+    ProtocolRequirementOccurrenceRow, UnavailableCorrelationProvenance,
+    UnavailableProtocolRequirementProvenance,
 };
+pub use checked_package::{resolve_held_id, HeldIdRefusal, HeldIn};
 pub use checked_package::{
-    ApplicationOperator, CheckedAbstractionField, CheckedAbstractionFrame,
+    term_ordinals, ApplicationOperator, CheckedAbstractionField, CheckedAbstractionFrame,
     CheckedAbstractionIdentity, CheckedAbstractionObject, CheckedAbstractionParameter,
     CheckedAbstractionPopulation, CheckedAbstractionRelationship, CheckedApplicationOperation,
     CheckedApplicationOperationForm, CheckedBindingName, CheckedBindingNameKind,
@@ -352,7 +350,13 @@ pub use checked_package::{
     RefinementHistory, RefinementHistoryUpdate, RefinementKey, RefinementMemoryClass,
     RefinementMemoryModel, RefinementObject, RefinementOpen, RefinementPackageNodeKey,
     RefinementPopulation, RefinementStep, RefinementStepArgument, RefinementStepTarget,
-    RefinementTsoModel, StateClauseKind, term_ordinals,
+    RefinementTsoModel, StateClauseKind,
+};
+pub use checked_package::{
+    AdmittedEqualityBoundedReadError, AdmittedEqualityReadError, AdmittedEqualityReadErrorCode,
+    EqualityDimensionRole, EqualityFactWitness, EqualityOperandTypeRole, EqualityUnitRole,
+    EqualityWitnessKind, LeasedEqualityDecision, SelectedEqualityApplicationRow,
+    SelectedEqualityFactRow,
 };
 #[cfg(feature = "test-support")]
 pub use checked_package::{
@@ -367,33 +371,26 @@ pub use checked_package::{CheckedExecutionPointError, CheckedExecutionPointRefus
 pub use checked_package::{
     CheckedModelVariantBody, CheckedModelVariantCase, CheckedVariantPayloadType,
 };
-pub use checked_package::{
-    CheckedProtocolRequirementOccurrence, ProtocolCorrelationGroup, ProtocolCorrelationProvenance,
-    ProtocolCorrelationReadError, ProtocolCorrelationRow, ProtocolCorrelationTable,
-    ProtocolRequirementOccurrenceRow, UnavailableCorrelationProvenance,
-    UnavailableProtocolRequirementProvenance,
-    encode_checked_package_v2_with_protocol_correlation_occurrences,
-};
-pub use checked_package::{HeldIdRefusal, HeldIn, resolve_held_id};
 pub use code::{Std001Code, Std001CodeError};
 pub use conformance::{
-    CONFORMANCE_BOUNDARIES, CONFORMANCE_PROTOCOL, CONFORMANCE_SCHEMA_ID, ConformanceOperation,
-    FixtureResult, FixtureStatus, MAX_CONFORMANCE_FILE_BYTES, MAX_CONFORMANCE_FIXTURES,
-    MAX_CONFORMANCE_TOTAL_BYTES, PACKAGE_SCHEMA_ID, PUBLIC_CONSTRUCT_TAGS, RunnerError,
-    RunnerErrorCode, ToolIdentity, ValidationOptions, expected_inventory, run_corpus,
+    expected_inventory, run_corpus, ConformanceOperation, FixtureResult, FixtureStatus,
+    RunnerError, RunnerErrorCode, ToolIdentity, ValidationOptions, CONFORMANCE_BOUNDARIES,
+    CONFORMANCE_PROTOCOL, CONFORMANCE_SCHEMA_ID, MAX_CONFORMANCE_FILE_BYTES,
+    MAX_CONFORMANCE_FIXTURES, MAX_CONFORMANCE_TOTAL_BYTES, PACKAGE_SCHEMA_ID,
+    PUBLIC_CONSTRUCT_TAGS,
 };
 pub use coverage::{
-    ArtifactCoverageRow, ArtifactId, ArtifactTrace, CoverageClass, CoverageReport, CoverageResult,
-    OrphanReason, RequirementCoverageRow, TraceDepth, classify_coverage,
+    classify_coverage, ArtifactCoverageRow, ArtifactId, ArtifactTrace, CoverageClass,
+    CoverageReport, CoverageResult, OrphanReason, RequirementCoverageRow, TraceDepth,
 };
 pub use expression::{
     BooleanOperator, CollectionType, ComparisonOperator, DeclarationEnvironment,
     DischargedObligation, EnumDeclaration, EnumVariantDeclaration, Expression, ExpressionKind,
-    FunctionParameter, IntegerDomain, IntegerType, MAX_EXPRESSION_DEPTH, MAX_EXPRESSION_NODES,
-    MAX_TEXT_LENGTH, NumericOperator, OverflowPolicy, PureFunctionDeclaration, QuantifierDomain,
-    QuantifierKind, RationalType, RecordDeclaration, RecordFieldDeclaration, RecordLiteralField,
-    SymbolName, TypeDeclaration, TypedExpression, TypedNode, ValueDeclaration,
-    ValueDeclarationKind, ValueType,
+    FunctionParameter, IntegerDomain, IntegerType, NumericOperator, OverflowPolicy,
+    PureFunctionDeclaration, QuantifierDomain, QuantifierKind, RationalType, RecordDeclaration,
+    RecordFieldDeclaration, RecordLiteralField, SymbolName, TypeDeclaration, TypedExpression,
+    TypedNode, ValueDeclaration, ValueDeclarationKind, ValueType, MAX_EXPRESSION_DEPTH,
+    MAX_EXPRESSION_NODES, MAX_TEXT_LENGTH,
 };
 pub use identity::{
     AnchorName, Clause, ClauseId, ClauseKind, ClauseRef, ContractPackage,
@@ -407,18 +404,18 @@ pub use limits::{
     MAX_SEMANTIC_COLLECTION_ITEMS, MAX_SEMANTIC_DEPTH, MAX_SEMANTIC_NODES, MAX_WIRE_JSON_DEPTH,
 };
 pub use output_mapping::{
+    assemble_output_package, map_admitted_request, map_admitted_request_controlled,
     AdmittedMappingObligation, AdmittedMappingRequest, CompletedMappings, GeneratedOutputPackage,
     MappingCancellation, MappingCancellationToken, MappingCandidate, MappingCause,
     MappingCondition, MappingDependencyKind, MappingDependencyRef, MappingDisposition,
     MappingExecutionControl, MappingLimits, MappingRecordSource, MappingRequestError,
     MappingRequestErrorCode, MappingSourcePackageRef, MappingWorkBudget, ModelSourceSelection,
-    NativeSourceSelection, OUTPUT_MAPPING_REVISION, ObservationAdequacyRef,
-    ObservationAdequacyState, OutputByteRegion, OutputCapability, OutputGeneratorIdentity,
-    OutputMapper, OutputMappingProfile, OutputMappingRecord, OutputTargetFamily,
-    ProtocolAdequacyRef, ProtocolAdequacyState, RequestedMappingObligation,
-    SemanticSourceSelection, SourceFactState, StructuralObservationOutcome,
-    StructuralObservationRef, StructuralObserverIdentity, assemble_output_package,
-    map_admitted_request, map_admitted_request_controlled,
+    NativeSourceSelection, ObservationAdequacyRef, ObservationAdequacyState, OutputByteRegion,
+    OutputCapability, OutputGeneratorIdentity, OutputMapper, OutputMappingProfile,
+    OutputMappingRecord, OutputTargetFamily, ProtocolAdequacyRef, ProtocolAdequacyState,
+    RequestedMappingObligation, SemanticSourceSelection, SourceFactState,
+    StructuralObservationOutcome, StructuralObservationRef, StructuralObserverIdentity,
+    OUTPUT_MAPPING_REVISION,
 };
 
 #[cfg(feature = "fault-injection")]

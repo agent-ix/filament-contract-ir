@@ -37,13 +37,13 @@ use super::stage_storage::ScratchVec;
 // These validators consume the strict decoder's authenticated typed table.
 use super::structural::typed_admitted_reference as typed_reference;
 use super::{
-    ApplicationOperator, BoundedDomainForm, CheckedDiagnosticV2, CheckedNodeKind,
+    member_pointer, ApplicationOperator, BoundedDomainForm, CheckedDiagnosticV2, CheckedNodeKind,
     CheckedPackageLockV2, CheckedSelectionRole, CheckedTerm, ClockConfiguration,
     FairnessGranularity, FairnessKind, HybridForm, IntervalEnd, IntervalFit, LawRole, LiteralKind,
     ModelForm, OperationMemberKind, RawSemanticNodeV2 as CheckedSemanticNodeV2, ReadContext,
-    TemporalBinding, TemporalForm, TemporalProfile, TermNode, TermView, ValueForm, member_pointer,
+    TemporalBinding, TemporalForm, TemporalProfile, TermNode, TermView, ValueForm,
 };
-use crate::checked_package::common::{ValidationFailure, node_pointer};
+use crate::checked_package::common::{node_pointer, ValidationFailure};
 use crate::checked_package::shared::{
     CheckedArtifactRef, CheckedNodeId, CheckedNodePathSegment, CheckedPackageRefusalCause,
     CheckedPackageRefusalCode, JsonPointer,
@@ -1087,18 +1087,14 @@ fn read_interval_member_node(
         } else {
             Some(need!(rational(upper, cx)?))
         },
-        lower_end: need!(
-            interval
-                .get("lower_end")
-                .and_then(TermNode::as_str)
-                .and_then(IntervalEnd::from_wire)
-        ),
-        upper_end: need!(
-            interval
-                .get("upper_end")
-                .and_then(TermNode::as_str)
-                .and_then(IntervalEnd::from_wire)
-        ),
+        lower_end: need!(interval
+            .get("lower_end")
+            .and_then(TermNode::as_str)
+            .and_then(IntervalEnd::from_wire)),
+        upper_end: need!(interval
+            .get("upper_end")
+            .and_then(TermNode::as_str)
+            .and_then(IntervalEnd::from_wire)),
     }))
 }
 
@@ -3477,7 +3473,7 @@ mod tests {
     #[trace("TC-472", "FR-038-AC-516", "FR-038-AC-5")]
     #[test]
     fn invalid_reference_id_refuses_in_the_graph_term_pass_before_temporal_views() {
-        use crate::checked_package::common::{Step, TermGrammar, Trail, validate_term};
+        use crate::checked_package::common::{validate_term, Step, TermGrammar, Trail};
         let body = CheckedJson::from_value(&json!({"term":"reference","target":{
             "package":"", "path":[], "ordinal":0
         }}))

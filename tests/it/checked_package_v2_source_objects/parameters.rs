@@ -76,8 +76,7 @@ fn arm() -> SelectedSourceObjectOperation {
 #[test]
 fn an_operation_entry_exposes_its_clock_and_data_parameters() {
     let package = unit();
-    let joined = bounded_source_rows(&package, rows(arm()))
-    .expect("joins");
+    let joined = bounded_source_rows(&package, rows(arm())).expect("joins");
     let entry = &joined
         .read(&package, &id("qualified:O"))
         .expect("row")
@@ -196,12 +195,10 @@ fn clock_entries_of_the_members_are_checked_apart_from_the_bindings() {
         set[at].members.push(entry);
         set
     };
-    bounded_source_rows(&package, with(clock("d")))
-    .expect("a clock member");
+    bounded_source_rows(&package, with(clock("d"))).expect("a clock member");
     let mut wrapped = clock("d");
     wrapped.member_type = Some("Map<Text, ix://filament/native/Clock>".into());
-    bounded_source_rows(&package, with(wrapped))
-    .expect("a wrapped clock");
+    bounded_source_rows(&package, with(wrapped)).expect("a wrapped clock");
     let mut integer = clock("d");
     integer.member_type = Some("ix://filament/native/Integer".into());
     for (case, entry) in [

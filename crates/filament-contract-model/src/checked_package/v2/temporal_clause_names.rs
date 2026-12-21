@@ -8,8 +8,8 @@ use super::graph_storage::GraphIndex;
 use super::stage_storage::ScratchVec;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
-    CheckedNodeId, CheckedNodeKind, CheckedOccurrenceRole, RawSemanticNodeV2, ReadContext,
-    TemporalForm, identity::is_identifier,
+    identity::is_identifier, CheckedNodeId, CheckedNodeKind, CheckedOccurrenceRole,
+    RawSemanticNodeV2, ReadContext, TemporalForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{

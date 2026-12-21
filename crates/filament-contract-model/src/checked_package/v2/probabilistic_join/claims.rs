@@ -19,7 +19,7 @@ use super::super::{
     ValueForm,
 };
 use super::{
-    FORM, Join, binding_at, binding_name, bound, invalid, members, node_at, target, text, visit,
+    binding_at, binding_name, bound, invalid, members, node_at, target, text, visit, Join, FORM,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{

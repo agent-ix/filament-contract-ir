@@ -932,20 +932,20 @@ fn unit_read_borrows_root_target_exact_scale_offset_and_stage_identity() {
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let view = package
-        .read_unit_definition(&requested, &rows, &bounds, &storage)
+        .read_unit_definition_bounded(&requested, &rows, &bounds, &storage)
         .unwrap();
     let live = storage.live();
     assert!(live > 0, "the retained view holds live storage");
     assert_eq!(
         package
-            .read_unit_definition(&requested, &rows, &bounds, &storage)
+            .read_unit_definition_bounded(&requested, &rows, &bounds, &storage)
             .unwrap(),
         view
     );
     let short_storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, live - 1);
     assert!(matches!(
-        package.read_unit_definition(&requested, &rows, &bounds, &short_storage),
+        package.read_unit_definition_bounded(&requested, &rows, &bounds, &short_storage),
         Err(filament_contract_model::NominalReadBoundedError::Stopped(
             filament_exact::Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. })
         ))
@@ -972,7 +972,7 @@ fn unit_read_borrows_root_target_exact_scale_offset_and_stage_identity() {
     assert_eq!(
         package
             .clone()
-            .read_unit_definition(&requested, &rows, &bounds, &storage)
+            .read_unit_definition_bounded(&requested, &rows, &bounds, &storage)
             .unwrap(),
         view
     );
@@ -995,12 +995,12 @@ fn unit_read_refuses_missing_foreign_and_competing_selected_rows() {
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     assert!(matches!(
-        package.read_unit_definition(&requested, &[], &bounds, &storage),
+        package.read_unit_definition_bounded(&requested, &[], &bounds, &storage),
         Err(filament_contract_model::NominalReadBoundedError::Refused(error))
             if error.code == NominalReadCode::MissingWitness
     ));
     assert!(matches!(
-        package.read_unit_definition(
+        package.read_unit_definition_bounded(
             &requested[1..],
             std::slice::from_ref(&converted_row),
             &bounds,
@@ -1018,7 +1018,7 @@ fn unit_read_refuses_missing_foreign_and_competing_selected_rows() {
         ..root_row.clone()
     };
     assert!(matches!(
-        package.read_unit_definition(
+        package.read_unit_definition_bounded(
             &requested,
             &[wrong, converted_row.clone()],
             &bounds,
@@ -1028,7 +1028,7 @@ fn unit_read_refuses_missing_foreign_and_competing_selected_rows() {
             if error.code == NominalReadCode::ForeignWitness
     ));
     assert!(matches!(
-        package.read_unit_definition(
+        package.read_unit_definition_bounded(
             &requested,
             &[root_row.clone(), root_row.clone()],
             &bounds,
@@ -1042,7 +1042,7 @@ fn unit_read_refuses_missing_foreign_and_competing_selected_rows() {
         ..converted_row
     };
     assert!(matches!(
-        package.read_unit_definition(
+        package.read_unit_definition_bounded(
             &requested,
             &[root_row, competing],
             &bounds,
@@ -1201,7 +1201,7 @@ fn names_do_not_substitute_for_selected_node_or_member_identity() {
         ..row(root, NominalIdentity::Unit(&unit))
     };
     assert!(matches!(
-        package.read_unit_definition(
+        package.read_unit_definition_bounded(
             std::slice::from_ref(&missing),
             &[wrong],
             &bounds,
@@ -1231,7 +1231,7 @@ fn malformed_rows_cannot_walk_empty_segments_or_copy_a_locus_after_exhaustion() 
     let bounds = filament_exact::Bounds::new(limits, filament_exact::Cancel::new());
     let storage = filament_contract_model::exact_fixture::storage();
     assert!(matches!(
-        package.read_unit_definition(&requested, &rows, &bounds, &storage),
+        package.read_unit_definition_bounded(&requested, &rows, &bounds, &storage),
         Err(filament_contract_model::NominalReadBoundedError::Stopped(
             filament_exact::Stop::ValueLimit {
                 limit: filament_exact::LimitKind::TextInputBytes,
@@ -1256,7 +1256,7 @@ fn derived_dimension_dependencies_are_returned_as_borrowed_canonical_terms() {
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let view = package
-        .read_unit_definition(&requested, &rows, &bounds, &storage)
+        .read_unit_definition_bounded(&requested, &rows, &bounds, &storage)
         .unwrap();
     assert_eq!(view.dimensions.len(), 2);
     assert!(std::ptr::eq(view.dimensions[0].node, area));

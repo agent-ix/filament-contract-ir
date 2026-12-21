@@ -6,7 +6,7 @@ use super::graph_storage::GraphIndex;
 use super::model_members::{Budget, ModelOwners};
 use super::stage_storage::ScratchVec;
 use super::stage_storage::{
-    Path, Position, Refusal, node_id_clone_bytes, node_path, refuse_at, refuse_unlocated,
+    node_id_clone_bytes, node_path, refuse_at, refuse_unlocated, Path, Position, Refusal,
 };
 use super::{
     ApplicationOperator, BoundedDomainForm, CheckedFairnessTarget, CheckedNodeKind,
@@ -4951,12 +4951,9 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                                             valid = false;
                                             break;
                                         };
-                                        let [
-                                            CheckedTerm::Aggregate {
-                                                members: binders, ..
-                                            },
-                                            body,
-                                        ] = members.as_slice()
+                                        let [CheckedTerm::Aggregate {
+                                            members: binders, ..
+                                        }, body] = members.as_slice()
                                         else {
                                             valid = false;
                                             break;
@@ -7666,29 +7663,25 @@ mod tests {
                 filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, needed);
             let mut repeated = ReadContext::bounded(&bounds, &repeated_storage);
             repeated.at_node(position, "protocol");
-            assert!(
-                repeated
-                    .with_validation_scratch(|cx| {
-                        if slot_checks {
-                            check_clause_slots(&check, arguments, &validated, cx)
-                        } else {
-                            check_clause(&check, arguments, &validated, cx)
-                        }
-                    })
-                    .is_ok()
-            );
+            assert!(repeated
+                .with_validation_scratch(|cx| {
+                    if slot_checks {
+                        check_clause_slots(&check, arguments, &validated, cx)
+                    } else {
+                        check_clause(&check, arguments, &validated, cx)
+                    }
+                })
+                .is_ok());
             assert_eq!(repeated_storage.live(), 0);
-            assert!(
-                repeated
-                    .with_validation_scratch(|cx| {
-                        if slot_checks {
-                            check_clause_slots(&check, arguments, &validated, cx)
-                        } else {
-                            check_clause(&check, arguments, &validated, cx)
-                        }
-                    })
-                    .is_ok()
-            );
+            assert!(repeated
+                .with_validation_scratch(|cx| {
+                    if slot_checks {
+                        check_clause_slots(&check, arguments, &validated, cx)
+                    } else {
+                        check_clause(&check, arguments, &validated, cx)
+                    }
+                })
+                .is_ok());
             assert_eq!(
                 repeated_storage.live(),
                 0,

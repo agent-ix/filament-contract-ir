@@ -4,7 +4,7 @@
 //! FR-053 public projection for source-backed selected model populations.
 
 pub use crate::checked_package::{
-    CheckedAdmittedUnboundedPopulation, CheckedPopulationMaximum, CheckedSelectedPopulation,
-    CheckedSelectedPopulationOutcome, CheckedSelectedPopulationSelector,
-    CheckedSelectedPopulationSource, select_population,
+    select_population, CheckedAdmittedUnboundedPopulation, CheckedPopulationMaximum,
+    CheckedSelectedPopulation, CheckedSelectedPopulationOutcome, CheckedSelectedPopulationSelector,
+    CheckedSelectedPopulationSource,
 };

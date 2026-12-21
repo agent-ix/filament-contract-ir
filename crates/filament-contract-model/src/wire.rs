@@ -1,9 +1,12 @@
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use crate::decimal::IntegerString;
 use crate::expression::{INTEGER_BOUNDS_PATH, RATIONAL_BOUNDS_PATH};
 use crate::{
+    conformance::{canonical_value, diagnostics_value},
+    identity::{WireExecutionPoint, WireRequirementRef, WireSourceSpan},
+    limits::{MAX_SEMANTIC_COLLECTION_ITEMS, MAX_SEMANTIC_DEPTH, MAX_SEMANTIC_NODES},
     BooleanOperator, CanonicalProfile, CollectionType, ComparisonOperator, DeclarationEnvironment,
     Diagnostic, DiagnosticCode, EnumDeclaration, EnumVariantDeclaration, ExecutionPoint,
     Expression, ExpressionKind, FunctionParameter, IntegerDomain, IntegerType, NumericOperator,
@@ -11,9 +14,6 @@ use crate::{
     RecordDeclaration, RecordFieldDeclaration, RecordLiteralField, RequirementRef,
     StateObservation, SymbolName, TypeDeclaration, ValueDeclaration, ValueDeclarationKind,
     ValueType,
-    conformance::{canonical_value, diagnostics_value},
-    identity::{WireExecutionPoint, WireRequirementRef, WireSourceSpan},
-    limits::{MAX_SEMANTIC_COLLECTION_ITEMS, MAX_SEMANTIC_DEPTH, MAX_SEMANTIC_NODES},
 };
 
 #[derive(Deserialize)]
@@ -1000,8 +1000,8 @@ mod tests {
     /// 2^53 itself is admitted.
     #[trace("TC-015", "FR-011-AC-3", "FR-012-AC-6")]
     #[test]
-    fn tc_015_the_expression_operation_refuses_a_revision_or_offset_above_two_to_the_53_with_its_registered_code()
-     {
+    fn tc_015_the_expression_operation_refuses_a_revision_or_offset_above_two_to_the_53_with_its_registered_code(
+    ) {
         let base = request(integer_literal("0"), integer_type());
         let refused =
             |pointer: &str, member: Value| operation_refusal(with_member(&base, pointer, member));
@@ -1179,8 +1179,8 @@ mod tests {
     /// comparisons; 2^53 is admitted.
     #[trace("TC-015", "FR-011-AC-3", "FR-012-AC-6")]
     #[test]
-    fn tc_015_a_binding_expression_refuses_a_revision_or_offset_above_two_to_the_53_with_its_registered_code()
-     {
+    fn tc_015_a_binding_expression_refuses_a_revision_or_offset_above_two_to_the_53_with_its_registered_code(
+    ) {
         let owner = RequirementRef::parse("agent-ix/pkg", "REQ_a", 1).unwrap();
         let anchor = ExecutionPoint::Pre {
             operation: crate::AnchorName::new("check").unwrap().into(),

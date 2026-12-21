@@ -9,20 +9,20 @@
 //!
 //! Implements: FR-038 "Budget-charged strict read", stage `WireDecode`.
 
-use super::PackageReadStage;
-use super::checked_json::{CHECKED_JSON_TOKEN, CheckedJson, ROOT_BODY_TOKEN};
+use super::checked_json::{CheckedJson, CHECKED_JSON_TOKEN, ROOT_BODY_TOKEN};
 use super::native_join_budget::{NativeJoinLocus, NativeJoinLocusSource};
 use super::read_charge::ReadStorage;
+use super::PackageReadStage;
 use crate::checked_package::shared::CheckedNodeId;
 use crate::checked_package::shared::CheckedOperandEntry;
 use crate::checked_package::shared::JsonPointer;
 use filament_canonical::{Document, Items, Members, Node, NodeRef};
 use ix_trace_rs::implements;
-use serde::Deserialize;
 use serde::de::{
     self, DeserializeSeed, EnumAccess, IntoDeserializer, MapAccess, SeqAccess, VariantAccess,
     Visitor,
 };
+use serde::Deserialize;
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
@@ -1331,8 +1331,8 @@ impl<'de, 'ctx> VariantAccess<'de> for ValueDe<'_, 'de, 'ctx> {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::super::ValidationFailure;
     use super::super::intake::decode_borrowed_wire;
+    use super::super::ValidationFailure;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::shared::{CheckedArtifactRef, CheckedSelection};
     use ix_trace_rs::trace;
@@ -1749,21 +1749,17 @@ mod nested_box_storage_tests {
         drop(budget);
         let (result, budget) = run(&healthy, needed - 1);
         assert!(result.is_err());
-        assert!(
-            budget
-                .read_stop()
-                .is_some_and(|stop| is_workspace_stop(&stop))
-        );
+        assert!(budget
+            .read_stop()
+            .is_some_and(|stop| is_workspace_stop(&stop)));
         let storage = budget.storage().clone();
         drop(budget);
         assert_eq!(storage.live(), 0);
         let (result, budget) = run(&healthy, 0);
         assert!(result.is_err());
-        assert!(
-            budget
-                .read_stop()
-                .is_some_and(|stop| is_workspace_stop(&stop))
-        );
+        assert!(budget
+            .read_stop()
+            .is_some_and(|stop| is_workspace_stop(&stop)));
         assert_eq!(budget.storage().live(), 0);
         // A malformed child fails before any box is reserved.
         let (result, budget) = run(&malformed, u64::MAX);
@@ -1789,11 +1785,11 @@ mod nested_box_storage_tests {
     #[test]
     fn a_frame_grants_node_id_shares_the_table_and_row_blocks() {
         use super::DecodeContext;
-        use crate::checked_package::PackageReadStage;
         use crate::checked_package::shared::{
             CheckedDependencyOperand, CheckedNodePathSegment, CheckedOperandEntry,
         };
         use crate::checked_package::v2::CheckedFrameModification;
+        use crate::checked_package::PackageReadStage;
         use serde::Deserialize;
 
         let bytes = br#"{"declaration":{"ordinal":0,"package":"own","path":["a",{"operand":0}]},"kind":"relationship"}"#;
@@ -1839,10 +1835,10 @@ mod nested_box_storage_tests {
     #[test]
     fn a_resolved_slot_hands_over_the_rows_package_block() {
         use super::DecodeContext;
-        use crate::checked_package::PackageReadStage;
         use crate::checked_package::shared::{
             CheckedDependencyOperand, CheckedNodePathSegment, CheckedOperandEntry,
         };
+        use crate::checked_package::PackageReadStage;
         use serde::Deserialize;
 
         #[derive(Debug, Deserialize)]
@@ -1881,14 +1877,14 @@ mod nested_box_storage_tests {
     #[trace("TC-472", "FR-038-AC-651")]
     #[test]
     fn a_refinement_bodys_node_ids_share_the_rows_package_block() {
-        use crate::checked_package::PackageReadStage;
         use crate::checked_package::shared::{
             CheckedDependencyOperand, CheckedNodeId, CheckedNodePathSegment, CheckedOperandEntry,
         };
-        use crate::checked_package::v2::CheckedTerm;
         use crate::checked_package::v2::checked_json::CheckedJson;
         use crate::checked_package::v2::refinement::{RefinementConcreteClass, RefinementKey};
         use crate::checked_package::v2::term_view::TermNode;
+        use crate::checked_package::v2::CheckedTerm;
+        use crate::checked_package::PackageReadStage;
         use serde_json::json;
 
         let id = json!({"ordinal": 0, "package": "own", "path": [{"operand": 0}]});

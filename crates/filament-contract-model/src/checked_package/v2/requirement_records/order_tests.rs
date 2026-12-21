@@ -4,8 +4,8 @@
 //! Work and order of the requirement-record structural-key orderings.
 
 use super::{
-    GraphIndex, ReadContext, RowKey, key_order, named_record_order, row_key_order,
-    sort_by_structural_key,
+    key_order, named_record_order, row_key_order, sort_by_structural_key, GraphIndex, ReadContext,
+    RowKey,
 };
 use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment as Segment};
 use ix_trace_rs::trace;

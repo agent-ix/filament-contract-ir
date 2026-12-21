@@ -14,17 +14,17 @@
 use filament_exact::{Integer, Rational, SemanticStop, Stop, StorageLease};
 use ix_trace_rs::implements;
 
-use super::SelectedSourceEnumRow;
 use super::model_members::{DecimalBounds, IntegerBounds, RationalBounds};
 use super::native_join_storage::LeasedVec;
 use super::probabilistic_join::{
-    Bounded, ExactParse, NotMember, bound, bounded_not_member, members, target, text,
+    bound, bounded_not_member, members, target, text, Bounded, ExactParse, NotMember,
 };
 use super::source_object::{
-    SelectedSourceObjectError, SelectedSourceObjectErrorCode, SelectedSourceObjectMember,
-    SelectedSourceObjectRow, SelectedSourceObjects, is_source_declared_object_type,
+    is_source_declared_object_type, SelectedSourceObjectError, SelectedSourceObjectErrorCode,
+    SelectedSourceObjectMember, SelectedSourceObjectRow, SelectedSourceObjects,
 };
 use super::stage_storage::Path;
+use super::SelectedSourceEnumRow;
 use super::{
     BoundedDomainForm, CheckedNodeId, CheckedNodeKind, CheckedPackageV2, CheckedTerm, LiteralKind,
     ProbabilisticForm, ScalarTypeForm, ValueForm,

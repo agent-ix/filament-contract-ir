@@ -1,7 +1,7 @@
 //! Bounded exact nonnegative arithmetic and structural validation visits.
 
-use super::ReadContext;
 use super::stage_storage::{Position, Site};
+use super::ReadContext;
 use crate::checked_package::common::ValidationFailure;
 use filament_exact::Integer;
 use ix_trace_rs::implements;

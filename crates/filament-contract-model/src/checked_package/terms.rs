@@ -455,7 +455,7 @@ pub(super) fn visit_terms<'a, B>(
     root: &'a Value,
     visit: impl FnMut(&'a Value) -> std::ops::ControlFlow<B>,
 ) -> std::ops::ControlFlow<B> {
-    use filament_walk::{Children, Walk, walk};
+    use filament_walk::{walk, Children, Walk};
     use std::marker::PhantomData;
     use std::ops::ControlFlow;
 
@@ -486,10 +486,10 @@ pub(super) fn visit_terms<'a, B>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Cursor, subterms, visit_terms};
+    use super::{subterms, visit_terms, Cursor};
     use crate::checked_package::common::Trail;
     use ix_trace_rs::trace;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
     use std::ops::ControlFlow;
 
     fn leaf(name: &str) -> Value {

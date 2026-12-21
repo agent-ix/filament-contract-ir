@@ -78,8 +78,7 @@ fn joined(
     storage: &filament_exact::StorageBudget,
 ) -> Result<(), SelectedSourceObjectError> {
     let package = admitted(package);
-    let selected = bounded_source_rows(&package, rows)
-    .expect("rows join");
+    let selected = bounded_source_rows(&package, rows).expect("rows join");
     selected.join_probabilistic_bounded(&[], bounds, storage)
 }
 
@@ -175,8 +174,7 @@ fn the_golden_package_joins_and_its_typed_read_is_the_golden_one() {
     let golden = golden_value("package.json");
     assert_eq!(golden, package, "the golden package is stale");
     let admitted = self::admitted(&golden);
-    let selected = bounded_source_rows(&admitted, poke_rows())
-    .expect("rows join");
+    let selected = bounded_source_rows(&admitted, poke_rows()).expect("rows join");
     selected
         .join_probabilistic_bounded(
             &[],
@@ -1441,8 +1439,7 @@ fn an_enumeration_entry_checks_the_literal_against_the_cases_it_names() {
     let run = |value: Value, enums: &[filament_contract_model::SelectedSourceEnumRow]| {
         let package = with_value(value);
         let admitted = self::admitted(&package);
-        let selected = bounded_source_rows(&admitted, entries(&status_node))
-        .expect("rows join");
+        let selected = bounded_source_rows(&admitted, entries(&status_node)).expect("rows join");
         let bounds = filament_contract_model::exact_fixture::bounds();
         let storage = filament_contract_model::exact_fixture::storage();
         let result = selected.join_probabilistic_bounded(enums, &bounds, &storage);

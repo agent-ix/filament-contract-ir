@@ -627,15 +627,9 @@ impl ProjectionBudget<'_, '_> {
         }
     }
 
-    fn poll(
-        &mut self,
-        form: &'static str,
-    ) -> Result<(), SelectedTypeDeclarationsError> {
+    fn poll(&mut self, form: &'static str) -> Result<(), SelectedTypeDeclarationsError> {
         self.form(form);
-        self.budget
-            .bounds()
-            .poll()
-            .map_err(|stop| self.stop(stop))
+        self.budget.bounds().poll().map_err(|stop| self.stop(stop))
     }
 
     fn poll_each(

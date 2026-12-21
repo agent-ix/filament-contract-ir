@@ -1070,12 +1070,10 @@ mod tests {
             first.events, second.events,
             "unvisited tails cause no admission event or allocation"
         );
-        assert!(
-            first
-                .events
-                .iter()
-                .all(|(locus, event)| *locus == at && matches!(event, ComparisonEvent::Visit(_)))
-        );
+        assert!(first
+            .events
+            .iter()
+            .all(|(locus, event)| *locus == at && matches!(event, ComparisonEvent::Visit(_))));
     }
 
     #[test]
@@ -1133,12 +1131,10 @@ mod tests {
             measured.reserved() > 0,
             "a nested comparison reserves its stack"
         );
-        assert!(
-            measured
-                .events
-                .iter()
-                .all(|(_, event)| matches!(event, ComparisonEvent::Reserve(_)))
-        );
+        assert!(measured
+            .events
+            .iter()
+            .all(|(_, event)| matches!(event, ComparisonEvent::Reserve(_))));
 
         // An event refused at any position returns the caller's own error
         // after exactly the events that preceded it.
@@ -1441,15 +1437,13 @@ mod tests {
         };
         let mut path = Vec::new();
         for visit in 0..100_000 {
-            assert!(
-                super::super::use_locations::delta(
-                    &mut path,
-                    if visit == 0 { &empty } else { &append },
-                    visit,
-                    &mut cost
-                )
-                .unwrap()
-            );
+            assert!(super::super::use_locations::delta(
+                &mut path,
+                if visit == 0 { &empty } else { &append },
+                visit,
+                &mut cost
+            )
+            .unwrap());
             assert_eq!(path.len(), visit);
         }
     }

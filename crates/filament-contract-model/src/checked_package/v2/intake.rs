@@ -11,8 +11,8 @@
 //! document nodes against their typed serialization one at a time, including
 //! structural node identities.
 
-use super::TermNode;
 use super::checked_json::RootBodyHandle;
+use super::TermNode;
 use super::{
     CheckedDeclaration, CheckedDiagnosticCause, CheckedDiagnosticCode, CheckedDiagnosticStage,
     CheckedDiagnosticV2, CheckedDiagnosticsV2, CheckedJson, CheckedNodeOwner,
@@ -20,7 +20,7 @@ use super::{
     RawSemanticNodeV2, ValidationFailure,
 };
 use crate::checked_package::common::{
-    Step, Trail, decode_closed_document_with_classifier, node_pointer,
+    decode_closed_document_with_classifier, node_pointer, Step, Trail,
 };
 use crate::checked_package::shared::CheckedPackageRefusalCode;
 use crate::checked_package::shared::{
@@ -454,23 +454,16 @@ fn classify_wire_fault(
     }
     if code == UnknownMember {
         match original {
-            [
-                Step::Key("source_map"),
-                Step::Index(_),
-                Step::Key("temporal_intervals"),
-                ..,
-            ] => code = MalformedWire,
-            [
-                Step::Key(
-                    "temporal_clause_names"
-                    | "claim_names"
-                    | "protocol_correlation_occurrences"
-                    | "protocol_requirement_occurrences"
-                    | "schedulability_claims",
-                ),
-                Step::Index(_),
-                ..,
-            ] => {
+            [Step::Key("source_map"), Step::Index(_), Step::Key("temporal_intervals"), ..] => {
+                code = MalformedWire
+            }
+            [Step::Key(
+                "temporal_clause_names"
+                | "claim_names"
+                | "protocol_correlation_occurrences"
+                | "protocol_requirement_occurrences"
+                | "schedulability_claims",
+            ), Step::Index(_), ..] => {
                 code = MalformedWire;
                 length = 2;
             }
@@ -488,10 +481,9 @@ fn classify_wire_fault(
                 }
                 code = MalformedWire;
             }
-            [
-                Step::Key("operation_effects" | "operation_bodies" | "type_invariant_forms"),
-                ..,
-            ] => code = MalformedWire,
+            [Step::Key("operation_effects" | "operation_bodies" | "type_invariant_forms"), ..] => {
+                code = MalformedWire
+            }
             _ => {}
         }
     }
@@ -573,36 +565,21 @@ fn missing_population_sidecar_field(document: &Document, at: &[Step<'_>]) -> Opt
         [Step::Key("checked_term_data")] => {
             &["clause_population_bounds", "clause_population_domains"]
         }
-        [
-            Step::Key("checked_term_data"),
-            Step::Key("clause_population_bounds"),
-            Step::Index(_),
-        ] => &["clause", "occurrence", "bounds"],
-        [
-            Step::Key("checked_term_data"),
-            Step::Key("clause_population_domains"),
-            Step::Index(_),
-        ] => &["clause", "occurrence", "domains"],
-        [
-            Step::Key("checked_term_data"),
-            Step::Key("clause_population_bounds"),
-            Step::Index(_),
-            Step::Key("bounds"),
-            Step::Index(_),
-        ] => &["model", "population", "bound"],
-        [
-            Step::Key("checked_term_data"),
-            Step::Key("clause_population_domains"),
-            Step::Index(_),
-            Step::Key("domains"),
-            Step::Index(_),
-        ] => &["model", "population", "maximum"],
-        [
-            Step::Key("checked_term_data"),
-            Step::Key("clause_population_bounds" | "clause_population_domains"),
-            Step::Index(_),
-            Step::Key("occurrence"),
-        ] => &["role", "ordinal"],
+        [Step::Key("checked_term_data"), Step::Key("clause_population_bounds"), Step::Index(_)] => {
+            &["clause", "occurrence", "bounds"]
+        }
+        [Step::Key("checked_term_data"), Step::Key("clause_population_domains"), Step::Index(_)] => {
+            &["clause", "occurrence", "domains"]
+        }
+        [Step::Key("checked_term_data"), Step::Key("clause_population_bounds"), Step::Index(_), Step::Key("bounds"), Step::Index(_)] => {
+            &["model", "population", "bound"]
+        }
+        [Step::Key("checked_term_data"), Step::Key("clause_population_domains"), Step::Index(_), Step::Key("domains"), Step::Index(_)] => {
+            &["model", "population", "maximum"]
+        }
+        [Step::Key("checked_term_data"), Step::Key("clause_population_bounds" | "clause_population_domains"), Step::Index(_), Step::Key("occurrence")] => {
+            &["role", "ordinal"]
+        }
         _ => return None,
     };
     let value = term_at_steps(document, at)?;
@@ -614,45 +591,28 @@ fn missing_population_sidecar_field(document: &Document, at: &[Step<'_>]) -> Opt
 
 fn operation_effect_schema_parent_length(at: &[Step<'_>]) -> Option<usize> {
     match at {
-        [
-            Step::Key("operation_bodies"),
-            Step::Index(_),
-            Step::Key(member),
-        ] if !matches!(*member, "document" | "declaring" | "operation" | "body") => Some(2),
-        [
-            Step::Key("operation_bodies"),
-            Step::Index(_),
-            Step::Key("body"),
-            ..,
-        ] => Some(3),
-        [
-            Step::Key("operation_effects"),
-            Step::Index(_),
-            Step::Key(member),
-        ] if !matches!(
-            *member,
-            "document" | "declaring" | "operation" | "effect" | "provenance"
-        ) =>
+        [Step::Key("operation_bodies"), Step::Index(_), Step::Key(member)]
+            if !matches!(*member, "document" | "declaring" | "operation" | "body") =>
         {
             Some(2)
         }
-        [
-            Step::Key("operation_effects"),
-            Step::Index(_),
-            Step::Key("effect"),
-            Step::Key("modifies"),
-            Step::Index(_),
-            Step::Key("kind"),
-        ] => Some(5),
-        [
-            Step::Key("operation_effects"),
-            Step::Index(_),
-            Step::Key("effect"),
-            Step::Key(member),
-        ] if !matches!(
-            *member,
-            "modifies" | "creates" | "deletes" | "deletes_scoped"
-        ) =>
+        [Step::Key("operation_bodies"), Step::Index(_), Step::Key("body"), ..] => Some(3),
+        [Step::Key("operation_effects"), Step::Index(_), Step::Key(member)]
+            if !matches!(
+                *member,
+                "document" | "declaring" | "operation" | "effect" | "provenance"
+            ) =>
+        {
+            Some(2)
+        }
+        [Step::Key("operation_effects"), Step::Index(_), Step::Key("effect"), Step::Key("modifies"), Step::Index(_), Step::Key("kind")] => {
+            Some(5)
+        }
+        [Step::Key("operation_effects"), Step::Index(_), Step::Key("effect"), Step::Key(member)]
+            if !matches!(
+                *member,
+                "modifies" | "creates" | "deletes" | "deletes_scoped"
+            ) =>
         {
             Some(3)
         }

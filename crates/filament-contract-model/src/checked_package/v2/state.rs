@@ -29,16 +29,16 @@
 //! (`structural`); a body that no longer parses here refuses as that stage
 //! would.
 
-use super::frame::{DeletesScopedEntry, ModifiesEntry, StepGraph, join, read_frame_body};
-use super::graph_storage::{GraphIndex, first_repeat};
+use super::frame::{join, read_frame_body, DeletesScopedEntry, ModifiesEntry, StepGraph};
+use super::graph_storage::{first_repeat, GraphIndex};
 use super::model_members::{
     MemberKind, MemberType, ModelOwners, ModelRefusal, OperationDecl, Owner, Resolved,
 };
 use super::read_charge::{ReadStorage as _, WalkScratch};
-use super::stage_storage::{Path, Position, node_path, refuse_at};
+use super::stage_storage::{node_path, refuse_at, Path, Position};
 use super::structural::{
-    AnchorBody, TransitionBody, reference_type_target_ref, typed_anchor_body, typed_clause_body,
-    typed_parameter_binding, typed_reference, typed_transition_body,
+    reference_type_target_ref, typed_anchor_body, typed_clause_body, typed_parameter_binding,
+    typed_reference, typed_transition_body, AnchorBody, TransitionBody,
 };
 use super::{
     ApplicationOperator, CheckedNodeKind, CheckedTerm, CompositeTypeForm, ExecutionPoint,
@@ -1538,8 +1538,8 @@ mod placement_budget_tests {
 
 #[cfg(test)]
 mod frame_work_storage_tests {
-    use super::super::ReadContext;
     use super::super::stage_storage::Path;
+    use super::super::ReadContext;
     use super::*;
     use ix_trace_rs::trace;
 

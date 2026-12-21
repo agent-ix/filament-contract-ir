@@ -38,10 +38,8 @@ fn fsl_emitted_package_keeps_the_unreferenced_operation_in_the_census() {
         filament_exact::Limits::default(),
         filament_exact::Cancel::new(),
     );
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let census = admitted
         .model_operations_bounded(&context.node_id, &bounds, &storage)
         .unwrap();

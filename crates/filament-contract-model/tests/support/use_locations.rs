@@ -2,7 +2,7 @@
 //! Public fixture authors shared by downstream consumer test suites.
 
 use crate::CheckedNodeId;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 
 fn binding<'a>(term: &'a Value, name: &str) -> Option<&'a Value> {

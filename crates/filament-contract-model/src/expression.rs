@@ -931,24 +931,20 @@ impl DeclarationEnvironment {
             })
         }?;
         if clause_root && checked.value_type() != ValueType::Boolean {
-            return Err(vec![
-                Diagnostic::error(
-                    DiagnosticCode::NonBooleanClauseRoot,
-                    "executable clause root must be Boolean",
-                    "expression.root",
-                )
-                .at_span(&expression.source),
-            ]);
+            return Err(vec![Diagnostic::error(
+                DiagnosticCode::NonBooleanClauseRoot,
+                "executable clause root must be Boolean",
+                "expression.root",
+            )
+            .at_span(&expression.source)]);
         }
         if &checked.value_type() != expected {
-            return Err(vec![
-                Diagnostic::error(
-                    DiagnosticCode::ResultTypeMismatch,
-                    "expression result differs from expected type",
-                    "expression.root",
-                )
-                .at_span(&expression.source),
-            ]);
+            return Err(vec![Diagnostic::error(
+                DiagnosticCode::ResultTypeMismatch,
+                "expression result differs from expected type",
+                "expression.root",
+            )
+            .at_span(&expression.source)]);
         }
         Ok(TypedExpression {
             expression: expression.clone(),
@@ -2077,14 +2073,12 @@ fn check_record_literal(
     let mut names = BTreeSet::new();
     for field in fields {
         if !names.insert(field.name.clone()) {
-            return Err(vec![
-                Diagnostic::error(
-                    DiagnosticCode::DuplicateField,
-                    "record literal field is duplicated",
-                    "expression.record.fields",
-                )
-                .at_span(&field.value.source),
-            ]);
+            return Err(vec![Diagnostic::error(
+                DiagnosticCode::DuplicateField,
+                "record literal field is duplicated",
+                "expression.record.fields",
+            )
+            .at_span(&field.value.source)]);
         }
     }
     let Some(declaration) = environment.record_declaration(record) else {
@@ -3358,14 +3352,12 @@ fn check_quantifier(
         .iter()
         .any(|binding| &binding.name == quantifier.local)
     {
-        return Err(vec![
-            Diagnostic::error(
-                DiagnosticCode::InvalidScope,
-                "quantifier local repeats an enclosing local",
-                "expression.quantifier.local",
-            )
-            .at_span(quantifier.local_source),
-        ]);
+        return Err(vec![Diagnostic::error(
+            DiagnosticCode::InvalidScope,
+            "quantifier local repeats an enclosing local",
+            "expression.quantifier.local",
+        )
+        .at_span(quantifier.local_source)]);
     }
     let collection_checked = check_node(
         environment,

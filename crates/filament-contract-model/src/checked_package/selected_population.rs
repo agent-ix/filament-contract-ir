@@ -533,11 +533,11 @@ pub(super) fn population_object_type_typed<'a, Body>(
 #[cfg(test)]
 mod tests {
     use super::{
-        CheckedPopulationMaximum, is_model_population, population_maximum,
-        population_object_type_typed,
+        is_model_population, population_maximum, population_object_type_typed,
+        CheckedPopulationMaximum,
     };
-    use crate::checked_package::CheckedNodeId;
     use crate::checked_package::v2::{CheckedSemanticNodeV2, CheckedTerm, LiteralKind};
+    use crate::checked_package::CheckedNodeId;
     use ix_trace_rs::trace;
     use serde_json::json;
 

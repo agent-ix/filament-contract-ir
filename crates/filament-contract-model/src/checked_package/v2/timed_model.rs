@@ -3,7 +3,6 @@
 
 //! Closed timed-model node wire shapes checked before identity validation.
 
-use super::TermNode;
 use super::graph_storage::{GraphIndex, ResolvedKey, SortedTable};
 use super::model_members::{
     Budget, CollectionKind, DomainModel, FieldDecl, MemberKind, ModelFailure, ModelOwners,
@@ -12,6 +11,7 @@ use super::model_members::{
 use super::read_charge::{self, Site};
 use super::stage_storage::ScratchVec;
 use super::stage_storage::{self, Refusal};
+use super::TermNode;
 use super::{
     CheckedNodeId, CheckedNodeOwner, CheckedTerm, ExecutionPoint, LiteralKind,
     RawSemanticNodeV2 as CheckedSemanticNodeV2, TimedModelForm,
@@ -57,12 +57,7 @@ impl Path {
     }
     fn site(&self) -> stage_storage::Site<'_> {
         let index = match self.steps[..self.len] {
-            [
-                Step::Key("semantic_graph"),
-                Step::Key("nodes"),
-                Step::Index(index),
-                ..,
-            ] => index,
+            [Step::Key("semantic_graph"), Step::Key("nodes"), Step::Index(index), ..] => index,
             _ => 0,
         };
         stage_storage::Site::new(self.stage, index, "timed_model", self.trail())
@@ -4595,7 +4590,7 @@ mod tests {
     use crate::checked_package::v2::{smallest_allowance, workspace_limited};
     use filament_exact::{StorageBudget, StorageClass};
     use ix_trace_rs::trace;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
     use std::collections::BTreeSet;
     use std::path::Path as FilePath;
 
@@ -4885,16 +4880,12 @@ mod tests {
                 .as_str()
                 .expect("published selected package reference"),
         );
-        assert!(
-            nodes
-                .iter()
-                .any(|(_, _, form)| *form == TimedModelForm::Place)
-        );
-        assert!(
-            nodes
-                .iter()
-                .any(|(_, _, form)| *form == TimedModelForm::Guard)
-        );
+        assert!(nodes
+            .iter()
+            .any(|(_, _, form)| *form == TimedModelForm::Place));
+        assert!(nodes
+            .iter()
+            .any(|(_, _, form)| *form == TimedModelForm::Guard));
         for (position, node, form) in &nodes {
             let run = |limit| {
                 let bounds = crate::checked_package::v2::test_unbounded_bounds();

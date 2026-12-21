@@ -146,7 +146,10 @@ fn timed_clock_no_row_vectors_join_model_and_refuse_extra_row() {
         binding.unit(),
         &package.document_held_id(43).expect("graph node").clone()
     );
-    assert_eq!(model_time(&package, &clause.node_id).unwrap(), Some(binding));
+    assert_eq!(
+        model_time(&package, &clause.node_id).unwrap(),
+        Some(binding)
+    );
     let stopped = filament_exact::Bounds::unbounded();
     stopped
         .cancel()
