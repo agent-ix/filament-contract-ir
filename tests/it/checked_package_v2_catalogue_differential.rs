@@ -362,6 +362,152 @@ fn read_with_clause_population_rows(package: &Value) -> CheckedPackageV2ReadResu
     read(&fixture)
 }
 
+fn complete_source_map_occurrences(package: &mut Value) {
+    let missing = package["semantic_graph"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|node| {
+            node["occurrences"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|occurrence| {
+                    !package["source_map"].as_array().is_some_and(|rows| {
+                        rows.iter().any(|row| {
+                            row["node_id"] == node["node_id"]
+                                && row["role"] == occurrence["role"]
+                                && row["ordinal"] == occurrence["ordinal"]
+                        })
+                    })
+                })
+                .map(move |occurrence| (node["node_id"].clone(), occurrence.clone()))
+        })
+        .collect::<Vec<_>>();
+    let Some(rows) = package["source_map"].as_array_mut() else {
+        return;
+    };
+    for (node_id, occurrence) in missing {
+        let Some(mut row) = rows
+            .iter()
+            .find(|row| row["node_id"] == node_id && row["role"] == occurrence["role"])
+            .cloned()
+        else {
+            continue;
+        };
+        row["ordinal"] = occurrence["ordinal"].clone();
+        rows.push(row);
+    }
+}
+
+fn document_held_record_id(package: &Value, record_position: usize) -> Value {
+    let node = &package["semantic_graph"]["nodes"][record_position];
+    let mut id = node["node_id"].clone();
+    for segment in id["path"].as_array_mut().expect("record identity path") {
+        let Some(slot) = segment["operand"].as_u64() else {
+            continue;
+        };
+        let dependency = &node["dependencies"][usize::try_from(slot).expect("operand slot")];
+        let position = package["semantic_graph"]["nodes"]
+            .as_array()
+            .expect("graph nodes")
+            .iter()
+            .position(|candidate| candidate["node_id"] == *dependency)
+            .expect("record dependency position");
+        *segment = json!({"node":position});
+    }
+    id
+}
+
+fn author_step_identity_precondition(package: &mut Value) {
+    let precondition = package["semantic_graph"]["nodes"]
+        .as_array()
+        .expect("semantic nodes")
+        .iter()
+        .position(|node| {
+            node["node_tag"] == "state"
+                && node["semantic_form"] == "state_clause"
+                && node["body"]["operation"]["member"]["clause"] == "precondition"
+        })
+        .expect("step identity precondition");
+    let precondition_id = package["semantic_graph"]["nodes"][precondition]["node_id"].clone();
+    if let Some(rows) = package["checked_term_data"]["clause_population_bounds"].as_array_mut() {
+        rows.retain(|row| row["clause"] != precondition_id);
+    }
+    let prior_items = package["requirement_items"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let (mut updated, _) =
+        crate::checked_package_v2_protocol_body::add_state_clause_operation_contract_record(
+            std::mem::take(package),
+            precondition,
+        );
+    let authored_items = updated["requirement_items"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let mut items = prior_items;
+    items.extend(authored_items);
+    updated["requirement_items"] = Value::Array(items);
+
+    let links = updated["requirement_items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item["kind"] == "operation-contract")
+        .map(|item| (item["claim"]["node"].clone(), item["claim"]["occurrence"].clone()))
+        .collect::<Vec<_>>();
+    for (claim, occurrence) in links {
+        let Some(record_position) = updated["semantic_graph"]["nodes"]
+            .as_array()
+            .expect("semantic nodes")
+            .iter()
+            .position(|node| {
+                node["semantic_form"] == "operation_contract"
+                    && node["body"]["members"].as_array().is_some_and(|members| {
+                        members.iter().any(|member| {
+                            member["name"] == "claim"
+                                && member["value"]["target"] == claim
+                        })
+                    })
+            })
+        else {
+            continue;
+        };
+        let record_id = updated["semantic_graph"]["nodes"][record_position]["node_id"].clone();
+        let record_reference = document_held_record_id(&updated, record_position);
+        if let Some(item) = updated["requirement_items"].as_array_mut().and_then(|items| {
+            items.iter_mut().find(|item| {
+                item["kind"] == "operation-contract"
+                    && item["claim"]["node"] == claim
+                    && item["claim"]["occurrence"] == occurrence
+            })
+        }) {
+            item["record"] = record_reference.clone();
+        }
+        let claim_regions = updated["source_map"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| {
+                row["node_id"] == claim
+                    && row["role"] == occurrence["role"]
+                    && row["ordinal"] == occurrence["ordinal"]
+            })
+            .map(|row| row["regions"].clone());
+        for row in updated["source_map"].as_array_mut().into_iter().flatten() {
+            if row["node_id"] == record_id && row["role"] == "generated" {
+                row["node_id"] = record_reference.clone();
+                if let Some(regions) = &claim_regions {
+                    row["regions"] = regions.clone();
+                }
+            }
+        }
+    }
+    *package = updated;
+}
+
 fn read_with_clause_population_rows_and_evidence(
     package: &Value,
     evidence: &CheckedPackageEvidence,
@@ -1668,6 +1814,8 @@ fn tc_048_every_catalogue_entry_retains_its_constructible_admission() {
             crate::checked_package_v2_operand_families::author_state_clause_population_records(
                 &mut package,
             );
+            author_step_identity_precondition(&mut package);
+            complete_source_map_occurrences(&mut package);
             let result = read_with_clause_population_rows(&package);
             assert!(
                 matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
@@ -1681,6 +1829,8 @@ fn tc_048_every_catalogue_entry_retains_its_constructible_admission() {
             crate::checked_package_v2_operand_families::author_state_clause_population_records(
                 &mut package,
             );
+            author_step_identity_precondition(&mut package);
+            complete_source_map_occurrences(&mut package);
             let result = read_with_clause_population_rows(&package);
             assert!(
                 matches!(result, CheckedPackageV2ReadResult::Admitted(_)),

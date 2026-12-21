@@ -8275,10 +8275,17 @@ pub(crate) fn add_state_clause_operation_contract_record(
     string_type_node["node_id"] = string_type_id.clone();
     string_type_node["semantic_type"] = string_type_id.clone();
     string_type_node["semantic_form"] = json!("string");
-    package["semantic_graph"]["nodes"]
-        .as_array_mut()
+    if !package["semantic_graph"]["nodes"]
+        .as_array()
         .expect("graph nodes")
-        .push(string_type_node);
+        .iter()
+        .any(|node| node["node_id"] == string_type_id)
+    {
+        package["semantic_graph"]["nodes"]
+            .as_array_mut()
+            .expect("graph nodes")
+            .push(string_type_node);
+    }
     let occurrence_ordinal = occurrence["ordinal"]
         .as_u64()
         .expect("claim occurrence ordinal");
@@ -8322,6 +8329,12 @@ pub(crate) fn add_state_clause_operation_contract_record(
         path.as_array().expect("identity path").clone(),
         0,
     );
+    let record_ordinal = package["semantic_graph"]["nodes"]
+        .as_array()
+        .expect("graph nodes")
+        .iter()
+        .filter(|node| node["semantic_form"] == "operation_contract")
+        .count();
     package["semantic_graph"]["nodes"]
         .as_array_mut()
         .expect("graph nodes")
@@ -8329,15 +8342,25 @@ pub(crate) fn add_state_clause_operation_contract_record(
             "node_id":record_id, "schema_version":"filament.checked-semantic-graph/v2",
             "node_tag":"claim", "semantic_form":"operation_contract",
             "semantic_type":result_bound, "dependencies":dependencies, "occurrences":[
-                {"role":"generated", "ordinal":0}
+                {"role":"generated", "ordinal":record_ordinal}
             ], "body":body
         }));
     settle(&mut package);
+    let settled_claim_id = package["semantic_graph"]["nodes"][claim_position]["node_id"].clone();
     let record_position = package["semantic_graph"]["nodes"]
         .as_array()
         .expect("graph nodes")
         .iter()
-        .position(|node| node["semantic_form"] == "operation_contract")
+        .position(|node| {
+            node["semantic_form"] == "operation_contract"
+                && node["body"]["members"].as_array().is_some_and(|members| {
+                    members.iter().any(|member| {
+                        member["name"] == "claim"
+                            && member["value"]["term"] == "reference"
+                            && member["value"]["target"] == settled_claim_id
+                    })
+                })
+        })
         .expect("operation-contract record");
     let claim = package["semantic_graph"]["nodes"][claim_position].clone();
     let claim_source_id = claim["node_id"].clone();
