@@ -8245,12 +8245,29 @@ pub(crate) fn package_with_operation_contract_record() -> (Value, usize) {
 }
 
 pub(crate) fn add_state_clause_operation_contract_record(
+    package: Value,
+    claim_position: usize,
+) -> (Value, usize) {
+    add_state_clause_operation_contract_record_for_occurrence(package, claim_position, 0)
+}
+
+pub(crate) fn add_state_clause_operation_contract_record_for_occurrence(
     mut package: Value,
     claim_position: usize,
+    occurrence_ordinal: u64,
 ) -> (Value, usize) {
     let claim = package["semantic_graph"]["nodes"][claim_position].clone();
     let claim_id = claim["node_id"].clone();
-    let occurrence = claim["occurrences"][0].clone();
+    let occurrence = claim["occurrences"]
+        .as_array()
+        .expect("claim occurrences")
+        .iter()
+        .find(|occurrence| {
+            occurrence["role"] == "claim"
+                && occurrence["ordinal"].as_u64() == Some(occurrence_ordinal)
+        })
+        .expect("requested claim occurrence")
+        .clone();
     let result_bound = claim["semantic_type"].clone();
     let scalar_type = |form: &str| {
         package["semantic_graph"]["nodes"]
@@ -8354,17 +8371,40 @@ pub(crate) fn add_state_clause_operation_contract_record(
         .position(|node| {
             node["semantic_form"] == "operation_contract"
                 && node["body"]["members"].as_array().is_some_and(|members| {
-                    members.iter().any(|member| {
+                    let claim_matches = members.iter().any(|member| {
                         member["name"] == "claim"
                             && member["value"]["term"] == "reference"
                             && member["value"]["target"] == settled_claim_id
-                    })
+                    });
+                    let occurrence_matches = members
+                        .iter()
+                        .find(|member| member["name"] == "occurrence")
+                        .and_then(|member| member["value"]["members"].as_array())
+                        .and_then(|members| {
+                            members
+                                .iter()
+                                .find(|member| member["name"] == "ordinal")
+                        })
+                        .is_some_and(|member| {
+                            member["value"]["value"].as_u64() == Some(occurrence_ordinal)
+                        });
+                    claim_matches && occurrence_matches
                 })
         })
         .expect("operation-contract record");
     let claim = package["semantic_graph"]["nodes"][claim_position].clone();
     let claim_source_id = claim["node_id"].clone();
-    let claim_occurrence = claim["occurrences"][0].clone();
+    let claim_occurrence = claim["occurrences"]
+        .as_array()
+        .expect("settled claim occurrences")
+        .iter()
+        .find(|occurrence| {
+            occurrence["role"] == "claim"
+                && occurrence["ordinal"].as_u64() == Some(occurrence_ordinal)
+        })
+        .expect("settled requested claim occurrence")
+        .clone();
+    eprintln!("claim source lookup: old={claim_id} new={claim_source_id} occurrence={claim_occurrence} candidates={:?}", package["source_map"].as_array().expect("source map").iter().filter(|entry| entry["role"] == claim_occurrence["role"] && entry["ordinal"] == claim_occurrence["ordinal"]).collect::<Vec<_>>());
     let record_reference = document_held_record_id(&package, record_position);
     let raw_record_id = package["semantic_graph"]["nodes"][record_position]["node_id"].clone();
     for entry in package["source_map"].as_array_mut().expect("source map") {
@@ -8372,17 +8412,18 @@ pub(crate) fn add_state_clause_operation_contract_record(
             entry["node_id"] = record_reference.clone();
         }
     }
-    let claim_regions = package["source_map"]
+    let claim_source = package["source_map"]
         .as_array()
         .expect("source map")
         .iter()
-        .find(|entry| {
-            entry["node_id"] == claim_source_id
+        .position(|entry| {
+            (entry["node_id"] == claim_source_id || entry["node_id"] == claim_id)
                 && entry["role"] == claim_occurrence["role"]
                 && entry["ordinal"] == claim_occurrence["ordinal"]
         })
-        .expect("claim source entry")["regions"]
-        .clone();
+        .expect("claim source entry");
+    let claim_regions = package["source_map"][claim_source]["regions"].clone();
+    package["source_map"][claim_source]["node_id"] = claim_source_id;
     let record_source = package["source_map"]
         .as_array_mut()
         .expect("source map")
