@@ -950,6 +950,18 @@ fn add_empty_clause_population_bounds(value: &mut Value, clause: &Value) {
             "bounds":[]}));
 }
 
+fn rekey_clause_population_evidence(value: &mut Value, old_clause: &Value, new_clause: &Value) {
+    for field in ["clause_population_bounds", "clause_population_domains"] {
+        if let Some(rows) = value["checked_term_data"][field].as_array_mut() {
+            for row in rows {
+                if row["clause"] == *old_clause {
+                    row["clause"] = new_clause.clone();
+                }
+            }
+        }
+    }
+}
+
 fn text_key() -> &'static str {
     static KEY: LazyLock<String> =
         LazyLock::new(|| crate::support::checked_package::family_key("a1a1"));
@@ -1147,8 +1159,27 @@ impl StatePackage {
     }
 
     fn edit(mut self, position: usize, edit: impl FnOnce(&mut Value)) -> Self {
+        let old_clause_id = nodes(&self.value)
+            .get(position)
+            .filter(|node| node["semantic_form"] == "state_clause")
+            .map(|node| node["node_id"].clone());
         edit(&mut self.value["semantic_graph"]["nodes"][position]);
         settle(&mut self.value);
+        if let Some(old_clause_id) = old_clause_id {
+            if let Some(new_clause_id) = nodes(&self.value)
+                .get(position)
+                .filter(|node| node["semantic_form"] == "state_clause")
+                .map(|node| node["node_id"].clone())
+            {
+                rekey_clause_population_evidence(
+                    &mut self.value,
+                    &old_clause_id,
+                    &new_clause_id,
+                );
+            } else {
+                remove_local_clause_population_evidence(&mut self.value, &old_clause_id);
+            }
+        }
         self
     }
 
@@ -1210,11 +1241,23 @@ fn pointed_constraint(point: Value) -> StatePackage {
         .expect("nodes")
         .push(node);
     settle(&mut package.value);
+    let constraint = package.clause("constraint");
+    let constraint_id = nodes(&package.value)[constraint]["node_id"].clone();
+    add_empty_clause_population_bounds(&mut package.value, &constraint_id);
     package
 }
 
 fn state_clause_sequence(index_level: &str) -> Value {
     let mut package = StatePackage::new().value;
+    let precondition = nodes(&package)
+        .iter()
+        .find(|node| {
+            node["semantic_form"] == "state_clause"
+                && node["body"]["operation"]["member"]["clause"] == "precondition"
+        })
+        .expect("precondition clause")["node_id"]
+        .clone();
+    remove_local_clause_population_evidence(&mut package, &precondition);
     package["semantic_graph"]["nodes"]
         .as_array_mut()
         .expect("nodes")
@@ -2370,6 +2413,15 @@ fn tc_056_shared_frame_checks_scoped_deletes_for_each_anchor() {
     package["semantic_graph"]["nodes"][frame]["body"]["deletes_scoped"] =
         json!([{"kind": "parameter", "name": "a"}]);
     // Remove the unrelated clause signature; the test concerns anchor joins.
+    let precondition_id = nodes(&package)
+        .iter()
+        .find(|node| {
+            node["semantic_form"] == "state_clause"
+                && node["body"]["operation"]["member"]["clause"] == "precondition"
+        })
+        .expect("precondition clause")["node_id"]
+        .clone();
+    remove_local_clause_population_evidence(&mut package, &precondition_id);
     package["semantic_graph"]["nodes"]
         .as_array_mut()
         .expect("nodes")
@@ -4630,6 +4682,16 @@ impl ModelPackage {
         let order = model_key(ORDER_NODE);
         // Selected model slots name the exact derived Integer identity.
         let mut state = StatePackage::new();
+        let prior_clauses: Vec<_> = nodes(&state.value)
+            .iter()
+            .filter(|node| node["semantic_form"] == "state_clause")
+            .map(|node| {
+                (
+                    node["body"]["operation"]["member"]["clause"].clone(),
+                    node["node_id"].clone(),
+                )
+            })
+            .collect();
         let frame = state.at("state", "frame");
         let frame_key = state.digest(frame);
         let value = &mut state.value;
@@ -4708,6 +4770,31 @@ impl ModelPackage {
             &reference_key(&order),
         );
         settle(&mut state.value);
+        for (kind, old_clause_id) in prior_clauses {
+            if let Some(new_clause_id) = nodes(&state.value)
+                .iter()
+                .find(|node| {
+                    node["semantic_form"] == "state_clause"
+                        && node["body"]["operation"]["member"]["clause"] == kind
+                })
+                .map(|node| node["node_id"].clone())
+            {
+                rekey_clause_population_evidence(
+                    &mut state.value,
+                    &old_clause_id,
+                    &new_clause_id,
+                );
+            }
+        }
+        let postcondition = nodes(&state.value)
+            .iter()
+            .find(|node| {
+                node["semantic_form"] == "state_clause"
+                    && node["body"]["operation"]["member"]["clause"] == "postcondition"
+            })
+            .expect("local postcondition")["node_id"]
+            .clone();
+        add_empty_clause_population_bounds(&mut state.value, &postcondition);
         Self { value: state.value }
     }
 
