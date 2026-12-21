@@ -1590,6 +1590,55 @@ impl SelectedExactIdentities {
             .map_err(bounded_projection_error)
     }
 
+    /// Join borrowed producer rows under caller bounds, copying each row only
+    /// after its live storage has been reserved.
+    pub(super) fn from_stage_rows_ref_bounded<'a>(
+        package: &CheckedPackageV2,
+        declarations: impl IntoIterator<Item = &'a SelectedExactDeclarationRow>,
+        fields: impl IntoIterator<Item = &'a SelectedExactFieldRow>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, ExactTypeProjectionBoundedError> {
+        let mut declaration_rows = storage::LeasedVec::with_capacity(storage, 0)
+            .map_err(ExactTypeProjectionBoundedError::Stopped)?;
+        for row in declarations {
+            bounds
+                .poll()
+                .map_err(ExactTypeProjectionBoundedError::Stopped)?;
+            let (row, lease) = storage::copy_declaration_row(row, storage)
+                .map_err(ExactTypeProjectionBoundedError::Stopped)?;
+            declaration_rows
+                .push((row, Some(lease)))
+                .map_err(ExactTypeProjectionBoundedError::Stopped)?;
+        }
+        let (declaration_rows, declaration_storage) = declaration_rows.into_parts();
+
+        let mut field_rows = storage::LeasedVec::with_capacity(storage, 0)
+            .map_err(ExactTypeProjectionBoundedError::Stopped)?;
+        for row in fields {
+            bounds
+                .poll()
+                .map_err(ExactTypeProjectionBoundedError::Stopped)?;
+            let (row, lease) = storage::copy_field_row(row, storage)
+                .map_err(ExactTypeProjectionBoundedError::Stopped)?;
+            field_rows
+                .push((row, Some(lease)))
+                .map_err(ExactTypeProjectionBoundedError::Stopped)?;
+        }
+        let (field_rows, field_storage) = field_rows.into_parts();
+
+        let mut budget = bounded_projection_budget(bounds, storage);
+        let result = Self::admit_stage_rows(
+            package,
+            declaration_rows,
+            field_rows,
+            &mut budget,
+        )
+        .map_err(bounded_projection_error);
+        drop((declaration_storage, field_storage));
+        result
+    }
+
     /// Internal acquisition of rows whose owned storage was admitted during
     /// copying. Their backing leases move into the published selection.
     pub(super) fn admit_stage_rows(

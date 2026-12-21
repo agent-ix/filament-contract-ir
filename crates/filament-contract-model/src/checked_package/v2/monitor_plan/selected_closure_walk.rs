@@ -43,6 +43,12 @@ pub(super) enum RuntimeWalkError {
     Native(NativeReadDenied),
     Stopped(filament_exact::Stop),
 }
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum BoundedRuntimeWalkError {
+    Semantic(SelectedGraphWalkError),
+    Stopped(filament_exact::Stop),
+}
 impl From<filament_exact::Stop> for RuntimeWalkError {
     fn from(stop: filament_exact::Stop) -> Self {
         Self::Stopped(stop)
@@ -128,7 +134,7 @@ impl<'a> Walk<'a, '_> {
                 continue;
             }
             self.charge(id)?;
-            let Some((position, node)) = self.package.node_with_position(id) else {
+            let Some((_, node)) = self.package.node_with_position(id) else {
                 let code = if id.package.as_ref() == self.package.name() {
                     SelectedGraphWalkErrorCode::UnknownNode
                 } else {
@@ -250,6 +256,154 @@ impl CheckedMonitorPlanRef<'_> {
         walk.seed(self.tick_unit())?;
         walk.visit()?;
         Ok(SelectedGraphWalk { nodes: walk.nodes })
+    }
+
+    /// Walk the selected graph directly under kernel bounds and live storage.
+    pub(super) fn selected_graph_walk_bounded(
+        &self,
+        bounds: &filament_exact::Bounds,
+        storage_budget: &filament_exact::StorageBudget,
+    ) -> Result<SelectedGraphWalk, BoundedRuntimeWalkError> {
+        let mut pending = storage::LeasedVec::with_capacity(storage_budget, 0)
+            .map_err(BoundedRuntimeWalkError::Stopped)?;
+        let mut seen_nodes = storage::LeasedVec::with_capacity(storage_budget, 0)
+            .map_err(BoundedRuntimeWalkError::Stopped)?;
+        let mut seen_edges = storage::LeasedVec::with_capacity(storage_budget, 0)
+            .map_err(BoundedRuntimeWalkError::Stopped)?;
+        let mut nodes = storage::LeasedVec::with_capacity(storage_budget, 0)
+            .map_err(BoundedRuntimeWalkError::Stopped)?;
+        let poll = || bounds.poll().map_err(BoundedRuntimeWalkError::Stopped);
+        let mut seed = |id: &CheckedNodeId| -> Result<(), BoundedRuntimeWalkError> {
+            poll()?;
+            pending
+                .push(id)
+                .map_err(BoundedRuntimeWalkError::Stopped)
+        };
+        for id in [
+            self.state(),
+            self.inputs(),
+            self.scope(),
+            self.results(),
+            self.init().node_id(),
+            self.on_event().node_id(),
+            self.on_watermark().node_id(),
+            self.on_gap().node_id(),
+        ] {
+            seed(id)?;
+        }
+        for entry in [
+            self.init(),
+            self.on_event(),
+            self.on_watermark(),
+            self.on_gap(),
+        ] {
+            for ty in entry.parameter_types() {
+                seed(ty)?;
+            }
+            seed(entry.result_type())?;
+        }
+        seed(self.tick_unit())?;
+        drop(seed);
+
+        while let Some(id) = pending.pop() {
+            poll()?;
+            if !seen_nodes
+                .insert_unique(id)
+                .map_err(BoundedRuntimeWalkError::Stopped)?
+            {
+                continue;
+            }
+            let Some((position, node)) = self.package.node_with_position(id) else {
+                let code = if id.package.as_ref() == self.package.name() {
+                    SelectedGraphWalkErrorCode::UnknownNode
+                } else {
+                    SelectedGraphWalkErrorCode::ForeignDependency
+                };
+                let at = super::super::DiagnosticNode::copy(id, bounds, storage_budget)
+                    .map_err(BoundedRuntimeWalkError::Stopped)?;
+                return Err(BoundedRuntimeWalkError::Semantic(SelectedGraphWalkError {
+                    code,
+                    at,
+                }));
+            };
+            let (id_copy, lease) = storage::copy_node(id, storage_budget)
+                .map_err(BoundedRuntimeWalkError::Stopped)?;
+            nodes
+                .push(id_copy)
+                .map_err(BoundedRuntimeWalkError::Stopped)?;
+            nodes.retain_payload(lease);
+            let canonical = &node.node_id;
+            let mut follow = |role: EdgeRole,
+                              target: &CheckedNodeId|
+             -> Result<(), BoundedRuntimeWalkError> {
+                poll()?;
+                let edge = (canonical, role, target);
+                if seen_edges.binary_search(&edge).is_ok() {
+                    return Ok(());
+                }
+                seen_edges
+                    .insert_unique(edge)
+                    .map_err(BoundedRuntimeWalkError::Stopped)?;
+                pending
+                    .push(target)
+                    .map_err(BoundedRuntimeWalkError::Stopped)
+            };
+            for dependency in &node.dependencies {
+                follow(EdgeRole::Dependency, dependency)?;
+            }
+            follow(EdgeRole::SemanticType, &node.semantic_type)?;
+            let term = self
+                .package
+                .term(id)
+                .expect("admitted graph node has a retained typed term");
+            term.visit_selected_edges_bounded(canonical, bounds, storage_budget, |event| {
+                poll()?;
+                match event {
+                    SelectedTermVisit::Term => Ok(()),
+                    SelectedTermVisit::Edge(kind, target) => {
+                        let role = match kind {
+                            SelectedTermEdge::Reference => EdgeRole::TermReference,
+                            SelectedTermEdge::Type => EdgeRole::TermType,
+                            SelectedTermEdge::OperationMember => EdgeRole::TermOperationMember,
+                            SelectedTermEdge::Dependency(package) => {
+                                if package != self.package.name() {
+                                    let at = super::super::DiagnosticNode::copy(
+                                        target,
+                                        bounds,
+                                        storage_budget,
+                                    )
+                                    .map_err(BoundedRuntimeWalkError::Stopped)?;
+                                    return Err(BoundedRuntimeWalkError::Semantic(
+                                        SelectedGraphWalkError {
+                                            code: SelectedGraphWalkErrorCode::ForeignDependency,
+                                            at,
+                                        },
+                                    ));
+                                }
+                                EdgeRole::TermDependency
+                            }
+                            SelectedTermEdge::Unsupported => {
+                                let at = super::super::DiagnosticNode::copy(
+                                    target,
+                                    bounds,
+                                    storage_budget,
+                                )
+                                .map_err(BoundedRuntimeWalkError::Stopped)?;
+                                return Err(BoundedRuntimeWalkError::Semantic(
+                                    SelectedGraphWalkError {
+                                        code: SelectedGraphWalkErrorCode::UnsupportedTerm,
+                                        at,
+                                    },
+                                ));
+                            }
+                        };
+                        follow(role, target)
+                    }
+                }
+            })
+            .map_err(BoundedRuntimeWalkError::Stopped)?;
+        }
+        Ok(SelectedGraphWalk { nodes })
     }
 }
 

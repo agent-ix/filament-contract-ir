@@ -4,20 +4,26 @@
 //! Reached model and unit facts for the selected monitor graph walk.
 
 use super::CheckedMonitorPlanRef;
-use super::selected_closure_walk::RuntimeWalkError;
+use super::selected_closure_walk::{BoundedRuntimeWalkError, RuntimeWalkError};
 use crate::checked_package::v2::model_enum_witness::RuntimeEnumError;
 use crate::checked_package::v2::model_members::{DeclarationForm, MemberType};
 use crate::checked_package::v2::native_join_budget::{NativeReadDenied, read_node_work};
 use crate::checked_package::v2::native_join_storage as storage;
 use crate::checked_package::v2::{
-    CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedTerm, ExactTypeProjectionError,
+    CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedNodePathSegment, CheckedTerm,
+    ExactTypeProjectionError,
     NativeJoinBudget, ScalarTypeForm, SelectedExactDeclarationRow, SelectedExactFieldRow,
     SelectedExactIdentities, SelectedModelEnumDeclarationRow, SelectedModelEnumError,
     SelectedModelEnumMemberRow, SelectedModelEnumShapeRow, SelectedSourceUnitRow,
-    SelectedTupleDeclarationRow, SelectedTypeDeclarations, SelectedTypeDeclarationsError,
+    SelectedTupleDeclarationRow, SelectedTypeDeclarations, SelectedTypeDeclarationsBoundedError,
+    SelectedTypeDeclarationsError, ExactTypeProjectionBoundedError, SelectedModelEnumBoundedError,
 };
 use crate::checked_package::v2::{NativeJoinLocus, NativeJoinLocusSource};
 use filament_exact::Stop;
+use super::selected_type_closure::{
+    SelectedMonitorTypeClosureBoundedError, SelectedMonitorTypeClosureError,
+    SelectedMonitorTypeClosureErrorCode,
+};
 
 pub(super) struct ReachedProducerRows<'a> {
     pub(super) declarations: &'a [SelectedExactDeclarationRow],
@@ -72,6 +78,61 @@ impl From<super::super::model_members::RuntimeTypeBudgetDenied> for ReachedModel
 fn charge(budget: &mut NativeJoinBudget, at: &CheckedNodeId) -> Result<(), ReachedModelError> {
     read_node_work(budget, at)?;
     Ok(())
+}
+fn charge_bounded(
+    at: &CheckedNodeId,
+    bounds: &filament_exact::Bounds,
+    storage_budget: &filament_exact::StorageBudget,
+) -> Result<(), SelectedMonitorTypeClosureBoundedError> {
+    let mut pending = storage::LeasedVec::with_capacity(storage_budget, 0)
+        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+    pending
+        .push(at)
+        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+    while let Some(node) = pending.pop() {
+        bounds
+            .poll()
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        storage::check_text_bytes(bounds, node.package.len())
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        for segment in &node.path {
+            bounds
+                .poll()
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            match segment {
+                CheckedNodePathSegment::Name(name) => storage::check_text_bytes(bounds, name.len())
+                    .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?,
+                CheckedNodePathSegment::Node(child) => pending
+                    .push(child.as_ref())
+                    .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?,
+                CheckedNodePathSegment::Dependency { package, .. } => {
+                    storage::check_text_bytes(bounds, package.len())
+                        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+                }
+                CheckedNodePathSegment::Index(_) | CheckedNodePathSegment::Operand(_) => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+fn unresolved_bounded(
+    at: &CheckedNodeId,
+    bounds: &filament_exact::Bounds,
+    storage_budget: &filament_exact::StorageBudget,
+) -> SelectedMonitorTypeClosureBoundedError {
+    match super::super::DiagnosticNode::copy(at, bounds, storage_budget) {
+        Ok(at) => SelectedMonitorTypeClosureBoundedError::Refused(
+            SelectedMonitorTypeClosureError {
+                code: SelectedMonitorTypeClosureErrorCode::UnresolvedDependency,
+                at: Some(at),
+                occurrence: None,
+                denied_locus: None,
+                stop: None,
+            },
+        ),
+        Err(stop) => SelectedMonitorTypeClosureBoundedError::Stopped(stop),
+    }
 }
 fn unresolved(budget: &mut NativeJoinBudget, at: &CheckedNodeId) -> ReachedModelError {
     let at = match super::super::DiagnosticNode::copy(at, budget.bounds(), budget.storage()) {
@@ -421,6 +482,253 @@ impl CheckedMonitorPlanRef<'_> {
                         if let Some(result) = &operation.result {
                             if let Some(member) = model.slot_type_runtime(result, budget)? {
                                 self.follow_member_type(&member, &mut pending, budget, &id)?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn follow_member_type_bounded(
+        &self,
+        mut member: &MemberType,
+        pending: &mut storage::LeasedVec<storage::Leased<CheckedNodeId>>,
+        bounds: &filament_exact::Bounds,
+        storage_budget: &filament_exact::StorageBudget,
+        at: &CheckedNodeId,
+    ) -> Result<(), SelectedMonitorTypeClosureBoundedError> {
+        loop {
+            charge_bounded(at, bounds, storage_budget)?;
+            match member {
+                MemberType::Reference(id)
+                | MemberType::Record(id)
+                | MemberType::Tuple(id)
+                | MemberType::Variant(id)
+                | MemberType::Quantity(id)
+                | MemberType::CarriedRational(_, id) => {
+                    pending
+                        .push(storage::Leased::new(storage::copy_node(id, storage_budget)
+                            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?))
+                        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+                    break;
+                }
+                MemberType::Option(inner) => member = inner,
+                MemberType::Collection { element, .. } => member = element,
+                _ => break,
+            }
+        }
+        Ok(())
+    }
+
+    fn follow_fields_bounded<'a>(
+        &self,
+        mut fields: impl Iterator<
+            Item = crate::checked_package::v2::model_fields::SelectedRecordField<'a>,
+        >,
+        pending: &mut storage::LeasedVec<storage::Leased<CheckedNodeId>>,
+        bounds: &filament_exact::Bounds,
+        storage_budget: &filament_exact::StorageBudget,
+        at: &CheckedNodeId,
+    ) -> Result<(), SelectedMonitorTypeClosureBoundedError> {
+        loop {
+            bounds
+                .poll()
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            let Some(field) = fields.next() else {
+                break;
+            };
+            if let Some(member) = field.member_type {
+                self.follow_member_type_bounded(member, pending, bounds, storage_budget, at)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn followed_model_nodes_bounded(
+        &self,
+        reached: &mut storage::LeasedVec<CheckedNodeId>,
+        bounds: &filament_exact::Bounds,
+        storage_budget: &filament_exact::StorageBudget,
+    ) -> Result<(), SelectedMonitorTypeClosureBoundedError> {
+        let mut pending = storage::LeasedVec::with_capacity(storage_budget, 0)
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        for id in reached.iter() {
+            charge_bounded(id, bounds, storage_budget)?;
+            pending
+                .push(storage::Leased::new(storage::copy_node(id, storage_budget)
+                    .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?))
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        }
+        let mut visited = storage::LeasedVec::<&CheckedNodeId>::with_capacity(storage_budget, 0)
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        while let Some(id) = pending.pop() {
+            charge_bounded(&id, bounds, storage_budget)?;
+            let Some((_, canonical)) = self.package.node_with_position(&id) else {
+                return Err(unresolved_bounded(&id, bounds, storage_budget));
+            };
+            if !visited
+                .insert_unique(&canonical.node_id)
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?
+            {
+                continue;
+            }
+            charge_bounded(&id, bounds, storage_budget)?;
+            self.package
+                .node(&id)
+                .ok_or_else(|| unresolved_bounded(&id, bounds, storage_budget))?;
+            if reached.binary_search(&id).is_err() {
+                let (node, lease) = storage::copy_node(&id, storage_budget)
+                    .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+                reached
+                    .insert_unique(node)
+                    .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+                reached.retain_payload(lease);
+            }
+            if let Some(CheckedTerm::NominalBody(body)) = self.package.term(&id) {
+                if let Some((dimension, target, _, _)) = body.unit_details() {
+                    charge_bounded(&id, bounds, storage_budget)?;
+                    pending
+                        .push(storage::Leased::new(storage::copy_node(dimension, storage_budget)
+                            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?))
+                        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+                    if let Some(target) = target {
+                        charge_bounded(&id, bounds, storage_budget)?;
+                        pending
+                            .push(storage::Leased::new(storage::copy_node(target, storage_budget)
+                                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?))
+                            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+                    }
+                }
+                if let Some(terms) = body.dimension_details() {
+                    for term in terms {
+                        charge_bounded(&id, bounds, storage_budget)?;
+                        pending
+                            .push(storage::Leased::new(storage::copy_node(
+                                &term.dimension_node_id,
+                                storage_budget,
+                            )
+                            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?))
+                            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+                    }
+                }
+            }
+            let Some(declaration) = self.package.models.selected_declaration_entry(&id) else {
+                continue;
+            };
+            let model = self
+                .package
+                .models
+                .selected_models()
+                .get(declaration.selection)
+                .ok_or_else(|| unresolved_bounded(&id, bounds, storage_budget))?;
+            if declaration.form == DeclarationForm::TupleValueType {
+                let positions = model
+                    .tuple_types
+                    .get(&declaration.node)
+                    .ok_or_else(|| unresolved_bounded(&id, bounds, storage_budget))?;
+                for position in positions {
+                    charge_bounded(&id, bounds, storage_budget)?;
+                    let member = model
+                        .element_type_runtime_bounded(position, bounds, storage_budget)
+                        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?
+                        .ok_or_else(|| unresolved_bounded(&id, bounds, storage_budget))?;
+                    self.follow_member_type_bounded(
+                        &member,
+                        &mut pending,
+                        bounds,
+                        storage_budget,
+                        &id,
+                    )?;
+                }
+            }
+            if declaration.form == DeclarationForm::VariantType {
+                let cases = model
+                    .variant_types
+                    .get(&declaration.node)
+                    .ok_or_else(|| unresolved_bounded(&id, bounds, storage_budget))?;
+                for case in cases.values() {
+                    charge_bounded(&id, bounds, storage_budget)?;
+                    if let Some(payload) = &case.payload {
+                        let member = model
+                            .element_type_runtime_bounded(payload, bounds, storage_budget)
+                            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?
+                            .ok_or_else(|| unresolved_bounded(&id, bounds, storage_budget))?;
+                        self.follow_member_type_bounded(
+                            &member,
+                            &mut pending,
+                            bounds,
+                            storage_budget,
+                            &id,
+                        )?;
+                    }
+                }
+            }
+            let bearing = match declaration.form {
+                DeclarationForm::RecordValueType => model.record_types.get(&declaration.node),
+                DeclarationForm::ObjectType => model.object_types.get(&declaration.node),
+                _ => None,
+            };
+            if let Some(bearing) = bearing {
+                for original in &bearing.supertypes {
+                    charge_bounded(&id, bounds, storage_budget)?;
+                    storage::check_text_bytes(bounds, original.len())
+                        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+                    let target = self
+                        .package
+                        .models
+                        .selected_declaration_by_original(declaration.selection, original)
+                        .ok_or_else(|| unresolved_bounded(&id, bounds, storage_budget))?;
+                    pending
+                        .push(storage::Leased::new(storage::copy_node(target, storage_budget)
+                            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?))
+                        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+                }
+                if declaration.form == DeclarationForm::RecordValueType {
+                    let (_, fields) = self
+                        .package
+                        .models
+                        .selected_record_fields(&id)
+                        .ok_or_else(|| unresolved_bounded(&id, bounds, storage_budget))?;
+                    self.follow_fields_bounded(fields, &mut pending, bounds, storage_budget, &id)?;
+                } else {
+                    let (_, fields) = self
+                        .package
+                        .models
+                        .selected_object_fields(&id)
+                        .ok_or_else(|| unresolved_bounded(&id, bounds, storage_budget))?;
+                    self.follow_fields_bounded(fields, &mut pending, bounds, storage_budget, &id)?;
+                }
+                if declaration.form == DeclarationForm::ObjectType {
+                    for operation in &bearing.operations {
+                        charge_bounded(&id, bounds, storage_budget)?;
+                        for parameter in &operation.parameters {
+                            if let Some(member) = model
+                                .slot_type_runtime_bounded(parameter, bounds, storage_budget)
+                                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?
+                            {
+                                self.follow_member_type_bounded(
+                                    &member,
+                                    &mut pending,
+                                    bounds,
+                                    storage_budget,
+                                    &id,
+                                )?;
+                            }
+                        }
+                        if let Some(result) = &operation.result {
+                            if let Some(member) = model
+                                .slot_type_runtime_bounded(result, bounds, storage_budget)
+                                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?
+                            {
+                                self.follow_member_type_bounded(
+                                    &member,
+                                    &mut pending,
+                                    bounds,
+                                    storage_budget,
+                                    &id,
+                                )?;
                             }
                         }
                     }

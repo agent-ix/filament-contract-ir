@@ -17,8 +17,8 @@ use super::{
 use filament_contract_model::{
     CheckedNodeId, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageRefusal,
     CheckedPackageV2, CheckedPackageV2BudgetedReadResult, CheckedProtocolRefusalDetail,
-    NativeJoinBudget, NativeJoinLocusSource, PackageReadStage, ProtocolCorrelationProvenance,
-    ProtocolCorrelationReadError, UnavailableCorrelationProvenance,
+    ProtocolCorrelationProvenance, ProtocolCorrelationReadError,
+    UnavailableCorrelationProvenance,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -99,37 +99,42 @@ fn bytes(package: &Value) -> Vec<u8> {
     crate::fixture_support::canonical(package)
 }
 
-fn read(package: &Value, budget: &mut NativeJoinBudget) -> CheckedPackageV2BudgetedReadResult {
-    CheckedPackageV2::read_with_budget(
+fn read(package: &Value) -> CheckedPackageV2BudgetedReadResult {
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage = filament_contract_model::exact_fixture::storage();
+    CheckedPackageV2::read_with_budget_bounded(
         &bytes(package),
         CheckedPackageReadLimits::bounded(),
         &evidence(package),
-        budget,
+        &bounds,
+        &storage,
     )
 }
 
 fn read_with_evidence(
     package: &Value,
     evidence: &CheckedPackageEvidence,
-    budget: &mut NativeJoinBudget,
 ) -> CheckedPackageV2BudgetedReadResult {
-    CheckedPackageV2::read_with_budget(
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage = filament_contract_model::exact_fixture::storage();
+    CheckedPackageV2::read_with_budget_bounded(
         &bytes(package),
         CheckedPackageReadLimits::bounded(),
         evidence,
-        budget,
+        &bounds,
+        &storage,
     )
 }
 
 fn admitted(package: &Value) -> CheckedPackageV2 {
-    match read(package, &mut NativeJoinBudget::unlimited()) {
+    match read(package) {
         CheckedPackageV2BudgetedReadResult::Admitted(package) => *package,
         other => panic!("expected admission, got {other:?}"),
     }
 }
 
 fn refused(package: &Value) -> CheckedPackageRefusal {
-    match read(package, &mut NativeJoinBudget::unlimited()) {
+    match read(package) {
         CheckedPackageV2BudgetedReadResult::Refused(refusal) => refusal,
         other => panic!("expected a refusal, got {other:?}"),
     }
@@ -148,9 +153,8 @@ fn dependency(vectors: &Value, member: Option<&Value>) -> Arc<CheckedPackageV2> 
 fn read_case(
     vectors: &Value,
     package: &Value,
-    budget: &mut NativeJoinBudget,
 ) -> CheckedPackageV2BudgetedReadResult {
-    read_case_over(vectors, package, None, budget)
+    read_case_over(vectors, package, None)
 }
 
 /// [`read_case`] with the selected dependency carrying `member`.
@@ -158,7 +162,6 @@ fn read_case_over(
     vectors: &Value,
     package: &Value,
     member: Option<&Value>,
-    budget: &mut NativeJoinBudget,
 ) -> CheckedPackageV2BudgetedReadResult {
     let mut evidence = evidence(package);
     if package["lock"]["dependency_selections"]
@@ -169,11 +172,11 @@ fn read_case_over(
             .insert_dependency_package("acme/flow", dependency(vectors, member))
             .expect("dependency evidence");
     }
-    read_with_evidence(package, &evidence, budget)
+    read_with_evidence(package, &evidence)
 }
 
 fn admitted_case(vectors: &Value, package: &Value) -> CheckedPackageV2 {
-    match read_case(vectors, package, &mut NativeJoinBudget::unlimited()) {
+    match read_case(vectors, package) {
         CheckedPackageV2BudgetedReadResult::Admitted(package) => *package,
         other => panic!("expected admission, got {other:?}"),
     }
@@ -319,7 +322,7 @@ fn correlation_dependency_is_read_from_its_own_member() {
         .insert_dependency_package("acme/flow", Arc::new(own))
         .expect("dependency evidence");
     let CheckedPackageV2BudgetedReadResult::Refused(refusal) =
-        read_with_evidence(&root, &evidence, &mut NativeJoinBudget::unlimited())
+        read_with_evidence(&root, &evidence)
     else {
         panic!("a root member naming a dependency control refuses");
     };
@@ -341,7 +344,7 @@ fn correlation_reader_refusals_name_code_cause_and_locus() {
     for case in cases {
         let id = case["id"].as_str().expect("id");
         let package = case_package(&vectors, case);
-        let result = read_case(&vectors, &package, &mut NativeJoinBudget::unlimited());
+        let result = read_case(&vectors, &package);
         let CheckedPackageV2BudgetedReadResult::Refused(refusal) = result else {
             panic!("{id}: expected a refusal, got {result:?}");
         };
@@ -500,191 +503,6 @@ fn correlation_consumer_refuses_an_absent_member_over_nonempty_related_only() {
     }
 }
 
-/// A read of a case package under a visit limit of `work`, after `prior_work`
-/// visits an earlier join of the same budget consumed, which leave the read
-/// `work - prior_work` visits. Returns the outcome and the budget, which keeps
-/// the denied visit.
-fn budgeted(
-    vectors: &Value,
-    package: &Value,
-    work: u64,
-    prior_work: u64,
-) -> (CheckedPackageV2BudgetedReadResult, NativeJoinBudget) {
-    let mut budget = NativeJoinBudget::new(work.saturating_sub(prior_work), u64::MAX);
-    let result = read_case(vectors, package, &mut budget);
-    (result, budget)
-}
-
-/// The first denied visit of a budgeted read: what the reader names whether or
-/// not the pointer of its diagnostic could be built.
-struct Denial {
-    stage: PackageReadStage,
-    amount: u128,
-    pointer: Option<String>,
-    charge: &'static str,
-    index: usize,
-}
-
-fn denial(result: CheckedPackageV2BudgetedReadResult, budget: &NativeJoinBudget) -> Option<Denial> {
-    let CheckedPackageV2BudgetedReadResult::Incomplete(incomplete) = result else {
-        return None;
-    };
-    let locus = budget
-        .denial_locus()
-        .expect("the budget keeps the denied visit's locus");
-    let NativeJoinLocusSource::PackageRead(stage, index) = locus.source else {
-        panic!("a package read visit, got {locus:?}");
-    };
-    Some(Denial {
-        stage,
-        amount: budget.visit_denial().expect("a denied visit").visits,
-        pointer: incomplete.path.map(|path| path.to_string()),
-        charge: locus.form,
-        index,
-    })
-}
-
-/// Whether a read got as far as the member's step: no visit before it was
-/// denied. The step is last, so what denies a read is the step itself, the
-/// boxed result visited after it, or an earlier stage.
-fn reached_member(result: CheckedPackageV2BudgetedReadResult, budget: &NativeJoinBudget) -> bool {
-    denial(result, budget).is_none_or(|denial| {
-        denial.stage == PackageReadStage::Retained
-            && denial.charge.starts_with("protocol_correlation")
-    })
-}
-
-/// The visits immediately before the member's step, on this input: the least
-/// limit at which the read gets as far as the step. A smaller limit is denied
-/// by an earlier stage of the strict read.
-fn baseline(vectors: &Value, package: &Value) -> u64 {
-    let reaches = |limit: u64| {
-        let (result, budget) = budgeted(vectors, package, limit, 0);
-        reached_member(result, &budget)
-    };
-    let (mut below, mut above) = (0_u64, 1_u64 << 40);
-    assert!(reaches(above), "an unbounded budget reaches the step");
-    while above - below > 1 {
-        let middle = below + (above - below) / 2;
-        if reaches(middle) {
-            above = middle;
-        } else {
-            below = middle;
-        }
-    }
-    if reaches(below) {
-        below
-    } else {
-        above
-    }
-}
-
-fn offset(text: &Value, g: u64) -> u64 {
-    if let Some(number) = text.as_u64() {
-        return number;
-    }
-    let text = text.as_str().expect("offset");
-    let (head, tail) = match text.split_once(" + ") {
-        Some((head, tail)) => (head, Some((true, tail))),
-        None => match text.split_once(" - ") {
-            Some((head, tail)) => (head, Some((false, tail))),
-            None => (text, None),
-        },
-    };
-    assert_eq!(head, "G", "{text}");
-    match tail {
-        None => g,
-        Some((true, tail)) => g + tail.parse::<u64>().expect("added"),
-        Some((false, tail)) => g - tail.parse::<u64>().expect("subtracted"),
-    }
-}
-
-fn amount(value: &Value, g: u64) -> u128 {
-    u128::from(value.as_u64().unwrap_or(g))
-}
-
-/// Trace: FR-378-AC-4
-/// Provenance: FSpec FR-831-AC-7
-#[trace("FR-378-AC-4")]
-#[test]
-fn correlation_budget_vectors_admit_exactly_and_deny_the_first_denied_visit() {
-    let vectors = vectors();
-    let cases = vectors["budget"]["cases"].as_array().expect("budget cases");
-    assert_eq!(cases.len(), 16, "every published budget case is listed");
-    let mut ran = 0;
-    for case in cases {
-        let id = case["id"].as_str().expect("id");
-        let package = case_package(&vectors, case);
-        // The published read-storage cases price the removed per-request
-        // storage tariff; only the visit cases are executed.
-        if case["counter"].as_str().expect("counter") != "work" {
-            continue;
-        }
-        ran += 1;
-        let prior = case["prior_work"].as_u64().unwrap_or(0);
-        // The baseline is measured with no earlier visit: an earlier join on
-        // the same budget only moves where the limit lies.
-        let base = baseline(&vectors, &package);
-        let limit = base + offset(&case["limit_over_baseline"], 0);
-        let (result, budget) = budgeted(&vectors, &package, limit, prior);
-        let expect = &case["expect"];
-        match expect["decision"].as_str().expect("decision") {
-            "admit" => {
-                // The published decision is on the public strict read, with no
-                // growth of the limit: CO-B11 admits at exactly B_storage + G + 7.
-                let CheckedPackageV2BudgetedReadResult::Admitted(package) = result else {
-                    panic!(
-                        "{id}: expected admission at base + {}: {result:?}",
-                        case["limit_over_baseline"]
-                    );
-                };
-                if let Some(read) = expect.get("read") {
-                    assert_eq!(typed_read(&package), *read, "{id}");
-                }
-            }
-            "incomplete" => {
-                let denial = denial(result, &budget)
-                    .unwrap_or_else(|| panic!("{id}: expected the budget to deny a visit"));
-                let unpaid = &expect["first_unpaid"];
-                assert_eq!(
-                    denial.amount,
-                    amount(&unpaid["amount"], 0),
-                    "{id}: the full amount attempted"
-                );
-                // The pointer is built only when the budget can pay for it;
-                // the locus of the charge is always known.
-                if let Some(pointer) = &denial.pointer {
-                    assert_eq!(
-                        pointer,
-                        unpaid["locus"].as_str().expect("locus"),
-                        "{id}: locus"
-                    );
-                }
-                let charge = unpaid["charge"].as_str().expect("charge");
-                let wanted = match charge.split([' ', ',']).next().expect("word") {
-                    "row" => "protocol_correlation_row",
-                    "scan" => "protocol_correlation_scan",
-                    "flags" => "protocol_correlation_flags",
-                    "typed-view" => "protocol_correlation_view",
-                    other => panic!("{id}: charge {other}"),
-                };
-                assert_eq!(denial.charge, wanted, "{id}: the charge denied");
-                if wanted == "protocol_correlation_row" {
-                    let row = unpaid["locus"].as_str().expect("locus");
-                    let row = row.rsplit('/').next().expect("row");
-                    assert_eq!(
-                        denial.index,
-                        row.parse::<usize>().expect("row index"),
-                        "{id}"
-                    );
-                }
-            }
-            other => panic!("{id}: decision {other}"),
-        }
-    }
-    assert!(ran > 0, "the published visit cases run");
-}
-
 /// Trace: FR-378-AC-5
 #[trace("FR-378-AC-5")]
 #[test]
@@ -783,12 +601,9 @@ fn correlation_root_without_member_reads_the_dependency_member_from_the_dependen
         ),
     );
     assert!(root.get(MEMBER).is_none(), "the root carries no member");
-    let CheckedPackageV2BudgetedReadResult::Admitted(root_read) = read_case_over(
-        &vectors,
-        &root,
-        Some(&rows),
-        &mut NativeJoinBudget::unlimited(),
-    ) else {
+    let CheckedPackageV2BudgetedReadResult::Admitted(root_read) =
+        read_case_over(&vectors, &root, Some(&rows))
+    else {
         panic!("the root admits over a dependency with a member");
     };
     assert_eq!(

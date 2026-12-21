@@ -5,7 +5,8 @@ use filament_contract_model::{
     compare_checked_node_ids, read_checked_node_id_with_budget, CheckedNodeComparisonError,
     CheckedNodeId, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
     CheckedPackageV2ReadResult, CheckedTraversalBudget, ExactTypeProjectionErrorCode,
-    NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, SelectedExactIdentities,
+    ExactTypeProjectionBoundedError, NativeJoinLocus, NativeJoinLocusSource,
+    SelectedExactIdentities,
 };
 use filament_exact::{Bounds, CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass};
 use ix_trace_rs::trace;
@@ -37,42 +38,47 @@ fn admitted() -> CheckedPackageV2 {
 
 #[trace("TC-467", "FR-352-AC-22", "FR-352-AC-28")]
 #[test]
-fn complete_witness_public_default_feature_consumer_uses_the_shared_budget() {
+fn complete_witness_public_bounded_consumer_preserves_stops_and_storage() {
     let package = admitted();
     let bounds = filament_contract_model::exact_fixture::bounds();
     let storage = StorageBudget::new(StorageClass::Workspace, 1 << 20);
-    let mut budget = NativeJoinBudget::new(10_000, u64::MAX).with_execution(&bounds, &storage);
-    let stage = SelectedExactIdentities::from_stage_rows(&package, [], [], &mut budget).unwrap();
-    assert!(
-        budget.visits() > 0,
-        "the stage join visits the package binding"
-    );
+    let stage = SelectedExactIdentities::from_stage_rows_bounded(
+        &package,
+        [],
+        [],
+        &bounds,
+        &storage,
+    )
+    .unwrap();
     let selected = stage
-        .with_admitted_type_rows(&package, &[], &[], &mut budget)
+        .with_admitted_type_rows_bounded(&package, &[], &[], &bounds, &storage)
         .unwrap()
-        .with_source_union_rows(&package, [], &mut budget)
+        .with_source_union_rows_bounded(&package, [], &bounds, &storage)
         .unwrap()
-        .with_source_record_rows(&package, [], &mut budget)
+        .with_source_record_rows_bounded(&package, [], &bounds, &storage)
         .unwrap()
-        .with_source_tuple_rows(&package, [], &mut budget)
+        .with_source_tuple_rows_bounded(&package, [], &bounds, &storage)
         .unwrap()
-        .with_source_enum_rows(&package, [], &mut budget)
+        .with_source_enum_rows_bounded(&package, [], &bounds, &storage)
         .unwrap()
-        .with_source_collection_rows(&package, [], &mut budget)
+        .with_source_collection_rows_bounded(&package, [], &bounds, &storage)
         .unwrap();
-    let before = budget.visits();
-    let rebound = selected.validate_and_rebind(&package, &mut budget).unwrap();
+    let rebound = selected
+        .validate_and_rebind_bounded(&package, &bounds, &storage)
+        .unwrap();
     assert_eq!(rebound, selected);
-    assert!(budget.visits() > before);
-    assert!(budget.visits() <= budget.visit_limit());
     assert_eq!(
-        selected.validate_and_rebind(&package.clone(), &mut budget),
+        selected.validate_and_rebind_bounded(&package, &bounds, &storage),
         Ok(selected.clone())
     );
     let foreign = selected
-        .validate_and_rebind(&admitted(), &mut budget)
+        .validate_and_rebind_bounded(&admitted(), &bounds, &storage)
         .unwrap_err();
-    assert_eq!(foreign.code, ExactTypeProjectionErrorCode::ForeignNode);
+    assert!(matches!(
+        &foreign,
+        ExactTypeProjectionBoundedError::Refused(refusal)
+            if refusal.code == ExactTypeProjectionErrorCode::ForeignNode
+    ));
     drop((foreign, rebound, selected));
     assert_eq!(
         storage.live(),
@@ -81,15 +87,20 @@ fn complete_witness_public_default_feature_consumer_uses_the_shared_budget() {
     );
 
     bounds.cancel().cancel(CancelCause::Deadline);
-    let cancelled = SelectedExactIdentities::from_stage_rows(&package, [], [], &mut budget)
+    let cancelled = SelectedExactIdentities::from_stage_rows_bounded(
+        &package,
+        [],
+        [],
+        &bounds,
+        &storage,
+    )
         .expect_err("a cancelled caller stops the join");
-    assert_eq!(cancelled.code, ExactTypeProjectionErrorCode::Stopped);
-    assert_eq!(
-        cancelled.stop,
-        Some(Stop::Cancelled {
+    assert!(matches!(
+        &cancelled,
+        ExactTypeProjectionBoundedError::Stopped(Stop::Cancelled {
             cause: CancelCause::Deadline
         })
-    );
+    ));
     drop(cancelled);
     assert_eq!(storage.live(), 0);
 }

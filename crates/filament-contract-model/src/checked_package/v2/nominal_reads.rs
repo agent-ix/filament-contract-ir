@@ -99,30 +99,58 @@ fn bounded_nominal_error<'a>(mut error: NominalReadError<'a>) -> NominalReadBoun
     }
 }
 
-fn bounded_nominal_budget(bounds: &Bounds, storage: &StorageBudget) -> NativeJoinBudget {
-    NativeJoinBudget::unlimited().with_execution(bounds, storage)
+enum BudgetOwner<'b> {
+    Legacy(&'b mut NativeJoinBudget),
+    Bounded {
+        bounds: &'b Bounds,
+        storage: &'b StorageBudget,
+    },
 }
 
 struct Budget<'b> {
-    native: &'b mut NativeJoinBudget,
+    owner: BudgetOwner<'b>,
 }
 impl Budget<'_> {
     fn native(budget: &mut NativeJoinBudget) -> Budget<'_> {
         budget.begin();
-        Budget { native: budget }
+        Budget {
+            owner: BudgetOwner::Legacy(budget),
+        }
+    }
+
+    fn bounded(bounds: &Bounds, storage: &StorageBudget) -> Budget<'_> {
+        Budget {
+            owner: BudgetOwner::Bounded { bounds, storage },
+        }
+    }
+
+    fn bounds(&self) -> &Bounds {
+        match &self.owner {
+            BudgetOwner::Legacy(native) => native.bounds(),
+            BudgetOwner::Bounded { bounds, .. } => bounds,
+        }
+    }
+
+    fn storage(&self) -> &StorageBudget {
+        match &self.owner {
+            BudgetOwner::Legacy(native) => native.storage(),
+            BudgetOwner::Bounded { storage, .. } => storage,
+        }
     }
 
     fn graph_locus(&mut self, position: usize) {
-        if self.native.active_locus().is_some() {
-            self.native.set_active_locus(Some(NativeJoinLocus {
-                source: NativeJoinLocusSource::GraphNode(position),
-                form: "selected_unit_definition",
-            }));
+        if let BudgetOwner::Legacy(native) = &mut self.owner {
+            if native.active_locus().is_some() {
+                native.set_active_locus(Some(NativeJoinLocus {
+                    source: NativeJoinLocusSource::GraphNode(position),
+                    form: "selected_unit_definition",
+                }));
+            }
         }
     }
 
     fn vector<T>(&self) -> LeasedVec<T> {
-        LeasedVec::with_capacity(self.native.storage(), 0).expect("an empty vector owns no storage")
+        LeasedVec::with_capacity(self.storage(), 0).expect("an empty vector owns no storage")
     }
 
     fn stopped<'a>(&self, node: &'a CheckedNodeId, stop: Stop) -> NominalReadError<'a> {
@@ -134,7 +162,10 @@ impl Budget<'_> {
     }
 
     fn error<'a>(&self, code: NominalReadCode, node: &'a CheckedNodeId) -> NominalReadError<'a> {
-        let stop = self.native.read_stop().cloned();
+        let stop = match &self.owner {
+            BudgetOwner::Legacy(native) => native.read_stop().cloned(),
+            BudgetOwner::Bounded { .. } => None,
+        };
         NominalReadError {
             code: if stop.is_some() {
                 NominalReadCode::Stopped
@@ -150,8 +181,20 @@ impl Budget<'_> {
         amount: usize,
         node: &'a CheckedNodeId,
     ) -> Result<(), NominalReadError<'a>> {
-        let amount = u128::try_from(amount).unwrap_or(u128::MAX);
-        if !self.native.poll_read() || !self.native.visit(amount) {
+        if let BudgetOwner::Bounded { bounds, .. } = &self.owner {
+            bounds
+                .poll()
+                .map_err(|stop| self.stopped(node, stop))?;
+            return Ok(());
+        }
+        let failed = match &mut self.owner {
+            BudgetOwner::Legacy(native) => {
+                let amount = u128::try_from(amount).unwrap_or(u128::MAX);
+                !native.poll_read() || !native.visit(amount)
+            }
+            BudgetOwner::Bounded { .. } => unreachable!("bounded owner returned above"),
+        };
+        if failed {
             return Err(self.error(NominalReadCode::LimitReached, node));
         }
         Ok(())
@@ -161,7 +204,7 @@ impl Budget<'_> {
         text: &str,
         node: &'a CheckedNodeId,
     ) -> Result<(), NominalReadError<'a>> {
-        check_text_bytes(self.native.bounds(), text.len()).map_err(|stop| self.stopped(node, stop))
+        check_text_bytes(self.bounds(), text.len()).map_err(|stop| self.stopped(node, stop))
     }
     fn identity<'a>(&mut self, root: &'a CheckedNodeId) -> Result<(), NominalReadError<'a>> {
         let mut pending = self.vector();
@@ -170,13 +213,13 @@ impl Budget<'_> {
             .map_err(|stop| self.stopped(root, stop))?;
         while let Some(node) = pending.pop() {
             self.charge(1, root)?;
-            check_text_bytes(self.native.bounds(), node.package.len())
+            check_text_bytes(self.bounds(), node.package.len())
                 .map_err(|stop| self.stopped(root, stop))?;
             for segment in &node.path {
                 self.charge(1, root)?;
                 match segment {
                     CheckedNodePathSegment::Name(name) => {
-                        check_text_bytes(self.native.bounds(), name.len())
+                        check_text_bytes(self.bounds(), name.len())
                             .map_err(|stop| self.stopped(root, stop))?
                     }
                     CheckedNodePathSegment::Node(child) => {
@@ -332,7 +375,8 @@ impl CheckedPackageV2 {
         rows: &'a [NominalDeclarationRow<'a>],
         native_budget: &mut NativeJoinBudget,
     ) -> Result<UnitDefinitionRead<'a>, NominalReadError<'a>> {
-        self.read_unit_definition_inner(requested, rows, None, None, native_budget)
+        let mut budget = Budget::native(native_budget);
+        self.read_unit_definition_inner(requested, rows, None, None, &mut budget)
     }
 
     /// Read a complete selected unit conversion closure under kernel bounds
@@ -345,8 +389,8 @@ impl CheckedPackageV2 {
         storage: &StorageBudget,
     ) -> Result<UnitDefinitionRead<'a>, NominalReadBoundedError<'a>> {
         bounds.poll().map_err(NominalReadBoundedError::Stopped)?;
-        let mut budget = bounded_nominal_budget(bounds, storage);
-        self.read_unit_definition(requested, rows, &mut budget)
+        let mut budget = Budget::bounded(bounds, storage);
+        self.read_unit_definition_inner(requested, rows, None, None, &mut budget)
             .map_err(bounded_nominal_error)
     }
 
@@ -358,12 +402,13 @@ impl CheckedPackageV2 {
         dimension_positions: &mut LeasedVec<usize>,
         native_budget: &mut NativeJoinBudget,
     ) -> Result<UnitDefinitionRead<'a>, NominalReadError<'a>> {
+        let mut budget = Budget::native(native_budget);
         self.read_unit_definition_inner(
             requested,
             rows,
             Some(positions),
             Some(dimension_positions),
-            native_budget,
+            &mut budget,
         )
     }
 
@@ -373,9 +418,8 @@ impl CheckedPackageV2 {
         rows: &'a [NominalDeclarationRow<'a>],
         positions: Option<&[usize]>,
         mut dimension_positions: Option<&mut LeasedVec<usize>>,
-        native_budget: &mut NativeJoinBudget,
+        budget: &mut Budget<'_>,
     ) -> Result<UnitDefinitionRead<'a>, NominalReadError<'a>> {
-        let mut budget = Budget::native(native_budget);
         if let Some(position) = positions.and_then(|positions| positions.first()) {
             budget.graph_locus(*position);
         }
@@ -388,7 +432,7 @@ impl CheckedPackageV2 {
                 budget.graph_locus(*position);
             }
             budget.charge(1, row.node)?;
-            let node = declaration(self, row, &mut budget)?;
+            let node = declaration(self, row, budget)?;
             let NominalIdentity::Unit(identity @ UnitId::Declared(key)) = row.identity else {
                 return Err(budget.error(NominalReadCode::UnsupportedForm, row.node));
             };
@@ -556,7 +600,16 @@ impl CheckedPackageV2 {
         native_budget: &mut NativeJoinBudget,
     ) -> Result<EnumRead<'a>, NominalReadError<'a>> {
         let mut budget = Budget::native(native_budget);
-        let node = declaration(self, selected, &mut budget)?;
+        self.read_enum_index_inner(selected, rows, &mut budget)
+    }
+
+    fn read_enum_index_inner<'a>(
+        &'a self,
+        selected: &NominalDeclarationRow<'a>,
+        rows: &'a [EnumMemberRow<'a>],
+        budget: &mut Budget<'_>,
+    ) -> Result<EnumRead<'a>, NominalReadError<'a>> {
+        let node = declaration(self, selected, budget)?;
         let NominalIdentity::Enum(identity) = selected.identity else {
             return Err(budget.error(NominalReadCode::UnsupportedForm, selected.node));
         };
@@ -646,8 +699,8 @@ impl CheckedPackageV2 {
         storage: &StorageBudget,
     ) -> Result<EnumRead<'a>, NominalReadBoundedError<'a>> {
         bounds.poll().map_err(NominalReadBoundedError::Stopped)?;
-        let mut budget = bounded_nominal_budget(bounds, storage);
-        self.read_enum_index(selected, rows, &mut budget)
+        let mut budget = Budget::bounded(bounds, storage);
+        self.read_enum_index_inner(selected, rows, &mut budget)
             .map_err(bounded_nominal_error)
     }
 }

@@ -12,7 +12,7 @@ use filament_contract_model::{
     BoundedDomainForm, CheckedNodeId, CheckedNodeKind, CheckedNodeTag, CheckedPackageReadLimits,
     CheckedPackageV2, CheckedPackageV2ReadResult, CheckedTerm, CompleteLoweringProfileV2,
     CompleteLoweringRecordV2, CompositeTypeForm, ExactTypeProjectionErrorCode, LiteralKind,
-    NativeJoinBudget, ScalarTypeForm, SelectedExactIdentities,
+    ExactTypeProjectionBoundedError, ScalarTypeForm, SelectedExactIdentities,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -704,10 +704,19 @@ fn admitted_bounded_quantity_is_a_map_scalar_key() {
         admitted.node_kind(target),
         Some(CheckedNodeKind::ScalarType(ScalarTypeForm::BoundedQuantity))
     );
-    let mut budget = NativeJoinBudget::new(100, u64::MAX);
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage = filament_contract_model::exact_fixture::storage();
     let refusal = admitted
-        .project_exact_type(&map.node_id, &SelectedExactIdentities::empty(), &mut budget)
+        .project_exact_type_bounded(
+            &map.node_id,
+            &SelectedExactIdentities::empty(),
+            &bounds,
+            &storage,
+        )
         .expect_err("Exact Map requires a Text key");
+    let ExactTypeProjectionBoundedError::Refused(refusal) = refusal else {
+        panic!("unsupported Exact Map should refuse, not stop: {refusal:?}");
+    };
     assert_eq!(
         refusal.code,
         ExactTypeProjectionErrorCode::UnsupportedExactType

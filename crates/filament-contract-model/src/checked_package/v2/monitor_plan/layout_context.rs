@@ -10,7 +10,8 @@
 
 use super::authority::{refusal, SelectedMonitorAuthorityErrorCode};
 use super::selected_type_closure::{
-    native_error, stopped, SelectedMonitorClosureRows, SelectedMonitorTypeClosureError,
+    native_error, stopped, SelectedMonitorClosureRows, SelectedMonitorTypeClosureBoundedError,
+    SelectedMonitorTypeClosureError,
 };
 use super::{CheckedMonitorClock, CheckedMonitorClockRead, CheckedMonitorPlanRef};
 use crate::checked_package::shared::CheckedSelection;
@@ -122,6 +123,15 @@ pub(super) fn node_identity_text(
 ) -> Result<IdentityText, SelectedMonitorTypeClosureError> {
     key.to_identity_text(budget.bounds(), budget.storage())
         .map_err(|stop| stopped(budget, stop))
+}
+
+pub(super) fn node_identity_text_bounded(
+    key: &NodeKey,
+    bounds: &Bounds,
+    storage_budget: &filament_exact::StorageBudget,
+) -> Result<IdentityText, SelectedMonitorTypeClosureBoundedError> {
+    key.to_identity_text(bounds, storage_budget)
+        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)
 }
 
 struct Count(u64);
@@ -359,6 +369,87 @@ fn encoded<T: Encode + ?Sized>(
     Ok(bytes)
 }
 
+fn write_bounded_direct<S: Sink + ?Sized, T: Encode + ?Sized>(
+    sink: &mut S,
+    value: &T,
+    bounds: &Bounds,
+    storage_budget: &filament_exact::StorageBudget,
+) -> Result<(), SelectedMonitorTypeClosureBoundedError> {
+    bounds
+        .poll()
+        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+    let mut reservation = Pay {
+        bounds,
+        scratch: storage_budget
+            .reserve(0)
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?,
+        stop: None,
+    };
+    let limits = filament_canonical::Limits::new(bounds.limits().text_input_bytes);
+    let result = filament_canonical::encode_with_reservation(sink, value, limits, &mut reservation);
+    if let Some(stop) = reservation.stop.take() {
+        return Err(SelectedMonitorTypeClosureBoundedError::Stopped(stop));
+    }
+    match result {
+        Ok(_) => bounds
+            .poll()
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped),
+        Err(Error::Allocation { requested }) => {
+            Err(SelectedMonitorTypeClosureBoundedError::Stopped(Stop::Physical(
+                PhysicalStop::Allocation {
+                    requested_bytes: requested,
+                },
+            )))
+        }
+        Err(Error::Limit(limit)) => {
+            Err(SelectedMonitorTypeClosureBoundedError::Stopped(Stop::ValueLimit {
+                limit: LimitKind::TextInputBytes,
+                bound: limit.bound,
+                needed: Needed::Exact(limit.required),
+            }))
+        }
+        Err(_) => Err(SelectedMonitorTypeClosureBoundedError::Refused(
+            SelectedMonitorTypeClosureError {
+                code: super::SelectedMonitorTypeClosureErrorCode::Authority(
+                    SelectedMonitorAuthorityErrorCode::LayoutIdentityUnavailable,
+                ),
+                at: None,
+                occurrence: None,
+                denied_locus: None,
+                stop: None,
+            },
+        )),
+    }
+}
+
+fn encoded_bounded<T: Encode + ?Sized>(
+    value: &T,
+    bounds: &Bounds,
+    storage_budget: &filament_exact::StorageBudget,
+) -> Result<LeasedVec<u8>, SelectedMonitorTypeClosureBoundedError> {
+    let mut count = Count(0);
+    write_bounded_direct(&mut count, value, bounds, storage_budget)?;
+    let capacity = usize::try_from(count.0).map_err(|_| {
+        SelectedMonitorTypeClosureBoundedError::Stopped(Stop::Physical(
+            PhysicalStop::Capacity {
+                requested: Needed::Exact(count.0),
+            },
+        ))
+    })?;
+    let mut bytes = LeasedVec::with_capacity(storage_budget, capacity)
+        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+    let mut output = Output {
+        bytes: &mut bytes,
+        stop: None,
+    };
+    let result = write_bounded_direct(&mut output, value, bounds, storage_budget);
+    if let Some(stop) = output.stop {
+        return Err(SelectedMonitorTypeClosureBoundedError::Stopped(stop));
+    }
+    result?;
+    Ok(bytes)
+}
+
 fn as_text(bytes: &[u8]) -> &str {
     // The canonical writer emits only escaped `&str` content, so it is UTF-8.
     std::str::from_utf8(bytes).expect("canonical JSON is UTF-8")
@@ -435,6 +526,95 @@ pub(super) fn declared_name<'p>(
         None,
         budget,
     ))
+}
+
+pub(super) fn declared_name_bounded<'p>(
+    package: &'p crate::CheckedPackageV2,
+    node: &CheckedNodeId,
+    bounds: &Bounds,
+    storage_budget: &filament_exact::StorageBudget,
+) -> Result<DeclaredName<'p>, SelectedMonitorTypeClosureBoundedError> {
+    bounds
+        .poll()
+        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+    let Some(admitted) = package.node(node) else {
+        return Err(layout_unavailable_bounded(node, bounds, storage_budget));
+    };
+    if let Some(declaration) = &admitted.declaration {
+        let mut length = declaration.qualified_name.len().saturating_sub(1);
+        for segment in &declaration.qualified_name {
+            bounds
+                .poll()
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            length = length.checked_add(segment.len()).ok_or_else(|| {
+                SelectedMonitorTypeClosureBoundedError::Stopped(Stop::Physical(
+                    PhysicalStop::Capacity {
+                        requested: Needed::Unrepresentable,
+                    },
+                ))
+            })?;
+        }
+        super::super::native_join_storage::check_text_bytes(bounds, length)
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        let capacity = u64::try_from(length).map_err(|_| {
+            SelectedMonitorTypeClosureBoundedError::Stopped(Stop::Physical(
+                PhysicalStop::Capacity {
+                    requested: Needed::Unrepresentable,
+                },
+            ))
+        })?;
+        let capacity = usize::try_from(capacity).map_err(|_| {
+            SelectedMonitorTypeClosureBoundedError::Stopped(Stop::Physical(
+                PhysicalStop::Capacity {
+                    requested: Needed::Exact(u64::MAX),
+                },
+            ))
+        })?;
+        let mut joined = LeasedVec::with_capacity(storage_budget, capacity)
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        for (index, segment) in declaration.qualified_name.iter().enumerate() {
+            if index > 0 {
+                joined
+                    .push(b'.')
+                    .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            }
+            joined
+                .append_bytes(segment.as_bytes())
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        }
+        return Ok(DeclaredName::Owned(joined));
+    }
+    if let Some(CheckedNodeOwner::Model { node, .. }) = &admitted.owner {
+        return Ok(DeclaredName::Borrowed(node));
+    }
+    bounds
+        .poll()
+        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+    if let Some(name) = anchor_operation_text(package, node) {
+        return Ok(DeclaredName::Borrowed(name));
+    }
+    Err(layout_unavailable_bounded(node, bounds, storage_budget))
+}
+
+fn layout_unavailable_bounded(
+    at: &CheckedNodeId,
+    bounds: &Bounds,
+    storage_budget: &filament_exact::StorageBudget,
+) -> SelectedMonitorTypeClosureBoundedError {
+    match super::super::DiagnosticNode::copy(at, bounds, storage_budget) {
+        Ok(at) => SelectedMonitorTypeClosureBoundedError::Refused(
+            SelectedMonitorTypeClosureError {
+                code: super::SelectedMonitorTypeClosureErrorCode::Authority(
+                    SelectedMonitorAuthorityErrorCode::LayoutIdentityUnavailable,
+                ),
+                at: Some(at),
+                occurrence: None,
+                denied_locus: None,
+                stop: None,
+            },
+        ),
+        Err(stop) => SelectedMonitorTypeClosureBoundedError::Stopped(stop),
+    }
 }
 
 impl<'a> CheckedMonitorPlanRef<'a> {
@@ -617,6 +797,186 @@ impl<'a> CheckedMonitorPlanRef<'a> {
                 budget.storage(),
             )
             .map_err(|stop| stopped(budget, stop))?,
+        })
+    }
+
+    pub(super) fn layout_context_bounded(
+        &self,
+        rows: &SelectedMonitorClosureRows<'_>,
+        clock: &CheckedMonitorClockRead<'a>,
+        _index: usize,
+        bounds: &Bounds,
+        storage_budget: &filament_exact::StorageBudget,
+    ) -> Result<SelectedMonitorLayoutContext<'a>, SelectedMonitorTypeClosureBoundedError> {
+        bounds
+            .poll()
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        let CheckedMonitorClock::ModelTime {
+            model,
+            source,
+            unit,
+            ..
+        } = clock.clock()
+        else {
+            return Err(layout_unavailable_bounded(self.clause(), bounds, storage_budget));
+        };
+        let package = self.package;
+        let entry_keys = [
+            self.init().structural_key(),
+            self.on_event().structural_key(),
+            self.on_watermark().structural_key(),
+            self.on_gap().structural_key(),
+        ];
+        let package_lock = encoded_bounded(package.lock(), bounds, storage_budget)?;
+        let mut entry = None;
+        for candidate in package.source_map() {
+            bounds
+                .poll()
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            if candidate.node_id == *self.clause()
+                && candidate.role == clock.occurrence().role
+                && candidate.ordinal == clock.occurrence().ordinal
+            {
+                entry = Some(candidate);
+                break;
+            }
+        }
+        let Some(entry) = entry else {
+            return Err(layout_unavailable_bounded(self.clause(), bounds, storage_budget));
+        };
+        let occurrence = encoded_bounded(entry, bounds, storage_budget)?;
+        bounds
+            .poll()
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        let law = match package.term(self.clause()) {
+            Some(crate::CheckedTerm::Application { operation, .. }) => {
+                operation.law_definitions().ok().and_then(<[_]>::first)
+            }
+            _ => None,
+        };
+        let Some(law) = law else {
+            return Err(layout_unavailable_bounded(self.clause(), bounds, storage_budget));
+        };
+        let mut selection = None;
+        for candidate in &package.lock().profile_selections {
+            bounds
+                .poll()
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            if candidate.role == CheckedSelectionRole::TemporalProfile
+                && candidate.definition == *law
+            {
+                selection = Some(candidate);
+                break;
+            }
+        }
+        let Some(selection) = selection else {
+            return Err(layout_unavailable_bounded(self.clause(), bounds, storage_budget));
+        };
+        let profile = encoded_bounded(&Profile(selection), bounds, storage_budget)?;
+        let mut found = None;
+        let mut count = 0_u64;
+        for row in rows.declarations {
+            bounds
+                .poll()
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            if row.structural_node == *model {
+                count = count.saturating_add(1);
+                found = Some(&row.exact_identity);
+            }
+        }
+        let subject = match (count, found) {
+            (1, Some(SelectedExactIdentity::Record(key))) => {
+                SubjectText::Record(node_identity_text_bounded(key, bounds, storage_budget)?)
+            }
+            (1, Some(SelectedExactIdentity::Object(effective))) => SubjectText::Object(
+                encoded_bounded(&Effective(effective), bounds, storage_budget)?,
+            ),
+            _ => return Err(layout_unavailable_bounded(model, bounds, storage_budget)),
+        };
+        let mut found = None;
+        let mut count = 0_u64;
+        for row in rows.declarations {
+            bounds
+                .poll()
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            if row.structural_node == *unit {
+                count = count.saturating_add(1);
+                if let SelectedExactIdentity::DeclaredUnit(id) = &row.exact_identity {
+                    found = Some(id);
+                }
+            }
+        }
+        for row in rows.source_units {
+            bounds
+                .poll()
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            if row.structural_node == *unit {
+                count = count.saturating_add(1);
+                found = Some(&row.unit_id);
+            }
+        }
+        let unit_bytes = match (count, found) {
+            (1, Some(UnitId::Declared(key))) => key,
+            _ => return Err(layout_unavailable_bounded(unit, bounds, storage_budget)),
+        };
+        let unit_text = node_identity_text_bounded(unit_bytes, bounds, storage_budget)?;
+        let Some(admitted) = admitted_time_source(package, source) else {
+            return Err(layout_unavailable_bounded(source, bounds, storage_budget));
+        };
+        let (model_name, tick) = match admitted {
+            AdmittedTimeSource::Dense => (
+                declared_name_bounded(package, model, bounds, storage_budget)?,
+                None,
+            ),
+            AdmittedTimeSource::Tick { period } => {
+                bounds
+                    .poll()
+                    .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+                let Some((source_model, operation)) = tick_source_references(package, source)
+                else {
+                    return Err(layout_unavailable_bounded(source, bounds, storage_budget));
+                };
+                let model_name = declared_name_bounded(package, source_model, bounds, storage_budget)?;
+                let operation = declared_name_bounded(package, operation, bounds, storage_budget)?;
+                let (numerator, denominator) = period.split_once('/').unwrap_or((period, "1"));
+                (model_name, Some((operation, numerator, denominator)))
+            }
+        };
+        let clock_binding = encoded_bounded(
+            &Binding {
+                profile: selection,
+                model: model_name.as_ref(),
+                tick: tick.as_ref().map(|(operation, numerator, denominator)| {
+                    (operation.as_ref(), *numerator, *denominator)
+                }),
+                unit: unit_text.as_str(),
+            },
+            bounds,
+            storage_budget,
+        )?;
+        let Some(clause_key) = package
+            .node_with_position(self.clause())
+            .and_then(|(position, _)| package.structural_key_at(position))
+        else {
+            return Err(layout_unavailable_bounded(self.clause(), bounds, storage_budget));
+        };
+        let values = StorageBox::admitted(
+            LayoutValues {
+                package_lock,
+                occurrence,
+                profile,
+                subject,
+                clock_binding,
+            },
+            bounds,
+            storage_budget,
+        )
+        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        Ok(SelectedMonitorLayoutContext {
+            root_key: self.structural_key(),
+            entry_keys,
+            clause_key,
+            values,
         })
     }
 }

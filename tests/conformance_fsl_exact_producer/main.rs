@@ -167,7 +167,7 @@ fn genuine_fsl_model_identities_join_admitted_record_and_reference_projection() 
     ] {
         let source = format!(
             "fn consume(package: &filament_contract_model::CheckedPackageV2, node: &filament_contract_model::CheckedNodeId, supplied: &{supplied}) {{\n\
-             let _ = package.project_exact_type(node, supplied, &mut filament_contract_model::NativeJoinBudget::new(256, u64::MAX));\n}}\nfn main() {{}}\n"
+             let _ = package.project_exact_type_bounded(node, supplied, &filament_contract_model::exact_fixture::bounds(), &filament_contract_model::exact_fixture::storage());\n}}\nfn main() {{}}\n"
         );
         fs::write(helper.join(format!("src/bin/{name}.rs")), source)
             .expect("write compile-negative consumer");

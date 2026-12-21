@@ -351,6 +351,66 @@ fn selected_row<'a, T>(
     Ok(None)
 }
 
+struct BoundedClockBudget<'a> {
+    occurrence: &'a CheckedOccurrence,
+    bounds: &'a Bounds,
+    storage: &'a StorageBudget,
+}
+
+impl BoundedClockBudget<'_> {
+    fn poll(&self) -> Result<(), CheckedMonitorClockBoundedReadError> {
+        self.bounds
+            .poll()
+            .map_err(CheckedMonitorClockBoundedReadError::Stopped)
+    }
+
+    fn error(
+        &self,
+        code: CheckedMonitorClockReadErrorCode,
+        at: &CheckedNodeId,
+    ) -> CheckedMonitorClockBoundedReadError {
+        match super::DiagnosticNode::copy(at, self.bounds, self.storage) {
+            Ok(at) => CheckedMonitorClockBoundedReadError::Refused(CheckedMonitorClockReadError {
+                code,
+                at: Some(at),
+                occurrence: Some(self.occurrence.clone()),
+                stop: None,
+            }),
+            Err(stop) => CheckedMonitorClockBoundedReadError::Stopped(stop),
+        }
+    }
+}
+
+fn selected_row_bounded<'a, T>(
+    package: &CheckedPackageV2,
+    rows: &'a [T],
+    clause: &CheckedNodeId,
+    ordinal: u64,
+    key: impl Fn(&T) -> (&CheckedNodeId, u64),
+    budget: &BoundedClockBudget<'_>,
+) -> Result<Option<&'a T>, CheckedMonitorClockBoundedReadError> {
+    let selected_key = package
+        .structural_key(clause)
+        .expect("admitted monitor clause key");
+    let mut low = 0;
+    let mut high = rows.len();
+    while low < high {
+        budget.poll()?;
+        let middle = low + (high - low) / 2;
+        let row = &rows[middle];
+        let (id, row_ordinal) = key(row);
+        let row_key = package
+            .structural_key(id)
+            .expect("admitted temporal row key");
+        match (row_key, row_ordinal).cmp(&(selected_key, ordinal)) {
+            std::cmp::Ordering::Less => low = middle + 1,
+            std::cmp::Ordering::Greater => high = middle,
+            std::cmp::Ordering::Equal => return Ok(Some(row)),
+        }
+    }
+    Ok(None)
+}
+
 fn admitted_clock_name(term: &CheckedTerm) -> Option<&str> {
     let CheckedTerm::Application { arguments, .. } = term else {
         return None;
@@ -499,9 +559,79 @@ impl<'a> CheckedMonitorPlanRef<'a> {
         bounds: &Bounds,
         storage: &StorageBudget,
     ) -> Result<CheckedMonitorClockRead<'a>, CheckedMonitorClockBoundedReadError> {
-        let mut native = NativeJoinBudget::new(u64::MAX, u64::MAX).with_execution(bounds, storage);
-        self.clock_for_claim(clause, occurrence, &mut native)
-            .map_err(bounded_clock_error)
+        let budget = BoundedClockBudget {
+            occurrence,
+            bounds,
+            storage,
+        };
+        budget.poll()?;
+        if clause != self.clause() {
+            return Err(budget.error(CheckedMonitorClockReadErrorCode::WrongClause, clause));
+        }
+        if occurrence.role != CheckedOccurrenceRole::Claim {
+            return Err(budget.error(CheckedMonitorClockReadErrorCode::WrongRole, clause));
+        }
+        let admitted = self.package.node(clause).expect("admitted monitor clause");
+        let mut found = false;
+        for candidate in &admitted.occurrences {
+            budget.poll()?;
+            if candidate == occurrence {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Err(budget.error(CheckedMonitorClockReadErrorCode::UnknownOccurrence, clause));
+        }
+        let clause_term = self
+            .package
+            .term(clause)
+            .expect("admitted monitor clause body");
+        let timed = matches!(clause_term, CheckedTerm::Application { operation, .. }
+            if operation.law_definitions().ok().is_some_and(|laws|
+                matches!(laws, [law] if TemporalProfile::from_wire(&law.identity)
+                    == Some(TemporalProfile::Timed))));
+        let model_time = if timed {
+            super::timed_model::admitted_model_time(self.package, clause, |_| budget.poll())?
+        } else {
+            None
+        };
+        let clock = if let Some(binding) = model_time {
+            CheckedMonitorClock::ModelTime {
+                timed_root: binding.timed_root,
+                model: binding.model,
+                source: binding.source,
+                unit: binding.unit,
+            }
+        } else {
+            let binding = selected_row_bounded(
+                self.package,
+                self.package.temporal_bindings().unwrap_or_default(),
+                clause,
+                occurrence.ordinal,
+                |row| (&row.declaration, row.occurrence),
+                &budget,
+            )?
+            .ok_or_else(|| budget.error(CheckedMonitorClockReadErrorCode::MissingClock, clause))?;
+            CheckedMonitorClock::Configured(&binding.clock)
+        };
+        let name = selected_row_bounded(
+            self.package,
+            self.package.temporal_clause_names().unwrap_or_default(),
+            clause,
+            occurrence.ordinal,
+            |row| (&row.declaration, row.occurrence),
+            &budget,
+        )?
+        .expect("strict admission requires a name for every claim");
+        Ok(CheckedMonitorClockRead {
+            root: self.node_id(),
+            clause: self.clause(),
+            occurrence: occurrence.clone(),
+            clock,
+            clock_name: admitted_clock_name(clause_term).expect("admitted clause clock"),
+            claim_name: &name.name,
+        })
     }
     /// The monitor State record type.
     pub fn state(&self) -> &'a CheckedNodeId {
@@ -579,13 +709,6 @@ impl<'a> CheckedMonitorPlanRef<'a> {
     }
 }
 
-fn bounded_clock_error(error: CheckedMonitorClockReadError) -> CheckedMonitorClockBoundedReadError {
-    match error.stop {
-        Some(stop) => CheckedMonitorClockBoundedReadError::Stopped(stop),
-        None => CheckedMonitorClockBoundedReadError::Refused(error),
-    }
-}
-
 #[cfg(test)]
 mod bounded_clock_tests {
     use super::*;
@@ -601,18 +724,16 @@ mod bounded_clock_tests {
         .bounds;
         bounds.cancel().cancel(CancelCause::Requested);
         let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
-        let mut native =
-            NativeJoinBudget::new(u64::MAX, u64::MAX).with_execution(&bounds, &storage);
         let occurrence = CheckedOccurrence {
             role: CheckedOccurrenceRole::Claim,
             ordinal: 0,
         };
-        let mut clock = ClockBudget {
+        let clock = BoundedClockBudget {
             occurrence: &occurrence,
-            budget: &mut native,
+            bounds: &bounds,
+            storage: &storage,
         };
-        let stopped =
-            bounded_clock_error(clock.charge().expect_err("cancelled before first visit"));
+        let stopped = clock.poll().expect_err("cancelled before first poll");
         assert!(matches!(
             stopped,
             CheckedMonitorClockBoundedReadError::Stopped(Stop::Cancelled {
@@ -620,16 +741,17 @@ mod bounded_clock_tests {
             })
         ));
 
-        let refused = bounded_clock_error(CheckedMonitorClockReadError {
-            code: CheckedMonitorClockReadErrorCode::WrongRole,
-            at: None,
-            occurrence: None,
-            stop: None,
-        });
+        let node = CheckedNodeId {
+            package: "package".into(),
+            path: vec![super::CheckedNodePathSegment::Name("clause".into())],
+            ordinal: 0,
+        };
+        let refused = clock.error(CheckedMonitorClockReadErrorCode::WrongRole, &node);
         assert!(matches!(
             refused,
             CheckedMonitorClockBoundedReadError::Refused(CheckedMonitorClockReadError {
                 code: CheckedMonitorClockReadErrorCode::WrongRole,
+                occurrence: Some(CheckedOccurrence { role: CheckedOccurrenceRole::Claim, ordinal: 0 }),
                 stop: None,
                 ..
             })

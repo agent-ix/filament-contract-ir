@@ -6,7 +6,8 @@
 
 use super::selected_type_closure::SelectedMonitorTypeClosureErrorCode;
 use super::selected_type_closure::{
-    native_error, semantic_at, stopped, SelectedMonitorTypeClosureError,
+    native_error, semantic_at, stopped, SelectedMonitorTypeClosureBoundedError,
+    SelectedMonitorTypeClosureError,
 };
 use super::{CheckedMonitorClock, CheckedMonitorClockRead, CheckedMonitorPlanRef};
 use crate::checked_package::v2::native_join_budget::{read_node_work, read_visit};
@@ -293,6 +294,131 @@ fn same_clause(
     })
 }
 
+fn bounded_refusal(
+    code: SelectedMonitorAuthorityErrorCode,
+    at: &CheckedNodeId,
+    occurrence: Option<&CheckedOccurrence>,
+    bounds: &filament_exact::Bounds,
+    storage_budget: &filament_exact::StorageBudget,
+) -> Result<SelectedMonitorTypeClosureBoundedError, SelectedMonitorTypeClosureBoundedError> {
+    let at = super::super::DiagnosticNode::copy(at, bounds, storage_budget)
+        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+    Ok(SelectedMonitorTypeClosureBoundedError::Refused(
+        SelectedMonitorTypeClosureError {
+            code: SelectedMonitorTypeClosureErrorCode::Authority(code),
+            at: Some(at),
+            occurrence: occurrence.cloned(),
+            denied_locus: None,
+            stop: None,
+        },
+    ))
+}
+
+fn same_period_bounded(
+    admitted: &str,
+    row: &CheckedRational,
+    bounds: &filament_exact::Bounds,
+    storage_budget: &filament_exact::StorageBudget,
+) -> Result<bool, SelectedMonitorTypeClosureBoundedError> {
+    let (numerator, denominator) = admitted.split_once('/').unwrap_or((admitted, "1"));
+    let parse = |numerator: &str, denominator: &str| {
+        let numerator = Integer::parse_canonical(numerator, bounds, storage_budget)?;
+        let denominator = Integer::parse_canonical(denominator, bounds, storage_budget)?;
+        if numerator.is_negative() || denominator.is_negative() || denominator.is_zero() {
+            return Ok(None);
+        }
+        Rational::from_parts(&numerator, &denominator, bounds, storage_budget).map(Some)
+    };
+    let left = match parse(numerator, denominator) {
+        Ok(Some(value)) => value,
+        Err(Stop::Semantic(_)) | Ok(None) => return Ok(false),
+        Err(stop) => return Err(SelectedMonitorTypeClosureBoundedError::Stopped(stop)),
+    };
+    let right = match parse(&row.numerator, &row.denominator) {
+        Ok(Some(value)) => value,
+        Err(Stop::Semantic(_)) | Ok(None) => return Ok(false),
+        Err(stop) => return Err(SelectedMonitorTypeClosureBoundedError::Stopped(stop)),
+    };
+    bounds
+        .poll()
+        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+    Ok(left == right)
+}
+
+fn same_clause_bounded(
+    left: &CheckedNodeId,
+    right: &CheckedNodeId,
+    bounds: &filament_exact::Bounds,
+    storage_budget: &filament_exact::StorageBudget,
+) -> Result<bool, SelectedMonitorTypeClosureBoundedError> {
+    let mut pending = storage::LeasedVec::with_capacity(storage_budget, 0)
+        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+    pending
+        .push(left)
+        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+    pending
+        .push(right)
+        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+    while let Some(node) = pending.pop() {
+        bounds
+            .poll()
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        storage::check_text_bytes(bounds, node.package.len())
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        for segment in &node.path {
+            bounds
+                .poll()
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            match segment {
+                CheckedNodePathSegment::Name(name) => {
+                    storage::check_text_bytes(bounds, name.len())
+                        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+                }
+                CheckedNodePathSegment::Node(child) => pending
+                    .push(child.as_ref())
+                    .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?,
+                CheckedNodePathSegment::Dependency { package, .. } => {
+                    storage::check_text_bytes(bounds, package.len())
+                        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+                }
+                CheckedNodePathSegment::Index(_) | CheckedNodePathSegment::Operand(_) => {}
+            }
+        }
+    }
+    bounds
+        .poll()
+        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+    let mut current = storage_budget
+        .reserve(0)
+        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+    let mut old = None;
+    use crate::checked_package::shared::{NodeComparisonEvent, NodeComparisonFailure};
+    left.cmp_charged(right, &mut |event| {
+        bounds
+            .poll()
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        if let NodeComparisonEvent::Reserve(bytes) = event {
+            drop(old.take());
+            let next = storage_budget
+                .reserve(bytes as u64)
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            old = Some(std::mem::replace(&mut current, next));
+        }
+        Ok(())
+    })
+    .map(|order| order.is_eq())
+    .map_err(|error| match error {
+        NodeComparisonFailure::Caller(error) => error,
+        NodeComparisonFailure::Allocation { requested, .. } => {
+            SelectedMonitorTypeClosureBoundedError::Stopped(Stop::Physical(
+                filament_exact::PhysicalStop::Allocation {
+                    requested_bytes: requested,
+                },
+            ))
+        }
+    })
+}
+
 impl<'a> CheckedMonitorPlanRef<'a> {
     /// Check the row against this plan's admitted facts, stopping at the first failure.
     pub(super) fn bind_authority(
@@ -363,6 +489,96 @@ impl<'a> CheckedMonitorPlanRef<'a> {
         };
         if !agrees {
             return Err(mismatch(budget));
+        }
+        Ok((
+            SelectedMonitorAuthorityReceipt {
+                clause: self.clause(),
+                occurrence: row.occurrence.clone(),
+                clock: clock.clone(),
+                order_value: row.order_value,
+                progress_association: row.progress_association,
+            },
+            index,
+        ))
+    }
+
+    pub(super) fn bind_authority_bounded(
+        &self,
+        row: &'a SelectedMonitorAuthorityRow<'a>,
+        clocks: &[CheckedMonitorClockRead<'a>],
+        bounds: &filament_exact::Bounds,
+        storage_budget: &filament_exact::StorageBudget,
+    ) -> Result<(SelectedMonitorAuthorityReceipt<'a>, usize), SelectedMonitorTypeClosureBoundedError>
+    {
+        bounds
+            .poll()
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        let root = self.node_id();
+        if !self.package.retains(&row.admission) {
+            return Err(bounded_refusal(
+                SelectedMonitorAuthorityErrorCode::ForeignEmission,
+                root,
+                None,
+                bounds,
+                storage_budget,
+            )?);
+        }
+        if !same_clause_bounded(&row.clause, self.clause(), bounds, storage_budget)? {
+            return Err(bounded_refusal(
+                SelectedMonitorAuthorityErrorCode::ClauseMismatch,
+                root,
+                None,
+                bounds,
+                storage_budget,
+            )?);
+        }
+        let mut selected = None;
+        for (index, clock) in clocks.iter().enumerate() {
+            bounds
+                .poll()
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            if *clock.occurrence() == row.occurrence {
+                selected = Some((index, clock));
+                break;
+            }
+        }
+        let Some((index, clock)) = selected else {
+            return Err(bounded_refusal(
+                SelectedMonitorAuthorityErrorCode::OccurrenceMismatch,
+                self.clause(),
+                Some(&row.occurrence),
+                bounds,
+                storage_budget,
+            )?);
+        };
+        let mismatch = || {
+            bounded_refusal(
+                SelectedMonitorAuthorityErrorCode::TimeSourceMismatch,
+                self.clause(),
+                Some(&row.occurrence),
+                bounds,
+                storage_budget,
+            )
+        };
+        bounds
+            .poll()
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        let CheckedMonitorClock::ModelTime { source, .. } = clock.clock() else {
+            return Err(mismatch()?);
+        };
+        bounds
+            .poll()
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        let agrees = match (admitted_time_source(self.package, source), &row.time_source) {
+            (Some(AdmittedTimeSource::Dense), SelectedMonitorTimeSource::Dense) => true,
+            (
+                Some(AdmittedTimeSource::Tick { period }),
+                SelectedMonitorTimeSource::Tick { period: exact },
+            ) => same_period_bounded(period, exact, bounds, storage_budget)?,
+            _ => false,
+        };
+        if !agrees {
+            return Err(mismatch()?);
         }
         Ok((
             SelectedMonitorAuthorityReceipt {

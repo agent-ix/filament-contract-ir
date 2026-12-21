@@ -1803,6 +1803,88 @@ impl MemberTypeTraversalCost for NativeMemberTypeCost<'_> {
     }
 }
 
+/// Direct bounded resolver accounting that owns only kernel and storage
+/// bounds. Each logical traversal step observes cancellation, but no retired
+/// native visit allowance is synthesized.
+struct BoundedMemberTypeCost<'a> {
+    bounds: &'a filament_exact::Bounds,
+    owner: &'a filament_exact::StorageBudget,
+    storage: filament_exact::StorageLease,
+}
+
+impl<'a> BoundedMemberTypeCost<'a> {
+    fn new(
+        bounds: &'a filament_exact::Bounds,
+        owner: &'a filament_exact::StorageBudget,
+    ) -> Result<Self, filament_exact::Stop> {
+        bounds.poll()?;
+        Ok(Self {
+            bounds,
+            owner,
+            storage: owner.reserve(0)?,
+        })
+    }
+
+    fn finish(self, value: MemberType) -> super::native_join_storage::Leased<MemberType> {
+        super::native_join_storage::Leased::new((value, self.storage))
+    }
+}
+
+impl MemberTypeTraversalCost for BoundedMemberTypeCost<'_> {
+    type Error = filament_exact::Stop;
+
+    fn visit(&mut self) -> Result<(), Self::Error> {
+        self.bounds.poll()
+    }
+
+    fn poll(&mut self) -> Result<(), Self::Error> {
+        self.bounds.poll()
+    }
+
+    fn text_length(&mut self, bytes: usize) -> Result<(), Self::Error> {
+        super::native_join_storage::check_text_bytes(self.bounds, bytes)
+    }
+
+    fn reserve(&mut self, bytes: usize) -> Result<(), Self::Error> {
+        let bytes = u64::try_from(bytes).map_err(|_| {
+            filament_exact::Stop::Physical(filament_exact::PhysicalStop::Capacity {
+                requested: filament_exact::Needed::from_size(bytes as u128),
+            })
+        })?;
+        let lease = self.owner.reserve(bytes)?;
+        self.storage
+            .merge(lease)
+            .expect("one bounded resolver storage owner");
+        Ok(())
+    }
+
+    fn release(&mut self, bytes: usize) {
+        self.storage
+            .resize(self.storage.bytes() - bytes as u64)
+            .expect("a lease can shrink");
+    }
+
+    fn grow<T>(&mut self, list: &mut Vec<T>, capacity: usize) -> Result<(), Self::Error> {
+        use filament_exact::{Needed, PhysicalStop, Stop};
+        let bytes = std::alloc::Layout::array::<T>(capacity)
+            .map_err(|_| {
+                Stop::Physical(PhysicalStop::Capacity {
+                    requested: Needed::Unrepresentable,
+                })
+            })?
+            .size();
+        let previous = list.capacity() * size_of::<T>();
+        self.reserve(bytes)?;
+        list.try_reserve_exact(capacity - list.len()).map_err(|_| {
+            Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: bytes,
+            })
+        })?;
+        self.release(previous);
+        Ok(())
+    }
+}
+
 /// Find a name in a sorted slice, allowing the caller to stop each comparison.
 fn search_type_names<T: AsRef<str>, C: MemberTypeTraversalCost>(
     names: &[T],
@@ -2801,6 +2883,22 @@ impl DomainModel {
         Ok(element.map(|element| cost.finish(element)))
     }
 
+    /// Resolve a runtime member type under kernel value and storage bounds.
+    ///
+    /// The traversal polls the caller's bounds at each step and leases every
+    /// temporary and retained allocation from `storage`. It has no native
+    /// visit counter; kernel stops are returned directly.
+    pub(super) fn element_type_runtime_bounded(
+        &self,
+        type_ref: &SelectedTypeRef,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<Option<super::native_join_storage::Leased<MemberType>>, filament_exact::Stop> {
+        let mut cost = BoundedMemberTypeCost::new(bounds, storage)?;
+        let element = self.element_type_with_cost(type_ref, &mut cost)?;
+        Ok(element.map(|element| cost.finish(element)))
+    }
+
     #[implements("FR-038-AC-686", "FR-040-AC-40", "FSpec-FR-341-AC-28")]
     pub(super) fn element_type_with_cost<C: MemberTypeTraversalCost>(
         &self,
@@ -3291,11 +3389,11 @@ impl DomainModel {
     }
 
     #[implements("FR-322-AC-478", "FR-040-AC-40", "FSpec-FR-154-AC-52")]
-    fn slot_type_inner(
+    fn slot_type_inner<C: MemberTypeTraversalCost>(
         &self,
         slot: &TypedSlot,
-        cost: &mut NativeMemberTypeCost<'_>,
-    ) -> Result<Option<MemberType>, RuntimeTypeBudgetDenied> {
+        cost: &mut C,
+    ) -> Result<Option<MemberType>, C::Error> {
         let Some(type_ref) = slot.type_ref.as_ref() else {
             return Ok(None);
         };
@@ -3364,6 +3462,21 @@ impl DomainModel {
     ) -> Result<Option<super::native_join_storage::Leased<MemberType>>, RuntimeTypeBudgetDenied>
     {
         let mut cost = NativeMemberTypeCost::new(Some(budget));
+        let element = self.slot_type_inner(slot, &mut cost)?;
+        Ok(element.map(|element| cost.finish(element)))
+    }
+
+    /// Resolve a runtime slot type under kernel value and storage bounds.
+    ///
+    /// This preserves the generic resolver's text checks, temporary leases,
+    /// and retained result lease while returning kernel stops directly.
+    pub(super) fn slot_type_runtime_bounded(
+        &self,
+        slot: &TypedSlot,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<Option<super::native_join_storage::Leased<MemberType>>, filament_exact::Stop> {
+        let mut cost = BoundedMemberTypeCost::new(bounds, storage)?;
         let element = self.slot_type_inner(slot, &mut cost)?;
         Ok(element.map(|element| cost.finish(element)))
     }
