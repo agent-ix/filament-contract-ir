@@ -13,7 +13,7 @@ description = "FR-361 explicit lane: a genuine FSL tick-monitor plan and its adm
 ix-trace-rs = { git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.3" }
 filament-contract-model = { path = "../../crates/filament-contract-model" }
 filament-checked = { git = "https://github.com/agent-ix/filament-eval", rev = "212ba64f3a48521347e781b8c9394747525b30f5" }
-filament-exact = { git = "https://github.com/agent-ix/filament-exact", rev = "126fb3e343d1f54243a14b79f2c0b15b42639d64" }
+filament-exact = { git = "https://github.com/agent-ix/filament-exact", rev = "e6b18d79c25923c6453c49bfc79759257de009e2" }
 filament-canonical = { git = "https://github.com/agent-ix/filament-canonical", tag = "filament-canonical-v0.3.3" }
 filament-observation = { git = "https://github.com/agent-ix/filament-observation", rev = "3c152b728ecb5c0015b1cad8e0308503a8cd54c0" }
 serde_json = "=1.0.151"
