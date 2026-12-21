@@ -8,13 +8,13 @@
 //! Every request reserves live storage from the read's context, at
 //! `PackageRead(Graph, index)`, before it is made.
 
-use super::ReadContext;
 use super::checked_json::CheckedJson;
 use super::native_join_budget::{NativeJoinLocus, NativeJoinLocusSource, PackageReadStage};
 use super::read_charge::{self, Denied, ReadStorage, Site};
 use super::stage_storage::ScratchVec;
 use super::term_view::{NodeIdRead, TermNode};
-use crate::checked_package::common::{ValidationFailure, node_pointer};
+use super::ReadContext;
+use crate::checked_package::common::{node_pointer, ValidationFailure};
 use crate::checked_package::shared::CheckedNodeId;
 use crate::checked_package::shared::CheckedOperandEntry;
 use filament_exact::{Bounds, PhysicalStop, Stop, StorageBudget};
@@ -56,6 +56,21 @@ impl ReadSite {
 pub(super) struct BodyTable<'b> {
     handles: &'b [CheckedJson],
     rows: &'b [Vec<CheckedOperandEntry>],
+}
+
+impl<'b> BodyTable<'b> {
+    pub(super) fn new(handles: &'b [CheckedJson], rows: &'b [Vec<CheckedOperandEntry>]) -> Self {
+        Self { handles, rows }
+    }
+
+    pub(super) fn body(
+        &self,
+        position: usize,
+    ) -> Option<(TermNode<'b>, &'b [CheckedOperandEntry])> {
+        let handle = self.handles.get(position)?;
+        let row = self.rows.get(position).map_or(&[][..], Vec::as_slice);
+        Some((TermNode::of(handle), row))
+    }
 }
 
 /// A read context as the sink the node views charge their heap requests to.
@@ -104,11 +119,6 @@ impl<'b> ReadContext<'b> {
         rows: &'b [Vec<CheckedOperandEntry>],
     ) {
         self.bodies = Some(BodyTable { handles, rows });
-    }
-
-    /// Releases the temporary borrowed body table after graph validation.
-    pub(super) fn clear_bodies(&mut self) {
-        self.bodies = None;
     }
 
     /// The body of graph node `position` in the retained document, with the

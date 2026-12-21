@@ -3421,8 +3421,6 @@ struct ValidationArgs<'a, 'wire, 'body, 'budget, 'context> {
 fn validate<'a, 'wire, 'body, 'budget, 'context>(
     args: ValidationArgs<'a, 'wire, 'body, 'budget, 'context>,
 ) -> Result<ValidatedPackage, ValidationFailure>
-where
-    'body: 'context,
 {
     let ValidationArgs {
         catalog,
@@ -3462,7 +3460,6 @@ where
     read_charge::ReadStorage::release(budget, flat_bytes);
     let bounds = budget.bounds().clone();
     let storage = budget.storage().clone();
-    budget.attach_bodies(bodies, &wire.semantic_graph.operand_rows);
     let LockAdmission {
         models,
         documents,
@@ -3492,7 +3489,6 @@ where
         opaque_law_definitions,
         allow_unselected_law_definitions,
     )?;
-    budget.clear_bodies();
     let source_map_index = match source_map_index {
         Some(index) => index,
         None => validate_source_map_entries(
@@ -5206,6 +5202,7 @@ fn validate_graph<'w>(
     allow_unselected_law_definitions: bool,
 ) -> Result<ValidatedGraph<'w>, ValidationFailure> {
     let graph = &wire.semantic_graph;
+    let body_table = graph_storage::BodyTable::new(bodies, &graph.operand_rows);
     check_graph_version(graph)?;
     if graph.nodes.is_empty() {
         return Err(refuse(
@@ -5491,7 +5488,7 @@ fn validate_graph<'w>(
                 extension::body_work(&body)
             }
             BodyGrammar::Frame => {
-                let (body, row) = cx.body(position).expect("graph bodies are attached");
+                let (body, row) = body_table.body(position).expect("graph body exists");
                 let (body, work) =
                     frame::read_frame_body(body, row, cx, &Trail::Base(&body_steps))?;
                 frame_term = Some(body.checked_term(cx)?);
