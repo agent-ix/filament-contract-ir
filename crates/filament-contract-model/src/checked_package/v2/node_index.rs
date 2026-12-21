@@ -1662,13 +1662,10 @@ pub(super) fn restore_slots(id: &mut super::CheckedNodeId, row: &[CheckedOperand
 #[cfg(test)]
 mod tests {
     use super::{contains_inline_node_path, malformed_at, structural_ranks};
-    use crate::checked_package::v2::native_join_budget::{
-        NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
-    };
     use crate::checked_package::v2::structural_order_oracle::StructuralOrder;
     use crate::checked_package::v2::{CheckedNodeId, CheckedNodePathSegment};
     use filament_canonical::Node;
-    use filament_exact::{CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass};
+    use filament_exact::{Bounds, CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass};
     use ix_trace_rs::trace;
     use std::sync::Arc;
 
@@ -1702,11 +1699,12 @@ mod tests {
         let first = chain(3000, 1);
         let second = chain(3000, 1);
         let other = chain(3000, 2);
-        let budget = NativeJoinBudget::unlimited();
+        let bounds = Bounds::unbounded();
+        let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let ranks = structural_ranks(
             &[&first, &second, &other],
-            budget.bounds(),
-            budget.storage(),
+            &bounds,
+            &storage,
         )
         .unwrap()
         .expect("every operand is a listed key");
@@ -1731,7 +1729,7 @@ mod tests {
         assert_ne!(ranks.rank_index(top), ranks.rank_index(rival));
         let copy = CheckedNodeId::clone(&second[10]);
         assert_eq!(
-            ranks.rank_probe_bounded(&copy, budget.bounds(), budget.storage()),
+            ranks.rank_probe_bounded(&copy, &bounds, &storage),
             Ok(ranks.rank_index(&first[10]))
         );
         let absent = CheckedNodeId {
@@ -1740,7 +1738,7 @@ mod tests {
             ordinal: 0,
         };
         assert_eq!(
-            ranks.rank_probe_bounded(&absent, budget.bounds(), budget.storage()),
+            ranks.rank_probe_bounded(&absent, &bounds, &storage),
             Ok(None)
         );
     }
@@ -1750,9 +1748,9 @@ mod tests {
     #[trace("TC-472", "FR-038-AC-673", "FR-358-AC-13")]
     fn structural_ranks_hold_table_storage_and_rollback_denial() {
         let keys = chain(200, 0);
-        let context = NativeJoinBudget::unlimited();
+        let bounds = Bounds::unbounded();
         let owner = StorageBudget::new(StorageClass::Workspace, 1 << 20);
-        let ranks = structural_ranks(&[&keys], context.bounds(), &owner)
+        let ranks = structural_ranks(&[&keys], &bounds, &owner)
             .unwrap()
             .unwrap();
         let retained = owner.live();
@@ -1762,15 +1760,15 @@ mod tests {
 
         let short = StorageBudget::new(StorageClass::Workspace, retained - 1);
         assert!(matches!(
-            structural_ranks(&[&keys], context.bounds(), &short),
+            structural_ranks(&[&keys], &bounds, &short),
             Err(super::ValidationFailure::Stopped(Stop::Physical(
                 PhysicalStop::WorkspaceLimit { .. }
             )))
         ));
         assert_eq!(short.live(), 0);
-        context.bounds().cancel().cancel(CancelCause::Requested);
+        bounds.cancel().cancel(CancelCause::Requested);
         assert!(matches!(
-            structural_ranks(&[&keys], context.bounds(), &owner),
+            structural_ranks(&[&keys], &bounds, &owner),
             Err(super::ValidationFailure::Stopped(Stop::Cancelled {
                 cause: CancelCause::Requested,
             }))
@@ -1817,8 +1815,9 @@ mod tests {
     fn structural_ranks_agree_with_structural_order() {
         let (keys, repeated) = parity_corpus();
         let lists: [&[Arc<CheckedNodeId>]; 2] = [&keys, &repeated];
-        let budget = NativeJoinBudget::unlimited();
-        let ranks = structural_ranks(&lists, budget.bounds(), budget.storage())
+        let bounds = Bounds::unbounded();
+        let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+        let ranks = structural_ranks(&lists, &bounds, &storage)
             .unwrap()
             .expect("every operand is listed");
         let order = StructuralOrder::build_unmetered(&lists).expect("every operand is listed");
@@ -1832,11 +1831,12 @@ mod tests {
     #[test]
     #[trace("TC-472", "FR-038-AC-673")]
     fn an_unlisted_operand_gives_no_structural_ranks() {
-        let budget = NativeJoinBudget::unlimited();
+        let bounds = Bounds::unbounded();
+        let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let keys = chain(6, 0);
         let top = &keys[5..];
         assert!(StructuralOrder::build_unmetered(&[top]).is_none());
-        assert!(structural_ranks(&[top], budget.bounds(), budget.storage())
+        assert!(structural_ranks(&[top], &bounds, &storage)
             .unwrap()
             .is_none());
         // Three listed handles of one key leave room for its one operand.
@@ -1848,11 +1848,11 @@ mod tests {
         ];
         let lists: [&[Arc<CheckedNodeId>]; 1] = [&repeated];
         assert!(StructuralOrder::build_unmetered(&lists).is_none());
-        assert!(structural_ranks(&lists, budget.bounds(), budget.storage())
+        assert!(structural_ranks(&lists, &bounds, &storage)
             .unwrap()
             .is_none());
         assert!(
-            structural_ranks(&[&keys], budget.bounds(), budget.storage())
+            structural_ranks(&[&keys], &bounds, &storage)
                 .unwrap()
                 .is_some()
         );
@@ -1864,7 +1864,7 @@ mod tests {
         let equal = key("a", None, 0);
         let listed = [Arc::clone(&holder), Arc::clone(&holder), Arc::clone(&equal)];
         assert!(StructuralOrder::build_unmetered(&[&listed]).is_none());
-        let ranks = structural_ranks(&[&listed], budget.bounds(), budget.storage())
+        let ranks = structural_ranks(&[&listed], &bounds, &storage)
             .unwrap()
             .expect("every operand equals a key");
         assert_eq!(ranks.rank_index(&unlisted), ranks.rank_index(&equal));
@@ -1883,16 +1883,21 @@ mod tests {
     #[test]
     fn located_faults_reserve_pointer_record_and_location_before_allocating() {
         use super::super::super::common::ValidationFailure;
-        use super::super::{smallest_allowance, workspace_limited};
+        use super::super::{smallest_allowance, workspace_limited, ReadContext};
         let document = pointer_document();
         let mut pending = vec![document.root()];
         while let Some(value) = pending.pop() {
             let run = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-                let result = malformed_at(&document, value, &mut budget);
-                (result, budget)
+                let bounds = Bounds::unbounded();
+                let storage = StorageBudget::new(StorageClass::Workspace, limit);
+                let mut context = ReadContext::bounded(&bounds, &storage);
+                let result = malformed_at(&document, value, &mut context);
+                let mark = context.read_allocation_mark();
+                let stopped = context.read_stop().is_some();
+                drop(context);
+                (result, mark, stopped, storage.live())
             };
-            let (result, budget) = run(u64::MAX);
+            let (result, mark, _, live) = run(u64::MAX);
             let ValidationFailure::Refused(refusal) = &result else {
                 panic!("located fault")
             };
@@ -1902,21 +1907,17 @@ mod tests {
             );
             assert_eq!(refusal.cause, None);
             assert_eq!(refusal.locus, None);
-            assert!(budget.read_allocation_mark() > 0);
+            assert!(mark > 0);
             let needed = smallest_allowance(|limit| run(limit).0 == result);
-            assert_eq!(needed, budget.read_allocation_mark());
+            assert_eq!(needed, mark);
+            assert_eq!(live, 0);
             assert_eq!(run(needed).0, result);
             for limit in [0, needed - 1] {
-                let (result, budget) = run(limit);
+                let (result, mark, stopped, live) = run(limit);
                 assert!(workspace_limited(&result));
-                assert_eq!(budget.read_allocation_mark(), 0);
-                assert_eq!(
-                    budget.denial_locus(),
-                    Some(NativeJoinLocus {
-                        source: NativeJoinLocusSource::PackageRead(PackageReadStage::NodeIndex, 0),
-                        form: "diagnostic",
-                    })
-                );
+                assert_eq!(mark, 0);
+                assert!(stopped);
+                assert_eq!(live, 0);
             }
             match value.node() {
                 Node::Object(members) => pending.extend(members.map(|(_, child)| child)),
@@ -1928,8 +1929,8 @@ mod tests {
 
     #[trace("TC-472", "FR-038-AC-496", "FR-038-AC-501")]
     #[test]
-    fn located_fault_replays_keep_the_caller_visits_and_the_first_stop() {
-        use super::super::workspace_limited;
+    fn located_fault_replays_preserve_storage_and_the_first_stop() {
+        use super::super::{workspace_limited, ReadContext};
         let document = pointer_document();
         let Node::Object(mut root) = document.root().node() else {
             panic!("object fixture")
@@ -1939,28 +1940,27 @@ mod tests {
             panic!("array fixture")
         };
         let target = items.next().unwrap();
-        let mut measured = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let bounds = Bounds::unbounded();
+        let probe_storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+        let mut measured = ReadContext::bounded(&bounds, &probe_storage);
         let _ = malformed_at(&document, target, &mut measured);
         let required = measured.read_allocation_mark();
         assert!(required > 0);
-        let mut caller = NativeJoinBudget::new(100, 2 * required);
-        assert!(caller.visit(3));
+        let caller_storage = StorageBudget::new(StorageClass::Workspace, 2 * required);
+        let mut caller = ReadContext::bounded(&bounds, &caller_storage);
         for step in 1..=2 {
             let result = malformed_at(&document, target, &mut caller);
             assert!(matches!(result, super::ValidationFailure::Refused(_)));
-            assert_eq!(caller.visits(), 3, "a diagnostic adds no visits");
             assert_eq!(caller.read_allocation_mark(), step * required);
             assert_eq!(caller.read_stop(), None);
         }
         let denied = malformed_at(&document, target, &mut caller);
         assert!(workspace_limited(&denied));
-        assert_eq!(caller.visits(), 3);
         let first = caller.read_stop().cloned();
         assert!(first.is_some());
         let retry = malformed_at(&document, target, &mut caller);
         assert_eq!(retry, denied, "a retry keeps the first stop");
         assert_eq!(caller.read_stop().cloned(), first);
-        assert_eq!(caller.visits(), 3);
     }
 
     #[trace("TC-472", "FR-038-AC-501", "FR-038-AC-511")]
@@ -1983,7 +1983,9 @@ mod tests {
                 })
                 .collect();
             let run = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+                let bounds = Bounds::unbounded();
+                let storage = StorageBudget::new(StorageClass::Workspace, limit);
+                let mut budget = super::super::ReadContext::bounded(&bounds, &storage);
                 let result = super::rebuild_keys_with_failure(
                     ids.len(),
                     |position| &ids[position],
@@ -2003,9 +2005,11 @@ mod tests {
                     },
                     &mut budget,
                 );
-                (result, budget)
+                let stopped = budget.read_stop().is_some();
+                drop(budget);
+                (result, stopped, storage.live())
             };
-            let (result, _) = run(u64::MAX);
+            let (result, _, _) = run(u64::MAX);
             let Err(super::ValidationFailure::Refused(refusal)) = &result else {
                 panic!("bad operand")
             };
@@ -2020,12 +2024,13 @@ mod tests {
             let needed = super::super::smallest_allowance(|limit| run(limit).0 == result);
             assert!(needed > 0);
             assert_eq!(run(needed).0, result);
-            let (result, budget) = run(needed - 1);
+            let (result, stopped, live) = run(needed - 1);
             assert!(matches!(
                 result,
                 Err(ref failure) if super::super::workspace_limited(failure)
             ));
-            assert!(budget.denial_locus().is_some());
+            assert!(stopped);
+            assert_eq!(live, 0);
         }
     }
 
@@ -2038,7 +2043,9 @@ mod tests {
         let mut found = Vec::new();
         let mut pending = vec![document.root()];
         while let Some(value) = pending.pop() {
-            let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+            let bounds = Bounds::unbounded();
+            let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+            let mut budget = super::super::ReadContext::bounded(&bounds, &storage);
             let super::ValidationFailure::Refused(refusal) =
                 malformed_at(&document, value, &mut budget)
             else {
@@ -2079,7 +2086,7 @@ mod tests {
 #[cfg(test)]
 mod imported_body_storage_tests {
     use super::*;
-    use crate::checked_package::v2::{CheckedJson, NativeJoinBudget, ReadContext, TermNode};
+    use crate::checked_package::v2::{CheckedJson, ReadContext, TermNode};
     use ix_trace_rs::trace;
     #[test]
     #[trace("TC-472", "FR-038-AC-511")]
@@ -2105,11 +2112,12 @@ mod imported_body_storage_tests {
         let left_keys = make_keys();
         let right_keys = make_keys();
         assert!(!Arc::ptr_eq(&left_keys[0], &right_keys[0]));
+        let bounds = Bounds::unbounded();
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let storage = StorageBudget::new(StorageClass::Workspace, limit);
+            let mut budget = ReadContext::bounded(&bounds, &storage);
             let result = {
-                let mut cx = ReadContext::over(&mut budget);
-                cx.at_node(0, "import_body");
+                budget.at_node(0, "import_body");
                 equivalent_values(
                     TermNode::of(&left),
                     TermNode::of(&right),
@@ -2117,25 +2125,26 @@ mod imported_body_storage_tests {
                     &right_keys,
                     &[crate::CheckedOperandEntry::Node(0)],
                     &[crate::CheckedOperandEntry::Node(0)],
-                    &mut cx,
+                    &mut budget,
                 )
             };
-            (result, budget)
+            let stopped = budget.read_stop().is_some();
+            drop(budget);
+            (result, stopped, storage.live())
         };
-        let (result, _) = run(u64::MAX);
+        let (result, _, _) = run(u64::MAX);
         assert_eq!(result.ok(), Some(true));
         let needed = crate::checked_package::v2::smallest_allowance(|limit| run(limit).0.is_ok());
         assert!(needed > 0);
-        let (result, _) = run(needed);
+        let (result, _, _) = run(needed);
         assert_eq!(result.ok(), Some(true));
-        let (result, budget) = run(needed - 1);
+        let (result, stopped, live) = run(needed - 1);
         assert!(matches!(
             result,
             Err(ref failure) if crate::checked_package::v2::workspace_limited(failure)
         ));
-        let storage = budget.storage().clone();
-        drop(budget);
-        assert_eq!(storage.live(), 0);
+        assert!(stopped);
+        assert_eq!(live, 0);
     }
 }
 
