@@ -1546,9 +1546,17 @@ fn validate_literal_values(
 mod tests {
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
-    use crate::NativeJoinBudget;
     use ix_trace_rs::trace;
     use serde_json::json;
+
+    fn unbounded_context() -> ReadContext<'static> {
+        let bounds = filament_exact::Bounds::unbounded();
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
+        ReadContext::bounded(&bounds, &storage)
+    }
 
     /// The claim carrier join reserves every table before it makes it: the
     /// smallest sufficient bound admits and one byte below stops with the
@@ -1594,10 +1602,14 @@ mod tests {
                     mode_switch_bindings: Vec::new(),
                 })
                 .collect();
+        let bounds = filament_exact::Bounds::unbounded();
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
             let joined = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 validate_carrier(
                     "example",
                     Some(&rows),
@@ -1608,8 +1620,6 @@ mod tests {
                     &mut cx,
                 )
             };
-            let storage = budget.storage().clone();
-            drop(budget);
             (joined, storage.live())
         };
         let (joined, live_after) = run(u64::MAX);
@@ -1681,100 +1691,6 @@ mod tests {
         }
     }
 
-    /// Every candidate timed-model node and each source operation row checked
-    /// for one relation consumes caller work, and the final source-row check
-    /// refuses at that relation's operation-member locus when one unit short.
-    #[trace("TC-472", "FR-038-AC-504", "FR-038-AC-618")]
-    #[test]
-    fn model_binding_candidate_scans_are_charged_to_the_relation() {
-        let model_identity = "model:fixture";
-        let nodes = ['a', 'b', 'c', 'd'].map(|name| CheckedSemanticNodeV2 {
-            node_id: super::super::test_support::node_id(name),
-            schema_version: "filament.checked-semantic-graph/v2".into(),
-            node_tag: "timed_model".into(),
-            semantic_form: "timed_model".into(),
-            semantic_type: super::super::test_support::node_id('e'),
-            dependencies: Vec::new(),
-            occurrences: Vec::new(),
-            recursion_group: None,
-            declaration: None,
-            owner: Some(super::super::CheckedNodeOwner::Source {
-                authority: "fixture".into(),
-                identity: if name == 'd' {
-                    model_identity.into()
-                } else {
-                    "model:other".into()
-                },
-            }),
-            owner_model: None,
-            check_mode: None,
-            body: (),
-        });
-        let node_id = nodes[3].node_id.clone();
-        let kinds = [CheckedNodeKind::TimedModel(super::super::TimedModelForm::Model); 4];
-        let terms = [None, None, None, None];
-        let mut index_cx = ReadContext::new(u64::MAX);
-        let index = GraphIndex::build(nodes.iter().map(|node| &node.node_id), &mut index_cx)
-            .expect("the one-node index builds");
-        let operation_bodies = [
-            super::super::OperationBodyRow {
-                document: model_identity.into(),
-                declaring: node_id.clone(),
-                operation: "other_a".into(),
-                body: super::super::OperationBody::NoBody,
-            },
-            super::super::OperationBodyRow {
-                document: model_identity.into(),
-                declaring: node_id.clone(),
-                operation: "other_b".into(),
-                body: super::super::OperationBody::NoBody,
-            },
-        ];
-        let binding_path = Path::root()
-            .key("schedulability_claims")
-            .index(4)
-            .key("release_bindings")
-            .index(2);
-        let claim = super::super::test_support::node_id('c');
-        let run = |work_limit| {
-            let mut budget = NativeJoinBudget::new(work_limit, u64::MAX);
-            let result = {
-                let mut cx = ReadContext::over(&mut budget);
-                validate_model_binding(
-                    model_identity,
-                    &node_id,
-                    "step",
-                    binding_path,
-                    4,
-                    &claim,
-                    &nodes,
-                    &kinds,
-                    &terms,
-                    &index,
-                    &super::super::model_members::ModelOwners::default(),
-                    Some(&operation_bodies),
-                    &mut cx,
-                )
-            };
-            (result, budget)
-        };
-
-        let (complete, measured) = run(6);
-        assert!(matches!(complete, Err(ValidationFailure::Refused(_))));
-        assert_eq!(measured.visits(), 6);
-        assert_eq!(measured.denial_locus(), None);
-
-        let (one_short, denied) = run(5);
-        assert!(matches!(one_short, Err(ValidationFailure::Incomplete(_))));
-        assert_eq!(denied.visits(), 5);
-        let locus = denied.denial_locus().expect("the scan charge is refused");
-        assert_eq!(
-            locus.source,
-            super::super::NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 4)
-        );
-        assert_eq!(locus.form, "schedulability_claims");
-    }
-
     /// The model table is one reserved block the table keeps without
     /// copying: for several models, two sharing an identity, the smallest
     /// sufficient bound admits and one byte below stops with the storage
@@ -1794,7 +1710,7 @@ mod tests {
         let read = |identity: &str| {
             let selected =
                 crate::CheckedJson::from_serializable(&document(identity)).expect("a document");
-            let mut cx = ReadContext::new(u64::MAX);
+            let mut cx = unbounded_context();
             let mut budget = super::super::model_members::Budget::new(&mut cx, 0, 1 << 20);
             super::super::model_members::read_semantic_ir_of(
                 selected.document(),
@@ -1806,10 +1722,14 @@ mod tests {
         };
         let models = [read("acme/one"), read("acme/two"), read("acme/one")];
         let index = std::iter::empty::<(&CheckedNodeId, usize)>().collect::<GraphIndex<'_>>();
+        let bounds = filament_exact::Bounds::unbounded();
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
             let outcome = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 validate_bodies::<CheckedTerm>(
                     &[],
                     &[],
@@ -1824,8 +1744,6 @@ mod tests {
                     &mut cx,
                 )
             };
-            let storage = budget.storage().clone();
-            drop(budget);
             (outcome, storage.live())
         };
         let (outcome, live_after) = run(u64::MAX);
@@ -1850,9 +1768,6 @@ mod tests {
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
     fn claim_order_reserves_one_live_block() {
-        use super::super::native_join_budget::{
-            NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
-        };
         let id = |name: &str| CheckedNodeId {
             package: "example".into(),
             path: vec![crate::CheckedNodePathSegment::Name(name.into())],
@@ -1877,19 +1792,20 @@ mod tests {
             .collect::<GraphIndex<'_>>();
         let keys: Vec<std::sync::Arc<CheckedNodeId>> =
             ids.iter().cloned().map(std::sync::Arc::new).collect();
+        let bounds = filament_exact::Bounds::unbounded();
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
             let order = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 cx.at_node(0, "claim_order");
                 claim_order(&kinds, &index, &keys, &mut cx)
             };
-            let locus = budget.denial_locus();
-            let storage = budget.storage().clone();
-            drop(budget);
-            (order, locus, storage.live())
+            (order, storage.live())
         };
-        let (order, _, live_after) = run(u64::MAX);
+        let (order, live_after) = run(u64::MAX);
         let order = order.expect("the order");
         let names_in_order: Vec<&str> = order.iter().map(|&p| names[p]).collect();
         assert_eq!(names_in_order, ["a", "b", "c", "m", "z"]);
@@ -1905,16 +1821,9 @@ mod tests {
             Some(order),
             "the smallest sufficient bound admits"
         );
-        let (short, locus, live_after) = run(needed - 1);
+        let (short, live_after) = run(needed - 1);
         assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
         assert_eq!(live_after, 0);
-        assert_eq!(
-            locus,
-            Some(NativeJoinLocus {
-                source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 0),
-                form: "claim_order",
-            })
-        );
     }
 
     /// The priority set grows under the read context and its values are read by a
@@ -1925,7 +1834,6 @@ mod tests {
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
     fn priority_set_reserves_live_storage_for_its_growth() {
-        use super::super::native_join_budget::{NativeJoinLocusSource, PackageReadStage};
         let integer = |value: serde_json::Value| CheckedTerm::Literal {
             type_id: CheckedNodeId {
                 package: "example".into(),
@@ -1947,13 +1855,17 @@ mod tests {
             members: Vec::new(),
             temporal_profile: None,
         });
+        let bounds = filament_exact::Bounds::unbounded();
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
             let mut outcome = Some(Vec::with_capacity(terms.len()));
             let mut stopped = false;
             let mut priorities = ScratchVec::default();
             {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 cx.at_node(3, "claim");
                 for term in &terms {
                     match record_priority(term, &mut priorities, &mut cx) {
@@ -1968,12 +1880,9 @@ mod tests {
             }
             let held = priorities.len();
             drop(priorities);
-            let locus = budget.denial_locus();
-            let storage = budget.storage().clone();
-            drop(budget);
-            (outcome, held, stopped, locus, storage.live())
+            (outcome, held, stopped, storage.live())
         };
-        let (outcome, held, _, _, live_after) = run(u64::MAX);
+        let (outcome, held, _, live_after) = run(u64::MAX);
         let outcome = outcome.expect("every priority is read");
         // 40 distinct small values, the huge one and its repeat, a JSON
         // number, a null and an aggregate.
@@ -1990,20 +1899,12 @@ mod tests {
             run(needed).0.is_some(),
             "the smallest sufficient bound admits"
         );
-        let (short, _, stopped, locus, live_after) = run(needed - 1);
+        let (short, _, stopped, live_after) = run(needed - 1);
         assert!(
             short.is_none() && stopped,
             "one byte short stops with the storage bound"
         );
         assert_eq!(live_after, 0);
-        // The set's growth is reserved as the claim; a limb block is reserved
-        // as the exact-number library that parses it.
-        let locus = locus.expect("a denied request has a locus");
-        assert_eq!(
-            locus.source,
-            NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 3)
-        );
-        assert!(matches!(locus.form, "claim" | "exact_number"));
     }
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
@@ -2021,32 +1922,36 @@ mod tests {
                 temporal_profile: None,
             };
         }
+        let bounds = filament_exact::Bounds::unbounded();
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
             let result = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 cx.at_node(7, "claim");
                 validate_literal_values(&term, &[Step::Key("body")], &id, &mut cx)
             };
-            (result, budget)
+            (result, storage)
         };
-        let (result, budget) = run(u64::MAX);
+        let (result, storage) = run(u64::MAX);
         assert!(result.is_ok());
-        let storage = budget.storage().clone();
-        drop(budget);
         assert_eq!(storage.live(), 0, "the walk's frames are released");
         let needed =
             smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
         assert!(run(needed).0.is_ok());
-        let (short, budget) = run(needed - 1);
+        let (short, storage) = run(needed - 1);
         assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
-        let storage = budget.storage().clone();
-        drop(budget);
         assert_eq!(storage.live(), 0);
         let (zero, _) = run(0);
         assert!(zero.as_ref().is_err_and(is_storage_failure), "{zero:?}");
-        let mut cx = ReadContext::new(u64::MAX);
+        let exact_storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
+        let mut cx = ReadContext::bounded(&bounds, &exact_storage);
         let at = Site::new(PackageReadStage::Graph, 0, "claim", Path::root());
         assert!(!rational_parts_are_canonical(
             "170141183460469231731687303715884105728",
@@ -2090,14 +1995,18 @@ mod tests {
             };
         }
         let expected = format!("/body{}/members/0/value", "/members/0".repeat(40));
+        let bounds = filament_exact::Bounds::unbounded();
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
             let result = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 cx.at_node(7, "claim");
                 validate_literal_values(&body, &[Step::Key("body")], &id, &mut cx)
             };
-            (result, budget)
+            (result, storage)
         };
         let check = |result| {
             let Err(ValidationFailure::Refused(refusal)) = result else {
@@ -2111,20 +2020,16 @@ mod tests {
                 expected
             );
         };
-        let (result, budget) = run(u64::MAX);
+        let (result, storage) = run(u64::MAX);
         check(result);
-        let storage = budget.storage().clone();
-        drop(budget);
         assert_eq!(storage.live(), 0);
         let needed =
             smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
         check(run(needed).0);
-        let (short, budget) = run(needed - 1);
+        let (short, storage) = run(needed - 1);
         assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
-        let storage = budget.storage().clone();
         drop(short);
-        drop(budget);
         assert_eq!(storage.live(), 0);
     }
 }

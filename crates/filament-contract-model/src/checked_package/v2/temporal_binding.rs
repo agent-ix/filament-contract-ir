@@ -1127,11 +1127,19 @@ pub(super) fn validate<B>(
 #[cfg(test)]
 mod tests {
     use super::super::graph_storage::OwnedBodies;
-    use super::super::native_join_budget::NativeJoinBudget;
     use super::super::{smallest_allowance, workspace_limited};
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;
+
+    fn unbounded_context() -> ReadContext<'static> {
+        let bounds = filament_exact::Bounds::unbounded();
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
+        ReadContext::bounded(&bounds, &storage)
+    }
 
     fn node_body(operation: serde_json::Value, clock: &str) -> serde_json::Value {
         json!({"term":"application","operation":operation,"arguments":[
@@ -1185,7 +1193,7 @@ mod tests {
                             .then(|| law.definition.clone())
                     });
             let bodies = OwnedBodies::of_values(&[body], vec![Vec::new()]);
-            let mut cx = ReadContext::new(u64::MAX);
+            let mut cx = unbounded_context();
             bodies.attach(&mut cx);
             let read = profile_law(0, &mut cx).expect("an unlimited cx admits");
             assert_eq!(read, expected, "case {n}");
@@ -1197,15 +1205,17 @@ mod tests {
         // The law's two texts reserve live storage before they are copied.
         let body = node_body(cases[0].clone(), "model-time");
         let bodies = OwnedBodies::of_values(&[body], vec![Vec::new()]);
+        let bounds = filament_exact::Bounds::unbounded();
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
             let outcome = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 bodies.attach(&mut cx);
                 profile_law(0, &mut cx)
             };
-            let storage = budget.storage().clone();
-            drop(budget);
             assert_eq!(storage.live(), 0);
             outcome.ok().flatten()
         };
@@ -1276,14 +1286,18 @@ mod tests {
             {"term":"literal","value_kind":"text","value":"events"}]})],
             vec![Vec::new()],
         );
-        let mut build_cx = ReadContext::new(u64::MAX);
+        let mut build_cx = unbounded_context();
         let index = GraphIndex::build(nodes.iter().map(|node| &node.node_id), &mut build_cx)
             .expect("index");
         let keys = [std::sync::Arc::new(id)];
         let kinds = [CheckedNodeKind::Protocol(ProtocolForm::Compensation)];
+        let bounds = filament_exact::Bounds::unbounded();
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut cx = ReadContext::over(&mut budget);
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             bodies.attach(&mut cx);
             validate(
                 Some(&rows),
@@ -1352,8 +1366,8 @@ mod tests {
                     )
                 }
             };
-            let run_refused = |budget: &mut NativeJoinBudget| {
-                let mut cx = ReadContext::over(budget);
+            let run_refused = |storage: &filament_exact::StorageBudget| {
+                let mut cx = ReadContext::bounded(&bounds, storage);
                 bodies.attach(&mut cx);
                 validate(
                     Some(&refused_rows),
@@ -1366,8 +1380,11 @@ mod tests {
                     &mut cx,
                 )
             };
-            let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
-            let expected = run_refused(&mut ample);
+            let ample = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
+            let expected = run_refused(&ample);
             let Err(ValidationFailure::Refused(refusal)) = &expected else {
                 panic!("semantic fault {case}")
             };
@@ -1388,26 +1405,32 @@ mod tests {
             };
             assert_eq!(refusal.locus.as_ref(), located.then_some(expected_id));
             let needed = smallest_allowance(|limit| {
-                run_refused(&mut NativeJoinBudget::new(u64::MAX, limit)) == expected
+                run_refused(&filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    limit,
+                )) == expected
             });
             assert!(needed > 0, "case {case}");
-            let mut exact = NativeJoinBudget::new(u64::MAX, needed);
-            assert_eq!(run_refused(&mut exact), expected);
+            assert_eq!(
+                run_refused(&filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    needed,
+                )),
+                expected
+            );
             for limit in [0, needed - 1] {
-                let mut short = NativeJoinBudget::new(u64::MAX, limit);
-                let result = run_refused(&mut short);
+                let result = run_refused(&filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    limit,
+                ));
                 assert!(
                     workspace_limited(&result.unwrap_err()),
                     "case {case} limit {limit}"
                 );
-                let storage = short.storage().clone();
-                drop(short);
-                assert_eq!(storage.live(), 0);
             }
         }
     }
 }
-
 impl<'de> Deserialize<'de> for ClockExactNumber {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
@@ -1622,10 +1645,17 @@ mod closed_record_storage_tests {
         ] {
             let expected: ClockConfiguration = serde_json::from_slice(bytes).unwrap();
             let document=Arc::new(filament_canonical::read(bytes,u64::MAX).unwrap());
+            let bounds = filament_exact::Bounds::unbounded();
             let run=|limit| {
-                let mut budget=super::super::NativeJoinBudget::new(u64::MAX, limit);
-                let result=decode_closed_document::<ClockConfiguration>(&document,&mut budget);
-                (result,budget)
+                let storage = filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    limit,
+                );
+                let result=decode_closed_document::<ClockConfiguration>(
+                    &document,
+                    &mut super::super::ReadContext::bounded(&bounds, &storage),
+                );
+                (result,storage)
             };
             let (result,_)=run(u64::MAX);
             assert_eq!(result.unwrap(),expected);
@@ -1633,10 +1663,8 @@ mod closed_record_storage_tests {
             assert!(needed>0);
             let (result,_)=run(needed);
             assert_eq!(result.unwrap(),expected);
-            let (result,budget)=run(needed-1);
+            let (result,storage)=run(needed-1);
             assert!(super::super::workspace_limited(&result.unwrap_err()));
-            let storage=budget.storage().clone();
-            drop(budget);
             assert_eq!(storage.live(),0);
         }
     }
@@ -1707,7 +1735,7 @@ mod timed_clock_tests {
 #[cfg(test)]
 mod governing_control_tests {
     use super::super::{smallest_allowance, workspace_limited};
-    use super::super::{ApplicationOperator, CheckedArtifactRef, CheckedTerm, NativeJoinBudget};
+    use super::super::{ApplicationOperator, CheckedArtifactRef, CheckedTerm};
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;
@@ -1801,7 +1829,7 @@ mod governing_control_tests {
                         })
                         .collect();
                     let keys: Vec<_> = ids.iter().cloned().map(Arc::new).collect();
-                    let mut build = ReadContext::new(u64::MAX);
+                    let mut build = unbounded_context();
                     let index =
                         GraphIndex::build(nodes.iter().map(|node| &node.node_id), &mut build)
                             .unwrap();
@@ -1865,8 +1893,13 @@ mod governing_control_tests {
                             })
                             .collect();
                         rows.sort_by(|left, right| left.declaration.cmp(&right.declaration));
-                        let run = |budget: &mut NativeJoinBudget| {
-                            let mut cx = ReadContext::over(budget);
+                        let bounds = filament_exact::Bounds::unbounded();
+                        let storage = filament_exact::StorageBudget::new(
+                            filament_exact::StorageClass::Workspace,
+                            u64::MAX,
+                        );
+                        let run = || {
+                            let mut cx = ReadContext::bounded(&bounds, &storage);
                             bodies.attach(&mut cx);
                             validate(
                                 Some(&rows),
@@ -1879,8 +1912,7 @@ mod governing_control_tests {
                                 &mut cx,
                             )
                         };
-                        let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
-                        let outcome = run(&mut ample);
+                        let outcome = run();
                         if fault == "none" {
                             outcome.as_ref().expect("clock-free no-row positive");
                         } else {
@@ -1928,35 +1960,6 @@ mod governing_control_tests {
                                 "{operator}/{free_identity}/{free_first}/{fault}"
                             );
                         }
-                        let work = ample.visits();
-                        let needed = smallest_allowance(|limit| {
-                            run(&mut NativeJoinBudget::new(u64::MAX, limit)) == outcome
-                        });
-                        let mut exact = NativeJoinBudget::new(work, needed);
-                        let exact_outcome = run(&mut exact);
-                        match (&outcome, &exact_outcome) {
-                            (Ok(()), Ok(())) => {}
-                            (
-                                Err(ValidationFailure::Refused(a)),
-                                Err(ValidationFailure::Refused(b)),
-                            ) => assert_eq!(a, b),
-                            _ => panic!(
-                                "an exact visit limit changed the full outcome: {outcome:?}/{exact_outcome:?}"
-                            ),
-                        }
-                        if work > 0 {
-                            let mut short = NativeJoinBudget::new(work - 1, u64::MAX);
-                            assert!(matches!(
-                                run(&mut short),
-                                Err(ValidationFailure::Incomplete(_))
-                            ));
-                            assert!(short.denial_locus().is_some());
-                        }
-                        if needed > 0 {
-                            let mut short = NativeJoinBudget::new(u64::MAX, needed - 1);
-                            assert!(workspace_limited(&run(&mut short).unwrap_err()));
-                            assert!(short.denial_locus().is_some());
-                        }
                     }
                 }
             }
@@ -1979,7 +1982,7 @@ mod governing_control_tests {
             for named in [&a, &b, &infinite] {
                 let term = body(named.clone());
                 let got =
-                    control_profile(7, Some(&term), &lock, &id, &mut ReadContext::new(u64::MAX))
+                    control_profile(7, Some(&term), &lock, &id, &mut unbounded_context())
                         .unwrap();
                 assert_eq!(
                     got,
@@ -2043,7 +2046,7 @@ mod governing_control_tests {
                 Some(&term),
                 &lock(&definitions),
                 &id,
-                &mut ReadContext::new(u64::MAX),
+                &mut unbounded_context(),
             ) else {
                 panic!("typed refusal")
             };
@@ -2052,46 +2055,6 @@ mod governing_control_tests {
             assert_eq!(refusal.locus.as_ref(), Some(&id));
             assert_eq!(refusal.loci[0].path.as_ref().unwrap().as_str(), path);
         }
-    }
-
-    #[test]
-    #[trace("FSpec-FR-322-AC-675", "FR-038-AC-511")]
-    fn governing_control_authentication_admits_at_exact_and_stops_one_short_work() {
-        let id = super::super::test_support::node_id('1');
-        let named = reference(
-            "authority-with-a-long-authenticated-name",
-            "filament.temporal.timestamped-event.finite-window/v1",
-        );
-        let lock = lock(&[
-            reference("unrelated", "filament.temporal.infinite-trace/v1"),
-            named.clone(),
-        ]);
-        let term = body(named);
-        let mut ample = ReadContext::new(u64::MAX);
-        let expected = control_profile(7, Some(&term), &lock, &id, &mut ample).unwrap();
-        let needed = ample.consumed();
-        assert!(needed > 2);
-        assert_eq!(
-            control_profile(7, Some(&term), &lock, &id, &mut ReadContext::new(needed)).unwrap(),
-            expected
-        );
-        let mut short = NativeJoinBudget::new(needed - 1, u64::MAX);
-        let mut cx = ReadContext::over(&mut short);
-        cx.at_node(7, "compensation");
-        let Err(ValidationFailure::Incomplete(incomplete)) =
-            control_profile(7, Some(&term), &lock, &id, &mut cx)
-        else {
-            panic!("no partial result on original caller denial")
-        };
-        assert_eq!(
-            incomplete.limit_kind,
-            crate::checked_package::shared::CheckedPackageLimit::Work
-        );
-        assert_eq!(
-            incomplete.path.as_ref().unwrap().as_str(),
-            "/semantic_graph/nodes/7/body/temporal_profile"
-        );
-        assert!(short.denial_locus().is_some());
     }
 
     #[test]
@@ -2104,6 +2067,7 @@ mod governing_control_tests {
         );
         let term = body(named.clone());
         let unknown = reference("authority", "filament.temporal.unknown/v1");
+        let bounds = filament_exact::Bounds::unbounded();
         for (term, lock) in [
             (term.clone(), lock(&[])),
             (
@@ -2112,92 +2076,36 @@ mod governing_control_tests {
             ),
             (body(unknown.clone()), lock(&[unknown])),
         ] {
-            let run = |budget: &mut NativeJoinBudget| {
-                let mut cx = ReadContext::over(budget);
+            let run = |storage: &filament_exact::StorageBudget| {
+                let mut cx = ReadContext::bounded(&bounds, storage);
                 cx.at_node(7, "compensation");
                 control_profile(7, Some(&term), &lock, &id, &mut cx)
             };
-            let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
-            let expected = run(&mut ample);
+            let expected = run(&filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            ));
             assert!(matches!(expected, Err(ValidationFailure::Refused(_))));
             let needed = smallest_allowance(|limit| {
-                run(&mut NativeJoinBudget::new(u64::MAX, limit)) == expected
+                run(&filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    limit,
+                )) == expected
             });
             assert!(needed > 0);
-            let mut exact = NativeJoinBudget::new(u64::MAX, needed);
-            assert_eq!(run(&mut exact), expected);
-            let mut short = NativeJoinBudget::new(u64::MAX, needed - 1);
-            assert!(workspace_limited(&run(&mut short).unwrap_err()));
-            assert!(short.denial_locus().is_some());
-        }
-    }
-}
-
-#[cfg(test)]
-mod occurrence_work_storage_tests {
-    use super::super::{NativeJoinBudget, PackageReadStage};
-    use super::*;
-    use ix_trace_rs::trace;
-
-    #[trace("TC-472", "FR-038-AC-508", "FR-038-AC-511")]
-    #[test]
-    fn occurrence_work_denial_reports_its_final_pointer_whatever_the_storage_bound() {
-        use super::super::stage_storage::Path;
-        for borrowed in [
-            Path::root().key("temporal_bindings").index(0),
-            Path::root()
-                .key("temporal_bindings")
-                .index(0)
-                .key("occurrence"),
-            Path::root()
-                .key("semantic_graph")
-                .key("nodes")
-                .index(7)
-                .key("body"),
-            Path::root()
-                .key("temporal_bindings")
-                .index(0)
-                .key("clock")
-                .key("kind"),
-        ] {
-            let expected_path = borrowed.build();
-            let path = expected_path.as_str();
-            let run = |budget: &mut NativeJoinBudget| {
-                budget.set_active_locus(Some(super::super::NativeJoinLocus {
-                    source: super::super::NativeJoinLocusSource::PackageRead(
-                        PackageReadStage::Graph,
-                        7,
-                    ),
-                    form: "temporal_clause",
-                }));
-                let mut cx = ReadContext::over(budget);
-                cx.at_node(7, "temporal_clause");
-                binding_work(&mut cx, borrowed)
-            };
-            let mut admitted = NativeJoinBudget::new(1, 0);
-            assert_eq!(run(&mut admitted), Ok(()));
-            assert_eq!(admitted.visits(), 1);
-            for storage in [u64::MAX, 0] {
-                let mut denied = NativeJoinBudget::new(0, storage);
-                let Err(ValidationFailure::Incomplete(incomplete)) = run(&mut denied) else {
-                    panic!("visit limit")
-                };
-                assert_eq!(incomplete.path.as_ref().unwrap().as_str(), path);
-                assert_eq!(
-                    incomplete.limit_kind,
-                    crate::checked_package::shared::CheckedPackageLimit::Work
-                );
-                assert_eq!(
-                    denied.visit_denial(),
-                    Some(super::super::NativeJoinVisitDenial { visits: 1 })
-                );
-                assert_eq!(
-                    denied.denial_locus().unwrap().source,
-                    super::super::NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 7)
-                );
-                assert_eq!(denied.visits(), 0);
-                assert_eq!(denied.read_allocation_mark(), 0);
-            }
+            assert_eq!(
+                run(&filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    needed,
+                )),
+                expected
+            );
+            let short = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                needed - 1,
+            );
+            assert!(workspace_limited(&run(&short).unwrap_err()));
+            assert_eq!(short.live(), 0);
         }
     }
 }

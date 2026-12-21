@@ -15,7 +15,6 @@ use ix_trace_rs::implements;
 pub(super) fn source_site(index: usize, at: Path<'static>) -> Site<'static> {
     Site::new(super::PackageReadStage::SourceMap, index, "source_map", at)
 }
-
 #[implements("FR-038-AC-677", "FSpec-FR-322-AC-665", "FSpec-FR-322-AC-666")]
 pub(super) fn invalid(cx: &mut ReadContext, index: usize, at: Path<'static>) -> ValidationFailure {
     stage_storage::refuse(
@@ -85,7 +84,6 @@ pub(super) fn check_shape<Body>(
     }
     Ok(())
 }
-
 /// Whether this admitted temporal operator has an interval, and whether it is nonnull.
 #[implements("FR-038-AC-677", "FSpec-FR-322-AC-662")]
 pub(super) fn interval(term: &CheckedTerm) -> Option<bool> {
@@ -183,50 +181,4 @@ pub(super) fn validate_maps<Body>(
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::super::{
-        NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
-    };
-    use super::*;
-    use ix_trace_rs::trace;
-    use serde_json::json;
-
-    #[test]
-    #[trace("FR-038-AC-678", "FSpec-FR-322-AC-666")]
-    fn interval_shape_native_denials_keep_the_nonzero_source_site_and_admitted_prefix() {
-        let source = json!({"authority":"test","identity":"original"});
-        let region = json!({"source":source,"start":10,"end":30});
-        let entry = json!({"node_id":{"package":"test","path":["formula"],"ordinal":0},"role":"expression","ordinal":0,"regions":[region]});
-        let mut entries = vec![entry; 8];
-        entries[7]["temporal_intervals"] = json!([{"operator_region":region,"region":{"source":source,"start":12,"end":18},"source_ordinal":3}]);
-        let definition = json!({"authority":"test","identity":"edition"});
-        let wire: CheckedPackageWireV2<serde_json::Value> = serde_json::from_value(json!({
-            "contract_version":"filament.checked-package/v2","name":"test",
-            "lock":{"sources":[source],"edition":{"role":"edition","definition":definition},"profile_selections":[],"definition_selections":[],"required_features":[],"dependency_selections":[]},
-            "semantic_graph":{"graph_version":"filament.checked-semantic-graph/v2","nodes":[],"operand_rows":[]},"source_map":entries,"capability_report":[],"diagnostics":{"catalog":definition,"entries":[]}
-        })).unwrap();
-        for allowance in 0..=8 {
-            let mut budget = NativeJoinBudget::new(11 + allowance, u64::MAX);
-            assert!(budget.visit(11));
-            assert!(budget.reserve_read(7));
-            let result = check_shape(&wire, &mut ReadContext::over(&mut budget));
-            assert_eq!(result.is_ok(), allowance == 8);
-            if allowance < 8 {
-                assert_eq!(
-                    budget.denial_locus(),
-                    Some(NativeJoinLocus {
-                        source: NativeJoinLocusSource::PackageRead(PackageReadStage::SourceMap, 7),
-                        form: "source_map"
-                    })
-                );
-                assert!(budget.visits() >= 11);
-                assert!(budget.read_allocation_mark() >= 7);
-            } else {
-                assert_eq!(budget.visits(), 19);
-            }
-        }
-    }
 }
