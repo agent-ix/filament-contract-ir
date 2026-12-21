@@ -2138,7 +2138,7 @@ mod document_storage_tests {
         };
         let status_id = declaration_id("acme/orders", DeclarationForm::VariantType, STATUS);
         let result_id = declaration_id("acme/orders", DeclarationForm::VariantType, RESULT);
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let mut cx = ReadContext::bounded(&bounds, &storage);
 
@@ -2209,7 +2209,7 @@ mod document_storage_tests {
             "populations": [],
             "frames": []
         }));
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let mut cx = ReadContext::bounded(&bounds, &storage);
         let context = Parse::new(&mut cx, &[], 0, &node.node_id);
@@ -2314,7 +2314,7 @@ mod document_storage_tests {
             },
             members: Vec::new(),
         };
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let mut cx = ReadContext::bounded(&bounds, &storage);
         let resolved = resolved_value_view_type_id(&view, &structural_keys, &mut cx)
@@ -2460,7 +2460,7 @@ mod document_storage_tests {
             },
         };
         let run = |view: &ValueView| {
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
             let mut cx = ReadContext::bounded(&bounds, &storage);
             cx.at_node(4, "correspondence");
@@ -2553,7 +2553,7 @@ mod document_storage_tests {
             let body_table = super::super::graph_storage::BodyTable::new(&handles, &rows);
             let owners = ModelOwners::default();
             let run = |limit| {
-                let bounds = Bounds::unbounded();
+                let bounds = crate::checked_package::v2::test_unbounded_bounds();
                 let storage = StorageBudget::new(StorageClass::Workspace, limit);
                 let mut result = None;
                 let measured = allocation_counter::measure(|| {
@@ -2650,7 +2650,7 @@ mod document_storage_tests {
             .key("objects")
             .index(0);
         let run = |limit| {
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {

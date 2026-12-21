@@ -2661,7 +2661,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     fn context(work_limit: u64) -> ReadContext<'static> {
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         ReadContext::bounded_with_work(&bounds, &storage, work_limit)
     }
@@ -2693,7 +2693,7 @@ mod tests {
             ),
         ] {
             let observe = |limit| {
-                let bounds = Bounds::unbounded();
+                let bounds = crate::checked_package::v2::test_unbounded_bounds();
                 let storage = StorageBudget::new(StorageClass::Workspace, limit);
                 let mut cx = ReadContext::bounded(&bounds, &storage);
                 let result = structural_refusal(
@@ -2778,7 +2778,7 @@ mod tests {
             .enumerate()
             .map(|(position, id)| (id, position))
             .collect();
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let run = |work_limit: u64| {
             let mut cx = ReadContext::bounded_with_work(&bounds, &storage, work_limit);
@@ -3009,7 +3009,7 @@ mod tests {
                 }
             })
             .collect();
-        let bounds = Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let mut order_cx = ReadContext::bounded(&bounds, &storage);
         let order = order_cx
@@ -3241,7 +3241,7 @@ mod tests {
             let rows = [Vec::new()];
             let body_table = super::super::graph_storage::BodyTable::new(&handles, &rows);
             let observe = |limit| {
-                let bounds = Bounds::unbounded();
+                let bounds = crate::checked_package::v2::test_unbounded_bounds();
                 let storage = StorageBudget::new(StorageClass::Workspace, limit);
                 let mut cx = ReadContext::bounded(&bounds, &storage);
                 let result = validate_derived_type_shapes(
@@ -3329,7 +3329,7 @@ mod tests {
         };
         members[0] = super::super::CheckedTerm::Reference { target };
         let run = |limit| {
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let result = {
                 let mut cx = ReadContext::bounded(&bounds, &storage);
@@ -3612,7 +3612,7 @@ mod tests {
         // sufficient bound admits and one byte below stops with the storage
         // bound.
         let measure = |limit: u64| {
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let joined = {
                 let mut cx = ReadContext::bounded(&bounds, &storage);
@@ -3715,7 +3715,7 @@ mod tests {
             .expect("the body holds an application")
             .to_vec();
         let run = |limit: u64| {
-            let bounds = Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let joined = {
                 let mut cx = ReadContext::bounded(&bounds, &storage);

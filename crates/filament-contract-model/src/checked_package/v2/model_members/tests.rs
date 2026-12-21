@@ -787,7 +787,7 @@ fn inherited_operation_binders_use_named_receiver_and_retained_result() {
         .expect("inherited operation");
     assert_eq!(recommend, signature[..2].to_vec());
     let run = |limit| {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             limit,
@@ -1992,7 +1992,7 @@ fn runtime_member_helpers_precharge_each_owned_layer_and_unit_handle() {
             &filament_exact::StorageBudget,
         ) -> Result<Option<super::super::native_join_storage::Leased<MemberType>>, filament_exact::Stop>,
     ) {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let ample = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -2044,7 +2044,7 @@ fn runtime_member_helpers_precharge_each_owned_layer_and_unit_handle() {
         json!({"identity":"ix://acme/orders/ClockRef", "kind":"reference", "target":"ix://filament/native/Clock"}),
         json!({"identity":"ix://acme/orders/MaybeClockRef", "kind":"option", "inner":"ix://acme/orders/ClockRef"}),
     ]), &unit_refs).unwrap();
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
     let no_key_storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
     let mut no_key_cost = BoundedMemberTypeCost::new(&bounds, &no_key_storage).unwrap();
     model
@@ -2166,7 +2166,7 @@ fn runtime_and_ordinary_slots_share_all_multiplicity_decisions() {
         let model = read(&document(vec![object_type(WIDGET, &[], vec![field])])).unwrap();
         let slot = &model.object_types[WIDGET].fields[0].slot;
         assert_eq!(model.slot_type(slot), expected);
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -2231,7 +2231,7 @@ fn runtime_duration_lookup_preserves_exact_owner_and_global_selection() {
         };
         let model = read_with_unit_refs(&source, &unit_refs_of(refs)).unwrap();
         assert_eq!(model.own_seconds_declared, owns_seconds);
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -2273,7 +2273,7 @@ fn selected_member_type_parsers_reserve_every_owned_byte() {
             _ => model.field_type(&field),
         };
         let run = |limit| {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 limit,
@@ -2343,7 +2343,7 @@ fn selected_type_bounds_allocate_only_reserved_storage() {
     keys.push(std::sync::Arc::clone(integer));
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     let run = |limit| {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             limit,
@@ -2408,7 +2408,7 @@ fn selected_clock_rendering_and_duration_lookup_reserve_owned_storage() {
     ];
     for (case, expected) in expected.into_iter().enumerate() {
         let run = |limit| {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 limit,
@@ -2955,7 +2955,7 @@ fn a_decimal_policy_on_a_field_parameter_or_result_derives_its_member_type() {
     };
     let act = operation("/act");
     let runtime = |slot: &TypedSlot| {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -3014,7 +3014,7 @@ fn clock_map_type_walk_charges_every_named_layer_on_clock_and_data_exit() {
                 depth == 0,
                 "each named layer needs prepaid work, including a non-Clock exit"
             );
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 u64::MAX,

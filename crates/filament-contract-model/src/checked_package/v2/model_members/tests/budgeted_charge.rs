@@ -28,7 +28,7 @@ fn run(document: &Value, allowance: u64) -> Outcome {
     evidence
         .insert_domain_package_document("acme/orders", bytes)
         .expect("first domain evidence insertion succeeds");
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
     let storage = filament_exact::StorageBudget::new(
         filament_exact::StorageClass::Workspace,
         allowance,
@@ -228,7 +228,7 @@ fn run_population_fault(document: &Value, allowance: u64) -> PopulationFaultOutc
         .expect("first selected document");
     let roots = [("acme/orders", 4)];
     let unit_refs = UnitRefs::default();
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
     let storage = filament_exact::StorageBudget::new(
         filament_exact::StorageClass::Workspace,
         allowance,
@@ -397,7 +397,7 @@ fn storage_denial_stops_at_each_name_owned_budget() {
         (Place::Node, 13, 27, PackageReadStage::Graph),
         (Place::NodeOwner, 13, 27, PackageReadStage::Lock),
     ] {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             0,

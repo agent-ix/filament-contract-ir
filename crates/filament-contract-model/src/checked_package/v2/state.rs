@@ -1474,7 +1474,7 @@ mod placement_budget_tests {
             body: body.clone(),
         };
         let run = |limit| {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 limit,
@@ -1546,7 +1546,7 @@ mod frame_work_storage_tests {
     #[trace("TC-472", "FR-038-AC-508", "FR-038-AC-511")]
     #[test]
     fn frame_work_denials_preserve_amount_and_path() {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
