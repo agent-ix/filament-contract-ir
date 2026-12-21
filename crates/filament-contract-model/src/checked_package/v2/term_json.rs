@@ -24,7 +24,7 @@ use crate::checked_package::common::{
 };
 use crate::checked_package::shared::{CheckedNodeId, CheckedPackageRefusalCode};
 use filament_canonical::{Node, NodeRef};
-use filament_walk::{walk_reserved, Children, Denied, Reservation, Walk};
+use filament_walk::{Children, Denied, Reservation, Walk, walk_reserved};
 use ix_trace_rs::implements;
 use std::cell::RefCell;
 use std::mem::size_of;
@@ -592,12 +592,11 @@ impl ReadStorage for Storage<'_, '_, '_> {
 mod tests {
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
-    use crate::checked_package::common::{validate_term, with_unmetered_ids, TermGrammar};
-    use crate::checked_package::v2::checked_json::CheckedJson;
-    use crate::checked_package::v2::native_join_budget::NativeJoinBudget;
+    use crate::checked_package::common::{TermGrammar, validate_term, with_unmetered_ids};
     use crate::checked_package::v2::PackageReadStage;
+    use crate::checked_package::v2::checked_json::CheckedJson;
     use ix_trace_rs::trace;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     fn id(name: &str) -> Value {
         json!({"package": "test", "path": [name, {"operand": 1}], "ordinal": 0})
@@ -697,7 +696,12 @@ mod tests {
                     )
                 });
                 let json = CheckedJson::from_serializable(&term).expect("canonical term");
-                let mut cx = ReadContext::new(u64::MAX);
+                let bounds = filament_exact::Bounds::unbounded();
+                let storage = filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    u64::MAX,
+                );
+                let mut cx = ReadContext::bounded_with_work(&bounds, &storage, u64::MAX);
                 let site = Site::new(
                     PackageReadStage::Diagnostics,
                     0,
@@ -760,9 +764,13 @@ mod tests {
                 let node = document.root().id();
                 let json = CheckedJson::new(std::sync::Arc::new(document), node);
                 let run = |limit: u64| {
-                    let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+                    let bounds = filament_exact::Bounds::unbounded();
+                    let storage = filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        limit,
+                    );
                     let outcome = {
-                        let mut cx = ReadContext::over(&mut budget);
+                        let mut cx = ReadContext::bounded(&bounds, &storage);
                         let site = Site::new(
                             PackageReadStage::Diagnostics,
                             0,
@@ -779,8 +787,6 @@ mod tests {
                         )
                         .map(|checked| checked.work)
                     };
-                    let storage = budget.storage().clone();
-                    drop(budget);
                     assert_eq!(storage.live(), 0, "the walk's storage is released");
                     outcome
                 };
@@ -810,9 +816,11 @@ mod tests {
         ]);
         let json = CheckedJson::from_serializable(&term).expect("canonical term");
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = filament_exact::Bounds::unbounded();
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let outcome = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 let site = Site::new(
                     PackageReadStage::Diagnostics,
                     0,
@@ -829,8 +837,6 @@ mod tests {
                 )
                 .map(|checked| checked.work)
             };
-            let storage = budget.storage().clone();
-            drop(budget);
             (outcome, storage.live())
         };
         let (outcome, live_after) = run(u64::MAX);
