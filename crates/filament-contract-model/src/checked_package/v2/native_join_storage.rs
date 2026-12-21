@@ -393,6 +393,18 @@ impl<T> RetainedRows<T> {
             .map(|rows| Self(Some(rows)))
             .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))
     }
+
+    pub(super) fn publish_bounded(
+        rows: LeasedVec<T>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, Stop> {
+        if rows.is_empty() {
+            return Ok(Self::default());
+        }
+        bounds.poll()?;
+        StorageBox::admitted(rows, bounds, storage).map(|rows| Self(Some(rows)))
+    }
 }
 
 impl<T> std::ops::Deref for RetainedRows<T> {
@@ -479,6 +491,19 @@ impl<T: IdentityRow> IdentityRows<T> {
         }
         Ok(IdentityRowEdit(rows))
     }
+
+    pub(super) fn edit_bounded(
+        &self,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<IdentityRowEdit<T>, Stop> {
+        let mut rows = LeasedVec::with_capacity(storage, self.0.len())?;
+        for row in self.0.iter() {
+            bounds.poll()?;
+            rows.push(row.clone())?;
+        }
+        Ok(IdentityRowEdit(rows))
+    }
 }
 
 /// A newly supplied producer row or one whose original admitted backing is
@@ -524,6 +549,16 @@ impl<T: IdentityRow> IdentityRowEdit<T> {
         self.insert_leased(row, lease, budget)
     }
 
+    pub(super) fn insert_bounded(
+        &mut self,
+        row: T,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<(), Stop> {
+        let lease = storage.reserve(row.owned_bytes())?;
+        self.insert_leased_bounded(row, lease, bounds, storage)
+    }
+
     pub(super) fn insert_claim(
         &mut self,
         row: RowClaim<'_, T>,
@@ -541,6 +576,23 @@ impl<T: IdentityRow> IdentityRowEdit<T> {
         }
     }
 
+    pub(super) fn insert_claim_bounded(
+        &mut self,
+        row: RowClaim<'_, T>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<(), Stop> {
+        bounds.poll()?;
+        match row {
+            RowClaim::Owned(row) => self.insert_bounded(row, bounds, storage),
+            RowClaim::Shared(row) => self.insert_shared_bounded(row, bounds, storage),
+            RowClaim::Borrowed(row) => {
+                let (row, lease) = row.copy_for_storage(storage)?;
+                self.insert_leased_bounded(row, lease, bounds, storage)
+            }
+        }
+    }
+
     pub(super) fn insert_leased(
         &mut self,
         row: T,
@@ -551,6 +603,18 @@ impl<T: IdentityRow> IdentityRowEdit<T> {
             StorageBox::admitted(Leased::new((row, lease)), budget.bounds(), budget.storage())
                 .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
         self.insert_shared(row, budget)
+    }
+
+    pub(super) fn insert_leased_bounded(
+        &mut self,
+        row: T,
+        lease: StorageLease,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<(), Stop> {
+        bounds.poll()?;
+        let row = StorageBox::admitted(Leased::new((row, lease)), bounds, storage)?;
+        self.insert_shared_bounded(row, bounds, storage)
     }
 
     fn insert_shared(
@@ -571,11 +635,34 @@ impl<T: IdentityRow> IdentityRowEdit<T> {
         Ok(())
     }
 
+    fn insert_shared_bounded(
+        &mut self,
+        row: StorageBox<Leased<T>>,
+        bounds: &Bounds,
+        _storage: &StorageBudget,
+    ) -> Result<(), Stop> {
+        bounds.poll()?;
+        let position = self.0.binary_search_by(|prior| prior.node().cmp(row.node()));
+        match position {
+            Ok(index) => self.0.replace(index, row),
+            Err(index) => self.0.insert(index, row)?,
+        }
+        Ok(())
+    }
+
     pub(super) fn publish(
         self,
         budget: &NativeJoinBudget,
     ) -> Result<IdentityRows<T>, ExactTypeProjectionError> {
         RetainedRows::publish(self.0, budget).map(IdentityRows)
+    }
+
+    pub(super) fn publish_bounded(
+        self,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<IdentityRows<T>, Stop> {
+        RetainedRows::publish_bounded(self.0, bounds, storage).map(IdentityRows)
     }
 }
 

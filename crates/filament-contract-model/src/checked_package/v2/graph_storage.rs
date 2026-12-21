@@ -17,6 +17,7 @@ use super::ReadContext;
 use crate::checked_package::common::{node_pointer, ValidationFailure};
 use crate::checked_package::shared::CheckedNodeId;
 use crate::checked_package::shared::CheckedOperandEntry;
+use filament_exact::{Bounds, PhysicalStop, Stop, StorageBudget};
 use ix_trace_rs::implements;
 use std::cmp::Ordering;
 
@@ -884,6 +885,75 @@ impl<'g> GraphIndex<'g> {
             walk: std::cell::Cell::new(0),
             ranks: None,
             _scratch: scratch,
+        })
+    }
+
+    /// Builds a graph index under kernel bounds and a live storage owner.
+    ///
+    /// The complete retained tables are reserved before allocation. Every
+    /// comparison polls the caller's bounds, and a kernel stop is returned
+    /// without being converted into a validation refusal.
+    pub(super) fn build_bounded(
+        ids: impl ExactSizeIterator<Item = &'g CheckedNodeId>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, Stop> {
+        bounds.poll()?;
+        let count = ids.len();
+        let entry_bytes = count
+            .checked_mul(std::mem::size_of::<(&CheckedNodeId, usize)>())
+            .ok_or(Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: usize::MAX,
+            }))?;
+        let walked_bytes = count
+            .checked_mul(std::mem::size_of::<u32>())
+            .ok_or(Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: usize::MAX,
+            }))?;
+        let bytes = entry_bytes
+            .checked_add(walked_bytes)
+            .ok_or(Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: usize::MAX,
+            }))?;
+        let lease = storage.reserve(u64::try_from(bytes).map_err(|_| {
+            Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: bytes,
+            })
+        })?)?;
+
+        let mut entries = Vec::new();
+        entries
+            .try_reserve_exact(count)
+            .map_err(|_| Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: entry_bytes,
+            }))?;
+        entries.extend(ids.enumerate().map(|(position, id)| (id, position)));
+        let mut stop = None;
+        entries.sort_unstable_by(|left, right| {
+            if let Err(error) = bounds.poll() {
+                stop.get_or_insert(error);
+            }
+            left.0
+                .cmp(right.0)
+                .then_with(|| left.1.cmp(&right.1))
+        });
+        if let Some(stop) = stop {
+            return Err(stop);
+        }
+        bounds.poll()?;
+        let mut walked = Vec::new();
+        walked
+            .try_reserve_exact(count)
+            .map_err(|_| Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: walked_bytes,
+            }))?;
+        walked.resize(count, 0_u32);
+        Ok(Self {
+            entries: entries.into_boxed_slice(),
+            walked: std::cell::RefCell::new(walked),
+            walk: std::cell::Cell::new(0),
+            ranks: None,
+            _scratch: Some(lease),
         })
     }
 

@@ -53,16 +53,10 @@ struct Admission<'a> {
 
 enum JoinBudget<'a> {
     Borrowed(&'a mut NativeJoinBudget),
-    Bounded(NativeJoinBudget),
-}
-
-impl JoinBudget<'_> {
-    fn get(&mut self) -> &mut NativeJoinBudget {
-        match self {
-            Self::Borrowed(budget) => budget,
-            Self::Bounded(budget) => budget,
-        }
-    }
+    Bounded {
+        bounds: &'a Bounds,
+        storage: &'a StorageBudget,
+    },
 }
 
 #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
@@ -90,33 +84,50 @@ impl Charge for Admission<'_> {
     #[implements("FR-038-AC-659")]
     #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     fn visit(&mut self, locus: Locus, visits: u64) -> Result<(), Self::Error> {
-        let budget = self.budget.get();
-        budget
-            .bounds()
-            .poll()
-            .map_err(CheckedUseLocationReadError::Stopped)?;
-        let previous = budget.active_locus();
-        budget.set_active_locus(Some(native_locus(locus)));
-        let admitted = budget.visit(u128::from(visits));
-        budget.set_active_locus(previous);
-        if admitted {
-            Ok(())
-        } else {
-            Err(CheckedUseLocationReadError::VisitLimit { locus })
+        match &mut self.budget {
+            JoinBudget::Borrowed(budget) => {
+                budget
+                    .bounds()
+                    .poll()
+                    .map_err(CheckedUseLocationReadError::Stopped)?;
+                let previous = budget.active_locus();
+                budget.set_active_locus(Some(native_locus(locus)));
+                let admitted = budget.visit(u128::from(visits));
+                budget.set_active_locus(previous);
+                if admitted {
+                    Ok(())
+                } else {
+                    Err(CheckedUseLocationReadError::VisitLimit { locus })
+                }
+            }
+            JoinBudget::Bounded { bounds, .. } => bounds
+                .poll()
+                .map_err(CheckedUseLocationReadError::Stopped),
         }
     }
     #[implements("FR-038-AC-659")]
     #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     fn storage(&mut self, _: Locus, bytes: usize) -> Result<(), Self::Error> {
-        let budget = self.budget.get();
-        budget
-            .bounds()
-            .poll()
-            .map_err(CheckedUseLocationReadError::Stopped)?;
-        let incoming = budget
-            .storage()
-            .reserve(bytes as u64)
-            .map_err(CheckedUseLocationReadError::Stopped)?;
+        let incoming = match &mut self.budget {
+            JoinBudget::Borrowed(budget) => {
+                budget
+                    .bounds()
+                    .poll()
+                    .map_err(CheckedUseLocationReadError::Stopped)?;
+                budget
+                    .storage()
+                    .reserve(bytes as u64)
+                    .map_err(CheckedUseLocationReadError::Stopped)?
+            }
+            JoinBudget::Bounded { bounds, storage } => {
+                bounds
+                    .poll()
+                    .map_err(CheckedUseLocationReadError::Stopped)?;
+                storage
+                    .reserve(bytes as u64)
+                    .map_err(CheckedUseLocationReadError::Stopped)?
+            }
+        };
         self.storage
             .merge(incoming)
             .expect("one cursor owns one storage budget");
@@ -188,19 +199,17 @@ impl CheckedPackageV2 {
     pub fn use_locations_bounded<'a>(
         &'a self,
         root: &CheckedUseLocationRoot,
-        bounds: &Bounds,
-        storage: &StorageBudget,
+        bounds: &'a Bounds,
+        storage: &'a StorageBudget,
     ) -> Result<CheckedUseLocations<'a>, CheckedUseLocationReadError> {
-        let budget = NativeJoinBudget::unlimited().with_execution(bounds, storage);
-        let storage = budget
-            .storage()
+        let lease = storage
             .reserve(0)
             .map_err(CheckedUseLocationReadError::Stopped)?;
         self.use_locations_with_admission(
             root,
             Admission {
-                budget: JoinBudget::Bounded(budget),
-                storage,
+                budget: JoinBudget::Bounded { bounds, storage },
+                storage: lease,
             },
         )
     }

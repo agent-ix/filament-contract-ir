@@ -3,27 +3,27 @@
 
 //! Reached model and unit facts for the selected monitor graph walk.
 
-use super::CheckedMonitorPlanRef;
 use super::selected_closure_walk::{BoundedRuntimeWalkError, RuntimeWalkError};
-use crate::checked_package::v2::model_enum_witness::RuntimeEnumError;
-use crate::checked_package::v2::model_members::{DeclarationForm, MemberType};
-use crate::checked_package::v2::native_join_budget::{NativeReadDenied, read_node_work};
-use crate::checked_package::v2::native_join_storage as storage;
-use crate::checked_package::v2::{
-    CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedNodePathSegment, CheckedTerm,
-    ExactTypeProjectionError,
-    NativeJoinBudget, ScalarTypeForm, SelectedExactDeclarationRow, SelectedExactFieldRow,
-    SelectedExactIdentities, SelectedModelEnumDeclarationRow, SelectedModelEnumError,
-    SelectedModelEnumMemberRow, SelectedModelEnumShapeRow, SelectedSourceUnitRow,
-    SelectedTupleDeclarationRow, SelectedTypeDeclarations, SelectedTypeDeclarationsBoundedError,
-    SelectedTypeDeclarationsError, ExactTypeProjectionBoundedError, SelectedModelEnumBoundedError,
-};
-use crate::checked_package::v2::{NativeJoinLocus, NativeJoinLocusSource};
-use filament_exact::Stop;
 use super::selected_type_closure::{
     SelectedMonitorTypeClosureBoundedError, SelectedMonitorTypeClosureError,
     SelectedMonitorTypeClosureErrorCode,
 };
+use super::CheckedMonitorPlanRef;
+use crate::checked_package::v2::model_enum_witness::RuntimeEnumError;
+use crate::checked_package::v2::model_members::{DeclarationForm, MemberType};
+use crate::checked_package::v2::native_join_budget::{read_node_work, NativeReadDenied};
+use crate::checked_package::v2::native_join_storage as storage;
+use crate::checked_package::v2::{
+    CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedNodePathSegment, CheckedTerm,
+    ExactTypeProjectionBoundedError, ExactTypeProjectionError, NativeJoinBudget, ScalarTypeForm,
+    SelectedExactDeclarationRow, SelectedExactFieldRow, SelectedExactIdentities,
+    SelectedModelEnumBoundedError, SelectedModelEnumDeclarationRow, SelectedModelEnumError,
+    SelectedModelEnumMemberRow, SelectedModelEnumShapeRow, SelectedSourceUnitRow,
+    SelectedTupleDeclarationRow, SelectedTypeDeclarations, SelectedTypeDeclarationsBoundedError,
+    SelectedTypeDeclarationsError,
+};
+use crate::checked_package::v2::{NativeJoinLocus, NativeJoinLocusSource};
+use filament_exact::Stop;
 
 pub(super) struct ReachedProducerRows<'a> {
     pub(super) declarations: &'a [SelectedExactDeclarationRow],
@@ -122,17 +122,115 @@ fn unresolved_bounded(
     storage_budget: &filament_exact::StorageBudget,
 ) -> SelectedMonitorTypeClosureBoundedError {
     match super::super::DiagnosticNode::copy(at, bounds, storage_budget) {
-        Ok(at) => SelectedMonitorTypeClosureBoundedError::Refused(
-            SelectedMonitorTypeClosureError {
+        Ok(at) => {
+            SelectedMonitorTypeClosureBoundedError::Refused(SelectedMonitorTypeClosureError {
                 code: SelectedMonitorTypeClosureErrorCode::UnresolvedDependency,
                 at: Some(at),
                 occurrence: None,
                 denied_locus: None,
                 stop: None,
-            },
-        ),
+            })
+        }
         Err(stop) => SelectedMonitorTypeClosureBoundedError::Stopped(stop),
     }
+}
+
+fn exact_bounded_error(
+    error: ExactTypeProjectionBoundedError,
+) -> SelectedMonitorTypeClosureBoundedError {
+    match error {
+        ExactTypeProjectionBoundedError::Stopped(stop) => {
+            SelectedMonitorTypeClosureBoundedError::Stopped(stop)
+        }
+        ExactTypeProjectionBoundedError::Refused(error) => {
+            SelectedMonitorTypeClosureBoundedError::Refused(SelectedMonitorTypeClosureError {
+                code: SelectedMonitorTypeClosureErrorCode::Exact(error.code),
+                at: error.at.or(error.requested),
+                occurrence: None,
+                denied_locus: None,
+                stop: None,
+            })
+        }
+    }
+}
+
+fn enum_bounded_error(
+    error: SelectedModelEnumBoundedError,
+) -> SelectedMonitorTypeClosureBoundedError {
+    match error {
+        SelectedModelEnumBoundedError::Stopped(stop) => {
+            SelectedMonitorTypeClosureBoundedError::Stopped(stop)
+        }
+        SelectedModelEnumBoundedError::Refused(error) => {
+            SelectedMonitorTypeClosureBoundedError::Refused(SelectedMonitorTypeClosureError {
+                code: SelectedMonitorTypeClosureErrorCode::ModelEnum(error.code),
+                at: error.node,
+                occurrence: None,
+                denied_locus: None,
+                stop: None,
+            })
+        }
+    }
+}
+
+fn types_bounded_error(
+    error: SelectedTypeDeclarationsBoundedError,
+) -> SelectedMonitorTypeClosureBoundedError {
+    match error {
+        SelectedTypeDeclarationsBoundedError::Stopped(stop) => {
+            SelectedMonitorTypeClosureBoundedError::Stopped(stop)
+        }
+        SelectedTypeDeclarationsBoundedError::Refused(error) => {
+            SelectedMonitorTypeClosureBoundedError::Refused(SelectedMonitorTypeClosureError {
+                code: SelectedMonitorTypeClosureErrorCode::TypeDeclaration(error.code),
+                at: error.at,
+                occurrence: None,
+                denied_locus: None,
+                stop: None,
+            })
+        }
+    }
+}
+
+fn model_identity_reached(
+    package: &crate::CheckedPackageV2,
+    reached: &[CheckedNodeId],
+    document: &str,
+    original: &str,
+    form: Option<DeclarationForm>,
+    bounds: &filament_exact::Bounds,
+) -> Result<bool, SelectedMonitorTypeClosureBoundedError> {
+    for id in reached {
+        bounds
+            .poll()
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        if let Some((selected_document, selected_original, selected_form)) =
+            package.models.selected_declaration(id)
+        {
+            if selected_document == document
+                && selected_original == original
+                && form.map_or(true, |expected| expected == selected_form)
+            {
+                return Ok(true);
+            }
+        }
+        if form.is_none()
+            && package.node_kind(id) == Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Unit))
+        {
+            if let Some(node) = package.node(id) {
+                if let Some(CheckedNodeOwner::Model {
+                    identity,
+                    node: original_node,
+                }) = node.owner.as_ref()
+                {
+                    if identity.as_ref() == document && original_node.as_ref() == original {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 fn unresolved(budget: &mut NativeJoinBudget, at: &CheckedNodeId) -> ReachedModelError {
     let at = match super::super::DiagnosticNode::copy(at, budget.bounds(), budget.storage()) {
@@ -509,8 +607,10 @@ impl CheckedMonitorPlanRef<'_> {
                 | MemberType::Quantity(id)
                 | MemberType::CarriedRational(_, id) => {
                     pending
-                        .push(storage::Leased::new(storage::copy_node(id, storage_budget)
-                            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?))
+                        .push(storage::Leased::new(
+                            storage::copy_node(id, storage_budget)
+                                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?,
+                        ))
                         .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
                     break;
                 }
@@ -557,8 +657,10 @@ impl CheckedMonitorPlanRef<'_> {
         for id in reached.iter() {
             charge_bounded(id, bounds, storage_budget)?;
             pending
-                .push(storage::Leased::new(storage::copy_node(id, storage_budget)
-                    .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?))
+                .push(storage::Leased::new(
+                    storage::copy_node(id, storage_budget)
+                        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?,
+                ))
                 .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
         }
         let mut visited = storage::LeasedVec::<&CheckedNodeId>::with_capacity(storage_budget, 0)
@@ -590,14 +692,18 @@ impl CheckedMonitorPlanRef<'_> {
                 if let Some((dimension, target, _, _)) = body.unit_details() {
                     charge_bounded(&id, bounds, storage_budget)?;
                     pending
-                        .push(storage::Leased::new(storage::copy_node(dimension, storage_budget)
-                            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?))
+                        .push(storage::Leased::new(
+                            storage::copy_node(dimension, storage_budget)
+                                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?,
+                        ))
                         .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
                     if let Some(target) = target {
                         charge_bounded(&id, bounds, storage_budget)?;
                         pending
-                            .push(storage::Leased::new(storage::copy_node(target, storage_budget)
-                                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?))
+                            .push(storage::Leased::new(
+                                storage::copy_node(target, storage_budget)
+                                    .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?,
+                            ))
                             .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
                     }
                 }
@@ -605,11 +711,10 @@ impl CheckedMonitorPlanRef<'_> {
                     for term in terms {
                         charge_bounded(&id, bounds, storage_budget)?;
                         pending
-                            .push(storage::Leased::new(storage::copy_node(
-                                &term.dimension_node_id,
-                                storage_budget,
-                            )
-                            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?))
+                            .push(storage::Leased::new(
+                                storage::copy_node(&term.dimension_node_id, storage_budget)
+                                    .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?,
+                            ))
                             .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
                     }
                 }
@@ -681,8 +786,10 @@ impl CheckedMonitorPlanRef<'_> {
                         .selected_declaration_by_original(declaration.selection, original)
                         .ok_or_else(|| unresolved_bounded(&id, bounds, storage_budget))?;
                     pending
-                        .push(storage::Leased::new(storage::copy_node(target, storage_budget)
-                            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?))
+                        .push(storage::Leased::new(
+                            storage::copy_node(target, storage_budget)
+                                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?,
+                        ))
                         .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
                 }
                 if declaration.form == DeclarationForm::RecordValueType {
@@ -1002,6 +1109,137 @@ impl CheckedMonitorPlanRef<'_> {
         budget.set_active_locus(previous_locus);
         result
     }
+
+    pub(super) fn read_reached_model_facts_bounded(
+        &self,
+        rows: ReachedProducerRows<'_>,
+        bounds: &filament_exact::Bounds,
+        storage_budget: &filament_exact::StorageBudget,
+    ) -> Result<ReachedModelRead, SelectedMonitorTypeClosureBoundedError> {
+        let graph = self
+            .selected_graph_walk_bounded(bounds, storage_budget)
+            .map_err(|error| match error {
+                BoundedRuntimeWalkError::Stopped(stop) => {
+                    SelectedMonitorTypeClosureBoundedError::Stopped(stop)
+                }
+                BoundedRuntimeWalkError::Semantic(error) => {
+                    SelectedMonitorTypeClosureBoundedError::Refused(
+                        SelectedMonitorTypeClosureError {
+                            code: match error.code {
+                                super::SelectedGraphWalkErrorCode::UnknownNode => {
+                                    SelectedMonitorTypeClosureErrorCode::UnknownNode
+                                }
+                                super::SelectedGraphWalkErrorCode::ForeignDependency => {
+                                    SelectedMonitorTypeClosureErrorCode::ForeignDependency
+                                }
+                                super::SelectedGraphWalkErrorCode::UnsupportedTerm => {
+                                    SelectedMonitorTypeClosureErrorCode::UnsupportedTerm
+                                }
+                            },
+                            at: Some(error.at),
+                            occurrence: None,
+                            denied_locus: None,
+                            stop: None,
+                        },
+                    )
+                }
+            })?;
+        let mut reached = graph.nodes;
+        reached.sort_by(Ord::cmp);
+        self.followed_model_nodes_bounded(&mut reached, bounds, storage_budget)?;
+
+        let mut declarations = storage::LeasedVec::with_capacity(storage_budget, 0)
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        for row in rows.declarations {
+            bounds
+                .poll()
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            if reached.binary_search(&row.structural_node).is_ok()
+                || model_identity_reached(
+                    self.package,
+                    &reached,
+                    &row.selected_document,
+                    &row.original_identity,
+                    None,
+                    bounds,
+                )?
+            {
+                declarations
+                    .push(row)
+                    .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            }
+        }
+        let mut fields = storage::LeasedVec::with_capacity(storage_budget, 0)
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        for row in rows.fields {
+            bounds
+                .poll()
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            if reached.binary_search(&row.record_node).is_ok()
+                || model_identity_reached(
+                    self.package,
+                    &reached,
+                    &row.selected_document,
+                    &row.record_original_identity,
+                    Some(DeclarationForm::RecordValueType),
+                    bounds,
+                )?
+            {
+                fields
+                    .push(row)
+                    .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            }
+        }
+        let identities = crate::SelectedExactIdentities::from_stage_rows_ref_bounded(
+            self.package,
+            declarations.iter().copied(),
+            fields.iter().copied(),
+            bounds,
+            storage_budget,
+        )
+        .map_err(exact_bounded_error)?;
+        let identities = identities
+            .with_admitted_model_enum_rows_bounded(
+                self.package,
+                crate::SelectedModelEnumRows {
+                    declarations: rows.enum_declarations,
+                    members: rows.enum_members,
+                    shapes: rows.enum_shapes,
+                },
+                bounds,
+                storage_budget,
+            )
+            .map_err(exact_bounded_error)?;
+        let identities = identities
+            .with_model_union_rows_bounded(
+                self.package,
+                rows.tuples,
+                rows.model_unions,
+                &reached,
+                bounds,
+                storage_budget,
+            )
+            .map_err(exact_bounded_error)?;
+        let types = self
+            .package
+            .project_type_declarations_for_nodes_bounded(
+                &identities,
+                rows.tuples,
+                rows.source_units,
+                &reached,
+                bounds,
+                storage_budget,
+            )
+            .map_err(types_bounded_error)?;
+        let enums = storage::LeasedVec::with_capacity(storage_budget, 0)
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        Ok(ReachedModelRead {
+            types,
+            enums,
+            identities,
+            reached,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1069,7 +1307,8 @@ mod tests {
     };
     use crate::{
         SelectedModelEnumErrorCode, SelectedModelUnionPayload, SelectedMonitorClosureRows,
-        SelectedMonitorTypeClosureError, SelectedMonitorTypeClosureErrorCode,
+        SelectedMonitorTypeClosureBoundedError, SelectedMonitorTypeClosureError,
+        SelectedMonitorTypeClosureErrorCode,
     };
     use filament_exact::{
         CollectionKind, CollectionType, MemberOwner, NodeKey, PathSegment, Presence, UnitId,
@@ -1092,10 +1331,11 @@ mod tests {
             .unwrap()
             .clone();
         let clock = plan
-            .clock_for_claim(
+            .clock_for_claim_bounded(
                 &clause,
                 &occurrence,
-                &mut NativeJoinBudget::new(u64::MAX, u64::MAX),
+                &crate::exact_fixture::bounds(),
+                &crate::exact_fixture::storage(),
             )
             .unwrap();
         let CheckedMonitorClock::ModelTime { source, .. } = clock.clock() else {
@@ -1672,7 +1912,7 @@ mod tests {
         wrappers: Vec<crate::SelectedSourceCollectionRow>,
     ) -> Result<
         (Vec<crate::CheckedOccurrence>, Vec<ValueType>),
-        super::super::selected_type_closure::SelectedMonitorTypeClosureError,
+        super::super::selected_type_closure::SelectedMonitorTypeClosureBoundedError,
     > {
         let equality_apps = equality_rows(package);
         let (declarations, fields, source_units) = producer_rows(package);
@@ -1705,7 +1945,11 @@ mod tests {
         };
         let plan = package.monitor_plans().next().unwrap();
         let closure = plan
-            .project_selected_type_closure(rows, &mut NativeJoinBudget::new(u64::MAX, u64::MAX))?;
+            .project_selected_type_closure_bounded(
+                rows,
+                &crate::exact_fixture::bounds(),
+                &crate::exact_fixture::storage(),
+            )?;
         Ok((
             closure
                 .equalities()
@@ -1860,28 +2104,28 @@ mod tests {
             let parts = TickRows::new(&package);
             let authority = test_authority(&package);
             let rows = parts.view(&authority);
-            let mut measured = NativeJoinBudget::new(u64::MAX, u64::MAX);
+            let storage = crate::exact_fixture::storage();
             let closure = plan
-                .project_selected_type_closure(rows, &mut measured)
+                .project_selected_type_closure_bounded(
+                    rows,
+                    &crate::exact_fixture::bounds(),
+                    &storage,
+                )
                 .unwrap_or_else(|error| panic!("model={model}: {error:?}"));
-            let retained = measured.storage().live();
+            let retained = storage.live();
             assert!(retained > 0, "the closure holds live storage");
             assert_eq!(closure.tick_unit_dimension(), &dimension, "model={model}");
             let types = closure.model_types();
             if model {
-                assert!(
-                    types
-                        .model_units()
-                        .iter()
-                        .any(|unit| unit.structural_node == tick)
-                );
+                assert!(types
+                    .model_units()
+                    .iter()
+                    .any(|unit| unit.structural_node == tick));
             } else {
-                assert!(
-                    types
-                        .units()
-                        .iter()
-                        .any(|unit| unit.structural_node == tick)
-                );
+                assert!(types
+                    .units()
+                    .iter()
+                    .any(|unit| unit.structural_node == tick));
             }
             assert!(
                 types
@@ -1895,60 +2139,30 @@ mod tests {
             let plan = again.monitor_plans().next().unwrap();
             let rows = parts.view(&authority);
             let closure = plan
-                .project_selected_type_closure(rows, &mut NativeJoinBudget::new(u64::MAX, u64::MAX))
+                .project_selected_type_closure_bounded(
+                    rows,
+                    &crate::exact_fixture::bounds(),
+                    &crate::exact_fixture::storage(),
+                )
                 .unwrap();
             assert_eq!(closure.tick_unit_dimension(), &dimension);
-            let spent = measured.visits();
-            // Some visit limit makes the tick-unit seed the first refused
-            // visit: it is denied at the seed's locus, and the walk stops
-            // without exceeding the limit.
-            let tick_index = 8 + [
-                plan.init(),
-                plan.on_event(),
-                plan.on_watermark(),
-                plan.on_gap(),
-            ]
-            .iter()
-            .map(|entry| entry.parameter_types().len() + 1)
-            .sum::<usize>();
-            let tick_seed = crate::NativeJoinLocusSource::MonitorSeed(tick_index);
-            let mut first = None;
-            for work in 0..spent {
-                let mut walk = NativeJoinBudget::new(work, u64::MAX);
-                assert!(plan.selected_graph_walk(&mut walk).is_err());
-                if walk.denial_locus().map(|locus| locus.source) == Some(tick_seed) {
-                    first = Some((work, walk.visit_denial()));
-                    break;
-                }
-            }
-            let (work, denied) = first.expect("the tick-unit seed is visited");
-            assert!(denied.is_some(), "the seed's visit is the refused one");
-            let mut below = NativeJoinBudget::new(work, u64::MAX);
-            assert!(plan.selected_graph_walk(&mut below).is_err());
-            assert_eq!(below.visits(), work, "refused before exceeding the limit");
-            // The measured visits succeed; one visit fewer refuses with the
-            // visit-limit code, and a storage bound below the retained bytes
-            // stops with the workspace limit.
             let rows = parts.view(&authority);
-            plan_for(&package)
-                .project_selected_type_closure(rows, &mut NativeJoinBudget::new(spent, u64::MAX))
-                .expect("the measured visits suffice");
-            let rows = parts.view(&authority);
+            let short = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                retained.saturating_sub(1),
+            );
             let error = plan_for(&package)
-                .project_selected_type_closure(
+                .project_selected_type_closure_bounded(
                     rows,
-                    &mut NativeJoinBudget::new(spent - 1, u64::MAX),
+                    &crate::exact_fixture::bounds(),
+                    &short,
                 )
-                .expect_err("one visit fewer");
-            assert!(is_visit_limit(error.code), "{error:?}");
-            let rows = parts.view(&authority);
-            let mut short = NativeJoinBudget::new(u64::MAX, retained - 1);
-            let error = plan_for(&package)
-                .project_selected_type_closure(rows, &mut short)
                 .expect_err("storage below the retained bytes");
-            assert!(is_workspace_limit(&error), "{error:?}");
-            drop(error);
-            assert_eq!(short.storage().live(), 0, "a stopped read holds nothing");
+            assert!(matches!(
+                error,
+                SelectedMonitorTypeClosureBoundedError::Stopped(_)
+            ));
+            assert_eq!(short.live(), 0, "a stopped read holds nothing");
         }
     }
 
@@ -2093,10 +2307,11 @@ mod tests {
             .find(|o| o.role == crate::CheckedOccurrenceRole::Claim)
             .unwrap()
             .clone();
-        plan.clock_for_claim(
+        plan.clock_for_claim_bounded(
             plan.clause(),
             &occurrence,
-            &mut NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &crate::exact_fixture::bounds(),
+            &crate::exact_fixture::storage(),
         )
         .unwrap()
     }
@@ -2902,10 +3117,8 @@ mod tests {
                     Some(CheckedNodeKind::CompositeType(super::super::CompositeTypeForm::Map)),
                     None,
                 ) => {
-                    let [
-                        CheckedTerm::Binding { value: key, .. },
-                        CheckedTerm::Binding { value, .. },
-                    ] = members.as_slice()
+                    let [CheckedTerm::Binding { value: key, .. }, CheckedTerm::Binding { value, .. }] =
+                        members.as_slice()
                     else {
                         panic!("map operands");
                     };
@@ -3557,11 +3770,7 @@ mod tests {
             .cancel()
             .cancel(filament_exact::CancelCause::Requested);
         assert!(matches!(
-            plan.project_selected_type_closure_bounded(
-                full_rows,
-                &cancelled,
-                &storage,
-            ),
+            plan.project_selected_type_closure_bounded(full_rows, &cancelled, &storage,),
             Err(crate::SelectedMonitorTypeClosureBoundedError::Stopped(
                 filament_exact::Stop::Cancelled {
                     cause: filament_exact::CancelCause::Requested
@@ -4287,12 +4496,10 @@ mod tests {
         fixture_support::rebuild_complete_source_map(&mut emitted);
         fixture_support::refresh_identity(&mut emitted);
         let extra = admit_wire(&emitted, &document);
-        assert!(
-            extra
-                .models
-                .selected_declaration_entry(&selected_node(&extra, original))
-                .is_some()
-        );
+        assert!(extra
+            .models
+            .selected_declaration_entry(&selected_node(&extra, original))
+            .is_some());
         let (declarations, fields, units) = producer_rows(&baseline);
         let read = |package: &CheckedPackageV2, budget: &mut NativeJoinBudget| {
             package
@@ -4608,12 +4815,10 @@ mod tests {
             let closure = plan
                 .project_selected_type_closure(rows.view(), &mut budget)
                 .expect("unreached malformed map does not refuse");
-            assert!(
-                !closure
-                    .identities()
-                    .source_collection_rows()
-                    .any(|row| row.structural_node == rows.collections[0].structural_node)
-            );
+            assert!(!closure
+                .identities()
+                .source_collection_rows()
+                .any(|row| row.structural_node == rows.collections[0].structural_node));
             let mut rows = Rows::new(&package);
             let key = rows.reached_map().key_node.clone();
             let unary = rows

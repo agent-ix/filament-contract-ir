@@ -559,7 +559,7 @@ fn leaf(node: &CheckedNodeId) -> String {
 /// edge count, and every retained row equal to its input.
 #[trace("FR-352-AC-31", "FR-352-AC-35", "FR-358-AC-17", "FR-069-AC-11")]
 #[test]
-fn published_positive_vectors_admit_with_exact_retained_sets_and_closure_edges() {
+fn published_positive_vectors_admit_with_exact_retained_sets() {
     let vectors = vectors();
     let mut ran = 0;
     for row in vectors["positive"].as_array().expect("positives") {
@@ -880,12 +880,12 @@ fn any_admitted_non_clock_payload_is_joined_and_each_wrong_witness_is_refused() 
         let result = join(&prepared);
         let error = result.expect_err("a wrong original type refuses");
         assert_eq!(
-            error.code.as_str(),
+            refused(&error).code.as_str(),
             "mismatched_identity_witness",
             "{native}"
         );
         assert_eq!(
-            error.form.as_deref(),
+            refused(&error).form.as_deref(),
             Some("/model_unions/0/cases/2/payload/original_type"),
             "{native}"
         );
@@ -905,9 +905,9 @@ fn any_admitted_non_clock_payload_is_joined_and_each_wrong_witness_is_refused() 
         {
             let result = join(&prepared);
             let error = result.expect_err("an absent payload node refuses");
-            assert_eq!(error.code.as_str(), "unknown_node", "{native}");
+            assert_eq!(refused(&error).code.as_str(), "unknown_node", "{native}");
             assert_eq!(
-                error.form.as_deref(),
+                refused(&error).form.as_deref(),
                 Some("/model_unions/0/cases/2/payload/node"),
                 "{native}"
             );
@@ -999,24 +999,33 @@ fn runtime_selected_types_declare_each_joined_union_by_its_type_handle() {
     ]));
     let mut prepared = prepare_case(&vectors, "runtime", case, None).unwrap();
     let (declarations, members, shapes) = color_enum_rows(&prepared);
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage = filament_contract_model::exact_fixture::storage();
     prepared.identities = prepared
         .identities
         .clone()
-        .with_admitted_model_enum_rows(
+        .with_admitted_model_enum_rows_bounded(
             &prepared.admitted,
             SelectedModelEnumRows {
                 declarations: &declarations,
                 members: &members,
                 shapes: &shapes,
             },
-            &mut ample(),
+            &bounds,
+            &storage,
         )
         .expect("the enum rows admit");
-    let joined = unwrap_join("MUW-01", join(&prepared, &mut ample()));
+    let joined = unwrap_join("MUW-01", join(&prepared));
     let rows: Vec<_> = joined.model_union_rows().collect();
     let declared = prepared
         .admitted
-        .project_selected_type_declarations(&joined, &prepared.tuples, &[], &mut ample())
+        .project_selected_type_declarations_bounded(
+            &joined,
+            &prepared.tuples,
+            &[],
+            &bounds,
+            &storage,
+        )
         .expect("the joined rows project");
     assert_eq!(declared.unions().len(), rows.len());
     for row in &rows {
@@ -1123,7 +1132,7 @@ fn stacked_defects_are_refused_at_the_earliest_failing_stage() {
         let operations = find(&vectors, extra)["patch"].clone();
         patch(&mut case.sidecar, &operations);
         let prepared = prepare_case(&vectors, "stacked", case, None).expect("prepares");
-        let error = join(&prepared, &mut ample())
+        let error = join(&prepared)
             .err()
             .unwrap_or_else(|| panic!("{early}+{late} must refuse"));
         let want = &find(&vectors, early)["expected"];
@@ -1137,7 +1146,7 @@ fn stacked_defects_are_refused_at_the_earliest_failing_stage() {
             locus.to_owned()
         };
         assert_eq!(
-            (error.code.as_str(), error.form.as_deref()),
+            (refused(&error).code.as_str(), refused(&error).form.as_deref()),
             (code, Some(locus.as_str())),
             "{early} before {late}"
         );
@@ -1159,9 +1168,9 @@ fn a_row_naming_another_packages_node_refuses_foreign_node() {
         ]),
     );
     let prepared = prepare_case(&vectors, "foreign", case, None).expect("prepares");
-    let error = join(&prepared, &mut ample()).expect_err("a foreign node refuses");
+    let error = join(&prepared).expect_err("a foreign node refuses");
     assert_eq!(
-        (error.code.as_str(), error.form.as_deref()),
+        (refused(&error).code.as_str(), refused(&error).form.as_deref()),
         ("foreign_node", Some("/model_unions/1/structural_node"))
     );
 }
@@ -1198,7 +1207,7 @@ fn case_payload<'a>(
 fn quantity_object_and_composite_payloads_join_with_their_witnesses() {
     let vectors = vectors();
     let prepared = prepare(&vectors, "MUW-11-all-payload-forms").expect("prepares");
-    let joined = unwrap_join("MUW-11", join(&prepared, &mut ample()));
+    let joined = unwrap_join("MUW-11", join(&prepared));
     let key = |path: serde_json::Value| {
         key(&serde_json::json!({
             "package": "acme/shapes", "path": path, "ordinal": 0
@@ -1288,9 +1297,9 @@ fn quantity_object_and_composite_payloads_join_with_their_witnesses() {
             panic!("{case}: data");
         };
         *original_type = wrong.into();
-        let error = join(&tampered, &mut ample()).expect_err("a wrong witness refuses");
+        let error = join(&tampered).expect_err("a wrong witness refuses");
         assert_eq!(
-            (error.code.as_str(), error.form.as_deref()),
+            (refused(&error).code.as_str(), refused(&error).form.as_deref()),
             (
                 "mismatched_identity_witness",
                 Some(format!("/model_unions/1/cases/{index}/payload/original_type").as_str())
@@ -1327,14 +1336,15 @@ fn an_enum_family_payload_joins_with_its_enum_shape_witness() {
             prepared.identities = prepared
                 .identities
                 .clone()
-                .with_admitted_model_enum_rows(
+                .with_admitted_model_enum_rows_bounded(
                     &prepared.admitted,
                     SelectedModelEnumRows {
                         declarations: &declarations,
                         members: &members,
                         shapes: &shapes,
                     },
-                    &mut ample(),
+                    &filament_contract_model::exact_fixture::bounds(),
+                    &filament_contract_model::exact_fixture::storage(),
                 )
                 .expect("the enum rows admit");
         }
@@ -1352,7 +1362,7 @@ fn an_enum_family_payload_joins_with_its_enum_shape_witness() {
         (prepared, flag, shape)
     };
     let (prepared, flag, expected) = build(true, None);
-    let joined = unwrap_join("enum-payload", join(&prepared, &mut ample()));
+    let joined = unwrap_join("enum-payload", join(&prepared));
     let SelectedModelUnionPayload::Data { original_type, .. } =
         case_payload(&joined, "Mix", "Bool")
     else {
@@ -1361,9 +1371,9 @@ fn an_enum_family_payload_joins_with_its_enum_shape_witness() {
     assert_eq!(&**original_type, &expected);
     // Another Exact type for the same enum node is refused at the payload.
     let (wrong, _, _) = build(true, Some(ValueType::Boolean));
-    let error = join(&wrong, &mut ample()).expect_err("a wrong enum witness refuses");
+    let error = join(&wrong).expect_err("a wrong enum witness refuses");
     assert_eq!(
-        (error.code.as_str(), error.form.as_deref()),
+        (refused(&error).code.as_str(), refused(&error).form.as_deref()),
         (
             "mismatched_identity_witness",
             Some(format!("/model_unions/1/cases/{flag}/payload/original_type").as_str())
@@ -1371,7 +1381,7 @@ fn an_enum_family_payload_joins_with_its_enum_shape_witness() {
     );
     // Without the enum rows the shape is not available.
     let (bare, _, _) = build(false, None);
-    let error =
-        join(&bare, &mut ample()).expect_err("the enum shape is unavailable without its rows");
-    assert_eq!(error.code.as_str(), "unavailable_identity_witness");
+    let error = join(&bare)
+        .expect_err("the enum shape is unavailable without its rows");
+    assert_eq!(refused(&error).code.as_str(), "unavailable_identity_witness");
 }

@@ -395,19 +395,19 @@ fn write_bounded_direct<S: Sink + ?Sized, T: Encode + ?Sized>(
             .poll()
             .map_err(SelectedMonitorTypeClosureBoundedError::Stopped),
         Err(Error::Allocation { requested }) => {
-            Err(SelectedMonitorTypeClosureBoundedError::Stopped(Stop::Physical(
-                PhysicalStop::Allocation {
+            Err(SelectedMonitorTypeClosureBoundedError::Stopped(
+                Stop::Physical(PhysicalStop::Allocation {
                     requested_bytes: requested,
-                },
-            )))
+                }),
+            ))
         }
-        Err(Error::Limit(limit)) => {
-            Err(SelectedMonitorTypeClosureBoundedError::Stopped(Stop::ValueLimit {
+        Err(Error::Limit(limit)) => Err(SelectedMonitorTypeClosureBoundedError::Stopped(
+            Stop::ValueLimit {
                 limit: LimitKind::TextInputBytes,
                 bound: limit.bound,
                 needed: Needed::Exact(limit.required),
-            }))
-        }
+            },
+        )),
         Err(_) => Err(SelectedMonitorTypeClosureBoundedError::Refused(
             SelectedMonitorTypeClosureError {
                 code: super::SelectedMonitorTypeClosureErrorCode::Authority(
@@ -430,11 +430,9 @@ fn encoded_bounded<T: Encode + ?Sized>(
     let mut count = Count(0);
     write_bounded_direct(&mut count, value, bounds, storage_budget)?;
     let capacity = usize::try_from(count.0).map_err(|_| {
-        SelectedMonitorTypeClosureBoundedError::Stopped(Stop::Physical(
-            PhysicalStop::Capacity {
-                requested: Needed::Exact(count.0),
-            },
-        ))
+        SelectedMonitorTypeClosureBoundedError::Stopped(Stop::Physical(PhysicalStop::Capacity {
+            requested: Needed::Exact(count.0),
+        }))
     })?;
     let mut bytes = LeasedVec::with_capacity(storage_budget, capacity)
         .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
@@ -602,8 +600,8 @@ fn layout_unavailable_bounded(
     storage_budget: &filament_exact::StorageBudget,
 ) -> SelectedMonitorTypeClosureBoundedError {
     match super::super::DiagnosticNode::copy(at, bounds, storage_budget) {
-        Ok(at) => SelectedMonitorTypeClosureBoundedError::Refused(
-            SelectedMonitorTypeClosureError {
+        Ok(at) => {
+            SelectedMonitorTypeClosureBoundedError::Refused(SelectedMonitorTypeClosureError {
                 code: super::SelectedMonitorTypeClosureErrorCode::Authority(
                     SelectedMonitorAuthorityErrorCode::LayoutIdentityUnavailable,
                 ),
@@ -611,8 +609,8 @@ fn layout_unavailable_bounded(
                 occurrence: None,
                 denied_locus: None,
                 stop: None,
-            },
-        ),
+            })
+        }
         Err(stop) => SelectedMonitorTypeClosureBoundedError::Stopped(stop),
     }
 }
@@ -818,7 +816,11 @@ impl<'a> CheckedMonitorPlanRef<'a> {
             ..
         } = clock.clock()
         else {
-            return Err(layout_unavailable_bounded(self.clause(), bounds, storage_budget));
+            return Err(layout_unavailable_bounded(
+                self.clause(),
+                bounds,
+                storage_budget,
+            ));
         };
         let package = self.package;
         let entry_keys = [
@@ -842,7 +844,11 @@ impl<'a> CheckedMonitorPlanRef<'a> {
             }
         }
         let Some(entry) = entry else {
-            return Err(layout_unavailable_bounded(self.clause(), bounds, storage_budget));
+            return Err(layout_unavailable_bounded(
+                self.clause(),
+                bounds,
+                storage_budget,
+            ));
         };
         let occurrence = encoded_bounded(entry, bounds, storage_budget)?;
         bounds
@@ -855,7 +861,11 @@ impl<'a> CheckedMonitorPlanRef<'a> {
             _ => None,
         };
         let Some(law) = law else {
-            return Err(layout_unavailable_bounded(self.clause(), bounds, storage_budget));
+            return Err(layout_unavailable_bounded(
+                self.clause(),
+                bounds,
+                storage_budget,
+            ));
         };
         let mut selection = None;
         for candidate in &package.lock().profile_selections {
@@ -870,7 +880,11 @@ impl<'a> CheckedMonitorPlanRef<'a> {
             }
         }
         let Some(selection) = selection else {
-            return Err(layout_unavailable_bounded(self.clause(), bounds, storage_budget));
+            return Err(layout_unavailable_bounded(
+                self.clause(),
+                bounds,
+                storage_budget,
+            ));
         };
         let profile = encoded_bounded(&Profile(selection), bounds, storage_budget)?;
         let mut found = None;
@@ -936,7 +950,8 @@ impl<'a> CheckedMonitorPlanRef<'a> {
                 else {
                     return Err(layout_unavailable_bounded(source, bounds, storage_budget));
                 };
-                let model_name = declared_name_bounded(package, source_model, bounds, storage_budget)?;
+                let model_name =
+                    declared_name_bounded(package, source_model, bounds, storage_budget)?;
                 let operation = declared_name_bounded(package, operation, bounds, storage_budget)?;
                 let (numerator, denominator) = period.split_once('/').unwrap_or((period, "1"));
                 (model_name, Some((operation, numerator, denominator)))
@@ -958,7 +973,11 @@ impl<'a> CheckedMonitorPlanRef<'a> {
             .node_with_position(self.clause())
             .and_then(|(position, _)| package.structural_key_at(position))
         else {
-            return Err(layout_unavailable_bounded(self.clause(), bounds, storage_budget));
+            return Err(layout_unavailable_bounded(
+                self.clause(),
+                bounds,
+                storage_budget,
+            ));
         };
         let values = StorageBox::admitted(
             LayoutValues {

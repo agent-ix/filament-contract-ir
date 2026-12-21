@@ -357,6 +357,7 @@ pub use retained_index::NodeHandle;
 pub use retained_index::NodeIdMap;
 pub(in crate::checked_package) use retained_index::{
     PositionIndex, source_index as retained_source_positions,
+    source_index_bounded as retained_source_positions_bounded,
 };
 use source_map::validate_source_map_entries;
 use stage_storage::ScratchVec;

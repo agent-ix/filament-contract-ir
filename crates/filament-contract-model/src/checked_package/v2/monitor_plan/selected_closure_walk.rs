@@ -275,9 +275,7 @@ impl CheckedMonitorPlanRef<'_> {
         let poll = || bounds.poll().map_err(BoundedRuntimeWalkError::Stopped);
         let mut seed = |id: &CheckedNodeId| -> Result<(), BoundedRuntimeWalkError> {
             poll()?;
-            pending
-                .push(id)
-                .map_err(BoundedRuntimeWalkError::Stopped)
+            pending.push(id).map_err(BoundedRuntimeWalkError::Stopped)
         };
         for id in [
             self.state(),
@@ -326,28 +324,27 @@ impl CheckedMonitorPlanRef<'_> {
                     at,
                 }));
             };
-            let (id_copy, lease) = storage::copy_node(id, storage_budget)
-                .map_err(BoundedRuntimeWalkError::Stopped)?;
+            let (id_copy, lease) =
+                storage::copy_node(id, storage_budget).map_err(BoundedRuntimeWalkError::Stopped)?;
             nodes
                 .push(id_copy)
                 .map_err(BoundedRuntimeWalkError::Stopped)?;
             nodes.retain_payload(lease);
             let canonical = &node.node_id;
-            let mut follow = |role: EdgeRole,
-                              target: &CheckedNodeId|
-             -> Result<(), BoundedRuntimeWalkError> {
-                poll()?;
-                let edge = (canonical, role, target);
-                if seen_edges.binary_search(&edge).is_ok() {
-                    return Ok(());
-                }
-                seen_edges
-                    .insert_unique(edge)
-                    .map_err(BoundedRuntimeWalkError::Stopped)?;
-                pending
-                    .push(target)
-                    .map_err(BoundedRuntimeWalkError::Stopped)
-            };
+            let mut follow =
+                |role: EdgeRole, target: &CheckedNodeId| -> Result<(), BoundedRuntimeWalkError> {
+                    poll()?;
+                    let edge = (canonical, role, target);
+                    if seen_edges.binary_search(&edge).is_ok() {
+                        return Ok(());
+                    }
+                    seen_edges
+                        .insert_unique(edge)
+                        .map_err(BoundedRuntimeWalkError::Stopped)?;
+                    pending
+                        .push(target)
+                        .map_err(BoundedRuntimeWalkError::Stopped)
+                };
             for dependency in &node.dependencies {
                 follow(EdgeRole::Dependency, dependency)?;
             }

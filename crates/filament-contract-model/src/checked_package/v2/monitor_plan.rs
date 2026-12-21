@@ -751,7 +751,10 @@ mod bounded_clock_tests {
             refused,
             CheckedMonitorClockBoundedReadError::Refused(CheckedMonitorClockReadError {
                 code: CheckedMonitorClockReadErrorCode::WrongRole,
-                occurrence: Some(CheckedOccurrence { role: CheckedOccurrenceRole::Claim, ordinal: 0 }),
+                occurrence: Some(CheckedOccurrence {
+                    role: CheckedOccurrenceRole::Claim,
+                    ordinal: 0
+                }),
                 stop: None,
                 ..
             })
@@ -1062,11 +1065,8 @@ fn outcome<Body>(
             return Some(false);
         }
         let instance_fields = graph.fields::<3>(*instance)?;
-        let [
-            ("subject", subject),
-            ("subformula", subformula),
-            ("origin", origin),
-        ] = instance_fields.as_slice()
+        let [("subject", subject), ("subformula", subformula), ("origin", origin)] =
+            instance_fields.as_slice()
         else {
             return Some(false);
         };
@@ -1156,11 +1156,7 @@ fn activation_type<Body>(
             return Some(false);
         }
         let fields = graph.fields::<3>(*record)?;
-        let [
-            ("subformula", subformula),
-            ("origin", origin),
-            ("status", _),
-        ] = fields.as_slice()
+        let [("subformula", subformula), ("origin", origin), ("status", _)] = fields.as_slice()
         else {
             return Some(false);
         };
@@ -1539,7 +1535,7 @@ pub(super) fn validate_dependencies<Body>(
 
 #[cfg(test)]
 mod admission_storage_tests {
-    use super::super::{CheckedJson, test_support::node_id};
+    use super::super::{test_support::node_id, CheckedJson};
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;

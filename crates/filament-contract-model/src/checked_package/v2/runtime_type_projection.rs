@@ -2169,4 +2169,26 @@ impl CheckedPackageV2 {
         budget.set_active_locus(previous_locus);
         result
     }
+
+    /// Project only the declarations reached by an already-admitted closure
+    /// under the caller's kernel and live storage bounds.
+    pub(super) fn project_type_declarations_for_nodes_bounded(
+        &self,
+        identities: &SelectedExactIdentities,
+        tuple_rows: &[SelectedTupleDeclarationRow],
+        source_unit_rows: &[SelectedSourceUnitRow],
+        reached: &[CheckedNodeId],
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<SelectedTypeDeclarations, SelectedTypeDeclarationsBoundedError> {
+        let mut budget = NativeJoinBudget::unlimited().with_execution(bounds, storage);
+        self.project_type_declarations_for_nodes(
+            identities,
+            tuple_rows,
+            source_unit_rows,
+            &mut budget,
+            Some(reached),
+        )
+        .map_err(bounded_declarations_error)
+    }
 }

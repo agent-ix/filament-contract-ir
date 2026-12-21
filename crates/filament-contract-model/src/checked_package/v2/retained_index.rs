@@ -8,6 +8,7 @@ use super::{
     CheckedSourceMapEntry, NativeJoinBudget, PackageReadStage,
 };
 use crate::checked_package::common::ValidationFailure;
+use filament_exact::{Bounds, PhysicalStop, Stop, StorageBudget, StorageLease};
 use ix_trace_rs::implements;
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -181,6 +182,50 @@ impl PositionIndex {
         })
     }
 
+    fn sorted_bounded(
+        count: usize,
+        handle_base: u64,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+        mut order: impl FnMut(usize, usize) -> Ordering,
+    ) -> Result<(Self, StorageLease), Stop> {
+        bounds.poll()?;
+        let bytes = count
+            .checked_mul(std::mem::size_of::<usize>())
+            .ok_or(Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: usize::MAX,
+            }))?;
+        let lease = storage.reserve(u64::try_from(bytes).map_err(|_| {
+            Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: bytes,
+            })
+        })?)?;
+        let mut positions = Vec::new();
+        positions
+            .try_reserve_exact(count)
+            .map_err(|_| Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: bytes,
+            }))?;
+        positions.extend(0..count);
+        let mut stop = None;
+        positions.sort_unstable_by(|left, right| {
+            if let Err(error) = bounds.poll() {
+                stop.get_or_insert(error);
+            }
+            order(*left, *right).then_with(|| left.cmp(right))
+        });
+        if let Some(stop) = stop {
+            return Err(stop);
+        }
+        Ok((
+            Self {
+                positions: positions.into_boxed_slice(),
+                handle_base,
+            },
+            lease,
+        ))
+    }
+
     /// The first position whose row key equals the probe, where `compare`
     /// orders a position's row key against the probe.
     fn find(&self, compare: impl Fn(usize) -> Ordering) -> Option<usize> {
@@ -342,6 +387,22 @@ pub(in crate::checked_package) fn source_index(
 ) -> Result<PositionIndex, ValidationFailure> {
     let site = Site::new(PackageReadStage::Retained, 0, "source_index");
     PositionIndex::sorted(budget, site, entries.len(), 0, |left, right| {
+        let (left, right) = (&entries[left], &entries[right]);
+        left.node_id
+            .cmp(&right.node_id)
+            .then_with(|| left.role.cmp(&right.role))
+            .then_with(|| left.ordinal.cmp(&right.ordinal))
+    })
+}
+
+/// The bounded source index, with its retained table charged directly to the
+/// supplied storage owner.
+pub(in crate::checked_package) fn source_index_bounded(
+    entries: &[CheckedSourceMapEntry],
+    bounds: &Bounds,
+    storage: &StorageBudget,
+) -> Result<(PositionIndex, StorageLease), Stop> {
+    PositionIndex::sorted_bounded(entries.len(), 0, bounds, storage, |left, right| {
         let (left, right) = (&entries[left], &entries[right]);
         left.node_id
             .cmp(&right.node_id)

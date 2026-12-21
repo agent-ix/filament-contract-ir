@@ -1967,6 +1967,23 @@ impl SelectedExactIdentities {
             .map_err(bounded_projection_error)
     }
 
+    /// Join borrowed source-owned union rows under caller bounds.
+    pub(super) fn with_source_union_rows_ref_bounded<'r>(
+        &self,
+        package: &CheckedPackageV2,
+        rows: impl IntoIterator<Item = &'r SelectedSourceUnionRow>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, ExactTypeProjectionBoundedError> {
+        let mut budget = bounded_projection_budget(bounds, storage);
+        self.with_source_union_claims(
+            package,
+            rows.into_iter().map(storage::RowClaim::Borrowed),
+            &mut budget,
+        )
+        .map_err(bounded_projection_error)
+    }
+
     pub(super) fn with_source_union_claims<'r>(
         &self,
         package: &CheckedPackageV2,
@@ -2143,6 +2160,23 @@ impl SelectedExactIdentities {
             .map_err(bounded_projection_error)
     }
 
+    /// Join borrowed source-owned record rows under caller bounds.
+    pub(super) fn with_source_record_rows_ref_bounded<'r>(
+        &self,
+        package: &CheckedPackageV2,
+        rows: impl IntoIterator<Item = &'r SelectedSourceRecordRow>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, ExactTypeProjectionBoundedError> {
+        let mut budget = bounded_projection_budget(bounds, storage);
+        self.with_source_record_claims(
+            package,
+            rows.into_iter().map(storage::RowClaim::Borrowed),
+            &mut budget,
+        )
+        .map_err(bounded_projection_error)
+    }
+
     pub(super) fn with_source_record_claims<'r>(
         &self,
         package: &CheckedPackageV2,
@@ -2272,6 +2306,23 @@ impl SelectedExactIdentities {
         let mut budget = bounded_projection_budget(bounds, storage);
         self.with_source_tuple_rows(package, rows, &mut budget)
             .map_err(bounded_projection_error)
+    }
+
+    /// Join borrowed source-owned tuple rows under caller bounds.
+    pub(super) fn with_source_tuple_rows_ref_bounded<'r>(
+        &self,
+        package: &CheckedPackageV2,
+        rows: impl IntoIterator<Item = &'r SelectedSourceTupleRow>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, ExactTypeProjectionBoundedError> {
+        let mut budget = bounded_projection_budget(bounds, storage);
+        self.with_source_tuple_claims(
+            package,
+            rows.into_iter().map(storage::RowClaim::Borrowed),
+            &mut budget,
+        )
+        .map_err(bounded_projection_error)
     }
 
     pub(super) fn with_source_tuple_claims<'r>(
@@ -2404,6 +2455,23 @@ impl SelectedExactIdentities {
             .map_err(bounded_projection_error)
     }
 
+    /// Join borrowed source-owned enum rows under caller bounds.
+    pub(super) fn with_source_enum_rows_ref_bounded<'r>(
+        &self,
+        package: &CheckedPackageV2,
+        rows: impl IntoIterator<Item = &'r SelectedSourceEnumRow>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, ExactTypeProjectionBoundedError> {
+        let mut budget = bounded_projection_budget(bounds, storage);
+        self.with_source_enum_claims(
+            package,
+            rows.into_iter().map(storage::RowClaim::Borrowed),
+            &mut budget,
+        )
+        .map_err(bounded_projection_error)
+    }
+
     pub(super) fn with_source_enum_claims<'r>(
         &self,
         package: &CheckedPackageV2,
@@ -2525,6 +2593,45 @@ impl SelectedExactIdentities {
         let mut budget = bounded_projection_budget(bounds, storage);
         self.with_source_collection_rows(package, rows, &mut budget)
             .map_err(bounded_projection_error)
+    }
+
+    /// Join borrowed source-owned collection rows under caller bounds.
+    pub(super) fn with_source_collection_rows_ref_bounded<'r>(
+        &self,
+        package: &CheckedPackageV2,
+        rows: impl IntoIterator<Item = &'r SelectedSourceCollectionRow>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, ExactTypeProjectionBoundedError> {
+        let mut budget = bounded_projection_budget(bounds, storage);
+        self.with_indexed_source_collection_claims(
+            package,
+            rows
+                .into_iter()
+                .enumerate()
+                .map(|(index, row)| (index, storage::RowClaim::Borrowed(row))),
+            &mut budget,
+        )
+        .map_err(bounded_projection_error)
+    }
+
+    /// Join borrowed source collection rows while preserving their original
+    /// producer indices for diagnostics.
+    pub(super) fn with_indexed_source_collection_rows_ref_bounded<'r>(
+        &self,
+        package: &CheckedPackageV2,
+        rows: impl IntoIterator<Item = (usize, &'r SelectedSourceCollectionRow)>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, ExactTypeProjectionBoundedError> {
+        let mut budget = bounded_projection_budget(bounds, storage);
+        self.with_indexed_source_collection_claims(
+            package,
+            rows.into_iter()
+                .map(|(index, row)| (index, storage::RowClaim::Borrowed(row))),
+            &mut budget,
+        )
+        .map_err(bounded_projection_error)
     }
 
     /// Join retained rows without replacing their original producer indices.
@@ -2874,6 +2981,70 @@ fn bounded_projection_error(
 
 fn bounded_projection_budget(bounds: &Bounds, storage: &StorageBudget) -> NativeJoinBudget {
     NativeJoinBudget::unlimited().with_execution(bounds, storage)
+}
+
+/// Direct execution context for the bounded exact projection core.
+///
+/// This context carries only kernel value and live storage bounds. Bounded
+/// projection does not synthesize the retired native visit allowance.
+pub(super) struct ProjectionBudget<'a> {
+    pub(super) bounds: &'a Bounds,
+    pub(super) storage: &'a StorageBudget,
+}
+
+impl<'a> ProjectionBudget<'a> {
+    pub(super) fn new(bounds: &'a Bounds, storage: &'a StorageBudget) -> Self {
+        Self { bounds, storage }
+    }
+
+    pub(super) fn stopped(stop: filament_exact::Stop) -> ExactTypeProjectionError {
+        ExactTypeProjectionError {
+            code: ExactTypeProjectionErrorCode::Stopped,
+            requested: None,
+            at: None,
+            form: None,
+            stop: Some(stop),
+        }
+    }
+
+    pub(super) fn charge(
+        &self,
+        _requested: &CheckedNodeId,
+        _at: &CheckedNodeId,
+        _form: &str,
+        _amount: u128,
+    ) -> Result<(), ExactTypeProjectionError> {
+        self.bounds.poll().map_err(Self::stopped)
+    }
+
+    pub(super) fn diagnostic(
+        &self,
+        code: ExactTypeProjectionErrorCode,
+        requested: &CheckedNodeId,
+        at: Option<&CheckedNodeId>,
+        form: &str,
+    ) -> ExactTypeProjectionError {
+        let admitted = (|| {
+            let requested = storage::DiagnosticNode::copy(requested, self.bounds, self.storage)?;
+            let at = match at {
+                Some(at) if at == &*requested => Some(requested.clone()),
+                Some(at) => Some(storage::DiagnosticNode::copy(at, self.bounds, self.storage)?),
+                None => None,
+            };
+            let form = storage::DiagnosticText::copy(form, self.bounds, self.storage)?;
+            Ok::<_, filament_exact::Stop>((requested, at, form))
+        })();
+        match admitted {
+            Ok((requested, at, form)) => ExactTypeProjectionError {
+                code,
+                requested: Some(requested),
+                at,
+                form: Some(form),
+                stop: None,
+            },
+            Err(stop) => Self::stopped(stop),
+        }
+    }
 }
 
 enum ExactDiagnosticForm<'a> {

@@ -229,10 +229,7 @@ fn emit(fsl: &std::path::Path, time_source: &str) -> Emitted {
     let observation_clock: clock::Selection = observation::clock();
     let observation_source = observation::source();
     let selection_subject: &SubjectSelection = &subject;
-    let authority_bounds = current_ir::exact_fixture::bounds();
-    let authority_storage = current_ir::exact_fixture::storage();
-    let mut authority_budget = NativeJoinBudget::unlimited()
-        .with_execution(&authority_bounds, &authority_storage);
+    let mut authority_budget = NativeJoinBudget::unlimited();
     let authority = root
         .admit_authority(
             PlanAuthoritySelection {
@@ -291,7 +288,7 @@ fn project<'a>(
 ) -> Result<SelectedMonitorTypeClosure<'a>, SelectedMonitorTypeClosureBoundedError> {
     let root = authority.root();
     let emission = root.emission();
-    let mut prepare = NativeJoinBudget::unlimited().with_execution(bounds, storage);
+    let mut prepare = NativeJoinBudget::unlimited();
     let identities = Box::leak(Box::new(
         fsl_package_read::source_read::identity_rows(emission, package, &mut prepare)
             .expect("same-emission identity rows"),

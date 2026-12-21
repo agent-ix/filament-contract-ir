@@ -13,7 +13,7 @@ use super::{
     CheckedMonitorClockRead, CheckedMonitorClockReadError, CheckedMonitorClockReadErrorCode,
     CheckedMonitorPlanRef,
 };
-use crate::checked_package::v2::equality_projection::{EqualityRows, equality_operator};
+use crate::checked_package::v2::equality_projection::{equality_operator, EqualityRows};
 use crate::checked_package::v2::native_join_budget::read_visit;
 use crate::checked_package::v2::native_join_storage as storage;
 use crate::checked_package::v2::{
@@ -552,6 +552,52 @@ fn select_rows<'r, T>(
     Ok(selected)
 }
 
+fn select_rows_bounded<'r, T>(
+    rows: &'r [T],
+    reached: &[CheckedNodeId],
+    bounds: &filament_exact::Bounds,
+    storage_budget: &filament_exact::StorageBudget,
+    node: impl Fn(&T) -> &CheckedNodeId,
+) -> Result<storage::LeasedVec<&'r T>, SelectedMonitorTypeClosureBoundedError> {
+    let mut selected = storage::LeasedVec::with_capacity(storage_budget, 0)
+        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+    for row in rows {
+        bounds
+            .poll()
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        if reached.binary_search(node(row)).is_ok() {
+            selected
+                .push(row)
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        }
+    }
+    Ok(selected)
+}
+
+fn select_source_collections_bounded<'r>(
+    rows: &'r [SelectedSourceCollectionRow],
+    reached: &[CheckedNodeId],
+    bounds: &filament_exact::Bounds,
+    storage_budget: &filament_exact::StorageBudget,
+) -> Result<
+    storage::LeasedVec<(usize, &'r SelectedSourceCollectionRow)>,
+    SelectedMonitorTypeClosureBoundedError,
+> {
+    let mut selected = storage::LeasedVec::with_capacity(storage_budget, 0)
+        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+    for (index, row) in rows.iter().enumerate() {
+        bounds
+            .poll()
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        if reached.binary_search(&row.structural_node).is_ok() {
+            selected
+                .push((index, row))
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        }
+    }
+    Ok(selected)
+}
+
 fn select_source_collections<'r>(
     package: &super::super::CheckedPackageV2,
     rows: &'r [SelectedSourceCollectionRow],
@@ -1053,11 +1099,385 @@ impl<'a> CheckedMonitorPlanRef<'a> {
         bounds: &filament_exact::Bounds,
         storage: &filament_exact::StorageBudget,
     ) -> Result<SelectedMonitorTypeClosure<'a>, SelectedMonitorTypeClosureBoundedError> {
-        let mut budget = NativeJoinBudget::unlimited().with_execution(bounds, storage);
-        self.project_selected_type_closure(rows, &mut budget)
-            .map_err(|error| match error.stop {
-                Some(stop) => SelectedMonitorTypeClosureBoundedError::Stopped(stop),
-                None => SelectedMonitorTypeClosureBoundedError::Refused(error),
-            })
+        let reached = self.read_reached_model_facts_bounded(
+            ReachedProducerRows {
+                declarations: rows.declarations,
+                fields: rows.fields,
+                tuples: rows.model_tuples,
+                source_units: rows.source_units,
+                enum_declarations: rows.model_enum_declarations,
+                enum_members: rows.model_enum_members,
+                enum_shapes: rows.model_enum_shapes,
+                model_unions: rows.model_unions,
+            },
+            bounds,
+            storage,
+        )?;
+        let clause = self.package.node(self.clause()).expect("admitted clause");
+        let mut clocks = storage::LeasedVec::with_capacity(storage, 0)
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        for occurrence in &clause.occurrences {
+            bounds
+                .poll()
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            if occurrence.role != CheckedOccurrenceRole::Claim {
+                continue;
+            }
+            let clock = self
+                .clock_for_claim_bounded(self.clause(), occurrence, bounds, storage)
+                .map_err(|error| match error {
+                    super::CheckedMonitorClockBoundedReadError::Stopped(stop) => {
+                        SelectedMonitorTypeClosureBoundedError::Stopped(stop)
+                    }
+                    super::CheckedMonitorClockBoundedReadError::Refused(error) => {
+                        SelectedMonitorTypeClosureBoundedError::Refused(
+                            SelectedMonitorTypeClosureError {
+                                code: SelectedMonitorTypeClosureErrorCode::Clock(error.code),
+                                at: error.at,
+                                occurrence: error.occurrence,
+                                denied_locus: None,
+                                stop: None,
+                            },
+                        )
+                    }
+                })?;
+            clocks
+                .push(clock)
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        }
+        let (authority, authority_index) =
+            self.bind_authority_bounded(rows.authority, &clocks, bounds, storage)?;
+
+        let mut equality_occurrences = storage::LeasedVec::with_capacity(storage, 0)
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        for id in &reached.reached {
+            bounds
+                .poll()
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            let Some(node) = self.package.node(id) else {
+                continue;
+            };
+            let mut decision = None;
+            if let Some(data) = self.package.checked_term_data() {
+                for candidate in &data.equality_decisions {
+                    bounds
+                        .poll()
+                        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+                    if &candidate.application == id {
+                        decision = Some(candidate);
+                        break;
+                    }
+                }
+            }
+            let expected = match decision.map(|decision| decision.schedule) {
+                Some(crate::CheckedEqualitySchedule::Float) => {
+                    (crate::ExpressionForm::Call, ApplicationOperator::Call)
+                }
+                Some(
+                    crate::CheckedEqualitySchedule::Text
+                    | crate::CheckedEqualitySchedule::Enum
+                    | crate::CheckedEqualitySchedule::Quantity
+                    | crate::CheckedEqualitySchedule::Plan,
+                )
+                | None => (crate::ExpressionForm::Binary, ApplicationOperator::Binary),
+            };
+            if self.package.node_kind(id) != Some(CheckedNodeKind::Expression(expected.0)) {
+                continue;
+            }
+            let Some(CheckedTerm::Application {
+                operator,
+                operation,
+                ..
+            }) = self.package.term(id)
+            else {
+                continue;
+            };
+            if *operator != expected.1
+                || !operation
+                    .identity()
+                    .is_some_and(|name| equality_operator(name).is_some())
+            {
+                continue;
+            }
+            let mut has_site = false;
+            for occurrence in &node.occurrences {
+                bounds
+                    .poll()
+                    .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+                if occurrence.role != CheckedOccurrenceRole::Expression {
+                    continue;
+                }
+                has_site = true;
+                equality_occurrences
+                    .push((id, occurrence))
+                    .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            }
+            if !has_site {
+                let at = super::super::DiagnosticNode::copy(id, bounds, storage)
+                    .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+                return Err(SelectedMonitorTypeClosureBoundedError::Refused(
+                    SelectedMonitorTypeClosureError {
+                        code: SelectedMonitorTypeClosureErrorCode::Equality(
+                            AdmittedEqualityReadErrorCode::UnavailableEqualityDecision,
+                        ),
+                        at: Some(at),
+                        occurrence: None,
+                        denied_locus: None,
+                        stop: None,
+                    },
+                ));
+            }
+        }
+        let mut equalities = storage::LeasedVec::with_capacity(storage, 0)
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        for &(id, occurrence) in &equality_occurrences {
+            let decision = self
+                .package
+                .admitted_equality_bounded(
+                    id,
+                    occurrence,
+                    rows.equality_applications,
+                    rows.equality_facts,
+                    rows.source_units,
+                    bounds,
+                    storage,
+                )
+                .map_err(|error| match error {
+                    crate::AdmittedEqualityBoundedReadError::Stopped(stop) => {
+                        SelectedMonitorTypeClosureBoundedError::Stopped(stop)
+                    }
+                    crate::AdmittedEqualityBoundedReadError::Refused(error) => {
+                        SelectedMonitorTypeClosureBoundedError::Refused(
+                            SelectedMonitorTypeClosureError {
+                                code: SelectedMonitorTypeClosureErrorCode::Equality(error.code),
+                                at: error.at.or(error.application),
+                                occurrence: Some(occurrence.clone()),
+                                denied_locus: None,
+                                stop: None,
+                            },
+                        )
+                    }
+                })?;
+            let (application, lease) = storage::copy_node(id, storage)
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            equalities
+                .push(SelectedFactEquality {
+                    id: SelectedFactEqualityId {
+                        application,
+                        occurrence: occurrence.clone(),
+                    },
+                    decision,
+                })
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            equalities.retain_payload(lease);
+        }
+
+        let source_records = select_rows_bounded(
+            rows.source_records,
+            &reached.reached,
+            bounds,
+            storage,
+            |row| &row.structural_node,
+        )?;
+        let source_tuples = select_rows_bounded(
+            rows.source_tuples,
+            &reached.reached,
+            bounds,
+            storage,
+            |row| &row.structural_node,
+        )?;
+        let source_unions = select_rows_bounded(
+            rows.source_unions,
+            &reached.reached,
+            bounds,
+            storage,
+            |row| &row.structural_node,
+        )?;
+        let source_enums = select_rows_bounded(
+            rows.source_enums,
+            &reached.reached,
+            bounds,
+            storage,
+            |row| &row.declaration.structural_node,
+        )?;
+        let source_collections = select_source_collections_bounded(
+            rows.source_collections,
+            &reached.reached,
+            bounds,
+            storage,
+        )?;
+        let identities = reached
+            .identities
+            .with_source_record_rows_ref_bounded(
+                self.package,
+                source_records.iter().copied(),
+                bounds,
+                storage,
+            )
+            .map_err(exact_bounded_error)?
+            .with_source_tuple_rows_ref_bounded(
+                self.package,
+                source_tuples.iter().copied(),
+                bounds,
+                storage,
+            )
+            .map_err(exact_bounded_error)?
+            .with_source_union_rows_ref_bounded(
+                self.package,
+                source_unions.iter().copied(),
+                bounds,
+                storage,
+            )
+            .map_err(exact_bounded_error)?
+            .with_source_enum_rows_ref_bounded(
+                self.package,
+                source_enums.iter().copied(),
+                bounds,
+                storage,
+            )
+            .map_err(exact_bounded_error)?
+            .with_indexed_source_collection_rows_ref_bounded(
+                self.package,
+                source_collections.iter().copied(),
+                bounds,
+                storage,
+            )
+            .map_err(exact_bounded_error)?;
+
+        let mut required_types = storage::LeasedVec::<&CheckedNodeId>::with_capacity(storage, 0)
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        for id in &reached.reached {
+            bounds
+                .poll()
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            if let Some(node) = self.package.node(id) {
+                if node.semantic_type != *id {
+                    required_types
+                        .insert_unique(&node.semantic_type)
+                        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+                }
+            }
+        }
+        for row in identities.source_record_rows() {
+            for member in &row.members {
+                bounds
+                    .poll()
+                    .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+                if let Some(type_node) = &member.type_node {
+                    required_types
+                        .insert_unique(type_node)
+                        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+                }
+            }
+        }
+        for row in identities.source_tuple_rows() {
+            for position in &row.positions {
+                bounds
+                    .poll()
+                    .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+                if let Some(type_node) = &position.type_node {
+                    required_types
+                        .insert_unique(type_node)
+                        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+                }
+            }
+        }
+        for row in identities.source_union_rows() {
+            for member in &row.members {
+                for node in &member.payload_nodes {
+                    bounds
+                        .poll()
+                        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+                    required_types
+                        .insert_unique(node)
+                        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+                }
+            }
+        }
+        for row in identities.source_collection_rows() {
+            bounds
+                .poll()
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            required_types
+                .insert_unique(&row.element_node)
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        }
+        let mut row_nodes = storage::LeasedVec::<&CheckedNodeId>::with_capacity(storage, 0)
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        let mut wrapped_bases = storage::LeasedVec::<&CheckedNodeId>::with_capacity(storage, 0)
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        for row in identities.source_collection_rows() {
+            bounds
+                .poll()
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            row_nodes
+                .insert_unique(&row.structural_node)
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            if row.structural_node != row.base_node {
+                wrapped_bases
+                    .insert_unique(&row.base_node)
+                    .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            }
+        }
+        for id in &reached.reached {
+            bounds
+                .poll()
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            if let Some(node) = self.package.node(id) {
+                if node.semantic_type != *id && row_nodes.binary_search(&id).is_err() {
+                    wrapped_bases.remove_key(&&node.semantic_type);
+                }
+            }
+        }
+        let mut exact_types = storage::LeasedVec::with_capacity(storage, 0)
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        for id in &reached.reached {
+            bounds
+                .poll()
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            let is_exact_type = match self.package.node_kind(id) {
+                Some(CheckedNodeKind::ScalarType(
+                    ScalarTypeForm::Dimension
+                    | ScalarTypeForm::DimensionEquivalence
+                    | ScalarTypeForm::Unit
+                    | ScalarTypeForm::CompoundUnit,
+                )) => false,
+                Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Text)) => {
+                    required_types.binary_search(&id).is_ok()
+                }
+                Some(CheckedNodeKind::ScalarType(_) | CheckedNodeKind::CompositeType(_)) => true,
+                Some(CheckedNodeKind::BoundedDomain(BoundedDomainForm::CollectionBounds)) => {
+                    row_nodes.binary_search(&id).is_ok()
+                }
+                _ => false,
+            };
+            if !is_exact_type || wrapped_bases.binary_search(&id).is_ok() {
+                continue;
+            }
+            let projection = self
+                .package
+                .project_exact_type_bounded(id, &identities, bounds, storage)
+                .map_err(exact_bounded_error)?;
+            exact_types
+                .push(projection)
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        }
+        let layout = self.layout_context_bounded(
+            &rows,
+            &clocks[authority_index],
+            authority_index,
+            bounds,
+            storage,
+        )?;
+        Ok(SelectedMonitorTypeClosure {
+            plan: *self,
+            types: reached.types,
+            identities,
+            exact_types,
+            clocks,
+            authority,
+            layout,
+            equalities,
+        })
     }
 }
