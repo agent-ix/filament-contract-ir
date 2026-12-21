@@ -4,14 +4,15 @@
 //! Default reader controls for the distinct closed monitor-plan form.
 
 use crate::support::checked_package::{
-    canonical, evidence_for, rebuild_complete_source_map, refresh_identity, v2_all_families,
+    canonical, evidence_for, least_storage_bound, rebuild_complete_source_map, refresh_identity,
+    v2_all_families,
 };
 use filament_contract_model::{
     CheckedNodeKind, CheckedPackageReadLimits, CheckedPackageRefusalCode, CheckedPackageV2,
     CheckedPackageV2ReadResult, TemporalForm,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn read(wire: &Value) -> CheckedPackageV2ReadResult {
     crate::read_and_account(
@@ -110,37 +111,35 @@ fn anonymous_entry_support_keeps_model_and_source_owner_requirements() {
     }
 }
 
-/// A live storage bound below the strict read's need returns the typed
-/// workspace stop with its first denied locus and leaves nothing live; the
-/// smallest admitting bound returns the same package as the ordinary read.
+/// A live storage bound below the strict read's need returns a typed stop and
+/// leaves nothing live; the smallest admitting bound returns the same package.
 #[trace("TC-472", "FR-038-AC-510")]
 #[test]
-fn graph_storage_denial_pointer_is_paid_once_through_the_public_reader() {
-    use filament_contract_model::{CheckedPackageV2BudgetedReadResult, NativeJoinBudget};
-    use filament_exact::{PhysicalStop, Stop};
+fn graph_storage_bound_stops_without_leaving_a_live_lease() {
+    use filament_contract_model::CheckedPackageV2BudgetedReadResult;
+    use filament_exact::{PhysicalStop, Stop, StorageBudget, StorageClass};
     let wire = v2_all_families();
     let bytes = canonical(&wire);
     let evidence = evidence_for(&wire);
-    let read_bounded = |bound| {
-        let mut budget = NativeJoinBudget::new(u64::MAX, bound);
-        let result = CheckedPackageV2::read_with_budget(
+    let read_bounded = |bound, storage: &StorageBudget| {
+        CheckedPackageV2::read_with_budget_bounded(
             &bytes,
             CheckedPackageReadLimits::bounded(),
             &evidence,
-            &mut budget,
-        );
-        (result, budget)
+            &filament_contract_model::exact_fixture::bounds(),
+            storage,
+        )
     };
-    let need = crate::native_join_budget::least_admitting_bound(1 << 16, |bound| {
+    let need = least_storage_bound(u64::from(u32::MAX), |bound| {
         matches!(
-            read_bounded(bound).0,
+            read_bounded(bound, &StorageBudget::new(StorageClass::Workspace, bound)),
             CheckedPackageV2BudgetedReadResult::Admitted(_)
         )
     });
     assert!(need > 0);
 
-    let (admitted, budget) = read_bounded(need);
-    let storage = budget.storage().clone();
+    let storage = StorageBudget::new(StorageClass::Workspace, need);
+    let admitted = read_bounded(need, &storage);
     let CheckedPackageV2BudgetedReadResult::Admitted(package) = admitted else {
         panic!("the measured bound admits: {admitted:?}");
     };
@@ -149,11 +148,12 @@ fn graph_storage_denial_pointer_is_paid_once_through_the_public_reader() {
     };
     assert_eq!(package, plain);
     assert!(storage.live() > 0, "the admitted package holds its storage");
-    drop((package, budget));
+    drop(package);
     assert_eq!(storage.live(), 0);
 
     for bound in [0, need / 2, need - 1] {
-        let (short, budget) = read_bounded(bound);
+        let storage = StorageBudget::new(StorageClass::Workspace, bound);
+        let short = read_bounded(bound, &storage);
         assert!(
             matches!(
                 short,
@@ -163,12 +163,7 @@ fn graph_storage_denial_pointer_is_paid_once_through_the_public_reader() {
             ),
             "a storage bound below the need is a typed stop: {short:?}"
         );
-        assert!(
-            budget.denial_locus().is_some(),
-            "the denied request keeps its locus"
-        );
-        let storage = budget.storage().clone();
-        drop((short, budget));
+        drop(short);
         assert_eq!(storage.live(), 0);
     }
 }

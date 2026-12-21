@@ -8,9 +8,9 @@
 //! package, whose `Account` object type is the declaring model.
 
 use crate::support::checked_package::{
-    canonical, domain_package_document, evidence_with_document, family_key, family_model_document,
-    model_owner, node_id, nominal_fixture_members, nominal_package, refresh_identity, select_model,
-    selected_model_identities, v2_all_families, COMPLETE_VALUE_FEATURE,
+    COMPLETE_VALUE_FEATURE, canonical, domain_package_document, evidence_with_document, family_key,
+    family_model_document, model_owner, node_id, nominal_fixture_members, nominal_package,
+    refresh_identity, select_model, selected_model_identities, v2_all_families,
 };
 use filament_contract_model::{
     CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
@@ -18,7 +18,7 @@ use filament_contract_model::{
     CheckedPackageV2ReadResult,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const PACKAGE: &str = "test/families";
 const DEPOSIT: &str = "ix://test/families/Account/deposit";
@@ -984,8 +984,8 @@ fn the_public_reader_refuses_a_reward_outside_rule_four() {
     // A function that does not list the operation's parameters.
     refuse_invalid(
         &reward_package(|value| {
-            node_by_label(value, &["reward", "function"])["body"]["members"][0]["value"]
-                ["members"] = json!([]);
+            node_by_label(value, &["reward", "function"])["body"]["members"][0]["value"]["members"] =
+                json!([]);
         }),
         &bad_target(4),
     );
@@ -1102,10 +1102,12 @@ fn the_public_reader_exposes_the_typed_read() {
         })
         .collect();
     assert_eq!(weights, [("deposit", "0", "1"), ("withdraw", "1", "1")]);
-    assert!(workloads[0]
-        .weights
-        .iter()
-        .all(|row| row.declaring == &model));
+    assert!(
+        workloads[0]
+            .weights
+            .iter()
+            .all(|row| row.declaring == &model)
+    );
     assert!(package.random_parameters(&model, "withdraw").is_empty());
 }
 
@@ -1746,15 +1748,19 @@ fn withdraw_reward(listed: &[&str]) -> Value {
     }
     let function = node_by_label(&mut value, &["reward", "function"]);
     function["owner"]["node"] = json!(WITHDRAW);
-    function["body"]["members"][0]["value"]["members"] = json!(listed
-        .iter()
-        .map(|name| reference(id(&["reward", name])))
-        .collect::<Vec<_>>());
-    function["dependencies"] = json!(PARAMETERS
-        .into_iter()
-        .filter(|name| listed.contains(name))
-        .map(|name| id(&["reward", name]))
-        .collect::<Vec<_>>());
+    function["body"]["members"][0]["value"]["members"] = json!(
+        listed
+            .iter()
+            .map(|name| reference(id(&["reward", name])))
+            .collect::<Vec<_>>()
+    );
+    function["dependencies"] = json!(
+        PARAMETERS
+            .into_iter()
+            .filter(|name| listed.contains(name))
+            .map(|name| id(&["reward", name]))
+            .collect::<Vec<_>>()
+    );
     refresh_identity(&mut value);
     value
 }
@@ -2169,7 +2175,7 @@ const LONG_COEFFICIENT: &str = "1.50000000000000000000001";
 #[test]
 fn the_public_reader_leases_a_decimal_support_value_and_stops_at_its_visit() {
     use crate::fspec_read_proof::{
-        assert_bounds_below_stop, assert_lease_properties, ReadViewScope,
+        ReadViewScope, assert_bounds_below_stop, assert_lease_properties,
     };
     let mut leases = Vec::new();
     for text in [SHORT_COEFFICIENT, LONG_COEFFICIENT] {
@@ -2182,7 +2188,7 @@ fn the_public_reader_leases_a_decimal_support_value_and_stops_at_its_visit() {
         assert!(matches!(plain, CheckedPackageV2ReadResult::Admitted(_)));
         let report =
             assert_lease_properties(text, &bytes, limits, &evidence, &plain, ReadViewScope::Core);
-        assert_bounds_below_stop(text, &bytes, limits, &evidence, limits.work, report.live);
+        assert_bounds_below_stop(text, &bytes, limits, &evidence, report.live);
         // Each work request, one unit short, stops the read as incomplete;
         // the stop at the decimal's pointer is among them.
         let pointer = format!("/semantic_graph/nodes/{node}/{}", value_at(0));

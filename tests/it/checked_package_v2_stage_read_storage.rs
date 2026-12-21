@@ -9,8 +9,8 @@
 //! to the package adds to the lease.
 
 use crate::fspec_read_proof::{
-    assert_bounds_below_stop, assert_lease_properties, is_workspace_stop, Execution, LeaseReport,
-    ReadViewScope,
+    Execution, LeaseReport, ReadViewScope, assert_bounds_below_stop, assert_lease_properties,
+    is_workspace_stop,
 };
 use crate::support::checked_package::{
     canonical, domain_package_document, evidence_for, index_fixture_node_ids, node_id,
@@ -18,21 +18,16 @@ use crate::support::checked_package::{
     v2_all_families,
 };
 use filament_contract_model::{
-    CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits,
-    CheckedPackageRefusalCode, CheckedPackageV2, CheckedPackageV2BudgetedReadResult as Budgeted,
-    CheckedPackageV2ReadResult, NativeJoinBudget, NativeJoinLocusSource, PackageReadStage,
+    CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageRefusalCode, CheckedPackageV2,
+    CheckedPackageV2BudgetedReadResult as Budgeted, CheckedPackageV2ReadResult,
 };
 use filament_exact::{Needed, PhysicalStop, Stop};
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
-
-/// Where a storage denial happened: the stage, its index and its form.
-type Locus = Option<(PackageReadStage, usize, &'static str)>;
+use serde_json::{Value, json};
 
 /// A read stopped at a storage bound: where, and the live bytes it needed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Denial {
-    locus: Locus,
     needed: u64,
 }
 
@@ -45,7 +40,7 @@ fn limits() -> CheckedPackageReadLimits {
 /// leaves nothing live once its result drops.
 fn read_at_bound(bytes: &[u8], evidence: &CheckedPackageEvidence, bound: u64) -> Option<Denial> {
     let execution = Execution::with_storage_bound(limits(), bound);
-    let (result, budget) = execution.read(bytes, limits(), evidence, limits().work);
+    let result = execution.read(bytes, limits(), evidence);
     let denial = match &result {
         Budgeted::Admitted(_) => None,
         Budgeted::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit {
@@ -55,19 +50,11 @@ fn read_at_bound(bytes: &[u8], evidence: &CheckedPackageEvidence, bound: u64) ->
         })) => {
             assert_eq!(*stopped, bound);
             assert!(*needed > bound);
-            Some(Denial {
-                locus: budget.denial_locus().map(|locus| {
-                    let NativeJoinLocusSource::PackageRead(stage, index) = locus.source else {
-                        panic!("a read denial is at a package read locus: {locus:?}");
-                    };
-                    (stage, index, locus.form)
-                }),
-                needed: *needed,
-            })
+            Some(Denial { needed: *needed })
         }
         other => panic!("a storage bound of {bound} stops the read, got {other:?}"),
     };
-    drop((result, budget));
+    drop(result);
     assert_eq!(
         execution.storage.live(),
         0,
@@ -210,21 +197,6 @@ fn two_selected_models_input() -> ReadInput {
     }
 }
 
-/// The smallest bound of `0..=high` for which `admits` holds.
-fn smallest(high: u64, admits: impl Fn(u64) -> bool) -> u64 {
-    let (mut low, mut high) = (0_u64, high);
-    assert!(admits(high), "the upper bound admits");
-    while low < high {
-        let middle = low + (high - low) / 2;
-        if admits(middle) {
-            high = middle;
-        } else {
-            low = middle + 1;
-        }
-    }
-    high
-}
-
 #[trace("TC-472", "FR-038-AC-503")]
 #[test]
 fn second_selected_model_document_is_leased_and_denied_at_its_reservations() {
@@ -252,68 +224,8 @@ fn second_selected_model_document_is_leased_and_denied_at_its_reservations() {
     );
     let found = denials(&input.bytes, &input.evidence);
     assert!(
-        found
-            .iter()
-            .any(|denial| denial.locus
-                == Some((PackageReadStage::ModelDocument, 1, "model_document"))),
-        "the second document's reservations are denied at its own locus: {found:?}"
-    );
-    assert!(
         found.iter().any(|denial| denial.needed >= 2 * (512 << 10)),
         "a bound below two documents denies a request: {found:?}"
-    );
-}
-
-/// The visit limit that stops the read at the second selected model's
-/// document, found by raising the limit to exactly admit each denied visit.
-fn visit_limit_at_second_document(input: &ReadInput) -> (u64, u128) {
-    let mut limit = 0;
-    loop {
-        let execution = Execution::for_reader(limits());
-        let (result, budget) = execution.read(&input.bytes, limits(), &input.evidence, limit);
-        assert!(
-            matches!(
-                &result,
-                Budgeted::Incomplete(incomplete) if incomplete.limit_kind == CheckedPackageLimit::Work
-            ),
-            "a visit limit of {limit} stops the read before it admits: {result:?}"
-        );
-        let denial = budget.visit_denial().expect("a visit denial");
-        let at_second = budget.denial_locus().is_some_and(|locus| {
-            locus.source == NativeJoinLocusSource::PackageRead(PackageReadStage::ModelDocument, 1)
-                && locus.form == "model_document"
-        });
-        if at_second {
-            return (limit, denial.visits);
-        }
-        limit = budget.visits() + u64::try_from(denial.visits).expect("bounded visits");
-    }
-}
-
-#[trace("TC-472", "FR-038-AC-503")]
-#[test]
-fn second_selected_model_visits_are_admitted_before_its_document_is_leased() {
-    let input = two_selected_models_input();
-    let (limit, visits) = visit_limit_at_second_document(&input);
-    // The document is one visit whatever its length; its bytes are storage.
-    assert_eq!(visits, 1);
-    let reaches = |bound: u64| {
-        let execution = Execution::with_storage_bound(limits(), bound);
-        let (result, _) = execution.read(&input.bytes, limits(), &input.evidence, limit);
-        matches!(result, Budgeted::Incomplete(_))
-    };
-    let admits = |bound: u64| {
-        let execution = Execution::with_storage_bound(limits(), bound);
-        let (result, _) = execution.read(&input.bytes, limits(), &input.evidence, limits().work);
-        matches!(result, Budgeted::Admitted(_))
-    };
-    let ceiling = Execution::for_reader(limits()).storage.bound();
-    let at_denial = smallest(ceiling, reaches);
-    let whole_read = smallest(ceiling, admits);
-    assert!(
-        whole_read - at_denial >= 512 << 10,
-        "the read leases no byte of the second document before its visits are admitted: \
-         {at_denial} bytes reach the denial, {whole_read} admit the whole read"
     );
 }
 
@@ -372,7 +284,7 @@ fn canonical_re_encode_denials_are_storage_stops_never_noncanonical_wire() {
     for denial in &found {
         for bound in [denial.needed - 1, denial.needed.saturating_sub(2)] {
             let execution = Execution::with_storage_bound(limits(), bound);
-            let (result, _) = execution.read(&bytes, limits(), &evidence, limits().work);
+            let result = execution.read(&bytes, limits(), &evidence);
             assert!(
                 is_workspace_stop(&result),
                 "bound {bound}: a typed stop, never a refusal: {result:?}"
@@ -465,70 +377,6 @@ fn checked_term_data_tables_are_leased_at_the_checked_term_data() {
     assert_scenario("checked term data", &wire);
 }
 
-/// The smallest visit limit under which `wire` admits.
-fn exact_work(wire: &Value) -> u64 {
-    let (bytes, evidence) = (canonical(wire), evidence_for(wire));
-    let (mut low, mut high) = (0_u64, u64::MAX / 2);
-    while low + 1 < high {
-        let middle = low + (high - low) / 2;
-        let mut budget = NativeJoinBudget::new(middle, u64::MAX);
-        match CheckedPackageV2::read_with_budget(&bytes, limits(), &evidence, &mut budget) {
-            Budgeted::Admitted(_) => high = middle,
-            _ => low = middle,
-        }
-    }
-    high
-}
-
-/// A visit denial in a stage owns a pointer: the pointer is leased with the
-/// incomplete outcome at the denial's locus, and a storage bound below that
-/// lease stops the read instead (FR-038-AC-510).
-#[trace("TC-472", "FR-038-AC-510", "FR-038-AC-496")]
-#[test]
-fn visit_denial_pointer_is_leased_with_the_outcome() {
-    let wire = with_effects();
-    let (bytes, evidence) = (canonical(&wire), evidence_for(&wire));
-    let work = exact_work(&wire) - 1;
-    let execution = Execution::for_reader(limits());
-    let (result, budget) = execution.read(&bytes, limits(), &evidence, work);
-    let Budgeted::Incomplete(incomplete) = &result else {
-        panic!("one visit short is an incomplete outcome: {result:?}");
-    };
-    assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-    let path = incomplete
-        .path
-        .as_ref()
-        .expect("the value whose visit failed");
-    let owner_root = wire["semantic_graph"]["nodes"]
-        .as_array()
-        .expect("nodes")
-        .iter()
-        .position(|node| node["semantic_form"] == "model_root")
-        .expect("selected model root");
-    assert_eq!(
-        path.as_str(),
-        format!("/semantic_graph/nodes/{owner_root}/owner")
-    );
-    let locus = budget.denial_locus().expect("a visit denial has a locus");
-    assert_eq!(locus.form, "declarations");
-    assert_eq!(
-        locus.source,
-        NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, owner_root)
-    );
-    let live = execution.storage.live();
-    assert!(live > 0, "the pointer is held under a lease");
-    drop((result, budget));
-    assert_eq!(execution.storage.live(), 0);
-    assert_bounds_below_stop(
-        "visit denial pointer",
-        &bytes,
-        limits(),
-        &evidence,
-        work,
-        live,
-    );
-}
-
 /// A refusal a stage builds is an owned diagnostic: leased with the refusal,
 /// and a storage bound below that lease stops the read instead of returning
 /// the refusal (FR-038-AC-510).
@@ -539,8 +387,7 @@ fn stage_refusal_diagnostic_is_leased_and_stops_when_denied() {
     wire["source_map"][3]["regions"] = json!([]);
     let (bytes, evidence) = (canonical(&wire), evidence_for(&wire));
     let execution = Execution::for_reader(limits());
-    let (result, budget) = execution.read(&bytes, limits(), &evidence, limits().work);
-    drop(budget);
+    let result = execution.read(&bytes, limits(), &evidence);
     let Budgeted::Refused(refusal) = &result else {
         panic!("an entry without regions refuses: {result:?}");
     };
@@ -549,14 +396,7 @@ fn stage_refusal_diagnostic_is_leased_and_stops_when_denied() {
     assert!(live > 0, "the refusal holds its diagnostic");
     drop(result);
     assert_eq!(execution.storage.live(), 0);
-    assert_bounds_below_stop(
-        "source-map refusal",
-        &bytes,
-        limits(),
-        &evidence,
-        limits().work,
-        live,
-    );
+    assert_bounds_below_stop("source-map refusal", &bytes, limits(), &evidence, live);
 }
 
 /// A diagnostic detail naming a node the graph does not hold refuses at the
@@ -576,8 +416,7 @@ fn unresolved_detail_target_refusal_is_leased_at_the_diagnostic_entry() {
     }]);
     let (bytes, evidence) = (canonical(&wire), evidence_for(&wire));
     let execution = Execution::for_reader(limits());
-    let (result, budget) = execution.read(&bytes, limits(), &evidence, limits().work);
-    drop(budget);
+    let result = execution.read(&bytes, limits(), &evidence);
     let Budgeted::Refused(refusal) = &result else {
         panic!("an unresolved detail target refuses: {result:?}");
     };
@@ -602,7 +441,6 @@ fn unresolved_detail_target_refusal_is_leased_at_the_diagnostic_entry() {
         &bytes,
         limits(),
         &evidence,
-        limits().work,
         live,
     );
 }

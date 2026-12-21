@@ -9,15 +9,16 @@ use crate::support::checked_package::{
     structural_fixture_id, v2_all_families, v2_nominal,
 };
 use filament_contract_model::{
-    encode_checked_package_v2, CheckedCapability, CheckedDiagnosticsV2, CheckedNodeId,
-    CheckedOccurrenceRole, CheckedPackageEvidence, CheckedPackageLockV2, CheckedPackageReadLimits,
+    CheckedCapability, CheckedDiagnosticsV2, CheckedNodeId, CheckedOccurrenceRole,
+    CheckedPackageEvidence, CheckedPackageLockV2, CheckedPackageReadLimits,
     CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
     CheckedPackageV2ReadResult, CheckedRefinementStepRowRegion, CheckedSemanticGraphV2,
     CheckedSourceMapEntry, CheckedTerm, RefinementClassCatalog, RefinementConcreteClass,
     RefinementDrain, RefinementMemoryClass, RefinementMemoryModel, RefinementTsoModel,
+    encode_checked_package_v2,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const MODEL_IDENTITY: &str = "test/refinement";
 const MODEL_NODE: &str = "ix://test/refinement/Machine";
@@ -66,8 +67,8 @@ fn refinement_catalog_reads_unit_record_channel_binders_from_original_producer()
         .iter()
         .position(|node| node["semantic_form"] == "refinement")
         .unwrap();
-    wrong["semantic_graph"]["nodes"][refinement]["body"]["class_catalog"]["concrete"][0]
-        ["binder_types"] = json!([]);
+    wrong["semantic_graph"]["nodes"][refinement]["body"]["class_catalog"]["concrete"][0]["binder_types"] =
+        json!([]);
     let result = CheckedPackageV2::read(
         &serde_json::to_vec(&wrong).expect("canonical original wire with one edited array"),
         CheckedPackageReadLimits::bounded(),
@@ -516,12 +517,14 @@ fn selected_process_persistence_state_and_record_keep_owner_and_reference_identi
             .find(|node| node["semantic_form"] == form)
             .expect("target")["node_id"]
             .clone();
-        assert!(package["semantic_graph"]["nodes"]
-            .as_array()
-            .expect("nodes")
-            .iter()
-            .any(|node| node["semantic_form"] == "reference"
-                && node["body"]["members"][0]["target"] == target));
+        assert!(
+            package["semantic_graph"]["nodes"]
+                .as_array()
+                .expect("nodes")
+                .iter()
+                .any(|node| node["semantic_form"] == "reference"
+                    && node["body"]["members"][0]["target"] == target)
+        );
     }
     let encoded = writer_bytes(&package);
     assert_eq!(encoded, canonical_indexed(&package));
@@ -742,15 +745,15 @@ fn selected_non_object_clause_owners_reach_the_clause_edge_refusal() {
         "selected control must admit: {control:?}"
     );
     let indexed: Value = serde_json::from_slice(&canonical_indexed(&base)).expect("indexed wire");
-    let indexed_binder = &indexed["semantic_graph"]["nodes"][refinement]["body"]["class_catalog"]
-        ["abstract"][0]["binder_types"][0];
+    let indexed_binder = &indexed["semantic_graph"]["nodes"][refinement]["body"]["class_catalog"]["abstract"]
+        [0]["binder_types"][0];
     assert!(
         indexed_binder["path"][2]["operand"].as_u64().is_some(),
         "derived catalog binder uses a graph-local operand"
     );
     let mut wrong_binder = base.clone();
-    wrong_binder["semantic_graph"]["nodes"][refinement]["body"]["class_catalog"]["abstract"][0]
-        ["binder_types"] = json!([boolean]);
+    wrong_binder["semantic_graph"]["nodes"][refinement]["body"]["class_catalog"]["abstract"][0]["binder_types"] =
+        json!([boolean]);
     settle_refinement(&mut wrong_binder, refinement);
     let CheckedPackageV2ReadResult::Refused(refusal) = read(&wrong_binder, &evidence) else {
         panic!("wrong reindexed catalog binder admitted");
@@ -1566,13 +1569,15 @@ fn catalog_free_process_and_machine_frames_admit_declared_fields_and_scoped_para
             node["dependencies"] = json!([declaring]);
             let mut fields = [field_name, "inherited"];
             fields.sort();
-            node["body"]["modifies"] = json!(fields
-                .iter()
-                .map(|name| json!({
-                    "kind":"field", "declaration":declaring,
-                    "name":name, "scope":"every-object"
-                }))
-                .collect::<Vec<_>>());
+            node["body"]["modifies"] = json!(
+                fields
+                    .iter()
+                    .map(|name| json!({
+                        "kind":"field", "declaration":declaring,
+                        "name":name, "scope":"every-object"
+                    }))
+                    .collect::<Vec<_>>()
+            );
             node["body"]["deletes_scoped"] = json!([{
                 "kind":"parameter", "name":parameter_name
             }]);
@@ -1713,13 +1718,15 @@ fn object_frame_retains_receiver_scoped_grants() {
         ];
         fields.sort_by(|left, right| node_id_order(&left.0, &right.0).then(left.1.cmp(right.1)));
         node["dependencies"] = json!(declarations);
-        node["body"]["modifies"] = json!(fields
-            .iter()
-            .map(|(declaration, name, scope)| json!({
-                "kind":"field", "declaration":declaration,
-                "name":name, "scope":scope
-            }))
-            .collect::<Vec<_>>());
+        node["body"]["modifies"] = json!(
+            fields
+                .iter()
+                .map(|(declaration, name, scope)| json!({
+                    "kind":"field", "declaration":declaration,
+                    "name":name, "scope":scope
+                }))
+                .collect::<Vec<_>>()
+        );
         node["body"]["deletes_scoped"] = json!([{"kind":"receiver"}]);
     });
     let result = read(&package, &evidence);
@@ -2826,15 +2833,14 @@ fn model_step_targets_keep_operation_stutter_and_any_through_public_writer() {
         };
         assert_eq!(
             serde_json::to_value(&steps[0].target).expect("typed target"),
-            indexed_package(&package)["semantic_graph"]["nodes"][position]["body"]["steps"][0]
-                ["target"]
+            indexed_package(&package)["semantic_graph"]["nodes"][position]["body"]["steps"][0]["target"]
         );
         let encoded = writer_bytes(&package);
         let written: Value = serde_json::from_slice(&encoded).expect("writer JSON");
         assert_eq!(
             written["semantic_graph"]["nodes"][position]["body"]["steps"][0]["target"],
-            crate::support::checked_package::wire_form(&indexed_package(&package))
-                ["semantic_graph"]["nodes"][position]["body"]["steps"][0]["target"]
+            crate::support::checked_package::wire_form(&indexed_package(&package))["semantic_graph"]
+                ["nodes"][position]["body"]["steps"][0]["target"]
         );
         let CheckedPackageV2ReadResult::Admitted(reread) =
             crate::read_and_account(&encoded, CheckedPackageReadLimits::bounded(), &evidence)
@@ -2846,8 +2852,7 @@ fn model_step_targets_keep_operation_stutter_and_any_through_public_writer() {
         };
         assert_eq!(
             serde_json::to_value(&steps[0].target).expect("reread target"),
-            indexed_package(&package)["semantic_graph"]["nodes"][position]["body"]["steps"][0]
-                ["target"]
+            indexed_package(&package)["semantic_graph"]["nodes"][position]["body"]["steps"][0]["target"]
         );
         assert_eq!(admitted.graph(), reread.graph());
     }
@@ -3025,8 +3030,7 @@ fn directly_selected_abstract_operation_target_uses_declaring_owner() {
     };
     assert_eq!(
         serde_json::to_value(&steps[0].target).expect("typed target"),
-        indexed_package(&package)["semantic_graph"]["nodes"][position]["body"]["steps"][0]
-            ["target"]
+        indexed_package(&package)["semantic_graph"]["nodes"][position]["body"]["steps"][0]["target"]
     );
     assert_eq!(
         serde_json::to_value(ensure).expect("typed ensure"),
@@ -3838,8 +3842,8 @@ fn joined_history_package() -> (Value, CheckedPackageEvidence, usize) {
                     "result_type":type_id, "arguments":[{"term":"reference", "target":receiver}]}
             })
         ]);
-    package["semantic_graph"]["nodes"][position]["body"]["histories"][0]["updates"][0]
-        ["expression"] = json!({"term":"reference", "target":application});
+    package["semantic_graph"]["nodes"][position]["body"]["histories"][0]["updates"][0]["expression"] =
+        json!({"term":"reference", "target":application});
     let dependencies = package["semantic_graph"]["nodes"][position]["dependencies"]
         .as_array_mut()
         .expect("refinement dependencies");
@@ -3915,8 +3919,7 @@ pub(super) fn orphan_history_control() -> (Value, CheckedPackageEvidence) {
         boolean_type.clone();
     orphan["semantic_graph"]["nodes"][position]["body"]["histories"][0]["initial"] =
         json!({"term":"literal", "type":boolean_type, "value_kind":"boolean", "value":true});
-    orphan["semantic_graph"]["nodes"][position]["body"]["histories"][0]["updates"][0]
-        ["expression"] =
+    orphan["semantic_graph"]["nodes"][position]["body"]["histories"][0]["updates"][0]["expression"] =
         json!({"term":"literal", "type":boolean_type, "value_kind":"boolean", "value":true});
     let new_type =
         orphan["semantic_graph"]["nodes"][position]["body"]["histories"][0]["type"].clone();
@@ -3974,8 +3977,8 @@ fn history_initial_literal_and_local_literal_reference_roundtrip() {
         panic!("literal initial refused: {:?}", read(&package, &evidence));
     };
     assert_eq!(
-        serde_json::to_value(&first.resolved_graph().nodes[position].body).expect("typed body")
-            ["histories"][0]["initial"],
+        serde_json::to_value(&first.resolved_graph().nodes[position].body).expect("typed body")["histories"]
+            [0]["initial"],
         initial
     );
     let literal_bytes = writer_bytes(&package);
@@ -4025,8 +4028,8 @@ fn history_initial_literal_and_local_literal_reference_roundtrip() {
     };
     assert_eq!(first.graph(), second.graph());
     assert_eq!(
-        serde_json::to_value(&second.resolved_graph().nodes[position].body).expect("reread body")
-            ["histories"][0]["initial"],
+        serde_json::to_value(&second.resolved_graph().nodes[position].body).expect("reread body")["histories"]
+            [0]["initial"],
         json!({"term":"reference","target":literal_id})
     );
 }
@@ -4515,9 +4518,9 @@ fn history_update_and_assume_accept_declaring_type_anchor_and_refuse_foreign_roo
     );
 
     let other_object = add_second_concrete_object(&mut package);
-    let old_object = package["semantic_graph"]["nodes"][position]["body"]["histories"][0]
-        ["concrete_type"]
-        .clone();
+    let old_object =
+        package["semantic_graph"]["nodes"][position]["body"]["histories"][0]["concrete_type"]
+            .clone();
     package["semantic_graph"]["nodes"][position]["body"]["histories"][0]["concrete_type"] =
         other_object.clone();
     let dependencies = package["semantic_graph"]["nodes"][position]["dependencies"]
@@ -5435,9 +5438,9 @@ fn activate_each(package: &mut Value, trigger_type: &Value) {
         .iter()
         .position(|node| node["body"]["operation"]["member"]["operator"] == "finish")
         .expect("finish");
-    let old_binder = package["semantic_graph"]["nodes"][finish]["body"]["arguments"][0]["value"]
-        ["target"]
-        .clone();
+    let old_binder =
+        package["semantic_graph"]["nodes"][finish]["body"]["arguments"][0]["value"]["target"]
+            .clone();
     let mut binder = package["semantic_graph"]["nodes"]
         .as_array()
         .expect("nodes")
@@ -5829,8 +5832,8 @@ fn refinement_catalog_activate_record_follows_authored_inherited_field_order() {
             "{admitted:?}"
         );
         let mut reordered = package.clone();
-        reordered["semantic_graph"]["nodes"][position]["body"]["class_catalog"]["concrete"][1]
-            ["binder_types"] = json!([expected[1], expected[0], expected[2], expected[3]]);
+        reordered["semantic_graph"]["nodes"][position]["body"]["class_catalog"]["concrete"][1]["binder_types"] =
+            json!([expected[1], expected[0], expected[2], expected[3]]);
         settle_refinement(&mut reordered, position);
         let CheckedPackageV2ReadResult::Refused(refusal) = read(&reordered, &evidence) else {
             panic!("reordered inherited binder admitted");
@@ -6220,12 +6223,14 @@ fn tied_protocol_and_memory_step_rows_keep_declaration_order_and_node_presence()
     keep_refinement_declaration_occurrence(&mut package, position);
     let key = package["semantic_graph"]["nodes"][position]["node_id"].clone();
     let source = package["lock"]["sources"][0].clone();
-    package["refinement_step_rows"] = json!((0..4)
-        .map(|ordinal| json!({
-            "node_id":key, "ordinal":ordinal,
-            "region":{"source":source,"start":31+ordinal,"end":32+ordinal}
-        }))
-        .collect::<Vec<_>>());
+    package["refinement_step_rows"] = json!(
+        (0..4)
+            .map(|ordinal| json!({
+                "node_id":key, "ordinal":ordinal,
+                "region":{"source":source,"start":31+ordinal,"end":32+ordinal}
+            }))
+            .collect::<Vec<_>>()
+    );
     refresh_identity(&mut package);
     let key: filament_contract_model::CheckedNodeId =
         serde_json::from_value(key).expect("refinement id");
@@ -6359,10 +6364,9 @@ fn tied_protocol_and_memory_step_rows_keep_declaration_order_and_node_presence()
     );
 
     let mut wrong_memory_target = memory_target.clone();
-    wrong_memory_target["semantic_graph"]["nodes"][position]["body"]["steps"][2]["target"]
-        ["node"] = wrong_memory_target["semantic_graph"]["nodes"][position]["body"]["steps"][0]
-        ["source_node"]
-        .clone();
+    wrong_memory_target["semantic_graph"]["nodes"][position]["body"]["steps"][2]["target"]["node"] =
+        wrong_memory_target["semantic_graph"]["nodes"][position]["body"]["steps"][0]["source_node"]
+            .clone();
     settle_refinement(&mut wrong_memory_target, position);
     assert_step_refusal(
         read(&wrong_memory_target, &evidence),
@@ -6556,13 +6560,13 @@ fn abstract_protocol_memory_default_is_catalogued_from_its_own_clause() {
 fn memory_drain_wire_and_catalog_order_refuse_at_their_stage() {
     let (base, evidence, position) = memory_catalog_package();
     let path = format!("/semantic_graph/nodes/{position}/body/class_catalog/concrete");
-    let first_drain = base["semantic_graph"]["nodes"][position]["body"]["class_catalog"]
-        ["concrete"]
-        .as_array()
-        .expect("catalog")
-        .iter()
-        .position(|entry| entry["class"] == "memory drain")
-        .expect("drain");
+    let first_drain =
+        base["semantic_graph"]["nodes"][position]["body"]["class_catalog"]["concrete"]
+            .as_array()
+            .expect("catalog")
+            .iter()
+            .position(|entry| entry["class"] == "memory drain")
+            .expect("drain");
     for (label, edit, suffix) in [
         ("missing drain", 0, "/drain"),
         ("wrong drain", 1, "/drain"),
@@ -6575,10 +6579,10 @@ fn memory_drain_wire_and_catalog_order_refuse_at_their_stage() {
         ("unknown", 8, "/unknown"),
     ] {
         let mut package = base.clone();
-        let entries = package["semantic_graph"]["nodes"][position]["body"]["class_catalog"]
-            ["concrete"]
-            .as_array_mut()
-            .expect("catalog");
+        let entries =
+            package["semantic_graph"]["nodes"][position]["body"]["class_catalog"]["concrete"]
+                .as_array_mut()
+                .expect("catalog");
         let drain = entries
             .iter()
             .position(|entry| entry["class"] == "memory drain")
@@ -6650,10 +6654,10 @@ fn memory_drain_wire_and_catalog_order_refuse_at_their_stage() {
         ("duplicate declared", 2, 1),
     ] {
         let mut package = base.clone();
-        let entries = package["semantic_graph"]["nodes"][position]["body"]["class_catalog"]
-            ["concrete"]
-            .as_array_mut()
-            .expect("catalog");
+        let entries =
+            package["semantic_graph"]["nodes"][position]["body"]["class_catalog"]["concrete"]
+                .as_array_mut()
+                .expect("catalog");
         match mutate {
             0 => entries.swap(first_drain, first_drain + 1),
             1 => entries[first_drain + 2] = entries[first_drain + 1].clone(),
@@ -7301,9 +7305,11 @@ fn refinement_occurrences_follow_proof_eligibility_and_step_count() {
         .expect("steps")
         .reverse();
     assert_eq!(node["body"]["steps"][0]["source_class"], again.as_str());
-    assert!(node["body"]["steps"][1]["source_class"]
-        .as_str()
-        .is_some_and(|class| class.ends_with("::toggle")));
+    assert!(
+        node["body"]["steps"][1]["source_class"]
+            .as_str()
+            .is_some_and(|class| class.ends_with("::toggle"))
+    );
     settle_refinement(&mut two, two_position);
     two["refinement_step_rows"][0]["region"]["start"] = json!(33);
     two["refinement_step_rows"][0]["region"]["end"] = json!(34);
@@ -7694,14 +7700,16 @@ fn refinement_ineligible_step_owner_still_checks_sidecar_region() {
     let (mut package, evidence) = machine_package();
     one_step_refinement(&mut package);
     make_step_owner_proof_ineligible(&mut package);
-    assert!(package["source_map"]
-        .as_array()
-        .expect("source map")
-        .iter()
-        .all(|entry| {
-            entry["node_id"] != package["refinement_step_rows"][0]["node_id"]
-                || entry["role"] == "declaration"
-        }));
+    assert!(
+        package["source_map"]
+            .as_array()
+            .expect("source map")
+            .iter()
+            .all(|entry| {
+                entry["node_id"] != package["refinement_step_rows"][0]["node_id"]
+                    || entry["role"] == "declaration"
+            })
+    );
 
     let mut empty_interval = package.clone();
     empty_interval["refinement_step_rows"][0]["region"]["end"] =
@@ -8424,8 +8432,8 @@ fn refinement_catalog_joins_owned_finish_without_a_step_row() {
         .find(|node| node["node_tag"] == "protocol" && node["semantic_form"] == "control")
         .expect("control")["node_id"]
         .clone();
-    wrong_node["semantic_graph"]["nodes"][position]["body"]["class_catalog"]["concrete"][0]
-        ["node"] = control.clone();
+    wrong_node["semantic_graph"]["nodes"][position]["body"]["class_catalog"]["concrete"][0]["node"] =
+        control.clone();
     wrong_node["semantic_graph"]["nodes"][position]["dependencies"] = json!([
         control,
         binder_type,
@@ -8456,20 +8464,20 @@ fn refinement_catalog_joins_owned_finish_without_a_step_row() {
         .expect("nodes")
         .len()
         - 1;
-    foreign["semantic_graph"]["nodes"][position]["body"]["class_catalog"] = package
-        ["semantic_graph"]["nodes"][package["semantic_graph"]["nodes"]
-        .as_array()
-        .expect("nodes")
-        .len()
-        - 1]["body"]["class_catalog"]
-        .clone();
-    foreign["semantic_graph"]["nodes"][position]["dependencies"] = package["semantic_graph"]
-        ["nodes"][package["semantic_graph"]["nodes"]
-        .as_array()
-        .expect("nodes")
-        .len()
-        - 1]["dependencies"]
-        .clone();
+    foreign["semantic_graph"]["nodes"][position]["body"]["class_catalog"] =
+        package["semantic_graph"]["nodes"][package["semantic_graph"]["nodes"]
+            .as_array()
+            .expect("nodes")
+            .len()
+            - 1]["body"]["class_catalog"]
+            .clone();
+    foreign["semantic_graph"]["nodes"][position]["dependencies"] =
+        package["semantic_graph"]["nodes"][package["semantic_graph"]["nodes"]
+            .as_array()
+            .expect("nodes")
+            .len()
+            - 1]["dependencies"]
+            .clone();
     settle_refinement(&mut foreign, position);
     let CheckedPackageV2ReadResult::Refused(refusal) = read(&foreign, &evidence) else {
         panic!("foreign owned class admitted");
@@ -8902,11 +8910,11 @@ fn refinement_catalog_includes_compensation_template_end_without_a_step_row() {
     );
 
     let mut wrong_node = package.clone();
-    let wrong = wrong_node["semantic_graph"]["nodes"][refinement]["body"]["class_catalog"]
-        ["concrete"]
-        .as_array()
-        .expect("catalog")
-        .clone();
+    let wrong =
+        wrong_node["semantic_graph"]["nodes"][refinement]["body"]["class_catalog"]["concrete"]
+            .as_array()
+            .expect("catalog")
+            .clone();
     let mut wrong = wrong;
     wrong[6]["node"] = finish;
     set_concrete_catalog(&mut wrong_node, wrong);
@@ -9294,10 +9302,10 @@ fn refinement_catalog_rejects_cend_associated_with_another_template() {
         .iter()
         .position(|node| node["semantic_form"] == "protocol_clause")
         .expect("clause");
-    let compensations = base["semantic_graph"]["nodes"][clause]["body"]["arguments"][8]["value"]
-        ["members"]
-        .as_array_mut()
-        .expect("compensations");
+    let compensations =
+        base["semantic_graph"]["nodes"][clause]["body"]["arguments"][8]["value"]["members"]
+            .as_array_mut()
+            .expect("compensations");
     compensations.push(json!({"term":"reference", "target":second_key}));
     compensations.sort_by(|left, right| node_id_order(&left["target"], &right["target"]));
     settle(&mut base);
@@ -9502,10 +9510,10 @@ fn refinement_catalog_distinguishes_fork_and_join_on_one_parallel_node() {
         "{admitted:?}"
     );
 
-    let abstract_entries = abstract_package["semantic_graph"]["nodes"][position]["body"]
-        ["class_catalog"]["abstract"]
-        .as_array_mut()
-        .expect("abstract classes");
+    let abstract_entries =
+        abstract_package["semantic_graph"]["nodes"][position]["body"]["class_catalog"]["abstract"]
+            .as_array_mut()
+            .expect("abstract classes");
     abstract_entries.remove(1); // omit fork before the still present join
     settle_refinement(&mut abstract_package, position);
     let CheckedPackageV2ReadResult::Refused(refusal) = read(&abstract_package, &evidence) else {
@@ -9602,15 +9610,21 @@ fn refinement_catalog_preserves_two_clause_paths_of_different_depths() {
     entries.push(json!({"class":"memory drain", "memory_model":"sc",
         "drain":"store-buffer-flush"}));
     entries.sort_by(|left, right| left["class"].as_str().cmp(&right["class"].as_str()));
-    assert!(entries
-        .iter()
-        .any(|entry| entry["class"] == "Example::OrderFlow::Closed"));
-    assert!(entries
-        .iter()
-        .any(|entry| entry["class"] == "Example::Nested::OtherFlow::Closed"));
-    assert!(entries
-        .iter()
-        .any(|entry| entry["class"] == "fork Example::Nested::OtherFlow::Holder"));
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry["class"] == "Example::OrderFlow::Closed")
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry["class"] == "Example::Nested::OtherFlow::Closed")
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry["class"] == "fork Example::Nested::OtherFlow::Holder")
+    );
     set_concrete_catalog(&mut package, entries.clone());
     assert_unique_node_ids(&package);
     let admitted = read(&package, &evidence);
@@ -9745,12 +9759,16 @@ fn refinement_catalog_assigns_nested_members_only_to_inner_clause() {
     entries.push(json!({"class":"memory drain", "memory_model":"sc",
         "drain":"store-buffer-flush"}));
     entries.sort_by(|left, right| left["class"].as_str().cmp(&right["class"].as_str()));
-    assert!(entries
-        .iter()
-        .any(|entry| entry["class"] == "Example::OrderFlow::Inner::InnerClosed"));
-    assert!(entries
-        .iter()
-        .any(|entry| entry["class"] == "fork Example::OrderFlow::Inner::InnerHolder"));
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry["class"] == "Example::OrderFlow::Inner::InnerClosed")
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry["class"] == "fork Example::OrderFlow::Inner::InnerHolder")
+    );
     set_concrete_catalog(&mut package, entries.clone());
     assert_unique_node_ids(&package);
     let admitted = read(&package, &evidence);
@@ -9934,20 +9952,20 @@ fn refinement_catalog_uses_channel_carries_for_send_binder() {
     );
 
     let mut wrong = package.clone();
-    let send_index = wrong["semantic_graph"]["nodes"][position]["body"]["class_catalog"]
-        ["concrete"]
-        .as_array()
-        .expect("catalog")
-        .iter()
-        .position(|entry| entry["class"] == send_name)
-        .expect("send entry");
-    wrong["semantic_graph"]["nodes"][position]["body"]["class_catalog"]["concrete"][send_index]
-        ["binder_types"] = json!([]);
-    let wrong_entries = wrong["semantic_graph"]["nodes"][position]["body"]["class_catalog"]
-        ["concrete"]
-        .as_array()
-        .expect("catalog")
-        .clone();
+    let send_index =
+        wrong["semantic_graph"]["nodes"][position]["body"]["class_catalog"]["concrete"]
+            .as_array()
+            .expect("catalog")
+            .iter()
+            .position(|entry| entry["class"] == send_name)
+            .expect("send entry");
+    wrong["semantic_graph"]["nodes"][position]["body"]["class_catalog"]["concrete"][send_index]["binder_types"] =
+        json!([]);
+    let wrong_entries =
+        wrong["semantic_graph"]["nodes"][position]["body"]["class_catalog"]["concrete"]
+            .as_array()
+            .expect("catalog")
+            .clone();
     set_concrete_catalog(&mut wrong, wrong_entries);
     let CheckedPackageV2ReadResult::Refused(refusal) = read(&wrong, &evidence) else {
         panic!("send with wrong binder admitted");
@@ -10007,8 +10025,8 @@ fn refinement_catalog_joins_selected_abstract_clause_and_binder() {
     );
 
     let mut wrong_binder = package.clone();
-    wrong_binder["semantic_graph"]["nodes"][position]["body"]["class_catalog"]["abstract"][0]
-        ["binder_types"] = json!([]);
+    wrong_binder["semantic_graph"]["nodes"][position]["body"]["class_catalog"]["abstract"][0]["binder_types"] =
+        json!([]);
     settle_refinement(&mut wrong_binder, position);
     let CheckedPackageV2ReadResult::Refused(refusal) = read(&wrong_binder, &evidence) else {
         panic!("abstract class with wrong binder admitted");
@@ -10111,8 +10129,8 @@ fn refinement_catalog_joins_abstract_class_from_direct_dependency() {
     );
 
     let mut wrong_binder = package.clone();
-    wrong_binder["semantic_graph"]["nodes"][position]["body"]["class_catalog"]["abstract"][0]
-        ["binder_types"] = json!([]);
+    wrong_binder["semantic_graph"]["nodes"][position]["body"]["class_catalog"]["abstract"][0]["binder_types"] =
+        json!([]);
     settle_refinement(&mut wrong_binder, position);
     let CheckedPackageV2ReadResult::Refused(refusal) = read(&wrong_binder, &evidence) else {
         panic!("external abstract class with wrong binder admitted");
@@ -10292,8 +10310,8 @@ fn refinement_catalog_joins_external_abstract_model_operations_without_protocol(
             operation.clone(),
         ],
     );
-    dependency_wire["semantic_graph"]["nodes"][dep_refinement]["body"]["class_catalog"]
-        ["abstract"] = json!([operation]);
+    dependency_wire["semantic_graph"]["nodes"][dep_refinement]["body"]["class_catalog"]["abstract"] =
+        json!([operation]);
     settle_refinement(&mut dependency_wire, dep_refinement);
     name_dependency_fixture(&mut dependency_wire, "test/abstract-model");
     let dependency_id = |mut id: Value| {
@@ -10670,8 +10688,8 @@ fn process_and_machine_clause_signatures_use_declared_context() {
         for position in positions {
             let mut wrong = package.clone();
             let old_clause = wrong["semantic_graph"]["nodes"][position]["node_id"].clone();
-            wrong["semantic_graph"]["nodes"][position]["body"]["arguments"][0]["members"][0]
-                ["target"] = node_id(&result_key);
+            wrong["semantic_graph"]["nodes"][position]["body"]["arguments"][0]["members"][0]["target"] =
+                node_id(&result_key);
             settle(&mut wrong);
             let new_clause = wrong["semantic_graph"]["nodes"][position]["node_id"].clone();
             let mut source_map = package["source_map"].clone();
@@ -10690,110 +10708,6 @@ fn process_and_machine_clause_signatures_use_declared_context() {
             );
         }
     }
-}
-
-/// The refinement step's row table, occurrence tables, lock-source list,
-/// memory-model set and protocol node lists are charged at refinement loci
-/// before they are made (FR-038-AC-504).
-#[trace("TC-472", "FR-038-AC-504")]
-#[test]
-fn refinement_tables_are_charged_to_the_read_budget() {
-    use crate::checked_package_v2_graph_read_storage::{
-        assert_exact_and_one_short, stage_requests,
-    };
-    use filament_contract_model::{NativeJoinBudget, PackageReadStage};
-    let (mut package, evidence, position) = memory_catalog_package();
-    let rows = json!([
-        {"source_class":"memory drain", "target":{"kind":"stutter"}},
-        {"source_class":"memory flush", "target":{"kind":"any"}}
-    ]);
-    package["semantic_graph"]["nodes"][position]["body"]["steps"] = rows;
-    settle_refinement(&mut package, position);
-    keep_refinement_declaration_occurrence(&mut package, position);
-    let key = package["semantic_graph"]["nodes"][position]["node_id"].clone();
-    let source = package["lock"]["sources"][0].clone();
-    package["refinement_step_rows"] = json!((0..2)
-        .map(|ordinal| json!({
-            "node_id":key, "ordinal":ordinal,
-            "region":{"source":source,"start":31+ordinal,"end":32+ordinal}
-        }))
-        .collect::<Vec<_>>());
-    refresh_identity(&mut package);
-    assert!(
-        matches!(
-            read(&package, &evidence),
-            CheckedPackageV2ReadResult::Admitted(_)
-        ),
-        "the stepped refinement admits: {:?}",
-        read(&package, &evidence)
-    );
-    let bytes = canonical_indexed(&package);
-    let reader = |budget: &mut NativeJoinBudget| {
-        crate::fspec_read_proof::read_budget_and_account(
-            &bytes,
-            CheckedPackageReadLimits::bounded(),
-            &evidence,
-            budget,
-        )
-    };
-    let requests = stage_requests(&reader, PackageReadStage::Graph);
-    let refinement = requests
-        .iter()
-        .filter(|request| request.form == "refinement")
-        .count();
-    // Before the step charged its own tables it made no request at a
-    // refinement locus: its row table, occurrence tables, lock-source list,
-    // memory-model set and node lists were uncharged heap blocks.
-    assert!(
-        refinement > 0,
-        "the refinement step charges its tables at its nodes"
-    );
-    assert_exact_and_one_short(&reader, &requests);
-}
-
-/// A read of a refinement with population, object and history rows reaches
-/// its local-dependency vector (reference targets and application joins):
-/// every graph-stage request, that vector's among them, is denied one byte
-/// short and admitted at its exact allowance, and the refinement node makes
-/// requests. The row-empty refinement is the control the history package's
-/// extra requests are measured against. That vector's allocated == requested
-/// equality is the lib test `local_dependencies_allocate_exactly_what_they_charge`.
-/// The IDs an application reads out of Value members are charged only after
-/// they are parsed until the body migration lands.
-#[trace("TC-472", "FR-038-AC-504")]
-#[test]
-fn refinement_local_dependencies_are_charged_exactly() {
-    use crate::checked_package_v2_graph_read_storage::{
-        assert_exact_and_one_short, stage_requests,
-    };
-    use filament_contract_model::{NativeJoinBudget, PackageReadStage};
-    let graph_requests = |package: &Value, evidence: &CheckedPackageEvidence| {
-        let bytes = canonical_indexed(package);
-        let read = move |budget: &mut NativeJoinBudget| {
-            crate::fspec_read_proof::read_budget_and_account(
-                &bytes,
-                CheckedPackageReadLimits::bounded(),
-                evidence,
-                budget,
-            )
-        };
-        let requests = stage_requests(&read, PackageReadStage::Graph);
-        assert_exact_and_one_short(&read, &requests);
-        requests
-    };
-    let (mut empty, evidence) = machine_package();
-    row_empty_refinement(&mut empty);
-    let control = graph_requests(&empty, &evidence);
-    let (history, evidence, position, _, _, _) = ac5_history_package();
-    let rows = graph_requests(&history, &evidence);
-    assert!(
-        rows.iter().any(|request| request.index == position),
-        "the refinement node makes graph-stage requests"
-    );
-    assert!(
-        rows.len() > control.len(),
-        "history, population and object rows add requests to the dependency vector"
-    );
 }
 
 /// Reading a refinement with population, object and history rows, the

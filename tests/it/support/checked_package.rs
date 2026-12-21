@@ -31,7 +31,7 @@ use filament_contract_model::{
     CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
     CheckedPackageV2ReadResult, JsonPointer,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 
@@ -1761,9 +1761,9 @@ pub fn admitted_protocol_families() -> Value {
         .iter()
         .position(|node| node["semantic_form"] == "obligation")
         .expect("finish obligation");
-    let over = package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]
-        ["target"]
-        .clone();
+    let over =
+        package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]["target"]
+            .clone();
     package["semantic_graph"]["nodes"][finish]["body"]["arguments"][1]["value"] =
         json!({"term": "reference", "target": over});
     settle(&mut package);
@@ -3546,15 +3546,17 @@ pub fn fill_declaration_regions(package: &mut Value) {
                     // This fixture's temporal declaration owns the separately
                     // declared operator/member ranges in its synthetic unit.
                     region["start"] = json!(0);
-                    region["end"] = json!(resolved["source_map"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .flat_map(|entry| entry["regions"].as_array().into_iter().flatten())
-                        .filter(|held| held["source"] == region["source"])
-                        .filter_map(|held| held["end"].as_u64())
-                        .max()
-                        .unwrap_or(1));
+                    region["end"] = json!(
+                        resolved["source_map"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .flat_map(|entry| entry["regions"].as_array().into_iter().flatten())
+                            .filter(|held| held["source"] == region["source"])
+                            .filter_map(|held| held["end"].as_u64())
+                            .max()
+                            .unwrap_or(1)
+                    );
                 }
                 if *table == "claim_names" {
                     // Rows that share a region are one declaration and carry one name
@@ -4395,15 +4397,13 @@ pub fn read_under_storage_steps(
     evidence: &CheckedPackageEvidence,
     limits: CheckedPackageReadLimits,
 ) -> filament_contract_model::CheckedPackageV2BudgetedReadResult {
-    use filament_contract_model::{
-        CheckedPackageV2BudgetedReadResult as Budgeted, NativeJoinBudget,
-    };
+    use filament_contract_model::CheckedPackageV2BudgetedReadResult as Budgeted;
     let read = |bound: u64| {
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, bound);
         let bounds = filament_contract_model::exact_fixture::bounds();
-        let mut budget = NativeJoinBudget::new(u64::MAX, bound).with_execution(&bounds, &storage);
-        let result = CheckedPackageV2::read_with_budget(bytes, limits, evidence, &mut budget);
+        let result =
+            CheckedPackageV2::read_with_budget_bounded(bytes, limits, evidence, &bounds, &storage);
         (result, storage)
     };
     let completes = |result: &Budgeted| !matches!(result, Budgeted::Stopped(_));
