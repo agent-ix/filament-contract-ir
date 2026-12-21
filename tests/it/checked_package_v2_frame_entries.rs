@@ -1961,16 +1961,19 @@ fn tc_056_duplicate_clause_point_precedes_version_and_identity_checks() {
 #[trace("TC-056", "FR-066-AC-1")]
 #[test]
 fn tc_056_execution_points_rekey_and_round_trip_as_bare_wire_objects() {
-    let absent = pointed_state_package(None, None);
+    let mut absent = pointed_state_package(None, None);
+    settle_state_clause_fixture(&mut absent.value);
     admits(&absent.value);
-    let pre = pointed_state_package(
+    let mut pre = pointed_state_package(
         Some(json!({"kind": "pre", "operation": "deposit"})),
         Some(json!({"kind": "pre", "operation": "deposit"})),
     );
-    let post = pointed_state_package(
+    settle_state_clause_fixture(&mut pre.value);
+    let mut post = pointed_state_package(
         Some(json!({"kind": "post", "operation": "deposit"})),
         Some(json!({"kind": "post", "operation": "deposit"})),
     );
+    settle_state_clause_fixture(&mut post.value);
     for (package, expected_point) in [
         (&absent, None),
         (
@@ -5371,7 +5374,7 @@ fn tc_227_a_frame_field_entry_charges_its_effective_table_end_to_end() {
             .as_array()
             .expect("frame dependencies")
             .len();
-        refresh_identity(&mut value);
+        settle_state_clause_fixture(&mut value);
         let evidence = evidence_with_document(&value, ORDERS, &document);
         let read = |work| {
             let mut limits = CheckedPackageReadLimits::bounded();
@@ -5530,7 +5533,7 @@ fn tc_056_indexed_parameter_type_binds_a_derived_model_slot() {
             node["semantic_type"] = derived_reference.clone();
         }
     }
-    settle(&mut package);
+    settle_state_clause_fixture(&mut package);
 
     let mut document = orders_document();
     document["types"][0]["operations"][0]["params"][0]["typeRef"] = json!(ORDER_NODE);
@@ -5563,7 +5566,7 @@ fn tc_056_indexed_parameter_type_binds_a_derived_model_slot() {
         .expect("operation parameter");
     package["semantic_graph"]["nodes"][parameter]["semantic_type"] =
         node_id("model-scalar:integer");
-    settle(&mut package);
+    settle_state_clause_fixture(&mut package);
     let CheckedPackageV2ReadResult::Refused(refusal) = read(&package) else {
         panic!("wrong indexed slot type must refuse");
     };
@@ -8506,7 +8509,7 @@ fn step_relation_declaration_order_storage_is_bounded_at_the_relation() {
     let without = declaration_order_package(None);
     let relation = position(&with, "claim", "step_relation");
     assert_eq!(relation, position(&without, "claim", "step_relation"));
-    let assert_storage = |package: &Value| {
+    let relation_storage = |package: &Value| {
         let evidence = step_relation_evidence(package);
         let bytes = canonical(package);
         let read = move |budget: &mut filament_contract_model::NativeJoinBudget| {
@@ -8519,9 +8522,18 @@ fn step_relation_declaration_order_storage_is_bounded_at_the_relation() {
         };
         let requests = stage_requests(&read, filament_contract_model::PackageReadStage::Graph);
         assert_exact_and_one_short(&read, &requests);
+        requests
+            .iter()
+            .filter(|request| request.index == relation && request.form == "claim")
+            .map(|request| request.amount)
+            .sum::<u128>()
     };
-    assert_storage(&with);
-    assert_storage(&without);
+    let (declared_storage, legacy_storage) =
+        (relation_storage(&with), relation_storage(&without));
+    assert!(
+        declared_storage > legacy_storage,
+        "the declared relation's effective order table adds live storage: {declared_storage} > {legacy_storage}"
+    );
 }
 
 /// Trace: FR-351-AC-13
