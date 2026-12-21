@@ -449,7 +449,9 @@ pub fn resolve_node_row(node: &mut Value, row: &Value) {
     for_each_segment(node, &mut |segment| {
         if let Some(slot) = segment.get("operand").and_then(Value::as_u64) {
             let slot = usize::try_from(slot).expect("slot fits usize");
-            *segment = row_entry_segment(&row[slot]);
+            if let Some(entry) = row.get(slot) {
+                *segment = row_entry_segment(entry);
+            }
         }
     });
 }
@@ -557,7 +559,9 @@ pub fn resolve_operands(package: &mut Value) {
         for_each_segment(node, &mut |segment| {
             if let Some(slot) = segment.get("operand").and_then(Value::as_u64) {
                 let slot = usize::try_from(slot).expect("slot fits usize");
-                *segment = row_entry_segment(&row[slot]);
+                if let Some(entry) = row.get(slot) {
+                    *segment = row_entry_segment(entry);
+                }
             }
         });
     }
@@ -2849,10 +2853,139 @@ pub fn link_let_binders(package: &mut Value) {
 /// something other than its application preimage keeps its key.
 pub fn settle(package: &mut Value) {
     // A package patched in wire form is edited by index segment from here.
+    let prior_clause_positions = clause_population_positions(package);
     resolve_operands(package);
     join_application_dependencies(package);
     rebuild_source_map(package);
     refresh_identity(package);
+    refresh_clause_population_keys(package, &prior_clause_positions);
+}
+
+fn clause_population_positions(package: &Value) -> HashMap<String, usize> {
+    let Some(names) = package["temporal_clause_names"].as_array() else {
+        return HashMap::new();
+    };
+    let mut name_indices = HashMap::new();
+    for (index, row) in names.iter().enumerate() {
+        if let Some(declaration) = row.get("declaration") {
+            name_indices.insert(declaration.to_string(), index);
+        }
+    }
+    let mut positions = HashMap::new();
+    for field in ["clause_population_bounds", "clause_population_domains"] {
+        for row in package["checked_term_data"][field]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let Some(clause) = row.get("clause") else {
+                continue;
+            };
+            if let Some(index) = name_indices.get(&clause.to_string()) {
+                positions.insert(clause.to_string(), *index);
+            }
+        }
+    }
+    positions
+}
+
+/// Re-key checked clause-population rows after `settle` rebuilds application
+/// identities. Population contents are authored evidence and remain intact;
+/// each clause identity follows its captured temporal-name row.
+fn refresh_clause_population_keys(package: &mut Value, prior_positions: &HashMap<String, usize>) {
+    let Some(names) = package["temporal_clause_names"].as_array() else {
+        return;
+    };
+    let current_by_position = names
+        .iter()
+        .enumerate()
+        .filter_map(|(position, row)| Some((position, row.get("declaration")?.clone())))
+        .collect::<HashMap<_, _>>();
+    let mut replacements = HashMap::<String, Value>::new();
+    for (old, position) in prior_positions {
+        let Some(new) = current_by_position.get(&position) else {
+            continue;
+        };
+        replacements.insert(old.clone(), new.clone());
+    }
+    for field in ["clause_population_bounds", "clause_population_domains"] {
+        let Some(rows) = package["checked_term_data"][field].as_array_mut() else {
+            continue;
+        };
+        for row in rows {
+            let Some(clause) = row.get("clause") else {
+                continue;
+            };
+            if let Some(replacement) = replacements.get(&clause.to_string()) {
+                row["clause"] = replacement.clone();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod clause_population_refresh_tests {
+    use super::{clause_population_positions, refresh_clause_population_keys};
+    use ix_trace_rs::trace;
+    use serde_json::json;
+
+    #[test]
+    #[trace("FR-038-AC-511")]
+    fn population_rows_follow_their_temporal_name_index_after_rekey() {
+        let old = json!({"package":"p","path":["old"],"ordinal":0});
+        let new = json!({"package":"p","path":["new"],"ordinal":0});
+        let old_second = json!({"package":"p","path":["old-second"],"ordinal":0});
+        let new_second = json!({"package":"p","path":["new-second"],"ordinal":0});
+        let untracked = json!({"package":"p","path":["untracked"],"ordinal":0});
+        let mut package = json!({
+            "temporal_clause_names":[
+                {"declaration":old,"name":"Clause0","occurrence":0},
+                {"declaration":old_second,"name":"Clause0","occurrence":0}
+            ],
+            "checked_term_data":{
+                "clause_population_bounds":[{
+                    "clause":old,
+                    "occurrence":{"role":"claim","ordinal":0},
+                    "bounds":[{"model":"m","population":"pop","bound":"kept"}]
+                }, {
+                    "clause":untracked,
+                    "occurrence":{"role":"claim","ordinal":1},
+                    "bounds":[]
+                }],
+                "clause_population_domains":[{
+                    "clause":old_second,
+                    "occurrence":{"role":"claim","ordinal":0},
+                    "domains":[{"model":"m","population":"pop","maximum":"7"}]
+                }]
+            }
+        });
+        let prior_positions = clause_population_positions(&package);
+        package["temporal_clause_names"][0]["declaration"] = new.clone();
+        package["temporal_clause_names"][1]["declaration"] = new_second.clone();
+
+        refresh_clause_population_keys(&mut package, &prior_positions);
+
+        assert_eq!(
+            package["checked_term_data"]["clause_population_bounds"][0]["clause"],
+            new
+        );
+        assert_eq!(
+            package["checked_term_data"]["clause_population_domains"][0]["clause"],
+            new_second
+        );
+        assert_eq!(
+            package["checked_term_data"]["clause_population_bounds"][0]["bounds"][0]["bound"],
+            "kept"
+        );
+        assert_eq!(
+            package["checked_term_data"]["clause_population_bounds"][1]["clause"],
+            untracked
+        );
+        assert_eq!(
+            package["checked_term_data"]["clause_population_domains"][0]["domains"][0]["maximum"],
+            "7"
+        );
+    }
 }
 
 thread_local! {
