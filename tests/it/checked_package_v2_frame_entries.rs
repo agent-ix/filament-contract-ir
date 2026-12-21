@@ -12,7 +12,8 @@
 use crate::support::checked_package::{
     canonical, evidence_for, evidence_with_document, family_key, family_model_document,
     fixture_source, index_fixture_node_ids, node_id as fixture_node_id, reassign_node_id,
-    rebuild_source_map, refresh_identity, resolve_operands, select_model, settle, sha256_hex,
+    rebuild_complete_source_map, rebuild_source_map, refresh_claim_names, refresh_identity,
+    resolve_operands, select_model, settle, sha256_hex,
     source_owner, structural_id, structural_key, typed_node_id, v2_all_families, BOOLEAN_KEY,
     INTEGER_KEY,
 };
@@ -942,23 +943,138 @@ pub(super) struct StatePackage {
 }
 
 fn add_empty_clause_population_bounds(value: &mut Value, clause: &Value) {
-    value["checked_term_data"]["clause_population_bounds"]
+    let uses_census = nodes(value).iter().any(|node| {
+        node["node_id"] == *clause
+            && matches!(
+                node["semantic_form"].as_str(),
+                Some("temporal_clause" | "constraint")
+            )
+    });
+    let checked_term_data = &mut value["checked_term_data"];
+    let bounds = checked_term_data["clause_population_bounds"]
         .as_array_mut()
-        .expect("clause population bounds")
-        .push(json!({"clause":clause,
+        .expect("clause population bounds");
+    if !bounds.iter().any(|row| row["clause"] == *clause) {
+        bounds.push(json!({"clause":clause,
             "occurrence":{"role":"claim", "ordinal":0},
             "bounds":[]}));
+    }
+    if uses_census {
+        let domains = checked_term_data["clause_population_domains"]
+            .as_array_mut()
+            .expect("clause population domains");
+        if !domains.iter().any(|row| row["clause"] == *clause) {
+            domains.push(json!({"clause":clause,
+                "occurrence":{"role":"claim", "ordinal":0},
+                "domains":[]}));
+        }
+    }
+    sort_clause_population_evidence(value);
 }
 
-fn rekey_clause_population_evidence(value: &mut Value, old_clause: &Value, new_clause: &Value) {
+fn rekey_clause_population_evidence(value: &mut Value, replacements: &[(Value, Value)]) {
     for field in ["clause_population_bounds", "clause_population_domains"] {
         if let Some(rows) = value["checked_term_data"][field].as_array_mut() {
             for row in rows {
-                if row["clause"] == *old_clause {
+                if let Some((_, new_clause)) = replacements
+                    .iter()
+                    .find(|(old_clause, _)| row["clause"] == *old_clause)
+                {
                     row["clause"] = new_clause.clone();
                 }
             }
         }
+    }
+    sort_clause_population_evidence(value);
+}
+
+fn sort_clause_population_evidence(value: &mut Value) {
+    for field in ["clause_population_bounds", "clause_population_domains"] {
+        if let Some(rows) = value["checked_term_data"][field].as_array_mut() {
+            rows.sort_by(|left, right| {
+                id_order(&left["clause"], &right["clause"]).then_with(|| {
+                    left["occurrence"]["ordinal"]
+                        .as_u64()
+                        .cmp(&right["occurrence"]["ordinal"].as_u64())
+                })
+            });
+        }
+    }
+}
+
+fn state_clause_fixture_key(node: &Value) -> (Value, Value) {
+    (
+        node["body"]["operation"]["member"]["clause"].clone(),
+        node["body"]["operation"]["member"]["imported_operation"].clone(),
+    )
+}
+
+fn add_clause_operation_contract_record(value: &mut Value, claim_position: usize) {
+    let prior_clauses: Vec<_> = nodes(value)
+        .iter()
+        .filter(|node| node["semantic_form"] == "state_clause")
+        .map(|node| (state_clause_fixture_key(node), node["node_id"].clone()))
+        .collect();
+    let prior_items = value["requirement_items"].as_array().cloned().unwrap_or_default();
+    let target_key = state_clause_fixture_key(&nodes(value)[claim_position]);
+    let target_old_id = nodes(value)[claim_position]["node_id"].clone();
+    let mut operation_contract_input = value.clone();
+    operation_contract_input["checked_term_data"]["clause_population_bounds"]
+        .as_array_mut()
+        .expect("clause population bounds")
+        .retain(|row| row["clause"] != target_old_id);
+    let (mut updated, _) = crate::checked_package_v2_protocol_body::
+        add_state_clause_operation_contract_record(operation_contract_input, claim_position);
+
+    let mut replacements = Vec::new();
+    for (key, old_id) in prior_clauses {
+        let matching: Vec<_> = nodes(&updated)
+            .iter()
+            .filter(|node| {
+                node["semantic_form"] == "state_clause" && state_clause_fixture_key(node) == key
+            })
+            .map(|node| node["node_id"].clone())
+            .collect();
+        if let [new_id] = matching.as_slice() {
+            replacements.push((old_id, new_id.clone()));
+        }
+    }
+    rekey_clause_population_evidence(&mut updated, &replacements);
+    let generated_items = updated["requirement_items"].as_array().cloned().unwrap_or_default();
+    let target_new_id = nodes(&updated)
+        .iter()
+        .find(|node| {
+            node["semantic_form"] == "state_clause" && state_clause_fixture_key(node) == target_key
+        })
+        .map(|node| node["node_id"].clone())
+        .expect("operation-contract claim remains in graph");
+    let mut items = prior_items;
+    for row in &mut items {
+        if let Some((_, new_id)) = replacements
+            .iter()
+            .find(|(old_id, _)| row["claim"]["node"] == *old_id)
+        {
+            row["claim"]["node"] = new_id.clone();
+        }
+    }
+    items.retain(|row| {
+        row["claim"]["node"] != target_old_id && row["claim"]["node"] != target_new_id
+    });
+    items.extend(generated_items);
+    updated["requirement_items"] = Value::Array(items);
+    *value = updated;
+}
+
+fn add_local_state_operation_contract_records(value: &mut Value) {
+    for clause_kind in ["invariant", "precondition"] {
+        let claim_position = nodes(value)
+            .iter()
+            .position(|node| {
+                node["semantic_form"] == "state_clause"
+                    && node["body"]["operation"]["member"]["clause"] == clause_kind
+            })
+            .expect("local state clause");
+        add_clause_operation_contract_record(value, claim_position);
     }
 }
 
@@ -968,21 +1084,40 @@ fn rekey_clause_population_evidence(value: &mut Value, old_clause: &Value, new_c
 fn settle_state_clause_fixture(value: &mut Value) {
     let prior: Vec<_> = nodes(value)
         .iter()
-        .enumerate()
-        .filter(|(_, node)| node["semantic_form"] == "state_clause")
-        .map(|(position, node)| (position, node["node_id"].clone()))
+        .filter(|node| node["semantic_form"] == "state_clause")
+        .map(|node| (state_clause_fixture_key(node), node["node_id"].clone()))
         .collect();
+    let refresh_invariant_contract = prior.iter().any(|((clause, _), old_id)| {
+        clause == "invariant"
+            && value["requirement_items"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|row| row["claim"]["node"] == *old_id))
+    });
     settle(value);
-    for (position, old_clause_id) in prior {
-        if let Some(new_clause_id) = nodes(value)
-            .get(position)
-            .filter(|node| node["semantic_form"] == "state_clause")
+    let mut replacements = Vec::new();
+    for (key, old_clause_id) in prior {
+        let matching: Vec<_> = nodes(value)
+            .iter()
+            .filter(|node| {
+                node["semantic_form"] == "state_clause" && state_clause_fixture_key(node) == key
+            })
             .map(|node| node["node_id"].clone())
-        {
-            rekey_clause_population_evidence(value, &old_clause_id, &new_clause_id);
-        } else {
-            remove_local_clause_population_evidence(value, &old_clause_id);
+            .collect();
+        if let [new_clause_id] = matching.as_slice() {
+            replacements.push((old_clause_id, new_clause_id.clone()));
         }
+    }
+    rekey_clause_population_evidence(value, &replacements);
+    if refresh_invariant_contract {
+        for row in value["requirement_items"].as_array_mut().into_iter().flatten() {
+            if let Some((_, new_clause)) = replacements
+                .iter()
+                .find(|(old_clause, _)| row["claim"]["node"] == *old_clause)
+            {
+                row["claim"]["node"] = new_clause.clone();
+            }
+        }
+        refresh_invariant_operation_contract_record(value);
     }
 }
 
@@ -1208,6 +1343,7 @@ fn pointed_state_package(anchor_point: Option<Value>, clause_point: Option<Value
             ["execution_point"] = point;
     }
     settle_state_clause_fixture(&mut package.value);
+    add_local_state_operation_contract_records(&mut package.value);
     package
 }
 
@@ -1234,6 +1370,7 @@ fn pointed_invariant(point: Value) -> StatePackage {
     package.value["semantic_graph"]["nodes"][clause]["body"]["operation"]["member"]
         ["execution_point"] = point;
     settle_state_clause_fixture(&mut package.value);
+    add_local_state_operation_contract_records(&mut package.value);
     package
 }
 
@@ -1403,11 +1540,13 @@ fn state_clause_sequence(index_level: &str) -> Value {
                 && node["body"]["operation"]["member"]["clause"] == "invariant"
         })
         .expect("invariant clause");
-    crate::checked_package_v2_protocol_body::add_state_clause_operation_contract_record(
-        package,
-        clause_position,
-    )
-    .0
+    let clause_id = nodes(&package)[clause_position]["node_id"].clone();
+    package["checked_term_data"]["clause_population_bounds"]
+        .as_array_mut()
+        .expect("clause population bounds")
+        .retain(|row| row["clause"] != clause_id);
+    add_clause_operation_contract_record(&mut package, clause_position);
+    package
 }
 
 fn assert_pointed_writer_round_trip(package: &StatePackage, positions: &[usize]) {
@@ -1482,9 +1621,10 @@ fn dependency_reaches(package: &Value, source: &Value, target: &Value) -> bool {
 #[trace("TC-056", "FR-040-AC-33", "FR-040-AC-34", "FR-066-AC-1", "FR-066-AC-4")]
 #[test]
 fn tc_056_model_clause_points_retain_name_and_structural_identity() {
-    let absent = StatePackage::new();
+    let mut absent = StatePackage::new();
+    add_local_state_operation_contract_records(&mut absent.value);
     let CheckedPackageV2ReadResult::Admitted(absent_read) = read(&absent.value) else {
-        panic!("unpointed invariant refused");
+        panic!("unpointed invariant refused: {:?}", read(&absent.value));
     };
     let absent_clause = absent.clause("invariant");
     assert_eq!(
@@ -2696,12 +2836,7 @@ fn imported_clause_package(positions: &[u64]) -> StatePackage {
         .as_array_mut()
         .expect("clause population bounds")
         .retain(|row| row["clause"] != invariant_id);
-    package.value =
-        crate::checked_package_v2_protocol_body::add_state_clause_operation_contract_record(
-            package.value,
-            invariant,
-        )
-        .0;
+    add_clause_operation_contract_record(&mut package.value, invariant);
     remove_imported_names(&mut package.value);
     package
 }
@@ -2780,11 +2915,7 @@ fn refresh_invariant_operation_contract_record(value: &mut Value) {
                 && node["body"]["operation"]["member"]["clause"] == "invariant"
         })
         .expect("invariant after settle");
-    *value = crate::checked_package_v2_protocol_body::add_state_clause_operation_contract_record(
-        value.clone(),
-        invariant,
-    )
-    .0;
+    add_clause_operation_contract_record(value, invariant);
 }
 
 fn encode_imported_package(admitted: &CheckedPackageV2) -> Vec<u8> {
@@ -5757,23 +5888,10 @@ fn tc_462_multiple_claims_of_one_node_share_the_admitted_point() {
         .as_array_mut()
         .expect("clause occurrences")
         .push(json!({"role": "claim", "ordinal": 1}));
-    settle_state_clause_fixture(&mut source.value);
-    let second = source.value["source_map"]
-        .as_array()
-        .expect("source map")
-        .iter()
-        .find(|entry| {
-            entry["node_id"] == source.value["semantic_graph"]["nodes"][position]["node_id"]
-        })
-        .expect("clause source entry")
-        .clone();
-    let mut second = second;
-    second["ordinal"] = json!(1);
-    source.value["source_map"]
-        .as_array_mut()
-        .expect("source map")
-        .push(second);
-    settle_state_clause_fixture(&mut source.value);
+    settle(&mut source.value);
+    rebuild_complete_source_map(&mut source.value);
+    refresh_claim_names(&mut source.value);
+    refresh_identity(&mut source.value);
     let admitted = match read(&source.value) {
         CheckedPackageV2ReadResult::Admitted(package) => package,
         other => panic!("two-claim package refused: {other:?}"),
@@ -5872,13 +5990,17 @@ fn tc_462_point_change_rekeys_node_and_package_without_losing_accessor_value() {
 
 /// Settle a relation fixture and map its second occurrence to the same source.
 fn settle_step_relation(package: &mut Value) {
+    let evidence_rows = relation_evidence_positions(package);
     settle(package);
+    rekey_relation_evidence(package, evidence_rows);
     let relation = position(package, "claim", "step_relation");
     package["semantic_graph"]["nodes"][relation]["dependencies"]
         .as_array_mut()
         .expect("relation dependencies")
         .sort_by(id_order);
+    let evidence_rows = relation_evidence_positions(package);
     settle(package);
+    rekey_relation_evidence(package, evidence_rows);
     let relation = position(package, "claim", "step_relation");
     let mut claim = package["source_map"]
         .as_array()
@@ -5893,6 +6015,69 @@ fn settle_step_relation(package: &mut Value) {
         .expect("source map")
         .push(claim);
     refresh_identity(package);
+}
+
+/// Capture relation-fixture evidence keys by graph position so local settles
+/// keep population rows and requirement claims attached after clauses rekey.
+fn relation_evidence_positions(package: &Value) -> Vec<(Value, usize)> {
+    let graph_nodes = nodes(package);
+    let mut rows = Vec::new();
+    for field in ["clause_population_bounds", "clause_population_domains"] {
+        for row in package["checked_term_data"][field]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let Some(clause) = row.get("clause") else {
+                continue;
+            };
+            if rows.iter().any(|(existing, _)| existing == clause) {
+                continue;
+            }
+            if let Some(position) = graph_nodes
+                .iter()
+                .position(|node| node["node_id"] == *clause)
+            {
+                rows.push((clause.clone(), position));
+            }
+        }
+    }
+    for row in package["requirement_items"].as_array().into_iter().flatten() {
+        let Some(claim) = row.get("claim").and_then(|claim| claim.get("node")) else {
+            continue;
+        };
+        if rows.iter().any(|(existing, _)| existing == claim) {
+            continue;
+        }
+        if let Some(position) = graph_nodes
+            .iter()
+            .position(|node| node["node_id"] == *claim)
+        {
+            rows.push((claim.clone(), position));
+        }
+    }
+    rows
+}
+
+fn rekey_relation_evidence(package: &mut Value, rows: Vec<(Value, usize)>) {
+    let graph_nodes = nodes(package);
+    let replacements = rows
+        .into_iter()
+        .filter_map(|(old, position)| {
+            graph_nodes
+                .get(position)
+                .map(|node| (old, node["node_id"].clone()))
+        })
+        .collect::<Vec<_>>();
+    rekey_clause_population_evidence(package, &replacements);
+    for row in package["requirement_items"].as_array_mut().into_iter().flatten() {
+        if let Some((_, replacement)) = replacements
+            .iter()
+            .find(|(old, _)| row["claim"]["node"] == *old)
+        {
+            row["claim"]["node"] = replacement.clone();
+        }
+    }
 }
 
 /// A source-declared relation over two executions of the selected Account operation.
@@ -6703,7 +6888,8 @@ fn bound_step_relation_package() -> Value {
         .push(json!({
             "node_id": node_id(&key), "schema_version": "filament.checked-semantic-graph/v2",
             "node_tag": "correspondence", "semantic_form": "abstraction_relation",
-            "semantic_type": node_id(&key), "dependencies": [object],
+            "semantic_type": node_id(&key),
+            "dependencies": [object, node_id("model-scalar:integer")],
             "occurrences": [{"role": "declaration", "ordinal": 0}], "body": body,
         }));
     settle_step_relation(&mut package);
@@ -6722,6 +6908,7 @@ fn bound_step_relation_package() -> Value {
 #[test]
 fn step_relation_bound_implementation_requests_code_claim_and_checks_frame() {
     let package = bound_step_relation_package();
+    eprintln!("requirement items: {}", package["requirement_items"]);
     let admitted = match read(&package) {
         CheckedPackageV2ReadResult::Admitted(package) => package,
         other => panic!("bound relation must admit: {other:?}"),
