@@ -3422,7 +3422,6 @@ fn validate<'a, 'wire, 'body, 'budget, 'context>(
     args: ValidationArgs<'a, 'wire, 'body, 'budget, 'context>,
 ) -> Result<ValidatedPackage, ValidationFailure>
 where
-    'wire: 'context,
     'body: 'context,
 {
     let ValidationArgs {
@@ -3493,6 +3492,7 @@ where
         opaque_law_definitions,
         allow_unselected_law_definitions,
     )?;
+    budget.clear_bodies();
     let source_map_index = match source_map_index {
         Some(index) => index,
         None => validate_source_map_entries(

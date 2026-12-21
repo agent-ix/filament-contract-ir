@@ -106,6 +106,11 @@ impl<'b> ReadContext<'b> {
         self.bodies = Some(BodyTable { handles, rows });
     }
 
+    /// Releases the temporary borrowed body table after graph validation.
+    pub(super) fn clear_bodies(&mut self) {
+        self.bodies = None;
+    }
+
     /// The body of graph node `position` in the retained document, with the
     /// node's operand row. Reading it allocates nothing.
     pub(super) fn body(
