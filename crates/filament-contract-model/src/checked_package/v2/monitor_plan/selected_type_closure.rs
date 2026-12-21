@@ -13,7 +13,7 @@ use super::{
     CheckedMonitorClockRead, CheckedMonitorClockReadError, CheckedMonitorClockReadErrorCode,
     CheckedMonitorPlanRef,
 };
-use crate::checked_package::v2::equality_projection::{equality_operator, EqualityRows};
+use crate::checked_package::v2::equality_projection::{EqualityRows, equality_operator};
 use crate::checked_package::v2::native_join_budget::read_visit;
 use crate::checked_package::v2::native_join_storage as storage;
 use crate::checked_package::v2::{
@@ -183,7 +183,7 @@ pub enum SelectedMonitorTypeClosureErrorCode {
 }
 
 /// First typed refusal, without any partial selected closure.
-#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
 #[error("selected monitor type closure refused: {code:?} at {at:?} ({denied_locus:?})")]
 pub struct SelectedMonitorTypeClosureError {
     /// Stable native cause.
@@ -196,6 +196,17 @@ pub struct SelectedMonitorTypeClosureError {
     pub denied_locus: Option<NativeJoinLocus>,
     /// Original exact interruption, preserved from the reached read.
     pub stop: Option<filament_exact::Stop>,
+}
+
+/// A bounded closure projection either refuses its selected inputs or stops.
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+pub enum SelectedMonitorTypeClosureBoundedError {
+    /// A validation refusal with its owned diagnostic.
+    #[error(transparent)]
+    Refused(SelectedMonitorTypeClosureError),
+    /// Kernel value, cancellation, or storage bounds stopped the operation.
+    #[error("selected monitor type closure stopped: {0:?}")]
+    Stopped(filament_exact::Stop),
 }
 
 pub(super) fn native_error(budget: &NativeJoinBudget) -> SelectedMonitorTypeClosureError {
@@ -1030,5 +1041,23 @@ impl<'a> CheckedMonitorPlanRef<'a> {
                 equalities,
             })
         })()
+    }
+
+    /// Project one complete selected monitor type closure under kernel bounds.
+    ///
+    /// A validation refusal and a kernel stop are distinct outcomes. No partial
+    /// selected closure is returned.
+    pub fn project_selected_type_closure_bounded(
+        &self,
+        rows: SelectedMonitorClosureRows<'a>,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<SelectedMonitorTypeClosure<'a>, SelectedMonitorTypeClosureBoundedError> {
+        let mut budget = NativeJoinBudget::unlimited().with_execution(bounds, storage);
+        self.project_selected_type_closure(rows, &mut budget)
+            .map_err(|error| match error.stop {
+                Some(stop) => SelectedMonitorTypeClosureBoundedError::Stopped(stop),
+                None => SelectedMonitorTypeClosureBoundedError::Refused(error),
+            })
     }
 }

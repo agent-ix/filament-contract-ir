@@ -281,6 +281,43 @@ pub fn read_checked_package_structural(
     }
 }
 
+/// Reads a strict checked package against the caller's definition catalog
+/// under kernel value, cancellation, and live storage bounds, without a work
+/// counter. A stop remains distinct from a validation refusal.
+pub fn read_checked_package_with_catalog_bounded(
+    bytes: &[u8],
+    limits: CheckedPackageReadLimits,
+    evidence: &CheckedPackageEvidence,
+    catalog: &DefinitionCatalog,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> CheckedPackageDispatchResult {
+    let mut budget = NativeJoinBudget::unlimited().with_execution(bounds, storage);
+    match read_checked_package_with_catalog_and_budget(
+        bytes,
+        limits,
+        evidence,
+        catalog,
+        &mut budget,
+    ) {
+        CheckedPackageBudgetedDispatchResult::AdmittedV2(package) => {
+            CheckedPackageDispatchResult::AdmittedV2(package)
+        }
+        CheckedPackageBudgetedDispatchResult::Refused(refusal) => {
+            CheckedPackageDispatchResult::Refused(refusal)
+        }
+        CheckedPackageBudgetedDispatchResult::Incomplete(incomplete) => {
+            CheckedPackageDispatchResult::Incomplete(incomplete)
+        }
+        CheckedPackageBudgetedDispatchResult::CatalogUnavailable(error) => {
+            CheckedPackageDispatchResult::CatalogUnavailable(error)
+        }
+        CheckedPackageBudgetedDispatchResult::Stopped(stop) => {
+            CheckedPackageDispatchResult::Stopped(stop)
+        }
+    }
+}
+
 /// [`read_checked_package`] under the caller's budget: the budgeted V2 read,
 /// with each variant mapped one to one. There is no V1 branch.
 pub fn read_checked_package_with_budget(
@@ -400,6 +437,34 @@ mod bounded_reader_tests {
             read_checked_package_bounded(bytes, limits, &evidence, &bounds(cancel), &storage);
         assert!(matches!(
             stopped,
+            CheckedPackageDispatchResult::Stopped(Stop::Cancelled { .. })
+        ));
+
+        let catalog = DefinitionCatalog::new();
+        let catalog_refused = read_checked_package_with_catalog_bounded(
+            bytes,
+            limits,
+            &evidence,
+            &catalog,
+            &uncancelled,
+            &storage,
+        );
+        assert!(matches!(
+            catalog_refused,
+            CheckedPackageDispatchResult::Refused(_)
+        ));
+        let catalog_cancel = Cancel::new();
+        catalog_cancel.cancel(CancelCause::Requested);
+        let catalog_stopped = read_checked_package_with_catalog_bounded(
+            bytes,
+            limits,
+            &evidence,
+            &catalog,
+            &bounds(catalog_cancel),
+            &storage,
+        );
+        assert!(matches!(
+            catalog_stopped,
             CheckedPackageDispatchResult::Stopped(Stop::Cancelled { .. })
         ));
     }

@@ -4,14 +4,14 @@
 //! FR-354: join FSL's model-owned enum identities to admitted selected cases.
 
 use super::model_members::DeclarationForm;
-use super::native_join_budget::{read_visit, NativeReadDenied};
+use super::native_join_budget::{NativeReadDenied, read_visit};
 use super::native_join_storage as storage;
 use super::{
     CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2, CheckedTerm, LiteralKind,
     ModelForm, ValueForm,
 };
 use super::{NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource};
-use filament_exact::{EnumShape, NodeKey, Stop, VariantId};
+use filament_exact::{Bounds, EnumShape, NodeKey, Stop, StorageBudget, VariantId};
 
 /// One model-owned enum declaration and the Exact key issued by FSL.
 ///
@@ -174,6 +174,29 @@ pub struct SelectedModelEnumError {
     pub stop: Option<Stop>,
 }
 
+/// A bounded model-enum operation either refuses its semantic evidence or
+/// stops before deciding it.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum SelectedModelEnumBoundedError {
+    /// The stage rows do not match the admitted package.
+    #[error(transparent)]
+    Refused(SelectedModelEnumError),
+    /// Kernel value, cancellation, or storage bounds stopped the operation.
+    #[error("model enum read stopped: {0:?}")]
+    Stopped(Stop),
+}
+
+fn bounded_enum_error(mut error: SelectedModelEnumError) -> SelectedModelEnumBoundedError {
+    match error.stop.take() {
+        Some(stop) => SelectedModelEnumBoundedError::Stopped(stop),
+        None => SelectedModelEnumBoundedError::Refused(error),
+    }
+}
+
+fn bounded_enum_budget(bounds: &Bounds, storage: &StorageBudget) -> NativeJoinBudget {
+    NativeJoinBudget::unlimited().with_execution(bounds, storage)
+}
+
 /// Validated model enum stage rows for one admitted checked package instance.
 ///
 /// A caller-created Exact key remains a producer claim. This index verifies
@@ -276,6 +299,23 @@ impl<'a> SelectedModelEnums<'a> {
             &mut cx,
         )
         .map_err(|error| cx.public_error(error))
+    }
+
+    /// Join producer rows to an admitted package under kernel bounds and the
+    /// caller's live storage owner, without a work counter.
+    pub fn from_stage_rows_bounded(
+        package: &'a CheckedPackageV2,
+        declarations: impl IntoIterator<Item = SelectedModelEnumDeclarationRow>,
+        members: impl IntoIterator<Item = SelectedModelEnumMemberRow>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, SelectedModelEnumBoundedError> {
+        bounds
+            .poll()
+            .map_err(SelectedModelEnumBoundedError::Stopped)?;
+        let mut budget = bounded_enum_budget(bounds, storage);
+        Self::from_stage_rows(package, declarations, members, &mut budget)
+            .map_err(bounded_enum_error)
     }
 
     fn from_stage_rows_inner<'r>(
@@ -420,6 +460,23 @@ impl<'a> SelectedModelEnums<'a> {
             .map_err(|error| cx.public_error(error))
     }
 
+    /// Return the validated declaration row under kernel bounds and the
+    /// caller's live storage owner, without a work counter.
+    pub fn read_declaration_bounded(
+        &self,
+        package: &CheckedPackageV2,
+        node: &CheckedNodeId,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<&SelectedModelEnumDeclarationRow, SelectedModelEnumBoundedError> {
+        bounds
+            .poll()
+            .map_err(SelectedModelEnumBoundedError::Stopped)?;
+        let mut budget = bounded_enum_budget(bounds, storage);
+        self.read_declaration(package, node, &mut budget)
+            .map_err(bounded_enum_error)
+    }
+
     fn read_declaration_inner(
         &self,
         package: &CheckedPackageV2,
@@ -445,6 +502,23 @@ impl<'a> SelectedModelEnums<'a> {
             .map_err(|error| cx.public_error(error))
     }
 
+    /// Return the validated member row under kernel bounds and the caller's
+    /// live storage owner, without a work counter.
+    pub fn read_member_bounded(
+        &self,
+        package: &CheckedPackageV2,
+        node: &CheckedNodeId,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<&SelectedModelEnumMemberRow, SelectedModelEnumBoundedError> {
+        bounds
+            .poll()
+            .map_err(SelectedModelEnumBoundedError::Stopped)?;
+        let mut budget = bounded_enum_budget(bounds, storage);
+        self.read_member(package, node, &mut budget)
+            .map_err(bounded_enum_error)
+    }
+
     fn read_member_inner(
         &self,
         package: &CheckedPackageV2,
@@ -468,6 +542,23 @@ impl<'a> SelectedModelEnums<'a> {
         let mut cx = EnumVisits { native: budget };
         self.read_shape_inner(package, row, &mut cx)
             .map_err(|error| cx.public_error(error))
+    }
+
+    /// Join one shape under kernel bounds and the caller's live storage
+    /// owner, without a work counter.
+    pub fn read_shape_bounded(
+        &self,
+        package: &CheckedPackageV2,
+        row: &SelectedModelEnumShapeRow,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<(), SelectedModelEnumBoundedError> {
+        bounds
+            .poll()
+            .map_err(SelectedModelEnumBoundedError::Stopped)?;
+        let mut budget = bounded_enum_budget(bounds, storage);
+        self.read_shape(package, row, &mut budget)
+            .map_err(bounded_enum_error)
     }
     fn read_shape_inner(
         &self,
@@ -672,4 +763,104 @@ fn row_error(error: super::ExactTypeProjectionError) -> RuntimeEnumError {
             .stop
             .expect("selected enum row storage preserves its typed stop"),
     )
+}
+
+#[cfg(test)]
+mod bounded_read_tests {
+    use super::*;
+
+    fn package() -> CheckedPackageV2 {
+        crate::checked_package::v2::composite_operands::tests::package()
+    }
+
+    #[test]
+    fn bounded_model_enum_entries_keep_refusal_and_stop_distinct() {
+        let package = package();
+        let node = package
+            .node_ids_ascending()
+            .next()
+            .expect("fixture package has a graph node")
+            .clone();
+        let storage = crate::exact_fixture::storage();
+        let bounds = crate::exact_fixture::bounds();
+        let empty =
+            SelectedModelEnums::from_stage_rows_bounded(&package, [], [], &bounds, &storage)
+                .expect("empty producer rows are a valid index");
+        assert!(matches!(
+            empty.read_declaration_bounded(&package, &node, &bounds, &storage),
+            Err(SelectedModelEnumBoundedError::Refused(
+                SelectedModelEnumError {
+                    code: SelectedModelEnumErrorCode::UnavailableWitness,
+                    ..
+                }
+            ))
+        ));
+        assert!(matches!(
+            empty.read_member_bounded(&package, &node, &bounds, &storage),
+            Err(SelectedModelEnumBoundedError::Refused(
+                SelectedModelEnumError {
+                    code: SelectedModelEnumErrorCode::UnavailableWitness,
+                    ..
+                }
+            ))
+        ));
+        let key = crate::exact_fixture::node_key(
+            "bounded-model-enum-test",
+            vec![filament_exact::PathSegment::Text("enum".into())],
+            0,
+        )
+        .unwrap();
+        let shape = SelectedModelEnumShapeRow {
+            structural_node: node.clone(),
+            node_key: key,
+            selected_document: "document".into(),
+            original_identity: "declaration".into(),
+            shape: crate::exact_fixture::enum_shape(false, []),
+            cases: vec![],
+        };
+        assert!(matches!(
+            empty.read_shape_bounded(&package, &shape, &bounds, &storage),
+            Err(SelectedModelEnumBoundedError::Refused(
+                SelectedModelEnumError {
+                    code: SelectedModelEnumErrorCode::UnavailableWitness,
+                    ..
+                }
+            ))
+        ));
+
+        let stopped_bounds = crate::exact_fixture::bounds();
+        stopped_bounds
+            .cancel()
+            .cancel(filament_exact::CancelCause::Requested);
+        assert!(matches!(
+            SelectedModelEnums::from_stage_rows_bounded(
+                &package,
+                [],
+                [],
+                &stopped_bounds,
+                &storage,
+            ),
+            Err(SelectedModelEnumBoundedError::Stopped(
+                Stop::Cancelled { .. }
+            ))
+        ));
+        assert!(matches!(
+            empty.read_declaration_bounded(&package, &node, &stopped_bounds, &storage),
+            Err(SelectedModelEnumBoundedError::Stopped(
+                Stop::Cancelled { .. }
+            ))
+        ));
+        assert!(matches!(
+            empty.read_member_bounded(&package, &node, &stopped_bounds, &storage),
+            Err(SelectedModelEnumBoundedError::Stopped(
+                Stop::Cancelled { .. }
+            ))
+        ));
+        assert!(matches!(
+            empty.read_shape_bounded(&package, &shape, &stopped_bounds, &storage),
+            Err(SelectedModelEnumBoundedError::Stopped(
+                Stop::Cancelled { .. }
+            ))
+        ));
+    }
 }

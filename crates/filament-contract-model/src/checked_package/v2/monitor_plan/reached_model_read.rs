@@ -3,11 +3,11 @@
 
 //! Reached model and unit facts for the selected monitor graph walk.
 
-use super::selected_closure_walk::RuntimeWalkError;
 use super::CheckedMonitorPlanRef;
+use super::selected_closure_walk::RuntimeWalkError;
 use crate::checked_package::v2::model_enum_witness::RuntimeEnumError;
 use crate::checked_package::v2::model_members::{DeclarationForm, MemberType};
-use crate::checked_package::v2::native_join_budget::{read_node_work, NativeReadDenied};
+use crate::checked_package::v2::native_join_budget::{NativeReadDenied, read_node_work};
 use crate::checked_package::v2::native_join_storage as storage;
 use crate::checked_package::v2::{
     CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedTerm, ExactTypeProjectionError,
@@ -1561,15 +1561,19 @@ mod tests {
             assert_eq!(closure.tick_unit_dimension(), &dimension, "model={model}");
             let types = closure.model_types();
             if model {
-                assert!(types
-                    .model_units()
-                    .iter()
-                    .any(|unit| unit.structural_node == tick));
+                assert!(
+                    types
+                        .model_units()
+                        .iter()
+                        .any(|unit| unit.structural_node == tick)
+                );
             } else {
-                assert!(types
-                    .units()
-                    .iter()
-                    .any(|unit| unit.structural_node == tick));
+                assert!(
+                    types
+                        .units()
+                        .iter()
+                        .any(|unit| unit.structural_node == tick)
+                );
             }
             assert!(
                 types
@@ -2590,8 +2594,10 @@ mod tests {
                     Some(CheckedNodeKind::CompositeType(super::super::CompositeTypeForm::Map)),
                     None,
                 ) => {
-                    let [CheckedTerm::Binding { value: key, .. }, CheckedTerm::Binding { value, .. }] =
-                        members.as_slice()
+                    let [
+                        CheckedTerm::Binding { value: key, .. },
+                        CheckedTerm::Binding { value, .. },
+                    ] = members.as_slice()
                     else {
                         panic!("map operands");
                     };
@@ -3189,6 +3195,79 @@ mod tests {
             "first native locus: {:?}",
             error.at
         );
+    }
+
+    #[test]
+    fn selected_monitor_closure_bounded_distinguishes_refusal_from_stop() {
+        use super::super::selected_type_closure::SelectedMonitorClosureRows;
+        let package = admitted_monitor_for_closure();
+        let authority = test_authority(&package);
+        let equality_apps = equality_rows(&package);
+        let (declarations, fields, source_units) = producer_rows(&package);
+        let (source_records, source_tuples, source_unions, source_collections) =
+            source_rows(&package);
+        let plan = package.monitor_plans().next().unwrap();
+        let full_rows = SelectedMonitorClosureRows {
+            declarations: &declarations,
+            fields: &fields,
+            model_tuples: &[],
+            source_units: &source_units,
+            model_enum_declarations: &[],
+            model_enum_members: &[],
+            model_enum_shapes: &[],
+            model_unions: &[],
+            source_records: &source_records,
+            source_tuples: &source_tuples,
+            source_unions: &source_unions,
+            source_enums: &[],
+            source_collections: &source_collections,
+            equality_applications: &equality_apps,
+            equality_facts: &[],
+            authority: &authority,
+        };
+        let missing_rows = SelectedMonitorClosureRows {
+            declarations: &declarations,
+            fields: &fields,
+            model_tuples: &[],
+            source_units: &source_units,
+            model_enum_declarations: &[],
+            model_enum_members: &[],
+            model_enum_shapes: &[],
+            model_unions: &[],
+            source_records: &[],
+            source_tuples: &source_tuples,
+            source_unions: &source_unions,
+            source_enums: &[],
+            source_collections: &source_collections,
+            equality_applications: &equality_apps,
+            equality_facts: &[],
+            authority: &authority,
+        };
+        let storage = crate::exact_fixture::storage();
+        let cancelled = crate::exact_fixture::bounds();
+        cancelled
+            .cancel()
+            .cancel(filament_exact::CancelCause::Requested);
+        assert!(matches!(
+            plan.project_selected_type_closure_bounded(
+                full_rows,
+                &cancelled,
+                &storage,
+            ),
+            Err(crate::SelectedMonitorTypeClosureBoundedError::Stopped(
+                filament_exact::Stop::Cancelled {
+                    cause: filament_exact::CancelCause::Requested
+                }
+            ))
+        ));
+        assert!(matches!(
+            plan.project_selected_type_closure_bounded(
+                missing_rows,
+                &crate::exact_fixture::bounds(),
+                &storage,
+            ),
+            Err(crate::SelectedMonitorTypeClosureBoundedError::Refused(_))
+        ));
     }
 
     /// Trace: FR-357, FR-357-AC-13. The admitted root reaches exactly the
@@ -3900,10 +3979,12 @@ mod tests {
         fixture_support::rebuild_complete_source_map(&mut emitted);
         fixture_support::refresh_identity(&mut emitted);
         let extra = admit_wire(&emitted, &document);
-        assert!(extra
-            .models
-            .selected_declaration_entry(&selected_node(&extra, original))
-            .is_some());
+        assert!(
+            extra
+                .models
+                .selected_declaration_entry(&selected_node(&extra, original))
+                .is_some()
+        );
         let (declarations, fields, units) = producer_rows(&baseline);
         let read = |package: &CheckedPackageV2, budget: &mut NativeJoinBudget| {
             package
@@ -4219,10 +4300,12 @@ mod tests {
             let closure = plan
                 .project_selected_type_closure(rows.view(), &mut budget)
                 .expect("unreached malformed map does not refuse");
-            assert!(!closure
-                .identities()
-                .source_collection_rows()
-                .any(|row| row.structural_node == rows.collections[0].structural_node));
+            assert!(
+                !closure
+                    .identities()
+                    .source_collection_rows()
+                    .any(|row| row.structural_node == rows.collections[0].structural_node)
+            );
             let mut rows = Rows::new(&package);
             let key = rows.reached_map().key_node.clone();
             let unary = rows
