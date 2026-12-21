@@ -2600,7 +2600,7 @@ mod structural_node_identity_tests {
     /// Ranks of `keys` in `CheckedNodeId::cmp` order, from the shared rank
     /// table with every request admitted.
     fn rank_checked_node_ids(keys: &[std::sync::Arc<CheckedNodeId>]) -> Vec<usize> {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let table = filament_exact::NodeRankTable::build_bounded(
@@ -3933,7 +3933,7 @@ mod structural_rank_order_tests {
     fn shared_ranks_agree_with_every_structural_comparator() {
         for seed in [1, 7, 42] {
             let keys = corpus(seed);
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 u64::MAX,
@@ -3974,7 +3974,7 @@ mod structural_rank_order_tests {
                 })
             })
             .collect();
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let table = NodeRankTable::build_bounded(

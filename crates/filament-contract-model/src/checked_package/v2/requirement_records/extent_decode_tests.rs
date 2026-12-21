@@ -173,8 +173,8 @@ fn streamed_extents_preserve_original_validation_order_and_locus() {
         r#"{"classification":"unbounded","domains":[{"domain":{"type":"node","path":[]},"kind":"integer"}]}"#,
     ] {
         assert_eq!(
-            native_result::<super::RequirementExtentWire>(input),
-            native_result::<OriginalExtent>(input),
+            streamed_result::<super::RequirementExtentWire>(input),
+            streamed_result::<OriginalExtent>(input),
             "{input}"
         );
     }

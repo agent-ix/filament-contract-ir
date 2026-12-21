@@ -1387,6 +1387,7 @@ pub(super) fn node_form(tag: &str) -> &'static str {
 mod chain_walk_tests {
     use super::GraphIndex;
     use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment};
+    use filament_exact::StorageBudget;
     use ix_trace_rs::trace;
 
     fn id(name: &str) -> CheckedNodeId {
@@ -1529,6 +1530,7 @@ mod rank_tests {
     use crate::checked_package::common::storage_probe::smallest_unstopped;
     use crate::checked_package::shared::node_order_tests::corpus;
     use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment as Segment};
+    use crate::checked_package::common::ValidationFailure;
     use crate::checked_package::v2::ReadContext;
     use filament_exact::{Bounds, StorageBudget, StorageClass};
     use ix_trace_rs::trace;
@@ -1723,13 +1725,13 @@ mod rank_tests {
             )))
         ));
         // A member is ranked by its storage and requests nothing.
-        let member = {
+        let member_rank = {
             let owner = StorageBudget::new(StorageClass::Workspace, 0);
             let rank = ReadContext::bounded(&bounds, &owner).probe_rank(&table, &holder);
             assert_eq!(owner.live(), 0);
             rank
         };
-        assert_eq!(rank.ok(), Some(table.rank_index(&holder)));
+        assert_eq!(member_rank.ok(), Some(table.rank_index(&holder)));
     }
 
     /// A 16,000-level shared chain ranks with every child before its parent
@@ -1825,6 +1827,7 @@ mod comparison_bound_tests {
     use super::*;
     use filament_exact::{Bounds, StorageBudget, StorageClass};
     use ix_trace_rs::trace;
+    use super::super::stage_storage::Path;
 
     fn id(name: &str) -> CheckedNodeId {
         CheckedNodeId {
