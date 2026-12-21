@@ -3,7 +3,7 @@
 
 //! FR-038: bounded, package-authored domains of structural comparison operands.
 
-use super::native_join_storage::{LeasedVec, check_text_bytes, copy_node, copy_text};
+use super::native_join_storage::{check_text_bytes, copy_node, copy_text, LeasedVec};
 use super::retained_index::NodePositions;
 use super::structural::{
     is_integer_bound, is_non_negative_integer, typed_aggregate, typed_binding, typed_reference,
@@ -1568,7 +1568,7 @@ fn closed_literal<'a>(
 
 #[cfg(test)]
 pub(in crate::checked_package::v2) mod tests {
-    use super::super::{CheckedOccurrenceRole, smallest_allowance};
+    use super::super::{smallest_allowance, CheckedOccurrenceRole};
     use super::*;
     use crate::{
         CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageRefusalCode,
@@ -1749,8 +1749,8 @@ pub(in crate::checked_package::v2) mod tests {
         wire
     }
 
-    fn selected_model_dimension_equivalence_wire()
-    -> (Value, CheckedNodeId, CheckedNodeId, Vec<(String, Value)>) {
+    fn selected_model_dimension_equivalence_wire(
+    ) -> (Value, CheckedNodeId, CheckedNodeId, Vec<(String, Value)>) {
         use super::super::CheckedNodePathSegment as Segment;
 
         let models = [
@@ -2073,8 +2073,8 @@ pub(in crate::checked_package::v2) mod tests {
             ("acme/flow", selected[1].1),
         ] {
             let mut invalid = wire.clone();
-            invalid["semantic_graph"]["nodes"][equivalence_position]["body"]["dimension_node_ids"]
-                [0] = json!({"package":package,"node":node});
+            invalid["semantic_graph"]["nodes"][equivalence_position]["body"]
+                ["dimension_node_ids"][0] = json!({"package":package,"node":node});
             let refused = CheckedPackageV2::read(
                 &crate::checked_package::v2::test_support::canonical(&invalid),
                 CheckedPackageReadLimits::bounded(),
@@ -2279,8 +2279,8 @@ pub(in crate::checked_package::v2) mod tests {
     }
 
     fn bounded_text_equality_wire() -> Value {
-        use super::super::LawRole;
         use super::super::operation_catalog::operation_catalog;
+        use super::super::LawRole;
 
         let mut wire = boolean_equality_wire();
         let ids = &fixture().1;
@@ -2349,8 +2349,8 @@ pub(in crate::checked_package::v2) mod tests {
         CheckedNodeId,
         CheckedNodeId,
     ) {
-        use super::super::LawRole;
         use super::super::operation_catalog::operation_catalog;
+        use super::super::LawRole;
 
         let mut wire = boolean_equality_wire();
         let ids = &fixture().1;
@@ -2625,14 +2625,14 @@ pub(in crate::checked_package::v2) mod tests {
             )
             .collect::<Vec<_>>();
             let refused = refused(package.admitted_equality_bounded(
-                &application,
-                &occurrence,
-                std::slice::from_ref(&application_row),
-                &facts,
-                &[],
-                &crate::checked_package::v2::test_unbounded_bounds(),
-                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
-            ));
+                    &application,
+                    &occurrence,
+                    std::slice::from_ref(&application_row),
+                    &facts,
+                    &[],
+                    &crate::checked_package::v2::test_unbounded_bounds(),
+                    &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+                ));
             assert_eq!(
                 refused.code,
                 super::super::AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
@@ -2682,14 +2682,14 @@ pub(in crate::checked_package::v2) mod tests {
             ),
         );
         let missing = refused(package.admitted_equality_bounded(
-            &application,
-            &occurrence,
-            std::slice::from_ref(&row),
-            &[],
-            &[],
-            &crate::checked_package::v2::test_unbounded_bounds(),
-            &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
-        ));
+                &application,
+                &occurrence,
+                std::slice::from_ref(&row),
+                &[],
+                &[],
+                &crate::checked_package::v2::test_unbounded_bounds(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+            ));
         assert_eq!(
             missing.code,
             super::super::AdmittedEqualityReadErrorCode::UnavailableEqualityWitness
@@ -2737,10 +2737,7 @@ pub(in crate::checked_package::v2) mod tests {
             Some(missing.code)
         );
         assert_eq!(
-            selected_error
-                .equality
-                .as_deref()
-                .and_then(|error| error.at.as_deref()),
+            selected_error.equality.as_deref().and_then(|error| error.at.as_deref()),
             missing.at.as_deref()
         );
     }
@@ -2843,23 +2840,23 @@ pub(in crate::checked_package::v2) mod tests {
             occurrence: occurrence.clone(),
         };
         let selected_read = |fact_rows: &[super::super::SelectedEqualityFactRow]| {
-            package.project_selected_facts_bounded(
-                super::super::SelectedFactIds {
-                    declarations: &[],
-                    fields: &[],
-                    equalities: std::slice::from_ref(&selected),
-                },
-                super::super::SelectedFactRows {
-                    declarations: &[],
-                    fields: &[],
-                    source_units: &[],
-                    equality_applications: std::slice::from_ref(&application_row),
-                    equality_facts: fact_rows,
-                },
-                &crate::checked_package::v2::test_unbounded_bounds(),
-                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
-            )
-        };
+                package.project_selected_facts_bounded(
+                    super::super::SelectedFactIds {
+                        declarations: &[],
+                        fields: &[],
+                        equalities: std::slice::from_ref(&selected),
+                    },
+                    super::super::SelectedFactRows {
+                        declarations: &[],
+                        fields: &[],
+                        source_units: &[],
+                        equality_applications: std::slice::from_ref(&application_row),
+                        equality_facts: fact_rows,
+                    },
+                    &crate::checked_package::v2::test_unbounded_bounds(),
+                    &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+                )
+            };
         let complete = selected_read(&facts).expect("selected Text facts join");
         assert_eq!(complete.equalities.len(), 1);
         assert_eq!(complete.equalities[0].decision, admitted);
@@ -2877,14 +2874,14 @@ pub(in crate::checked_package::v2) mod tests {
         );
         assert_eq!(duplicate_selected.at.as_deref(), Some(&type_id));
         let duplicate = refused(package.admitted_equality_bounded(
-            &application,
-            &occurrence,
-            &[application_row],
-            &facts,
-            &[],
-            &crate::checked_package::v2::test_unbounded_bounds(),
-            &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
-        ));
+                &application,
+                &occurrence,
+                &[application_row],
+                &facts,
+                &[],
+                &crate::checked_package::v2::test_unbounded_bounds(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+            ));
         assert_eq!(
             duplicate.code,
             super::super::AdmittedEqualityReadErrorCode::DuplicateEqualityWitness
@@ -3234,14 +3231,14 @@ pub(in crate::checked_package::v2) mod tests {
             2
         );
         let missing_source = refused(package.admitted_equality_bounded(
-            &application,
-            &occurrence,
-            std::slice::from_ref(&application_row),
-            &facts,
-            &[],
-            &crate::checked_package::v2::test_unbounded_bounds(),
-            &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
-        ));
+                &application,
+                &occurrence,
+                std::slice::from_ref(&application_row),
+                &facts,
+                &[],
+                &crate::checked_package::v2::test_unbounded_bounds(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+            ));
         assert_eq!(
             missing_source.witness,
             Some(super::super::EqualityWitnessKind::SourceUnit)
@@ -3264,14 +3261,14 @@ pub(in crate::checked_package::v2) mod tests {
             }
         }
         let wrong_order = refused(package.admitted_equality_bounded(
-            &application,
-            &occurrence,
-            std::slice::from_ref(&application_row),
-            &reversed,
-            std::slice::from_ref(&source_row),
-            &crate::checked_package::v2::test_unbounded_bounds(),
-            &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
-        ));
+                &application,
+                &occurrence,
+                std::slice::from_ref(&application_row),
+                &reversed,
+                std::slice::from_ref(&source_row),
+                &crate::checked_package::v2::test_unbounded_bounds(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+            ));
         assert_eq!(
             wrong_order.code,
             super::super::AdmittedEqualityReadErrorCode::MismatchedEqualityWitness
@@ -3646,14 +3643,14 @@ pub(in crate::checked_package::v2) mod tests {
         };
         *target_node = dimension_node.clone();
         let mismatch = refused(package.admitted_equality_bounded(
-            &application,
-            &occurrence,
-            std::slice::from_ref(&application_row),
-            &changed,
-            std::slice::from_ref(&source_row),
-            &crate::checked_package::v2::test_unbounded_bounds(),
-            &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
-        ));
+                &application,
+                &occurrence,
+                std::slice::from_ref(&application_row),
+                &changed,
+                std::slice::from_ref(&source_row),
+                &crate::checked_package::v2::test_unbounded_bounds(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+            ));
         assert_eq!(
             mismatch.code,
             super::super::AdmittedEqualityReadErrorCode::MismatchedEqualityWitness
@@ -3669,14 +3666,14 @@ pub(in crate::checked_package::v2) mod tests {
             )
         });
         let missing = refused(package.admitted_equality_bounded(
-            &application,
-            &occurrence,
-            &[application_row],
-            &facts,
-            &[source_row],
-            &crate::checked_package::v2::test_unbounded_bounds(),
-            &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
-        ));
+                &application,
+                &occurrence,
+                &[application_row],
+                &facts,
+                &[source_row],
+                &crate::checked_package::v2::test_unbounded_bounds(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+            ));
         assert_eq!(
             missing.code,
             super::super::AdmittedEqualityReadErrorCode::UnavailableEqualityWitness
@@ -3869,7 +3866,9 @@ pub(in crate::checked_package::v2) mod tests {
         assert!(matches!(
             refusal,
             super::super::AdmittedEqualityBoundedReadError::Stopped(
-                filament_exact::Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. })
+                filament_exact::Stop::Physical(
+                    filament_exact::PhysicalStop::WorkspaceLimit { .. }
+                )
             )
         ));
         let super::super::EqualityFactWitness::EnumMember { case, .. } = &mut facts[2].fact else {
@@ -3972,14 +3971,14 @@ pub(in crate::checked_package::v2) mod tests {
             ),
         );
         let missing = refused(package.admitted_equality_bounded(
-            &application,
-            &occurrence,
-            &[row],
-            &[],
-            &[],
-            &crate::checked_package::v2::test_unbounded_bounds(),
-            &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
-        ));
+                &application,
+                &occurrence,
+                &[row],
+                &[],
+                &[],
+                &crate::checked_package::v2::test_unbounded_bounds(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+            ));
         assert_eq!(
             missing.code,
             super::super::AdmittedEqualityReadErrorCode::UnavailableEqualityWitness
@@ -4108,7 +4107,9 @@ pub(in crate::checked_package::v2) mod tests {
         assert!(matches!(
             storage_error,
             super::super::AdmittedEqualityBoundedReadError::Stopped(
-                filament_exact::Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. })
+                filament_exact::Stop::Physical(
+                    filament_exact::PhysicalStop::WorkspaceLimit { .. }
+                )
             )
         ));
         let zero_error = package
@@ -4125,31 +4126,33 @@ pub(in crate::checked_package::v2) mod tests {
         assert!(matches!(
             zero_error,
             super::super::AdmittedEqualityBoundedReadError::Stopped(
-                filament_exact::Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. })
+                filament_exact::Stop::Physical(
+                    filament_exact::PhysicalStop::WorkspaceLimit { .. }
+                )
             )
         ));
         assert_eq!(
             refused(package.admitted_equality_bounded(
+                    &application,
+                    &occurrence,
+                    &[],
+                    &[],
+                    &[],
+                    &crate::checked_package::v2::test_unbounded_bounds(),
+                    &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+                ))
+                .code,
+            super::super::AdmittedEqualityReadErrorCode::UnavailableEqualityWitness
+        );
+        let duplicate = refused(package.admitted_equality_bounded(
                 &application,
                 &occurrence,
-                &[],
+                &[row.clone(), row.clone()],
                 &[],
                 &[],
                 &crate::checked_package::v2::test_unbounded_bounds(),
                 &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
-            ))
-            .code,
-            super::super::AdmittedEqualityReadErrorCode::UnavailableEqualityWitness
-        );
-        let duplicate = refused(package.admitted_equality_bounded(
-            &application,
-            &occurrence,
-            &[row.clone(), row.clone()],
-            &[],
-            &[],
-            &crate::checked_package::v2::test_unbounded_bounds(),
-            &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
-        ));
+            ));
         assert_eq!(
             duplicate.code,
             super::super::AdmittedEqualityReadErrorCode::DuplicateEqualityWitness
@@ -4161,14 +4164,14 @@ pub(in crate::checked_package::v2) mod tests {
             crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
         );
         let mismatch = refused(package.admitted_equality_bounded(
-            &application,
-            &occurrence,
-            &[changed_location],
-            &[],
-            &[],
-            &crate::checked_package::v2::test_unbounded_bounds(),
-            &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
-        ));
+                &application,
+                &occurrence,
+                &[changed_location],
+                &[],
+                &[],
+                &crate::checked_package::v2::test_unbounded_bounds(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+            ));
         assert_eq!(
             mismatch.code,
             super::super::AdmittedEqualityReadErrorCode::MismatchedEqualityWitness
@@ -4176,14 +4179,14 @@ pub(in crate::checked_package::v2) mod tests {
         let mut foreign = row;
         foreign.application.package = "foreign".into();
         let foreign = refused(package.admitted_equality_bounded(
-            &application,
-            &occurrence,
-            &[foreign],
-            &[],
-            &[],
-            &crate::checked_package::v2::test_unbounded_bounds(),
-            &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
-        ));
+                &application,
+                &occurrence,
+                &[foreign],
+                &[],
+                &[],
+                &crate::checked_package::v2::test_unbounded_bounds(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+            ));
         assert_eq!(
             foreign.code,
             super::super::AdmittedEqualityReadErrorCode::ForeignEqualityWitness
@@ -4194,28 +4197,28 @@ pub(in crate::checked_package::v2) mod tests {
         };
         assert_eq!(
             refused(package.admitted_equality_bounded(
-                &application,
-                &wrong_occurrence,
-                &[],
-                &[],
-                &[],
-                &crate::checked_package::v2::test_unbounded_bounds(),
-                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
-            ))
-            .code,
+                    &application,
+                    &wrong_occurrence,
+                    &[],
+                    &[],
+                    &[],
+                    &crate::checked_package::v2::test_unbounded_bounds(),
+                    &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+                ))
+                .code,
             super::super::AdmittedEqualityReadErrorCode::WrongOccurrence
         );
         assert_eq!(
             refused(self::package().admitted_equality_bounded(
-                &application,
-                &occurrence,
-                &[],
-                &[],
-                &[],
-                &crate::checked_package::v2::test_unbounded_bounds(),
-                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
-            ))
-            .code,
+                    &application,
+                    &occurrence,
+                    &[],
+                    &[],
+                    &[],
+                    &crate::checked_package::v2::test_unbounded_bounds(),
+                    &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+                ))
+                .code,
             super::super::AdmittedEqualityReadErrorCode::UnavailableEqualityDecision
         );
     }
@@ -4280,13 +4283,17 @@ pub(in crate::checked_package::v2) mod tests {
                 &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             )
         };
-        let complete = read(ids(), rows(&application_rows)).unwrap();
+        let complete = read(ids(), rows(&application_rows))
+            .unwrap();
         assert!(complete.declarations.is_empty());
         assert!(complete.fields.is_empty());
         assert_eq!(complete.equalities.len(), 1);
         assert_eq!(complete.equalities[0].id, id);
         assert_eq!(complete.equalities[0].decision.application(), &original);
-        assert_eq!(read(ids(), rows(&application_rows)).as_ref(), Ok(&complete),);
+        assert_eq!(
+            read(ids(), rows(&application_rows)).as_ref(),
+            Ok(&complete),
+        );
         let missing = read(ids(), rows(&[])).unwrap_err();
         assert_eq!(
             missing.code,
@@ -4323,14 +4330,14 @@ pub(in crate::checked_package::v2) mod tests {
         foreign.application.package = "foreign".into();
         let foreign_equalities = [foreign.clone()];
         let foreign_error = read(
-            super::super::SelectedFactIds {
-                declarations: &[],
-                fields: &[],
-                equalities: &foreign_equalities,
-            },
-            rows(&application_rows),
-        )
-        .unwrap_err();
+                super::super::SelectedFactIds {
+                    declarations: &[],
+                    fields: &[],
+                    equalities: &foreign_equalities,
+                },
+                rows(&application_rows),
+            )
+            .unwrap_err();
         assert_eq!(
             foreign_error.code,
             super::super::SelectedFactsErrorCode::ForeignNode
@@ -4339,14 +4346,14 @@ pub(in crate::checked_package::v2) mod tests {
         let mut wrong_occurrence = id.clone();
         wrong_occurrence.occurrence.ordinal = 1;
         let wrong_occurrence_error = read(
-            super::super::SelectedFactIds {
-                declarations: &[],
-                fields: &[],
-                equalities: &[wrong_occurrence],
-            },
-            rows(&application_rows),
-        )
-        .unwrap_err();
+                super::super::SelectedFactIds {
+                    declarations: &[],
+                    fields: &[],
+                    equalities: &[wrong_occurrence],
+                },
+                rows(&application_rows),
+            )
+            .unwrap_err();
         assert_eq!(
             wrong_occurrence_error.code,
             super::super::SelectedFactsErrorCode::Equality

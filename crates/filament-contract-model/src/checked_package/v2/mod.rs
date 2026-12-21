@@ -96,8 +96,8 @@ pub use node_index::{HeldIdRefusal, HeldIn, resolve_held_id};
 mod operation_catalog;
 mod operation_catalog_index;
 pub(in crate::checked_package) mod read_charge;
-pub use operation_catalog::{CatalogReadError, initialize_operation_catalog};
 use read_charge::ReadStorage as _;
+pub use operation_catalog::{CatalogReadError, initialize_operation_catalog};
 mod body_location_read;
 mod node_id_read;
 mod traversal_budget;
@@ -1847,7 +1847,10 @@ impl CheckedPackageV2 {
     /// private unit fixture builders use the same construction invariant.
     /// Retains the original immutable fact buffers, their shared block charged to the
     /// read's budget first.
-    fn retain_admission(mut self, budget: &mut ReadContext<'_>) -> Result<Self, ValidationFailure> {
+    fn retain_admission(
+        mut self,
+        budget: &mut ReadContext<'_>,
+    ) -> Result<Self, ValidationFailure> {
         let site = read_charge::Site::new(PackageReadStage::Retained, 0, "admission_binding");
         let buffers = AdmissionBuffers {
             read_storage: std::sync::OnceLock::new(),
@@ -1967,9 +1970,7 @@ impl read_charge::ReadStorage for ReadContext<'_> {
     fn reserve(&mut self, bytes: u128, site: read_charge::Site) -> Result<(), read_charge::Denied> {
         let bytes = u64::try_from(bytes).map_err(|_| read_charge::Denied)?;
         match &mut self.source {
-            ContextSource::Bounded {
-                allocations, stop, ..
-            } => {
+            ContextSource::Bounded { allocations, stop, .. } => {
                 self.active_locus = Some(site.locus());
                 if let Err(reason) = self.execution.bounds.poll() {
                     *stop = Some(reason);
@@ -2010,9 +2011,8 @@ impl read_charge::ReadStorage for ReadContext<'_> {
 
     fn held(&self) -> u64 {
         match &self.source {
-            ContextSource::Bounded { allocations, .. } => allocations
-                .as_ref()
-                .map_or(0, filament_exact::StorageLease::bytes),
+            ContextSource::Bounded { allocations, .. } =>
+                allocations.as_ref().map_or(0, filament_exact::StorageLease::bytes),
         }
     }
 
@@ -2073,19 +2073,19 @@ impl<'b> ReadContext<'b> {
     /// A bounded context of its own: `limit` visits, the bounded reader's
     /// value limits and live storage bound.
     pub(super) fn new(limit: u64) -> Self {
-        let bounds =
-            native_join_budget::JoinExecution::for_reader(CheckedPackageReadLimits::bounded())
-                .bounds;
-        let storage =
-            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let bounds = native_join_budget::JoinExecution::for_reader(
+            CheckedPackageReadLimits::bounded(),
+        )
+        .bounds;
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
         Self::bounded_with_work(&bounds, &storage, limit)
     }
 
     /// A direct bounded read context over the caller's kernel and storage owner.
-    pub(super) fn bounded(
-        bounds: &filament_exact::Bounds,
-        storage: &filament_exact::StorageBudget,
-    ) -> Self {
+    pub(super) fn bounded(bounds: &filament_exact::Bounds, storage: &filament_exact::StorageBudget) -> Self {
         Self::bounded_with_work(bounds, storage, u64::MAX)
     }
 
@@ -2174,9 +2174,7 @@ impl<'b> ReadContext<'b> {
             return false;
         };
         match &mut self.source {
-            ContextSource::Bounded {
-                allocations, stop, ..
-            } => {
+            ContextSource::Bounded { allocations, stop, .. } => {
                 if let Err(reason) = self.execution.bounds.poll() {
                     *stop = Some(reason);
                     return false;
@@ -2264,9 +2262,8 @@ impl<'b> ReadContext<'b> {
 
     pub(super) fn read_allocation_mark(&self) -> u64 {
         match &self.source {
-            ContextSource::Bounded { allocations, .. } => allocations
-                .as_ref()
-                .map_or(0, filament_exact::StorageLease::bytes),
+            ContextSource::Bounded { allocations, .. } =>
+                allocations.as_ref().map_or(0, filament_exact::StorageLease::bytes),
         }
     }
 
@@ -2293,8 +2290,7 @@ impl<'b> ReadContext<'b> {
         &mut self,
         site: read_charge::Site,
         items: impl Into<stage_storage::ScratchVec<T>>,
-    ) -> Result<filament_exact::StorageBox<native_join_storage::Leased<Vec<T>>>, ValidationFailure>
-    {
+    ) -> Result<filament_exact::StorageBox<native_join_storage::Leased<Vec<T>>>, ValidationFailure> {
         let items = read_charge::keep_on(self, items.into());
         let bytes = read_charge::allocation_size::<T>(items.capacity())?;
         let lease = self.take_read_allocation(bytes as u64);
@@ -2332,9 +2328,7 @@ impl<'b> ReadContext<'b> {
     pub(super) fn attempted(&self) -> u64 {
         match &self.source {
             ContextSource::Bounded {
-                consumed,
-                attempted,
-                ..
+                consumed, attempted, ..
             } => consumed.saturating_add(*attempted),
         }
     }
@@ -2343,9 +2337,7 @@ impl<'b> ReadContext<'b> {
     pub(super) fn limit(&self) -> u64 {
         match &self.source {
             ContextSource::Bounded {
-                work_limit,
-                consumed,
-                ..
+                work_limit, consumed, ..
             } => work_limit.saturating_sub(*consumed),
         }
     }
@@ -2887,12 +2879,13 @@ impl CheckedPackageV2 {
         let (node_index, node_index_lease) =
             retained_index::node_index_bounded(&wire, budget.bounds(), budget.storage())?;
         budget.keep_read_allocation(node_index_lease);
-        let (source_index, source_index_lease) = super::selected_population::source_index_bounded(
-            &wire.source_map,
-            budget.bounds(),
-            budget.storage(),
-        )
-        .map_err(ValidationFailure::Stopped)?;
+        let (source_index, source_index_lease) =
+            super::selected_population::source_index_bounded(
+                &wire.source_map,
+                budget.bounds(),
+                budget.storage(),
+            )
+            .map_err(ValidationFailure::Stopped)?;
         budget.keep_read_allocation(source_index_lease);
         let terminal_rows = claim_terminal::retain_rows(
             &wire.semantic_graph.nodes,
@@ -2908,12 +2901,11 @@ impl CheckedPackageV2 {
         )?;
         let is_timed_root =
             |kind: &CheckedNodeKind| *kind == CheckedNodeKind::TimedModel(TimedModelForm::Model);
-        let mut timed_model_roots: stage_storage::ScratchVec<usize> =
-            read_charge::with_capacity_on(
-                budget,
-                site("timed_model_roots"),
-                kinds.iter().filter(|kind| is_timed_root(kind)).count(),
-            )?;
+        let mut timed_model_roots: stage_storage::ScratchVec<usize> = read_charge::with_capacity_on(
+            budget,
+            site("timed_model_roots"),
+            kinds.iter().filter(|kind| is_timed_root(kind)).count(),
+        )?;
         timed_model_roots.extend(
             kinds
                 .iter()
@@ -2928,14 +2920,12 @@ impl CheckedPackageV2 {
         let source_index = read_charge::new_arc_on(budget, package, source_index)?;
         let selected_documents = read_charge::new_arc_on(budget, package, selected_documents)?;
         let slot_view = read_charge::new_arc_on(budget, package, std::sync::OnceLock::new())?;
-        let schedulability_claim_index =
-            budget.retain_vector(package, schedulability_claim_index)?;
+        let schedulability_claim_index = budget.retain_vector(package, schedulability_claim_index)?;
         let monitor_plan_index = budget.retain_vector(package, monitor_plan_index)?;
         let timed_model_roots = budget.retain_vector(package, timed_model_roots)?;
         let structural_keys = budget.retain_vector(package, structural_keys)?;
         let lowering_facts = budget.retain_vector(package, lowering_facts)?;
-        let protocol_requirement_joins =
-            budget.retain_vector(package, protocol_requirement_joins)?;
+        let protocol_requirement_joins = budget.retain_vector(package, protocol_requirement_joins)?;
         let use_location_roots = if use_locations.roots.is_empty() {
             None
         } else {
@@ -3449,7 +3439,8 @@ struct ValidationArgs<'a, 'wire, 'body, 'budget, 'context> {
 #[implements("FR-038-AC-656")]
 fn validate<'a, 'wire, 'body, 'budget, 'context>(
     args: ValidationArgs<'a, 'wire, 'body, 'budget, 'context>,
-) -> Result<ValidatedPackage, ValidationFailure> {
+) -> Result<ValidatedPackage, ValidationFailure>
+{
     let ValidationArgs {
         catalog,
         wire,
@@ -3532,9 +3523,7 @@ fn validate<'a, 'wire, 'body, 'budget, 'context>(
             budget,
         )?,
     };
-    budget.with_validation_scratch(|cx| {
-        identity::validate_equivalence_occurrences(wire, &kinds, cx)
-    })?;
+    budget.with_validation_scratch(|cx| identity::validate_equivalence_occurrences(wire, &kinds, cx))?;
     budget.with_validation_scratch(|cx| {
         state::validate_imported_sources(
             &wire.semantic_graph.nodes,
@@ -3630,9 +3619,7 @@ fn validate<'a, 'wire, 'body, 'budget, 'context>(
         )?
     } else {
         budget.with_validation_scratch(|cx| require_probabilistic_sidecar(&kinds, cx))?;
-        budget.with_validation_scratch(|cx| {
-            body_locations::validate(wire, &kinds, &terms, &[], cx)
-        })?;
+        budget.with_validation_scratch(|cx| body_locations::validate(wire, &kinds, &terms, &[], cx))?;
         use_locations::validate(
             use_locations::ValidationInput {
                 wire,
@@ -7321,8 +7308,10 @@ mod tests {
         let table = std::mem::size_of::<(&str, &super::CheckedNodeId)>() as u64;
         let run = |limit: u64| {
             let bounds = test_unbounded_bounds();
-            let storage =
-                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
             super::validate_recursion_group_paths(
                 &nodes,
                 &mut ReadContext::bounded(&bounds, &storage),
@@ -7360,8 +7349,10 @@ mod tests {
         let entry = std::mem::size_of::<(u8, super::DeclarationName<'_>)>() as u64;
         let run = |nodes: &[super::RawSemanticNodeV2], limit: u64| {
             let bounds = test_unbounded_bounds();
-            let storage =
-                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
             super::validate_declaration_names(
                 nodes,
                 &kinds,
@@ -8564,8 +8555,10 @@ mod admitted_document_bridge_tests {
         }];
         let run = |limit| {
             let bounds = test_unbounded_bounds();
-            let storage =
-                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
             let handles = [CheckedJson::from_value(&malformed).expect("document")];
             let rows = [Vec::new()];
             let body_table = graph_storage::BodyTable::new(&handles, &rows);
@@ -8576,8 +8569,10 @@ mod admitted_document_bridge_tests {
         assert!(matches!(run(0), Err(ref failure) if workspace_limited(failure)));
         let handle = CheckedJson::from_value(&malformed).expect("document");
         let bounds = test_unbounded_bounds();
-        let storage =
-            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
         assert!(
             matches!(decode_admitted_body(CheckedNodeKind::ScalarType(ScalarTypeForm::Unit),&handle,&[],0,&mut ReadContext::bounded(&bounds, &storage)),
             Err(ValidationFailure::Refused(refusal)) if refusal.code==CheckedPackageRefusalCode::MalformedWire)
@@ -8644,8 +8639,10 @@ mod missing_claim_sidecar_tests {
         let claim = [CheckedNodeKind::Claim(ClaimForm::ProbabilisticClaim)];
         let run = |kinds: &[CheckedNodeKind], limit| {
             let bounds = test_unbounded_bounds();
-            let storage =
-                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
             let result = {
                 let mut cx = ReadContext::bounded(&bounds, &storage);
                 require_probabilistic_sidecar(kinds, &mut cx)
@@ -8737,8 +8734,7 @@ mod namespace_fault_storage_tests {
                 storage_limit,
             );
             let mut cx = ReadContext::bounded_with_work(&bounds, &storage, u64::MAX);
-            let body_table =
-                graph_storage::BodyTable::new(&bodies, &wire.semantic_graph.operand_rows);
+            let body_table = graph_storage::BodyTable::new(&bodies, &wire.semantic_graph.operand_rows);
             let failure = match validate_graph(
                 &catalog,
                 &wire,
@@ -8806,8 +8802,10 @@ mod header_fault_storage_tests {
         let bytes = fixture::canonical(&value);
         let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).unwrap());
         let setup_bounds = test_unbounded_bounds();
-        let setup_storage =
-            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let setup_storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
         let (mut wire, _) = intake::decode_borrowed_wire(
             &document,
             &mut ReadContext::bounded(&setup_bounds, &setup_storage),
@@ -8816,8 +8814,10 @@ mod header_fault_storage_tests {
 
         let version = std::mem::replace(&mut wire.contract_version, "unknown".into());
         let bounds = test_unbounded_bounds();
-        let priority_storage =
-            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let priority_storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
         assert!(
             matches!(check_package_header(&wire, &mut ReadContext::bounded(&bounds, &priority_storage)),
             Err(ValidationFailure::Refused(refusal))
@@ -9006,8 +9006,10 @@ mod imported_body_document_tests {
         }
         let run = |limit| {
             let bounds = test_unbounded_bounds();
-            let storage =
-                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
             let mut result = None;
             let allocated = allocation_counter::measure(|| {
                 let mut cx = ReadContext::bounded(&bounds, &storage);

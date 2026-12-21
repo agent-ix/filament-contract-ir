@@ -6,7 +6,7 @@ use super::graph_storage::GraphIndex;
 use super::model_members::{Budget, ModelOwners};
 use super::stage_storage::ScratchVec;
 use super::stage_storage::{
-    Path, Position, Refusal, node_id_clone_bytes, node_path, refuse_at, refuse_unlocated,
+    node_id_clone_bytes, node_path, refuse_at, refuse_unlocated, Path, Position, Refusal,
 };
 use super::{
     ApplicationOperator, BoundedDomainForm, CheckedFairnessTarget, CheckedNodeKind,
@@ -1486,8 +1486,10 @@ pub(super) fn validate_protocol_body(
     validate_layout(form, operator, arguments)?;
     // This view is not on the read path: give it unbounded kernel limits.
     let bounds = crate::checked_package::common::permissive_bounds();
-    let storage =
-        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
     let mut cx = ReadContext::bounded(&bounds, &storage);
     match validate_related_order(form, operator, arguments, bytes, &mut cx) {
         Ok(None) => Ok(()),
@@ -4951,12 +4953,9 @@ impl<'a, 'b> ProtocolScope<'a, 'b> {
                                             valid = false;
                                             break;
                                         };
-                                        let [
-                                            CheckedTerm::Aggregate {
-                                                members: binders, ..
-                                            },
-                                            body,
-                                        ] = members.as_slice()
+                                        let [CheckedTerm::Aggregate {
+                                            members: binders, ..
+                                        }, body] = members.as_slice()
                                         else {
                                             valid = false;
                                             break;
@@ -7336,8 +7335,10 @@ mod tests {
             CheckedNodeKind::Protocol(ProtocolForm::Control),
         ];
         let bounds = crate::exact_fixture::bounds();
-        let index_storage =
-            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let index_storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
         let index = GraphIndex::build(
             keys.iter(),
             &mut ReadContext::bounded(&bounds, &index_storage),
@@ -7646,11 +7647,13 @@ mod tests {
                 "healthy clause must validate (slots={slot_checks}, listed={listed}, captures={captures}): {ample_result:?}"
             );
             assert_eq!(
-                ample_live, 0,
+                ample_live,
+                0,
                 "a healthy clause retains no diagnostic and releases its scratch"
             );
-            let needed =
-                smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
+            let needed = smallest_unstopped(|limit| {
+                run(limit).0.as_ref().is_err_and(is_storage_failure)
+            });
             assert!(needed > 0, "real clause scratch blocks are exercised");
             assert!(run(needed).0.is_ok());
             for limit in [0, needed - 1] {
@@ -7662,33 +7665,27 @@ mod tests {
                 assert!(stopped);
                 assert_eq!(live, 0, "a stopped read leaves nothing live");
             }
-            let repeated_storage =
-                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, needed);
+            let repeated_storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                needed,
+            );
             let mut repeated = ReadContext::bounded(&bounds, &repeated_storage);
             repeated.at_node(position, "protocol");
-            assert!(
-                repeated
-                    .with_validation_scratch(|cx| {
-                        if slot_checks {
-                            check_clause_slots(&check, arguments, &validated, cx)
-                        } else {
-                            check_clause(&check, arguments, &validated, cx)
-                        }
-                    })
-                    .is_ok()
-            );
+            assert!(repeated.with_validation_scratch(|cx| {
+                if slot_checks {
+                    check_clause_slots(&check, arguments, &validated, cx)
+                } else {
+                    check_clause(&check, arguments, &validated, cx)
+                }
+            }).is_ok());
             assert_eq!(repeated_storage.live(), 0);
-            assert!(
-                repeated
-                    .with_validation_scratch(|cx| {
-                        if slot_checks {
-                            check_clause_slots(&check, arguments, &validated, cx)
-                        } else {
-                            check_clause(&check, arguments, &validated, cx)
-                        }
-                    })
-                    .is_ok()
-            );
+            assert!(repeated.with_validation_scratch(|cx| {
+                if slot_checks {
+                    check_clause_slots(&check, arguments, &validated, cx)
+                } else {
+                    check_clause(&check, arguments, &validated, cx)
+                }
+            }).is_ok());
             assert_eq!(
                 repeated_storage.live(),
                 0,
@@ -7706,8 +7703,10 @@ mod tests {
         use std::collections::BTreeSet;
         let bounds = crate::exact_fixture::bounds();
         let run = |limit: u64| -> bool {
-            let storage =
-                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
             let mut cx = ReadContext::bounded(&bounds, &storage);
             let base_parts: [&[usize]; 3] = [&[9, 2, 7], &[2, 11], &[]];
             let mut reference: BTreeSet<usize> = base_parts
@@ -7881,34 +7880,27 @@ mod tests {
         let b = json!({"authority":"second-authority", "identity":"filament.protocol.finite-global/v1"});
         let id = serde_json::from_value(id('b')).unwrap();
         let bounds = crate::exact_fixture::bounds();
-        let storage =
-            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
         for definitions in [vec![a.clone(), b.clone()], vec![b.clone(), a.clone()]] {
             let lock: CheckedPackageLockV2 = serde_json::from_value(json!({
                 "sources":[], "edition":{"role":"edition","definition":{"authority":"test","identity":"edition"}},
                 "profile_selections":definitions.into_iter().map(|definition| json!({"role":"protocol_profile","definition":definition})).collect::<Vec<_>>(),
                 "definition_selections":[], "required_features":[], "dependency_selections":[]
             })).unwrap();
-            let named = selected_protocol_profile(
-                &term,
-                &lock,
-                0,
-                &mut ReadContext::bounded(&bounds, &storage),
-            )
-            .unwrap();
+            let named = selected_protocol_profile(&term, &lock, 0, &mut ReadContext::bounded(&bounds, &storage))
+                .unwrap();
             assert_eq!(serde_json::to_value(named.unwrap()).unwrap(), b);
             assert!(validate_envelope(ProtocolForm::Role, &term, &id, named).is_ok());
             let mut unselected = lock;
             unselected
                 .profile_selections
                 .retain(|selection| selection.definition.authority.as_ref() != "second-authority");
-            let named = selected_protocol_profile(
-                &term,
-                &unselected,
-                0,
-                &mut ReadContext::bounded(&bounds, &storage),
-            )
-            .unwrap();
+            let named =
+                selected_protocol_profile(&term, &unselected, 0, &mut ReadContext::bounded(&bounds, &storage))
+                    .unwrap();
             assert_eq!(
                 validate_envelope(ProtocolForm::Role, &term, &id, named),
                 Err(ProtocolBodyDefect::LawUnselected)
@@ -8684,8 +8676,10 @@ mod work_storage_tests {
                     node_work(cx, position)
                 }
             };
-            let admitted_storage =
-                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
+            let admitted_storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                0,
+            );
             let mut admitted = ReadContext::bounded_with_work(&bounds, &admitted_storage, 1);
             assert_eq!(run(&mut admitted), Ok(()));
             // The stage-owned work ceiling names the pointer independently
