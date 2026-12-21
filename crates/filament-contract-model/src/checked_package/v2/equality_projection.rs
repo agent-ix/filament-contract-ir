@@ -2279,6 +2279,31 @@ impl CheckedPackageV2 {
         .map_err(bounded_equality_error)
     }
 
+    /// Read a complete retained equality from an already charged selection of
+    /// producer rows. The row references remain borrowed; the caller's leases
+    /// continue to own the selection storage.
+    pub(super) fn admitted_equality_selected_bounded(
+        &self,
+        application: &CheckedNodeId,
+        occurrence: &CheckedOccurrence,
+        application_rows: &[&SelectedEqualityApplicationRow],
+        fact_rows: &[&SelectedEqualityFactRow],
+        source_unit_rows: &[&SelectedSourceUnitRow],
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<LeasedEqualityDecision, AdmittedEqualityBoundedReadError> {
+        let mut work = EqualityBudget::bounded(bounds, storage);
+        self.admitted_equality_in(
+            application,
+            occurrence,
+            EqualityRows::Selected(application_rows),
+            EqualityRows::Selected(fact_rows),
+            EqualityRows::Selected(source_unit_rows),
+            &mut work,
+        )
+        .map_err(bounded_equality_error)
+    }
+
     #[implements("FR-353-AC-4")]
     pub(super) fn admitted_equality_in(
         &self,

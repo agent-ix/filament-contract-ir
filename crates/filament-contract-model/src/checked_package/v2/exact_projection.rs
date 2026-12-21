@@ -1391,7 +1391,7 @@ impl SelectedExactIdentities {
             }
             let required = package.models.selected_declarations().map(|(id, _)| id);
             let shapes = {
-                let native = budget
+                let mut native = budget
                     .native
                     .as_ref()
                     .expect("the legacy entrypoint carries the native budget")
@@ -4189,16 +4189,12 @@ pub(super) fn project_wrapped_record_field_type_bounded_core(
                     element = ValueType::option(element, &budget.bounds, &budget.storage)
                         .map_err(ProjectionBudget::stopped)?;
                 }
-                CollectionType::new(kind, element, bound)
-                    .map(ValueType::Collection)
-                    .map_err(|_| {
-                        budget.diagnostic(
-                            ExactTypeProjectionErrorCode::UnsupportedExactType,
-                            requested,
-                            Some(record),
-                            "record_field_collection",
-                        )
-                    })?
+                ValueType::collection(
+                    CollectionType::new(kind, element, bound),
+                    &budget.bounds,
+                    &budget.storage,
+                )
+                .map_err(ProjectionBudget::stopped)?
             }
         };
     }

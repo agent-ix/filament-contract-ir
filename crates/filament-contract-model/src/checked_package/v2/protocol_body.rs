@@ -1485,7 +1485,7 @@ pub(super) fn validate_protocol_body(
     let (operator, arguments) = validate_envelope(form, body, semantic_type, selected_profile)?;
     validate_layout(form, operator, arguments)?;
     // This view is not on the read path: give it unbounded kernel limits.
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = crate::checked_package::common::permissive_bounds();
     let storage = filament_exact::StorageBudget::new(
         filament_exact::StorageClass::Workspace,
         u64::MAX,
@@ -7334,7 +7334,7 @@ mod tests {
             CheckedNodeKind::Model(ModelForm::ObjectType),
             CheckedNodeKind::Protocol(ProtocolForm::Control),
         ];
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::exact_fixture::bounds();
         let index_storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -7622,7 +7622,7 @@ mod tests {
                 profile: &profile,
             };
             let arguments = validated[position].expect("clause arguments").1;
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::exact_fixture::bounds();
             let run = |limit| {
                 let storage = filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
@@ -7701,7 +7701,7 @@ mod tests {
     #[test]
     fn position_sets_agree_with_ordered_sets_and_reserve_each_block() {
         use std::collections::BTreeSet;
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::exact_fixture::bounds();
         let run = |limit: u64| -> bool {
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
@@ -7879,7 +7879,7 @@ mod tests {
         let a = selected();
         let b = json!({"authority":"second-authority", "identity":"filament.protocol.finite-global/v1"});
         let id = serde_json::from_value(id('b')).unwrap();
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::exact_fixture::bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -8666,7 +8666,7 @@ mod work_storage_tests {
                 .index(position);
             let path = if body { path.key("body") } else { path };
             let expected_path = path.build();
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::exact_fixture::bounds();
             let run = |cx: &mut ReadContext| {
                 cx.at_node(position, "protocol");
                 if body {

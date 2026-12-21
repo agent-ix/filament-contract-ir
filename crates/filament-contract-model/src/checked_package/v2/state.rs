@@ -385,7 +385,9 @@ pub(super) fn validate_imported_sources(
         return Ok(());
     }
     let mut selected = cx.vec(0)?;
-    let mut cost = super::use_locations::Admission { cx };
+    let bounds = cx.bounds().clone();
+    let storage = cx.storage().clone();
+    let mut cost = super::use_locations::Admission::new(&bounds, &storage)?;
     for (expected_index, expected) in imported.iter().enumerate() {
         let key = &nodes[expected.position].node_id;
         let original = source_index.find_using(|(id, role, ordinal), original| {
@@ -397,8 +399,7 @@ pub(super) fn validate_imported_sources(
         })?;
         if let Some(original) = original {
             for region in 0..sources[original].regions.len() {
-                cost.cx
-                    .push(&mut selected, (original, region, expected_index))?;
+                cx.push(&mut selected, (original, region, expected_index))?;
             }
         }
     }
@@ -441,8 +442,7 @@ pub(super) fn validate_imported_sources(
                     Locus::Source(original),
                     &mut cost,
                 )? {
-                    cost.cx
-                        .push(&mut selected, (original, region_index, expected_index))?;
+                    cx.push(&mut selected, (original, region_index, expected_index))?;
                 }
             }
         }
@@ -453,7 +453,7 @@ pub(super) fn validate_imported_sources(
         let region = &sources[source_index].regions[region_index];
         let position = expected.position;
         frame_work(
-            cost.cx,
+            cx,
             position,
             1_u64
                 .saturating_add(region.source.authority.len() as u64)
@@ -477,7 +477,7 @@ pub(super) fn validate_imported_sources(
                 at,
             );
             return Err(super::stage_storage::refuse(
-                cost.cx,
+                cx,
                 &site,
                 super::stage_storage::Refusal::new(CheckedPackageRefusalCode::InvalidPackage, at)
                     .because(CheckedPackageRefusalCause::InvalidValue)

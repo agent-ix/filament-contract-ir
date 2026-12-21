@@ -216,18 +216,16 @@ where
                 .and_then(|twice| twice.checked_add(1))
                 .ok_or_else(|| {
                     CheckedReferenceTraversalError::Budget(
-                        Stop::Physical(PhysicalStop::Capacity {
+                        <B::Error as From<Stop>>::from(Stop::Physical(PhysicalStop::Capacity {
                             requested: Needed::Unrepresentable,
-                        })
-                        .into(),
+                        })),
                     )
                 })?;
             let bytes = target.checked_mul(size_of::<Pending<'a>>()).ok_or(
                 CheckedReferenceTraversalError::Budget(
-                    Stop::Physical(PhysicalStop::Capacity {
+                    <B::Error as From<Stop>>::from(Stop::Physical(PhysicalStop::Capacity {
                         requested: Needed::Unrepresentable,
-                    })
-                    .into(),
+                    })),
                 ),
             )?;
             self.budget
@@ -241,10 +239,9 @@ where
                 .map_err(CheckedReferenceTraversalError::Budget)?;
             stack.try_reserve_exact(target - stack.len()).map_err(|_| {
                 CheckedReferenceTraversalError::Budget(
-                    Stop::Physical(PhysicalStop::Allocation {
+                    <B::Error as From<Stop>>::from(Stop::Physical(PhysicalStop::Allocation {
                         requested_bytes: bytes,
-                    })
-                    .into(),
+                    })),
                 )
             })?;
             self.stack_storage = incoming;
@@ -277,7 +274,7 @@ impl<'a, E: From<Stop>, C: FnMut(SelectedTermVisit<'a>) -> Result<(), E>> Cost<'
     type Error = E;
 
     fn poll(&mut self) -> Result<(), E> {
-        self.bounds.poll().map_err(Into::into)
+        self.bounds.poll().map_err(E::from)
     }
 
     fn event(&mut self, event: SelectedTermVisit<'a>) -> Result<(), E> {
@@ -291,19 +288,19 @@ impl<'a, E: From<Stop>, C: FnMut(SelectedTermVisit<'a>) -> Result<(), E>> Cost<'
                 .capacity()
                 .checked_mul(2)
                 .map(|size| size.max(4))
-                .ok_or(Stop::Physical(PhysicalStop::Capacity {
+                .ok_or_else(|| E::from(Stop::Physical(PhysicalStop::Capacity {
                     requested: Needed::Unrepresentable,
-                }))?;
+                })))?;
             let bytes = target
                 .checked_mul(size_of::<Pending<'a>>())
-                .ok_or(Stop::Physical(PhysicalStop::Capacity {
+                .ok_or_else(|| E::from(Stop::Physical(PhysicalStop::Capacity {
                     requested: Needed::Unrepresentable,
-                }))?;
-            let incoming = self.owner.reserve(bytes as u64)?;
+                })))?;
+            let incoming = self.owner.reserve(bytes as u64).map_err(E::from)?;
             stack.try_reserve_exact(target - stack.len()).map_err(|_| {
-                Stop::Physical(PhysicalStop::Allocation {
+                E::from(Stop::Physical(PhysicalStop::Allocation {
                     requested_bytes: bytes,
-                })
+                }))
             })?;
             self.stack_storage = incoming;
         }
@@ -319,7 +316,7 @@ pub(super) fn selected_bounded<'a, E: From<Stop>>(
     owner: &StorageBudget,
     visit: impl FnMut(SelectedTermVisit<'a>) -> Result<(), E>,
 ) -> Result<(), E> {
-    let stack_storage = owner.reserve(0)?;
+    let stack_storage = owner.reserve(0).map_err(E::from)?;
     walk(
         term,
         Mode::Selected(at),
@@ -635,7 +632,7 @@ mod tests {
         }
         let term = CheckedTerm::aggregate(vec![CheckedTerm::reference(id), nested]);
         let run = |limit| {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::exact_fixture::bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 limit,

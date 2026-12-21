@@ -447,3 +447,19 @@ impl NativeJoinBudget {
         }
     }
 }
+
+/// Compact private refusal; the context records whether a visit was denied.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct NativeReadDenied;
+
+/// Poll cancellation and admit `visits` discrete visits for a legacy native join.
+pub(super) fn read_visit(
+    budget: &mut NativeJoinBudget,
+    visits: u128,
+) -> Result<(), NativeReadDenied> {
+    if budget.poll_read() && budget.visit(visits) {
+        Ok(())
+    } else {
+        Err(NativeReadDenied)
+    }
+}

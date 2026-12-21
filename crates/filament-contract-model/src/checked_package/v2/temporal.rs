@@ -97,10 +97,14 @@ pub(in crate::checked_package) fn references_refused_node(
     while let Some(term) = pending.pop() {
         if let Some(TermView::Reference { target }) = term.view() {
             // The target ID's storage is reserved before it is allocated.
-            let (budget, site) = cx.budget_and_site();
+            let site = super::read_charge::Site::new(
+                super::PackageReadStage::Graph,
+                0,
+                "details",
+            );
             let id = target
-                .node_id(budget, site)
-                .map_err(|_| super::budgeted_read::denial(budget))?;
+                .node_id(cx, site)
+                .map_err(|_| super::budgeted_read::denial(cx))?;
             if id.valid().is_some_and(|id| refused_target(&id)) {
                 return Ok(true);
             }

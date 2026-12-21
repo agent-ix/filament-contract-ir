@@ -581,9 +581,9 @@ pub(super) fn canonical_value(
 /// decoded in place, charging each string and sequence it requests to the
 /// budget's read storage, with the same member-fault pointers.
 #[cfg(test)]
-pub(super) fn decode_closed_document<'d, T: Deserialize<'d>>(
+pub(super) fn decode_closed_document<'d, 'ctx, T: Deserialize<'d>>(
     document: &'d std::sync::Arc<filament_canonical::Document>,
-    budget: &mut crate::checked_package::v2::ReadContext<'_>,
+    budget: &'d mut crate::checked_package::v2::ReadContext<'ctx>,
 ) -> Result<T, ValidationFailure> {
     decode_closed_document_with_classifier(
         document,
@@ -594,28 +594,24 @@ pub(super) fn decode_closed_document<'d, T: Deserialize<'d>>(
 
 /// Classify the decoder's borrowed first fault before its one leased
 /// diagnostic is materialized. The policy must use the actual caller's read context.
-pub(super) fn decode_closed_document_with_classifier<'d, T: Deserialize<'d>>(
+pub(super) fn decode_closed_document_with_classifier<'d, 'ctx, T: Deserialize<'d>>(
     document: &'d std::sync::Arc<filament_canonical::Document>,
-    budget: &mut crate::checked_package::v2::ReadContext<'_>,
+    budget: &'d mut crate::checked_package::v2::ReadContext<'ctx>,
     classify: impl FnOnce(
         CheckedPackageRefusalCode,
         &[Step<'d>],
-        &mut crate::checked_package::v2::ReadContext,
+        &mut crate::checked_package::v2::ReadContext<'ctx>,
     ) -> ValidationFailure,
 ) -> Result<T, ValidationFailure> {
     use crate::checked_package::v2::DecodeContext;
     let context = DecodeContext::new(document, budget);
     let outcome = match T::deserialize(context.root()) {
         Ok(decoded) => Ok(decoded),
-        Err(_) if context.denied() => Err(None),
-        Err(_) => Err(Some(context.schema_failure_with_classifier(classify))),
+        Err(_) if context.denied() => Err(context.denial()),
+        Err(_) => Err(context.schema_failure_with_classifier(classify)),
     };
     drop(context);
-    match outcome {
-        Ok(decoded) => Ok(decoded),
-        Err(Some(failure)) => Err(failure),
-        Err(None) => Err(crate::checked_package::v2::decode_denial(budget)),
-    }
+    outcome
 }
 
 /// The decoder's position below `base` (the value it decoded) as a pointer.
@@ -865,13 +861,30 @@ pub(super) fn with_unmetered_ids<R>(body: impl FnOnce(Ids<'_, '_>) -> R) -> R {
     with_unmetered_ids_row(&[], body)
 }
 
+/// Bounds for internal conversions that have no caller-supplied read limits.
+pub(in crate::checked_package) fn permissive_bounds() -> filament_exact::Bounds {
+    filament_exact::Bounds::new(
+        filament_exact::ValueLimits {
+            integer_bits: u64::MAX,
+            decimal_digits: u64::MAX,
+            scale_expansion: u64::MAX,
+            text_input_bytes: u64::MAX,
+            text_scalars: u64::MAX,
+            normalized_scalars: u64::MAX,
+            unit_edges: u64::MAX,
+            value_occurrences: u64::MAX,
+        },
+        filament_exact::Cancel::new(),
+    )
+}
+
 /// Runs an ID-aware validator without a read ceiling while preserving the
 /// node's document operand row.
 pub(super) fn with_unmetered_ids_row<R>(
     row: &[CheckedOperandEntry],
     body: impl FnOnce(Ids<'_, '_>) -> R,
 ) -> R {
-    let bounds = crate::exact_fixture::bounds();
+    let bounds = permissive_bounds();
     let storage = filament_exact::StorageBudget::new(
         filament_exact::StorageClass::Workspace,
         u64::MAX,

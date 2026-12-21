@@ -96,7 +96,7 @@ pub(super) struct Admission<'a> {
     storage: filament_exact::StorageLease,
 }
 impl<'a> Admission<'a> {
-    fn new(
+    pub(super) fn new(
         bounds: &'a filament_exact::Bounds,
         owner: &'a filament_exact::StorageBudget,
     ) -> Result<Self, ValidationFailure> {
@@ -108,25 +108,25 @@ impl<'a> Admission<'a> {
         stage_storage::refuse_bounded(self.bounds, &self.owner, refusal)
     }
 
-    fn invalid(&self, at: Path<'static>) -> ValidationFailure {
+    pub(super) fn invalid(&self, at: Path<'static>) -> ValidationFailure {
         self.refuse(
             Refusal::new(Code::InvalidPackage, at)
                 .because(CheckedPackageRefusalCause::InvalidValue),
         )
     }
 
-    fn conflicting(&self, at: Path<'static>) -> ValidationFailure {
+    pub(super) fn conflicting(&self, at: Path<'static>) -> ValidationFailure {
         self.refuse(
             Refusal::new(Code::InvalidPackage, at)
                 .because(CheckedPackageRefusalCause::ConflictingDefinition),
         )
     }
 
-    fn malformed(&self, at: Path<'static>) -> ValidationFailure {
+    pub(super) fn malformed(&self, at: Path<'static>) -> ValidationFailure {
         self.refuse(Refusal::new(Code::MalformedWire, at))
     }
 
-    fn cycle(&self, position: usize) -> ValidationFailure {
+    pub(super) fn cycle(&self, position: usize) -> ValidationFailure {
         let at = Path::root()
             .key("semantic_graph")
             .key("nodes")

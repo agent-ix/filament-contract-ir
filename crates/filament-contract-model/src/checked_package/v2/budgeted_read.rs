@@ -172,7 +172,7 @@ impl CheckedPackageV2 {
                 return CheckedPackageV2BudgetedReadResult::CatalogUnavailable(error);
             }
             Err(super::operation_catalog_index::CatalogBoundedStop::Stopped(stop)) => {
-                let outcome = budgeted_outcome(stop, budget);
+                let outcome = budgeted_outcome(ValidationFailure::Stopped(stop), budget);
                 return Self::finish_storage(outcome, budget);
             }
         };

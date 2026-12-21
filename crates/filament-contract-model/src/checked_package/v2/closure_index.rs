@@ -90,9 +90,12 @@ impl ClosureIndex {
         }
         unique.sort_unstable_by(|left, right| left.name().cmp(right.name()));
         unique.dedup_by(|left, right| left.name() == right.name());
-        budget
-            .reserve(arc_slice_bytes::<Arc<CheckedPackageV2>>(unique.len()), site)
-            .map_err(|_| budget.denial())?;
+        ReadStorage::reserve(
+            budget,
+            arc_slice_bytes::<Arc<CheckedPackageV2>>(unique.len()),
+            site,
+        )
+        .map_err(|_| budget.denial())?;
         let packages: Arc<[Arc<CheckedPackageV2>]> = unique.iter().copied().cloned().collect();
         Ok(Self {
             packages: Some(packages),

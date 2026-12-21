@@ -662,6 +662,7 @@ pub(super) fn join_shapes_runtime_bounded<'a>(
     let mut cx = EnumVisits {
         bounds: bounds.clone(),
         storage: storage.clone(),
+        native: None,
     };
     join_shapes_runtime_inner(package, rows, required, &mut cx)
         .map_err(|error| bounded_enum_error(cx.public_error(error)))

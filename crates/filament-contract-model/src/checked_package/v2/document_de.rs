@@ -12,6 +12,7 @@
 use super::checked_json::{CheckedJson, CHECKED_JSON_TOKEN, ROOT_BODY_TOKEN};
 use super::native_join_budget::{NativeJoinLocus, NativeJoinLocusSource};
 use super::PackageReadStage;
+use super::read_charge::ReadStorage;
 use crate::checked_package::shared::CheckedNodeId;
 use crate::checked_package::shared::CheckedOperandEntry;
 use crate::checked_package::shared::JsonPointer;
@@ -435,7 +436,7 @@ impl<'d, 'ctx> DecodeContext<'d, 'ctx> {
         classify: impl FnOnce(
             crate::checked_package::shared::CheckedPackageRefusalCode,
             &[crate::checked_package::common::Step<'d>],
-            &mut super::ReadContext,
+            &mut super::ReadContext<'ctx>,
         ) -> crate::checked_package::common::ValidationFailure,
     ) -> crate::checked_package::common::ValidationFailure {
         use crate::checked_package::common::Step;
@@ -492,6 +493,10 @@ impl<'d, 'ctx> DecodeContext<'d, 'ctx> {
         };
         let mut budget = self.budget.borrow_mut();
         classify(code, &steps[..length], &mut budget)
+    }
+
+    pub(in crate::checked_package) fn denial(&self) -> crate::checked_package::common::ValidationFailure {
+        super::decode_denial(&self.budget.borrow())
     }
 
     /// Whether the budget refused a charge during the decode.

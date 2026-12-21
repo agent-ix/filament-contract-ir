@@ -543,7 +543,7 @@ impl CheckedMonitorPlanRef<'_> {
             )
             .map_err(exact_bounded_error)?;
         let identities = identities
-            .with_model_union_rows_bounded(
+            .with_model_union_rows_reached_set_bounded(
                 self.package,
                 rows.tuples,
                 rows.model_unions,

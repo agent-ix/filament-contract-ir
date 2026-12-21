@@ -2017,7 +2017,7 @@ impl<'w, 'b> Budget<'w, 'b> {
 
     /// The caller's budget with its locus set to the reader's reservation of
     /// this stage.
-    pub(super) fn reader_budget(&mut self, form: &'static str) -> &mut ReadContext<'_> {
+    pub(super) fn reader_budget(&mut self, form: &'static str) -> &mut ReadContext<'b> {
         let locus = self.locus(form);
         self.cx.set_active_locus(Some(locus));
         self.cx

@@ -6,7 +6,6 @@
 use super::native_join_budget::{
     NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
 };
-use super::budgeted_read::denial;
 use super::stage_storage::ScratchVec;
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::CheckedOperandEntry;
@@ -183,8 +182,24 @@ impl ReadStorage for NativeJoinBudget {
     }
 
     fn denial(&self) -> ValidationFailure {
-        denial(self)
+        native_denial(self)
     }
+}
+
+fn native_denial(budget: &NativeJoinBudget) -> ValidationFailure {
+    if let Some(stop) = budget.read_stop() {
+        return ValidationFailure::Stopped(stop.clone());
+    }
+    let consumed = budget.visit_denial().map_or_else(
+        || u128::from(budget.visits()),
+        |denial| u128::from(budget.visits()).saturating_add(denial.visits),
+    );
+    ValidationFailure::incomplete(
+        crate::checked_package::shared::CheckedPackageLimit::Work,
+        budget.visit_limit(),
+        consumed,
+        None,
+    )
 }
 
 /// Reserves exactly `count` items and returns a leased scratch vector for any
@@ -294,7 +309,7 @@ pub(in crate::checked_package) fn refuse_at(
 
 /// The visit limit's `incomplete` at the value `at`.
 pub(super) fn visit_denial(budget: &NativeJoinBudget, at: JsonPointer) -> ValidationFailure {
-    match denial(budget) {
+    match native_denial(budget) {
         ValidationFailure::Incomplete(mut incomplete) => {
             incomplete.path = Some(at);
             ValidationFailure::Incomplete(incomplete)

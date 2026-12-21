@@ -497,7 +497,7 @@ impl CheckedApplicationOperationRecord {
 
     pub(super) fn decode_member_ids(
         &mut self,
-        context: &super::document_de::DecodeContext<'_>,
+        context: &super::document_de::DecodeContext<'_, '_>,
     ) -> Result<(), super::document_de::Error> {
         let Some(member) = self.member.as_ref().map(super::TermNode::of) else {
             return Ok(());
@@ -654,7 +654,7 @@ impl TryFrom<Value> for Box<CheckedApplicationOperationRecord> {
 #[ix_trace_rs::string_edge]
 pub(super) fn point_from_node(
     value: super::TermNode<'_>,
-    context: &super::document_de::DecodeContext<'_>,
+    context: &super::document_de::DecodeContext<'_, '_>,
 ) -> Option<ExecutionPoint> {
     use crate::identity::ExecutionPointName;
     let kind = value.get("kind")?.as_str()?;
@@ -2035,7 +2035,7 @@ impl CheckedApplicationOperation {
 
     fn outside_read_raw(raw: CheckedJson) -> Result<Self, super::document_de::Error> {
         let record = if CheckedApplicationOperationRecord::wire_shape(super::TermNode::of(&raw)) {
-            let bounds = crate::exact_fixture::bounds();
+            let bounds = crate::checked_package::common::permissive_bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 u64::MAX,
@@ -2053,7 +2053,7 @@ impl CheckedApplicationOperation {
 
     fn outside_read(mut record: CheckedApplicationOperationRecord) -> Self {
         let execution_point = if let Some(member) = record.member.clone() {
-            let bounds = crate::exact_fixture::bounds();
+            let bounds = crate::checked_package::common::permissive_bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 u64::MAX,
@@ -2786,7 +2786,7 @@ fn map_operation_ids(
     );
 
     if let Some(member) = operation.record.member.clone() {
-        let bounds = crate::exact_fixture::bounds();
+        let bounds = crate::checked_package::common::permissive_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,

@@ -118,7 +118,9 @@ pub(super) fn validate_maps<Body>(
     index: &super::graph_storage::GraphIndex<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    let mut cost = super::use_locations::Admission { cx };
+    let bounds = cx.bounds().clone();
+    let storage = cx.storage().clone();
+    let mut cost = super::use_locations::Admission::new(&bounds, &storage)?;
     for (j, entry) in wire.source_map.iter().enumerate() {
         cost.visit(Locus::Source(j), 1)?;
         let Some(pairs) = &entry.temporal_intervals else {
@@ -138,7 +140,7 @@ pub(super) fn validate_maps<Body>(
                     && interval(&terms[at]).is_some()
             })
         {
-            return Err(invalid(cost.cx, j, root));
+            return Err(cost.invalid(root));
         }
         let mut previous = None;
         for (k, pair) in pairs.iter().enumerate() {
@@ -152,7 +154,7 @@ pub(super) fn validate_maps<Body>(
                 }
             }
             let Some(selected) = selected else {
-                return Err(invalid(cost.cx, j, at.key("operator_region")));
+                return Err(cost.invalid(at.key("operator_region")));
             };
             for earlier in &pairs[..k] {
                 if same(
@@ -161,11 +163,11 @@ pub(super) fn validate_maps<Body>(
                     Locus::Source(j),
                     &mut cost,
                 )? {
-                    return Err(conflicting(cost.cx, j, at));
+                    return Err(cost.conflicting(at));
                 }
             }
             if previous.is_some_and(|previous| selected < previous) {
-                return Err(invalid(cost.cx, j, at));
+                return Err(cost.invalid(at));
             }
             previous = Some(selected);
             cost.visit(Locus::Source(j), 1)?;
@@ -176,7 +178,7 @@ pub(super) fn validate_maps<Body>(
                 || (pair.region.start == pair.operator_region.start
                     && pair.region.end == pair.operator_region.end)
             {
-                return Err(invalid(cost.cx, j, at.key("region")));
+                return Err(cost.invalid(at.key("region")));
             }
         }
     }

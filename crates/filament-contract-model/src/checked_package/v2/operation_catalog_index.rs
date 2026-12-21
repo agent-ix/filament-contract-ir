@@ -7,7 +7,7 @@
 use super::operation_catalog::{CatalogReadError, OperationCatalogEntry};
 use super::{CheckedArtifactRef, LawRole, OperationModeKind};
 use filament_canonical::{Node, ReadError, Reservation, ReservationDenied};
-use filament_exact::{Bounds, Stop, StorageBudget, StorageLease};
+use filament_exact::{Bounds, Cancel, Stop, StorageBudget, StorageLease, ValueLimits};
 use serde::de::{Deserializer, MapAccess, Visitor};
 use serde::Deserialize;
 use std::borrow::Borrow;
@@ -147,7 +147,20 @@ impl OperationCatalog {
 /// `law_roles` entry that is not exactly `{authority, identity}`, return an
 /// error naming the entry; nothing here panics on supplied bytes.
 pub(super) fn read_catalog(bytes: &str) -> Result<OperationCatalog, CatalogReadError> {
-    let bounds = Bounds::unbounded();
+    let limit = u64::MAX;
+    let bounds = Bounds::new(
+        ValueLimits {
+            integer_bits: limit,
+            decimal_digits: limit,
+            scale_expansion: limit,
+            text_input_bytes: limit,
+            text_scalars: limit,
+            normalized_scalars: limit,
+            unit_edges: limit,
+            value_occurrences: limit,
+        },
+        Cancel::new(),
+    );
     let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     match read_catalog_bounded(bytes, &bounds, &storage) {
         Ok(catalog) => Ok((*catalog).clone()),

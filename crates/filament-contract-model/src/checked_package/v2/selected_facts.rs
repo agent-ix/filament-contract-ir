@@ -594,10 +594,10 @@ impl CheckedPackageV2 {
                 }
             }
             let decision = self
-                .admitted_equality_bounded(
+                .admitted_equality_selected_bounded(
                     &id.application,
                     &id.occurrence,
-                    std::slice::from_ref(application_row),
+                    std::slice::from_ref(&application_row),
                     &facts,
                     &units,
                     &cx.bounds,

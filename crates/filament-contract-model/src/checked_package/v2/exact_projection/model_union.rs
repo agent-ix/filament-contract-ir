@@ -877,6 +877,37 @@ impl SelectedExactIdentities {
             .map_err(super::bounded_projection_error)
     }
 
+    /// Join model rows for a caller's already-walked set of reached roots.
+    /// This keeps disconnected roots in one atomic join under the same bounds.
+    pub(super) fn with_model_union_rows_reached_set_bounded(
+        &self,
+        package: &CheckedPackageV2,
+        tuple_rows: &[SelectedTupleDeclarationRow],
+        union_rows: &[SelectedModelUnionRow],
+        reached: &[CheckedNodeId],
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, super::ExactTypeProjectionBoundedError> {
+        let first = reached
+            .first()
+            .or_else(|| tuple_rows.first().map(|row| &row.structural_node))
+            .or_else(|| union_rows.first().map(|row| &row.structural_node))
+            .or_else(|| package.resolved_graph().nodes.first().map(|node| &node.node_id));
+        let Some(first) = first else {
+            return Ok(self.clone());
+        };
+        let mut budget = ProjectionBudget::new(bounds, storage);
+        self.join_model_unions_framed(
+            package,
+            tuple_rows,
+            union_rows,
+            Extent::Set(reached),
+            first,
+            &mut budget,
+        )
+        .map_err(super::bounded_projection_error)
+    }
+
     fn join_model_unions_framed(
         &self,
         package: &CheckedPackageV2,
@@ -1221,7 +1252,6 @@ impl SelectedExactIdentities {
                         .and_then(|model| model.variant_types.get(&entry.node))
                         .map_or(0, |cases| cases.len());
                     budget.charge(
-                        budget,
                         first,
                         id,
                         "model_union_coverage_family",
@@ -1352,7 +1382,6 @@ impl SelectedExactIdentities {
                 .map_err(ProjectionBudget::stopped)?;
         }
         budget.charge(
-            budget,
             id,
             id,
             "model_union_census",

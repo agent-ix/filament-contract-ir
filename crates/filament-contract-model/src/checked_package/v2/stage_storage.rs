@@ -17,7 +17,6 @@
 //! length requested.
 
 use super::native_join_budget::{NativeJoinLocus, NativeJoinLocusSource, PackageReadStage};
-#[cfg(test)]
 use super::ReadContext;
 use crate::checked_package::common::{Step, Trail, ValidationFailure};
 use crate::checked_package::shared::{
@@ -312,7 +311,7 @@ impl<'a> Site<'a> {
 }
 
 /// The context behind a read context.
-fn budget<'m>(cx: &'m mut ReadContext<'_>) -> &'m mut ReadContext<'_> {
+fn budget<'m, 'b>(cx: &'m mut ReadContext<'b>) -> &'m mut ReadContext<'b> {
     cx
 }
 

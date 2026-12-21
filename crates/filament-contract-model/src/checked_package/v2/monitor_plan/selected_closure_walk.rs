@@ -41,6 +41,12 @@ pub(super) enum BoundedRuntimeWalkError {
     Stopped(filament_exact::Stop),
 }
 
+impl From<filament_exact::Stop> for BoundedRuntimeWalkError {
+    fn from(stop: filament_exact::Stop) -> Self {
+        Self::Stopped(stop)
+    }
+}
+
 impl CheckedMonitorPlanRef<'_> {
     /// Internal prerequisite only: reached graph IDs are not a type closure.
     pub(super) fn selected_graph_walk_bounded(

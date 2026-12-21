@@ -6,6 +6,7 @@ use super::{
     CheckedNodeId, CheckedOccurrenceRole, CheckedPackageWireV2, CheckedSemanticNodeV2,
     CheckedSourceMapEntry,
 };
+use crate::checked_package::common::ValidationFailure;
 use filament_exact::{Bounds, PhysicalStop, Stop, StorageBudget, StorageLease};
 use ix_trace_rs::implements;
 use std::cmp::Ordering;
