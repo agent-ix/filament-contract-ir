@@ -20,8 +20,9 @@ use super::{
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence, CheckedSourceMapEntry};
 use filament_exact::{
-    FloatType, IeeeWidth, Integer, IntegerInterval, Location, NodeKey, Rational, RoundingMode,
-    Stop, StorageBox, StorageLease, TextProfile, TextType, UnitId, ValueType,
+    Bounds, FloatType, IeeeWidth, Integer, IntegerInterval, Location, NodeKey, Rational,
+    RoundingMode, Stop, StorageBox, StorageBudget, StorageLease, TextProfile, TextType, UnitId,
+    ValueType,
 };
 use filament_semantic_value::declaration::{
     AdmittedEqualityDecision, EqualityDecisionDescriptor, EqualityEnumDeclarationDescriptor,
@@ -620,6 +621,17 @@ pub struct AdmittedEqualityReadError {
     pub materialization: Option<EqualityMaterializationError>,
     /// Direct stop from the structural join (FSV materialization stops retain their locus).
     pub stop: Option<Stop>,
+}
+
+/// Failure from the caller-bounded equality decision read.
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+pub enum AdmittedEqualityBoundedReadError {
+    /// The admitted package or supplied witness rows do not establish a decision.
+    #[error(transparent)]
+    Refused(AdmittedEqualityReadError),
+    /// Bounded execution stopped before deciding equality admission.
+    #[error("equality read stopped: {0:?}")]
+    Stopped(Stop),
 }
 
 impl AdmittedEqualityReadError {
@@ -2241,6 +2253,31 @@ impl CheckedPackageV2 {
         )
     }
 
+    /// Read one complete retained equality under caller-owned bounds and
+    /// storage, keeping a validation refusal distinct from an execution stop.
+    #[implements("FR-353-AC-4")]
+    pub fn admitted_equality_bounded(
+        &self,
+        application: &CheckedNodeId,
+        occurrence: &CheckedOccurrence,
+        application_rows: &[SelectedEqualityApplicationRow],
+        fact_rows: &[SelectedEqualityFactRow],
+        source_unit_rows: &[SelectedSourceUnitRow],
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<LeasedEqualityDecision, AdmittedEqualityBoundedReadError> {
+        let mut budget = NativeJoinBudget::unlimited().with_execution(bounds, storage);
+        self.admitted_equality(
+            application,
+            occurrence,
+            application_rows,
+            fact_rows,
+            source_unit_rows,
+            &mut budget,
+        )
+        .map_err(bounded_equality_error)
+    }
+
     #[implements("FR-353-AC-4")]
     pub(super) fn admitted_equality_in(
         &self,
@@ -2617,6 +2654,13 @@ impl CheckedPackageV2 {
     }
 }
 
+fn bounded_equality_error(error: AdmittedEqualityReadError) -> AdmittedEqualityBoundedReadError {
+    match error.stop {
+        Some(stop) => AdmittedEqualityBoundedReadError::Stopped(stop),
+        None => AdmittedEqualityBoundedReadError::Refused(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2719,5 +2763,43 @@ mod tests {
             assert!(refused.application.is_none());
             assert!(budget.visit_denial().is_none());
         }
+    }
+
+    #[test]
+    #[trace("FR-353-AC-4", "FR-038-AC-517")]
+    fn bounded_equality_keeps_refusal_distinct_from_stop() {
+        let stopped = bounded_equality_error(AdmittedEqualityReadError::stopped(
+            &NativeJoinBudget::unlimited(),
+            Stop::Cancelled {
+                cause: CancelCause::Requested,
+            },
+        ));
+        assert!(matches!(
+            stopped,
+            AdmittedEqualityBoundedReadError::Stopped(Stop::Cancelled {
+                cause: CancelCause::Requested
+            })
+        ));
+
+        let refused = bounded_equality_error(AdmittedEqualityReadError {
+            code: AdmittedEqualityReadErrorCode::UnavailableEqualityWitness,
+            application: None,
+            at: None,
+            witness: Some(EqualityWitnessKind::TextType),
+            consumed_work: 0,
+            attempted_work: 0,
+            materialization_code: None,
+            materialization_locus: None,
+            materialization: None,
+            stop: None,
+        });
+        assert!(matches!(
+            refused,
+            AdmittedEqualityBoundedReadError::Refused(AdmittedEqualityReadError {
+                code: AdmittedEqualityReadErrorCode::UnavailableEqualityWitness,
+                stop: None,
+                ..
+            })
+        ));
     }
 }

@@ -390,6 +390,26 @@ pub struct SelectedTypeDeclarationsError {
     pub stop: Option<filament_exact::Stop>,
 }
 
+/// A bounded selected-type projection either refuses or returns a kernel stop.
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+pub enum SelectedTypeDeclarationsBoundedError {
+    /// The selected declaration rows do not match the admitted package.
+    #[error(transparent)]
+    Refused(SelectedTypeDeclarationsError),
+    /// Kernel value, cancellation, or storage bounds stopped projection.
+    #[error("selected runtime type projection stopped: {0:?}")]
+    Stopped(filament_exact::Stop),
+}
+
+fn bounded_declarations_error(
+    mut error: SelectedTypeDeclarationsError,
+) -> SelectedTypeDeclarationsBoundedError {
+    match error.stop.take() {
+        Some(stop) => SelectedTypeDeclarationsBoundedError::Stopped(stop),
+        None => SelectedTypeDeclarationsBoundedError::Refused(error),
+    }
+}
+
 impl SelectedTypeDeclarationsError {
     /// Resolve a denied node using the package and row slices supplied to projection.
     /// Package allocations, unresolved declaration request coordinates and the
@@ -881,6 +901,25 @@ impl CheckedPackageV2 {
             budget,
             None,
         )
+    }
+
+    /// Project selected runtime types under caller value and storage bounds.
+    pub fn project_selected_type_declarations_bounded(
+        &self,
+        identities: &SelectedExactIdentities,
+        tuple_rows: &[SelectedTupleDeclarationRow],
+        source_unit_rows: &[SelectedSourceUnitRow],
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<SelectedTypeDeclarations, SelectedTypeDeclarationsBoundedError> {
+        let mut budget = NativeJoinBudget::unlimited().with_execution(bounds, storage);
+        self.project_selected_type_declarations(
+            identities,
+            tuple_rows,
+            source_unit_rows,
+            &mut budget,
+        )
+        .map_err(bounded_declarations_error)
     }
 
     #[implements("FR-354-AC-17", "FR-354-AC-18", "FR-354-AC-19")]

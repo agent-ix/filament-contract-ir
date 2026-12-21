@@ -14,10 +14,10 @@ use super::{
     CheckedTerm, CompositeTypeForm, LiteralKind, ModelForm, ScalarTypeForm, ValueForm,
 };
 use filament_exact::{
-    CardinalityBound, CarriedQuantityType, CollectionKind, CollectionType, EffectiveId, EnumShape,
-    FieldDeclaration, FloatType, IeeeWidth, Integer, IntegerInterval, MapType, MemberId,
-    MemberOwner, NodeKey, Presence, QuantityCarrier, RationalDomain, StorageBox, TextProfile,
-    TextType, UnionMember, UnitId, ValueType, VariantId,
+    Bounds, CardinalityBound, CarriedQuantityType, CollectionKind, CollectionType, EffectiveId,
+    EnumShape, FieldDeclaration, FloatType, IeeeWidth, Integer, IntegerInterval, MapType, MemberId,
+    MemberOwner, NodeKey, Presence, QuantityCarrier, RationalDomain, StorageBox, StorageBudget,
+    TextProfile, TextType, UnionMember, UnitId, ValueType, VariantId,
 };
 use ix_trace_rs::implements;
 use std::sync::Arc;
@@ -1446,6 +1446,19 @@ impl SelectedExactIdentities {
         result
     }
 
+    /// Join complete model enum evidence under the caller's value and storage bounds.
+    pub fn with_admitted_model_enum_rows_bounded(
+        self,
+        package: &CheckedPackageV2,
+        rows: super::SelectedModelEnumRows<'_>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, ExactTypeProjectionBoundedError> {
+        let mut budget = bounded_projection_budget(bounds, storage);
+        self.with_admitted_model_enum_rows(package, rows, &mut budget)
+            .map_err(bounded_projection_error)
+    }
+
     /// Attach only model enum shapes already joined to admitted declaration and case rows.
     pub(in crate::checked_package::v2) fn with_model_enum_shapes(
         mut self,
@@ -1562,6 +1575,19 @@ impl SelectedExactIdentities {
             fields.into_iter().map(|row| (row, None)),
             budget,
         )
+    }
+
+    /// Join selected declaration and field identities under caller bounds.
+    pub fn from_stage_rows_bounded(
+        package: &CheckedPackageV2,
+        declarations: impl IntoIterator<Item = SelectedExactDeclarationRow>,
+        fields: impl IntoIterator<Item = SelectedExactFieldRow>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, ExactTypeProjectionBoundedError> {
+        let mut budget = bounded_projection_budget(bounds, storage);
+        Self::from_stage_rows(package, declarations, fields, &mut budget)
+            .map_err(bounded_projection_error)
     }
 
     /// Internal acquisition of rows whose owned storage was admitted during
@@ -1879,6 +1905,19 @@ impl SelectedExactIdentities {
         )
     }
 
+    /// Join source-owned union rows under caller bounds.
+    pub fn with_source_union_rows_bounded(
+        &self,
+        package: &CheckedPackageV2,
+        rows: impl IntoIterator<Item = SelectedSourceUnionRow>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, ExactTypeProjectionBoundedError> {
+        let mut budget = bounded_projection_budget(bounds, storage);
+        self.with_source_union_rows(package, rows, &mut budget)
+            .map_err(bounded_projection_error)
+    }
+
     pub(super) fn with_source_union_claims<'r>(
         &self,
         package: &CheckedPackageV2,
@@ -2042,6 +2081,19 @@ impl SelectedExactIdentities {
         )
     }
 
+    /// Join source-owned record rows under caller bounds.
+    pub fn with_source_record_rows_bounded(
+        &self,
+        package: &CheckedPackageV2,
+        rows: impl IntoIterator<Item = SelectedSourceRecordRow>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, ExactTypeProjectionBoundedError> {
+        let mut budget = bounded_projection_budget(bounds, storage);
+        self.with_source_record_rows(package, rows, &mut budget)
+            .map_err(bounded_projection_error)
+    }
+
     pub(super) fn with_source_record_claims<'r>(
         &self,
         package: &CheckedPackageV2,
@@ -2158,6 +2210,19 @@ impl SelectedExactIdentities {
             rows.into_iter().map(storage::RowClaim::Owned),
             budget,
         )
+    }
+
+    /// Join source-owned tuple rows under caller bounds.
+    pub fn with_source_tuple_rows_bounded(
+        &self,
+        package: &CheckedPackageV2,
+        rows: impl IntoIterator<Item = SelectedSourceTupleRow>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, ExactTypeProjectionBoundedError> {
+        let mut budget = bounded_projection_budget(bounds, storage);
+        self.with_source_tuple_rows(package, rows, &mut budget)
+            .map_err(bounded_projection_error)
     }
 
     pub(super) fn with_source_tuple_claims<'r>(
@@ -2277,6 +2342,19 @@ impl SelectedExactIdentities {
         )
     }
 
+    /// Join source-owned enum declarations and their ordered cases under caller bounds.
+    pub fn with_source_enum_rows_bounded(
+        &self,
+        package: &CheckedPackageV2,
+        rows: impl IntoIterator<Item = SelectedSourceEnumRow>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, ExactTypeProjectionBoundedError> {
+        let mut budget = bounded_projection_budget(bounds, storage);
+        self.with_source_enum_rows(package, rows, &mut budget)
+            .map_err(bounded_projection_error)
+    }
+
     pub(super) fn with_source_enum_claims<'r>(
         &self,
         package: &CheckedPackageV2,
@@ -2385,6 +2463,19 @@ impl SelectedExactIdentities {
         budget: &mut NativeJoinBudget,
     ) -> Result<Self, ExactTypeProjectionError> {
         self.with_indexed_source_collection_rows(package, rows.into_iter().enumerate(), budget)
+    }
+
+    /// Join source-owned collection rows under caller bounds.
+    pub fn with_source_collection_rows_bounded(
+        &self,
+        package: &CheckedPackageV2,
+        rows: impl IntoIterator<Item = SelectedSourceCollectionRow>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, ExactTypeProjectionBoundedError> {
+        let mut budget = bounded_projection_budget(bounds, storage);
+        self.with_source_collection_rows(package, rows, &mut budget)
+            .map_err(bounded_projection_error)
     }
 
     /// Join retained rows without replacing their original producer indices.
@@ -2710,6 +2801,30 @@ impl ExactTypeProjectionError {
             stop: None,
         }
     }
+}
+
+/// A bounded projection either completes, refuses the selected identity, or stops.
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+pub enum ExactTypeProjectionBoundedError {
+    /// The admitted package or selected identity does not support the request.
+    #[error(transparent)]
+    Refused(ExactTypeProjectionError),
+    /// Kernel value, cancellation, or storage bounds stopped the operation.
+    #[error("Exact type projection stopped: {0:?}")]
+    Stopped(filament_exact::Stop),
+}
+
+fn bounded_projection_error(
+    mut error: ExactTypeProjectionError,
+) -> ExactTypeProjectionBoundedError {
+    match error.stop.take() {
+        Some(stop) => ExactTypeProjectionBoundedError::Stopped(stop),
+        None => ExactTypeProjectionBoundedError::Refused(error),
+    }
+}
+
+fn bounded_projection_budget(bounds: &Bounds, storage: &StorageBudget) -> NativeJoinBudget {
+    NativeJoinBudget::unlimited().with_execution(bounds, storage)
 }
 
 enum ExactDiagnosticForm<'a> {
@@ -3556,6 +3671,19 @@ impl CheckedPackageV2 {
         result
     }
 
+    /// Read one admitted node's semantic type using caller bounds and storage.
+    pub fn project_exact_type_bounded(
+        &self,
+        requested: &CheckedNodeId,
+        identities: &SelectedExactIdentities,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<ExactTypeProjection, ExactTypeProjectionBoundedError> {
+        let mut budget = bounded_projection_budget(bounds, storage);
+        self.project_exact_type(requested, identities, &mut budget)
+            .map_err(bounded_projection_error)
+    }
+
     #[implements("FR-352-AC-47", "FR-352-AC-48", "FR-352-AC-7")]
     fn project_exact_type_inner(
         &self,
@@ -4365,6 +4493,122 @@ mod tests {
 
     fn id(path: &str) -> Value {
         json!({"package":"exact-test","path":[path],"ordinal":0})
+    }
+
+    #[trace("TC-473", "FR-352-AC-47")]
+    #[test]
+    fn bounded_projection_distinguishes_refusal_from_kernel_stop() {
+        let package = fixture();
+        let unknown: CheckedNodeId = serde_json::from_value(id("missing")).unwrap();
+        let bounds = crate::exact_fixture::bounds();
+        let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let refusal = package
+            .project_exact_type_bounded(
+                &unknown,
+                &SelectedExactIdentities::empty(),
+                &bounds,
+                &storage,
+            )
+            .expect_err("unknown node is a validation refusal");
+        assert!(matches!(
+            refusal,
+            ExactTypeProjectionBoundedError::Refused(ExactTypeProjectionError {
+                code: ExactTypeProjectionErrorCode::UnknownNode,
+                ..
+            })
+        ));
+
+        let requested: CheckedNodeId = serde_json::from_value(id("boolean")).unwrap();
+        bounds
+            .cancel()
+            .cancel(filament_exact::CancelCause::Requested);
+        let stop = package
+            .project_exact_type_bounded(
+                &requested,
+                &SelectedExactIdentities::empty(),
+                &bounds,
+                &storage,
+            )
+            .expect_err("cancelled kernel bounds stop projection");
+        assert_eq!(
+            stop,
+            ExactTypeProjectionBoundedError::Stopped(filament_exact::Stop::Cancelled {
+                cause: filament_exact::CancelCause::Requested
+            })
+        );
+    }
+
+    #[trace("TC-473", "FR-352-AC-47")]
+    #[test]
+    fn bounded_source_enum_join_distinguishes_refusal_from_kernel_stop() {
+        let package = fixture();
+        let declaration = SelectedEnumDeclarationRow::new(
+            serde_json::from_value(id("boolean")).unwrap(),
+            "test",
+            "source",
+            vec!["MissingEnum".into()],
+            crate::exact_fixture::node_key(
+                "source",
+                vec![filament_exact::PathSegment::Text("MissingEnum".into())],
+                0,
+            )
+            .unwrap(),
+            crate::exact_fixture::enum_shape(false, []),
+        );
+        let row = SelectedSourceEnumRow {
+            declaration,
+            members: Vec::new(),
+        };
+        let bounds = crate::exact_fixture::bounds();
+        let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let refusal = SelectedExactIdentities::empty()
+            .with_source_enum_rows_bounded(&package, [row], &bounds, &storage)
+            .expect_err("a Boolean node cannot witness a source enum");
+        assert!(matches!(
+            refusal,
+            ExactTypeProjectionBoundedError::Refused(ExactTypeProjectionError {
+                code: ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
+                ..
+            })
+        ));
+
+        bounds
+            .cancel()
+            .cancel(filament_exact::CancelCause::Requested);
+        let stop = SelectedExactIdentities::empty()
+            .with_source_enum_rows_bounded(&package, [], &bounds, &storage)
+            .expect_err("cancelled kernel bounds stop the empty join");
+        assert_eq!(
+            stop,
+            ExactTypeProjectionBoundedError::Stopped(filament_exact::Stop::Cancelled {
+                cause: filament_exact::CancelCause::Requested
+            })
+        );
+    }
+
+    #[trace("TC-473", "FR-352-AC-47")]
+    #[test]
+    fn bounded_admitted_type_rows_propagate_kernel_stop() {
+        let package = fixture();
+        let bounds = crate::exact_fixture::bounds();
+        let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let selected = SelectedExactIdentities::empty()
+            .with_admitted_type_rows_bounded(&package, &[], &[], &bounds, &storage)
+            .expect("empty selected rows bind to the admitted package");
+        assert_eq!(selected.declaration_rows().count(), 0);
+
+        bounds
+            .cancel()
+            .cancel(filament_exact::CancelCause::Requested);
+        let stop = SelectedExactIdentities::empty()
+            .with_admitted_type_rows_bounded(&package, &[], &[], &bounds, &storage)
+            .expect_err("cancelled kernel bounds stop the identity join");
+        assert_eq!(
+            stop,
+            ExactTypeProjectionBoundedError::Stopped(filament_exact::Stop::Cancelled {
+                cause: filament_exact::CancelCause::Requested
+            })
+        );
     }
 
     fn node(path: &str, tag: &str, form: &str, type_path: &str, body: Value) -> Value {
