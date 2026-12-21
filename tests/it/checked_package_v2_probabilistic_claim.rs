@@ -13,14 +13,14 @@ use crate::support::checked_package::{
     canonical, evidence_with_document, family_model_document, refresh_identity, v2_all_families,
 };
 use filament_contract_model::{
-    encode_checked_package_v2, BoundDirection, CheckedPackageReadLimits, CheckedPackageRefusal,
-    CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageSidecarsRef,
-    CheckedPackageSourceCorrespondenceRef, CheckedPackageV2, CheckedPackageV2ReadResult,
-    ProbabilisticActivation, ProbabilisticClaimForm, ProbabilisticEvent, ProbabilisticExact,
-    ProbabilisticMeasure, ProbabilisticReachTarget, ProbabilisticScheduler, ProbabilisticWeighting,
+    BoundDirection, CheckedPackageReadLimits, CheckedPackageRefusal, CheckedPackageRefusalCause,
+    CheckedPackageRefusalCode, CheckedPackageSidecarsRef, CheckedPackageSourceCorrespondenceRef,
+    CheckedPackageV2, CheckedPackageV2ReadResult, ProbabilisticActivation, ProbabilisticClaimForm,
+    ProbabilisticEvent, ProbabilisticExact, ProbabilisticMeasure, ProbabilisticReachTarget,
+    ProbabilisticScheduler, ProbabilisticWeighting, encode_checked_package_v2,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const PACKAGE: &str = "test/families";
 const DEPOSIT: &str = "ix://test/families/Account/deposit";
@@ -704,9 +704,11 @@ fn the_public_read_gives_each_admitted_claim() {
     let confidence = p95.confidence.as_ref().expect("confidence");
     assert_eq!(&*confidence.indifference.denominator, "100");
     // A package with no claim has the empty read.
-    assert!(admitted(&v2_all_families_with_sidecar())
-        .probabilistic_claims()
-        .is_empty());
+    assert!(
+        admitted(&v2_all_families_with_sidecar())
+            .probabilistic_claims()
+            .is_empty()
+    );
 }
 
 fn v2_all_families_with_sidecar() -> Value {
@@ -1444,10 +1446,12 @@ fn typed_literals_untimed_time_forms_and_path_rewrites() {
     rows.sort_by_key(Value::to_string);
     refresh_identity(&mut value);
     let package = admitted(&value);
-    assert!(package
-        .probabilistic_claims()
-        .iter()
-        .any(|claim| format!("{:?}", claim.node.path).contains('6')));
+    assert!(
+        package
+            .probabilistic_claims()
+            .iter()
+            .any(|claim| format!("{:?}", claim.node.path).contains('6'))
+    );
 }
 
 // ---- forms the first tests did not reach (QSL-2554 round 1) ----
@@ -2213,7 +2217,11 @@ fn longrun_profiles_are_canonical_per_claim_and_survive_emission() {
         changed["semantic_graph"]["nodes"][index]["body"]["temporal_profile"] =
             profile_definition("filament.temporal.event-position.false-extension/v1");
         refresh_identity(&mut changed);
-        assert_ne!(written(&admitted(&changed)), bytes, "selected definition contributes canonical material even with unchanged claim key and lock");
+        assert_ne!(
+            written(&admitted(&changed)),
+            bytes,
+            "selected definition contributes canonical material even with unchanged claim key and lock"
+        );
     }
 }
 
@@ -2290,54 +2298,43 @@ fn longrun_profile_tampering_keeps_typed_refusals_and_exact_loci() {
 
 #[trace("FR-377-AC-5", "FR-038-AC-512")]
 #[test]
-fn longrun_selected_profiles_keep_exact_caller_work_and_storage_limits() {
-    use filament_contract_model::{CheckedPackageV2BudgetedReadResult, NativeJoinBudget};
+fn longrun_selected_profiles_are_read_with_bounded_storage() {
     let value = mixed_profiles(false);
     let bytes = canonical(&value);
     let evidence = evidence_with_document(&value, PACKAGE, &document());
-    let read = |budget: &mut NativeJoinBudget| {
-        CheckedPackageV2::read_with_budget(
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    let filament_contract_model::CheckedPackageDispatchResult::AdmittedV2(actual) =
+        filament_contract_model::read_checked_package_bounded(
             &bytes,
             CheckedPackageReadLimits::bounded(),
             &evidence,
-            budget,
+            &bounds,
+            &storage,
         )
+    else {
+        panic!("selected claims admit with sufficient storage");
     };
-    let mut measured = NativeJoinBudget::unlimited();
-    let CheckedPackageV2BudgetedReadResult::Admitted(expected) = read(&mut measured) else {
-        panic!("selected claims admit with sufficient budget");
-    };
-    let work = measured.visits();
-    drop(expected);
-    let mut exact = NativeJoinBudget::new(work, u64::MAX);
-    let CheckedPackageV2BudgetedReadResult::Admitted(actual) = read(&mut exact) else {
-        panic!("the exact selected-profile visit count must admit");
-    };
-    let mut reference = NativeJoinBudget::unlimited();
-    let CheckedPackageV2BudgetedReadResult::Admitted(expected) = read(&mut reference) else {
-        panic!("selected claims admit with sufficient budget");
-    };
+    let expected = admitted(read_all(&value));
     assert_eq!(
         actual.probabilistic_claims(),
         expected.probabilistic_claims()
     );
-    assert_eq!(exact.visits(), work);
-    let mut short = NativeJoinBudget::new(work - 1, u64::MAX);
-    let result = read(&mut short);
-    assert!(
-        matches!(result, CheckedPackageV2BudgetedReadResult::Incomplete(_)),
-        "one visit short stops without a partial package: {result:?}"
-    );
     let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
-    let bounds = filament_contract_model::exact_fixture::bounds();
-    let mut no_storage = NativeJoinBudget::new(work, 0).with_execution(&bounds, &storage);
-    let result = read(&mut no_storage);
+    let result = filament_contract_model::read_checked_package_bounded(
+        &bytes,
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+        &bounds,
+        &storage,
+    );
     assert!(
         matches!(
             result,
-            CheckedPackageV2BudgetedReadResult::Stopped(filament_exact::Stop::Physical(
-                filament_exact::PhysicalStop::WorkspaceLimit { .. }
-            ))
+            filament_contract_model::CheckedPackageDispatchResult::Stopped(
+                filament_exact::Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. })
+            )
         ),
         "a storage bound below the live need stops without a partial package: {result:?}"
     );

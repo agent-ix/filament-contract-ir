@@ -254,13 +254,6 @@ pub(super) fn production_catalog() -> Result<CatalogRef, CatalogReadError> {
     read_catalog(CATALOG_BYTES).map(|catalog| CatalogRef::new(catalog, None))
 }
 
-/// Reads a fresh production catalog through the read's caller budget.
-pub(super) fn read_catalog_budgeted(
-    budget: &mut super::NativeJoinBudget,
-) -> Result<CatalogRef, super::operation_catalog_index::CatalogStop> {
-    super::operation_catalog_index::read_catalog_budgeted(CATALOG_BYTES, budget)
-}
-
 /// Reads the production catalog directly under kernel bounds and live storage.
 pub(super) fn read_catalog_bounded(
     bounds: &filament_exact::Bounds,

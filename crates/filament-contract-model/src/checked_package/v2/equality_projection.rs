@@ -2724,7 +2724,8 @@ mod tests {
         let application = super::super::test_support::node_id('a');
         let at = super::super::test_support::node_id('b');
         let refuse = |budget: &mut NativeJoinBudget| {
-            missing_witness(&application, &at, EqualityWitnessKind::TextType, budget)
+            let mut work = EqualityBudget::native(budget);
+            missing_witness(&application, &at, EqualityWitnessKind::TextType, &mut work)
         };
 
         let mut ample = NativeJoinBudget::new(8, u64::MAX);

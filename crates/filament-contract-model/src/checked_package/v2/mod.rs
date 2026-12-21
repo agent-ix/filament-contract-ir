@@ -1917,6 +1917,7 @@ impl Eq for CheckedPackageV2 {}
 pub(super) struct ReadContext<'b> {
     source: ContextSource<'b>,
     execution: native_join_budget::JoinExecution,
+    active_locus: Option<NativeJoinLocus>,
     /// Where the graph stage's heap requests are reserved.
     site: Option<graph_storage::ReadSite>,
     /// The node bodies as handles into the retained document, with the
@@ -1931,8 +1932,7 @@ enum ContextSource<'b> {
         work_limit: u64,
         consumed: u64,
         attempted: u64,
-        allocations: Vec<filament_exact::StorageLease>,
-        retained: Option<filament_exact::StorageLease>,
+        allocations: Option<filament_exact::StorageLease>,
         stop: Option<filament_exact::Stop>,
     },
 }
@@ -1973,7 +1973,12 @@ impl read_charge::ReadStorage for ReadContext<'_> {
             ContextSource::Bounded { allocations, stop, .. } => {
                 match self.execution.storage.reserve(bytes) {
                     Ok(lease) => {
-                        allocations.push(lease);
+                        match allocations {
+                            Some(allocations) => allocations
+                                .merge(lease)
+                                .expect("direct bounded read allocations share one owner"),
+                            none => *none = Some(lease),
+                        }
                         Ok(())
                     }
                     Err(reason) => {
@@ -1990,19 +1995,11 @@ impl read_charge::ReadStorage for ReadContext<'_> {
             ContextSource::Own(budget) => budget.release_read_allocation(bytes),
             ContextSource::Budget(budget) => budget.release_read_allocation(bytes),
             ContextSource::Bounded { allocations, .. } => {
-                let mut remaining = bytes;
-                while remaining > 0 {
-                    let Some(index) = allocations.iter().rposition(|lease| lease.bytes() > 0)
-                    else {
-                        break;
-                    };
-                    let lease = &mut allocations[index];
-                    let released = remaining.min(lease.bytes());
-                    let new_size = lease.bytes() - released;
+                if let Some(lease) = allocations.as_mut() {
+                    let new_size = lease.bytes().saturating_sub(bytes);
                     let _ = lease.resize(new_size);
-                    remaining -= released;
                     if new_size == 0 {
-                        allocations.remove(index);
+                        *allocations = None;
                     }
                 }
             }
@@ -2013,9 +2010,8 @@ impl read_charge::ReadStorage for ReadContext<'_> {
         match &self.source {
             ContextSource::Own(budget) => budget.read_allocation_mark(),
             ContextSource::Budget(budget) => budget.read_allocation_mark(),
-            ContextSource::Bounded { allocations, .. } => {
-                allocations.iter().map(filament_exact::StorageLease::bytes).sum()
-            }
+            ContextSource::Bounded { allocations, .. } =>
+                allocations.as_ref().map_or(0, filament_exact::StorageLease::bytes),
         }
     }
 
@@ -2023,10 +2019,12 @@ impl read_charge::ReadStorage for ReadContext<'_> {
         match &mut self.source {
             ContextSource::Own(budget) => Some(budget.take_read_allocation(bytes)),
             ContextSource::Budget(budget) => Some(budget.take_read_allocation(bytes)),
-            ContextSource::Bounded { allocations, .. } => allocations
-                .iter()
-                .position(|lease| lease.bytes() == bytes)
-                .map(|index| allocations.remove(index)),
+            ContextSource::Bounded { allocations, .. } => {
+                if bytes == 0 {
+                    return self.execution.storage.reserve(0).ok();
+                }
+                allocations.as_mut().and_then(|lease| lease.split(bytes))
+            }
         }
     }
 
@@ -2037,6 +2035,14 @@ impl read_charge::ReadStorage for ReadContext<'_> {
         site: read_charge::Site,
         at: &mut dyn FnMut() -> JsonPointer,
     ) -> Result<(), ValidationFailure> {
+        if matches!(&self.source, ContextSource::Bounded { .. }) {
+            self.site = Some(graph_storage::ReadSite {
+                index: site.index,
+                form: site.form,
+                value: graph_storage::SiteValue::Package,
+            });
+            return self.charge(work, at);
+        }
         let budget = self.source.budget_mut();
         let previous = budget.active_locus();
         budget.set_active_locus(Some(site.locus()));
@@ -2046,7 +2052,27 @@ impl read_charge::ReadStorage for ReadContext<'_> {
     }
 
     fn denial(&self) -> ValidationFailure {
-        budgeted_read::denial(self.source.budget())
+        match &self.source {
+            ContextSource::Bounded {
+                work_limit,
+                consumed,
+                attempted,
+                stop,
+                ..
+            } => stop.clone().map_or_else(
+                || {
+                    ValidationFailure::incomplete(
+                        CheckedPackageLimit::Work,
+                        *work_limit,
+                        consumed.saturating_add(*attempted),
+                        None,
+                    )
+                },
+                ValidationFailure::Stopped,
+            ),
+            ContextSource::Own(budget) => budgeted_read::denial(budget),
+            ContextSource::Budget(budget) => budgeted_read::denial(budget),
+        }
     }
 }
 
@@ -2061,14 +2087,191 @@ impl<'b> ReadContext<'b> {
         Self {
             source: ContextSource::Own(Box::new(budget)),
             execution,
+            active_locus: None,
             site: None,
             bodies: None,
         }
     }
 
+    /// A direct bounded read context over the caller's kernel and storage owner.
+    pub(super) fn bounded(bounds: &filament_exact::Bounds, storage: &filament_exact::StorageBudget) -> Self {
+        Self::bounded_with_work(bounds, storage, u64::MAX)
+    }
+
+    /// A direct bounded context with the strict reader's separate work limit.
+    pub(super) fn bounded_with_work(
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+        work_limit: u64,
+    ) -> Self {
+        Self {
+            source: ContextSource::Bounded {
+                work_limit,
+                consumed: 0,
+                attempted: 0,
+                allocations: Vec::new(),
+                retained: None,
+                stop: None,
+            },
+            execution: native_join_budget::JoinExecution {
+                bounds: bounds.clone(),
+                storage: storage.clone(),
+            },
+            active_locus: None,
+            site: None,
+            bodies: None,
+        }
+    }
+
+    pub(super) fn for_reader(limits: CheckedPackageReadLimits) -> Self {
+        let execution = native_join_budget::JoinExecution::for_reader(limits);
+        Self::bounded_with_work(&execution.bounds, &execution.storage, limits.work)
+    }
+
     /// The context whose bounds, visits and live storage this read context uses.
     pub(super) fn budget_mut(&mut self) -> &mut NativeJoinBudget {
         self.source.budget_mut()
+    }
+
+    pub(super) fn bounds(&self) -> &filament_exact::Bounds {
+        &self.execution.bounds
+    }
+
+    pub(super) fn storage(&self) -> &filament_exact::StorageBudget {
+        &self.execution.storage
+    }
+
+    pub(super) fn set_active_locus(&mut self, locus: Option<NativeJoinLocus>) {
+        self.active_locus = locus;
+        match &mut self.source {
+            ContextSource::Own(budget) => budget.set_active_locus(locus),
+            ContextSource::Budget(budget) => budget.set_active_locus(locus),
+            ContextSource::Bounded { .. } => {}
+        }
+    }
+
+    pub(super) fn active_locus(&self) -> Option<NativeJoinLocus> {
+        match &self.source {
+            ContextSource::Own(budget) => budget.active_locus(),
+            ContextSource::Budget(budget) => budget.active_locus(),
+            ContextSource::Bounded { .. } => self.active_locus,
+        }
+    }
+
+    pub(super) fn begin_read_storage(&mut self) {
+        if let ContextSource::Bounded {
+            allocations, stop, ..
+        } = &mut self.source
+        {
+            *allocations = None;
+            *stop = None;
+        }
+    }
+
+    pub(super) fn begin(&mut self) {
+        if let ContextSource::Bounded { attempted, .. } = &mut self.source {
+            *attempted = 0;
+        }
+    }
+
+    pub(super) fn poll_read(&mut self) -> bool {
+        match self.execution.bounds.poll() {
+            Ok(()) => true,
+            Err(stop) => {
+                self.record_stop(&stop);
+                false
+            }
+        }
+    }
+
+    pub(super) fn reserve_read(&mut self, bytes: u128) -> bool {
+        let Ok(bytes) = u64::try_from(bytes) else {
+            return false;
+        };
+        match &mut self.source {
+            ContextSource::Own(budget) => budget.reserve_read(u128::from(bytes)),
+            ContextSource::Budget(budget) => budget.reserve_read(u128::from(bytes)),
+            ContextSource::Bounded { allocations, stop, .. } => {
+                match self.execution.storage.reserve(bytes) {
+                    Ok(lease) => {
+                        match allocations {
+                            Some(allocations) => allocations
+                                .merge(lease)
+                                .expect("direct bounded read allocations share one owner"),
+                            none => *none = Some(lease),
+                        }
+                        true
+                    }
+                    Err(reason) => {
+                        *stop = Some(reason);
+                        false
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn read_stop(&self) -> Option<filament_exact::Stop> {
+        match &self.source {
+            ContextSource::Own(budget) => budget.read_stop().cloned(),
+            ContextSource::Budget(budget) => budget.read_stop().cloned(),
+            ContextSource::Bounded { stop, .. } => stop.clone(),
+        }
+    }
+
+    pub(super) fn record_stop(&mut self, stop: &filament_exact::Stop) {
+        match &mut self.source {
+            ContextSource::Own(budget) => budget.record_stop(stop),
+            ContextSource::Budget(budget) => budget.record_stop(stop),
+            ContextSource::Bounded { stop: recorded, .. } => *recorded = Some(stop.clone()),
+        }
+    }
+
+    pub(super) fn take_read_allocation(&mut self, bytes: u64) -> filament_exact::StorageLease {
+        match &mut self.source {
+            ContextSource::Own(budget) => budget.take_read_allocation(bytes),
+            ContextSource::Budget(budget) => budget.take_read_allocation(bytes),
+            ContextSource::Bounded { allocations, .. } => allocations
+                .iter()
+                .position(|lease| lease.bytes() == bytes)
+                .map(|index| allocations.remove(index))
+                .expect("direct bounded read reserved this allocation first"),
+        }
+    }
+
+    pub(super) fn keep_read_allocation(&mut self, lease: filament_exact::StorageLease) {
+        match &mut self.source {
+            ContextSource::Own(budget) => budget.keep_read_allocation(lease),
+            ContextSource::Budget(budget) => budget.keep_read_allocation(lease),
+            ContextSource::Bounded { allocations, .. } => match allocations {
+                Some(allocations) => allocations
+                    .merge(lease)
+                    .expect("direct bounded read allocations share one storage owner"),
+                none => *none = Some(lease),
+            },
+        }
+    }
+
+    fn read_allocation_mark(&self) -> u64 {
+        match &self.source {
+            ContextSource::Own(budget) => budget.read_allocation_mark(),
+            ContextSource::Budget(budget) => budget.read_allocation_mark(),
+            ContextSource::Bounded { allocations, .. } =>
+                allocations.as_ref().map_or(0, filament_exact::StorageLease::bytes),
+        }
+    }
+
+    pub(super) fn take_read_storage(&mut self) -> Option<filament_exact::StorageLease> {
+        match &mut self.source {
+            ContextSource::Own(budget) => budget.take_read_storage(),
+            ContextSource::Budget(budget) => budget.take_read_storage(),
+            ContextSource::Bounded { allocations, .. } => allocations.take(),
+        }
+    }
+
+    fn release_read_scratch(&mut self, mark: u64) {
+        let current = self.read_allocation_mark();
+        self.release(current.saturating_sub(mark));
     }
 
     /// A pure validation phase may allocate temporary indexes and worklists.
@@ -2077,9 +2280,9 @@ impl<'b> ReadContext<'b> {
         &mut self,
         validate: impl FnOnce(&mut Self) -> Result<(), ValidationFailure>,
     ) -> Result<(), ValidationFailure> {
-        let mark = self.budget_mut().read_allocation_mark();
+        let mark = self.read_allocation_mark();
         validate(self)?;
-        self.budget_mut().release_read_scratch(mark);
+        self.release_read_scratch(mark);
         Ok(())
     }
 
@@ -2089,6 +2292,7 @@ impl<'b> ReadContext<'b> {
         Self {
             source: ContextSource::Budget(budget),
             execution,
+            active_locus: None,
             site: None,
             bodies: None,
         }
@@ -2096,20 +2300,38 @@ impl<'b> ReadContext<'b> {
 
     /// Visits admitted so far.
     pub(super) fn consumed(&self) -> u64 {
-        self.source.budget().visits()
+        match &self.source {
+            ContextSource::Bounded { consumed, .. } => *consumed,
+            _ => self.source.budget().visits(),
+        }
     }
 
     /// Visits admitted so far plus those of the denied step, if any.
     pub(super) fn attempted(&self) -> u64 {
-        let budget = self.source.budget();
-        let denied = budget.visit_denial().map_or(0, |denial| denial.visits);
-        u64::try_from(u128::from(budget.visits()).saturating_add(denied)).unwrap_or(u64::MAX)
+        match &self.source {
+            ContextSource::Bounded {
+                consumed, attempted, ..
+            } => consumed.saturating_add(*attempted),
+            _ => {
+                let budget = self.source.budget();
+                let denied = budget.visit_denial().map_or(0, |denial| denial.visits);
+                u64::try_from(u128::from(budget.visits()).saturating_add(denied))
+                    .unwrap_or(u64::MAX)
+            }
+        }
     }
 
     /// Visits still admissible.
     pub(super) fn limit(&self) -> u64 {
-        let budget = self.source.budget();
-        budget.visit_limit().saturating_sub(budget.visits())
+        match &self.source {
+            ContextSource::Bounded {
+                work_limit, consumed, ..
+            } => work_limit.saturating_sub(*consumed),
+            _ => {
+                let budget = self.source.budget();
+                budget.visit_limit().saturating_sub(budget.visits())
+            }
+        }
     }
 
     /// Admits `work` visits for the value at `at`, which the visit limit's
@@ -2120,10 +2342,34 @@ impl<'b> ReadContext<'b> {
         work: u64,
         at: impl FnOnce() -> JsonPointer,
     ) -> Result<(), ValidationFailure> {
-        self.execution
-            .bounds
-            .poll()
-            .map_err(ValidationFailure::Stopped)?;
+        if let Err(stop) = self.execution.bounds.poll() {
+            if let ContextSource::Bounded { stop: recorded, .. } = &mut self.source {
+                *recorded = Some(stop.clone());
+            }
+            return Err(ValidationFailure::Stopped(stop));
+        }
+        if let ContextSource::Bounded {
+            work_limit,
+            consumed,
+            attempted,
+            ..
+        } = &mut self.source
+        {
+            let next = consumed.saturating_add(work);
+            if next > *work_limit {
+                *attempted = work;
+                #[cfg(test)]
+                work_probe::charge_denied();
+                return Err(ValidationFailure::incomplete(
+                    CheckedPackageLimit::Work,
+                    *work_limit,
+                    next,
+                    Some(at()),
+                ));
+            }
+            *consumed = next;
+            return Ok(());
+        }
         let budget = self.source.budget_mut();
         if budget.visit(u128::from(work)) {
             Ok(())

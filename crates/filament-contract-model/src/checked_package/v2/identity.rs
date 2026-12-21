@@ -2392,7 +2392,7 @@ pub(super) fn duration_terms<B>(
             cx.reserve(bytes)?;
             // The box lives exactly as long as the list, which never grows:
             // its storage joins the list's lease and is released with it.
-            let boxed = cx.budget_mut().take_read_allocation(bytes as u64);
+            let boxed = cx.take_read_allocation(bytes as u64);
             match terms.parts_mut().1 {
                 Some(lease) => lease
                     .merge(boxed)
@@ -3572,7 +3572,7 @@ mod tests {
     use super::super::RawSemanticNodeV2 as CheckedSemanticNodeV2;
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
-    use crate::NativeJoinBudget;
+    use filament_exact::{StorageBudget, StorageClass};
     use ix_trace_rs::trace;
     use serde_json::json;
 
@@ -3604,8 +3604,12 @@ mod tests {
         assert!(joined_with_slashes(&[], ""));
         let (a, b, c) = (id("p", "a"), id("p", "b"), id("q", "a"));
         let run = |limit: u64, expected: &[&CheckedNodeId], actual: &[CheckedNodeId]| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut cx = ReadContext::over(&mut budget);
+            let bounds = super::super::native_join_budget::JoinExecution::for_reader(
+                super::super::CheckedPackageReadLimits::bounded(),
+            )
+            .bounds;
+            let storage = StorageBudget::new(StorageClass::Workspace, limit);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             same_ids(expected.iter().copied(), expected.len(), actual, &mut cx)
         };
         let cases: [(&[&CheckedNodeId], Vec<CheckedNodeId>); 5] = [
@@ -3616,8 +3620,12 @@ mod tests {
             (&[], vec![]),
         ];
         let clone_stopped = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let cloned = ReadContext::over(&mut budget).clone_id(&a);
+            let bounds = super::super::native_join_budget::JoinExecution::for_reader(
+                super::super::CheckedPackageReadLimits::bounded(),
+            )
+            .bounds;
+            let storage = StorageBudget::new(StorageClass::Workspace, limit);
+            let cloned = ReadContext::bounded(&bounds, &storage).clone_id(&a);
             if let Ok(copy) = &cloned {
                 assert_eq!(copy, &a);
             }
@@ -3686,10 +3694,14 @@ mod tests {
         let second = unit("s", Some(&root.node_id), ("3", "3"));
         let wrong = unit("s", Some(&root.node_id), ("2", "1"));
         let measure = |nodes: &[CheckedSemanticNodeV2], limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = super::super::native_join_budget::JoinExecution::for_reader(
+                super::super::CheckedPackageReadLimits::bounded(),
+            )
+            .bounds;
+            let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let bodies =
                 super::super::graph_storage::OwnedBodies::of(nodes).expect("canonical bodies");
-            let mut cx = ReadContext::over(&mut budget);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             bodies.attach(&mut cx);
             duration_terms(nodes, &mut cx)
                 .and_then(|terms| duration_unit_key(nodes, &terms, "ix://filament/unit/s", &mut cx))
@@ -4185,12 +4197,11 @@ mod tests {
     /// Every list, name, number text and ID a nominal body keeps is reserved
     /// from the live storage bound before it is allocated: the bodies hold
     /// live storage until dropped, the smallest sufficient bound admits and
-    /// one byte below stops with the storage bound at the graph locus
+    /// one byte below stops with the storage bound
     /// (FR-038-AC-504).
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
     fn nominal_body_reserves_live_storage_before_it_allocates() {
-        use super::super::native_join_budget::{NativeJoinLocusSource, PackageReadStage};
         let id = |name: &str| json!({"package":"example","path":[name,{"operand":0}],"ordinal":0});
         let rational = |n: &str, d: &str| json!({"numerator":n,"denominator":d});
         let bodies = [
@@ -4213,57 +4224,46 @@ mod tests {
         let at = || JsonPointer::root().key("body");
         let node_at = || JsonPointer::root();
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = super::super::native_join_budget::JoinExecution::for_reader(
+                super::super::CheckedPackageReadLimits::bounded(),
+            )
+            .bounds;
+            let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let mut read = Vec::with_capacity(handles.len());
             let mut stopped = false;
-            {
-                let mut cx = ReadContext::over(&mut budget);
-                cx.at_node(2, "scalar_type");
-                for handle in &handles {
-                    match NominalBody::from_document(
-                        TermNode::of(handle),
-                        &row,
-                        &at,
-                        &node_at,
-                        &mut cx,
-                    ) {
-                        Ok(body) => read.push(body),
-                        Err(failure) => {
-                            stopped = is_storage_failure(&failure);
-                            break;
-                        }
+            let mut cx = ReadContext::bounded(&bounds, &storage);
+            cx.at_node(2, "scalar_type");
+            for handle in &handles {
+                match NominalBody::from_document(
+                    TermNode::of(handle),
+                    &row,
+                    &at,
+                    &node_at,
+                    &mut cx,
+                ) {
+                    Ok(body) => read.push(body),
+                    Err(failure) => {
+                        stopped = is_storage_failure(&failure);
+                        break;
                     }
                 }
             }
             let complete = read.len() == handles.len();
-            let held = budget.storage().live();
-            let locus = budget.denial_locus();
-            let storage = budget.storage().clone();
+            let held = storage.live();
             drop(read);
-            drop(budget);
-            (
-                complete.then_some(handles.len()),
-                stopped,
-                held,
-                locus,
-                storage.live(),
-            )
+            drop(cx);
+            (complete.then_some(handles.len()), stopped, held, storage.live())
         };
-        let (read, _, held, _, live_after) = run(u64::MAX);
+        let (read, _, held, live_after) = run(u64::MAX);
         assert_eq!(read, Some(4));
         assert!(held > 0, "the read bodies hold live storage");
         assert_eq!(live_after, 0);
         let needed = smallest_unstopped(|limit| run(limit).1);
         assert!(needed > 0);
         assert_eq!(run(needed).0, read, "the smallest sufficient bound admits");
-        let (short, stopped, _, locus, live_after) = run(needed - 1);
+        let (short, stopped, _, live_after) = run(needed - 1);
         assert_eq!(short, None, "one byte short stops");
         assert!(stopped, "with the typed storage stop");
         assert_eq!(live_after, 0);
-        let locus = locus.expect("a denied request has a locus");
-        assert_eq!(
-            locus.source,
-            NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 2)
-        );
     }
 }

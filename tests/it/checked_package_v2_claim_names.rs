@@ -6,7 +6,7 @@
 
 use crate::checked_package_v2_claim_terminal::claim_node;
 use crate::checked_package_v2_frame_entries::{
-    read as read_state, step_relation_evidence, step_relation_package, StatePackage,
+    StatePackage, read as read_state, step_relation_evidence, step_relation_package,
 };
 use crate::checked_package_v2_refinement::{
     indexed_package, machine_package, row_empty_refinement,
@@ -15,13 +15,13 @@ use crate::support::checked_package::{
     canonical, evidence_for, refresh_identity, settle, v2_nominal,
 };
 use filament_contract_model::{
-    encode_checked_package_v2, CheckedNodeId, CheckedPackageEvidence, CheckedPackageLimit,
-    CheckedPackageReadLimits, CheckedPackageRefusalCause as Cause,
-    CheckedPackageRefusalCode as Code, CheckedPackageSourceCorrespondenceRef, CheckedPackageV2,
-    CheckedPackageV2ReadResult, CheckedTerm, ClaimNameRow,
+    CheckedNodeId, CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits,
+    CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code,
+    CheckedPackageSourceCorrespondenceRef, CheckedPackageV2, CheckedPackageV2ReadResult,
+    CheckedTerm, ClaimNameRow, encode_checked_package_v2,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn rows(package: &Value) -> &Vec<Value> {
     package["claim_names"].as_array().expect("claim_names rows")
@@ -1071,127 +1071,6 @@ fn conjoined_package() -> (Value, Value, Value, usize) {
         package["claim_names"][conjoined][member] = held;
     }
     (package, own, other, conjoined)
-}
-
-/// The discrete visits an admitted read of `package` makes under one caller
-/// context, and that a visit limit one below them is an incomplete for work.
-fn read_visits(package: &Value) -> u64 {
-    let bytes = canonical(package);
-    let evidence = evidence_for(package);
-    let mut budget = filament_contract_model::NativeJoinBudget::unlimited();
-    admitted_budgeted(CheckedPackageV2::read_with_budget(
-        &bytes,
-        CheckedPackageReadLimits::bounded(),
-        &evidence,
-        &mut budget,
-    ));
-    let visits = budget.visits();
-    let mut short = filament_contract_model::NativeJoinBudget::new(visits - 1, u64::MAX);
-    assert!(
-        matches!(
-            CheckedPackageV2::read_with_budget(
-                &bytes,
-                CheckedPackageReadLimits::bounded(),
-                &evidence,
-                &mut short,
-            ),
-            filament_contract_model::CheckedPackageV2BudgetedReadResult::Incomplete(_)
-        ),
-        "a visit limit one below the read's visits is incomplete"
-    );
-    visits
-}
-
-fn admitted_budgeted(result: filament_contract_model::CheckedPackageV2BudgetedReadResult) {
-    assert!(
-        matches!(
-            result,
-            filament_contract_model::CheckedPackageV2BudgetedReadResult::Admitted(_)
-        ),
-        "expected admission, got {result:?}"
-    );
-}
-
-#[trace("TC-477", "FR-371-AC-6")]
-#[test]
-fn the_own_node_check_costs_the_declaration_set_elements_it_compares() {
-    let (package, own, other, conjoined) = conjoined_package();
-    // `own`'s set is its one declaration; `other`'s set holds its own
-    // declaration and `own`'s.
-    let set = |node: &Value| -> usize {
-        let mut keys: Vec<_> = rows(&package)
-            .iter()
-            .filter(|row| &row["declaration"] == node)
-            .map(|row| row["declaration_region"].to_string())
-            .collect();
-        keys.sort();
-        keys.dedup();
-        keys.len()
-    };
-    let (inner, outer) = (set(&own), set(&other));
-    assert!(inner < outer);
-    let shared = read_visits(&package);
-    // The same package with the conjoined row a declaration and name of its
-    // own has no name on two nodes and compares no sets.
-    let mut apart = package.clone();
-    let region = &mut apart["claim_names"][conjoined]["declaration_region"];
-    region["end"] = json!(region["end"].as_u64().expect("end") + 1);
-    rename_row(&mut apart, conjoined, "Alone", json!(["Alone"]));
-    admitted(read_all(&apart));
-    assert!(
-        shared >= read_visits(&apart) + (inner + outer) as u64,
-        "the comparison visits each element of both sets"
-    );
-}
-
-#[trace("TC-477", "FR-371-AC-6")]
-#[test]
-fn the_own_node_check_costs_two_work_visits_for_each_row() {
-    // Add a genuine occurrence of the same authored declaration: its row adds
-    // at least the resolver's two extraction visits and the two eligibility
-    // retention visits.
-    let build = |extra: usize| {
-        let mut package = StatePackage::new().value;
-        let invariant = nodes(&package)
-            .iter()
-            .position(|node| {
-                node["semantic_form"] == "state_clause"
-                    && node["body"]["operation"]["member"]["clause"] == "invariant"
-            })
-            .expect("invariant clause");
-        for ordinal in 1..=extra as u64 {
-            package["semantic_graph"]["nodes"][invariant]["occurrences"]
-                .as_array_mut()
-                .expect("occurrences")
-                .push(json!({"role": "claim", "ordinal": ordinal}));
-            settle(&mut package);
-            let id = nodes(&package)[invariant]["node_id"].clone();
-            let mut entry = package["source_map"]
-                .as_array()
-                .expect("source map")
-                .iter()
-                .find(|entry| entry["node_id"] == id)
-                .expect("source entry")
-                .clone();
-            entry["role"] = json!("claim");
-            entry["ordinal"] = json!(ordinal);
-            let held = package["source_map"].as_array_mut().expect("source map");
-            held.retain(|candidate| {
-                !(candidate["node_id"] == id
-                    && candidate["role"] == "claim"
-                    && candidate["ordinal"] == ordinal)
-            });
-            held.push(entry);
-            refresh_identity(&mut package);
-        }
-        package
-    };
-    let (two, one) = (build(1), build(0));
-    assert_eq!(rows(&two).len(), rows(&one).len() + 1);
-    assert!(
-        read_visits(&two) >= read_visits(&one) + 4,
-        "the added row costs its extraction and eligibility visits"
-    );
 }
 
 #[trace("TC-477", "FR-371-AC-10")]

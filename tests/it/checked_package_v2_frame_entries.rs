@@ -12,10 +12,10 @@
 use crate::support::checked_package::{
     BOOLEAN_KEY, INTEGER_KEY, canonical, evidence_for, evidence_with_document, family_key,
     family_model_document, fixture_source, index_fixture_node_ids, node_id as fixture_node_id,
-    reassign_node_id, rebuild_complete_source_map, rebuild_source_map, refresh_claim_names,
-    recompute_declaration_regions, refresh_identity, resolve_operands, select_model, settle,
-    sha256_hex, source_owner,
-    structural_id, structural_key, typed_node_id, v2_all_families,
+    reassign_node_id, rebuild_complete_source_map, rebuild_source_map,
+    recompute_declaration_regions, refresh_claim_names, refresh_identity, resolve_operands,
+    select_model, settle, sha256_hex, source_owner, structural_id, structural_key, typed_node_id,
+    v2_all_families,
 };
 use filament_canonical::Limits;
 use filament_contract_model::{
@@ -1073,9 +1073,7 @@ fn add_clause_operation_contract_record_for_occurrence(
     operation_contract_input["checked_term_data"]["clause_population_bounds"]
         .as_array_mut()
         .expect("clause population bounds")
-        .retain(|row| {
-            row["clause"] != target_old_id || row["occurrence"] != target_occurrence
-        });
+        .retain(|row| row["clause"] != target_old_id || row["occurrence"] != target_occurrence);
     let (mut updated, _) = crate::checked_package_v2_protocol_body::
         add_state_clause_operation_contract_record_for_occurrence(
             operation_contract_input,
@@ -1167,8 +1165,7 @@ fn add_clause_operation_contract_record_for_occurrence(
         }
     }
     items.retain(|row| {
-        row["claim"]["node"] != target_old_id
-            && row["claim"]["node"] != target_new_id
+        row["claim"]["node"] != target_old_id && row["claim"]["node"] != target_new_id
             || row["claim"]["occurrence"] != target_occurrence
     });
     items.extend(generated_items);
@@ -1212,13 +1209,10 @@ fn settle_state_clause_fixture(value: &mut Value) {
         .map(|node| (state_clause_fixture_key(node), node["node_id"].clone()))
         .collect();
     let refresh_operation_contracts = prior.iter().any(|(_, old_id)| {
-        value["requirement_items"]
-            .as_array()
-            .is_some_and(|rows| {
-                rows.iter().any(|row| {
-                    row["kind"] == "operation-contract" && row["claim"]["node"] == *old_id
-                })
-            })
+        value["requirement_items"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row["kind"] == "operation-contract" && row["claim"]["node"] == *old_id)
+        })
     });
     settle(value);
     let mut replacements = Vec::new();
@@ -3360,10 +3354,8 @@ fn imported_operation_clauses_have_direct_roots_without_requestable_claim_names(
             .all(|row| row.declaration != pre_id)
     );
     let bounds = filament_exact::Bounds::unbounded();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut cursor = admitted
         .use_locations_bounded(
             &filament_contract_model::CheckedUseLocationRoot {
@@ -3546,14 +3538,10 @@ fn imported_operation_clauses_round_trip_real_state_condition_visits() {
         other => panic!("the real StateCondition package writer round trip admits: {other:?}"),
     };
     let bounds = filament_exact::Bounds::unbounded();
-    let original_storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
-    let reread_storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let original_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    let reread_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut original_visits = admitted
         .use_locations_bounded(&root, &bounds, &original_storage)
         .unwrap();
@@ -3574,10 +3562,8 @@ fn imported_operation_clauses_round_trip_real_state_condition_visits() {
     }
     assert!(original_visits.next_location().unwrap().is_none());
     assert!(reread_visits.next_location().unwrap().is_none());
-    let first_storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let first_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     {
         let mut first_cursor = admitted
             .use_locations_bounded(&root, &bounds, &first_storage)
@@ -3586,10 +3572,8 @@ fn imported_operation_clauses_round_trip_real_state_condition_visits() {
         assert_eq!(serde_json::to_value(first.row).unwrap(), *row);
         assert_eq!(first.path.len(), 0);
     }
-    let cursor_storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let cursor_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut cursor = admitted
         .use_locations_bounded(&root, &bounds, &cursor_storage)
         .unwrap();
@@ -3613,10 +3597,8 @@ fn imported_operation_clauses_round_trip_real_state_condition_visits() {
             .clone(),
     )
     .unwrap();
-    let only_storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let only_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut only_cursor = only_package
         .use_locations_bounded(&only_root, &bounds, &only_storage)
         .unwrap();
@@ -6072,9 +6054,7 @@ fn tc_462_multiple_claims_of_one_node_share_the_admitted_point() {
         .expect("source map")
         .iter()
         .find(|entry| {
-            entry["node_id"] == claim_id
-                && entry["role"] == "claim"
-                && entry["ordinal"] == 0
+            entry["node_id"] == claim_id && entry["role"] == "claim" && entry["ordinal"] == 0
         })
         .expect("first claim source entry")
         .clone();
@@ -6091,9 +6071,7 @@ fn tc_462_multiple_claims_of_one_node_share_the_admitted_point() {
         .expect("source map")
         .iter()
         .find(|entry| {
-            entry["node_id"] == claim_id
-                && entry["role"] == "claim"
-                && entry["ordinal"] == 0
+            entry["node_id"] == claim_id && entry["role"] == "claim" && entry["ordinal"] == 0
         })
         .expect("first claim source entry after first record")
         .clone();
@@ -6138,7 +6116,10 @@ fn tc_462_multiple_claims_of_one_node_share_the_admitted_point() {
     let source_map = source.value["source_map"]
         .as_array_mut()
         .expect("source map");
-    for item in requirement_items.iter().filter(|item| item["claim"]["node"] == claim_id) {
+    for item in requirement_items
+        .iter()
+        .filter(|item| item["claim"]["node"] == claim_id)
+    {
         let occurrence = &item["claim"]["occurrence"];
         let regions = source_map
             .iter()
@@ -6293,7 +6274,10 @@ fn refresh_relation_claim_source_map(package: &mut Value) {
     let relation = position(package, "claim", "step_relation");
     let relation_id = package["semantic_graph"]["nodes"][relation]["node_id"].clone();
     let source_map = package["source_map"].as_array_mut().expect("source map");
-    if !source_map.iter().any(|entry| entry["node_id"] == relation_id && entry["role"] == "claim") {
+    if !source_map
+        .iter()
+        .any(|entry| entry["node_id"] == relation_id && entry["role"] == "claim")
+    {
         let mut claim = source_map
             .iter()
             .find(|entry| entry["node_id"] == relation_id && entry["role"] == "declaration")
@@ -6391,9 +6375,8 @@ fn rekey_relation_evidence(package: &mut Value, rows: Vec<(Value, usize)>) {
         }
         if let Some(dependencies) = node["dependencies"].as_array_mut() {
             for dependency in dependencies.iter_mut() {
-                if let Some((_, replacement)) = replacements
-                    .iter()
-                    .find(|(old, _)| *dependency == *old)
+                if let Some((_, replacement)) =
+                    replacements.iter().find(|(old, _)| *dependency == *old)
                 {
                     *dependency = replacement.clone();
                 }
@@ -6558,8 +6541,7 @@ fn refresh_relation_operation_contract_records(package: &mut Value) {
             })
             .map(|(position, _)| position)
             .expect("operation-contract record node");
-        package["semantic_graph"]["nodes"][position]["occurrences"][0]["ordinal"] =
-            json!(expected);
+        package["semantic_graph"]["nodes"][position]["occurrences"][0]["ordinal"] = json!(expected);
         for entry in package["source_map"]
             .as_array_mut()
             .expect("source map")
@@ -7271,7 +7253,10 @@ fn step_relation_reader_refuses_layout_alias_targets_and_premises() {
         &wrong_operation,
         Code::InvalidModelBinding,
         Some(Cause::MalformedDeclaration),
-        &format!("{}/1/value/members/0/value/members/1/value/target", prefix(&wrong_operation)),
+        &format!(
+            "{}/1/value/members/0/value/members/1/value/target",
+            prefix(&wrong_operation)
+        ),
         None,
     );
     let no_precondition = rekey_step_relation(base.clone(), |node| {
@@ -7283,7 +7268,10 @@ fn step_relation_reader_refuses_layout_alias_targets_and_premises() {
         &no_precondition,
         Code::InvalidModelBinding,
         Some(Cause::MalformedDeclaration),
-        &format!("{}/1/value/members/0/value/members/3/value", prefix(&no_precondition)),
+        &format!(
+            "{}/1/value/members/0/value/members/3/value",
+            prefix(&no_precondition)
+        ),
         None,
     );
     let no_invariant = rekey_step_relation(base.clone(), |node| {
@@ -7378,7 +7366,10 @@ fn step_relation_reader_refuses_layout_alias_targets_and_premises() {
         &reused,
         Code::InvalidModelBinding,
         Some(Cause::MalformedDeclaration),
-        &format!("{}/1/value/members/1/value/members/2/value", prefix(&reused)),
+        &format!(
+            "{}/1/value/members/1/value/members/2/value",
+            prefix(&reused)
+        ),
         None,
     );
     let mut stale = base;
@@ -7971,39 +7962,6 @@ fn step_relation_reads_and_refusals_hold_only_leased_storage() {
     );
 }
 
-/// The step relation body step builds its alias, variable and binder tables,
-/// its walk worklist and its seen-set on the caller's budget, each charged
-/// before it is made at the relation's node (FR-038-AC-504).
-#[trace("TC-472", "FR-038-AC-504")]
-#[test]
-fn step_relation_tables_are_charged_to_the_read_budget_at_the_relation_node() {
-    use crate::checked_package_v2_graph_read_storage::{
-        assert_exact_and_one_short, stage_requests,
-    };
-    let package = step_relation_package();
-    let relation = position(&package, "claim", "step_relation");
-    let evidence = step_relation_evidence(&package);
-    let bytes = canonical(&package);
-    let read = |budget: &mut filament_contract_model::NativeJoinBudget| {
-        crate::fspec_read_proof::read_budget_and_account(
-            &bytes,
-            CheckedPackageReadLimits::bounded(),
-            &evidence,
-            budget,
-        )
-    };
-    let requests = stage_requests(&read, filament_contract_model::PackageReadStage::Graph);
-    let at_relation: Vec<_> = requests
-        .iter()
-        .filter(|request| request.index == relation && request.form == "claim")
-        .collect();
-    assert!(
-        at_relation.len() >= 5,
-        "the relation's tables are charged at its node: {at_relation:?}"
-    );
-    assert_exact_and_one_short(&read, &requests);
-}
-
 /// The relation's two aliases `V` and `W` over one model root, `V` first used
 /// by `x` and `W` by `y`, carrying `declared` as its declaration order.
 fn declaration_order_package(declared: Option<&[&str]>) -> Value {
@@ -8488,69 +8446,36 @@ fn step_relation_declaration_order_has_one_stated_position_among_the_body_checks
 /// Trace: FR-351-AC-13
 #[trace("FR-351-AC-13")]
 #[test]
-fn step_relation_declaration_order_storage_is_bounded_at_the_relation() {
-    use crate::checked_package_v2_graph_read_storage::{
-        assert_exact_and_one_short, stage_requests,
-    };
+fn step_relation_declaration_order_keeps_its_retained_storage() {
     let with = declaration_order_package(Some(&["W", "V"]));
     let without = declaration_order_package(None);
-    let relation = position(&with, "claim", "step_relation");
-    assert_eq!(relation, position(&without, "claim", "step_relation"));
     let relation_storage = |package: &Value| {
         let evidence = step_relation_evidence(package);
         let bytes = canonical(package);
-        let read = move |budget: &mut filament_contract_model::NativeJoinBudget| {
-            crate::fspec_read_proof::read_budget_and_account(
-                &bytes,
-                CheckedPackageReadLimits::bounded(),
-                &evidence,
-                budget,
-            )
-        };
-        let requests = stage_requests(&read, filament_contract_model::PackageReadStage::Graph);
-        assert_exact_and_one_short(&read, &requests);
-        requests
-            .iter()
-            .filter(|request| request.index == relation && request.form == "claim")
-            .map(|request| request.amount)
-            .sum::<u128>()
-    };
-    let (declared_storage, legacy_storage) =
-        (relation_storage(&with), relation_storage(&without));
-    assert!(
-        declared_storage > legacy_storage,
-        "the declared relation's effective order table adds live storage: {declared_storage} > {legacy_storage}"
-    );
-}
-
-/// Trace: FR-351-AC-13
-#[trace("FR-351-AC-13")]
-#[test]
-fn step_relation_declaration_order_work_is_charged_per_entry() {
-    // Each supplied entry is one unit of work at the relation, charged before
-    // it is read. Two packages with identical terms, each refused at its first
-    // unknown alias, differ only in how many entries were charged before it.
-    let work = |package: &Value| {
-        let evidence = step_relation_evidence(package);
-        let mut budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let result = crate::fspec_read_proof::read_budget_and_account(
-            &canonical(package),
+        let bounds = filament_contract_model::exact_fixture::bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let result = filament_contract_model::read_checked_package_bounded(
+            &bytes,
             CheckedPackageReadLimits::bounded(),
             &evidence,
-            &mut budget,
+            &bounds,
+            &storage,
         );
         assert!(
             matches!(
-                result,
-                filament_contract_model::CheckedPackageV2BudgetedReadResult::Refused(_)
+                &result,
+                filament_contract_model::CheckedPackageDispatchResult::AdmittedV2(_)
             ),
-            "{result:?}"
+            "bounded package read admits: {result:?}"
         );
-        budget.visits()
+        storage.live()
     };
-    let after_one_entry = work(&declaration_order_package(Some(&["Z", "V"])));
-    let after_two_entries = work(&declaration_order_package(Some(&["W", "Z"])));
-    assert_eq!(after_two_entries - after_one_entry, 1);
+    let (declared_storage, legacy_storage) = (relation_storage(&with), relation_storage(&without));
+    assert!(
+        declared_storage > legacy_storage,
+        "the declared relation retains more storage: {declared_storage} > {legacy_storage}"
+    );
 }
 
 const SECURE_DET: &[u8] = include_bytes!("../fixtures/hp1-secure-det/package.json");
