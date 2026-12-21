@@ -2295,7 +2295,6 @@ fn monitor_root_location_join_admits_under_one_million_work() {
 
 fn read_fold(fixture: &Value) -> CheckedPackageV2ReadResult {
     let mut fixture = fixture.clone();
-    author_state_clause_population_records(&mut fixture);
     reconcile_clause_population_rows(&mut fixture);
     let mut evidence = filament_contract_model::CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
@@ -2421,12 +2420,9 @@ fn body_location_rows_are_read_and_refused_at_their_own_pointers() {
         body_location_refusal(&occurrence),
         expected(format!("{}/occurrence", at(0)))
     );
-    // Without the carrier, a function body has no row for any term.
+    // Without the body-location rows, a function body has no row for any term.
     let mut carrierless = fixture.clone();
-    carrierless
-        .as_object_mut()
-        .expect("package")
-        .remove("checked_term_data");
+    carrierless["checked_term_data"]["body_locations"] = json!([]);
     assert_eq!(
         body_location_refusal(&carrierless),
         expected("/checked_term_data/body_locations".to_owned())
