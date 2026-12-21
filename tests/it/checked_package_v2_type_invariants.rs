@@ -5,8 +5,7 @@
 
 use super::*;
 use filament_contract_model::{
-    CheckedNativeTraversalBudget, CheckedPackageV2BudgetedReadResult,
-    CheckedReferenceTraversalError, NativeJoinBudget,
+    CheckedPackageV2BudgetedReadResult, CheckedReferenceTraversalError,
 };
 use filament_exact::{CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass};
 
@@ -154,20 +153,23 @@ fn refusal(
 #[test]
 fn original_inherited_invariant_is_lent_without_source_or_a_second_graph() {
     let (wire, evidence) = fixture();
-    let mut ledger = NativeJoinBudget::unlimited();
-    let CheckedPackageV2BudgetedReadResult::Admitted(package) = CheckedPackageV2::read_with_budget(
-        &canonical(&wire),
-        CheckedPackageReadLimits::bounded(),
-        &evidence,
-        &mut ledger,
-    ) else {
-        panic!("invariant package admits under the original ledger");
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage = filament_contract_model::exact_fixture::storage();
+    let CheckedPackageV2BudgetedReadResult::Admitted(package) =
+        CheckedPackageV2::read_with_budget_bounded(
+            &canonical(&wire),
+            CheckedPackageReadLimits::bounded(),
+            &evidence,
+            &bounds,
+            &storage,
+        )
+    else {
+        panic!("invariant package admits under the caller bounds");
     };
     drop(evidence);
-    let before = ledger.storage().live();
-    let mut budget = CheckedNativeTraversalBudget::new(ledger.bounds(), ledger.storage());
+    let before = storage.live();
     let first = package
-        .type_invariant_forms_with_budget(&mut budget)
+        .type_invariant_forms_bounded(&bounds, &storage)
         .unwrap()
         .unwrap();
     assert_eq!(first.len(), 1);
@@ -184,17 +186,17 @@ fn original_inherited_invariant_is_lent_without_source_or_a_second_graph() {
     assert_eq!(identity, "NonNegative");
     assert_eq!(first[0].row.applies_to.len(), 2);
     assert_eq!(first[0].row.owner, first[0].row.applies_to[0]);
-    let held = ledger.storage().live();
+    let held = storage.live();
     assert!(
         held > before,
         "the borrowed rows hold live storage while held"
     );
     let second = package
-        .type_invariant_forms_with_budget(&mut budget)
+        .type_invariant_forms_bounded(&bounds, &storage)
         .unwrap()
         .unwrap();
     assert!(
-        ledger.storage().live() > held,
+        storage.live() > held,
         "each read holds its own rows"
     );
     assert!(std::ptr::eq(first[0].row, second[0].row));
@@ -203,9 +205,9 @@ fn original_inherited_invariant_is_lent_without_source_or_a_second_graph() {
         format!("{:?}", first[0].clause.node()),
         format!("{:?}", second[0].clause.node())
     );
-    ledger.bounds().cancel().cancel(CancelCause::Requested);
+    bounds.cancel().cancel(CancelCause::Requested);
     assert!(matches!(
-        package.type_invariant_forms_with_budget(&mut budget),
+        package.type_invariant_forms_bounded(&bounds, &storage),
         Err(CheckedReferenceTraversalError::Budget(Stop::Cancelled {
             cause: CancelCause::Requested,
         }))
@@ -213,7 +215,7 @@ fn original_inherited_invariant_is_lent_without_source_or_a_second_graph() {
     drop(first);
     drop(second);
     assert_eq!(
-        ledger.storage().live(),
+        storage.live(),
         before,
         "dropping the rows releases them"
     );
@@ -243,21 +245,23 @@ fn encoding_borrows_original_optional_rows_and_preserves_admitted_bytes() {
             _ => unreachable!(),
         }
         let original = canonical(&wire);
-        let mut ledger = NativeJoinBudget::unlimited();
+        let bounds = filament_contract_model::exact_fixture::bounds();
+        let storage = filament_contract_model::exact_fixture::storage();
         let CheckedPackageV2BudgetedReadResult::Admitted(package) =
-            CheckedPackageV2::read_with_budget(
+            CheckedPackageV2::read_with_budget_bounded(
                 &original,
                 CheckedPackageReadLimits::bounded(),
                 &evidence,
-                &mut ledger,
+                &bounds,
+                &storage,
             )
         else {
             panic!("the {slot} invariant slot must genuinely admit");
         };
-        let live = ledger.storage().live();
+        let live = storage.live();
         let rows = package.type_invariant_form_rows();
         assert_eq!(
-            ledger.storage().live(),
+            storage.live(),
             live,
             "borrowing the retained rows takes no storage"
         );
@@ -276,10 +280,7 @@ fn encoding_borrows_original_optional_rows_and_preserves_admitted_bytes() {
         }
 
         let bounded = package
-            .type_invariant_forms_with_budget(&mut CheckedNativeTraversalBudget::new(
-                ledger.bounds(),
-                ledger.storage(),
-            ))
+            .type_invariant_forms_bounded(&bounds, &storage)
             .unwrap();
         match (rows, bounded) {
             (None, None) => {}
@@ -340,12 +341,10 @@ fn absence_is_unavailable_and_complete_empty_requires_no_invariants() {
     let (mut wire, evidence) = fixture();
     wire.as_object_mut().unwrap().remove("type_invariant_forms");
     let package = admit(&wire, &evidence);
-    let ledger = NativeJoinBudget::unlimited();
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage = filament_contract_model::exact_fixture::storage();
     assert!(package
-        .type_invariant_forms_with_budget(&mut CheckedNativeTraversalBudget::new(
-            ledger.bounds(),
-            ledger.storage()
-        ))
+        .type_invariant_forms_bounded(&bounds, &storage)
         .unwrap()
         .is_none());
     wire["type_invariant_forms"] = json!([]);
@@ -361,10 +360,7 @@ fn absence_is_unavailable_and_complete_empty_requires_no_invariants() {
     let evidence = evidence_with_document(&wire, IDENTITY, &model);
     let package = admit(&wire, &evidence);
     assert!(package
-        .type_invariant_forms_with_budget(&mut CheckedNativeTraversalBudget::new(
-            ledger.bounds(),
-            ledger.storage()
-        ))
+        .type_invariant_forms_bounded(&bounds, &storage)
         .unwrap()
         .unwrap()
         .is_empty());
@@ -536,59 +532,74 @@ fn role_body_receiver_applicability_and_coverage_refuse_at_their_members() {
 
 #[trace("FR-379-AC-4")]
 #[test]
-fn exact_native_read_and_one_short_keep_the_visit_and_storage_outcomes() {
+fn bounded_read_preserves_storage_and_cancellation_outcomes() {
     let (wire, evidence) = fixture();
     let bytes = canonical(&wire);
     let limits = CheckedPackageReadLimits::bounded();
-    let mut measured = NativeJoinBudget::unlimited();
-    let result = CheckedPackageV2::read_with_budget(&bytes, limits, &evidence, &mut measured);
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let measured_storage = filament_contract_model::exact_fixture::storage();
+    let result = CheckedPackageV2::read_with_budget_bounded(
+        &bytes,
+        limits,
+        &evidence,
+        &bounds,
+        &measured_storage,
+    );
     assert!(matches!(
         result,
         CheckedPackageV2BudgetedReadResult::Admitted(_)
     ));
-    let needed_visits = measured.visits();
-    assert!(needed_visits > 0);
-    let held = measured.storage().live();
+    let held = measured_storage.live();
     assert!(held > 0, "the admitted package holds live storage");
     drop(result);
-    assert_eq!(measured.storage().live(), 0);
+    assert_eq!(measured_storage.live(), 0);
 
-    let mut exact = NativeJoinBudget::new(needed_visits, 1 << 30);
+    let exact_storage = StorageBudget::new(StorageClass::Workspace, held);
     assert!(matches!(
-        CheckedPackageV2::read_with_budget(&bytes, limits, &evidence, &mut exact),
+        CheckedPackageV2::read_with_budget_bounded(
+            &bytes,
+            limits,
+            &evidence,
+            &bounds,
+            &exact_storage,
+        ),
         CheckedPackageV2BudgetedReadResult::Admitted(_)
     ));
-    assert!(exact.visits() <= exact.visit_limit());
-    assert_eq!(exact.storage().live(), 0);
+    assert_eq!(exact_storage.live(), 0);
 
-    let mut short = NativeJoinBudget::new(needed_visits - 1, 1 << 30);
-    assert!(matches!(
-        CheckedPackageV2::read_with_budget(&bytes, limits, &evidence, &mut short),
-        CheckedPackageV2BudgetedReadResult::Incomplete(_)
-    ));
-    assert!(short.visits() <= short.visit_limit());
-    assert_eq!(short.storage().live(), 0);
-
-    let mut small = NativeJoinBudget::new(u64::MAX, held - 1);
+    let small_storage = StorageBudget::new(StorageClass::Workspace, held - 1);
     let CheckedPackageV2BudgetedReadResult::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit {
         bound,
         ..
-    })) = CheckedPackageV2::read_with_budget(&bytes, limits, &evidence, &mut small)
+    })) = CheckedPackageV2::read_with_budget_bounded(
+        &bytes,
+        limits,
+        &evidence,
+        &bounds,
+        &small_storage,
+    )
     else {
         panic!("a storage bound below the live need stops the read");
     };
     assert_eq!(bound, held - 1);
-    assert_eq!(small.storage().live(), 0);
+    assert_eq!(small_storage.live(), 0);
 
-    let mut cancelled = NativeJoinBudget::unlimited();
-    cancelled.bounds().cancel().cancel(CancelCause::Deadline);
+    let cancelled_bounds = filament_contract_model::exact_fixture::bounds();
+    cancelled_bounds.cancel().cancel(CancelCause::Deadline);
+    let cancelled_storage = filament_contract_model::exact_fixture::storage();
     assert_eq!(
-        CheckedPackageV2::read_with_budget(&bytes, limits, &evidence, &mut cancelled),
+        CheckedPackageV2::read_with_budget_bounded(
+            &bytes,
+            limits,
+            &evidence,
+            &cancelled_bounds,
+            &cancelled_storage,
+        ),
         CheckedPackageV2BudgetedReadResult::Stopped(Stop::Cancelled {
             cause: CancelCause::Deadline
         })
     );
-    assert_eq!(cancelled.storage().live(), 0);
+    assert_eq!(cancelled_storage.live(), 0);
 }
 
 #[trace("FR-379-AC-1")]
@@ -716,12 +727,10 @@ fn canonical_writer_preserves_optional_rows_without_changing_other_facts() {
         if rows.is_some_and(|rows| rows.len() == 1) {
             match CheckedPackageV2::read(&bytes, CheckedPackageReadLimits::bounded(), &evidence) {
                 CheckedPackageV2ReadResult::Admitted(readback) => {
-                    let ledger = NativeJoinBudget::unlimited();
+                    let bounds = filament_contract_model::exact_fixture::bounds();
+                    let storage = filament_contract_model::exact_fixture::storage();
                     let borrowed = readback
-                        .type_invariant_forms_with_budget(&mut CheckedNativeTraversalBudget::new(
-                            ledger.bounds(),
-                            ledger.storage(),
-                        ))
+                        .type_invariant_forms_bounded(&bounds, &storage)
                         .unwrap()
                         .unwrap();
                     assert_eq!(borrowed[0].row, &row);
@@ -1295,9 +1304,7 @@ fn projection_storage_bound_and_cancellation_return_the_callers_own_stop() {
     let bounds = filament_contract_model::exact_fixture::bounds();
     let measured = StorageBudget::new(StorageClass::Workspace, 1 << 30);
     let rows = package
-        .type_invariant_forms_with_budget(&mut CheckedNativeTraversalBudget::new(
-            &bounds, &measured,
-        ))
+        .type_invariant_forms_bounded(&bounds, &measured)
         .unwrap()
         .unwrap();
     assert_eq!(rows.len(), 1);
@@ -1307,9 +1314,7 @@ fn projection_storage_bound_and_cancellation_return_the_callers_own_stop() {
     assert_eq!(measured.live(), 0);
     for (bound, success) in [(held, true), (held - 1, false), (0, false)] {
         let storage = StorageBudget::new(StorageClass::Workspace, bound);
-        let outcome = package.type_invariant_forms_with_budget(
-            &mut CheckedNativeTraversalBudget::new(&bounds, &storage),
-        );
+        let outcome = package.type_invariant_forms_bounded(&bounds, &storage);
         if success {
             assert_eq!(outcome.unwrap().unwrap().len(), 1);
         } else {
@@ -1326,9 +1331,7 @@ fn projection_storage_bound_and_cancellation_return_the_callers_own_stop() {
     let storage = StorageBudget::new(StorageClass::Workspace, 1 << 30);
     bounds.cancel().cancel(CancelCause::Deadline);
     assert!(matches!(
-        package.type_invariant_forms_with_budget(&mut CheckedNativeTraversalBudget::new(
-            &bounds, &storage
-        )),
+        package.type_invariant_forms_bounded(&bounds, &storage),
         Err(CheckedReferenceTraversalError::Budget(Stop::Cancelled {
             cause: CancelCause::Deadline
         }))
