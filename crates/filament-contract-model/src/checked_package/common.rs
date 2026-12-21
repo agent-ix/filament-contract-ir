@@ -871,7 +871,7 @@ pub(super) fn with_unmetered_ids_row<R>(
     row: &[CheckedOperandEntry],
     body: impl FnOnce(Ids<'_, '_>) -> R,
 ) -> R {
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = crate::exact_fixture::bounds();
     let storage = filament_exact::StorageBudget::new(
         filament_exact::StorageClass::Workspace,
         u64::MAX,
@@ -2405,7 +2405,7 @@ mod term_fault_storage_tests {
             let at = Trail::Base(&steps);
             let expected_path = format!("/semantic_graph/nodes/2/body{suffix}");
             let run = |bound: u64| {
-                let bounds = filament_exact::Bounds::unbounded();
+                let bounds = crate::exact_fixture::bounds();
                 let storage = filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
                     bound,

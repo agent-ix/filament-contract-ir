@@ -1006,7 +1006,7 @@ impl CheckedPackageV2 {
                 {
                     let projection = ctx
                         .exact_read(|budget| {
-                            self.project_exact_type(&node.node_id, identities, budget)
+                            self.project_exact_type_core(&node.node_id, identities, budget)
                         })
                         .map_err(|error| ctx.exact_error(error))?;
                     if projection.source_enum_view().is_none() {
@@ -1505,7 +1505,7 @@ impl CheckedPackageV2 {
                     }
                     DeclarationForm::RecordValueType => {
                         let projection = self
-                            .project_exact_type(id, identities, ctx.budget)
+                            .project_exact_type_core(id, identities, ctx.budget)
                             .map_err(|error| ctx.exact_error(error))?;
                         let view = projection.record_view().ok_or_else(|| {
                             ctx.error(

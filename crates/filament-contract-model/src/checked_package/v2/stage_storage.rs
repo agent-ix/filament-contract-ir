@@ -926,7 +926,7 @@ mod tests {
 
     fn budget(limit: u64) -> (filament_exact::Bounds, filament_exact::StorageBudget) {
         (
-            filament_exact::Bounds::unbounded(),
+            crate::exact_fixture::bounds(),
             filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 limit,
@@ -1109,7 +1109,7 @@ mod tests {
         );
         // The denial names the site's pointer whatever the storage bound.
         for storage_limit in [0, u64::MAX] {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::exact_fixture::bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 storage_limit,

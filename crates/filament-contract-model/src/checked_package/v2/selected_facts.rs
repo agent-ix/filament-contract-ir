@@ -12,7 +12,7 @@ use super::native_join_storage::{
 use super::{
     AdmittedEqualityReadError, CheckedNodeId, CheckedNodeKind, CheckedOccurrence, CheckedPackageV2,
     EqualityFactWitness, ExactTypeProjectionError, ExactTypeProjectionErrorCode, ModelForm,
-    SelectedEqualityApplicationRow, SelectedEqualityFactRow,
+    NativeJoinBudget, SelectedEqualityApplicationRow, SelectedEqualityFactRow,
     SelectedExactDeclarationRow, SelectedExactFieldRow, SelectedExactIdentities,
     SelectedSourceUnitRow,
 };
@@ -625,6 +625,22 @@ impl CheckedPackageV2 {
             fields: selected_fields,
             equalities: selected_equalities,
         })
+    }
+
+    /// Read explicitly selected model and equality facts using the caller's
+    /// existing budget. FSL callers can move to the direct bounded sibling.
+    pub fn project_selected_facts(
+        &self,
+        ids: SelectedFactIds<'_>,
+        rows: SelectedFactRows<'_>,
+        native_budget: &mut NativeJoinBudget,
+    ) -> Result<SelectedFacts, SelectedFactsError> {
+        self.project_selected_facts_bounded(
+            ids,
+            rows,
+            native_budget.bounds(),
+            native_budget.storage(),
+        )
     }
 
     /// Project explicitly selected model and equality facts under caller-owned exact bounds.

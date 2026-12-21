@@ -56,7 +56,7 @@ impl Charge for Admission<'_> {
     }
     #[implements("FR-038-AC-659")]
     #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
-    fn storage(&mut self, _: Locus, bytes: usize) -> Result<(), Self::Error> {
+    fn storage(&mut self, locus: Locus, bytes: usize) -> Result<(), Self::Error> {
         let _ = locus;
         self.bounds
             .poll()

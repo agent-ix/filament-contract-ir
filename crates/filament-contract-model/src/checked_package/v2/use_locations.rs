@@ -98,7 +98,7 @@ pub(super) struct Admission<'a> {
 impl<'a> Admission<'a> {
     fn new(
         bounds: &'a filament_exact::Bounds,
-        owner: &filament_exact::StorageBudget,
+        owner: &'a filament_exact::StorageBudget,
     ) -> Result<Self, ValidationFailure> {
         let storage = owner.reserve(0).map_err(ValidationFailure::Stopped)?;
         Ok(Self { bounds, owner, storage })
@@ -208,7 +208,7 @@ pub(super) fn shape(
     bounds: &filament_exact::Bounds,
     storage: &filament_exact::StorageBudget,
 ) -> Result<(), ValidationFailure> {
-    let admission = Admission::new(bounds, storage)?;
+    let mut admission = Admission::new(bounds, storage)?;
     for (index, row) in rows.iter().enumerate() {
         let at = array().index(index);
         admission.visit(Locus::Row(index), 1)?;

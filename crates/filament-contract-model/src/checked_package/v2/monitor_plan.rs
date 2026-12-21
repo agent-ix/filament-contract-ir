@@ -5,7 +5,7 @@
 
 use super::graph_storage::GraphIndex;
 use super::model_members::DomainModel;
-use super::native_join_budget::PackageReadStage;
+use super::native_join_budget::{NativeJoinBudget, PackageReadStage};
 use super::native_join_storage as storage;
 use super::stage_storage::{self, Path, Refusal, Site as StorageSite};
 use super::{
@@ -380,6 +380,33 @@ impl<'a> CheckedMonitorPlanRef<'a> {
         self.id(0)
     }
 
+    /// Join one claim occurrence to its admitted clock using the caller's
+    /// existing budget. FSL callers can migrate to `clock_for_claim_bounded`.
+    pub fn clock_for_claim(
+        &self,
+        clause: &CheckedNodeId,
+        occurrence: &CheckedOccurrence,
+        native_budget: &mut NativeJoinBudget,
+    ) -> Result<CheckedMonitorClockRead<'a>, CheckedMonitorClockReadError> {
+        match self.clock_for_claim_bounded(
+            clause,
+            occurrence,
+            native_budget.bounds(),
+            native_budget.storage(),
+        ) {
+            Ok(clock) => Ok(clock),
+            Err(CheckedMonitorClockBoundedReadError::Refused(error)) => Err(error),
+            Err(CheckedMonitorClockBoundedReadError::Stopped(stop)) => {
+                Err(CheckedMonitorClockReadError {
+                    code: CheckedMonitorClockReadErrorCode::Stopped,
+                    at: None,
+                    occurrence: None,
+                    stop: Some(stop),
+                })
+            }
+        }
+    }
+
     /// Join one claim occurrence to its admitted clock under caller-owned
     /// bounds and storage. A validation refusal and an execution stop remain
     /// separate outcomes.
@@ -589,6 +616,52 @@ mod bounded_clock_tests {
                 }),
                 stop: None,
                 ..
+            })
+        ));
+    }
+
+    #[test]
+    #[trace("FR-358-AC-4", "FR-358-AC-18")]
+    fn bounded_clock_public_api_distinguishes_refusal_from_cancellation() {
+        let package = super::reached_model_read::tests::admitted_monitor_for_closure();
+        let plan = package.monitor_plans().next().expect("monitor plan");
+        let clause = plan.clause().clone();
+        let occurrence = package
+            .node(&clause)
+            .expect("admitted clause")
+            .occurrences
+            .iter()
+            .find(|occurrence| occurrence.role == CheckedOccurrenceRole::Claim)
+            .expect("claim occurrence")
+            .clone();
+        let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let bounds = Bounds::unbounded();
+        let wrong_clause = CheckedNodeId {
+            package: clause.package.clone(),
+            path: vec![super::CheckedNodePathSegment::Name("other-clause".into())],
+            ordinal: 0,
+        };
+        let refusal = plan
+            .clock_for_claim_bounded(&wrong_clause, &occurrence, &bounds, &storage)
+            .expect_err("a different clause cannot use this monitor's clock");
+        assert!(matches!(
+            refusal,
+            CheckedMonitorClockBoundedReadError::Refused(CheckedMonitorClockReadError {
+                code: CheckedMonitorClockReadErrorCode::WrongClause,
+                stop: None,
+                ..
+            })
+        ));
+
+        let cancelled = Bounds::unbounded();
+        cancelled.cancel().cancel(CancelCause::Requested);
+        let stopped = plan
+            .clock_for_claim_bounded(&clause, &occurrence, &cancelled, &storage)
+            .expect_err("pre-cancelled bounds stop the public clock read");
+        assert!(matches!(
+            stopped,
+            CheckedMonitorClockBoundedReadError::Stopped(Stop::Cancelled {
+                cause: CancelCause::Requested
             })
         ));
     }

@@ -96,6 +96,7 @@ pub use node_index::{HeldIdRefusal, HeldIn, resolve_held_id};
 mod operation_catalog;
 mod operation_catalog_index;
 pub(in crate::checked_package) mod read_charge;
+use read_charge::ReadStorage as _;
 pub use operation_catalog::{CatalogReadError, initialize_operation_catalog};
 mod body_location_read;
 mod node_id_read;
@@ -252,7 +253,8 @@ pub use monitor_plan::{
     SelectedMonitorTypeClosureErrorCode,
 };
 pub use native_join_budget::{
-    NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
+    NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, NativeJoinVisitDenial,
+    PackageReadStage,
 };
 pub use native_join_storage::{DiagnosticNode, DiagnosticText, LeasedVec};
 pub use nominal_reads::NominalReadBoundedError;
@@ -2053,7 +2055,10 @@ impl<'b> ReadContext<'b> {
     /// A bounded context of its own: `limit` visits, the bounded reader's
     /// value limits and live storage bound.
     pub(super) fn new(limit: u64) -> Self {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = native_join_budget::JoinExecution::for_reader(
+            CheckedPackageReadLimits::bounded(),
+        )
+        .bounds;
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -2189,11 +2194,40 @@ impl<'b> ReadContext<'b> {
 
     pub(super) fn take_read_allocation(&mut self, bytes: u64) -> filament_exact::StorageLease {
         match &mut self.source {
-            ContextSource::Bounded { allocations, .. } => allocations
-                .iter()
-                .position(|lease| lease.bytes() == bytes)
-                .map(|index| allocations.remove(index))
-                .expect("direct bounded read reserved this allocation first"),
+            ContextSource::Bounded { allocations, .. } => {
+                if bytes == 0 {
+                    return self
+                        .execution
+                        .storage
+                        .reserve(0)
+                        .expect("zero storage is always admitted");
+                }
+                let lease = allocations
+                    .as_mut()
+                    .and_then(|lease| lease.split(bytes))
+                    .expect("direct bounded read reserved this allocation first");
+                if allocations.as_ref().is_some_and(|lease| lease.bytes() == 0) {
+                    *allocations = None;
+                }
+                lease
+            }
+        }
+    }
+
+    pub(super) fn release_read_allocation(&mut self, bytes: u64) {
+        match &mut self.source {
+            ContextSource::Bounded { allocations, .. } => {
+                if let Some(lease) = allocations.as_mut() {
+                    let remaining = lease.bytes().saturating_sub(bytes);
+                    if remaining == 0 {
+                        *allocations = None;
+                    } else {
+                        lease
+                            .resize(remaining)
+                            .expect("shrinking a live read allocation cannot fail");
+                    }
+                }
+            }
         }
     }
 
@@ -3376,7 +3410,7 @@ struct ValidationArgs<'a> {
     document: &'a filament_canonical::Document,
     limits: CheckedPackageReadLimits,
     evidence: &'a CheckedPackageEvidence,
-    budget: &'a mut ReadContext<'_>,
+    budget: &'a mut ReadContext<'a>,
     opaque_law_definitions: bool,
     allow_unselected_law_definitions: bool,
 }
@@ -6828,6 +6862,24 @@ mod tests {
     use ix_trace_rs::trace;
     use serde_json::json;
 
+    fn test_unbounded_bounds() -> filament_exact::Bounds {
+        use filament_exact::{Cancel, ValueLimits};
+        let limit = u64::MAX;
+        filament_exact::Bounds::new(
+            ValueLimits {
+                integer_bits: limit,
+                decimal_digits: limit,
+                scale_expansion: limit,
+                text_input_bytes: limit,
+                text_scalars: limit,
+                normalized_scalars: limit,
+                unit_edges: limit,
+                value_occurrences: limit,
+            },
+            Cancel::new(),
+        )
+    }
+
     #[test]
     #[trace("FSpec-FR-322-AC-668")]
     fn governing_control_body_profiles_require_the_exact_node_and_term_pair() {
@@ -7195,7 +7247,7 @@ mod tests {
                 nodes[1].node_id.path = vec![super::CheckedNodePathSegment::Name("other".into())];
             }
             let run = |limit| {
-                let bounds = filament_exact::Bounds::unbounded();
+                let bounds = test_unbounded_bounds();
                 let storage = filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
                     limit,
@@ -7231,7 +7283,7 @@ mod tests {
         let nodes = [declared, anonymous];
         let table = std::mem::size_of::<(&str, &super::CheckedNodeId)>() as u64;
         let run = |limit: u64| {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = test_unbounded_bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 limit,
@@ -7272,7 +7324,7 @@ mod tests {
         }
         let entry = std::mem::size_of::<(u8, super::DeclarationName<'_>)>() as u64;
         let run = |nodes: &[super::RawSemanticNodeV2], limit: u64| {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = test_unbounded_bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 limit,
@@ -8036,7 +8088,7 @@ mod tests {
             {
                 let document =
                     std::sync::Arc::new(filament_canonical::read(&bytes, u64::MAX).expect("reads"));
-                let bounds = filament_exact::Bounds::unbounded();
+                let bounds = test_unbounded_bounds();
                 let storage = filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
                     u64::MAX,
@@ -8339,7 +8391,7 @@ mod admitted_document_bridge_tests {
         for (kind, wire) in cases {
             let body = CheckedJson::from_value(&wire).expect("fixture document");
             let run = |limit| {
-                let bounds = filament_exact::Bounds::unbounded();
+                let bounds = test_unbounded_bounds();
                 let storage = filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
                     limit,
@@ -8480,7 +8532,7 @@ mod admitted_document_bridge_tests {
         let bodies =
             graph_storage::OwnedBodies::of_values(std::slice::from_ref(&malformed), vec![vec![]]);
         let run = |limit| {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = test_unbounded_bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 limit,
@@ -8492,7 +8544,7 @@ mod admitted_document_bridge_tests {
         assert!(run(u64::MAX).expect("shape is deferred")[0].is_none());
         assert!(matches!(run(0), Err(ref failure) if workspace_limited(failure)));
         let handle = CheckedJson::from_value(&malformed).expect("document");
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = test_unbounded_bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -8562,7 +8614,7 @@ mod missing_claim_sidecar_tests {
     fn missing_claim_sidecar_reserves_its_refusal_and_stops_before_allocation() {
         let claim = [CheckedNodeKind::Claim(ClaimForm::ProbabilisticClaim)];
         let run = |kinds: &[CheckedNodeKind], limit| {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = test_unbounded_bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 limit,
@@ -8652,7 +8704,7 @@ mod namespace_fault_storage_tests {
             .map(|node| node.body.clone())
             .collect();
         let run = |storage_limit: u64| {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = test_unbounded_bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 storage_limit,
@@ -8723,7 +8775,7 @@ mod header_fault_storage_tests {
         value["name"] = serde_json::json!("");
         let bytes = fixture::canonical(&value);
         let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).unwrap());
-        let setup_bounds = filament_exact::Bounds::unbounded();
+        let setup_bounds = test_unbounded_bounds();
         let setup_storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -8735,7 +8787,7 @@ mod header_fault_storage_tests {
         .unwrap();
 
         let version = std::mem::replace(&mut wire.contract_version, "unknown".into());
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = test_unbounded_bounds();
         let priority_storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -8851,7 +8903,7 @@ mod imported_body_document_tests {
                       selected_row: &[CheckedOperandEntry]| {
             let imported = handle(imported);
             let selected = handle(selected);
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = test_unbounded_bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 u64::MAX,
@@ -8927,7 +8979,7 @@ mod imported_body_document_tests {
             };
         }
         let run = |limit| {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = test_unbounded_bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 limit,

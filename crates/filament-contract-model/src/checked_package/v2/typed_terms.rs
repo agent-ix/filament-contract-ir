@@ -2035,7 +2035,7 @@ impl CheckedApplicationOperation {
 
     fn outside_read_raw(raw: CheckedJson) -> Result<Self, super::document_de::Error> {
         let record = if CheckedApplicationOperationRecord::wire_shape(super::TermNode::of(&raw)) {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::exact_fixture::bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 u64::MAX,
@@ -2053,7 +2053,7 @@ impl CheckedApplicationOperation {
 
     fn outside_read(mut record: CheckedApplicationOperationRecord) -> Self {
         let execution_point = if let Some(member) = record.member.clone() {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::exact_fixture::bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 u64::MAX,
@@ -2786,7 +2786,7 @@ fn map_operation_ids(
     );
 
     if let Some(member) = operation.record.member.clone() {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::exact_fixture::bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -5265,7 +5265,7 @@ mod tests {
             // The typed member through the production strict typed reader.
             let record = &read.record;
             let node = super::super::TermNode::of(record.member.as_ref().expect("member"));
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::exact_fixture::bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 u64::MAX,
@@ -5395,7 +5395,7 @@ mod tests {
             }, "result_type":id, "arguments":[]});
             let json = CheckedJson::from_serializable(&value).expect("canonical application");
             let run = |limit| {
-                let bounds = filament_exact::Bounds::unbounded();
+                let bounds = crate::exact_fixture::bounds();
                 let storage = filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
                     limit,

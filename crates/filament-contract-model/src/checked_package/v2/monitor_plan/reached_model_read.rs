@@ -3,12 +3,12 @@
 
 //! Reached model and unit facts for the selected monitor graph walk.
 
-use super::CheckedMonitorPlanRef;
-use super::selected_closure_walk::BoundedRuntimeWalkError;
+use super::selected_closure_walk::{BoundedRuntimeWalkError, SelectedGraphWalkErrorCode};
 use super::selected_type_closure::{
     SelectedMonitorTypeClosureBoundedError, SelectedMonitorTypeClosureError,
     SelectedMonitorTypeClosureErrorCode,
 };
+use super::CheckedMonitorPlanRef;
 use crate::checked_package::v2::model_members::{DeclarationForm, MemberType};
 use crate::checked_package::v2::native_join_storage as storage;
 use crate::checked_package::v2::{
@@ -94,7 +94,7 @@ fn unresolved_bounded(
     }
 }
 
-fn exact_bounded_error(
+pub(super) fn exact_bounded_error(
     error: ExactTypeProjectionBoundedError,
 ) -> SelectedMonitorTypeClosureBoundedError {
     match error {
@@ -460,13 +460,13 @@ impl CheckedMonitorPlanRef<'_> {
                     SelectedMonitorTypeClosureBoundedError::Refused(
                         SelectedMonitorTypeClosureError {
                             code: match error.code {
-                                super::SelectedGraphWalkErrorCode::UnknownNode => {
+                                SelectedGraphWalkErrorCode::UnknownNode => {
                                     SelectedMonitorTypeClosureErrorCode::UnknownNode
                                 }
-                                super::SelectedGraphWalkErrorCode::ForeignDependency => {
+                                SelectedGraphWalkErrorCode::ForeignDependency => {
                                     SelectedMonitorTypeClosureErrorCode::ForeignDependency
                                 }
-                                super::SelectedGraphWalkErrorCode::UnsupportedTerm => {
+                                SelectedGraphWalkErrorCode::UnsupportedTerm => {
                                     SelectedMonitorTypeClosureErrorCode::UnsupportedTerm
                                 }
                             },
@@ -629,7 +629,7 @@ fn read_json(_path: &std::path::Path) -> Result<serde_json::Value, String> {
 mod monitor_plan_fixtures;
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::checked_package::v2::{
         CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult,
@@ -703,7 +703,7 @@ mod tests {
         admitted_monitor_with_variant(false)
     }
 
-    fn admitted_monitor_for_closure() -> CheckedPackageV2 {
+    pub(super) fn admitted_monitor_for_closure() -> CheckedPackageV2 {
         admitted_monitor_for_closure_with_status("integer")
     }
 

@@ -18,8 +18,8 @@ use super::{
     SelectedTupleDeclarationRow,
 };
 use filament_exact::{
-    Bounds, Needed, NodeKey, OriginalDeclarationKey, PhysicalStop, Stop, StorageBudget,
-    StorageLease, UnionMember, UnitId, ValueType,
+    Bounds, Needed, NodeKey, OriginalDeclarationKey, PhysicalStop, QuantityCarrier, Stop,
+    StorageBudget, StorageLease, UnionMember, UnitId, ValueType,
 };
 
 type Res<T> = Result<T, ExactTypeProjectionError>;
@@ -123,7 +123,7 @@ fn absent_node(
 /// Admit each text against the caller's text dimension.
 fn check_texts(budget: &ProjectionBudget<'_>, texts: &[&str]) -> Res<()> {
     for text in texts {
-        storage::check_text_bytes(budget.bounds, text).map_err(ProjectionBudget::stopped)?;
+        storage::check_text_bytes(&budget.bounds, text.len()).map_err(ProjectionBudget::stopped)?;
     }
     Ok(())
 }
@@ -292,7 +292,7 @@ impl NodeAlloc for PayloadNodeAlloc<'_, '_> {
 
     fn clone_id(&mut self, id: &CheckedNodeId, form: &'static str) -> Res<CheckedNodeId> {
         self.budget.charge(self.at, self.at, form, 1)?;
-        let (id, lease) = storage::copy_node(id, self.budget.storage)
+        let (id, lease) = storage::copy_node(id, &self.budget.storage)
             .map_err(ProjectionBudget::stopped)?;
         self.retained
             .merge(lease)
@@ -317,10 +317,11 @@ impl AsRef<CheckedNodeId> for PayloadNode<'_> {
 }
 
 fn at_locus(
-    _budget: &mut ProjectionBudget<'_>,
-    _source: NativeJoinLocusSource,
-    _form: &'static str,
+    budget: &mut ProjectionBudget<'_>,
+    source: NativeJoinLocusSource,
+    form: &'static str,
 ) {
+    budget.set_active_locus(Some(super::super::NativeJoinLocus { source, form }));
 }
 
 /// Locate the following closure charges at the admitted graph node being
@@ -333,7 +334,7 @@ fn at_closure_node(
     form: &'static str,
 ) {
     let _ = (package, node);
-    at_locus(budget, form);
+    at_locus(budget, NativeJoinLocusSource::Package, form);
 }
 
 /// The one package node a member type's edge names, when it names one.
@@ -845,6 +846,19 @@ impl SelectedExactIdentities {
         self.join_model_unions_framed(package, tuple_rows, union_rows, extent, first, budget)
     }
 
+    /// Join selected model-tuple and model-union rows under the caller's shared budget.
+    pub fn with_model_union_rows(
+        &self,
+        package: &CheckedPackageV2,
+        tuple_rows: &[SelectedTupleDeclarationRow],
+        union_rows: &[SelectedModelUnionRow],
+        scope: ModelUnionScope<'_>,
+        budget: &mut super::super::NativeJoinBudget,
+    ) -> Result<Self, ExactTypeProjectionError> {
+        let mut projection = super::ProjectionBudget::over_native(budget);
+        self.with_model_union_rows_inner(package, tuple_rows, union_rows, scope, &mut projection)
+    }
+
     /// Join selected tuple and union rows under kernel value and storage bounds.
     ///
     /// A validation refusal and a kernel stop remain distinct outcomes. The
@@ -951,7 +965,6 @@ impl SelectedExactIdentities {
         let end = index.0.partition_point(|(prior, _)| *prior <= key);
         let owners = &index.0[start..end];
         budget.charge(
-            budget,
             first,
             at,
             "model_union_handle_probe",

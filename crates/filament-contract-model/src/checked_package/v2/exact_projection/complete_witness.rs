@@ -167,6 +167,18 @@ impl SelectedExactIdentities {
         })()
     }
 
+    /// Join model-tuple and source-unit producer rows under the caller's shared budget.
+    pub fn with_admitted_type_rows(
+        &self,
+        package: &CheckedPackageV2,
+        tuple_rows: &[SelectedTupleDeclarationRow],
+        source_unit_rows: &[SelectedSourceUnitRow],
+        budget: &mut super::super::NativeJoinBudget,
+    ) -> Result<Self, ExactTypeProjectionError> {
+        let mut projection = ProjectionBudget::over_native(budget);
+        self.with_admitted_type_rows_core(package, tuple_rows, source_unit_rows, &mut projection)
+    }
+
     /// Join model-tuple and source-unit rows under caller value and storage bounds.
     pub fn with_admitted_type_rows_bounded(
         &self,
@@ -1285,7 +1297,7 @@ mod tests {
         let bounds = crate::exact_fixture::bounds();
         let storage = crate::exact_fixture::storage();
         let mut budget = ProjectionBudget::new(&bounds, &storage);
-        let selected = SelectedExactIdentities::from_stage_rows(
+        let selected = SelectedExactIdentities::from_stage_rows_core(
             &package,
             [SelectedExactDeclarationRow::new(
                 object.clone(),
@@ -1394,7 +1406,7 @@ mod tests {
         let bounds = crate::exact_fixture::bounds();
         let storage = crate::exact_fixture::storage();
         let mut budget = ProjectionBudget::new(&bounds, &storage);
-        let selected = SelectedExactIdentities::from_stage_rows(
+        let selected = SelectedExactIdentities::from_stage_rows_core(
             &package,
             [SelectedExactDeclarationRow::new(
                 object.clone(),
@@ -1448,7 +1460,7 @@ mod tests {
         let bounds = crate::exact_fixture::bounds();
         let storage = crate::exact_fixture::storage();
         let mut projection_budget = ProjectionBudget::new(&bounds, &storage);
-        let valid = SelectedExactIdentities::from_stage_rows(
+        let valid = SelectedExactIdentities::from_stage_rows_core(
             &package,
             [row.clone()],
             [],

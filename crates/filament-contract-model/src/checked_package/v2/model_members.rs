@@ -3783,7 +3783,7 @@ impl<'m> ModelOwners<'m> {
         nodes: &[CheckedSemanticNodeV2<Body>],
         mut charge: impl FnMut(usize) -> Result<(), ValidationFailure>,
     ) -> Result<Self, ValidationFailure> {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::exact_fixture::bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -4017,7 +4017,7 @@ impl<'m> ModelOwners<'m> {
     /// after the documents it borrows are gone. Nothing is charged to a
     /// read-storage budget.
     pub(super) fn index(&self) -> DeclarationIndex {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = crate::exact_fixture::bounds();
         let storage = filament_exact::StorageBudget::new(
             filament_exact::StorageClass::Workspace,
             u64::MAX,
@@ -4897,7 +4897,7 @@ fn semantic_ir_value_type_charged(
 
 #[cfg(test)]
 fn semantic_ir_value_type(value: View<'_>, unit_refs: &UnitRefs) -> Option<ValueBounds> {
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = crate::exact_fixture::bounds();
     let storage = filament_exact::StorageBudget::new(
         filament_exact::StorageClass::Workspace,
         u64::MAX,
@@ -7976,7 +7976,7 @@ mod structural_member_type_tests {
         for member in cases {
             let expected = member.node_id("checked");
             let run = |limit| {
-                let bounds = filament_exact::Bounds::unbounded();
+                let bounds = crate::exact_fixture::bounds();
                 let storage = filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
                     limit,
@@ -8258,7 +8258,7 @@ mod structural_member_type_tests {
         };
         let read = |document: &serde_json::Value| {
             let bytes = serde_json::to_vec(document).expect("selected document");
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::exact_fixture::bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 u64::MAX,
@@ -8376,7 +8376,7 @@ mod model_work_position_tests {
             .index(4)
             .key("owner");
         let run = |work, storage| {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = crate::exact_fixture::bounds();
             let owner = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 storage,

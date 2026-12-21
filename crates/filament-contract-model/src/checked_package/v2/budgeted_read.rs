@@ -33,11 +33,11 @@ pub(super) struct ReadWithBudgetAgainst<'a> {
     pub(super) budget: &'a mut super::ReadContext<'a>,
 }
 
-struct AdmitWithCatalogArgs<'borrow, 'ctx> {
+struct AdmitWithCatalogArgs<'data, 'borrow, 'ctx> {
     catalog: super::operation_catalog::CatalogRef,
-    bytes: &'a [u8],
+    bytes: &'data [u8],
     limits: CheckedPackageReadLimits,
-    evidence: &'a CheckedPackageEvidence,
+    evidence: &'data CheckedPackageEvidence,
     budget: &'borrow mut super::ReadContext<'ctx>,
     opaque_law_definitions: bool,
     allow_unselected_law_definitions: bool,
@@ -287,7 +287,7 @@ impl CheckedPackageV2 {
 
     #[implements("FR-038-AC-496")]
     fn admit_with_catalog(
-        args: AdmitWithCatalogArgs<'_, '_>,
+        args: AdmitWithCatalogArgs<'_, '_, '_>,
     ) -> CheckedPackageV2BudgetedReadResult {
         let AdmitWithCatalogArgs {
             catalog,
@@ -954,7 +954,9 @@ mod canonical_verdict_tests {
     #[test]
     fn an_envelope_allocation_failure_is_a_physical_stop() {
         let limits = CheckedPackageReadLimits::bounded();
-        let mut budget = super::super::ReadContext::new(u64::MAX);
+        let bounds = crate::exact_fixture::bounds();
+        let storage = crate::exact_fixture::storage();
+        let mut budget = super::super::ReadContext::bounded(&bounds, &storage);
         at_stage(&mut budget, PackageReadStage::Envelope, "package_bytes");
         assert_eq!(
             envelope_failure(
@@ -983,7 +985,7 @@ mod canonical_verdict_tests {
     #[trace("TC-472", "FR-358-AC-12")]
     #[test]
     fn a_recorded_stop_replaces_the_pending_diagnostic() {
-        let bounds = Bounds::unbounded();
+        let bounds = crate::exact_fixture::bounds();
         let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, 64);
         let mut budget = super::super::ReadContext::bounded(&bounds, &storage);
         budget.begin_read_storage();

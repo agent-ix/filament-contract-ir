@@ -6,7 +6,7 @@ use super::{
     CheckedNodeId, CheckedOccurrenceRole, CheckedPackageWireV2, CheckedSemanticNodeV2,
     CheckedSourceMapEntry,
 };
-use filament_exact::{Bounds, Stop, StorageBudget, StorageLease};
+use filament_exact::{Bounds, PhysicalStop, Stop, StorageBudget, StorageLease};
 use ix_trace_rs::implements;
 use std::cmp::Ordering;
 use std::collections::HashMap;

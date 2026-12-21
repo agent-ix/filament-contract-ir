@@ -3,7 +3,10 @@
 //! block is charged to the caller's budget, at the stage locus, before it is
 //! requested.
 
-use super::native_join_budget::{NativeJoinLocus, NativeJoinLocusSource, PackageReadStage};
+use super::native_join_budget::{
+    NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
+};
+use super::budgeted_read::denial;
 use super::stage_storage::ScratchVec;
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::CheckedOperandEntry;
@@ -120,6 +123,70 @@ pub(super) fn shared_text<S: ReadStorage + ?Sized>(
     Ok(std::sync::Arc::from(text))
 }
 
+impl ReadStorage for NativeJoinBudget {
+    fn node_id_work(&mut self, _units: u128) -> Result<(), Denied> {
+        if self.poll_read() {
+            Ok(())
+        } else {
+            Err(Denied)
+        }
+    }
+
+    fn held(&self) -> u64 {
+        self.read_allocation_mark()
+    }
+
+    fn take(&mut self, bytes: u64) -> Option<filament_exact::StorageLease> {
+        Some(self.take_read_allocation(bytes))
+    }
+
+    fn node_id_text(&mut self, text: &str) -> Result<(), Denied> {
+        super::native_join_storage::check_text_bytes(self.bounds(), text.len()).map_err(|stop| {
+            self.record_read_stop(stop);
+            Denied
+        })
+    }
+
+    fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
+        NativeJoinBudget::known_name(self, text)
+    }
+
+    fn reserve(&mut self, bytes: u128, site: Site) -> Result<(), Denied> {
+        self.set_active_locus(Some(site.locus()));
+        if self.reserve_read(bytes) {
+            Ok(())
+        } else {
+            Err(Denied)
+        }
+    }
+
+    fn release(&mut self, bytes: u64) {
+        self.release_read_allocation(bytes);
+    }
+
+    fn charge_work(
+        &mut self,
+        work: u64,
+        site: Site,
+        at: &mut dyn FnMut() -> JsonPointer,
+    ) -> Result<(), ValidationFailure> {
+        self.bounds().poll().map_err(ValidationFailure::Stopped)?;
+        let previous = self.active_locus();
+        self.set_active_locus(Some(site.locus()));
+        let admitted = self.visit(u128::from(work));
+        self.set_active_locus(previous);
+        if admitted {
+            Ok(())
+        } else {
+            Err(visit_denial(self, at()))
+        }
+    }
+
+    fn denial(&self) -> ValidationFailure {
+        denial(self)
+    }
+}
+
 /// Reserves exactly `count` items and returns a leased scratch vector for any
 /// read-storage owner, including the direct bounded context.
 pub(super) fn with_capacity_on<T, S: ReadStorage + ?Sized>(
@@ -222,6 +289,17 @@ pub(in crate::checked_package) fn refuse_at(
     match sink.reserve(bytes, site.form("diagnostic")) {
         Ok(()) => ValidationFailure::refused(code, at.build()),
         Err(_) => sink.denial(),
+    }
+}
+
+/// The visit limit's `incomplete` at the value `at`.
+pub(super) fn visit_denial(budget: &NativeJoinBudget, at: JsonPointer) -> ValidationFailure {
+    match denial(budget) {
+        ValidationFailure::Incomplete(mut incomplete) => {
+            incomplete.path = Some(at);
+            ValidationFailure::Incomplete(incomplete)
+        }
+        other => other,
     }
 }
 

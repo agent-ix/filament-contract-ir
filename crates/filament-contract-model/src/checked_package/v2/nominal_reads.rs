@@ -102,7 +102,7 @@ struct Budget<'b> {
     storage: &'b StorageBudget,
 }
 impl Budget<'_> {
-    fn bounded(bounds: &Bounds, storage: &StorageBudget) -> Budget<'_> {
+    fn bounded<'b>(bounds: &'b Bounds, storage: &'b StorageBudget) -> Budget<'b> {
         Budget { bounds, storage }
     }
 
