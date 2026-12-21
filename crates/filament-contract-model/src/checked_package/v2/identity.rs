@@ -3572,7 +3572,7 @@ mod tests {
     use super::super::RawSemanticNodeV2 as CheckedSemanticNodeV2;
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
-    use filament_exact::{StorageBudget, StorageClass};
+    use filament_exact::{Bounds, StorageBudget, StorageClass};
     use ix_trace_rs::trace;
     use serde_json::json;
 
@@ -3604,10 +3604,7 @@ mod tests {
         assert!(joined_with_slashes(&[], ""));
         let (a, b, c) = (id("p", "a"), id("p", "b"), id("q", "a"));
         let run = |limit: u64, expected: &[&CheckedNodeId], actual: &[CheckedNodeId]| {
-            let bounds = super::super::native_join_budget::JoinExecution::for_reader(
-                super::super::CheckedPackageReadLimits::bounded(),
-            )
-            .bounds;
+            let bounds = Bounds::unbounded();
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let mut cx = ReadContext::bounded(&bounds, &storage);
             same_ids(expected.iter().copied(), expected.len(), actual, &mut cx)
@@ -3620,10 +3617,7 @@ mod tests {
             (&[], vec![]),
         ];
         let clone_stopped = |limit: u64| {
-            let bounds = super::super::native_join_budget::JoinExecution::for_reader(
-                super::super::CheckedPackageReadLimits::bounded(),
-            )
-            .bounds;
+            let bounds = Bounds::unbounded();
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let cloned = ReadContext::bounded(&bounds, &storage).clone_id(&a);
             if let Ok(copy) = &cloned {
@@ -3694,10 +3688,7 @@ mod tests {
         let second = unit("s", Some(&root.node_id), ("3", "3"));
         let wrong = unit("s", Some(&root.node_id), ("2", "1"));
         let measure = |nodes: &[CheckedSemanticNodeV2], limit: u64| {
-            let bounds = super::super::native_join_budget::JoinExecution::for_reader(
-                super::super::CheckedPackageReadLimits::bounded(),
-            )
-            .bounds;
+            let bounds = Bounds::unbounded();
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let bodies =
                 super::super::graph_storage::OwnedBodies::of(nodes).expect("canonical bodies");
@@ -4224,10 +4215,7 @@ mod tests {
         let at = || JsonPointer::root().key("body");
         let node_at = || JsonPointer::root();
         let run = |limit: u64| {
-            let bounds = super::super::native_join_budget::JoinExecution::for_reader(
-                super::super::CheckedPackageReadLimits::bounded(),
-            )
-            .bounds;
+            let bounds = Bounds::unbounded();
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let mut read = Vec::with_capacity(handles.len());
             let mut stopped = false;

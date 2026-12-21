@@ -56,6 +56,66 @@ impl NameTable {
         })
     }
 
+    /// The table of `document`'s identity texts using direct bounded storage.
+    #[implements("FR-038-AC-651")]
+    pub(super) fn build_bounded(
+        document: &Document,
+        context: &mut super::ReadContext<'_>,
+        site: Site,
+    ) -> Result<Self, ValidationFailure> {
+        let mut pending = Vec::new();
+        let mut texts = Vec::new();
+        let built = (|| {
+            let mut count = 0_usize;
+            each_text_bounded(document, context, site, &mut pending, &mut |_| {
+                count = count.saturating_add(1);
+            })?;
+            let text_bytes = read_charge::allocation_size::<&str>(count)?;
+            if !context.reserve_read(text_bytes as u128) {
+                return Err(super::budgeted_read::denial(context));
+            }
+            if texts.try_reserve_exact(count).is_err() {
+                super::read_charge::ReadStorage::release(context, text_bytes as u64);
+                return Err(read_charge::allocation_failed(text_bytes));
+            }
+            each_text_bounded(document, context, site, &mut pending, &mut |text| {
+                texts.push(text);
+            })?;
+            texts.sort_unstable();
+            texts.dedup();
+            let mut bytes = read_charge::allocation_size::<Arc<str>>(texts.len())? as u128;
+            for text in &texts {
+                bytes = bytes.saturating_add(arc_str_bytes(text.len()) as u128);
+            }
+            context
+                .reserve_read(bytes)
+                .then_some(())
+                .ok_or_else(|| super::budgeted_read::denial(context))?;
+            let lease = context
+                .take_read_allocation(u64::try_from(bytes).unwrap_or(u64::MAX));
+            let mut names = Vec::new();
+            if names.try_reserve_exact(texts.len()).is_err() {
+                return Err(read_charge::allocation_failed(
+                    usize::try_from(bytes).unwrap_or(usize::MAX),
+                ));
+            }
+            for text in texts.iter().copied() {
+                names.push(Arc::<str>::from(text));
+            }
+            Ok(Self {
+                names: names.into_boxed_slice(),
+                _lease: Some(lease),
+            })
+        })();
+        let pending_bytes = read_charge::allocation_size::<NodeRef<'_>>(pending.capacity())?;
+        let texts_bytes = read_charge::allocation_size::<&str>(texts.capacity())?;
+        super::read_charge::ReadStorage::release(
+            context,
+            (pending_bytes as u64).saturating_add(texts_bytes as u64),
+        );
+        built
+    }
+
     /// The shared block holding `text`, when the table has one.
     pub(super) fn find(&self, text: &str) -> Option<Arc<str>> {
         let found = self
@@ -64,6 +124,60 @@ impl NameTable {
             .ok()?;
         self.names.get(found).map(Arc::clone)
     }
+
+    pub(super) fn into_lease(self) -> Option<filament_exact::StorageLease> {
+        self._lease
+    }
+}
+
+fn each_text_bounded<'d>(
+    document: &'d Document,
+    context: &mut super::ReadContext<'_>,
+    site: Site,
+    pending: &mut Vec<NodeRef<'d>>,
+    found: &mut dyn FnMut(&'d str),
+) -> Result<(), ValidationFailure> {
+    pending.clear();
+    read_charge::push_charged(context, site, pending, document.root())?;
+    while let Some(node) = pending.pop() {
+        match node.node() {
+            Node::Array(items) => {
+                for item in items {
+                    if matches!(item.node(), Node::Array(_) | Node::Object(_)) {
+                        read_charge::push_charged(context, site, pending, item)?;
+                    }
+                }
+            }
+            Node::Object(members) => {
+                for (name, value) in members {
+                    match (name, value.node()) {
+                        (
+                            "package" | "schema_version" | "node_tag" | "semantic_form"
+                            | "recursion_group",
+                            Node::String(text),
+                        ) => found(text),
+                        ("path", Node::Array(items)) => {
+                            for item in items {
+                                match item.node() {
+                                    Node::String(text) => found(text),
+                                    Node::Array(_) | Node::Object(_) => {
+                                        read_charge::push_charged(context, site, pending, item)?;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        (_, Node::Array(_) | Node::Object(_)) => {
+                            read_charge::push_charged(context, site, pending, value)?;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Calls `found` with every identity text of `document`, walking it from an

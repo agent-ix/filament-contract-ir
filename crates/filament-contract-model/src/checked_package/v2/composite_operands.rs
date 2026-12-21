@@ -2575,15 +2575,17 @@ pub(in crate::checked_package::v2) mod tests {
             .expect("one equality decision");
         assert_eq!(retained.left.source_type, scalar);
         assert_eq!(retained.right.source_type, rounded);
-        let mut ample = super::super::NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let bounds = Bounds::unbounded();
+        let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let admitted = package
-            .admitted_equality(
+            .admitted_equality_bounded(
                 &application,
                 &occurrence,
                 std::slice::from_ref(&application_row),
                 &[],
                 &[],
-                &mut ample,
+                &bounds,
+                &storage,
             )
             .expect("float witness is reconstructed from each retained source type");
         assert_eq!(admitted.schedule(), EqualitySchedule::Float);
@@ -2592,38 +2594,6 @@ pub(in crate::checked_package::v2) mod tests {
         ));
         assert_eq!(admitted.left().source(), &expected_type);
         assert_eq!(admitted.right().source(), &expected_type);
-        let measured = ample.visits();
-        assert!(measured > 0);
-        let mut exact_budget = super::super::NativeJoinBudget::new(measured, u64::MAX);
-        assert_eq!(
-            package.admitted_equality(
-                &application,
-                &occurrence,
-                std::slice::from_ref(&application_row),
-                &[],
-                &[],
-                &mut exact_budget,
-            ),
-            Ok(admitted)
-        );
-        assert_eq!(exact_budget.visits(), measured);
-        let mut one_less = super::super::NativeJoinBudget::new(measured - 1, u64::MAX);
-        let refused = package
-            .admitted_equality(
-                &application,
-                &occurrence,
-                std::slice::from_ref(&application_row),
-                &[],
-                &[],
-                &mut one_less,
-            )
-            .expect_err("one less than the charged float witness read refuses");
-        assert_eq!(
-            refused.code,
-            super::super::AdmittedEqualityReadErrorCode::WorkLimit
-        );
-        assert!(refused.attempted_work > 0);
-        assert_eq!(refused.consumed_work, measured - 1);
     }
 
     /// Trace: FR-353-AC-2.
@@ -2710,13 +2680,14 @@ pub(in crate::checked_package::v2) mod tests {
             )
             .collect::<Vec<_>>();
             let refused = package
-                .admitted_equality(
+                .admitted_equality_bounded(
                     &application,
                     &occurrence,
                     std::slice::from_ref(&application_row),
                     &facts,
                     &[],
-                    &mut super::super::NativeJoinBudget::new(u64::MAX, u64::MAX),
+                    &Bounds::unbounded(),
+                    &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
                 )
                 .expect_err("a conflicting typed source row must refuse");
             assert_eq!(
@@ -2768,13 +2739,14 @@ pub(in crate::checked_package::v2) mod tests {
             ),
         );
         let missing = package
-            .admitted_equality(
+            .admitted_equality_bounded(
                 &application,
                 &occurrence,
                 std::slice::from_ref(&row),
                 &[],
                 &[],
-                &mut super::super::NativeJoinBudget::new(1000, u64::MAX),
+                &Bounds::unbounded(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             )
             .expect_err("Text identity row remains required");
         assert_eq!(
@@ -2797,7 +2769,7 @@ pub(in crate::checked_package::v2) mod tests {
             occurrence: occurrence.clone(),
         };
         let selected_error = package
-            .project_selected_facts(
+            .project_selected_facts_bounded(
                 super::super::SelectedFactIds {
                     declarations: &[],
                     fields: &[],
@@ -2810,24 +2782,23 @@ pub(in crate::checked_package::v2) mod tests {
                     equality_applications: &[row],
                     equality_facts: &[],
                 },
-                &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
+                &Bounds::unbounded(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             )
-            .expect_err("selected-fact read preserves the native Text witness refusal");
+            .expect_err("selected-fact read preserves the Text witness refusal");
         assert_eq!(
             selected_error.code,
             super::super::SelectedFactsErrorCode::Equality
         );
         assert_eq!(selected_error.at.as_deref(), missing.at.as_deref());
-        // The selected-fact read visits its own rows first, so only the
-        // caller-relative visit count differs from the direct read.
-        let mut nested = selected_error
-            .equality
-            .as_deref()
-            .expect("equality refusal")
-            .clone();
-        assert!(nested.consumed_work > missing.consumed_work);
-        nested.consumed_work = missing.consumed_work;
-        assert_eq!(nested, missing);
+        assert_eq!(
+            selected_error.equality.as_deref().map(|error| error.code),
+            Some(missing.code)
+        );
+        assert_eq!(
+            selected_error.equality.as_deref().and_then(|error| error.at.as_deref()),
+            missing.at.as_deref()
+        );
     }
 
     /// Trace: FR-353-AC-1, FR-353-AC-7, FR-357-AC-5, FR-357-AC-6, FR-357-AC-7.

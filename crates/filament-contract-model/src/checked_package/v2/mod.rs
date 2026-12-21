@@ -1933,6 +1933,7 @@ enum ContextSource<'b> {
         consumed: u64,
         attempted: u64,
         allocations: Option<filament_exact::StorageLease>,
+        names: Option<name_table::NameTable>,
         stop: Option<filament_exact::Stop>,
     },
 }
@@ -1960,7 +1961,9 @@ impl read_charge::ReadStorage for ReadContext<'_> {
         match &self.source {
             ContextSource::Own(budget) => budget.known_name(text),
             ContextSource::Budget(budget) => budget.known_name(text),
-            ContextSource::Bounded { .. } => None,
+            ContextSource::Bounded { names, .. } => {
+                names.as_ref().and_then(|names| names.find(text))
+            }
         }
     }
 
@@ -2080,17 +2083,12 @@ impl<'b> ReadContext<'b> {
     /// A bounded context of its own: `limit` visits, the bounded reader's
     /// value limits and live storage bound.
     pub(super) fn new(limit: u64) -> Self {
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = limit;
-        let budget = NativeJoinBudget::for_reader(limits);
-        let execution = budget.execution().clone();
-        Self {
-            source: ContextSource::Own(Box::new(budget)),
-            execution,
-            active_locus: None,
-            site: None,
-            bodies: None,
-        }
+        let bounds = filament_exact::Bounds::unbounded();
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
+        Self::bounded_with_work(&bounds, &storage, limit)
     }
 
     /// A direct bounded read context over the caller's kernel and storage owner.
@@ -2109,8 +2107,8 @@ impl<'b> ReadContext<'b> {
                 work_limit,
                 consumed: 0,
                 attempted: 0,
-                allocations: Vec::new(),
-                retained: None,
+                allocations: None,
+                names: None,
                 stop: None,
             },
             execution: native_join_budget::JoinExecution {
@@ -2139,6 +2137,14 @@ impl<'b> ReadContext<'b> {
 
     pub(super) fn storage(&self) -> &filament_exact::StorageBudget {
         &self.execution.storage
+    }
+
+    pub(super) fn set_names(&mut self, names: name_table::NameTable) {
+        match &mut self.source {
+            ContextSource::Own(budget) => budget.set_names(names),
+            ContextSource::Budget(budget) => budget.set_names(names),
+            ContextSource::Bounded { names: current, .. } => *current = Some(names),
+        }
     }
 
     pub(super) fn set_active_locus(&mut self, locus: Option<NativeJoinLocus>) {
@@ -2265,7 +2271,20 @@ impl<'b> ReadContext<'b> {
         match &mut self.source {
             ContextSource::Own(budget) => budget.take_read_storage(),
             ContextSource::Budget(budget) => budget.take_read_storage(),
-            ContextSource::Bounded { allocations, .. } => allocations.take(),
+            ContextSource::Bounded {
+                allocations, names, ..
+            } => {
+                let mut retained = allocations.take();
+                if let Some(name_lease) = names.take().and_then(name_table::NameTable::into_lease) {
+                    match &mut retained {
+                        Some(retained) => retained
+                            .merge(name_lease)
+                            .expect("reader name and body storage share one owner"),
+                        None => retained = Some(name_lease),
+                    }
+                }
+                retained
+            }
         }
     }
 
@@ -4283,11 +4302,10 @@ fn decode_admitted_body(
         return Ok(CheckedTerm::NominalBody(Box::new(nominal)));
     }
     let site = read_charge::Site::new(PackageReadStage::Graph, position, kind.tag().as_wire());
-    let budget = cx.budget_mut();
     let result = if kind == CheckedNodeKind::State(StateForm::OperationAnchor) {
-        node.decode_anchor_in(body.document(), budget, site, row)?
+        node.decode_anchor_in(body.document(), cx, site, row)?
     } else {
-        node.decode_in(body.document(), budget, site, row)?
+        node.decode_in(body.document(), cx, site, row)?
     };
     result.map_err(|_| refuse(CheckedPackageRefusalCode::MalformedWire, at()))
 }

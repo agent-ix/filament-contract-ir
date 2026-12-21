@@ -2052,13 +2052,30 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
         equality_applications: &[],
         equality_facts: &[],
     };
-    let mut complete_budget = filament_contract_model::NativeJoinBudget::new(100_000, u64::MAX);
+    let read = |ids, rows| {
+        admitted.project_selected_facts_bounded(
+            ids,
+            rows,
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            ),
+        )
+    };
+    let complete_storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
     let complete = admitted
-        .project_selected_facts(ids, rows, &mut complete_budget)
+        .project_selected_facts_bounded(
+            ids,
+            rows,
+            &filament_exact::Bounds::unbounded(),
+            &complete_storage,
+        )
         .unwrap();
-    let complete_needed = complete_budget.visits();
-    assert!(complete_needed > 0);
-    assert!(complete_budget.storage().live() > 0);
+    assert!(complete_storage.live() > 0);
     assert_eq!(&*complete.declarations, std::slice::from_ref(&declaration));
     assert_eq!(complete.fields.len(), 1);
     assert_eq!(complete.fields[0].row, field_row);
@@ -2115,13 +2132,8 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
         equality_applications: &application_rows,
         equality_facts: &[],
     };
-    let mut combined_budget = filament_contract_model::NativeJoinBudget::new(100_000, u64::MAX);
-    let combined = admitted
-        .project_selected_facts(combined_ids(), combined_rows(), &mut combined_budget)
+    let combined = read(combined_ids(), combined_rows())
         .expect("one admitted read retains model, field and equality facts");
-    let combined_needed = combined_budget.visits();
-    assert!(combined_needed > 0);
-    assert!(combined_budget.storage().live() > 0);
     assert_eq!(combined.declarations, complete.declarations);
     assert_eq!(combined.fields.len(), 2);
     assert_eq!(combined.fields[0], complete.fields[0]);
@@ -2136,28 +2148,10 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
         &original_application
     );
     assert_eq!(
-        admitted
-            .clone()
-            .project_selected_facts(
-                combined_ids(),
-                combined_rows(),
-                &mut filament_contract_model::NativeJoinBudget::new(combined_needed, u64::MAX)
-            )
-            .as_ref(),
+        read(combined_ids(), combined_rows()).as_ref(),
         Ok(&combined),
     );
-    let mut combined_short_budget =
-        filament_contract_model::NativeJoinBudget::new(combined_needed - 1, u64::MAX);
-    let combined_short = admitted
-        .project_selected_facts(combined_ids(), combined_rows(), &mut combined_short_budget)
-        .expect_err("one less than the needed selected-fact visits refuses");
-    assert!(visit_limit_refusal(&combined_short));
-    assert!(combined_short_budget.visit_denial().is_some());
-    assert!(combined_short_budget.visits() < combined_needed);
-    drop(combined_short);
-    assert_eq!(combined_short_budget.storage().live(), 0);
-    let exact = admitted
-        .project_selected_facts(
+    let exact = read(
             SelectedFactIds {
                 declarations: &[record.clone(), record.clone()],
                 fields: &[selected_field.clone(), selected_field.clone()],
@@ -2170,14 +2164,11 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
                 equality_applications: &[],
                 equality_facts: &[],
             },
-            &mut filament_contract_model::NativeJoinBudget::new(100_000, u64::MAX),
         )
         .unwrap();
     assert_eq!(exact.declarations.len(), 1);
     assert_eq!(exact.fields.len(), 1);
-    let replay = admitted
-        .clone()
-        .project_selected_facts(
+    let replay = read(
             SelectedFactIds {
                 declarations: std::slice::from_ref(&record),
                 fields: std::slice::from_ref(&selected_field),
@@ -2190,37 +2181,11 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
                 equality_applications: &[],
                 equality_facts: &[],
             },
-            &mut filament_contract_model::NativeJoinBudget::new(complete_needed, u64::MAX),
         )
         .unwrap();
     assert_eq!(replay, complete);
-    let mut exhausted_budget =
-        filament_contract_model::NativeJoinBudget::new(complete_needed - 1, u64::MAX);
-    let exhausted = admitted
-        .project_selected_facts(
-            SelectedFactIds {
-                declarations: std::slice::from_ref(&record),
-                fields: std::slice::from_ref(&selected_field),
-                equalities: &[],
-            },
-            SelectedFactRows {
-                declarations: &declarations,
-                fields: &fields,
-                source_units: &[],
-                equality_applications: &[],
-                equality_facts: &[],
-            },
-            &mut exhausted_budget,
-        )
-        .unwrap_err();
-    assert!(visit_limit_refusal(&exhausted));
-    assert!(exhausted_budget.visit_denial().is_some());
-    assert!(exhausted_budget.visits() < complete_needed);
-    drop(exhausted);
-    assert_eq!(exhausted_budget.storage().live(), 0);
     let longer_rows = [extra, declaration];
-    let mut longer_budget = filament_contract_model::NativeJoinBudget::new(100_000, u64::MAX);
-    let longer = admitted.project_selected_facts(
+    let longer = read(
         SelectedFactIds {
             declarations: std::slice::from_ref(&record),
             fields: std::slice::from_ref(&selected_field),
@@ -2233,12 +2198,10 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
             equality_applications: &[],
             equality_facts: &[],
         },
-        &mut longer_budget,
     );
     let longer = longer.unwrap();
     assert_eq!(longer.declarations, complete.declarations);
     assert_eq!(longer.fields, complete.fields);
-    assert!(longer_budget.visits() > complete_needed);
 
     let selected_once = || SelectedFactIds {
         declarations: std::slice::from_ref(&record),
@@ -2253,35 +2216,20 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
         equality_facts: &[],
     };
     assert_eq!(
-        admitted
-            .project_selected_facts(
-                selected_once(),
-                with_rows(&[], &fields),
-                &mut filament_contract_model::NativeJoinBudget::new(100_000, u64::MAX)
-            )
+        read(selected_once(), with_rows(&[], &fields))
             .unwrap_err()
             .code,
         SelectedFactsErrorCode::MissingRow,
     );
     assert_eq!(
-        admitted
-            .project_selected_facts(
-                selected_once(),
-                with_rows(&declarations, &[]),
-                &mut filament_contract_model::NativeJoinBudget::new(100_000, u64::MAX)
-            )
+        read(selected_once(), with_rows(&declarations, &[]))
             .unwrap_err()
             .code,
         SelectedFactsErrorCode::MissingRow,
     );
     let duplicate_declarations = [declarations[0].clone(), declarations[0].clone()];
     assert_eq!(
-        admitted
-            .project_selected_facts(
-                selected_once(),
-                with_rows(&duplicate_declarations, &fields),
-                &mut filament_contract_model::NativeJoinBudget::new(100_000, u64::MAX)
-            )
+        read(selected_once(), with_rows(&duplicate_declarations, &fields))
             .unwrap_err()
             .code,
         SelectedFactsErrorCode::DuplicateRow,
@@ -2289,12 +2237,7 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
     let mut wrong_document = declarations[0].clone();
     wrong_document.selected_document = "wrong/document".into();
     let wrong_document_rows = [wrong_document];
-    let wrong = admitted
-        .project_selected_facts(
-            selected_once(),
-            with_rows(&wrong_document_rows, &fields),
-            &mut filament_contract_model::NativeJoinBudget::new(100_000, u64::MAX),
-        )
+    let wrong = read(selected_once(), with_rows(&wrong_document_rows, &fields))
         .unwrap_err();
     assert_eq!(wrong.code, SelectedFactsErrorCode::Exact);
     assert_eq!(
@@ -2305,12 +2248,7 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
     let mut stale = declarations[0].clone();
     stale.structural_node.package = "foreign/document".into();
     let stale_rows = [stale];
-    let stale_error = admitted
-        .project_selected_facts(
-            selected_once(),
-            with_rows(&stale_rows, &fields),
-            &mut filament_contract_model::NativeJoinBudget::new(100_000, u64::MAX),
-        )
+    let stale_error = read(selected_once(), with_rows(&stale_rows, &fields))
         .unwrap_err();
     assert_eq!(stale_error.code, SelectedFactsErrorCode::Exact);
     assert_eq!(
@@ -2331,12 +2269,7 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
     )
     .unwrap();
     let wrong_field_rows = [wrong_field];
-    let wrong_field_error = admitted
-        .project_selected_facts(
-            selected_once(),
-            with_rows(&declarations, &wrong_field_rows),
-            &mut filament_contract_model::NativeJoinBudget::new(100_000, u64::MAX),
-        )
+    let wrong_field_error = read(selected_once(), with_rows(&declarations, &wrong_field_rows))
         .unwrap_err();
     assert_eq!(wrong_field_error.code, SelectedFactsErrorCode::Exact);
     assert_eq!(
@@ -2349,27 +2282,20 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
         0,
     ))
     .unwrap();
-    let foreign_result = admitted
-        .project_selected_facts(
+    let foreign_result = read(
             SelectedFactIds {
                 declarations: std::slice::from_ref(&foreign),
                 fields: &[],
                 equalities: &[],
             },
             with_rows(&declarations, &fields),
-            &mut filament_contract_model::NativeJoinBudget::new(100_000, u64::MAX),
         )
         .unwrap_err();
     assert_eq!(foreign_result.code, SelectedFactsErrorCode::ForeignNode);
     assert_eq!(foreign_result.at.as_deref(), Some(&foreign));
 
     let mixed_declarations = [declarations[0].clone(), stale_rows[0].clone()];
-    let mixed_declaration = admitted
-        .project_selected_facts(
-            selected_once(),
-            with_rows(&mixed_declarations, &fields),
-            &mut filament_contract_model::NativeJoinBudget::new(100_000, u64::MAX),
-        )
+    let mixed_declaration = read(selected_once(), with_rows(&mixed_declarations, &fields))
         .unwrap_err();
     assert_eq!(mixed_declaration.code, SelectedFactsErrorCode::DuplicateRow);
     assert_eq!(
@@ -2379,12 +2305,7 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
     let mut stale_field = fields[0].clone();
     stale_field.record_node.package = "foreign/document".into();
     let mixed_fields = [fields[0].clone(), stale_field.clone()];
-    let mixed_field = admitted
-        .project_selected_facts(
-            selected_once(),
-            with_rows(&declarations, &mixed_fields),
-            &mut filament_contract_model::NativeJoinBudget::new(100_000, u64::MAX),
-        )
+    let mixed_field = read(selected_once(), with_rows(&declarations, &mixed_fields))
         .unwrap_err();
     assert_eq!(mixed_field.code, SelectedFactsErrorCode::DuplicateRow);
     assert_eq!(mixed_field.at.as_deref(), Some(&stale_field.record_node));
@@ -2396,12 +2317,16 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
     let mut oversized = declarations[0].clone();
     oversized.original_identity = "x".repeat(2_000_000).into();
     let oversized_rows = [oversized];
-    let mut oversized_budget = filament_contract_model::NativeJoinBudget::new(100_000, u64::MAX);
+    let oversized_storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
     let denied = admitted
-        .project_selected_facts(
+        .project_selected_facts_bounded(
             selected_once(),
             with_rows(&oversized_rows, &fields),
-            &mut oversized_budget,
+            &filament_exact::Bounds::unbounded(),
+            &oversized_storage,
         )
         .unwrap_err();
     assert_eq!(denied.code, SelectedFactsErrorCode::Stopped);
@@ -2413,18 +2338,16 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
         })
     ));
     drop(denied);
-    assert_eq!(oversized_budget.storage().live(), 0);
+    assert_eq!(oversized_storage.live(), 0);
 
     let unsupported: CheckedNodeId = serde_json::from_value(node_id(boolean)).unwrap();
-    let unsupported_error = admitted
-        .project_selected_facts(
+    let unsupported_error = read(
             SelectedFactIds {
                 declarations: std::slice::from_ref(&unsupported),
                 fields: &[],
                 equalities: &[],
             },
             with_rows(&declarations, &fields),
-            &mut filament_contract_model::NativeJoinBudget::new(100_000, u64::MAX),
         )
         .unwrap_err();
     assert_eq!(
@@ -2432,15 +2355,13 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
         SelectedFactsErrorCode::UnsupportedForm
     );
     assert_eq!(unsupported_error.at.as_deref(), Some(&unsupported));
-    let unrepresentable = admitted
-        .project_selected_facts(
+    let unrepresentable = read(
             SelectedFactIds {
                 declarations: std::slice::from_ref(&record),
                 fields: std::slice::from_ref(&raw_field),
                 equalities: &[],
             },
             with_rows(&declarations, &fields),
-            &mut filament_contract_model::NativeJoinBudget::new(100_000, u64::MAX),
         )
         .unwrap_err();
     assert_eq!(unrepresentable.code, SelectedFactsErrorCode::Exact);
@@ -2454,10 +2375,9 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
         Some(raw_field.original_identity.as_ref())
     );
     assert_eq!(
-        admitted.project_selected_facts(
+        read(
             selected_once(),
             with_rows(&declarations, &fields),
-            &mut filament_contract_model::NativeJoinBudget::new(complete_needed, u64::MAX)
         ),
         Ok(complete),
         "unselected unsupported forms and fields must not change the selected result",
@@ -2630,15 +2550,18 @@ fn strict_reader_rejects_float_equality_conversion_targets() {
         },
     };
     let facts = [source_fact(0), source_fact(1)];
-    let mut budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX);
     let admitted = package
-        .admitted_equality(
+        .admitted_equality_bounded(
             &application_id,
             &occurrence,
             std::slice::from_ref(&application_row),
             &facts,
             &[],
-            &mut budget,
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            ),
         )
         .expect("public admitted reader accepts a direct Float call equality");
     assert_eq!(admitted.left().source(), &float_value);

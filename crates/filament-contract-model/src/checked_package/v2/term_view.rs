@@ -412,7 +412,7 @@ impl<'d> TermNode<'d> {
     pub(in crate::checked_package) fn decode(
         self,
         document: &'d Arc<Document>,
-        budget: &mut NativeJoinBudget,
+        budget: &mut super::ReadContext<'_>,
         site: Site,
     ) -> Result<Result<CheckedTerm, TermConversionCause>, ValidationFailure> {
         self.decode_in(document, budget, site, &[])
@@ -424,14 +424,13 @@ impl<'d> TermNode<'d> {
     pub(in crate::checked_package) fn decode_in(
         self,
         document: &'d Arc<Document>,
-        budget: &mut NativeJoinBudget,
+        budget: &mut super::ReadContext<'_>,
         site: Site,
         row: &'d [CheckedOperandEntry],
     ) -> Result<Result<CheckedTerm, TermConversionCause>, ValidationFailure> {
         let context = DecodeContext::at_locus(document, budget, site.locus()).with_operand_row(row);
         let decoded = decode_term(&context, document, self);
         let denied = context.denied();
-        *budget = context.finish();
         if denied {
             return Err(denial(budget));
         }
@@ -444,7 +443,7 @@ impl<'d> TermNode<'d> {
     pub(in crate::checked_package) fn decode_anchor_in(
         self,
         document: &'d Arc<Document>,
-        budget: &mut NativeJoinBudget,
+        budget: &mut super::ReadContext<'_>,
         site: Site,
         row: &'d [CheckedOperandEntry],
     ) -> Result<Result<CheckedTerm, TermConversionCause>, ValidationFailure> {
@@ -484,7 +483,7 @@ impl<'d> TermNode<'d> {
             None
         };
 
-        let decode_member = |member: TermNode<'d>, budget: &mut NativeJoinBudget| {
+        let decode_member = |member: TermNode<'d>, budget: &mut super::ReadContext<'_>| {
             member.decode_in(document, budget, site, row)
         };
         let context_member = match decode_member(context_term, budget)? {
@@ -505,7 +504,6 @@ impl<'d> TermNode<'d> {
                 DecodeContext::at_locus(document, budget, site.locus()).with_operand_row(row);
             let point = ExecutionPoint::deserialize(decode_context.value_at(value.node_ref()));
             let denied = decode_context.denied();
-            *budget = decode_context.finish();
             if denied {
                 return Err(denial(budget));
             }
@@ -559,8 +557,8 @@ impl<'d> TermNode<'d> {
 }
 
 /// One member of `term` decoded as a `T`.
-fn decode_field<'d, T: Deserialize<'d>>(
-    context: &DecodeContext<'d>,
+fn decode_field<'d, 'ctx, T: Deserialize<'d>>(
+    context: &DecodeContext<'d, 'ctx>,
     term: TermNode<'d>,
     name: TermField,
 ) -> Result<T, TermConversionCause> {
@@ -576,8 +574,8 @@ fn decode_field<'d, T: Deserialize<'d>>(
 }
 
 /// A typed flat-body list, reserved before serde requests its final block.
-fn decode_vec_field<'d, T: Deserialize<'d>>(
-    context: &DecodeContext<'d>,
+fn decode_vec_field<'d, 'ctx, T: Deserialize<'d>>(
+    context: &DecodeContext<'d, 'ctx>,
     term: TermNode<'d>,
     name: TermField,
 ) -> Result<Vec<T>, TermConversionCause> {
@@ -594,8 +592,8 @@ fn decode_vec_field<'d, T: Deserialize<'d>>(
 
 /// The terms of an array member, each decoded; the list is charged at its
 /// exact length first.
-fn decode_children<'d>(
-    context: &DecodeContext<'d>,
+fn decode_children<'d, 'ctx>(
+    context: &DecodeContext<'d, 'ctx>,
     document: &'d Arc<Document>,
     term: TermNode<'d>,
     name: TermField,
@@ -680,12 +678,12 @@ impl<'d> RefinementAtom<'d> for super::refinement::RefinementDrain {
 /// The refinement wire has untagged alternatives and nested semantic terms.
 /// Project those alternatives directly, avoiding serde's untagged buffering
 /// while retaining the same semantic-term decoder used by every other body.
-struct RefinementDocument<'a, 'd> {
-    context: &'a DecodeContext<'d>,
+struct RefinementDocument<'a, 'd, 'ctx> {
+    context: &'a DecodeContext<'d, 'ctx>,
     document: &'d Arc<Document>,
 }
 
-impl<'d> RefinementDocument<'_, 'd> {
+impl<'d, 'ctx> RefinementDocument<'_, 'd, 'ctx> {
     fn malformed() -> TermConversionCause {
         TermConversionCause::MalformedMember {
             member: "refinement",
@@ -1496,8 +1494,8 @@ fn flat_shape(node: TermNode<'_>, kind: FlatShape) -> bool {
 #[implements("FR-038-AC-672")]
 #[implements("FSpec-FR-322-AC-660")]
 #[implements("FSpec-FR-322-AC-673")]
-fn decode_term<'d>(
-    context: &DecodeContext<'d>,
+fn decode_term<'d, 'ctx>(
+    context: &DecodeContext<'d, 'ctx>,
     document: &'d Arc<Document>,
     term: TermNode<'d>,
 ) -> Result<CheckedTerm, TermConversionCause> {
@@ -1859,7 +1857,7 @@ mod tests {
     /// Trace: TC-472, FR-038-AC-499.
     #[test]
     fn node_ids_parse_like_the_value_parse_and_reserve_live_storage() {
-        use crate::checked_package::v2::native_join_budget::{NativeJoinBudget, PackageReadStage};
+        use crate::checked_package::v2::native_join_budget::PackageReadStage;
         use crate::checked_package::v2::read_charge::Site;
         use crate::checked_package::v2::term_view::NodeIdRead;
         let site = Site::new(PackageReadStage::WireChecks, 0, "owner_schema");
@@ -1934,25 +1932,25 @@ mod tests {
     /// Trace: TC-472, FR-038-AC-499.
     #[test]
     fn terms_decode_like_decode_admitted_and_reserve_live_storage() {
-        use crate::checked_package::v2::native_join_budget::{NativeJoinBudget, PackageReadStage};
+        use crate::checked_package::v2::native_join_budget::PackageReadStage;
         use crate::checked_package::v2::read_charge::Site;
         let site = Site::new(PackageReadStage::WireChecks, 0, "flat_wire");
         for value in samples() {
             let json = CheckedJson::from_value(&value).expect("sample");
-            let mut budget = NativeJoinBudget::unlimited();
+            let mut budget = super::super::ReadContext::new(u64::MAX);
             let decoded = TermNode::of(&json)
                 .decode(json.document(), &mut budget, site)
                 .expect("unlimited");
             assert_eq!(decoded, CheckedTerm::decode_admitted(&value), "{value}");
             if decoded.is_ok() && budget.read_allocation_mark() > 0 {
                 let needed = crate::checked_package::v2::smallest_allowance(|limit| {
-                    let mut bounded = NativeJoinBudget::new(u64::MAX, limit);
+                    let mut bounded = super::super::ReadContext::new(limit);
                     TermNode::of(&json)
                         .decode(json.document(), &mut bounded, site)
                         .is_ok_and(|decoded| decoded.is_ok())
                 });
                 assert!(needed > 0, "{value}");
-                let mut short = NativeJoinBudget::new(u64::MAX, needed - 1);
+                let mut short = super::super::ReadContext::new(needed - 1);
                 assert!(TermNode::of(&json)
                     .decode(json.document(), &mut short, site)
                     .is_err());
@@ -1967,7 +1965,7 @@ mod tests {
     /// Trace: TC-472, FR-038-AC-499.
     #[test]
     fn operation_anchor_point_decodes_from_the_retained_document() {
-        use crate::checked_package::v2::native_join_budget::{NativeJoinBudget, PackageReadStage};
+        use crate::checked_package::v2::native_join_budget::PackageReadStage;
         use crate::checked_package::v2::read_charge::Site;
         let body = json!({
             "term": "aggregate",
@@ -1980,7 +1978,7 @@ mod tests {
         });
         let handle = CheckedJson::from_value(&body).expect("canonical anchor body");
         let site = Site::new(PackageReadStage::Graph, 4, "term");
-        let mut budget = NativeJoinBudget::unlimited();
+        let mut budget = super::super::ReadContext::new(u64::MAX);
         let decoded = TermNode::of(&handle)
             .decode_anchor_in(handle.document(), &mut budget, site, &[])
             .expect("unlimited budget")
@@ -2005,7 +2003,7 @@ mod tests {
         let decoded = TermNode::of(&handle_without_point)
             .decode_anchor_in(
                 handle_without_point.document(),
-                &mut NativeJoinBudget::unlimited(),
+                &mut super::super::ReadContext::new(u64::MAX),
                 site,
                 &[],
             )
@@ -2017,13 +2015,13 @@ mod tests {
         assert_eq!(anchor.execution_point, None);
 
         let needed = crate::checked_package::v2::smallest_allowance(|limit| {
-            let mut bounded = NativeJoinBudget::new(u64::MAX, limit);
+            let mut bounded = super::super::ReadContext::new(limit);
             TermNode::of(&handle)
                 .decode_anchor_in(handle.document(), &mut bounded, site, &[])
                 .is_ok_and(|result| result.is_ok())
         });
         assert!(needed > 0, "{}", budget.read_allocation_mark());
-        let mut short = NativeJoinBudget::new(u64::MAX, needed - 1);
+        let mut short = super::super::ReadContext::new(needed - 1);
         assert!(TermNode::of(&handle)
             .decode_anchor_in(handle.document(), &mut short, site, &[])
             .is_err());
@@ -2037,7 +2035,7 @@ mod tests {
     /// Trace: TC-472, FR-038-AC-499.
     #[test]
     fn operand_slots_resolve_through_the_row_like_the_rewritten_value() {
-        use crate::checked_package::v2::native_join_budget::{NativeJoinBudget, PackageReadStage};
+                use crate::checked_package::v2::native_join_budget::{NativeJoinBudget, PackageReadStage};
         use crate::checked_package::v2::node_index::resolve_value_slots;
         use crate::checked_package::v2::read_charge::Site;
         let site = Site::new(PackageReadStage::WireChecks, 0, "owner_schema");
@@ -2065,7 +2063,7 @@ mod tests {
             let by_row = TermNode::of(&json)
                 .decode_in(
                     json.document(),
-                    &mut NativeJoinBudget::unlimited(),
+                    &mut super::super::ReadContext::new(u64::MAX),
                     site,
                     &row,
                 )
@@ -2102,7 +2100,7 @@ mod flat_document_allocation_tests {
     use serde_json::json;
 
     /// The decode stopped at the live storage bound.
-    fn stopped_at_workspace(budget: &NativeJoinBudget) -> bool {
+    fn stopped_at_workspace(budget: &super::super::ReadContext<'_>) -> bool {
         matches!(
             budget.read_stop(),
             Some(filament_exact::Stop::Physical(
@@ -2120,7 +2118,7 @@ mod flat_document_allocation_tests {
             "initial":["start"],"progress":[{"context":{"package":"p","path":["c"],"ordinal":0},"operation":"act","measure":{"decreases":["rank","step"]}}],"environment":[]});
         let body = CheckedJson::from_value(&wire).expect("document");
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let mut budget = super::super::ReadContext::new(limit);
             let accepted = {
                 let context = DecodeContext::at_locus(
                     body.document(),
@@ -2140,7 +2138,7 @@ mod flat_document_allocation_tests {
                     assert_eq!(path[1].as_ref(), "step");
                 }
                 drop(outcome);
-                budget = context.finish();
+                drop(context);
                 accepted
             };
             (accepted, budget)
@@ -2165,7 +2163,7 @@ mod flat_document_allocation_tests {
             "deletes_scoped":[]});
         let body = CheckedJson::from_value(&wire).expect("document");
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let mut budget = super::super::ReadContext::new(limit);
             let accepted = {
                 let context = DecodeContext::at_locus(
                     body.document(),
@@ -2179,7 +2177,7 @@ mod flat_document_allocation_tests {
                         if creates.len() == 1 && deletes.len() == 1
                 );
                 drop(outcome);
-                budget = context.finish();
+                drop(context);
                 accepted
             };
             (accepted, budget)
@@ -2244,7 +2242,7 @@ mod flat_document_allocation_tests {
         .expect("existing refinement semantics");
         let body = CheckedJson::from_value(&wire).expect("document");
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let mut budget = super::super::ReadContext::new(limit);
             let mut accepted = false;
             {
                 let context = DecodeContext::at_locus(
@@ -2258,7 +2256,7 @@ mod flat_document_allocation_tests {
                     accepted = true;
                 }
                 drop(outcome);
-                budget = context.finish();
+                drop(context);
             }
             (accepted, budget)
         };
@@ -2312,7 +2310,7 @@ mod flat_document_allocation_tests {
             )
             .is_err());
             let body = CheckedJson::from_value(&wire).expect("document");
-            let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+            let mut budget = super::super::ReadContext::new(u64::MAX);
             {
                 let context = DecodeContext::at_locus(
                     body.document(),
@@ -2321,7 +2319,7 @@ mod flat_document_allocation_tests {
                 );
                 assert!(decode_term(&context, body.document(), TermNode::of(&body)).is_err());
                 assert!(!context.denied());
-                budget = context.finish();
+                drop(context);
             }
             let storage = budget.storage().clone();
             drop(budget);
@@ -2343,7 +2341,7 @@ mod flat_document_allocation_tests {
         nested["progress"][0]["measure"] = json!({"decreases":[12]});
         for wire in [missing, extra, unknown, nested] {
             let body = CheckedJson::from_value(&wire).expect("document");
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0);
+            let mut budget = super::super::ReadContext::new(0);
             let measured = allocation_counter::measure(|| {
                 let context = DecodeContext::at_locus(
                     body.document(),
@@ -2352,7 +2350,7 @@ mod flat_document_allocation_tests {
                 );
                 assert!(decode_term(&context, body.document(), TermNode::of(&body)).is_err());
                 assert!(!context.denied());
-                budget = context.finish();
+                drop(context);
             });
             assert_eq!(measured.bytes_total, 0);
             assert_eq!(budget.read_allocation_mark(), 0);
@@ -2370,7 +2368,7 @@ mod binding_box_storage_tests {
         let healthy = super::super::CheckedJson::from_value(&serde_json::json!({"term":"binding","name":"outer","value":{"term":"binding","name":"inner","value":{"term":"reference","target":{"package":"p","path":["x"],"ordinal":0}}}})).expect("document");
         let malformed = super::super::CheckedJson::from_value(&serde_json::json!({"term":"binding","name":"outer","value":{"term":"binding","name":false,"value":{"term":"aggregate","members":[]}}})).expect("document");
         let run = |body: &super::super::CheckedJson, limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let mut budget = super::super::ReadContext::new(limit);
             let result = TermNode::of(body).decode_in(
                 body.document(),
                 &mut budget,

@@ -2858,4 +2858,56 @@ mod tests {
             })
         ));
     }
+
+    #[test]
+    #[trace("FR-353-AC-4", "FR-038-AC-517")]
+    fn bounded_equality_reader_propagates_stop_and_refusal() {
+        let package = super::super::relationship_end::tests::admitted().0;
+        let application: CheckedNodeId = serde_json::from_value(serde_json::json!({
+            "package": package.name(), "path": ["bounded-equality-unknown"], "ordinal": 0
+        }))
+        .expect("node id");
+        let occurrence = CheckedOccurrence {
+            role: super::super::CheckedOccurrenceRole::Expression,
+            ordinal: 0,
+        };
+        let bounds = Bounds::unbounded();
+        let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+        let refusal = package
+            .admitted_equality_bounded(
+                &application,
+                &occurrence,
+                &[],
+                &[],
+                &[],
+                &bounds,
+                &storage,
+            )
+            .expect_err("an unknown application is a validation refusal");
+        assert!(matches!(
+            refusal,
+            AdmittedEqualityBoundedReadError::Refused(AdmittedEqualityReadError {
+                code: AdmittedEqualityReadErrorCode::UnknownApplication,
+                stop: None,
+                ..
+            })
+        ));
+
+        let stopped_bounds = Bounds::unbounded();
+        stopped_bounds.cancel().cancel(CancelCause::Requested);
+        assert!(matches!(
+            package.admitted_equality_bounded(
+                &application,
+                &occurrence,
+                &[],
+                &[],
+                &[],
+                &stopped_bounds,
+                &storage,
+            ),
+            Err(AdmittedEqualityBoundedReadError::Stopped(Stop::Cancelled {
+                cause: CancelCause::Requested
+            }))
+        ));
+    }
 }

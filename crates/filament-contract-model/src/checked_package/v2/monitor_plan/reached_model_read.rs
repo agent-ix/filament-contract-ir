@@ -3,26 +3,22 @@
 
 //! Reached model and unit facts for the selected monitor graph walk.
 
-use super::selected_closure_walk::{BoundedRuntimeWalkError, RuntimeWalkError};
+use super::CheckedMonitorPlanRef;
+use super::selected_closure_walk::BoundedRuntimeWalkError;
 use super::selected_type_closure::{
     SelectedMonitorTypeClosureBoundedError, SelectedMonitorTypeClosureError,
     SelectedMonitorTypeClosureErrorCode,
 };
-use super::CheckedMonitorPlanRef;
-use crate::checked_package::v2::model_enum_witness::RuntimeEnumError;
 use crate::checked_package::v2::model_members::{DeclarationForm, MemberType};
-use crate::checked_package::v2::native_join_budget::{read_node_work, NativeReadDenied};
 use crate::checked_package::v2::native_join_storage as storage;
 use crate::checked_package::v2::{
     CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedNodePathSegment, CheckedTerm,
-    ExactTypeProjectionBoundedError, ExactTypeProjectionError, NativeJoinBudget, ScalarTypeForm,
-    SelectedExactDeclarationRow, SelectedExactFieldRow, SelectedExactIdentities,
-    SelectedModelEnumBoundedError, SelectedModelEnumDeclarationRow, SelectedModelEnumError,
-    SelectedModelEnumMemberRow, SelectedModelEnumShapeRow, SelectedSourceUnitRow,
-    SelectedTupleDeclarationRow, SelectedTypeDeclarations, SelectedTypeDeclarationsBoundedError,
-    SelectedTypeDeclarationsError,
+    ExactTypeProjectionBoundedError, ScalarTypeForm, SelectedExactDeclarationRow,
+    SelectedExactFieldRow, SelectedExactIdentities, SelectedModelEnumBoundedError,
+    SelectedModelEnumDeclarationRow, SelectedModelEnumMemberRow, SelectedModelEnumShapeRow,
+    SelectedSourceUnitRow, SelectedTupleDeclarationRow, SelectedTypeDeclarations,
+    SelectedTypeDeclarationsBoundedError,
 };
-use crate::checked_package::v2::{NativeJoinLocus, NativeJoinLocusSource};
 use filament_exact::Stop;
 
 pub(super) struct ReachedProducerRows<'a> {
@@ -44,41 +40,6 @@ pub(super) struct ReachedModelRead {
     pub(super) reached: storage::LeasedVec<CheckedNodeId>,
 }
 
-#[derive(Debug)]
-pub(super) enum ReachedModelError {
-    Walk(RuntimeWalkError),
-    Exact { error: ExactTypeProjectionError },
-    Types(SelectedTypeDeclarationsError),
-    Enum { error: SelectedModelEnumError },
-    Native(NativeReadDenied),
-    Stopped(Stop),
-    UnresolvedDependency { at: super::super::DiagnosticNode },
-}
-impl From<Stop> for ReachedModelError {
-    fn from(stop: Stop) -> Self {
-        Self::Stopped(stop)
-    }
-}
-
-impl From<NativeReadDenied> for ReachedModelError {
-    fn from(error: NativeReadDenied) -> Self {
-        Self::Native(error)
-    }
-}
-
-impl From<super::super::model_members::RuntimeTypeBudgetDenied> for ReachedModelError {
-    fn from(error: super::super::model_members::RuntimeTypeBudgetDenied) -> Self {
-        use super::super::model_members::RuntimeTypeBudgetDenied;
-        match error {
-            RuntimeTypeBudgetDenied::Visits => Self::Native(NativeReadDenied),
-            RuntimeTypeBudgetDenied::Stopped(stop) => Self::Stopped(stop),
-        }
-    }
-}
-fn charge(budget: &mut NativeJoinBudget, at: &CheckedNodeId) -> Result<(), ReachedModelError> {
-    read_node_work(budget, at)?;
-    Ok(())
-}
 fn charge_bounded(
     at: &CheckedNodeId,
     bounds: &filament_exact::Bounds,
@@ -127,8 +88,6 @@ fn unresolved_bounded(
                 code: SelectedMonitorTypeClosureErrorCode::UnresolvedDependency,
                 at: Some(at),
                 occurrence: None,
-                denied_locus: None,
-                stop: None,
             })
         }
         Err(stop) => SelectedMonitorTypeClosureBoundedError::Stopped(stop),
@@ -147,8 +106,6 @@ fn exact_bounded_error(
                 code: SelectedMonitorTypeClosureErrorCode::Exact(error.code),
                 at: error.at.or(error.requested),
                 occurrence: None,
-                denied_locus: None,
-                stop: None,
             })
         }
     }
@@ -166,8 +123,6 @@ fn enum_bounded_error(
                 code: SelectedMonitorTypeClosureErrorCode::ModelEnum(error.code),
                 at: error.node,
                 occurrence: None,
-                denied_locus: None,
-                stop: None,
             })
         }
     }
@@ -185,8 +140,6 @@ fn types_bounded_error(
                 code: SelectedMonitorTypeClosureErrorCode::TypeDeclaration(error.code),
                 at: error.at,
                 occurrence: None,
-                denied_locus: None,
-                stop: None,
             })
         }
     }
@@ -232,363 +185,8 @@ fn model_identity_reached(
     }
     Ok(false)
 }
-fn unresolved(budget: &mut NativeJoinBudget, at: &CheckedNodeId) -> ReachedModelError {
-    let at = match super::super::DiagnosticNode::copy(at, budget.bounds(), budget.storage()) {
-        Ok(at) => at,
-        Err(stop) => return stop.into(),
-    };
-    ReachedModelError::UnresolvedDependency { at }
-}
-fn enum_error(error: RuntimeEnumError) -> ReachedModelError {
-    match error {
-        RuntimeEnumError::Semantic(error) => ReachedModelError::Enum { error },
-        RuntimeEnumError::Native(error) => error.into(),
-        RuntimeEnumError::Stopped(stop) => stop.into(),
-    }
-}
 
-fn text_work(budget: &mut NativeJoinBudget, value: &str) -> Result<(), ReachedModelError> {
-    storage::check_text_bytes(budget.bounds(), value.len())?;
-    Ok(())
-}
-fn preflight_declarations(
-    row: &SelectedExactDeclarationRow,
-    budget: &mut NativeJoinBudget,
-) -> Result<(), ReachedModelError> {
-    read_node_work(budget, &row.structural_node)?;
-    text_work(budget, &row.selected_document)?;
-    text_work(budget, &row.original_identity)?;
-    match &row.exact_identity {
-        crate::checked_package::v2::SelectedExactIdentity::Object(id) => {
-            for original in id.owner_chain() {
-                text_work(budget, original.package())?;
-                text_work(budget, original.node())?;
-            }
-        }
-        crate::checked_package::v2::SelectedExactIdentity::DeclaredUnit(id) => {
-            storage::preflight_unit(id, budget, &row.structural_node)
-                .map_err(|error| ReachedModelError::Exact { error })?;
-        }
-        _ => {}
-    }
-    Ok(())
-}
-fn preflight_fields(
-    row: &SelectedExactFieldRow,
-    budget: &mut NativeJoinBudget,
-) -> Result<(), ReachedModelError> {
-    read_node_work(budget, &row.record_node)?;
-    text_work(budget, &row.selected_document)?;
-    text_work(budget, &row.record_original_identity)?;
-    text_work(budget, &row.field_original_identity)?;
-    text_work(budget, row.member_id.member())?;
-    Ok(())
-}
-fn preflight_tuples(
-    row: &SelectedTupleDeclarationRow,
-    budget: &mut NativeJoinBudget,
-) -> Result<(), ReachedModelError> {
-    read_node_work(budget, &row.structural_node)?;
-    text_work(budget, &row.selected_document)?;
-    text_work(budget, &row.original_identity)?;
-    Ok(())
-}
-fn preflight_source_units(
-    row: &SelectedSourceUnitRow,
-    budget: &mut NativeJoinBudget,
-) -> Result<(), ReachedModelError> {
-    read_node_work(budget, &row.structural_node)?;
-    text_work(budget, &row.source_authority)?;
-    text_work(budget, &row.source_identity)?;
-    for segment in &row.qualified_declaration {
-        text_work(budget, segment)?;
-    }
-    Ok(())
-}
-fn preflight_enum_declarations(
-    row: &SelectedModelEnumDeclarationRow,
-    budget: &mut NativeJoinBudget,
-) -> Result<(), ReachedModelError> {
-    read_node_work(budget, &row.structural_node)?;
-    text_work(budget, &row.selected_document)?;
-    text_work(budget, &row.original_identity)?;
-    Ok(())
-}
-fn preflight_enum_members(
-    row: &SelectedModelEnumMemberRow,
-    budget: &mut NativeJoinBudget,
-) -> Result<(), ReachedModelError> {
-    read_node_work(budget, &row.structural_node)?;
-    text_work(budget, &row.selected_document)?;
-    text_work(budget, &row.enum_original_identity)?;
-    text_work(budget, &row.member_original_identity)?;
-    text_work(budget, &row.case)?;
-    read_node_work(budget, &row.declaration_node)?;
-    Ok(())
-}
-fn preflight_enum_shapes(
-    row: &SelectedModelEnumShapeRow,
-    budget: &mut NativeJoinBudget,
-) -> Result<(), ReachedModelError> {
-    read_node_work(budget, &row.structural_node)?;
-    text_work(budget, &row.selected_document)?;
-    text_work(budget, &row.original_identity)?;
-    for variant in row.shape.variants() {
-        text_work(budget, variant.case())?;
-    }
-    for case in &row.cases {
-        read_node_work(budget, &case.structural_node)?;
-        text_work(budget, &case.case)?;
-        text_work(budget, &case.member_original_identity)?;
-        text_work(budget, case.variant.case())?;
-    }
-    Ok(())
-}
 impl CheckedMonitorPlanRef<'_> {
-    fn follow_member_type(
-        &self,
-        mut member: &MemberType,
-        pending: &mut storage::LeasedVec<(storage::Leased<CheckedNodeId>, NativeJoinLocusSource)>,
-        budget: &mut NativeJoinBudget,
-        at: &CheckedNodeId,
-    ) -> Result<(), ReachedModelError> {
-        loop {
-            charge(budget, at)?;
-            match member {
-                MemberType::Reference(id)
-                | MemberType::Record(id)
-                | MemberType::Tuple(id)
-                | MemberType::Variant(id)
-                | MemberType::Quantity(id)
-                | MemberType::CarriedRational(_, id) => {
-                    pending.push((
-                        storage::Leased::new(storage::copy_node(id, budget.storage())?),
-                        budget
-                            .active_locus()
-                            .expect("reached parent context")
-                            .source,
-                    ))?;
-                    break;
-                }
-                MemberType::Option(inner) => member = inner,
-                MemberType::Collection { element, .. } => member = element,
-                _ => break,
-            }
-        }
-        Ok(())
-    }
-
-    fn follow_fields<'a>(
-        &self,
-        mut fields: impl Iterator<
-            Item = crate::checked_package::v2::model_fields::SelectedRecordField<'a>,
-        >,
-        pending: &mut storage::LeasedVec<(storage::Leased<CheckedNodeId>, NativeJoinLocusSource)>,
-        budget: &mut NativeJoinBudget,
-        at: &CheckedNodeId,
-    ) -> Result<(), ReachedModelError> {
-        loop {
-            budget.set_locus_form("reached_field");
-            charge(budget, at)?;
-            let Some(field) = fields.next() else {
-                break;
-            };
-            if let Some(member) = field.member_type {
-                self.follow_member_type(member, pending, budget, at)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn followed_model_nodes(
-        &self,
-        reached: &mut storage::LeasedVec<CheckedNodeId>,
-        budget: &mut NativeJoinBudget,
-    ) -> Result<(), ReachedModelError> {
-        let mut pending = storage::LeasedVec::with_capacity(budget.storage(), 0)?;
-        for (index, id) in reached.iter().enumerate() {
-            let source = NativeJoinLocusSource::ReachedRow(index);
-            budget.set_active_locus(Some(NativeJoinLocus {
-                source,
-                form: "reached_pending",
-            }));
-
-            pending.push((
-                storage::Leased::new(storage::copy_node(id, budget.storage())?),
-                source,
-            ))?;
-        }
-        let mut visited = storage::LeasedVec::<&CheckedNodeId>::with_capacity(budget.storage(), 0)?;
-        while let Some((id, source)) = pending.pop() {
-            budget.set_active_locus(Some(NativeJoinLocus {
-                source,
-                form: "reached_model_node",
-            }));
-            charge(budget, &id)?;
-            let (graph_position, canonical) = self
-                .package
-                .node_with_position(&id)
-                .ok_or_else(|| unresolved(budget, &id))?;
-            budget.set_locus_source(NativeJoinLocusSource::GraphNode(graph_position));
-
-            if !visited.insert_unique(&canonical.node_id)? {
-                continue;
-            }
-            budget.set_locus_source(NativeJoinLocusSource::GraphNode(graph_position));
-            charge(budget, &id)?;
-            self.package
-                .node(&id)
-                .ok_or_else(|| unresolved(budget, &id))?;
-
-            if reached.binary_search(&id).is_err() {
-                let (node, lease) = storage::copy_node(&id, budget.storage())?;
-                reached.insert_unique(node)?;
-                reached.retain_payload(lease);
-            }
-            if let Some(CheckedTerm::NominalBody(body)) = self.package.term(&id) {
-                if let Some((dimension, target, _, _)) = body.unit_details() {
-                    budget.set_locus_source(NativeJoinLocusSource::GraphNode(graph_position));
-                    charge(budget, &id)?;
-
-                    pending.push((
-                        storage::Leased::new(storage::copy_node(dimension, budget.storage())?),
-                        budget
-                            .active_locus()
-                            .expect("reached parent context")
-                            .source,
-                    ))?;
-                    if let Some(target) = target {
-                        budget.set_locus_source(NativeJoinLocusSource::GraphNode(graph_position));
-                        charge(budget, &id)?;
-
-                        pending.push((
-                            storage::Leased::new(storage::copy_node(target, budget.storage())?),
-                            budget
-                                .active_locus()
-                                .expect("reached parent context")
-                                .source,
-                        ))?;
-                    }
-                }
-                if let Some(terms) = body.dimension_details() {
-                    for term in terms {
-                        budget.set_locus_source(NativeJoinLocusSource::GraphNode(graph_position));
-                        charge(budget, &id)?;
-
-                        pending.push((
-                            storage::Leased::new(storage::copy_node(
-                                &term.dimension_node_id,
-                                budget.storage(),
-                            )?),
-                            budget
-                                .active_locus()
-                                .expect("reached parent context")
-                                .source,
-                        ))?;
-                    }
-                }
-            }
-            let Some(declaration) = self.package.models.selected_declaration_entry(&id) else {
-                continue;
-            };
-            let model = self
-                .package
-                .models
-                .selected_models()
-                .get(declaration.selection)
-                .ok_or_else(|| unresolved(budget, &id))?;
-            if declaration.form == DeclarationForm::TupleValueType {
-                let positions = model
-                    .tuple_types
-                    .get(&declaration.node)
-                    .ok_or_else(|| unresolved(budget, &id))?;
-                for position in positions {
-                    budget.set_locus_source(NativeJoinLocusSource::GraphNode(graph_position));
-                    charge(budget, &id)?;
-                    let member = model
-                        .element_type_runtime(position, budget)?
-                        .ok_or_else(|| unresolved(budget, &id))?;
-                    self.follow_member_type(&member, &mut pending, budget, &id)?;
-                }
-            }
-            if declaration.form == DeclarationForm::VariantType {
-                let cases = model
-                    .variant_types
-                    .get(&declaration.node)
-                    .ok_or_else(|| unresolved(budget, &id))?;
-                for case in cases.values() {
-                    budget.set_locus_source(NativeJoinLocusSource::GraphNode(graph_position));
-                    charge(budget, &id)?;
-                    if let Some(payload) = &case.payload {
-                        let member = model
-                            .element_type_runtime(payload, budget)?
-                            .ok_or_else(|| unresolved(budget, &id))?;
-                        self.follow_member_type(&member, &mut pending, budget, &id)?;
-                    }
-                }
-            }
-            let bearing = match declaration.form {
-                DeclarationForm::RecordValueType => model.record_types.get(&declaration.node),
-                DeclarationForm::ObjectType => model.object_types.get(&declaration.node),
-                _ => None,
-            };
-            if let Some(bearing) = bearing {
-                for original in &bearing.supertypes {
-                    budget.set_locus_source(NativeJoinLocusSource::GraphNode(graph_position));
-                    charge(budget, &id)?;
-                    text_work(budget, original)?;
-
-                    let target = self
-                        .package
-                        .models
-                        .selected_declaration_by_original(declaration.selection, original)
-                        .ok_or_else(|| unresolved(budget, &id))?;
-
-                    pending.push((
-                        storage::Leased::new(storage::copy_node(target, budget.storage())?),
-                        budget
-                            .active_locus()
-                            .expect("reached parent context")
-                            .source,
-                    ))?;
-                }
-                budget.set_locus_source(NativeJoinLocusSource::GraphNode(graph_position));
-                if declaration.form == DeclarationForm::RecordValueType {
-                    let (_, fields) = self
-                        .package
-                        .models
-                        .selected_record_fields(&id)
-                        .ok_or_else(|| unresolved(budget, &id))?;
-                    self.follow_fields(fields, &mut pending, budget, &id)?;
-                } else {
-                    let (_, fields) = self
-                        .package
-                        .models
-                        .selected_object_fields(&id)
-                        .ok_or_else(|| unresolved(budget, &id))?;
-                    self.follow_fields(fields, &mut pending, budget, &id)?;
-                }
-                if declaration.form == DeclarationForm::ObjectType {
-                    for operation in &bearing.operations {
-                        budget.set_locus_source(NativeJoinLocusSource::GraphNode(graph_position));
-                        charge(budget, &id)?;
-                        for parameter in &operation.parameters {
-                            if let Some(member) = model.slot_type_runtime(parameter, budget)? {
-                                self.follow_member_type(&member, &mut pending, budget, &id)?;
-                            }
-                        }
-                        if let Some(result) = &operation.result {
-                            if let Some(member) = model.slot_type_runtime(result, budget)? {
-                                self.follow_member_type(&member, &mut pending, budget, &id)?;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
     fn follow_member_type_bounded(
         &self,
         mut member: &MemberType,
@@ -846,270 +444,6 @@ impl CheckedMonitorPlanRef<'_> {
     }
 
     /// The result is a prerequisite fact read, not a complete monitor type closure.
-    pub(super) fn read_reached_model_facts(
-        &self,
-        rows: ReachedProducerRows<'_>,
-        budget: &mut NativeJoinBudget,
-    ) -> Result<ReachedModelRead, ReachedModelError> {
-        budget.begin();
-        let previous_locus = budget.active_locus();
-        budget.set_active_locus(Some(NativeJoinLocus {
-            source: NativeJoinLocusSource::MonitorSeed(0),
-            form: "reached_model",
-        }));
-        let result = (|| {
-            let graph = self
-                .selected_graph_walk(budget)
-                .map_err(ReachedModelError::Walk)?;
-            let mut reached = graph.nodes;
-            for (index, id) in reached.iter().enumerate() {
-                budget.set_active_locus(Some(NativeJoinLocus {
-                    source: NativeJoinLocusSource::ReachedRow(index),
-                    form: "reached_graph_set",
-                }));
-                charge(budget, id)?;
-            }
-            reached.sort_by(Ord::cmp);
-            self.followed_model_nodes(&mut reached, budget)?;
-
-            let mut model_declarations = storage::LeasedVec::with_capacity(budget.storage(), 0)?;
-            let mut model_records = storage::LeasedVec::with_capacity(budget.storage(), 0)?;
-            let mut model_enums = storage::LeasedVec::with_capacity(budget.storage(), 0)?;
-            let mut source_unit_declarations =
-                storage::LeasedVec::with_capacity(budget.storage(), 0)?;
-            for (reached_index, id) in reached.iter().enumerate() {
-                budget.set_active_locus(Some(NativeJoinLocus {
-                    source: NativeJoinLocusSource::ReachedRow(reached_index),
-                    form: "reached_selection",
-                }));
-                charge(budget, id)?;
-                if let Some((position, _)) = self.package.node_with_position(id) {
-                    budget.set_locus_source(NativeJoinLocusSource::GraphNode(position));
-                }
-                if let Some((document, original, form)) =
-                    self.package.models.selected_declaration(id)
-                {
-                    let identity = (document, original);
-
-                    model_declarations.insert_unique(identity)?;
-                    if form == DeclarationForm::RecordValueType {
-                        model_records.insert_unique(identity)?;
-                    }
-                    if form == DeclarationForm::VariantType {
-                        model_enums.insert_unique(identity)?;
-                    }
-                }
-                let Some(node) = self.package.node(id) else {
-                    continue;
-                };
-                if self.package.node_kind(id)
-                    == Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Unit))
-                {
-                    match node.owner.as_ref() {
-                        Some(CheckedNodeOwner::Model { identity, node }) => {
-                            model_declarations.insert_unique((identity.as_ref(), node.as_ref()))?;
-                        }
-                        Some(CheckedNodeOwner::Source {
-                            authority,
-                            identity,
-                        }) => {
-                            if let Some(declaration) = &node.declaration {
-                                source_unit_declarations.insert_unique((
-                                    authority.as_ref(),
-                                    identity.as_ref(),
-                                    declaration.qualified_name.as_slice(),
-                                ))?;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-
-            let mut declarations = storage::LeasedVec::with_capacity(budget.storage(), 0)?;
-            let mut fields = storage::LeasedVec::with_capacity(budget.storage(), 0)?;
-            let mut tuples = storage::LeasedVec::with_capacity(budget.storage(), 0)?;
-            let mut source_units = storage::LeasedVec::with_capacity(budget.storage(), 0)?;
-            let mut enum_declarations = storage::LeasedVec::with_capacity(budget.storage(), 0)?;
-            let mut enum_members = storage::LeasedVec::with_capacity(budget.storage(), 0)?;
-            let mut enum_shapes = storage::LeasedVec::with_capacity(budget.storage(), 0)?;
-            for (index, row) in rows.declarations.iter().enumerate() {
-                budget.set_active_locus(Some(NativeJoinLocus {
-                    source: NativeJoinLocusSource::ReachedRow(index),
-                    form: "reached_declarations",
-                }));
-                charge(budget, &row.structural_node)?;
-                preflight_declarations(row, budget)?;
-                if reached.contains(&row.structural_node)
-                    || model_declarations.contains(&(
-                        row.selected_document.as_ref(),
-                        row.original_identity.as_ref(),
-                    ))
-                {
-                    let (row, lease) = storage::copy_declaration_row(row, budget.storage())?;
-                    declarations.push((row, Some(lease)))?;
-                }
-            }
-            for (index, row) in rows.fields.iter().enumerate() {
-                budget.set_active_locus(Some(NativeJoinLocus {
-                    source: NativeJoinLocusSource::ReachedRow(index),
-                    form: "reached_fields",
-                }));
-                charge(budget, &row.record_node)?;
-                preflight_fields(row, budget)?;
-                if reached.contains(&row.record_node)
-                    || model_records.contains(&(
-                        row.selected_document.as_ref(),
-                        row.record_original_identity.as_ref(),
-                    ))
-                {
-                    let (row, lease) = storage::copy_field_row(row, budget.storage())?;
-                    fields.push((row, Some(lease)))?;
-                }
-            }
-            for (index, row) in rows.tuples.iter().enumerate() {
-                budget.set_active_locus(Some(NativeJoinLocus {
-                    source: NativeJoinLocusSource::ReachedRow(index),
-                    form: "reached_tuples",
-                }));
-                charge(budget, &row.structural_node)?;
-                preflight_tuples(row, budget)?;
-                if reached.contains(&row.structural_node) {
-                    let (row, lease) = storage::RowCopy::new(budget.storage())?.tuple(row)?;
-                    tuples.push(row)?;
-                    tuples.retain_payload(lease);
-                }
-            }
-            for (index, row) in rows.source_units.iter().enumerate() {
-                budget.set_active_locus(Some(NativeJoinLocus {
-                    source: NativeJoinLocusSource::ReachedRow(index),
-                    form: "reached_source_units",
-                }));
-                charge(budget, &row.structural_node)?;
-                preflight_source_units(row, budget)?;
-                if reached.contains(&row.structural_node)
-                    || source_unit_declarations.contains(&(
-                        row.source_authority.as_ref(),
-                        row.source_identity.as_ref(),
-                        row.qualified_declaration.as_slice(),
-                    ))
-                {
-                    let (row, lease) = storage::RowCopy::new(budget.storage())?.unit(row)?;
-                    source_units.push(row)?;
-                    source_units.retain_payload(lease);
-                }
-            }
-            for (index, row) in rows.enum_declarations.iter().enumerate() {
-                budget.set_active_locus(Some(NativeJoinLocus {
-                    source: NativeJoinLocusSource::ReachedRow(index),
-                    form: "reached_enum_declarations",
-                }));
-                charge(budget, &row.structural_node)?;
-                preflight_enum_declarations(row, budget)?;
-                if reached.contains(&row.structural_node)
-                    || model_enums.contains(&(
-                        row.selected_document.as_ref(),
-                        row.original_identity.as_ref(),
-                    ))
-                {
-                    let (row, lease) =
-                        storage::RowCopy::new(budget.storage())?.enum_declaration(row)?;
-                    enum_declarations.push(row)?;
-                    enum_declarations.retain_payload(lease);
-                }
-            }
-            for (index, row) in rows.enum_members.iter().enumerate() {
-                budget.set_active_locus(Some(NativeJoinLocus {
-                    source: NativeJoinLocusSource::ReachedRow(index),
-                    form: "reached_enum_members",
-                }));
-                charge(budget, &row.declaration_node)?;
-                preflight_enum_members(row, budget)?;
-                if reached.contains(&row.declaration_node)
-                    || model_enums.contains(&(
-                        row.selected_document.as_ref(),
-                        row.enum_original_identity.as_ref(),
-                    ))
-                {
-                    let (row, lease) = storage::RowCopy::new(budget.storage())?.enum_member(row)?;
-                    enum_members.push(row)?;
-                    enum_members.retain_payload(lease);
-                }
-            }
-            for (index, row) in rows.enum_shapes.iter().enumerate() {
-                budget.set_active_locus(Some(NativeJoinLocus {
-                    source: NativeJoinLocusSource::ReachedRow(index),
-                    form: "reached_enum_shapes",
-                }));
-                charge(budget, &row.structural_node)?;
-                preflight_enum_shapes(row, budget)?;
-                if reached.contains(&row.structural_node)
-                    || model_enums.contains(&(
-                        row.selected_document.as_ref(),
-                        row.original_identity.as_ref(),
-                    ))
-                {
-                    let (row, lease) = storage::RowCopy::new(budget.storage())?.model_enum(row)?;
-                    enum_shapes.push(row)?;
-                    enum_shapes.retain_payload(lease);
-                }
-            }
-            let identities = {
-                let (declarations, _declaration_storage) = declarations.into_parts();
-                let (fields, _field_storage) = fields.into_parts();
-                SelectedExactIdentities::admit_stage_rows(
-                    self.package,
-                    declarations,
-                    fields,
-                    budget,
-                )
-                .map_err(|error| ReachedModelError::Exact { error })?
-            };
-            let selected_enums =
-                crate::checked_package::v2::model_enum_witness::join_shapes_runtime(
-                    self.package,
-                    crate::SelectedModelEnumRows {
-                        declarations: &enum_declarations,
-                        members: &enum_members,
-                        shapes: &enum_shapes,
-                    },
-                    &reached,
-                    budget,
-                )
-                .map_err(enum_error)?;
-            let identities = identities
-                .with_model_enum_shapes(&selected_enums, budget)
-                .map_err(|error| ReachedModelError::Exact { error })?;
-            let identities = identities
-                .with_model_union_rows_over(
-                    self.package,
-                    rows.tuples,
-                    rows.model_unions,
-                    &reached,
-                    budget,
-                )
-                .map_err(|error| ReachedModelError::Exact { error })?;
-            let types = self
-                .package
-                .project_type_declarations_for_nodes(
-                    &identities,
-                    &tuples,
-                    &source_units,
-                    budget,
-                    Some(&reached),
-                )
-                .map_err(ReachedModelError::Types)?;
-            Ok(ReachedModelRead {
-                types,
-                enums: selected_enums,
-                identities,
-                reached,
-            })
-        })();
-        budget.set_active_locus(previous_locus);
-        result
-    }
-
     pub(super) fn read_reached_model_facts_bounded(
         &self,
         rows: ReachedProducerRows<'_>,
@@ -1138,8 +472,6 @@ impl CheckedMonitorPlanRef<'_> {
                             },
                             at: Some(error.at),
                             occurrence: None,
-                            denied_locus: None,
-                            stop: None,
                         },
                     )
                 }
@@ -2119,15 +1451,19 @@ mod tests {
             assert_eq!(closure.tick_unit_dimension(), &dimension, "model={model}");
             let types = closure.model_types();
             if model {
-                assert!(types
-                    .model_units()
-                    .iter()
-                    .any(|unit| unit.structural_node == tick));
+                assert!(
+                    types
+                        .model_units()
+                        .iter()
+                        .any(|unit| unit.structural_node == tick)
+                );
             } else {
-                assert!(types
-                    .units()
-                    .iter()
-                    .any(|unit| unit.structural_node == tick));
+                assert!(
+                    types
+                        .units()
+                        .iter()
+                        .any(|unit| unit.structural_node == tick)
+                );
             }
             assert!(
                 types
@@ -2168,21 +1504,6 @@ mod tests {
         }
     }
 
-    /// The closure code is a visit-limit refusal of the closure or of the
-    /// stage that ran out of visits.
-    fn is_visit_limit(code: SelectedMonitorTypeClosureErrorCode) -> bool {
-        use SelectedMonitorTypeClosureErrorCode as Code;
-        matches!(
-            code,
-            Code::WorkLimit
-                | Code::Exact(ExactTypeProjectionErrorCode::ExhaustedWork)
-                | Code::TypeDeclaration(ExactTypeProjectionErrorCode::ExhaustedWork)
-                | Code::ModelEnum(SelectedModelEnumErrorCode::WorkLimit)
-                | Code::Clock(crate::CheckedMonitorClockReadErrorCode::WorkLimit)
-                | Code::Equality(crate::AdmittedEqualityReadErrorCode::WorkLimit)
-        )
-    }
-
     /// The least storage bound at which `completes` holds, by bisection. A
     /// read's live peak is fixed by its inputs, so every larger bound also
     /// completes and every smaller one stops.
@@ -2198,17 +1519,6 @@ mod tests {
             }
         }
         low
-    }
-
-    /// The closure error is the storage owner's workspace-limit stop.
-    fn is_workspace_limit(error: &SelectedMonitorTypeClosureError) -> bool {
-        error.code == SelectedMonitorTypeClosureErrorCode::Stopped
-            && matches!(
-                error.stop,
-                Some(Stop::Physical(
-                    filament_exact::PhysicalStop::WorkspaceLimit { .. }
-                ))
-            )
     }
 
     fn dense_closure() -> (serde_json::Value, CheckedPackageV2) {
@@ -2397,62 +1707,6 @@ mod tests {
         );
     }
 
-    /// Every visit step of `read`, found by walking the visit limit: the step
-    /// refused at limit `a` started after `visits()` visits and needed
-    /// `denied.visits`; limit `visits() + needed - 1` is the exact one-below
-    /// and must refuse that same step at that same locus. Limit
-    /// `visits() + needed` admits it, so the walk moves to the next step.
-    fn each_visit_refuses_exactly_one_below<T: std::fmt::Debug>(
-        read: impl Fn(&mut NativeJoinBudget) -> Result<T, SelectedMonitorTypeClosureError>,
-    ) -> Vec<(crate::NativeJoinLocus, u128)> {
-        let mut steps = Vec::new();
-        let mut limit = 0_u64;
-        loop {
-            let mut budget = NativeJoinBudget::new(limit, u64::MAX);
-            let Err(error) = read(&mut budget) else {
-                return steps;
-            };
-            assert!(is_visit_limit(error.code), "limit {limit}: {error:?}");
-            let denied = budget.visit_denial().expect("a refusal names its visit");
-            let before = budget.visits();
-            assert!(before <= budget.visit_limit());
-            let locus = error.denied_locus.expect("a refusal names its locus");
-            let needed = u64::try_from(denied.visits).expect("a small step");
-            assert!(
-                before <= limit && limit < before + needed,
-                "limit {limit}: {before} + {needed}"
-            );
-            let below = before + needed - 1;
-            let mut budget = NativeJoinBudget::new(below, u64::MAX);
-            let again = read(&mut budget).expect_err("one below refuses");
-            let repeated = budget.visit_denial().expect("the same visit");
-            assert_eq!(
-                (repeated.visits, budget.visits()),
-                (denied.visits, before),
-                "one below {before} + {needed}"
-            );
-            assert_eq!(
-                again.denied_locus,
-                Some(locus),
-                "one below {before} + {needed}"
-            );
-            steps.push((locus, denied.visits));
-            limit = before + needed;
-        }
-    }
-
-    /// A storage bound of zero stops `read` with the workspace limit and
-    /// leaves nothing live once the refusal drops.
-    fn zero_storage_stops<T: std::fmt::Debug>(
-        read: impl Fn(&mut NativeJoinBudget) -> Result<T, SelectedMonitorTypeClosureError>,
-    ) {
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0);
-        let error = read(&mut budget).expect_err("no storage");
-        assert!(is_workspace_limit(&error), "{error:?}");
-        drop(error);
-        assert_eq!(budget.storage().live(), 0);
-    }
-
     #[trace("TC-471", "FR-361-AC-4")]
     #[test]
     fn layout_context_succeeds_at_the_exact_allowance_and_refuses_one_below() {
@@ -2561,10 +1815,8 @@ mod tests {
         assert!(matches!(
             error,
             crate::SelectedMonitorTypeClosureBoundedError::Stopped(Stop::Physical(
-                PhysicalStop::WorkspaceLimit {
-                bound: 0,
-                ..
-            })
+                PhysicalStop::WorkspaceLimit { bound: 0, .. }
+            ))
         ));
         assert_eq!(denied_owner.live(), 0);
     }
@@ -2595,10 +1847,7 @@ mod tests {
             "Example.Timed".len() as u64,
         );
         let measured = super::super::layout_context::declared_name_bounded(
-            &package,
-            timed_root,
-            &bounds,
-            &owner,
+            &package, timed_root, &bounds, &owner,
         )
         .unwrap();
         assert_eq!(owner.live(), "Example.Timed".len() as u64);
@@ -2609,19 +1858,14 @@ mod tests {
             "Example.Timed".len() as u64 - 1,
         );
         let error = super::super::layout_context::declared_name_bounded(
-            &package,
-            timed_root,
-            &bounds,
-            &short,
+            &package, timed_root, &bounds, &short,
         )
         .unwrap_err();
         assert!(matches!(
             error,
-            crate::SelectedMonitorTypeClosureBoundedError::Stopped(
-                filament_exact::Stop::Physical(
-                    filament_exact::PhysicalStop::WorkspaceLimit { .. }
-                )
-            )
+            crate::SelectedMonitorTypeClosureBoundedError::Stopped(filament_exact::Stop::Physical(
+                filament_exact::PhysicalStop::WorkspaceLimit { .. }
+            ))
         ));
         assert_eq!(short.live(), 0);
     }
@@ -2713,10 +1957,6 @@ mod tests {
                 "{name}: {error:?}"
             );
             assert_eq!(error.at.as_deref(), Some(*node), "{name}");
-            assert_eq!(
-                error.denied_locus, None,
-                "{name}: a semantic refusal, not an allowance stop"
-            );
         }
     }
 
@@ -3097,8 +2337,10 @@ mod tests {
                     Some(CheckedNodeKind::CompositeType(super::super::CompositeTypeForm::Map)),
                     None,
                 ) => {
-                    let [CheckedTerm::Binding { value: key, .. }, CheckedTerm::Binding { value, .. }] =
-                        members.as_slice()
+                    let [
+                        CheckedTerm::Binding { value: key, .. },
+                        CheckedTerm::Binding { value, .. },
+                    ] = members.as_slice()
                     else {
                         panic!("map operands");
                     };
@@ -3743,8 +2985,8 @@ mod tests {
         let package = admitted_monitor();
         assert_eq!(package.monitor_plans().len(), 1);
         let (declarations, fields, source_units) = producer_rows(&package);
-        let result = read(&package, &declarations, &fields, &source_units)
-            .expect("reached model read");
+        let result =
+            read(&package, &declarations, &fields, &source_units).expect("reached model read");
         assert_eq!(result.types.records().len(), 1);
         assert_eq!(
             result.types.records()[0].original_identity(),
@@ -3865,8 +3107,8 @@ mod tests {
         let baseline = admitted_monitor();
         let with_unrelated = admitted_monitor_with_selected_model(false, true);
         let (declarations, fields, units) = producer_rows(&baseline);
-        let expected = read(&baseline, &declarations, &fields, &units)
-            .expect("baseline reached facts");
+        let expected =
+            read(&baseline, &declarations, &fields, &units).expect("baseline reached facts");
         let actual = read(&with_unrelated, &declarations, &fields, &units)
             .expect("unrelated selected model does not change reached facts");
         assert_eq!(actual.types, expected.types);
@@ -3959,8 +3201,7 @@ mod tests {
         let mut stale_source_units = units.clone();
         stale_source_units[0].structural_node.package = "foreign".into();
         let stale_source_node = stale_source_units[0].structural_node.clone();
-        let source_error = read(&package, &declarations, &fields, &stale_source_units)
-        .unwrap_err();
+        let source_error = read(&package, &declarations, &fields, &stale_source_units).unwrap_err();
         assert!(
             matches!(source_error, SelectedMonitorTypeClosureBoundedError::Refused(ref error)
             if error.code == SelectedMonitorTypeClosureErrorCode::TypeDeclaration(Code::ForeignNode) && error.at.as_ref().is_some_and(|at| **at == stale_source_node)),
@@ -4120,20 +3361,16 @@ mod tests {
                 storage,
             )
         };
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let complete = read(&storage).expect("reached facts");
         let retained = storage.live();
         assert!(retained > 0, "the reached read holds live storage");
         drop(complete);
         assert_eq!(storage.live(), 0, "dropping the read releases its storage");
         for bound in [0, retained - 1] {
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                bound,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, bound);
             let error = read(&storage).expect_err("the storage bound stops");
             assert!(
                 matches!(error, SelectedMonitorTypeClosureBoundedError::Stopped(_)),
@@ -4225,7 +3462,10 @@ mod tests {
             retained - 1,
         );
         let stopped = read(&stopped_storage).expect_err("storage below the retained bytes");
-        assert!(matches!(stopped, SelectedMonitorTypeClosureBoundedError::Stopped(_)));
+        assert!(matches!(
+            stopped,
+            SelectedMonitorTypeClosureBoundedError::Stopped(_)
+        ));
         drop(stopped);
         assert_eq!(stopped_storage.live(), 0);
 
@@ -4256,19 +3496,20 @@ mod tests {
                 &storage,
             )
             .expect_err("declaration alone supplies no opaque enum shape");
+        let ExactTypeProjectionBoundedError::Refused(missing) = missing else {
+            panic!("missing enum shape is a validation refusal");
+        };
         assert_eq!(
             missing.code,
             ExactTypeProjectionErrorCode::UnavailableIdentityWitness
         );
         let independently_admitted = admitted_monitor_with_variant(true);
         let foreign = independently_admitted
-            .project_exact_type_bounded(
-                requested,
-                &complete.identities,
-                &bounds,
-                &storage,
-            )
+            .project_exact_type_bounded(requested, &complete.identities, &bounds, &storage)
             .expect_err("an installed shape remains bound to its admission");
+        let ExactTypeProjectionBoundedError::Refused(foreign) = foreign else {
+            panic!("foreign enum shape is a validation refusal");
+        };
         assert_eq!(foreign.code, ExactTypeProjectionErrorCode::ForeignNode);
     }
     #[trace("TC-470", "FR-357-AC-13", "FR-357-AC-14", "FR-360-AC-2")]
@@ -4294,10 +3535,12 @@ mod tests {
         fixture_support::rebuild_complete_source_map(&mut emitted);
         fixture_support::refresh_identity(&mut emitted);
         let extra = admit_wire(&emitted, &document);
-        assert!(extra
-            .models
-            .selected_declaration_entry(&selected_node(&extra, original))
-            .is_some());
+        assert!(
+            extra
+                .models
+                .selected_declaration_entry(&selected_node(&extra, original))
+                .is_some()
+        );
         let (declarations, fields, units) = producer_rows(&baseline);
         let read = |package: &CheckedPackageV2| {
             package
@@ -4320,8 +3563,8 @@ mod tests {
                 )
         };
         let expected = read(&baseline).expect("baseline reached facts");
-        let actual = read(&extra)
-            .expect("an emitted unreachable declaration does not alter reached facts");
+        let actual =
+            read(&extra).expect("an emitted unreachable declaration does not alter reached facts");
         assert_eq!(actual.types, expected.types);
     }
     mod reached_map_rows {
@@ -4525,7 +3768,6 @@ mod tests {
                     SelectedMonitorTypeClosureErrorCode::CollectionKey
                 );
                 assert_eq!(error.at.as_deref(), Some(&row));
-                assert_eq!(error.stop, None);
             }
             let mut rows = Rows::new(&package);
             rows.collections[0].key_node = None;
@@ -4536,10 +3778,12 @@ mod tests {
                     &crate::exact_fixture::storage(),
                 )
                 .expect("unreached malformed map does not refuse");
-            assert!(!closure
-                .identities()
-                .source_collection_rows()
-                .any(|row| row.structural_node == rows.collections[0].structural_node));
+            assert!(
+                !closure
+                    .identities()
+                    .source_collection_rows()
+                    .any(|row| row.structural_node == rows.collections[0].structural_node)
+            );
             let mut rows = Rows::new(&package);
             let key = rows.reached_map().key_node.clone();
             let unary = rows

@@ -141,8 +141,12 @@ impl<'b> ReadContext<'b> {
         })?;
         let row = table.rows.get(position).map_or(&[][..], Vec::as_slice);
         let node = TermNode::of(handle);
-        let (budget, site) = self.budget_and_site();
-        node.decode_in(handle.document(), budget, site, row)
+        let site = super::read_charge::Site::new(
+            PackageReadStage::Graph,
+            position,
+            self.site.map_or("graph_body", |site| site.form),
+        );
+        node.decode_in(handle.document(), self, site, row)
     }
 
     /// The node ID `term` spells, its operand slots read through `row`; the

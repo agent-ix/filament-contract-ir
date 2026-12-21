@@ -668,13 +668,17 @@ fn equality_source_unit_row_joins_before_missing_dimension_key() {
         },
     };
     let missing = package
-        .admitted_equality(
+        .admitted_equality_bounded(
             &app_row.application,
             &occurrence,
             std::slice::from_ref(&app_row),
             std::slice::from_ref(&fact_row),
             &[],
-            &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            ),
         )
         .expect_err("source UnitId is required");
     assert_eq!(
@@ -688,13 +692,17 @@ fn equality_source_unit_row_joins_before_missing_dimension_key() {
     );
 
     let missing = package
-        .admitted_equality(
+        .admitted_equality_bounded(
             &app_row.application,
             &occurrence,
             std::slice::from_ref(&app_row),
             std::slice::from_ref(&fact_row),
             std::slice::from_ref(&unit_row),
-            &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            ),
         )
         .expect_err("dimension key is unavailable");
     assert_eq!(

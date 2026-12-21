@@ -4,8 +4,6 @@
 //! bisection. Every strict-read allocation is charged to its caller. The
 //! separate document-deserializer helper serves explicit validation and V1.
 
-use super::document_de::DecodeContext;
-use super::native_join_budget::NativeJoinBudget;
 use super::operation_catalog::{CatalogReadError, OperationCatalogEntry};
 use super::{CheckedArtifactRef, LawRole, OperationModeKind};
 use filament_canonical::{Node, ReadError, Reservation, ReservationDenied};
@@ -14,7 +12,6 @@ use serde::de::{Deserializer, MapAccess, Visitor};
 use serde::Deserialize;
 use std::borrow::Borrow;
 use std::marker::PhantomData;
-use std::sync::Arc;
 
 /// A table of `(key, value)` rows sorted by key.
 type Table<K, V> = Vec<(K, V)>;
@@ -150,45 +147,16 @@ impl OperationCatalog {
 /// `law_roles` entry that is not exactly `{authority, identity}`, return an
 /// error naming the entry; nothing here panics on supplied bytes.
 pub(super) fn read_catalog(bytes: &str) -> Result<OperationCatalog, CatalogReadError> {
-    let document =
-        filament_canonical::read(bytes.as_bytes(), u64::MAX).map_err(|error| CatalogReadError {
-            path: ".".to_owned(),
-            message: error.to_string(),
-        })?;
-    let document = Arc::new(document);
-    let mut budget = NativeJoinBudget::unlimited();
-    let context = DecodeContext::new(&document, &mut budget);
-    let wire: OperationCatalogWire =
-        serde_path_to_error::deserialize(context.root()).map_err(|error| {
-            // A closed vocabulary's decode error does not echo the word (the
-            // package reader classifies by message), so the catalog read names
-            // the offending word from the bytes it was given.
-            let mut at = Some(document.root());
-            for segment in error.path() {
-                at = at.and_then(|current| match (segment, current.node()) {
-                    (serde_path_to_error::Segment::Seq { index }, Node::Array(mut items)) => {
-                        items.nth(*index)
-                    }
-                    (serde_path_to_error::Segment::Map { key }, Node::Object(mut members)) => {
-                        members
-                            .find(|(name, _)| *name == key.as_str())
-                            .map(|(_, member)| member)
-                    }
-                    _ => None,
-                });
-            }
-            let word = at
-                .and_then(|node| match node.node() {
-                    Node::String(text) => Some(format!(" (word `{text}`)")),
-                    _ => None,
-                })
-                .unwrap_or_default();
-            CatalogReadError {
-                path: error.path().to_string(),
-                message: format!("{}{word}", error.inner()),
-            }
-        })?;
-    Ok(index_catalog(wire))
+    let bounds = Bounds::unbounded();
+    let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    match read_catalog_bounded(bytes, &bounds, &storage) {
+        Ok(catalog) => Ok((*catalog).clone()),
+        Err(CatalogBoundedStop::Unavailable { error, .. }) => Err(error),
+        Err(CatalogBoundedStop::Stopped(stop)) => Err(CatalogReadError::new(
+            ".",
+            format!("catalog read stopped: {stop:?}"),
+        )),
+    }
 }
 
 fn index_catalog(wire: OperationCatalogWire) -> OperationCatalog {

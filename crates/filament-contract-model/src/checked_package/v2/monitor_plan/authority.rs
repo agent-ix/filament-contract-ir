@@ -10,7 +10,7 @@ use super::selected_type_closure::{
 };
 use super::{CheckedMonitorClock, CheckedMonitorClockRead, CheckedMonitorPlanRef};
 use crate::checked_package::v2::native_join_storage as storage;
-use crate::checked_package::v2::timed_model::{admitted_time_source, AdmittedTimeSource};
+use crate::checked_package::v2::timed_model::{AdmittedTimeSource, admitted_time_source};
 use crate::checked_package::v2::{
     AdmissionBinding, CheckedNodeId, CheckedNodePathSegment, CheckedOccurrence,
     CheckedOccurrenceRole, CheckedRational,
@@ -168,8 +168,6 @@ fn bounded_refusal(
             code: SelectedMonitorTypeClosureErrorCode::Authority(code),
             at: Some(at),
             occurrence: occurrence.cloned(),
-            denied_locus: None,
-            stop: None,
         },
     ))
 }

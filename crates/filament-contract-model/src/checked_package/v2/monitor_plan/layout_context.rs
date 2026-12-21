@@ -17,7 +17,7 @@ use super::{CheckedMonitorClock, CheckedMonitorClockRead, CheckedMonitorPlanRef}
 use crate::checked_package::shared::CheckedSelection;
 use crate::checked_package::v2::native_join_storage::LeasedVec;
 use crate::checked_package::v2::timed_model::{
-    admitted_time_source, anchor_operation_text, tick_source_references, AdmittedTimeSource,
+    AdmittedTimeSource, admitted_time_source, anchor_operation_text, tick_source_references,
 };
 use crate::checked_package::v2::{
     CheckedNodeId, CheckedNodeOwner, CheckedSelectionRole, SelectedExactIdentity,
@@ -314,8 +314,6 @@ fn write_bounded_direct<S: Sink + ?Sized, T: Encode + ?Sized>(
                 ),
                 at: None,
                 occurrence: None,
-                denied_locus: None,
-                stop: None,
             },
         )),
     }
@@ -450,8 +448,6 @@ fn layout_unavailable_bounded(
                 ),
                 at: Some(at),
                 occurrence: None,
-                denied_locus: None,
-                stop: None,
             })
         }
         Err(stop) => SelectedMonitorTypeClosureBoundedError::Stopped(stop),

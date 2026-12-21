@@ -7,27 +7,20 @@ use super::authority::{
     SelectedMonitorAuthorityErrorCode, SelectedMonitorAuthorityReceipt, SelectedMonitorAuthorityRow,
 };
 use super::layout_context::SelectedMonitorLayoutContext;
-use super::reached_model_read::{ReachedModelError, ReachedProducerRows};
-use super::selected_closure_walk::{RuntimeWalkError, SelectedGraphWalkErrorCode};
-use super::{
-    CheckedMonitorClockRead, CheckedMonitorClockReadError, CheckedMonitorClockReadErrorCode,
-    CheckedMonitorPlanRef,
-};
-use crate::checked_package::v2::equality_projection::{equality_operator, EqualityRows};
-use crate::checked_package::v2::native_join_budget::read_visit;
+use super::reached_model_read::ReachedProducerRows;
+use super::{CheckedMonitorClockRead, CheckedMonitorClockReadErrorCode, CheckedMonitorPlanRef};
+use crate::checked_package::v2::equality_projection::{EqualityRows, equality_operator};
 use crate::checked_package::v2::native_join_storage as storage;
 use crate::checked_package::v2::{
     AdmittedEqualityReadError, AdmittedEqualityReadErrorCode, ApplicationOperator,
     BoundedDomainForm, CheckedNodeId, CheckedNodeKind, CheckedOccurrence, CheckedOccurrenceRole,
-    CheckedTerm, EqualityFactWitness, ExactTypeProjection, ExactTypeProjectionError,
-    ExactTypeProjectionErrorCode, NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource,
-    ScalarTypeForm, SelectedEqualityApplicationRow, SelectedEqualityFactRow,
-    SelectedExactDeclarationRow, SelectedExactFieldRow, SelectedExactIdentities,
-    SelectedFactEquality, SelectedFactEqualityId, SelectedModelEnumDeclarationRow,
-    SelectedModelEnumErrorCode, SelectedModelEnumMemberRow, SelectedModelEnumShapeRow,
-    SelectedSourceCollectionRow, SelectedSourceEnumRow, SelectedSourceRecordRow,
-    SelectedSourceTupleRow, SelectedSourceUnionRow, SelectedSourceUnitRow,
-    SelectedTupleDeclarationRow, SelectedTypeDeclarations, SelectedTypeDeclarationsError,
+    CheckedTerm, ExactTypeProjection, ExactTypeProjectionErrorCode, ScalarTypeForm,
+    SelectedEqualityApplicationRow, SelectedEqualityFactRow, SelectedExactDeclarationRow,
+    SelectedExactFieldRow, SelectedExactIdentities, SelectedFactEquality, SelectedFactEqualityId,
+    SelectedModelEnumDeclarationRow, SelectedModelEnumErrorCode, SelectedModelEnumMemberRow,
+    SelectedModelEnumShapeRow, SelectedSourceCollectionRow, SelectedSourceEnumRow,
+    SelectedSourceRecordRow, SelectedSourceTupleRow, SelectedSourceUnionRow, SelectedSourceUnitRow,
+    SelectedTupleDeclarationRow, SelectedTypeDeclarations,
 };
 use filament_exact::{NodeKey, PathSegmentView};
 
@@ -176,15 +169,11 @@ pub enum SelectedMonitorTypeClosureErrorCode {
     Equality(AdmittedEqualityReadErrorCode),
     /// The same-emission authority row does not bind this plan.
     Authority(SelectedMonitorAuthorityErrorCode),
-    /// The next visit exceeds the join stage's visit limit.
-    WorkLimit,
-    /// Value, storage or cancellation bounds interrupted the closure read.
-    Stopped,
 }
 
 /// First typed refusal, without any partial selected closure.
 #[derive(Debug, Eq, PartialEq, thiserror::Error)]
-#[error("selected monitor type closure refused: {code:?} at {at:?} ({denied_locus:?})")]
+#[error("selected monitor type closure refused: {code:?} at {at:?}")]
 pub struct SelectedMonitorTypeClosureError {
     /// Stable native cause.
     pub code: SelectedMonitorTypeClosureErrorCode,
@@ -192,10 +181,6 @@ pub struct SelectedMonitorTypeClosureError {
     pub at: Option<super::super::DiagnosticNode>,
     /// First selected claim occurrence when its diagnostic was admitted.
     pub occurrence: Option<CheckedOccurrence>,
-    /// Fixed-size first native row, node, or seed location.
-    pub denied_locus: Option<NativeJoinLocus>,
-    /// Original exact interruption, preserved from the reached read.
-    pub stop: Option<filament_exact::Stop>,
 }
 
 /// A bounded closure projection either refuses its selected inputs or stops.
@@ -207,349 +192,6 @@ pub enum SelectedMonitorTypeClosureBoundedError {
     /// Kernel value, cancellation, or storage bounds stopped the operation.
     #[error("selected monitor type closure stopped: {0:?}")]
     Stopped(filament_exact::Stop),
-}
-
-pub(super) fn native_error(budget: &NativeJoinBudget) -> SelectedMonitorTypeClosureError {
-    if let Some(stop) = budget.read_stop() {
-        return stopped(budget, stop.clone());
-    }
-    SelectedMonitorTypeClosureError {
-        code: SelectedMonitorTypeClosureErrorCode::WorkLimit,
-        at: None,
-        occurrence: None,
-        denied_locus: budget.denial_locus(),
-        stop: None,
-    }
-}
-
-pub(super) fn stopped(
-    budget: &NativeJoinBudget,
-    stop: filament_exact::Stop,
-) -> SelectedMonitorTypeClosureError {
-    SelectedMonitorTypeClosureError {
-        code: SelectedMonitorTypeClosureErrorCode::Stopped,
-        at: None,
-        occurrence: None,
-        denied_locus: budget.denial_locus(),
-        stop: Some(stop),
-    }
-}
-
-pub(super) fn semantic_error(
-    code: SelectedMonitorTypeClosureErrorCode,
-    at: Option<super::super::DiagnosticNode>,
-    budget: &NativeJoinBudget,
-) -> SelectedMonitorTypeClosureError {
-    SelectedMonitorTypeClosureError {
-        code,
-        at,
-        occurrence: None,
-        denied_locus: budget.denial_locus(),
-        stop: None,
-    }
-}
-
-pub(super) fn semantic_at(
-    code: SelectedMonitorTypeClosureErrorCode,
-    at: &CheckedNodeId,
-    budget: &NativeJoinBudget,
-) -> SelectedMonitorTypeClosureError {
-    match super::super::DiagnosticNode::copy(at, budget.bounds(), budget.storage()) {
-        Ok(at) => semantic_error(code, Some(at), budget),
-        Err(stop) => stopped(budget, stop),
-    }
-}
-
-fn exact_error(
-    error: ExactTypeProjectionError,
-    budget: &NativeJoinBudget,
-) -> SelectedMonitorTypeClosureError {
-    if let Some(stop) = error.stop {
-        return stopped(budget, stop);
-    }
-    let at = error.at.or(error.requested);
-    semantic_error(
-        SelectedMonitorTypeClosureErrorCode::Exact(error.code),
-        at,
-        budget,
-    )
-}
-
-fn reached_error(
-    error: ReachedModelError,
-    budget: &NativeJoinBudget,
-) -> SelectedMonitorTypeClosureError {
-    match error {
-        ReachedModelError::Walk(RuntimeWalkError::Semantic(error)) => semantic_error(
-            match error.code {
-                SelectedGraphWalkErrorCode::UnknownNode => {
-                    SelectedMonitorTypeClosureErrorCode::UnknownNode
-                }
-                SelectedGraphWalkErrorCode::ForeignDependency => {
-                    SelectedMonitorTypeClosureErrorCode::ForeignDependency
-                }
-                SelectedGraphWalkErrorCode::UnsupportedTerm => {
-                    SelectedMonitorTypeClosureErrorCode::UnsupportedTerm
-                }
-            },
-            Some(error.at),
-            budget,
-        ),
-        ReachedModelError::Walk(RuntimeWalkError::Native(_)) | ReachedModelError::Native(_) => {
-            native_error(budget)
-        }
-        ReachedModelError::Walk(RuntimeWalkError::Stopped(stop)) => stopped(budget, stop),
-        ReachedModelError::Exact { error, .. } => exact_error(error, budget),
-        ReachedModelError::Types(error) => runtime_error(error, budget),
-        ReachedModelError::Enum { error, .. } => semantic_error(
-            SelectedMonitorTypeClosureErrorCode::ModelEnum(error.code),
-            error.node,
-            budget,
-        ),
-        ReachedModelError::UnresolvedDependency { at, .. } => semantic_error(
-            SelectedMonitorTypeClosureErrorCode::UnresolvedDependency,
-            Some(at),
-            budget,
-        ),
-        ReachedModelError::Stopped(stop) => stopped(budget, stop),
-    }
-}
-
-fn runtime_error(
-    error: SelectedTypeDeclarationsError,
-    budget: &NativeJoinBudget,
-) -> SelectedMonitorTypeClosureError {
-    if let Some(stop) = error.stop {
-        return stopped(budget, stop);
-    }
-    semantic_error(
-        SelectedMonitorTypeClosureErrorCode::TypeDeclaration(error.code),
-        error.at,
-        budget,
-    )
-}
-
-fn clock_error(
-    error: CheckedMonitorClockReadError,
-    budget: &NativeJoinBudget,
-) -> SelectedMonitorTypeClosureError {
-    if let Some(stop) = error.stop {
-        return stopped(budget, stop);
-    }
-    SelectedMonitorTypeClosureError {
-        code: SelectedMonitorTypeClosureErrorCode::Clock(error.code),
-        at: error.at,
-        occurrence: error.occurrence,
-        denied_locus: budget.denial_locus(),
-        stop: None,
-    }
-}
-
-fn equality_error(
-    error: AdmittedEqualityReadError,
-    occurrence: &CheckedOccurrence,
-    budget: &NativeJoinBudget,
-) -> SelectedMonitorTypeClosureError {
-    if let Some(stop) = error.stop {
-        return stopped(budget, stop);
-    }
-    SelectedMonitorTypeClosureError {
-        code: SelectedMonitorTypeClosureErrorCode::Equality(error.code),
-        at: error.at.or(error.application),
-        occurrence: Some(occurrence.clone()),
-        denied_locus: budget.denial_locus(),
-        stop: None,
-    }
-}
-
-fn preflight_work(
-    budget: &mut NativeJoinBudget,
-    count: usize,
-) -> Result<(), SelectedMonitorTypeClosureError> {
-    read_visit(budget, count as u128).map_err(|_| native_error(budget))
-}
-
-fn charge_opaque_key(
-    key: &NodeKey,
-    budget: &mut NativeJoinBudget,
-) -> Result<(), SelectedMonitorTypeClosureError> {
-    let mut pending = storage::LeasedVec::with_capacity(budget.storage(), 0)
-        .map_err(|stop| stopped(budget, stop))?;
-    pending
-        .push(key.view())
-        .map_err(|stop| stopped(budget, stop))?;
-    while let Some(view) = pending.pop() {
-        read_visit(budget, 1).map_err(|_| native_error(budget))?;
-        storage::check_text_bytes(budget.bounds(), view.package().len())
-            .map_err(|stop| stopped(budget, stop))?;
-        for segment in view.path() {
-            read_visit(budget, 1).map_err(|_| native_error(budget))?;
-            match segment {
-                PathSegmentView::Text(text) => {
-                    storage::check_text_bytes(budget.bounds(), text.len())
-                        .map_err(|stop| stopped(budget, stop))?
-                }
-                PathSegmentView::Node(child) => {
-                    pending.push(child).map_err(|stop| stopped(budget, stop))?
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn preflight_equality_application(
-    row: &SelectedEqualityApplicationRow,
-    budget: &mut NativeJoinBudget,
-) -> Result<(), SelectedMonitorTypeClosureError> {
-    preflight_work(budget, row.source_map_entry.regions.len())?;
-    charge_opaque_key(&row.node_key, budget)?;
-    charge_opaque_key(row.location.node(), budget)
-}
-
-fn preflight_source_record(
-    row: &SelectedSourceRecordRow,
-    budget: &mut NativeJoinBudget,
-) -> Result<(), SelectedMonitorTypeClosureError> {
-    preflight_work(
-        budget,
-        row.qualified_declaration
-            .len()
-            .saturating_add(row.members.len()),
-    )?;
-    for member in &row.members {
-        if let (Some(value_type), Some(type_node)) = (&member.value_type, &member.type_node) {
-            storage::preflight_value_type(value_type, budget, type_node)
-                .map_err(|error| exact_error(error, budget))?;
-        }
-    }
-    Ok(())
-}
-
-fn preflight_source_tuple(
-    row: &SelectedSourceTupleRow,
-    budget: &mut NativeJoinBudget,
-) -> Result<(), SelectedMonitorTypeClosureError> {
-    preflight_work(
-        budget,
-        row.qualified_declaration
-            .len()
-            .saturating_add(row.positions.len()),
-    )?;
-    for position in &row.positions {
-        if let (Some(value_type), Some(type_node)) = (&position.value_type, &position.type_node) {
-            storage::preflight_value_type(value_type, budget, type_node)
-                .map_err(|error| exact_error(error, budget))?;
-        }
-    }
-    Ok(())
-}
-
-fn preflight_source_union(
-    row: &SelectedSourceUnionRow,
-    budget: &mut NativeJoinBudget,
-) -> Result<(), SelectedMonitorTypeClosureError> {
-    preflight_work(
-        budget,
-        row.qualified_declaration
-            .len()
-            .saturating_add(row.members.len()),
-    )?;
-    for member in &row.members {
-        preflight_work(
-            budget,
-            member
-                .payload_nodes
-                .len()
-                .saturating_add(member.payload.len()),
-        )?;
-        for value in member.payload.iter() {
-            storage::preflight_value_type(value, budget, &row.structural_node)
-                .map_err(|error| exact_error(error, budget))?;
-        }
-    }
-    Ok(())
-}
-
-fn preflight_source_enum(
-    row: &SelectedSourceEnumRow,
-    budget: &mut NativeJoinBudget,
-) -> Result<(), SelectedMonitorTypeClosureError> {
-    preflight_work(
-        budget,
-        row.declaration
-            .qualified_declaration
-            .len()
-            .saturating_add(row.members.len()),
-    )?;
-    storage::preflight_enum_shape(
-        &row.declaration.shape,
-        budget,
-        &row.declaration.structural_node,
-    )
-    .map_err(|error| exact_error(error, budget))?;
-    for member in &row.members {
-        preflight_work(budget, member.declaration_qualified_name.len())?;
-    }
-    Ok(())
-}
-
-fn preflight_source_collection(
-    package: &super::super::CheckedPackageV2,
-    row: &SelectedSourceCollectionRow,
-    budget: &mut NativeJoinBudget,
-) -> Result<(), SelectedMonitorTypeClosureError> {
-    read_visit(budget, 1).map_err(|_| native_error(budget))?;
-    let map = package.node_kind(&row.base_node)
-        == Some(super::super::CheckedNodeKind::CompositeType(
-            super::super::CompositeTypeForm::Map,
-        ));
-    if (map && !super::super::exact_projection::source_map_key_matches(package, row))
-        || (!map && row.key_node.is_some())
-    {
-        return Err(semantic_at(
-            SelectedMonitorTypeClosureErrorCode::CollectionKey,
-            &row.structural_node,
-            budget,
-        ));
-    }
-    storage::preflight_value_type(&row.value_type, budget, &row.structural_node)
-        .map_err(|error| exact_error(error, budget))
-}
-
-fn preflight_source_unit(
-    row: &SelectedSourceUnitRow,
-    budget: &mut NativeJoinBudget,
-) -> Result<(), SelectedMonitorTypeClosureError> {
-    preflight_work(budget, row.qualified_declaration.len())?;
-    storage::preflight_unit(&row.unit_id, budget, &row.structural_node)
-        .map_err(|error| exact_error(error, budget))
-}
-
-fn select_rows<'r, T>(
-    rows: &'r [T],
-    reached: impl Fn(&CheckedNodeId) -> bool,
-    budget: &mut NativeJoinBudget,
-    form: &'static str,
-    node: impl Fn(&T) -> &CheckedNodeId,
-    preflight: impl Fn(&T, &mut NativeJoinBudget) -> Result<(), SelectedMonitorTypeClosureError>,
-) -> Result<storage::LeasedVec<&'r T>, SelectedMonitorTypeClosureError> {
-    budget.set_locus_form(form);
-    let mut selected = storage::LeasedVec::with_capacity(budget.storage(), 0)
-        .map_err(|stop| stopped(budget, stop))?;
-    for (index, row) in rows.iter().enumerate() {
-        budget.set_active_locus(Some(NativeJoinLocus {
-            source: NativeJoinLocusSource::ReachedRow(index),
-            form,
-        }));
-        read_visit(budget, 1).map_err(|_| native_error(budget))?;
-        let id = node(row);
-        if reached(id) {
-            preflight(row, budget)?;
-            selected.push(row).map_err(|stop| stopped(budget, stop))?;
-        }
-    }
-    Ok(selected)
 }
 
 fn select_rows_bounded<'r, T>(
@@ -598,78 +240,7 @@ fn select_source_collections_bounded<'r>(
     Ok(selected)
 }
 
-fn select_source_collections<'r>(
-    package: &super::super::CheckedPackageV2,
-    rows: &'r [SelectedSourceCollectionRow],
-    reached: &[CheckedNodeId],
-    budget: &mut NativeJoinBudget,
-) -> Result<
-    storage::LeasedVec<(usize, &'r SelectedSourceCollectionRow)>,
-    SelectedMonitorTypeClosureError,
-> {
-    budget.set_locus_form("source_collection_selection");
-    let mut selected = storage::LeasedVec::with_capacity(budget.storage(), 0)
-        .map_err(|stop| stopped(budget, stop))?;
-    for (index, row) in rows.iter().enumerate() {
-        budget.set_active_locus(Some(NativeJoinLocus {
-            source: NativeJoinLocusSource::ReachedRow(index),
-            form: "source_collection_selection",
-        }));
-        read_visit(budget, 1).map_err(|_| native_error(budget))?;
-        if reached.contains(&row.structural_node) {
-            preflight_source_collection(package, row, budget)?;
-            budget.set_locus_form("source_collection_selection");
-            selected
-                .push((index, row))
-                .map_err(|stop| stopped(budget, stop))?;
-        }
-    }
-    Ok(selected)
-}
-
-fn select_equality_facts<'r>(
-    rows: &'r [SelectedEqualityFactRow],
-    reached: &storage::LeasedVec<&CheckedNodeId>,
-    budget: &mut NativeJoinBudget,
-) -> Result<storage::LeasedVec<&'r SelectedEqualityFactRow>, SelectedMonitorTypeClosureError> {
-    budget.set_locus_form("equality_fact_selection");
-    let mut selected = storage::LeasedVec::with_capacity(budget.storage(), 0)
-        .map_err(|stop| stopped(budget, stop))?;
-    for (index, row) in rows.iter().enumerate() {
-        budget.set_active_locus(Some(NativeJoinLocus {
-            source: NativeJoinLocusSource::ReachedRow(index),
-            form: "equality_fact_selection",
-        }));
-        read_visit(budget, 1).map_err(|_| native_error(budget))?;
-        if reached.binary_search(&&row.checked_application).is_err() {
-            continue;
-        }
-        preflight_work(budget, row.source_map_entry.regions.len())?;
-        if let Some(value) = &row.value_type {
-            storage::preflight_value_type(value, budget, &row.structural_node)
-                .map_err(|error| exact_error(error, budget))?;
-        }
-        let unit_id = match &row.fact {
-            EqualityFactWitness::Unit { unit_id, .. }
-            | EqualityFactWitness::DimensionDeclaration { unit_id, .. }
-            | EqualityFactWitness::DimensionTerm { unit_id, .. }
-            | EqualityFactWitness::ConversionEdge { unit_id, .. } => Some(unit_id),
-            _ => None,
-        };
-        if let Some(unit_id) = unit_id {
-            storage::preflight_unit(unit_id, budget, &row.structural_node)
-                .map_err(|error| exact_error(error, budget))?;
-        }
-        selected.push(row).map_err(|stop| stopped(budget, stop))?;
-    }
-    Ok(selected)
-}
-
 impl<'a> CheckedMonitorPlanRef<'a> {
-    /// Project one complete selected monitor type closure under kernel bounds.
-    ///
-    /// A validation refusal and a kernel stop are distinct outcomes. No partial
-    /// selected closure is returned.
     pub fn project_selected_type_closure_bounded(
         &self,
         rows: SelectedMonitorClosureRows<'a>,
@@ -712,8 +283,6 @@ impl<'a> CheckedMonitorPlanRef<'a> {
                                 code: SelectedMonitorTypeClosureErrorCode::Clock(error.code),
                                 at: error.at,
                                 occurrence: error.occurrence,
-                                denied_locus: None,
-                                stop: None,
                             },
                         )
                     }
@@ -799,8 +368,6 @@ impl<'a> CheckedMonitorPlanRef<'a> {
                         ),
                         at: Some(at),
                         occurrence: None,
-                        denied_locus: None,
-                        stop: None,
                     },
                 ));
             }
@@ -829,8 +396,6 @@ impl<'a> CheckedMonitorPlanRef<'a> {
                                 code: SelectedMonitorTypeClosureErrorCode::Equality(error.code),
                                 at: error.at.or(error.application),
                                 occurrence: Some(occurrence.clone()),
-                                denied_locus: None,
-                                stop: None,
                             },
                         )
                     }
