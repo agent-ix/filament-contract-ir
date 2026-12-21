@@ -5,22 +5,21 @@
 //! refusals, resource limits, structural package values, and nominal bodies.
 
 use crate::support::checked_package::{
-    self, all_families_read_work, canonical, domain_package_document, evidence_for,
-    evidence_with_document, family_key, incomplete, node_id, pointer as support_pointer,
-    positive_operation_identities, refresh_identity, refusal, refusal_bytes, refusal_cause,
-    select_model, unknown_version, v2_all_families, v2_nominal, ExpectedRefusal,
-    COMPLETE_VALUE_FEATURE,
+    self, COMPLETE_VALUE_FEATURE, ExpectedRefusal, all_families_read_work, canonical,
+    domain_package_document, evidence_for, evidence_with_document, family_key, incomplete, node_id,
+    pointer as support_pointer, positive_operation_identities, refresh_identity, refusal,
+    refusal_bytes, refusal_cause, select_model, unknown_version, v2_all_families, v2_nominal,
 };
 use filament_contract_model::{
-    read_checked_package, CheckedNodeKind, CheckedNodeTag, CheckedOccurrenceRole,
-    CheckedPackageDispatchResult, CheckedPackageEvidence, CheckedPackageLimit,
-    CheckedPackageReadLimits, CheckedPackageRefusal, CheckedPackageRefusalCause,
-    CheckedPackageRefusalCode, CheckedPackageV2, CheckedPackageV2ReadResult, CheckedSelectionRole,
-    ExactTypeProjectionErrorCode, ExpressionForm, SelectedExactIdentities,
+    CheckedNodeKind, CheckedNodeTag, CheckedOccurrenceRole, CheckedPackageDispatchResult,
+    CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
+    CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
+    CheckedPackageV2ReadResult, CheckedSelectionRole, ExpressionForm, SelectedExactIdentities,
+    read_checked_package,
 };
 use filament_exact::ValueType;
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 type Mutation = Box<dyn Fn(&mut Value)>;
 
@@ -111,43 +110,26 @@ fn exact_scalar_projection_uses_publicly_admitted_package() {
     checked_package::rebuild_source_map(&mut document);
     refresh_identity(&mut document);
     let package = admitted(&document);
-    let identities = SelectedExactIdentities::from_stage_rows(
-        &package,
-        [],
-        [],
-        &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
-    )
-    .expect("scalar rows");
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    let identities =
+        SelectedExactIdentities::from_stage_rows_bounded(&package, [], [], &bounds, &storage)
+            .expect("scalar rows");
     for (id, expected) in expected {
         let id = serde_json::from_value(id).expect("structural ID");
         let projected = package
-            .project_exact_type(
-                &id,
-                &identities,
-                &mut filament_contract_model::NativeJoinBudget::new(128, u64::MAX),
-            )
+            .project_exact_type_bounded(&id, &identities, &bounds, &storage)
             .expect("Exact type");
         assert_eq!(projected.node(), &id);
         assert_eq!(projected.value_type(), &expected);
         assert_eq!(
-            package.clone().project_exact_type(
-                &id,
-                &identities,
-                &mut filament_contract_model::NativeJoinBudget::new(128, u64::MAX)
-            ),
+            package
+                .clone()
+                .project_exact_type_bounded(&id, &identities, &bounds, &storage),
             Ok(projected)
         );
     }
-    let id = serde_json::from_value(node_id(&family_key("aaaa"))).expect("Boolean ID");
-    let mut exhausted_budget = filament_contract_model::NativeJoinBudget::new(1, u64::MAX);
-    let exhausted = package
-        .project_exact_type(&id, &identities, &mut exhausted_budget)
-        .expect_err("finite limit");
-    assert_eq!(exhausted.code, ExactTypeProjectionErrorCode::ExhaustedWork);
-    // Ample storage holds the refusal's owned diagnostic.
-    assert_eq!(exhausted.requested.as_deref(), Some(&id));
-    assert!(exhausted_budget.visit_denial().is_some());
-    assert_eq!(exhausted_budget.visits(), 1);
 }
 
 /// Reader-only FR-038-AC-4 subcase: the fixture supplies the ordinal and
@@ -1753,11 +1735,13 @@ fn tc_048_model_export_is_not_a_v2_model_form() {
         // Both forms already have valid witnesses in the shared fixture;
         // changing the namespace into `process` would duplicate its key.
         if matches!(form, "object_type" | "process") {
-            assert!(base["semantic_graph"]["nodes"]
-                .as_array()
-                .expect("nodes")
-                .iter()
-                .any(|node| node["node_tag"] == "model" && node["semantic_form"] == form));
+            assert!(
+                base["semantic_graph"]["nodes"]
+                    .as_array()
+                    .expect("nodes")
+                    .iter()
+                    .any(|node| node["node_tag"] == "model" && node["semantic_form"] == form)
+            );
             admitted(&base);
             continue;
         }

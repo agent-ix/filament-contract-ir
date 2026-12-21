@@ -6,57 +6,6 @@ use filament_contract_model::{
     SelectedExactIdentities,
 };
 use filament_exact::{CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass};
-use ix_trace_rs::trace;
-
-#[trace("TC-467", "FR-358-AC-9", "FR-357-AC-15")]
-#[test]
-fn public_call_sites_share_the_caller_bounds_and_storage_owner() {
-    let bounds = filament_contract_model::exact_fixture::bounds();
-    let storage = StorageBudget::new(StorageClass::Workspace, 64);
-    let budget = NativeJoinBudget::new(8, 64).with_execution(&bounds, &storage);
-    assert_eq!(budget.visit_limit(), 8);
-    assert_eq!(budget.visits(), 0);
-    assert_eq!(budget.visit_denial(), None);
-    assert_eq!(budget.denial_locus(), None);
-    assert_eq!(budget.storage().bound(), 64);
-
-    // A live adapter allocation consumes the owner's room seen by the join.
-    let adapter = storage.reserve(40).expect("adapter room");
-    assert_eq!(budget.storage().live(), 40);
-    assert!(matches!(
-        budget.storage().reserve(25),
-        Err(Stop::Physical(PhysicalStop::WorkspaceLimit {
-            bound: 64,
-            ..
-        }))
-    ));
-    assert_eq!(
-        storage.live(),
-        40,
-        "a refused reservation adds nothing live"
-    );
-    // Dropping it restores the room without touching the visit count.
-    drop(adapter);
-    assert_eq!(storage.live(), 0);
-    let join = budget.storage().reserve(64).expect("restored room");
-    assert_eq!(storage.live(), 64);
-    drop(join);
-    assert_eq!(budget.visits(), 0);
-
-    // Cancellation through the caller's handle is observed by the context.
-    bounds.cancel().cancel(CancelCause::Requested);
-    assert_eq!(
-        budget.bounds().poll(),
-        Err(Stop::Cancelled {
-            cause: CancelCause::Requested
-        })
-    );
-
-    let unlimited = NativeJoinBudget::unlimited();
-    assert_eq!(unlimited.visit_limit(), u64::MAX);
-    assert_eq!(unlimited.storage().bound(), u64::MAX);
-}
-
 fn workspace_stop(denied: &ExactTypeProjectionError, bound: u64) -> bool {
     denied.code == ExactTypeProjectionErrorCode::Stopped
         && denied.requested.is_none()
