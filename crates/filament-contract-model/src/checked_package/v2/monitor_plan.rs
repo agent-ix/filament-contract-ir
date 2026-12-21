@@ -607,7 +607,15 @@ mod bounded_clock_tests {
             )],
             ordinal: 0,
         };
-        let refused = clock.error(CheckedMonitorClockReadErrorCode::WrongRole, &node);
+        let refusal_bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let refusal_storage =
+            StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let refusal_clock = BoundedClockBudget {
+            occurrence: &occurrence,
+            bounds: &refusal_bounds,
+            storage: &refusal_storage,
+        };
+        let refused = refusal_clock.error(CheckedMonitorClockReadErrorCode::WrongRole, &node);
         assert!(matches!(
             refused,
             CheckedMonitorClockBoundedReadError::Refused(CheckedMonitorClockReadError {
