@@ -10,21 +10,37 @@
 //! (they are read by `make conformance-fspec`, FR-038-AC-107).
 
 use crate::support::checked_package::{
-    canonical, evidence_for, family_key, fixture_source, node_id, nominal_package,
-    owned_structural_node, reassign_node_id, rebuild_source_map, refresh_identity, settle,
-    source_owner, typed_node_id, v2_all_families, BOOLEAN_KEY, INTEGER_KEY,
+    BOOLEAN_KEY, INTEGER_KEY, canonical, evidence_for, family_key, fixture_source, node_id,
+    nominal_package, owned_structural_node, reassign_node_id, rebuild_source_map, refresh_identity,
+    settle, source_owner, typed_node_id, v2_all_families,
 };
 use filament_contract_model::{
     CheckedNodeTag, CheckedPackageReadLimits, CheckedPackageRefusalCause as Cause,
     CheckedPackageRefusalCode as Code, CheckedPackageV2, CheckedPackageV2ReadResult,
-    CompleteLoweringProfileV2, CompleteLoweringRecordV2, ExactTypeProjectionErrorCode,
-    SelectedExactIdentities, SelectedSourceRecordMemberRow, SelectedSourceRecordRow,
-    SelectedSourceUnionRow, SelectedUnionMemberRow,
+    CompleteLoweringProfileV2, CompleteLoweringRecordV2, ExactTypeProjectionBoundedError,
+    ExactTypeProjectionError, ExactTypeProjectionErrorCode, SelectedExactIdentities,
+    SelectedSourceRecordMemberRow, SelectedSourceRecordRow, SelectedSourceUnionRow,
+    SelectedUnionMemberRow,
 };
 use filament_exact::{PathSegment, Presence, ValueType};
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
+
+fn ample_bounds() -> filament_exact::Bounds {
+    filament_contract_model::exact_fixture::bounds()
+}
+
+fn ample_storage() -> filament_exact::StorageBudget {
+    filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX)
+}
+
+fn refusal(error: ExactTypeProjectionBoundedError) -> ExactTypeProjectionError {
+    match error {
+        ExactTypeProjectionBoundedError::Refused(error) => error,
+        ExactTypeProjectionBoundedError::Stopped(stop) => panic!("unexpected stop: {stop:?}"),
+    }
+}
 
 /// The key of the node called `name`: the derived key (FR-038-AC-134) for
 /// the anonymous `integer` and `boolean` nodes and the `Option<Chain>` node,
@@ -212,37 +228,33 @@ fn source_record_and_union_reject_one_opaque_type_handle_in_either_order() {
         }],
     };
     let record_first = SelectedExactIdentities::empty()
-        .with_source_record_rows(
+        .with_source_record_rows_bounded(
             &admitted,
             [record.clone()],
-            &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX),
+            &ample_bounds(),
+            &ample_storage(),
         )
         .expect("record structural join");
     let union_after = record_first
-        .with_source_union_rows(
+        .with_source_union_rows_bounded(
             &admitted,
             [union.clone()],
-            &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &ample_bounds(),
+            &ample_storage(),
         )
         .unwrap_err();
+    let union_after = refusal(union_after);
     assert_eq!(
         union_after.code,
         ExactTypeProjectionErrorCode::ConflictingIdentityWitness
     );
     let union_first = SelectedExactIdentities::empty()
-        .with_source_union_rows(
-            &admitted,
-            [union],
-            &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
-        )
+        .with_source_union_rows_bounded(&admitted, [union], &ample_bounds(), &ample_storage())
         .expect("union structural join");
     let record_after = union_first
-        .with_source_record_rows(
-            &admitted,
-            [record],
-            &mut filament_contract_model::NativeJoinBudget::new(100, u64::MAX),
-        )
+        .with_source_record_rows_bounded(&admitted, [record], &ample_bounds(), &ample_storage())
         .unwrap_err();
+    let record_after = refusal(record_after);
     assert_eq!(
         record_after.code,
         ExactTypeProjectionErrorCode::ConflictingIdentityWitness
@@ -553,45 +565,28 @@ fn union_witness(
 fn selected_source_union_projects_only_with_complete_member_witness() {
     let package = shape_package();
     let (admitted, id, row) = union_witness(&package);
-    let (budgeted, _) = crate::native_join_budget::assert_exact_join(&id, &id, |budget| {
-        SelectedExactIdentities::empty().with_source_union_rows(&admitted, [row.clone()], budget)
-    });
     let identities = SelectedExactIdentities::empty()
-        .with_source_union_rows(
-            &admitted,
-            [row.clone()],
-            &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
-        )
+        .with_source_union_rows_bounded(&admitted, [row.clone()], &ample_bounds(), &ample_storage())
         .expect("complete source union row");
-    assert_eq!(identities, budgeted);
     let retained = identities.source_union_rows().next().expect("union row");
     assert_eq!(retained.settled_key, row.settled_key);
     assert_eq!(retained.members, row.members);
-    let mut measured = filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX);
     let complete = admitted
-        .project_exact_type(&id, &identities, &mut measured)
+        .project_exact_type_bounded(&id, &identities, &ample_bounds(), &ample_storage())
         .expect("projection");
     assert_eq!(
         complete.value_type(),
         &ValueType::Composite(row.type_handle)
     );
-    let needed = measured.visits();
-    assert!(needed > 0);
-    let mut exact = filament_contract_model::NativeJoinBudget::new(needed, u64::MAX);
     assert_eq!(
-        admitted
-            .clone()
-            .project_exact_type(&id, &identities, &mut exact),
+        admitted.clone().project_exact_type_bounded(
+            &id,
+            &identities,
+            &ample_bounds(),
+            &ample_storage()
+        ),
         Ok(complete)
     );
-    assert_eq!(exact.visits(), needed);
-    let mut short = filament_contract_model::NativeJoinBudget::new(needed - 1, u64::MAX);
-    let exhausted = admitted
-        .project_exact_type(&id, &identities, &mut short)
-        .unwrap_err();
-    assert_eq!(exhausted.code, ExactTypeProjectionErrorCode::ExhaustedWork);
-    assert!(short.visits() <= short.visit_limit());
-    assert!(short.visit_denial().is_some());
 }
 
 #[trace("FR-352-AC-17")]
@@ -600,12 +595,14 @@ fn selected_source_union_refuses_missing_and_mismatched_rows() {
     let package = shape_package();
     let (admitted, id, row) = union_witness(&package);
     let missing = admitted
-        .project_exact_type(
+        .project_exact_type_bounded(
             &id,
             &SelectedExactIdentities::empty(),
-            &mut filament_contract_model::NativeJoinBudget::new(8, u64::MAX),
+            &ample_bounds(),
+            &ample_storage(),
         )
         .unwrap_err();
+    let missing = refusal(missing);
     assert_eq!(
         missing.code,
         ExactTypeProjectionErrorCode::UnavailableIdentityWitness
@@ -681,24 +678,28 @@ fn selected_source_union_refuses_missing_and_mismatched_rows() {
     ];
     for mismatch in variants {
         let error = SelectedExactIdentities::empty()
-            .with_source_union_rows(
+            .with_source_union_rows_bounded(
                 &admitted,
                 [mismatch],
-                &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
+                &ample_bounds(),
+                &ample_storage(),
             )
             .unwrap_err();
+        let error = refusal(error);
         assert_eq!(
             error.code,
             ExactTypeProjectionErrorCode::MismatchedIdentityWitness
         );
     }
     let duplicate = SelectedExactIdentities::empty()
-        .with_source_union_rows(
+        .with_source_union_rows_bounded(
             &admitted,
             [row.clone(), row.clone()],
-            &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &ample_bounds(),
+            &ample_storage(),
         )
         .unwrap_err();
+    let duplicate = refusal(duplicate);
     assert_eq!(
         duplicate.code,
         ExactTypeProjectionErrorCode::ConflictingIdentityWitness
@@ -706,19 +707,17 @@ fn selected_source_union_refuses_missing_and_mismatched_rows() {
     let mut foreign = row;
     foreign.structural_node.package = "other-package".into();
     let error = SelectedExactIdentities::empty()
-        .with_source_union_rows(
-            &admitted,
-            [foreign],
-            &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
-        )
+        .with_source_union_rows_bounded(&admitted, [foreign], &ample_bounds(), &ample_storage())
         .unwrap_err();
+    let error = refusal(error);
     assert_eq!(error.code, ExactTypeProjectionErrorCode::ForeignNode);
 
     let selected = SelectedExactIdentities::empty()
-        .with_source_union_rows(
+        .with_source_union_rows_bounded(
             &admitted,
             [union_witness(&package).2],
-            &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &ample_bounds(),
+            &ample_storage(),
         )
         .unwrap();
     let mut changed_nodes = common();
@@ -732,12 +731,9 @@ fn selected_source_union_refuses_missing_and_mismatched_rows() {
     ));
     let stale_package = self::admitted("changed union body", &package_of(changed_nodes));
     let stale = stale_package
-        .project_exact_type(
-            &id,
-            &selected,
-            &mut filament_contract_model::NativeJoinBudget::new(8, u64::MAX),
-        )
+        .project_exact_type_bounded(&id, &selected, &ample_bounds(), &ample_storage())
         .unwrap_err();
+    let stale = refusal(stale);
     assert_eq!(
         stale.code,
         ExactTypeProjectionErrorCode::MismatchedIdentityWitness
@@ -1502,17 +1498,18 @@ fn with_details(mut package: Value, term: Value) -> Value {
 #[test]
 fn tc_048_a_details_reference_to_a_union_node_admits_and_to_a_case_node_refuses() {
     let package = shape_package();
-    let union_key = package["semantic_graph"]["nodes"][position_of(&package, "shape")]["node_id"]
-        ["path"][0]
-        .as_str()
-        .expect("union key")
-        .to_owned();
+    let union_key =
+        package["semantic_graph"]["nodes"][position_of(&package, "shape")]["node_id"]["path"][0]
+            .as_str()
+            .expect("union key")
+            .to_owned();
     admitted(
         "a union reference",
         &with_details(package.clone(), reference_to_key(&union_key)),
     );
-    let union_value_key = package["semantic_graph"]["nodes"][position_of(&package, "shape_rect")]
-        ["node_id"]["path"][0]
+    let union_value_key =
+        package["semantic_graph"]["nodes"][position_of(&package, "shape_rect")]["node_id"]["path"]
+            [0]
         .as_str()
         .expect("union value key")
         .to_owned();
@@ -1636,8 +1633,9 @@ fn tc_048_an_admitted_case_node_lowers_as_data() {
         CheckedNodeTag::Expression,
     );
     // The union value is data too.
-    let union_value_key = package["semantic_graph"]["nodes"][position_of(&package, "shape_rect")]
-        ["node_id"]["path"][0]
+    let union_value_key =
+        package["semantic_graph"]["nodes"][position_of(&package, "shape_rect")]["node_id"]["path"]
+            [0]
         .as_str()
         .expect("union value key")
         .to_owned();

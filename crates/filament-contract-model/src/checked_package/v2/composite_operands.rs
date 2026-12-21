@@ -271,9 +271,6 @@ pub enum CheckedCompositeOperandError {
         ordinal: Option<u64>,
         type_node: Option<CheckedNodeId>,
     },
-    /// The first visit past the limit, including counter overflow.
-    #[error("composite accessor work limit exhausted")]
-    WorkLimit { limit: u64 },
     /// A storage bound denial, allocator failure, cancellation or value limit.
     #[error("composite accessor stopped")]
     Stopped { stop: Stop },
@@ -282,11 +279,8 @@ pub enum CheckedCompositeOperandError {
 type Error = CheckedCompositeOperandError;
 type Result<T> = std::result::Result<T, Error>;
 
-/// Discrete visits against the caller's limit, with the storage owner every
-/// retained allocation of one projection is reserved from.
+/// Cancellation-aware traversal whose retained allocations stay reserved.
 struct Walk<'b> {
-    limit: u64,
-    visits: u64,
     bounds: &'b Bounds,
     storage: &'b StorageBudget,
     /// The one growing reservation of everything the result retains.
@@ -307,30 +301,17 @@ fn allocation_bytes<T>(capacity: usize) -> Result<u64> {
 }
 
 impl<'b> Walk<'b> {
-    fn new(limit: u64, bounds: &'b Bounds, storage: &'b StorageBudget) -> Result<Self> {
+    fn new(bounds: &'b Bounds, storage: &'b StorageBudget) -> Result<Self> {
         Ok(Self {
-            limit,
-            visits: 0,
             bounds,
             storage,
             retained: storage.reserve(0).map_err(stopped)?,
         })
     }
 
-    /// Count one visit; cancellation and an exhausted limit stop it.
+    /// Poll cancellation before the next graph or output operation.
     fn visit(&mut self) -> Result<()> {
-        self.visits(1)
-    }
-
-    fn visits(&mut self, amount: u64) -> Result<()> {
-        self.bounds.poll().map_err(stopped)?;
-        match self.visits.checked_add(amount) {
-            Some(next) if next <= self.limit => {
-                self.visits = next;
-                Ok(())
-            }
-            _ => Err(Error::WorkLimit { limit: self.limit }),
-        }
+        self.bounds.poll().map_err(stopped)
     }
 
     /// Text examined in place is admitted by the caller's text limit alone.
@@ -404,10 +385,10 @@ impl<'b> Walk<'b> {
         Ok(())
     }
 
-    /// A retained path of `prefix` followed by `last`; one visit per element.
+    /// A retained path of `prefix` followed by `last`; poll between elements.
     fn path(&mut self, prefix: &[u32], last: Option<u32>) -> Result<Vec<u32>> {
         let length = prefix.len() + usize::from(last.is_some());
-        self.visits(u64::try_from(length).unwrap_or(u64::MAX))?;
+        self.visit()?;
         let mut path = self.vec(length)?;
         path.extend_from_slice(prefix);
         path.extend(last);
@@ -520,9 +501,7 @@ impl CheckedPackageV2 {
     /// Returns authored domains in argument order with their typed operator:
     /// `Eq` for `structural.eq` or `Ne` for `structural.ne`.
     ///
-    /// The supplied occurrence must belong to the application. `work_limit`
-    /// bounds discrete visits: graph-node resolutions, visited shapes and
-    /// positions, traversed edges and retained path elements. Every retained
+    /// The supplied occurrence must belong to the application. Every retained
     /// path, text and vector is reserved from `storage` before it is allocated
     /// and stays reserved until the result and its clones drop. No partial
     /// result or harness-bound substitution is returned on refusal.
@@ -530,7 +509,6 @@ impl CheckedPackageV2 {
         &self,
         application: &CheckedNodeId,
         occurrence: &CheckedOccurrence,
-        work_limit: u64,
         bounds: &Bounds,
         storage: &StorageBudget,
     ) -> Result<CheckedCompositeOperands> {
@@ -539,7 +517,7 @@ impl CheckedPackageV2 {
             kinds: &self.kinds,
             index: self.node_index.as_ref(),
         };
-        let mut walk = Walk::new(work_limit, bounds, storage)?;
+        let mut walk = Walk::new(bounds, storage)?;
         let node = graph
             .node(application, &mut walk)?
             .ok_or_else(|| Error::UnknownNode {
@@ -1601,28 +1579,16 @@ pub(in crate::checked_package::v2) mod tests {
     use std::collections::BTreeMap;
     use std::sync::OnceLock;
 
-    /// The visit limit stopped the read: the selection's own visit or the
-    /// equality read's.
-    fn is_visit_stop(error: &super::super::SelectedFactsError) -> bool {
-        match error.code {
-            super::super::SelectedFactsErrorCode::ExhaustedWork => true,
-            super::super::SelectedFactsErrorCode::Equality => {
-                error.equality.as_ref().is_some_and(|equality| {
-                    equality.code == super::super::AdmittedEqualityReadErrorCode::WorkLimit
-                })
+    fn refused<T>(
+        result: std::result::Result<T, super::super::AdmittedEqualityBoundedReadError>,
+    ) -> super::super::AdmittedEqualityReadError {
+        match result {
+            Err(super::super::AdmittedEqualityBoundedReadError::Refused(error)) => error,
+            Err(super::super::AdmittedEqualityBoundedReadError::Stopped(stop)) => {
+                panic!("unexpected execution stop: {stop:?}")
             }
-            _ => false,
+            Ok(_) => panic!("expected semantic equality refusal"),
         }
-    }
-
-    /// The live storage bound stopped the equality read.
-    fn is_workspace_stop(stop: &Option<filament_exact::Stop>) -> bool {
-        matches!(
-            stop,
-            Some(filament_exact::Stop::Physical(
-                filament_exact::PhysicalStop::WorkspaceLimit { .. }
-            ))
-        )
     }
 
     fn raw_id(digit: char) -> CheckedNodeId {
@@ -1750,34 +1716,13 @@ pub(in crate::checked_package::v2) mod tests {
         }
     }
 
-    fn read_with(package: &CheckedPackageV2, work_limit: u64) -> Result<CheckedCompositeOperands> {
+    fn read(package: &CheckedPackageV2) -> Result<CheckedCompositeOperands> {
         package.composite_application_operands(
             &id('6'),
             &expression_occurrence(),
-            work_limit,
             &crate::exact_fixture::bounds(),
             &crate::exact_fixture::storage(),
         )
-    }
-
-    fn read(package: &CheckedPackageV2) -> Result<CheckedCompositeOperands> {
-        read_with(package, 100_000)
-    }
-
-    /// The least visit limit that does not refuse with `WorkLimit`, by bisection.
-    fn least_limit(package: &CheckedPackageV2) -> u64 {
-        let refused = |limit| matches!(read_with(package, limit), Err(Error::WorkLimit { .. }));
-        let (mut low, mut high) = (0, 100_000);
-        assert!(!refused(high), "a generous limit must not refuse");
-        while low < high {
-            let middle = low + (high - low) / 2;
-            if refused(middle) {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        low
     }
 
     fn boolean_equality_wire() -> Value {
@@ -2679,8 +2624,7 @@ pub(in crate::checked_package::v2) mod tests {
                 },
             )
             .collect::<Vec<_>>();
-            let refused = package
-                .admitted_equality_bounded(
+            let refused = refused(package.admitted_equality_bounded(
                     &application,
                     &occurrence,
                     std::slice::from_ref(&application_row),
@@ -2688,8 +2632,7 @@ pub(in crate::checked_package::v2) mod tests {
                     &[],
                     &Bounds::unbounded(),
                     &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
-                )
-                .expect_err("a conflicting typed source row must refuse");
+                ));
             assert_eq!(
                 refused.code,
                 super::super::AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
@@ -2738,8 +2681,7 @@ pub(in crate::checked_package::v2) mod tests {
                 crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
             ),
         );
-        let missing = package
-            .admitted_equality_bounded(
+        let missing = refused(package.admitted_equality_bounded(
                 &application,
                 &occurrence,
                 std::slice::from_ref(&row),
@@ -2747,8 +2689,7 @@ pub(in crate::checked_package::v2) mod tests {
                 &[],
                 &Bounds::unbounded(),
                 &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
-            )
-            .expect_err("Text identity row remains required");
+            ));
         assert_eq!(
             missing.code,
             super::super::AdmittedEqualityReadErrorCode::UnavailableEqualityWitness
@@ -2880,13 +2821,14 @@ pub(in crate::checked_package::v2) mod tests {
             }
         }
         let admitted = package
-            .admitted_equality(
+            .admitted_equality_bounded(
                 &application,
                 &occurrence,
                 std::slice::from_ref(&application_row),
                 &facts,
                 &[],
-                &mut super::super::NativeJoinBudget::new(1000, u64::MAX),
+                &Bounds::unbounded(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             )
             .expect("joined bounded Text decision");
         assert_eq!(admitted.schedule(), EqualitySchedule::Text);
@@ -2897,10 +2839,8 @@ pub(in crate::checked_package::v2) mod tests {
             application: application.clone(),
             occurrence: occurrence.clone(),
         };
-        let selected_read_with =
-            |fact_rows: &[super::super::SelectedEqualityFactRow],
-             budget: &mut crate::NativeJoinBudget| {
-                package.project_selected_facts(
+        let selected_read = |fact_rows: &[super::super::SelectedEqualityFactRow]| {
+                package.project_selected_facts_bounded(
                     super::super::SelectedFactIds {
                         declarations: &[],
                         fields: &[],
@@ -2913,26 +2853,13 @@ pub(in crate::checked_package::v2) mod tests {
                         equality_applications: std::slice::from_ref(&application_row),
                         equality_facts: fact_rows,
                     },
-                    budget,
+                    &Bounds::unbounded(),
+                    &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
                 )
             };
-        let selected_read = |fact_rows: &[super::super::SelectedEqualityFactRow]| {
-            selected_read_with(
-                fact_rows,
-                &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
-            )
-        };
-        let mut measured = crate::NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let complete = selected_read_with(&facts, &mut measured).expect("selected Text facts join");
+        let complete = selected_read(&facts).expect("selected Text facts join");
         assert_eq!(complete.equalities.len(), 1);
         assert_eq!(complete.equalities[0].decision, admitted);
-        let needed = measured.visits();
-        assert!(needed > 0);
-        let mut one_less = crate::NativeJoinBudget::new(needed - 1, u64::MAX);
-        let denied = selected_read_with(&facts, &mut one_less)
-            .expect_err("one visit below the joined read refuses");
-        assert!(is_visit_stop(&denied), "{denied:?}");
-        assert!(denied.at.is_some());
 
         facts.push(facts[0].clone());
         let duplicate_selected =
@@ -2946,16 +2873,15 @@ pub(in crate::checked_package::v2) mod tests {
             super::super::AdmittedEqualityReadErrorCode::DuplicateEqualityWitness
         );
         assert_eq!(duplicate_selected.at.as_deref(), Some(&type_id));
-        let duplicate = package
-            .admitted_equality(
+        let duplicate = refused(package.admitted_equality_bounded(
                 &application,
                 &occurrence,
                 &[application_row],
                 &facts,
                 &[],
-                &mut super::super::NativeJoinBudget::new(1000, u64::MAX),
-            )
-            .expect_err("competing fact rows refuse");
+                &Bounds::unbounded(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+            ));
         assert_eq!(
             duplicate.code,
             super::super::AdmittedEqualityReadErrorCode::DuplicateEqualityWitness
@@ -3053,13 +2979,14 @@ pub(in crate::checked_package::v2) mod tests {
             }
         }
         let admitted = package
-            .admitted_equality(
+            .admitted_equality_bounded(
                 &application,
                 &occurrence,
                 &[application_row],
                 &facts,
                 &[],
-                &mut super::super::NativeJoinBudget::new(1000, u64::MAX),
+                &Bounds::unbounded(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             )
             .expect("typed declaration Plan decision");
         assert_eq!(admitted.schedule(), EqualitySchedule::Plan);
@@ -3282,13 +3209,14 @@ pub(in crate::checked_package::v2) mod tests {
             UnitId::Declared(source_key.clone()),
         );
         let admitted = package
-            .admitted_equality(
+            .admitted_equality_bounded(
                 &application,
                 &occurrence,
                 std::slice::from_ref(&application_row),
                 &facts,
                 std::slice::from_ref(&source_row),
-                &mut super::super::NativeJoinBudget::new(1000, u64::MAX),
+                &Bounds::unbounded(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             )
             .expect("joined compound quantity decision");
         assert_eq!(admitted.schedule(), EqualitySchedule::Quantity);
@@ -3302,16 +3230,15 @@ pub(in crate::checked_package::v2) mod tests {
                 .len(),
             2
         );
-        let missing_source = package
-            .admitted_equality(
+        let missing_source = refused(package.admitted_equality_bounded(
                 &application,
                 &occurrence,
                 std::slice::from_ref(&application_row),
                 &facts,
                 &[],
-                &mut super::super::NativeJoinBudget::new(1000, u64::MAX),
-            )
-            .expect_err("source-owned root requires its selected source row");
+                &Bounds::unbounded(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+            ));
         assert_eq!(
             missing_source.witness,
             Some(super::super::EqualityWitnessKind::SourceUnit)
@@ -3333,16 +3260,15 @@ pub(in crate::checked_package::v2) mod tests {
                 ]);
             }
         }
-        let wrong_order = package
-            .admitted_equality(
+        let wrong_order = refused(package.admitted_equality_bounded(
                 &application,
                 &occurrence,
                 std::slice::from_ref(&application_row),
                 &reversed,
                 std::slice::from_ref(&source_row),
-                &mut super::super::NativeJoinBudget::new(1000, u64::MAX),
-            )
-            .expect_err("wrong ordered root identities refuse");
+                &Bounds::unbounded(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+            ));
         assert_eq!(
             wrong_order.code,
             super::super::AdmittedEqualityReadErrorCode::MismatchedEqualityWitness
@@ -3645,13 +3571,14 @@ pub(in crate::checked_package::v2) mod tests {
             unit_id.clone(),
         );
         let admitted = package
-            .admitted_equality(
+            .admitted_equality_bounded(
                 &application,
                 &occurrence,
                 std::slice::from_ref(&application_row),
                 &facts,
                 std::slice::from_ref(&source_row),
-                &mut super::super::NativeJoinBudget::new(1000, u64::MAX),
+                &Bounds::unbounded(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             )
             .expect("joined declared quantity decision");
         assert_eq!(admitted.schedule(), EqualitySchedule::Quantity);
@@ -3697,43 +3624,6 @@ pub(in crate::checked_package::v2) mod tests {
             canonical.offset().denominator(),
             &filament_exact::Integer::one()
         );
-        let mut low = 0;
-        let mut high = 1000;
-        while low + 1 < high {
-            let mid = low + (high - low) / 2;
-            match package.admitted_equality(
-                &application,
-                &occurrence,
-                std::slice::from_ref(&application_row),
-                &facts,
-                std::slice::from_ref(&source_row),
-                &mut super::super::NativeJoinBudget::new(mid, u64::MAX),
-            ) {
-                Ok(_) => high = mid,
-                Err(error)
-                    if error.code == super::super::AdmittedEqualityReadErrorCode::WorkLimit =>
-                {
-                    low = mid;
-                }
-                Err(error) => panic!("unexpected bounded read refusal: {error:?}"),
-            }
-        }
-        assert!(high > 1);
-        let one_less = package
-            .admitted_equality(
-                &application,
-                &occurrence,
-                std::slice::from_ref(&application_row),
-                &facts,
-                std::slice::from_ref(&source_row),
-                &mut super::super::NativeJoinBudget::new(high - 1, u64::MAX),
-            )
-            .expect_err("one less than the exact work threshold refuses");
-        assert_eq!(
-            one_less.code,
-            super::super::AdmittedEqualityReadErrorCode::WorkLimit
-        );
-        assert!(one_less.attempted_work > 0);
         let mut changed = facts.clone();
         let edge = changed
             .iter_mut()
@@ -3752,16 +3642,15 @@ pub(in crate::checked_package::v2) mod tests {
             panic!("source edge fact");
         };
         *target_node = dimension_node.clone();
-        let mismatch = package
-            .admitted_equality(
+        let mismatch = refused(package.admitted_equality_bounded(
                 &application,
                 &occurrence,
                 std::slice::from_ref(&application_row),
                 &changed,
                 std::slice::from_ref(&source_row),
-                &mut super::super::NativeJoinBudget::new(1000, u64::MAX),
-            )
-            .expect_err("changed conversion target refuses");
+                &Bounds::unbounded(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+            ));
         assert_eq!(
             mismatch.code,
             super::super::AdmittedEqualityReadErrorCode::MismatchedEqualityWitness
@@ -3776,16 +3665,15 @@ pub(in crate::checked_package::v2) mod tests {
                 super::super::EqualityFactWitness::DimensionDeclaration { .. }
             )
         });
-        let missing = package
-            .admitted_equality(
+        let missing = refused(package.admitted_equality_bounded(
                 &application,
                 &occurrence,
                 &[application_row],
                 &facts,
                 &[source_row],
-                &mut super::super::NativeJoinBudget::new(1000, u64::MAX),
-            )
-            .expect_err("missing dimension witness refuses");
+                &Bounds::unbounded(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+            ));
         assert_eq!(
             missing.code,
             super::super::AdmittedEqualityReadErrorCode::UnavailableEqualityWitness
@@ -3944,29 +3832,29 @@ pub(in crate::checked_package::v2) mod tests {
                 ordered: false,
             },
         });
-        let mut ample = super::super::NativeJoinBudget::new(u64::MAX, u64::MAX);
         let admitted = package
-            .admitted_equality(
+            .admitted_equality_bounded(
                 &application,
                 &occurrence,
                 std::slice::from_ref(&application_row),
                 &facts,
                 &[],
-                &mut ample,
+                &Bounds::unbounded(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             )
             .expect("joined enum decision");
         assert_eq!(admitted.schedule(), EqualitySchedule::Enum);
         assert_eq!(admitted.left().source(), &shape);
         assert_eq!(admitted.enum_members().len(), 1);
-        #[allow(clippy::result_large_err)]
         let read_with_storage = |storage: u64| {
-            package.admitted_equality(
+            package.admitted_equality_bounded(
                 &application,
                 &occurrence,
                 std::slice::from_ref(&application_row),
                 &facts,
                 &[],
-                &mut super::super::NativeJoinBudget::new(u64::MAX, storage),
+                &Bounds::unbounded(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, storage),
             )
         };
         let needed =
@@ -3975,25 +3863,32 @@ pub(in crate::checked_package::v2) mod tests {
         assert_eq!(read_with_storage(needed).as_ref(), Ok(&admitted));
         let refusal = read_with_storage(needed - 1)
             .expect_err("enum row material stops one storage byte below the smallest allowance");
-        assert_eq!(
-            refusal.code,
-            super::super::AdmittedEqualityReadErrorCode::Stopped
-        );
-        assert!(is_workspace_stop(&refusal.stop));
+        assert!(matches!(
+            refusal,
+            super::super::AdmittedEqualityBoundedReadError::Stopped(
+                filament_exact::Stop::Physical(
+                    filament_exact::PhysicalStop::WorkspaceLimit { .. }
+                )
+            )
+        ));
         let super::super::EqualityFactWitness::EnumMember { case, .. } = &mut facts[2].fact else {
             panic!("enum member fact");
         };
         *case = "Changed".into();
         let mismatch = package
-            .admitted_equality(
+            .admitted_equality_bounded(
                 &application,
                 &occurrence,
                 &[application_row],
                 &facts,
                 &[],
-                &mut super::super::NativeJoinBudget::new(1000, u64::MAX),
+                &Bounds::unbounded(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             )
             .expect_err("changed member case refuses at member node");
+        let super::super::AdmittedEqualityBoundedReadError::Refused(mismatch) = mismatch else {
+            panic!("changed member case is a semantic refusal");
+        };
         assert_eq!(
             mismatch.code,
             super::super::AdmittedEqualityReadErrorCode::MismatchedEqualityWitness
@@ -4075,16 +3970,15 @@ pub(in crate::checked_package::v2) mod tests {
                 crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
             ),
         );
-        let missing = package
-            .admitted_equality(
+        let missing = refused(package.admitted_equality_bounded(
                 &application,
                 &occurrence,
                 &[row],
                 &[],
                 &[],
-                &mut super::super::NativeJoinBudget::new(1000, u64::MAX),
-            )
-            .expect_err("Decimal bounds need a Plan witness");
+                &Bounds::unbounded(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+            ));
         assert_eq!(
             missing.code,
             super::super::AdmittedEqualityReadErrorCode::UnavailableEqualityWitness
@@ -4163,15 +4057,15 @@ pub(in crate::checked_package::v2) mod tests {
                 crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
             ),
         );
-        let mut ample = super::super::NativeJoinBudget::new(u64::MAX, u64::MAX);
         let admitted = package
-            .admitted_equality(
+            .admitted_equality_bounded(
                 &application,
                 &occurrence,
                 std::slice::from_ref(&row),
                 &[],
                 &[],
-                &mut ample,
+                &Bounds::unbounded(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
             )
             .expect("joined Plan decision");
         assert_eq!(admitted.application(), &original);
@@ -4184,142 +4078,81 @@ pub(in crate::checked_package::v2) mod tests {
             EqualitySchedule::Plan
         );
 
-        let minimum = ample.visits();
-        assert!(minimum > 0);
-        #[allow(clippy::result_large_err)]
         let read_with_storage = |storage: u64| {
-            package.admitted_equality(
+            package.admitted_equality_bounded(
                 &application,
                 &occurrence,
                 std::slice::from_ref(&row),
                 &[],
                 &[],
-                &mut super::super::NativeJoinBudget::new(u64::MAX, storage),
+                &Bounds::unbounded(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, storage),
             )
         };
         let needed =
             smallest_allowance(|storage| read_with_storage(storage).as_ref() == Ok(&admitted));
         assert!(needed > 0, "the retained decision holds live storage");
-        let mut exact = super::super::NativeJoinBudget::new(minimum, needed);
-        assert_eq!(
-            package
-                .admitted_equality(
-                    &application,
-                    &occurrence,
-                    std::slice::from_ref(&row),
-                    &[],
-                    &[],
-                    &mut exact
-                )
-                .as_ref(),
-            Ok(&admitted)
-        );
-        assert_eq!(exact.visits(), minimum);
-        let mut shared = super::super::NativeJoinBudget::new(
-            minimum.saturating_mul(2).saturating_sub(1),
-            u64::MAX,
-        );
-        let first = package.admitted_equality(
-            &application,
-            &occurrence,
-            std::slice::from_ref(&row),
-            &[],
-            &[],
-            &mut shared,
-        );
-        assert_eq!(first.as_ref(), Ok(&admitted));
-        assert_eq!(shared.visits(), minimum);
-        let second = package.admitted_equality(
-            &application,
-            &occurrence,
-            std::slice::from_ref(&row),
-            &[],
-            &[],
-            &mut shared,
-        );
-        assert_eq!(
-            second.unwrap_err().code,
-            super::super::AdmittedEqualityReadErrorCode::WorkLimit
-        );
-        assert!(shared.visit_denial().expect("second read stops").visits > 0);
-        assert!(shared.visits() >= minimum);
-        assert!(shared.visits() <= shared.visit_limit());
-        let mut storage_short = super::super::NativeJoinBudget::new(u64::MAX, needed - 1);
+        assert_eq!(read_with_storage(needed).as_ref(), Ok(&admitted));
         let storage_error = package
-            .admitted_equality(
+            .admitted_equality_bounded(
                 &application,
                 &occurrence,
                 std::slice::from_ref(&row),
                 &[],
                 &[],
-                &mut storage_short,
+                &Bounds::unbounded(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, needed - 1),
             )
             .expect_err("one less storage byte refuses");
-        assert_eq!(
-            storage_error.code,
-            super::super::AdmittedEqualityReadErrorCode::Stopped
-        );
-        assert!(is_workspace_stop(&storage_error.stop));
-        assert_eq!(storage_short.visit_denial(), None);
-        let mut zero_storage = super::super::NativeJoinBudget::new(u64::MAX, 0);
+        assert!(matches!(
+            storage_error,
+            super::super::AdmittedEqualityBoundedReadError::Stopped(
+                filament_exact::Stop::Physical(
+                    filament_exact::PhysicalStop::WorkspaceLimit { .. }
+                )
+            )
+        ));
         let zero_error = package
-            .admitted_equality(
+            .admitted_equality_bounded(
                 &application,
                 &occurrence,
                 std::slice::from_ref(&row),
                 &[],
                 &[],
-                &mut zero_storage,
+                &Bounds::unbounded(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, 0),
             )
             .expect_err("zero storage refuses without owned diagnostic");
-        assert_eq!(
-            zero_error.code,
-            super::super::AdmittedEqualityReadErrorCode::Stopped
-        );
-        assert!(is_workspace_stop(&zero_error.stop));
-        assert_eq!(zero_error.application, None);
-        assert_eq!(zero_error.at, None);
-        assert_eq!(zero_error.materialization, None);
-        let short = package
-            .admitted_equality(
-                &application,
-                &occurrence,
-                std::slice::from_ref(&row),
-                &[],
-                &[],
-                &mut super::super::NativeJoinBudget::new(minimum - 1, u64::MAX),
+        assert!(matches!(
+            zero_error,
+            super::super::AdmittedEqualityBoundedReadError::Stopped(
+                filament_exact::Stop::Physical(
+                    filament_exact::PhysicalStop::WorkspaceLimit { .. }
+                )
             )
-            .expect_err("one visit less refuses");
+        ));
         assert_eq!(
-            short.code,
-            super::super::AdmittedEqualityReadErrorCode::WorkLimit
-        );
-        assert_eq!(short.attempted_work, 1);
-        assert_eq!(short.at.as_deref(), Some(&id('1')));
-        assert_eq!(
-            package
-                .admitted_equality(
+            refused(package.admitted_equality_bounded(
                     &application,
                     &occurrence,
                     &[],
                     &[],
                     &[],
-                    &mut super::super::NativeJoinBudget::new(100, u64::MAX)
-                )
-                .unwrap_err()
+                    &Bounds::unbounded(),
+                    &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+                ))
                 .code,
             super::super::AdmittedEqualityReadErrorCode::UnavailableEqualityWitness
         );
-        let duplicate = package
-            .admitted_equality(
+        let duplicate = refused(package.admitted_equality_bounded(
                 &application,
                 &occurrence,
                 &[row.clone(), row.clone()],
                 &[],
                 &[],
-                &mut super::super::NativeJoinBudget::new(100, u64::MAX),
-            )
-            .expect_err("duplicate stage rows refuse");
+                &Bounds::unbounded(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+            ));
         assert_eq!(
             duplicate.code,
             super::super::AdmittedEqualityReadErrorCode::DuplicateEqualityWitness
@@ -4330,32 +4163,30 @@ pub(in crate::checked_package::v2) mod tests {
                 .expect("other original key"),
             crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
         );
-        let mismatch = package
-            .admitted_equality(
+        let mismatch = refused(package.admitted_equality_bounded(
                 &application,
                 &occurrence,
                 &[changed_location],
                 &[],
                 &[],
-                &mut super::super::NativeJoinBudget::new(100, u64::MAX),
-            )
-            .expect_err("conflicting original location refuses");
+                &Bounds::unbounded(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+            ));
         assert_eq!(
             mismatch.code,
             super::super::AdmittedEqualityReadErrorCode::MismatchedEqualityWitness
         );
         let mut foreign = row;
         foreign.application.package = "foreign".into();
-        let foreign = package
-            .admitted_equality(
+        let foreign = refused(package.admitted_equality_bounded(
                 &application,
                 &occurrence,
                 &[foreign],
                 &[],
                 &[],
-                &mut super::super::NativeJoinBudget::new(100, u64::MAX),
-            )
-            .expect_err("foreign stage row refuses");
+                &Bounds::unbounded(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+            ));
         assert_eq!(
             foreign.code,
             super::super::AdmittedEqualityReadErrorCode::ForeignEqualityWitness
@@ -4365,30 +4196,28 @@ pub(in crate::checked_package::v2) mod tests {
             ordinal: 1,
         };
         assert_eq!(
-            package
-                .admitted_equality(
+            refused(package.admitted_equality_bounded(
                     &application,
                     &wrong_occurrence,
                     &[],
                     &[],
                     &[],
-                    &mut super::super::NativeJoinBudget::new(100, u64::MAX)
-                )
-                .expect_err("wrong occurrence refuses")
+                    &Bounds::unbounded(),
+                    &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+                ))
                 .code,
             super::super::AdmittedEqualityReadErrorCode::WrongOccurrence
         );
         assert_eq!(
-            self::package()
-                .admitted_equality(
+            refused(self::package().admitted_equality_bounded(
                     &application,
                     &occurrence,
                     &[],
                     &[],
                     &[],
-                    &mut super::super::NativeJoinBudget::new(100, u64::MAX)
-                )
-                .expect_err("application without producer decision refuses")
+                    &Bounds::unbounded(),
+                    &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+                ))
                 .code,
             super::super::AdmittedEqualityReadErrorCode::UnavailableEqualityDecision
         );
@@ -4446,44 +4275,26 @@ pub(in crate::checked_package::v2) mod tests {
             equality_facts: &[],
         };
         let application_rows = [row.clone()];
-        let mut complete_budget = crate::NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let complete = package
-            .project_selected_facts(ids(), rows(&application_rows), &mut complete_budget)
+        let read = |ids, rows| {
+            package.project_selected_facts_bounded(
+                ids,
+                rows,
+                &Bounds::unbounded(),
+                &StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+            )
+        };
+        let complete = read(ids(), rows(&application_rows))
             .unwrap();
-        let needed = complete_budget.visits();
-        assert!(needed > 0);
         assert!(complete.declarations.is_empty());
         assert!(complete.fields.is_empty());
         assert_eq!(complete.equalities.len(), 1);
         assert_eq!(complete.equalities[0].id, id);
         assert_eq!(complete.equalities[0].decision.application(), &original);
-        let mut exact_budget = crate::NativeJoinBudget::new(needed, u64::MAX);
         assert_eq!(
-            package
-                .clone()
-                .project_selected_facts(ids(), rows(&application_rows), &mut exact_budget)
-                .as_ref(),
+            read(ids(), rows(&application_rows)).as_ref(),
             Ok(&complete),
         );
-        assert_eq!(exact_budget.visits(), needed);
-        let mut short_budget = crate::NativeJoinBudget::new(needed - 1, u64::MAX);
-        let short = package
-            .project_selected_facts(ids(), rows(&application_rows), &mut short_budget)
-            .expect_err("one below the visits needed refuses");
-        assert!(is_visit_stop(&short), "{short:?}");
-        assert!(short.at.is_some());
-        assert!(short_budget.visits() <= short_budget.visit_limit());
-        assert_eq!(
-            short_budget.visit_denial(),
-            Some(crate::NativeJoinVisitDenial { visits: 1 })
-        );
-        let missing = package
-            .project_selected_facts(
-                ids(),
-                rows(&[]),
-                &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
-            )
-            .unwrap_err();
+        let missing = read(ids(), rows(&[])).unwrap_err();
         assert_eq!(
             missing.code,
             super::super::SelectedFactsErrorCode::MissingRow
@@ -4495,13 +4306,7 @@ pub(in crate::checked_package::v2) mod tests {
             crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
         );
         let mismatched_rows = [wrong_location];
-        let mismatch = package
-            .project_selected_facts(
-                ids(),
-                rows(&mismatched_rows),
-                &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
-            )
-            .unwrap_err();
+        let mismatch = read(ids(), rows(&mismatched_rows)).unwrap_err();
         assert_eq!(
             mismatch.code,
             super::super::SelectedFactsErrorCode::Equality
@@ -4513,35 +4318,23 @@ pub(in crate::checked_package::v2) mod tests {
         let mut unrelated = row.clone();
         unrelated.application = self::id('1');
         let more_rows = [unrelated, row.clone()];
-        let mut more_budget = crate::NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let more = package
-            .project_selected_facts(ids(), rows(&more_rows), &mut more_budget)
-            .unwrap();
+        let more = read(ids(), rows(&more_rows)).unwrap();
         assert_eq!(more.equalities, complete.equalities);
-        assert!(more_budget.visits() > needed);
         let duplicate_rows = [row.clone(), row];
-        let duplicate = package
-            .project_selected_facts(
-                ids(),
-                rows(&duplicate_rows),
-                &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
-            )
-            .unwrap_err();
+        let duplicate = read(ids(), rows(&duplicate_rows)).unwrap_err();
         assert_eq!(
             duplicate.code,
             super::super::SelectedFactsErrorCode::DuplicateRow
         );
         let mut foreign = id.clone();
         foreign.application.package = "foreign".into();
-        let foreign_error = package
-            .project_selected_facts(
+        let foreign_error = read(
                 super::super::SelectedFactIds {
                     declarations: &[],
                     fields: &[],
                     equalities: &[foreign.clone()],
                 },
                 rows(&application_rows),
-                &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
             )
             .unwrap_err();
         assert_eq!(
@@ -4551,15 +4344,13 @@ pub(in crate::checked_package::v2) mod tests {
         assert_eq!(foreign_error.at.as_deref(), Some(&foreign.application));
         let mut wrong_occurrence = id.clone();
         wrong_occurrence.occurrence.ordinal = 1;
-        let wrong_occurrence_error = package
-            .project_selected_facts(
+        let wrong_occurrence_error = read(
                 super::super::SelectedFactIds {
                     declarations: &[],
                     fields: &[],
                     equalities: &[wrong_occurrence],
                 },
                 rows(&application_rows),
-                &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
             )
             .unwrap_err();
         assert_eq!(
@@ -4811,28 +4602,6 @@ pub(in crate::checked_package::v2) mod tests {
         }
     }
 
-    #[trace("TC-048", "FR-038-AC-235")]
-    #[test]
-    fn narrow_exact_budget_and_one_less_preserve_first_failure() {
-        let p = narrow_record("0", "9", "3");
-        let success = read(&p).expect("closed narrow");
-        // One selected application resolution, then per operand: argument,
-        // child and family resolutions (3); root resolution+visit (2); the
-        // record member, binding and reference edges (3); narrow resolution+
-        // visit+wrapper (3); range and Integer resolution+visit (4); two range
-        // member+binding edges (4); narrow argument edge (1); and literal
-        // resolution+visit (2). Decimal text is examined in place and is not
-        // priced.
-        let needed = least_limit(&p);
-        assert_eq!(needed, 1 + 2 * (3 + 2 + 3 + 3 + 4 + 4 + 1 + 2));
-        assert_eq!(read_with(&p, needed), Ok(success));
-        assert_eq!(
-            read_with(&p, needed - 1),
-            Err(Error::WorkLimit { limit: needed - 1 })
-        );
-        assert_eq!(read_with(&p, 0), Err(Error::WorkLimit { limit: 0 }));
-    }
-
     #[trace("TC-048")]
     #[test]
     fn narrow_wrapper_range_and_literal_defects_keep_exact_typed_loci() {
@@ -4951,20 +4720,11 @@ pub(in crate::checked_package::v2) mod tests {
 
     #[trace("TC-048", "FR-038-AC-235")]
     #[test]
-    fn narrow_long_decimals_are_examined_in_place_and_graph_order_keeps_visits() {
+    fn narrow_long_decimals_are_examined_in_place_and_graph_order_is_stable() {
         let lower = format!("-{}", "9".repeat(300));
         let upper = "8".repeat(400);
         let p = narrow_record(&lower, &upper, "0");
-        let expected = 1 + 2 * 22;
         let result = read(&p).expect("long endpoints checked without narrowing");
-        assert_eq!(least_limit(&p), expected);
-        assert_eq!(read_with(&p, expected), Ok(result.clone()));
-        assert_eq!(
-            read_with(&p, expected - 1),
-            Err(Error::WorkLimit {
-                limit: expected - 1
-            })
-        );
         let mut permuted = p;
         std::sync::Arc::make_mut(&mut permuted.wire)
             .semantic_graph
@@ -4977,7 +4737,7 @@ pub(in crate::checked_package::v2) mod tests {
 
     #[trace("TC-048", "FR-038-AC-235")]
     #[test]
-    fn narrow_endpoint_text_beyond_the_value_limit_stops_instead_of_pricing_visits() {
+    fn narrow_endpoint_text_beyond_the_value_limit_stops() {
         use filament_exact::{Bounds, Cancel, LimitKind, Stop, ValueLimits};
 
         let p = narrow_record(&format!("-{}", "9".repeat(300)), &"8".repeat(400), "0");
@@ -4989,7 +4749,6 @@ pub(in crate::checked_package::v2) mod tests {
             .composite_application_operands(
                 &id('6'),
                 &expression_occurrence(),
-                u64::MAX,
                 &Bounds::new(limits, Cancel::new()),
                 &crate::exact_fixture::storage(),
             )
@@ -5006,47 +4765,6 @@ pub(in crate::checked_package::v2) mod tests {
                 }
             ),
             "{refusal:?}"
-        );
-    }
-
-    #[trace("TC-048", "FR-038-AC-235")]
-    #[test]
-    fn narrow_work_exhaustion_precedes_wrapper_membership_and_later_operand_errors() {
-        // At the least sufficient limit the typed defect is reported; one
-        // visit fewer reports exhaustion instead, so a denied visit wins.
-        let assert_exhaustion_first = |package: &CheckedPackageV2, expected: Error| {
-            let reached = least_limit(package);
-            assert!(reached > 0);
-            assert_eq!(read_with(package, reached), Err(expected));
-            assert_eq!(
-                read_with(package, reached - 1),
-                Err(Error::WorkLimit { limit: reached - 1 })
-            );
-        };
-        let mut malformed = narrow_record("0", "9", "3");
-        edit_body(&mut malformed, 7, |body| body["operator"] = json!("binary"));
-        sync_term(&mut malformed, 7);
-        assert_exhaustion_first(&malformed, type_error(0, Some(id('7'))));
-        let mut outside = narrow_record("0", "9", "4");
-        // Make the inclusive maximum smaller without changing decimal lengths.
-        edit_body(&mut outside, 6, |body| {
-            body["members"][1]["value"]["value"] = json!("3")
-        });
-        sync_term(&mut outside, 6);
-        assert_exhaustion_first(&outside, type_error(0, Some(id('7'))));
-        let mut later = narrow_record("0", "9", "3");
-        application_arguments(&mut later)[1] = CheckedTerm::Literal {
-            type_id: id('2'),
-            value_kind: LiteralKind::Integer,
-            value: crate::checked_package::CheckedJson::scalar(&json!("1")),
-        };
-        assert_exhaustion_first(
-            &later,
-            unsupported(
-                1,
-                Some(id('2')),
-                CheckedUnsupportedCompositeOperand::InlineInteger,
-            ),
         );
     }
 
@@ -5193,7 +4911,7 @@ pub(in crate::checked_package::v2) mod tests {
         ] {
             let bounds = crate::exact_fixture::bounds();
             let storage = crate::exact_fixture::storage();
-            let mut walk = Walk::new(100_000, &bounds, &storage).expect("walk");
+            let mut walk = Walk::new(&bounds, &storage).expect("walk");
             let (shape, positions) =
                 project_type(&graph, &root, &ty, 0, &mut walk).expect("type-walk mapping");
             assert_eq!(shape.len(), expected_shape);
@@ -5258,7 +4976,6 @@ pub(in crate::checked_package::v2) mod tests {
                 child: id('9')
             })
         );
-        assert_eq!(read_with(&p, 0), Err(Error::WorkLimit { limit: 0 }));
     }
 
     #[trace("TC-048", "FR-038-AC-181", "FR-038-AC-178")]
@@ -5492,17 +5209,6 @@ pub(in crate::checked_package::v2) mod tests {
                 CheckedUnsupportedCompositeOperand::NonliteralGraphValue
             ))
         );
-    }
-
-    #[trace("TC-048", "FR-038-AC-181")]
-    #[test]
-    fn attempted_visit_overflow_is_a_refusal_even_at_the_maximum_limit() {
-        let bounds = crate::exact_fixture::bounds();
-        let storage = crate::exact_fixture::storage();
-        let mut walk = Walk::new(u64::MAX, &bounds, &storage).expect("walk");
-        walk.visits = u64::MAX;
-        assert_eq!(walk.visit(), Err(Error::WorkLimit { limit: u64::MAX }));
-        assert_eq!(walk.visits, u64::MAX);
     }
 
     #[cfg(target_pointer_width = "64")]

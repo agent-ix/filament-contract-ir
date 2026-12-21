@@ -331,7 +331,6 @@ trait ReadOperands {
         &self,
         application: &CheckedNodeId,
         occurrence: &CheckedOccurrence,
-        work_limit: u64,
     ) -> Result<CheckedCompositeOperands, Error>;
 }
 
@@ -340,44 +339,19 @@ impl ReadOperands for CheckedPackageV2 {
         &self,
         application: &CheckedNodeId,
         occurrence: &CheckedOccurrence,
-        work_limit: u64,
     ) -> Result<CheckedCompositeOperands, Error> {
         self.composite_application_operands(
             application,
             occurrence,
-            work_limit,
             &filament_contract_model::exact_fixture::bounds(),
             &filament_contract_model::exact_fixture::storage(),
         )
     }
 }
 
-/// The least visit limit at which the selected application is read without a
-/// visit refusal, by bisection on the limit.
-fn least_visit_limit(package: &CheckedPackageV2, application: &str) -> u64 {
-    let application = typed_node_id(application);
-    let refused = |limit| {
-        matches!(
-            package.read_operands(&application, &occurrence(0), limit),
-            Err(Error::WorkLimit { .. })
-        )
-    };
-    let (mut low, mut high) = (0, 100_000);
-    assert!(!refused(high), "a generous limit must not refuse");
-    while low < high {
-        let middle = low + (high - low) / 2;
-        if refused(middle) {
-            low = middle + 1;
-        } else {
-            high = middle;
-        }
-    }
-    low
-}
-
 fn project(package: &CheckedPackageV2, application: &str) -> CheckedCompositeOperands {
     let result = package
-        .read_operands(&typed_node_id(application), &occurrence(0), 100_000)
+        .read_operands(&typed_node_id(application), &occurrence(0))
         .expect("authored projection");
     inspect_public_fields(&result);
     result
@@ -564,10 +538,6 @@ fn tc_048_structural_operator_is_typed_across_operand_shapes() {
                 .collect::<Vec<_>>(),
             vec![0, 1]
         );
-        assert_eq!(
-            least_visit_limit(&package, &eq_id),
-            least_visit_limit(&package, &ne_id)
-        );
     }
 }
 
@@ -600,12 +570,12 @@ fn tc_048_positional_children_and_selected_occurrences_survive_repeated_calls_an
         assert_eq!(entry.semantic_type, typed_node_id(&record));
     }
     let selected = package
-        .read_operands(&typed_node_id(&app), &occurrence(1), 100_000)
+        .read_operands(&typed_node_id(&app), &occurrence(1))
         .expect("second authentic occurrence");
     assert_eq!(selected.occurrence, occurrence(1));
     assert_eq!(selected.operands, result.operands);
     assert_eq!(
-        package.read_operands(&typed_node_id(&app), &occurrence(2), 100_000),
+        package.read_operands(&typed_node_id(&app), &occurrence(2)),
         Err(Error::MissingOccurrence {
             application: typed_node_id(&app),
             occurrence: occurrence(2)
@@ -647,12 +617,12 @@ fn tc_048_positional_children_and_selected_occurrences_survive_repeated_calls_an
     assert_eq!(inequality.occurrence, occurrence(0));
     assert_eq!(inequality.operands, result.operands);
     let selected = package
-        .read_operands(&typed_node_id(&ne), &occurrence(1), 100_000)
+        .read_operands(&typed_node_id(&ne), &occurrence(1))
         .expect("second authentic inequality occurrence");
     assert_eq!(selected.occurrence, occurrence(1));
     assert_eq!(selected.operands, inequality.operands);
     assert_eq!(
-        package.read_operands(&typed_node_id(&ne), &occurrence(2), 100_000),
+        package.read_operands(&typed_node_id(&ne), &occurrence(2)),
         Err(Error::MissingOccurrence {
             application: typed_node_id(&ne),
             occurrence: occurrence(2)
@@ -672,7 +642,7 @@ fn tc_048_positional_children_and_selected_occurrences_survive_repeated_calls_an
     "FR-038-AC-200"
 )]
 #[test]
-fn tc_048_exact_authored_decimal_bounds_and_paths_have_a_reproducible_work_boundary() {
+fn tc_048_exact_authored_decimal_bounds_and_paths_are_stable() {
     let mut f = Fixture::new();
     let integer = f.integer.clone();
     let low = "-40000000000000000000000000000000000000000000000000";
@@ -742,48 +712,9 @@ fn tc_048_exact_authored_decimal_bounds_and_paths_have_a_reproducible_work_bound
         }
         other => panic!("integer bounds: {other:?}"),
     }
-    let id = typed_node_id(&app);
     let occurrence = occurrence(0);
-    // Independent semantic visits for each operand (five shape nodes):
-    // 1 operand + 1 child resolution + 1 family resolution;
-    // 5 shape resolutions + 5 shape visits + 2 position visits;
-    // 4 child/forward edges + 2 descriptor-family resolutions;
-    // 0+1+1+2+2 retained shape path elements + 1+2 position path elements.
-    // The field name and the decimal endpoints are retained text: they are
-    // reserved from storage and are not priced in visits.
-    let expected_per_operand = 3 + 5 + 5 + 2 + 4 + 2 + 6 + 3;
-    let expected = 1 + 2 * expected_per_operand;
-    assert_eq!(least_visit_limit(&package, &app), expected);
-    assert_eq!(least_visit_limit(&package, &ne), expected);
-    assert_eq!(
-        package.read_operands(&id, &occurrence, expected),
-        Ok(result.clone())
-    );
-    assert_eq!(
-        package.read_operands(&id, &occurrence, expected - 1),
-        Err(Error::WorkLimit {
-            limit: expected - 1
-        })
-    );
-    assert_eq!(
-        package.read_operands(&id, &occurrence, 0),
-        Err(Error::WorkLimit { limit: 0 })
-    );
     let ne_id = typed_node_id(&ne);
-    assert_eq!(
-        package.read_operands(&ne_id, &occurrence, expected),
-        Ok(inequality.clone())
-    );
-    assert_eq!(
-        package.read_operands(&ne_id, &occurrence, expected - 1),
-        Err(Error::WorkLimit {
-            limit: expected - 1
-        })
-    );
-    assert_eq!(
-        package.read_operands(&ne_id, &occurrence, 0),
-        Err(Error::WorkLimit { limit: 0 })
-    );
+    assert_eq!(package.read_operands(&ne_id, &occurrence), Ok(inequality.clone()));
     let mut reversed = f.wire();
     reversed["semantic_graph"]["nodes"]
         .as_array_mut()
@@ -950,7 +881,7 @@ fn tc_048_closed_graph_values_preserve_identity_while_free_values_and_unions_ref
     );
     assert_eq!(
         f.read()
-            .read_operands(&typed_node_id(&referenced_app), &occurrence(0), 100_000),
+            .read_operands(&typed_node_id(&referenced_app), &occurrence(0)),
         Err(Error::UnsupportedOperand {
             ordinal: 1,
             type_node: Some(typed_node_id(&sequence)),
@@ -959,7 +890,7 @@ fn tc_048_closed_graph_values_preserve_identity_while_free_values_and_unions_ref
     );
     assert_eq!(
         f.read()
-            .read_operands(&typed_node_id(&referenced_ne), &occurrence(0), 100_000),
+            .read_operands(&typed_node_id(&referenced_ne), &occurrence(0)),
         Err(Error::UnsupportedOperand {
             ordinal: 1,
             type_node: Some(typed_node_id(&sequence)),
@@ -1023,7 +954,7 @@ fn tc_048_closed_graph_values_preserve_identity_while_free_values_and_unions_ref
     );
     assert_eq!(
         f.read()
-            .read_operands(&typed_node_id(&member_application), &occurrence(0), 100_000),
+            .read_operands(&typed_node_id(&member_application), &occurrence(0)),
         Err(Error::UnsupportedOperand {
             ordinal: 1,
             type_node: Some(typed_node_id(&sequence)),
@@ -1085,7 +1016,7 @@ fn tc_048_closed_graph_values_preserve_identity_while_free_values_and_unions_ref
     );
     assert_eq!(
         f.read()
-            .read_operands(&typed_node_id(&open_app), &occurrence(0), 100_000),
+            .read_operands(&typed_node_id(&open_app), &occurrence(0)),
         Err(Error::UnsupportedOperand {
             ordinal: 0,
             type_node: Some(typed_node_id(&boolean)),
@@ -1127,7 +1058,7 @@ fn tc_048_closed_graph_values_preserve_identity_while_free_values_and_unions_ref
     let package = f.read();
     for app in [union_app, nested_app, parameter_app, union_ne] {
         assert_eq!(
-            package.read_operands(&typed_node_id(&app), &occurrence(0), 100_000),
+            package.read_operands(&typed_node_id(&app), &occurrence(0)),
             Err(Error::UnsupportedDomain {
                 ordinal: 0,
                 type_node: typed_node_id(&union)
@@ -1147,7 +1078,7 @@ fn tc_048_closed_graph_values_preserve_identity_while_free_values_and_unions_ref
     );
     assert_eq!(
         f.read()
-            .read_operands(&typed_node_id(&inline_app), &occurrence(0), 100_000),
+            .read_operands(&typed_node_id(&inline_app), &occurrence(0)),
         Err(Error::UnsupportedOperand {
             ordinal: 0,
             type_node: Some(typed_node_id(&option)),
@@ -1156,7 +1087,7 @@ fn tc_048_closed_graph_values_preserve_identity_while_free_values_and_unions_ref
     );
     assert_eq!(
         f.read()
-            .read_operands(&typed_node_id(&inline_ne), &occurrence(0), 100_000),
+            .read_operands(&typed_node_id(&inline_ne), &occurrence(0)),
         Err(Error::UnsupportedOperand {
             ordinal: 1,
             type_node: Some(typed_node_id(&option)),
@@ -1195,11 +1126,6 @@ fn tc_048_optional_wrapper_paths_and_all_reentries_preserve_distinct_source_rout
         let package = f.read();
         let result = project(&package, &app);
         assert_eq!(project(&package, &ne).operands, result.operands);
-        // Per operand: operand/child/family=3, three node resolutions+shape
-        // visits=6, two edges=2, retained shape path elements=0+1+2=3.
-        // The retained field name is not priced, and the optional wrapper
-        // adds no visit or segment.
-        assert_eq!(least_visit_limit(&package, &app), 1 + 2 * (3 + 6 + 2 + 3));
     }
     for wrapped in [false, true] {
         let mut f = Fixture::new();
@@ -1712,7 +1638,6 @@ fn error_payload(error: Error) -> (&'static str, Option<u64>, Option<CheckedNode
             ("unsupported domain", Some(ordinal), Some(type_node))
         }
         Error::PositionOutOfRange { ordinal, type_node } => ("position", ordinal, type_node),
-        Error::WorkLimit { limit: _ } => ("work", None, None),
         Error::Stopped { stop: _ } => ("stopped", None, None),
     }
 }
@@ -1736,25 +1661,25 @@ fn tc_048_external_error_consumer_retains_authentic_node_and_application_loci() 
     let package = f.read();
     let unknown = typed_node_id("composite/absent/application");
     let err = package
-        .read_operands(&unknown, &occurrence(0), 100_000)
+        .read_operands(&unknown, &occurrence(0))
         .expect_err("unknown");
     assert_eq!(error_payload(err), ("unknown", None, Some(unknown)));
     let err = package
-        .read_operands(&typed_node_id(&p), &occurrence(0), 100_000)
+        .read_operands(&typed_node_id(&p), &occurrence(0))
         .expect_err("not application");
     assert_eq!(
         error_payload(err),
         ("application", None, Some(typed_node_id(&p)))
     );
     let err = package
-        .read_operands(&typed_node_id(&eq), &occurrence(2), 100_000)
+        .read_operands(&typed_node_id(&eq), &occurrence(2))
         .expect_err("absent occurrence");
     assert_eq!(
         error_payload(err),
         ("occurrence", None, Some(typed_node_id(&eq)))
     );
     let err = package
-        .read_operands(&typed_node_id(&ineligible), &occurrence(0), 100_000)
+        .read_operands(&typed_node_id(&ineligible), &occurrence(0))
         .expect_err("admitted nonstructural operation");
     assert_eq!(
         error_payload(err),
@@ -1785,7 +1710,6 @@ fn tc_048_result_holds_its_storage_lease_until_the_last_clone_drops() {
         .composite_application_operands(
             &application,
             &occurrence(0),
-            100_000,
             &filament_contract_model::exact_fixture::bounds(),
             &storage,
         )
@@ -1813,7 +1737,6 @@ fn tc_048_least_storage_bound_admits_and_one_less_stops_with_nothing_left_live()
         let result = package.composite_application_operands(
             &application,
             &occurrence(0),
-            100_000,
             &filament_contract_model::exact_fixture::bounds(),
             &storage,
         );
@@ -1852,7 +1775,7 @@ fn tc_048_least_storage_bound_admits_and_one_less_stops_with_nothing_left_live()
 
 #[trace("TC-048", "FR-038-AC-181")]
 #[test]
-fn tc_048_cancellation_is_stopped_and_never_a_work_limit() {
+fn tc_048_cancellation_is_stopped() {
     use filament_exact::{CancelCause, Stop};
 
     let (package, application) = parameter_equality();
@@ -1860,7 +1783,7 @@ fn tc_048_cancellation_is_stopped_and_never_a_work_limit() {
     bounds.cancel().cancel(CancelCause::Deadline);
     let storage = filament_contract_model::exact_fixture::storage();
     let refused = package
-        .composite_application_operands(&application, &occurrence(0), 100_000, &bounds, &storage)
+        .composite_application_operands(&application, &occurrence(0), &bounds, &storage)
         .expect_err("a cancelled handle stops the projection");
     assert_eq!(
         refused,

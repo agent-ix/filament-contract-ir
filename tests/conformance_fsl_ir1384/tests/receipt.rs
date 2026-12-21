@@ -612,17 +612,6 @@ fn mismatched_emissions_refuse_with_typed_authority_errors() {
         );
         assert_eq!(refusal(&error).at.as_deref(), Some(plan.clause()), "{label}");
         assert_eq!(refusal(&error).occurrence, Some(claim.clone()), "{label}");
-        assert!(
-            matches!(
-                refusal(&error).denied_locus,
-                None | Some(NativeJoinLocus {
-                    source: NativeJoinLocusSource::MonitorSeed(_),
-                    ..
-                })
-            ),
-            "{label}: {:?}",
-            refusal(&error).denied_locus
-        );
     }
 
     // The foreign check precedes the clause check.
