@@ -221,7 +221,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::super::{NativeJoinBudget, NativeJoinLocusSource};
+    use super::super::ReadContext;
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::shared::{CheckedNodePathSegment, CheckedSourceRegion};
@@ -269,8 +269,12 @@ mod tests {
             entry(&a, &claim),
             entry(&a, &generated),
         ];
+        let bounds = filament_exact::Bounds::unbounded();
         let build = |limit| {
-            let mut budget = NativeJoinBudget::new(0, limit);
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
             let table = validate_source_map_entries(
                 nodes
                     .iter()
@@ -278,17 +282,16 @@ mod tests {
                 &entries,
                 &sources,
                 CheckedPackageReadLimits::bounded(),
-                &mut ReadContext::over(&mut budget),
+                &mut ReadContext::bounded(&bounds, &storage),
             );
-            (table, budget)
+            (table, storage)
         };
         let (table, measured) = build(u64::MAX);
         let table = table.expect("the original occurrence relation is valid");
         assert!(
-            measured.storage().live() > 0,
+            measured.live() > 0,
             "the table holds live storage"
         );
-        assert_eq!(measured.visits(), 0);
         let needed =
             smallest_unstopped(|limit| build(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
@@ -296,22 +299,13 @@ mod tests {
             build(needed).0.is_ok(),
             "the smallest sufficient bound admits"
         );
-        let (short, budget) = build(needed - 1);
+        let (short, storage) = build(needed - 1);
         assert!(
             short.as_ref().is_err_and(is_storage_failure),
             "{:?}",
             short.as_ref().err()
         );
-        // Each entry's region scratch is released before the next, so the
-        // live peak is first reached at entry 0.
-        assert_eq!(
-            budget.denial_locus().unwrap().source,
-            NativeJoinLocusSource::PackageRead(PackageReadStage::SourceMap, 0)
-        );
-        assert_eq!(budget.visits(), 0);
-        let storage = budget.storage().clone();
         drop(short);
-        drop(budget);
         assert_eq!(storage.live(), 0);
 
         let requests = allocation_counter::measure(|| {

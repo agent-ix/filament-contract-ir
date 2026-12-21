@@ -393,9 +393,14 @@ fn direct_narrow_of(term: &CheckedTerm, expression: &CheckedNodeId) -> bool {
     else {
         return false;
     };
+    let bounds = filament_exact::Bounds::unbounded();
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
     let Ok(Some(operation)) = super::super::operations::OperationWire::from_record(
         operation.record(),
-        &mut super::super::ReadContext::new(u64::MAX),
+        &mut super::super::ReadContext::bounded(&bounds, &storage),
     ) else {
         return false;
     };

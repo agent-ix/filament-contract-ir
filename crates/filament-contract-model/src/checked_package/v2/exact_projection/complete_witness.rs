@@ -10,10 +10,9 @@ use super::super::{
 use super::{
     ExactTypeProjectionError, ExactTypeProjectionErrorCode, SelectedExactIdentities,
     SelectedExactIdentity, SelectedSourceUnitRow, SelectedTupleDeclarationRow,
-    ProjectionBudget,
-    charge_native_text_pair, charge_native_work, charge_source_union_text, check_native_text,
+    ProjectionBudget, charge_native_text_pair, charge_source_union_text, check_native_text,
     exact_collection_kind, selected_declaration_error, selected_declaration_error_budgeted,
-    witness_error, witness_error_with_budget,
+    poll_projection_step, witness_error, witness_error_with_budget,
 };
 use filament_exact::{NodeKey, UnitId};
 
@@ -73,7 +72,7 @@ impl SelectedExactIdentities {
                 validate_admitted_tuple(package, row, budget)?;
                 let id = &row.structural_node;
                 for prior in &tuple_rows[..index] {
-                    charge_native_work(budget, id, id, "admitted_tuple_input_uniqueness", 1)?;
+                    poll_projection_step(budget, id, id, "admitted_tuple_input_uniqueness", 1)?;
                     if prior.structural_node == row.structural_node {
                         return Err(witness_error_with_budget(
                             id,
@@ -83,7 +82,7 @@ impl SelectedExactIdentities {
                     }
                 }
                 if let Some(prior) = selected.admitted_tuples.get(id) {
-                    charge_native_work(budget, id, id, "admitted_tuple_existing", 1)?;
+                    poll_projection_step(budget, id, id, "admitted_tuple_existing", 1)?;
                     check_native_text(budget, &row.selected_document)?;
                     check_native_text(budget, &row.original_identity)?;
                     if prior == row {
@@ -122,7 +121,7 @@ impl SelectedExactIdentities {
                     ));
                 };
                 for prior in &source_unit_rows[..index] {
-                    charge_native_work(budget, id, id, "admitted_unit_input_uniqueness", 1)?;
+                    poll_projection_step(budget, id, id, "admitted_unit_input_uniqueness", 1)?;
                     if prior.structural_node == row.structural_node {
                         return Err(witness_error_with_budget(
                             id,
@@ -132,11 +131,11 @@ impl SelectedExactIdentities {
                     }
                 }
                 if let Some(prior) = selected.admitted_source_units.get(id) {
-                    charge_native_work(budget, id, id, "admitted_unit_existing", 1)?;
+                    poll_projection_step(budget, id, id, "admitted_unit_existing", 1)?;
                     check_native_text(budget, &row.source_authority)?;
                     check_native_text(budget, &row.source_identity)?;
                     for part in &row.qualified_declaration {
-                        charge_native_work(budget, id, id, "admitted_unit_existing", 1)?;
+                        poll_projection_step(budget, id, id, "admitted_unit_existing", 1)?;
                         check_native_text(budget, part)?;
                     }
                     if prior == row {
@@ -231,7 +230,7 @@ impl SelectedExactIdentities {
         budget: &mut ProjectionBudget<'_>,
     ) -> Result<(), ExactTypeProjectionError> {
         let mut compare = |node: &CheckedNodeId, candidate: &NodeKey| {
-            charge_native_work(budget, at, node, "identity_handle_owner", 1)?;
+            poll_projection_step(budget, at, node, "identity_handle_owner", 1)?;
             if own != Some(node) && candidate == key {
                 Err(witness_error_with_budget(
                     at,
@@ -294,7 +293,7 @@ impl SelectedExactIdentities {
         budget: &mut ProjectionBudget<'_>,
     ) -> Result<(), ExactTypeProjectionError> {
         for (id, row) in self.model_unions.iter() {
-            charge_native_work(budget, at, id, "source_admitted_handle_owner", 1)?;
+            poll_projection_step(budget, at, id, "source_admitted_handle_owner", 1)?;
             if &row.type_handle == key || &row.settled_key == key {
                 return Err(binding_error(
                     at,
@@ -304,7 +303,7 @@ impl SelectedExactIdentities {
             }
         }
         for row in self.model_enum_shapes.values() {
-            charge_native_work(
+            poll_projection_step(
                 budget,
                 at,
                 &row.structural_node,
@@ -319,7 +318,7 @@ impl SelectedExactIdentities {
                 ));
             }
             for case in &row.cases {
-                charge_native_work(
+                poll_projection_step(
                     budget,
                     at,
                     &case.structural_node,
@@ -336,7 +335,7 @@ impl SelectedExactIdentities {
             }
         }
         for (id, row) in self.admitted_tuples.iter() {
-            charge_native_work(budget, at, id, "source_admitted_handle_owner", 1)?;
+            poll_projection_step(budget, at, id, "source_admitted_handle_owner", 1)?;
             if &row.node_key == key {
                 return Err(binding_error(
                     at,
@@ -346,7 +345,7 @@ impl SelectedExactIdentities {
             }
         }
         for (id, row) in self.admitted_source_units.iter() {
-            charge_native_work(budget, at, id, "source_admitted_handle_owner", 1)?;
+            poll_projection_step(budget, at, id, "source_admitted_handle_owner", 1)?;
             let UnitId::Declared(candidate) = &row.unit_id else {
                 return Err(binding_error(
                     id,
@@ -378,7 +377,7 @@ impl SelectedExactIdentities {
             .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
         for (id, row) in self.declarations.iter() {
             check_row_key(id, &row.structural_node, budget)?;
-            charge_native_work(
+            poll_projection_step(
                 budget,
                 &row.structural_node,
                 &row.structural_node,
@@ -397,7 +396,7 @@ impl SelectedExactIdentities {
         let mut fields = storage::LeasedVec::with_capacity(budget.storage(), 0)
             .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
         for row in self.fields.iter() {
-            charge_native_work(
+            poll_projection_step(
                 budget,
                 &row.record_node,
                 &row.record_node,
@@ -516,7 +515,7 @@ impl SelectedExactIdentities {
             for (id, row) in self.source_enums.iter() {
                 check_row_key(id, &row.declaration.structural_node, budget)?;
                 for variant in row.declaration.shape.variants() {
-                    charge_native_work(
+                    poll_projection_step(
                         budget,
                         &row.declaration.structural_node,
                         &row.declaration.structural_node,
@@ -540,7 +539,7 @@ impl SelectedExactIdentities {
         // uses, so no row survives validation that the join would refuse.
         for (index, (id, row)) in self.model_unions.iter().enumerate() {
             check_row_key(id, &row.structural_node, budget)?;
-            charge_native_work(budget, id, id, "recheck_model_union", 1)?;
+            poll_projection_step(budget, id, id, "recheck_model_union", 1)?;
             self.validate_union_row(package, index, row, |_| Ok(()), budget)?;
         }
         if !self.source_collections.is_empty() {
@@ -570,7 +569,7 @@ impl SelectedExactIdentities {
         // Declarations, including model-owned units, share one ascending
         // structural order before any effective-field obligation.
         for id in package.node_ids_ascending() {
-            charge_native_work(budget, id, id, "complete_declaration_candidate", 1)?;
+            poll_projection_step(budget, id, id, "complete_declaration_candidate", 1)?;
             if package
                 .models
                 .selected_declaration(id)
@@ -603,11 +602,11 @@ impl SelectedExactIdentities {
             }
         }
         for (id, declaration) in package.models.selected_declarations() {
-            charge_native_work(budget, id, id, "complete_record_candidate", 1)?;
+            poll_projection_step(budget, id, id, "complete_record_candidate", 1)?;
             if declaration.form != DeclarationForm::RecordValueType {
                 continue;
             }
-            charge_native_work(budget, id, id, "complete_record_fields", 1)?;
+            poll_projection_step(budget, id, id, "complete_record_fields", 1)?;
             let (ambiguous, fields) =
                 package.models.selected_record_fields(id).ok_or_else(|| {
                     witness_error(
@@ -624,7 +623,7 @@ impl SelectedExactIdentities {
                 ));
             }
             for field in fields {
-                charge_native_work(budget, id, id, "complete_effective_field", 1)?;
+                poll_projection_step(budget, id, id, "complete_effective_field", 1)?;
                 let mut found = false;
                 for row in self.fields.iter() {
                     charge_native_text_pair(
@@ -641,9 +640,9 @@ impl SelectedExactIdentities {
             }
         }
         for (id, declaration) in package.models.selected_declarations() {
-            charge_native_work(budget, id, id, "complete_tuple_candidate", 1)?;
+            poll_projection_step(budget, id, id, "complete_tuple_candidate", 1)?;
             if declaration.form == DeclarationForm::TupleValueType {
-                charge_native_work(budget, id, id, "complete_admitted_tuple", 1)?;
+                poll_projection_step(budget, id, id, "complete_admitted_tuple", 1)?;
                 require(
                     self.admitted_tuples.contains_key(id),
                     id,
@@ -654,11 +653,11 @@ impl SelectedExactIdentities {
         }
         // Every union-family node of the selected documents has its row.
         for (id, declaration) in package.models.selected_declarations() {
-            charge_native_work(budget, id, id, "complete_union_candidate", 1)?;
+            poll_projection_step(budget, id, id, "complete_union_candidate", 1)?;
             if declaration.form == DeclarationForm::VariantType
                 && package.models.variant_family(id) == Some("union")
             {
-                charge_native_work(budget, id, id, "complete_model_union", 1)?;
+                poll_projection_step(budget, id, id, "complete_model_union", 1)?;
                 require(
                     self.model_unions.contains_key(id),
                     id,
@@ -668,9 +667,9 @@ impl SelectedExactIdentities {
             }
         }
         for id in package.node_ids_ascending() {
-            charge_native_work(budget, id, id, "complete_unit_candidate", 1)?;
+            poll_projection_step(budget, id, id, "complete_unit_candidate", 1)?;
             if package.node_kind(id) == Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Unit)) {
-                charge_native_work(budget, id, id, "complete_declared_unit", 1)?;
+                poll_projection_step(budget, id, id, "complete_declared_unit", 1)?;
                 match package.node(id).and_then(|node| node.owner.as_ref()) {
                     Some(CheckedNodeOwner::Source { .. }) => require(
                         self.admitted_source_units.contains_key(id),
@@ -696,7 +695,7 @@ impl SelectedExactIdentities {
         }
         for family in 0..5 {
             for id in package.node_ids_ascending() {
-                charge_native_work(budget, id, id, "complete_source_type", 1)?;
+                poll_projection_step(budget, id, id, "complete_source_type", 1)?;
                 let node = package
                     .node(id)
                     .ok_or_else(|| selected_declaration_error(package, id, budget))?;
@@ -753,7 +752,7 @@ impl SelectedExactIdentities {
                 .node_ids_ascending()
                 .next()
                 .expect("admitted graph is nonempty");
-            charge_native_work(budget, at, at, "complete_selected_model_candidate", 1)?;
+            poll_projection_step(budget, at, at, "complete_selected_model_candidate", 1)?;
             let root = package
                 .resolved_graph()
                 .nodes
@@ -777,7 +776,7 @@ impl SelectedExactIdentities {
                 .chain(model.event_types.keys())
                 .next()
             {
-                charge_native_work(budget, root, root, "complete_unsupported_identity_type", 1)?;
+                poll_projection_step(budget, root, root, "complete_unsupported_identity_type", 1)?;
                 let at = selected_original_locus(package, selection, root, original, budget)?
                     .unwrap_or(root);
                 return Err(witness_error(
@@ -793,7 +792,7 @@ impl SelectedExactIdentities {
                 .chain(model.tuple_types.keys())
                 .chain(model.units.keys())
             {
-                charge_native_work(budget, root, root, "complete_selected_document", 1)?;
+                poll_projection_step(budget, root, root, "complete_selected_document", 1)?;
                 let emitted_node =
                     selected_original_locus(package, selection, root, original, budget)?;
                 let mut emitted = emitted_node.is_some();
@@ -810,7 +809,7 @@ impl SelectedExactIdentities {
                 }
                 if model.units.contains_key(original) {
                     for id in package.node_ids_ascending() {
-                        charge_native_work(budget, root, id, "complete_selected_unit", 1)?;
+                        poll_projection_step(budget, root, id, "complete_selected_unit", 1)?;
                         if let Some(CheckedNodeOwner::Model { identity, node }) =
                             package.node(id).and_then(|node| node.owner.as_ref())
                         {
@@ -847,7 +846,7 @@ impl SelectedExactIdentities {
             // (`selected_model_union`, below); any other selected variant has no
             // complete-witness acquisition.
             for original in model.variant_types.keys() {
-                charge_native_work(budget, root, root, "complete_selected_variant", 1)?;
+                poll_projection_step(budget, root, root, "complete_selected_variant", 1)?;
                 let located = selected_original_locus(package, selection, root, original, budget)?;
                 if located.is_some_and(|node| package.models.variant_family(node) == Some("union"))
                 {
@@ -888,7 +887,7 @@ fn validate_admitted_tuple(
     budget: &mut ProjectionBudget<'_>,
 ) -> Result<(), ExactTypeProjectionError> {
     let id = &row.structural_node;
-    charge_native_work(budget, id, id, "admitted_tuple_row", 1)?;
+    poll_projection_step(budget, id, id, "admitted_tuple_row", 1)?;
     let Some((document, original, form)) = package.models.selected_declaration(id) else {
         return Err(if package.node(id).is_some() {
             witness_error_with_budget(
@@ -933,13 +932,13 @@ fn validate_admitted_source_unit(
     budget: &mut ProjectionBudget<'_>,
 ) -> Result<(), ExactTypeProjectionError> {
     let id = &row.structural_node;
-    charge_native_work(budget, id, id, "admitted_source_unit_row", 1)?;
+    poll_projection_step(budget, id, id, "admitted_source_unit_row", 1)?;
     let Some(node) = package.node(id) else {
         return Err(selected_declaration_error_budgeted(package, id, id, budget));
     };
     let mut selected_source = false;
     for source in &package.lock().sources {
-        charge_native_work(budget, id, id, "admitted_source_unit_source", 1)?;
+        poll_projection_step(budget, id, id, "admitted_source_unit_source", 1)?;
         charge_native_text_pair(
             budget,
             id,
@@ -1030,7 +1029,7 @@ fn helper_collection_base(
 ) -> Result<bool, ExactTypeProjectionError> {
     let mut helper = false;
     for other in package.node_ids_ascending() {
-        charge_native_work(budget, id, other, "collection_base_wrapper", 1)?;
+        poll_projection_step(budget, id, other, "collection_base_wrapper", 1)?;
         helper |= package.node_kind(other)
             == Some(CheckedNodeKind::BoundedDomain(
                 BoundedDomainForm::CollectionBounds,
@@ -1043,7 +1042,7 @@ fn helper_collection_base(
         return Ok(false);
     }
     for other in package.node_ids_ascending() {
-        charge_native_work(budget, id, other, "collection_base_use", 1)?;
+        poll_projection_step(budget, id, other, "collection_base_use", 1)?;
         let node = package
             .node(other)
             .ok_or_else(|| selected_declaration_error(package, other, budget))?;
@@ -1082,7 +1081,7 @@ fn term_uses_type(
         .push(term)
         .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
     while let Some(term) = pending.pop() {
-        charge_native_work(budget, at, at, "collection_type_use", 1)?;
+        poll_projection_step(budget, at, at, "collection_type_use", 1)?;
         match term {
             CheckedTerm::Reference { target: id } => {
                 if id == target {
@@ -1112,7 +1111,7 @@ fn term_uses_type(
                     if result_type == target {
                         return Ok(true);
                     }
-                    charge_native_work(budget, at, at, "collection_operation_type_use", 1)?;
+                    poll_projection_step(budget, at, at, "collection_operation_type_use", 1)?;
                     let declaration = operation.member_declaration().map_err(|_| {
                         witness_error(
                             at,
@@ -1125,7 +1124,7 @@ fn term_uses_type(
                     }
                 }
                 for member in members.iter().rev() {
-                    charge_native_work(budget, at, at, "collection_use_child", 1)?;
+                    poll_projection_step(budget, at, at, "collection_use_child", 1)?;
 
                     pending
                         .push(member)
@@ -1134,7 +1133,7 @@ fn term_uses_type(
             }
             CheckedTerm::OperationAnchorBody(body) => {
                 for member in body.members.iter().rev() {
-                    charge_native_work(budget, at, at, "collection_use_child", 1)?;
+                    poll_projection_step(budget, at, at, "collection_use_child", 1)?;
 
                     pending
                         .push(member)
@@ -1143,7 +1142,7 @@ fn term_uses_type(
             }
             CheckedTerm::ExtensionForm { clauses, .. } => {
                 for clause in clauses.iter().rev() {
-                    charge_native_work(budget, at, at, "collection_use_child", 1)?;
+                    poll_projection_step(budget, at, at, "collection_use_child", 1)?;
 
                     pending
                         .push(clause)
@@ -1170,7 +1169,7 @@ fn check_row_key(
     supplied: &CheckedNodeId,
     budget: &mut ProjectionBudget<'_>,
 ) -> Result<(), ExactTypeProjectionError> {
-    charge_native_work(budget, id, id, "identity_row_key", 1)?;
+    poll_projection_step(budget, id, id, "identity_row_key", 1)?;
     if id != supplied {
         return Err(witness_error(
             id,
@@ -1187,7 +1186,7 @@ pub(super) fn check_package_binding(
     budget: &mut ProjectionBudget<'_>,
     at: &CheckedNodeId,
 ) -> Result<(), ExactTypeProjectionError> {
-    charge_native_work(budget, at, at, "identity_package_binding", 1)?;
+    poll_projection_step(budget, at, at, "identity_package_binding", 1)?;
     let Some(target_binding) = package.admission_binding.as_ref() else {
         return Err(binding_error(
             at,
@@ -1202,7 +1201,7 @@ pub(super) fn check_package_binding(
             budget,
         ));
     }
-    charge_native_work(budget, at, at, "identity_admitted_buffers", 7)?;
+    poll_projection_step(budget, at, at, "identity_admitted_buffers", 7)?;
     if !target_binding.retains(package) {
         return Err(binding_error(
             at,
@@ -1222,7 +1221,7 @@ fn selected_original_locus<'a>(
 ) -> Result<Option<&'a CheckedNodeId>, ExactTypeProjectionError> {
     let mut found = None;
     for (id, declaration) in package.models.selected_declarations() {
-        charge_native_work(budget, root, id, "complete_selected_original", 1)?;
+        poll_projection_step(budget, root, id, "complete_selected_original", 1)?;
         charge_native_text_pair(
             budget,
             root,

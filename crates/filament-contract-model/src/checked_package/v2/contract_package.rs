@@ -1793,10 +1793,16 @@ impl ContractPackageWireV1 {
                 )
             })
             .collect::<BTreeMap<_, _>>();
+        let bounds = filament_exact::Bounds::unbounded();
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
+        let mut context = super::ReadContext::bounded(&bounds, &storage);
         let projected_keys = super::node_index::rebuild_graph_keys(
             &package.wire.semantic_graph.nodes,
             |_| unreachable!("admitted V1 graph was already index-checked"),
-            &mut super::native_join_budget::NativeJoinBudget::unlimited(),
+            &mut context,
         )
         .expect("admitted V1 graph keys");
         let mut projected_positions = ProjectedPositions::new();
@@ -1948,6 +1954,7 @@ fn resolve_source_frames(
     value: &Value,
     execution: &super::native_join_budget::JoinExecution,
 ) -> Result<(Value, ContractFrameKeys), ValidationFailure> {
+    let mut context = super::ReadContext::bounded(&execution.bounds, &execution.storage);
     let graph_at = JsonPointer::root().key("semantic_graph").key("nodes");
     let graph = value["semantic_graph"]["nodes"]
         .as_array()
@@ -1995,7 +2002,7 @@ fn resolve_source_frames(
                 .key("node")
         },
         |at| ValidationFailure::refused(CheckedPackageRefusalCode::MalformedWire, at),
-        &mut super::native_join_budget::NativeJoinBudget::unlimited(),
+        &mut context,
     )?;
     let table_at = JsonPointer::root().key("source_keys");
     let table = value["source_keys"]
@@ -2025,7 +2032,7 @@ fn resolve_source_frames(
                 .key("node")
         },
         |at| ValidationFailure::refused(CheckedPackageRefusalCode::MalformedWire, at),
-        &mut super::native_join_budget::NativeJoinBudget::unlimited(),
+        &mut context,
     )?;
     let paths = source_ref_paths(value);
     for at in &paths {
@@ -2922,7 +2929,7 @@ impl ContractPackageWireV1 {
         let structural_keys = super::node_index::rebuild_graph_keys(
             nodes,
             |at| malformed(at, CheckedPackageRefusalCause::InvalidValue),
-            &mut super::native_join_budget::NativeJoinBudget::unlimited(),
+            work_cx,
         )?;
         let ranks = super::node_index::structural_ranks(
             &[&structural_keys],

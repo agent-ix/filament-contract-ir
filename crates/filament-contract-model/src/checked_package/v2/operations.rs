@@ -9169,10 +9169,10 @@ mod tests {
         result_key: &CheckedNodeId,
         configure: impl FnOnce(&mut Vec<CheckedSemanticNodeV2>, &mut Vec<CheckedNodeKind>, &mut Value),
     ) -> Option<(
-            CheckedPackageRefusalCode,
-            CheckedPackageRefusalCause,
-            String,
-        )> {
+        CheckedPackageRefusalCode,
+        CheckedPackageRefusalCause,
+        String,
+    )> {
         use crate::checked_package::v2::model_members::{
             declaration_id, tests as model_tests, DeclarationForm, MemberType,
         };

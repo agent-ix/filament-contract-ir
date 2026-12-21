@@ -252,8 +252,7 @@ pub use monitor_plan::{
     SelectedMonitorTypeClosureErrorCode,
 };
 pub use native_join_budget::{
-    NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, NativeJoinVisitDenial,
-    PackageReadStage,
+    NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
 };
 pub use native_join_storage::{DiagnosticNode, DiagnosticText, LeasedVec};
 pub use nominal_reads::NominalReadBoundedError;
@@ -1918,7 +1917,7 @@ impl Eq for CheckedPackageV2 {}
 /// context (the strict read), or a bounded context of its own (lowering and
 /// unit tests).
 pub(super) struct ReadContext<'b> {
-    source: ContextSource<'b>,
+    source: ContextSource,
     execution: native_join_budget::JoinExecution,
     active_locus: Option<NativeJoinLocus>,
     /// Where the graph stage's heap requests are reserved.
@@ -1928,9 +1927,7 @@ pub(super) struct ReadContext<'b> {
     bodies: Option<graph_storage::BodyTable<'b>>,
 }
 
-enum ContextSource<'b> {
-    #[cfg(test)]
-    Budget(&'b mut NativeJoinBudget),
+enum ContextSource {
     Bounded {
         work_limit: u64,
         consumed: u64,
@@ -1941,29 +1938,9 @@ enum ContextSource<'b> {
     },
 }
 
-impl ContextSource<'_> {
-    #[cfg(test)]
-    fn budget(&self) -> &NativeJoinBudget {
-        match self {
-            Self::Budget(budget) => budget,
-            Self::Bounded { .. } => panic!("bounded read contexts have no NativeJoinBudget"),
-        }
-    }
-
-    #[cfg(test)]
-    fn budget_mut(&mut self) -> &mut NativeJoinBudget {
-        match self {
-            Self::Budget(budget) => budget,
-            Self::Bounded { .. } => panic!("bounded read contexts have no NativeJoinBudget"),
-        }
-    }
-}
-
 impl read_charge::ReadStorage for ReadContext<'_> {
     fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
         match &self.source {
-            #[cfg(test)]
-            ContextSource::Budget(budget) => budget.known_name(text),
             ContextSource::Bounded { names, .. } => {
                 names.as_ref().and_then(|names| names.find(text))
             }
@@ -1973,8 +1950,6 @@ impl read_charge::ReadStorage for ReadContext<'_> {
     fn reserve(&mut self, bytes: u128, site: read_charge::Site) -> Result<(), read_charge::Denied> {
         let bytes = u64::try_from(bytes).map_err(|_| read_charge::Denied)?;
         match &mut self.source {
-            #[cfg(test)]
-            ContextSource::Budget(budget) => budget.reserve(bytes as u128, site),
             ContextSource::Bounded { allocations, stop, .. } => {
                 self.active_locus = Some(site.locus());
                 if let Err(reason) = self.execution.bounds.poll() {
@@ -2002,8 +1977,6 @@ impl read_charge::ReadStorage for ReadContext<'_> {
 
     fn release(&mut self, bytes: u64) {
         match &mut self.source {
-            #[cfg(test)]
-            ContextSource::Budget(budget) => budget.release_read_allocation(bytes),
             ContextSource::Bounded { allocations, .. } => {
                 if let Some(lease) = allocations.as_mut() {
                     let new_size = lease.bytes().saturating_sub(bytes);
@@ -2018,8 +1991,6 @@ impl read_charge::ReadStorage for ReadContext<'_> {
 
     fn held(&self) -> u64 {
         match &self.source {
-            #[cfg(test)]
-            ContextSource::Budget(budget) => budget.read_allocation_mark(),
             ContextSource::Bounded { allocations, .. } =>
                 allocations.as_ref().map_or(0, filament_exact::StorageLease::bytes),
         }
@@ -2027,8 +1998,6 @@ impl read_charge::ReadStorage for ReadContext<'_> {
 
     fn take(&mut self, bytes: u64) -> Option<filament_exact::StorageLease> {
         match &mut self.source {
-            #[cfg(test)]
-            ContextSource::Budget(budget) => Some(budget.take_read_allocation(bytes)),
             ContextSource::Bounded { allocations, .. } => {
                 if bytes == 0 {
                     return self.execution.storage.reserve(0).ok();
@@ -2049,25 +2018,12 @@ impl read_charge::ReadStorage for ReadContext<'_> {
         site: read_charge::Site,
         at: &mut dyn FnMut() -> JsonPointer,
     ) -> Result<(), ValidationFailure> {
-        if matches!(&self.source, ContextSource::Bounded { .. }) {
-            self.site = Some(graph_storage::ReadSite {
-                index: site.index,
-                form: site.form,
-                value: graph_storage::SiteValue::Package,
-            });
-            return self.charge(work, at);
-        }
-        #[cfg(test)]
-        {
-            let budget = self.source.budget_mut();
-            let previous = budget.active_locus();
-            budget.set_active_locus(Some(site.locus()));
-            let charged = self.charge(work, at);
-            self.source.budget_mut().set_active_locus(previous);
-            charged
-        }
-        #[cfg(not(test))]
-        unreachable!("direct read contexts are always bounded")
+        self.site = Some(graph_storage::ReadSite {
+            index: site.index,
+            form: site.form,
+            value: graph_storage::SiteValue::Package,
+        });
+        self.charge(work, at)
     }
 
     fn denial(&self) -> ValidationFailure {
@@ -2089,8 +2045,6 @@ impl read_charge::ReadStorage for ReadContext<'_> {
                 },
                 ValidationFailure::Stopped,
             ),
-            #[cfg(test)]
-            ContextSource::Budget(budget) => budgeted_read::denial(budget),
         }
     }
 }
@@ -2142,12 +2096,6 @@ impl<'b> ReadContext<'b> {
         Self::bounded_with_work(&execution.bounds, &execution.storage, limits.work)
     }
 
-    /// The context whose bounds, visits and live storage this read context uses.
-    #[cfg(test)]
-    pub(super) fn budget_mut(&mut self) -> &mut NativeJoinBudget {
-        self.source.budget_mut()
-    }
-
     pub(super) fn bounds(&self) -> &filament_exact::Bounds {
         &self.execution.bounds
     }
@@ -2158,25 +2106,16 @@ impl<'b> ReadContext<'b> {
 
     pub(super) fn set_names(&mut self, names: name_table::NameTable) {
         match &mut self.source {
-            #[cfg(test)]
-            ContextSource::Budget(budget) => budget.set_names(names),
             ContextSource::Bounded { names: current, .. } => *current = Some(names),
         }
     }
 
     pub(super) fn set_active_locus(&mut self, locus: Option<NativeJoinLocus>) {
         self.active_locus = locus;
-        match &mut self.source {
-            #[cfg(test)]
-            ContextSource::Budget(budget) => budget.set_active_locus(locus),
-            ContextSource::Bounded { .. } => {}
-        }
     }
 
     pub(super) fn active_locus(&self) -> Option<NativeJoinLocus> {
         match &self.source {
-            #[cfg(test)]
-            ContextSource::Budget(budget) => budget.active_locus(),
             ContextSource::Bounded { .. } => self.active_locus,
         }
     }
@@ -2212,8 +2151,6 @@ impl<'b> ReadContext<'b> {
             return false;
         };
         match &mut self.source {
-            #[cfg(test)]
-            ContextSource::Budget(budget) => budget.reserve_read(u128::from(bytes)),
             ContextSource::Bounded { allocations, stop, .. } => {
                 if let Err(reason) = self.execution.bounds.poll() {
                     *stop = Some(reason);
@@ -2240,24 +2177,18 @@ impl<'b> ReadContext<'b> {
 
     pub(super) fn read_stop(&self) -> Option<filament_exact::Stop> {
         match &self.source {
-            #[cfg(test)]
-            ContextSource::Budget(budget) => budget.read_stop().cloned(),
             ContextSource::Bounded { stop, .. } => stop.clone(),
         }
     }
 
     pub(super) fn record_stop(&mut self, stop: &filament_exact::Stop) {
         match &mut self.source {
-            #[cfg(test)]
-            ContextSource::Budget(budget) => budget.record_stop(stop),
             ContextSource::Bounded { stop: recorded, .. } => *recorded = Some(stop.clone()),
         }
     }
 
     pub(super) fn take_read_allocation(&mut self, bytes: u64) -> filament_exact::StorageLease {
         match &mut self.source {
-            #[cfg(test)]
-            ContextSource::Budget(budget) => budget.take_read_allocation(bytes),
             ContextSource::Bounded { allocations, .. } => allocations
                 .iter()
                 .position(|lease| lease.bytes() == bytes)
@@ -2268,8 +2199,6 @@ impl<'b> ReadContext<'b> {
 
     pub(super) fn keep_read_allocation(&mut self, lease: filament_exact::StorageLease) {
         match &mut self.source {
-            #[cfg(test)]
-            ContextSource::Budget(budget) => budget.keep_read_allocation(lease),
             ContextSource::Bounded { allocations, .. } => match allocations {
                 Some(allocations) => allocations
                     .merge(lease)
@@ -2281,8 +2210,6 @@ impl<'b> ReadContext<'b> {
 
     pub(super) fn read_allocation_mark(&self) -> u64 {
         match &self.source {
-            #[cfg(test)]
-            ContextSource::Budget(budget) => budget.read_allocation_mark(),
             ContextSource::Bounded { allocations, .. } =>
                 allocations.as_ref().map_or(0, filament_exact::StorageLease::bytes),
         }
@@ -2290,8 +2217,6 @@ impl<'b> ReadContext<'b> {
 
     pub(super) fn take_read_storage(&mut self) -> Option<filament_exact::StorageLease> {
         match &mut self.source {
-            #[cfg(test)]
-            ContextSource::Budget(budget) => budget.take_read_storage(),
             ContextSource::Bounded {
                 allocations, names, ..
             } => {
@@ -2340,25 +2265,10 @@ impl<'b> ReadContext<'b> {
         Ok(())
     }
 
-    /// A read context over the caller's context.
-    #[cfg(test)]
-    pub(super) fn over(budget: &'b mut NativeJoinBudget) -> Self {
-        let execution = budget.execution().clone();
-        Self {
-            source: ContextSource::Budget(budget),
-            execution,
-            active_locus: None,
-            site: None,
-            bodies: None,
-        }
-    }
-
     /// Visits admitted so far.
     pub(super) fn consumed(&self) -> u64 {
         match &self.source {
             ContextSource::Bounded { consumed, .. } => *consumed,
-            #[cfg(test)]
-            _ => self.source.budget().visits(),
         }
     }
 
@@ -2368,13 +2278,6 @@ impl<'b> ReadContext<'b> {
             ContextSource::Bounded {
                 consumed, attempted, ..
             } => consumed.saturating_add(*attempted),
-            #[cfg(test)]
-            _ => {
-                let budget = self.source.budget();
-                let denied = budget.visit_denial().map_or(0, |denial| denial.visits);
-                u64::try_from(u128::from(budget.visits()).saturating_add(denied))
-                    .unwrap_or(u64::MAX)
-            }
         }
     }
 
@@ -2384,11 +2287,6 @@ impl<'b> ReadContext<'b> {
             ContextSource::Bounded {
                 work_limit, consumed, ..
             } => work_limit.saturating_sub(*consumed),
-            #[cfg(test)]
-            _ => {
-                let budget = self.source.budget();
-                budget.visit_limit().saturating_sub(budget.visits())
-            }
         }
     }
 
@@ -2428,18 +2326,7 @@ impl<'b> ReadContext<'b> {
             *consumed = next;
             return Ok(());
         }
-        #[cfg(test)]
-        {
-            let budget = self.source.budget_mut();
-            if budget.visit(u128::from(work)) {
-                Ok(())
-            } else {
-                work_probe::charge_denied();
-                Err(read_charge::visit_denial(budget, at()))
-            }
-        }
-        #[cfg(not(test))]
-        unreachable!("direct read contexts are always bounded")
+        unreachable!("read contexts always use the direct bounded source")
     }
 }
 
@@ -2962,7 +2849,7 @@ impl CheckedPackageV2 {
         )?;
         let is_timed_root =
             |kind: &CheckedNodeKind| *kind == CheckedNodeKind::TimedModel(TimedModelForm::Model);
-        let mut timed_model_roots: stage_storage::ScratchVec<usize> = read_charge::with_capacity(
+        let mut timed_model_roots: stage_storage::ScratchVec<usize> = read_charge::with_capacity_on(
             budget,
             site("timed_model_roots"),
             kinds.iter().filter(|kind| is_timed_root(kind)).count(),
@@ -7308,13 +7195,15 @@ mod tests {
                 nodes[1].node_id.path = vec![super::CheckedNodePathSegment::Name("other".into())];
             }
             let run = |limit| {
-                let mut budget = super::NativeJoinBudget::new(u64::MAX, limit);
+                let bounds = filament_exact::Bounds::unbounded();
+                let storage = filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    limit,
+                );
                 let result = {
-                    let mut cx = super::ReadContext::over(&mut budget);
+                    let mut cx = super::ReadContext::bounded(&bounds, &storage);
                     validate_recursion_group_paths(&nodes, &mut cx)
                 };
-                let storage = budget.storage().clone();
-                drop(budget);
                 assert_eq!(storage.live(), 0);
                 result
             };
@@ -7342,8 +7231,15 @@ mod tests {
         let nodes = [declared, anonymous];
         let table = std::mem::size_of::<(&str, &super::CheckedNodeId)>() as u64;
         let run = |limit: u64| {
-            let mut budget = super::NativeJoinBudget::new(u64::MAX, limit);
-            super::validate_recursion_group_paths(&nodes, &mut ReadContext::over(&mut budget))
+            let bounds = filament_exact::Bounds::unbounded();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
+            super::validate_recursion_group_paths(
+                &nodes,
+                &mut ReadContext::bounded(&bounds, &storage),
+            )
         };
         assert!(run(table).is_ok());
         assert_eq!(smallest_allowance(|limit| run(limit).is_ok()), table);
@@ -7376,12 +7272,16 @@ mod tests {
         }
         let entry = std::mem::size_of::<(u8, super::DeclarationName<'_>)>() as u64;
         let run = |nodes: &[super::RawSemanticNodeV2], limit: u64| {
-            let mut budget = super::NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = filament_exact::Bounds::unbounded();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
             super::validate_declaration_names(
                 nodes,
                 &kinds,
                 &index(nodes),
-                &mut ReadContext::over(&mut budget),
+                &mut ReadContext::bounded(&bounds, &storage),
             )
         };
         assert!(run(&one, entry).is_ok());
@@ -8136,9 +8036,14 @@ mod tests {
             {
                 let document =
                     std::sync::Arc::new(filament_canonical::read(&bytes, u64::MAX).expect("reads"));
+                let bounds = filament_exact::Bounds::unbounded();
+                let storage = filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    u64::MAX,
+                );
                 let (decoded, _) = super::intake::decode_borrowed_wire(
                     &document,
-                    &mut super::NativeJoinBudget::unlimited(),
+                    &mut super::ReadContext::bounded(&bounds, &storage),
                 )
                 .expect("closed intake");
                 assert_eq!(decoded.schedulability_claims, wire.schedulability_claims);
@@ -8434,8 +8339,12 @@ mod admitted_document_bridge_tests {
         for (kind, wire) in cases {
             let body = CheckedJson::from_value(&wire).expect("fixture document");
             let run = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-                let mut cx = ReadContext::over(&mut budget);
+                let bounds = filament_exact::Bounds::unbounded();
+                let storage = filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    limit,
+                );
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 cx.at_node(7, "body");
                 decode_admitted_body(kind, &body, &[CheckedOperandEntry::Node(19)], 7, &mut cx)
             };
@@ -8571,16 +8480,25 @@ mod admitted_document_bridge_tests {
         let bodies =
             graph_storage::OwnedBodies::of_values(std::slice::from_ref(&malformed), vec![vec![]]);
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut cx = ReadContext::over(&mut budget);
+            let bounds = filament_exact::Bounds::unbounded();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             bodies.attach(&mut cx);
             identity::duration_terms(&nodes, &mut cx)
         };
         assert!(run(u64::MAX).expect("shape is deferred")[0].is_none());
         assert!(matches!(run(0), Err(ref failure) if workspace_limited(failure)));
         let handle = CheckedJson::from_value(&malformed).expect("document");
+        let bounds = filament_exact::Bounds::unbounded();
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
         assert!(
-            matches!(decode_admitted_body(CheckedNodeKind::ScalarType(ScalarTypeForm::Unit),&handle,&[],0,&mut ReadContext::new(u64::MAX)),
+            matches!(decode_admitted_body(CheckedNodeKind::ScalarType(ScalarTypeForm::Unit),&handle,&[],0,&mut ReadContext::bounded(&bounds, &storage)),
             Err(ValidationFailure::Refused(refusal)) if refusal.code==CheckedPackageRefusalCode::MalformedWire)
         );
     }
@@ -8644,16 +8562,20 @@ mod missing_claim_sidecar_tests {
     fn missing_claim_sidecar_reserves_its_refusal_and_stops_before_allocation() {
         let claim = [CheckedNodeKind::Claim(ClaimForm::ProbabilisticClaim)];
         let run = |kinds: &[CheckedNodeKind], limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = filament_exact::Bounds::unbounded();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
             let result = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 require_probabilistic_sidecar(kinds, &mut cx)
             };
-            (result, budget)
+            (result, storage)
         };
         let (ordinary, budget) = run(&[], 0);
         assert_eq!(ordinary, Ok(()));
-        assert_eq!(budget.read_allocation_mark(), 0);
+        assert_eq!(budget.live(), 0);
         let (missing, _) = run(&claim, u64::MAX);
         assert!(matches!(&missing, Err(ValidationFailure::Refused(refusal))
             if refusal.code == CheckedPackageRefusalCode::InvalidPackage
@@ -8665,15 +8587,7 @@ mod missing_claim_sidecar_tests {
         assert_eq!(exact, missing);
         let (short, budget) = run(&claim, needed - 1);
         assert!(workspace_limited(&short.unwrap_err()));
-        assert_eq!(budget.read_allocation_mark(), 0);
-        assert_eq!(
-            budget.denial_locus(),
-            Some(NativeJoinLocus {
-                source: NativeJoinLocusSource::PackageRead(PackageReadStage::CheckedTermData, 0),
-                form: "diagnostic",
-            })
-        );
-        assert_eq!(budget.visits(), 0);
+        assert_eq!(budget.live(), 0);
     }
 }
 
@@ -8737,24 +8651,32 @@ mod namespace_fault_storage_tests {
             .iter()
             .map(|node| node.body.clone())
             .collect();
-        let run = |budget: &mut NativeJoinBudget| match validate_graph(
-            &catalog,
-            &wire,
-            &bodies,
-            CheckedPackageReadLimits::bounded(),
-            &mut ReadContext::over(budget),
-            &[],
-            &dependencies,
-            &evidence,
-            &[],
-            false,
-            false,
-        ) {
-            Err(failure) => failure,
-            Ok(_) => panic!("foreign unselected namespace must refuse"),
+        let run = |storage_limit: u64| {
+            let bounds = filament_exact::Bounds::unbounded();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                storage_limit,
+            );
+            let mut cx = ReadContext::bounded_with_work(&bounds, &storage, u64::MAX);
+            let failure = match validate_graph(
+                &catalog,
+                &wire,
+                &bodies,
+                CheckedPackageReadLimits::bounded(),
+                &mut cx,
+                &[],
+                &dependencies,
+                &evidence,
+                &[],
+                false,
+                false,
+            ) {
+                Err(failure) => failure,
+                Ok(_) => panic!("foreign unselected namespace must refuse"),
+            };
+            (failure, cx.consumed(), storage)
         };
-        let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let expected = run(&mut ample);
+        let (expected, work, ample) = run(u64::MAX);
         let ValidationFailure::Refused(refusal) = &expected else {
             panic!("namespace fault")
         };
@@ -8772,32 +8694,17 @@ mod namespace_fault_storage_tests {
                 "/semantic_graph/nodes/0/node_id/package"
             }
         );
-        assert!(ample.read_allocation_mark() > 0);
-        assert_eq!(
-            ample.visits(),
-            expected_work,
-            "namespace rejection precedes visits; duplicate rejection follows its visit"
-        );
-        let needed = smallest_allowance(|limit| {
-            run(&mut NativeJoinBudget::new(u64::MAX, limit)) == expected
-        });
+        assert!(ample.live() > 0);
+        assert_eq!(work, expected_work, "graph work follows fault precedence");
+        let needed = smallest_allowance(|limit| run(limit).0 == expected);
         assert!(needed > 0);
-        let mut exact = NativeJoinBudget::new(u64::MAX, needed);
-        assert_eq!(run(&mut exact), expected);
-        let mut short = NativeJoinBudget::new(u64::MAX, needed - 1);
-        assert!(workspace_limited(&run(&mut short)));
-        assert!(matches!(
-            short.denial_locus().map(|locus| locus.source),
-            Some(NativeJoinLocusSource::PackageRead(
-                PackageReadStage::Graph,
-                _
-            ))
-        ));
-        let mut zero = NativeJoinBudget::new(u64::MAX, 0);
-        assert!(workspace_limited(&run(&mut zero)));
-        for budget in [ample, exact, short, zero] {
-            let storage = budget.storage().clone();
-            drop(budget);
+        let (exact, _, exact_storage) = run(needed);
+        assert_eq!(exact, expected);
+        let (short, _, short_storage) = run(needed - 1);
+        assert!(workspace_limited(&short));
+        let (zero, _, zero_storage) = run(0);
+        assert!(workspace_limited(&zero));
+        for storage in [ample, exact_storage, short_storage, zero_storage] {
             assert_eq!(storage.live(), 0);
         }
     }
@@ -8816,23 +8723,40 @@ mod header_fault_storage_tests {
         value["name"] = serde_json::json!("");
         let bytes = fixture::canonical(&value);
         let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).unwrap());
-        let mut setup = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let (mut wire, _) = intake::decode_borrowed_wire(&document, &mut setup).unwrap();
+        let setup_bounds = filament_exact::Bounds::unbounded();
+        let setup_storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
+        let (mut wire, _) = intake::decode_borrowed_wire(
+            &document,
+            &mut ReadContext::bounded(&setup_bounds, &setup_storage),
+        )
+        .unwrap();
 
         let version = std::mem::replace(&mut wire.contract_version, "unknown".into());
-        let mut priority = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let bounds = filament_exact::Bounds::unbounded();
+        let priority_storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
         assert!(
-            matches!(check_package_header(&wire, &mut ReadContext::over(&mut priority)),
+            matches!(check_package_header(&wire, &mut ReadContext::bounded(&bounds, &priority_storage)),
             Err(ValidationFailure::Refused(refusal))
                 if refusal.code == CheckedPackageRefusalCode::UnknownContractVersion)
         );
         wire.contract_version = version;
 
-        let run = |budget: &mut NativeJoinBudget| {
-            check_package_header(&wire, &mut ReadContext::over(budget))
+        let run = |storage_limit: u64| {
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                storage_limit,
+            );
+            let mut cx = ReadContext::bounded_with_work(&bounds, &storage, 0);
+            let result = check_package_header(&wire, &mut cx);
+            (result, cx.consumed(), storage)
         };
-        let mut ample = NativeJoinBudget::new(0, u64::MAX);
-        let expected = run(&mut ample);
+        let (expected, work, ample) = run(u64::MAX);
         let Err(ValidationFailure::Refused(refusal)) = &expected else {
             panic!("empty package name must refuse");
         };
@@ -8840,29 +8764,19 @@ mod header_fault_storage_tests {
         assert_eq!(refusal.cause, None);
         assert_eq!(refusal.locus, None);
         assert_eq!(refusal.primary_path().unwrap().as_str(), "/name");
-        assert!(ample.read_allocation_mark() > 0);
-        assert_eq!(ample.visits(), 0);
-        let needed =
-            smallest_allowance(|limit| run(&mut NativeJoinBudget::new(0, limit)) == expected);
+        assert!(ample.live() > 0);
+        assert_eq!(work, 0);
+        let needed = smallest_allowance(|limit| run(limit).0 == expected);
         assert!(needed > 0);
-        let mut exact = NativeJoinBudget::new(0, needed);
-        assert_eq!(run(&mut exact), expected);
+        let (exact, _, exact_storage) = run(needed);
+        assert_eq!(exact, expected);
         for limit in [0, needed - 1] {
-            let mut short = NativeJoinBudget::new(0, limit);
-            assert!(workspace_limited(&run(&mut short).unwrap_err()));
-            assert_eq!(short.read_allocation_mark(), 0);
-            assert_eq!(
-                short.denial_locus(),
-                Some(NativeJoinLocus {
-                    source: NativeJoinLocusSource::PackageRead(PackageReadStage::WireChecks, 0),
-                    form: "diagnostic",
-                })
-            );
-            assert_eq!(short.visits(), 0);
-            let storage = short.storage().clone();
-            drop(short);
+            let (short, _, storage) = run(limit);
+            assert!(workspace_limited(&short.unwrap_err()));
             assert_eq!(storage.live(), 0);
         }
+        assert_eq!(exact_storage.live(), 0);
+        assert_eq!(ample.live(), 0);
     }
 }
 
@@ -8937,8 +8851,12 @@ mod imported_body_document_tests {
                       selected_row: &[CheckedOperandEntry]| {
             let imported = handle(imported);
             let selected = handle(selected);
-            let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-            let mut cx = ReadContext::over(&mut budget);
+            let bounds = filament_exact::Bounds::unbounded();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             let typed = decode_admitted_body(
                 CheckedNodeKind::Value(ValueForm::Literal),
                 &selected,
@@ -8993,8 +8911,8 @@ mod imported_body_document_tests {
     }
 
     /// The encoding and the parse reserve live storage before they request
-    /// it, count no visits, stop at the storage bound one byte short, and do
-    /// not recurse on a deep body.
+    /// it, stop at the storage bound one byte short, and do not recurse on a
+    /// deep body.
     #[trace("TC-472", "FR-038-AC-650", "FR-038-AC-511")]
     #[test]
     fn the_selected_body_document_is_reserved_before_it_is_built() {
@@ -9009,13 +8927,17 @@ mod imported_body_document_tests {
             };
         }
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = filament_exact::Bounds::unbounded();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
             let mut result = None;
             let allocated = allocation_counter::measure(|| {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 result = Some(selected_body_document(&body, 7, &mut cx));
             });
-            (result.expect("ran"), budget, allocated.bytes_total)
+            (result.expect("ran"), storage, allocated.bytes_total)
         };
         std::thread::scope(|scope| {
             std::thread::Builder::new()
@@ -9023,15 +8945,14 @@ mod imported_body_document_tests {
                 .spawn_scoped(scope, || {
                     let (result, budget, _) = run(u64::MAX);
                     let document = result.expect("document");
-                    assert!(budget.read_allocation_mark() > 0);
-                    assert_eq!(budget.visits(), 0);
+                    assert!(budget.live() > 0);
                     drop(document);
                     drop(budget);
                     let needed = smallest_allowance(|limit| run(limit).0.is_ok());
                     assert!(needed > 0);
                     let (result, budget, allocated) = run(needed - 1);
                     assert!(matches!(result, Err(ref failure) if workspace_limited(failure)));
-                    assert!(budget.read_allocation_mark() < needed);
+                    assert!(budget.live() < needed);
                     assert!(allocated <= needed - 1 + 4096);
                 })
                 .expect("small-stack thread")

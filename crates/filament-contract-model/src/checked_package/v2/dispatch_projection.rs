@@ -644,7 +644,6 @@ impl CheckedPackageV2 {
         }
         Err(Error::Refused(CheckedDispatchReadError::Missing))
     }
-
 }
 
 #[cfg(test)]

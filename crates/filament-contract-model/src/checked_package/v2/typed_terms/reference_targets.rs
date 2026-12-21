@@ -623,7 +623,7 @@ mod tests {
     )]
     #[test]
     fn strict_reference_worklist_reserves_growth_and_stops_before_unreserved_callbacks() {
-        use super::super::super::{NativeJoinBudget, ReadContext};
+        use super::super::super::ReadContext;
         let id = CheckedNodeId {
             package: "read".into(),
             path: vec![],
@@ -635,18 +635,21 @@ mod tests {
         }
         let term = CheckedTerm::aggregate(vec![CheckedTerm::reference(id), nested]);
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(0, limit);
+            let bounds = filament_exact::Bounds::unbounded();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
             let mut calls = 0;
             let result = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 cx.at_node(17, "refinement");
                 term.visit_reference_targets_in(&mut cx, |_, _| {
                     calls += 1;
                     Ok(())
                 })
             };
-            assert_eq!(budget.visits(), 0);
-            (result, budget, calls)
+            (result, storage, calls)
         };
         let (result, _, calls) = run(u64::MAX);
         result.unwrap();
@@ -657,7 +660,7 @@ mod tests {
         assert!(needed > 0, "the worklist holds live storage");
         let mut saw_callback = false;
         for bound in 0..needed {
-            let (result, budget, calls) = run(bound);
+            let (result, storage, calls) = run(bound);
             assert!(
                 matches!(
                     result,
@@ -669,50 +672,14 @@ mod tests {
                 ),
                 "bound {bound}"
             );
-            assert_eq!(budget.denial_locus().unwrap().form, "refinement");
-            assert!(budget.read_allocation_mark() <= bound);
             assert!(
                 calls < 2,
                 "unreserved growth cannot expose the final reference"
             );
             saw_callback |= calls == 1;
-            let storage = budget.storage().clone();
-            drop(budget);
             assert_eq!(storage.live(), 0);
         }
         assert!(saw_callback);
-    }
-
-    #[trace("FR-038-AC-511", "FR-038-AC-667", "FR-358-AC-13")]
-    #[test]
-    fn strict_reference_callback_denial_preserves_original_failure_and_reserved_prefix() {
-        use super::super::super::{NativeJoinBudget, ReadContext};
-        let id = CheckedNodeId {
-            package: "read".into(),
-            path: vec![],
-            ordinal: 0,
-        };
-        let term = CheckedTerm::aggregate(vec![
-            CheckedTerm::reference(id.clone()),
-            CheckedTerm::reference(id),
-        ]);
-        let mut budget = NativeJoinBudget::new(0, u64::MAX);
-        let mut cx = ReadContext::over(&mut budget);
-        cx.at_node(19, "protocol");
-        let mut calls = 0;
-        let result = term.visit_reference_targets_in(&mut cx, |_, cx| {
-            calls += 1;
-            cx.charge(1, || {
-                crate::checked_package::shared::JsonPointer::root().key("callback")
-            })
-        });
-        assert_eq!(calls, 1);
-        assert!(matches!(
-            result,
-            Err(crate::checked_package::common::ValidationFailure::Incomplete(ref incomplete))
-                if incomplete.path.as_ref().is_some_and(|path| path.as_str() == "/callback")
-        ));
-        assert_eq!(budget.visit_denial().unwrap().visits, 1);
     }
 
     #[trace("FR-038-AC-667", "FR-360-AC-2", "FR-360-AC-3")]

@@ -933,9 +933,14 @@ mod tests {
         assert_eq!(value.number_text(), Some("9007199254740993"));
         assert_eq!(value.as_u64(), Some(9_007_199_254_740_993));
         let source = Arc::clone(value.document());
+        let bounds = filament_exact::Bounds::unbounded();
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
         detach_payloads(
             &source,
-            &mut ReadContext::new(u64::MAX),
+            &mut ReadContext::bounded(&bounds, &storage),
             read_charge::Site::new(crate::PackageReadStage::Retained, 0, "json_payload"),
             &mut |budget, visit| visit(budget, &mut value),
         )

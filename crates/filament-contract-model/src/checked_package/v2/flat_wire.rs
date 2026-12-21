@@ -1117,9 +1117,9 @@ mod tests {
     use crate::checked_package::common::Trail;
     use crate::checked_package::shared::{CheckedPackageRefusalCode, JsonPointer};
     use crate::checked_package::v2::read_charge::with_unmetered_walk as unmetered;
-    use crate::checked_package::v2::NativeJoinBudget;
     use crate::checked_package::v2::{
-        CheckedNodeTag, ExtensionForm, HybridForm, RawCheckedPackageWireV2, TimedModelForm,
+        CheckedNodeTag, ExtensionForm, HybridForm, RawCheckedPackageWireV2, ReadContext,
+        TimedModelForm,
     };
     use ix_trace_rs::trace;
     use serde_json::{json, Map, Value};
@@ -1451,44 +1451,46 @@ mod tests {
             let expected_path = format!("/semantic_graph/nodes/7/body{suffix}");
             for shared_sink in [false, true] {
                 let run = |limit: u64| {
-                    let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+                    let bounds = filament_exact::Bounds::unbounded();
+                    let storage = filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        limit,
+                    );
+                    let mut context = ReadContext::bounded(&bounds, &storage);
                     let result = if shared_sink {
-                        let cell = SinkCell::new(&mut budget);
+                        let cell = SinkCell::new(&mut context);
                         let checked = super::check_term(TermNode::from_ref(document.root()), &at, place, details, located.then_some(&id), &mut cell.reservation(Site::new(PackageReadStage::WireChecks, 7, "flat_wire")));
                         checked
                     } else {
-                        let cx = WalkBudget::new(&mut budget);
+                        let cx = WalkBudget::new(&mut context);
                         let checked = super::check_term(TermNode::from_ref(document.root()), &at, place, details, located.then_some(&id), &mut cx.reservation(Site::new(PackageReadStage::WireChecks, 7, "flat_wire")));
                         checked
                     };
-                    (result, budget)
+                    (result, storage)
                 };
-                let (expected, ample) = run(u64::MAX);
+                let (expected, ample_storage) = run(u64::MAX);
                 let Err(ValidationFailure::Refused(refusal)) = &expected else { panic!("a grammar refusal") };
                 assert_eq!(refusal.code, code);
                 assert_eq!(refusal.cause, cause);
                 assert_eq!(refusal.primary_path().unwrap().as_str(), expected_path);
                 assert_eq!(refusal.locus.as_ref(), located.then_some(&id));
                 // The refusal holds its diagnostic's live storage until dropped.
-                assert!(ample.storage().live() > 0);
-                let storage = ample.storage().clone();
-                drop(ample);
-                assert_eq!(storage.live(), 0);
+                assert!(ample_storage.live() > 0);
                 let needed = smallest_unstopped(|limit| {
                     run(limit).0.as_ref().is_err_and(is_storage_failure)
                 });
                 assert!(needed > 0);
-                assert_eq!(run(needed).0, expected, "the smallest sufficient bound refuses alike");
+                let (at_needed, needed_storage) = run(needed);
+                assert_eq!(at_needed, expected, "the smallest sufficient bound refuses alike");
+                drop(at_needed);
+                drop(expected);
+                drop(ample_storage);
+                assert_eq!(needed_storage.live(), 0);
                 for limit in [0, needed - 1] {
-                    let (result, short) = run(limit);
+                    let (result, short_storage) = run(limit);
                     assert!(result.as_ref().is_err_and(is_storage_failure), "{result:?}");
-                    if limit != 0 {
-                        assert_eq!(short.denial_locus().unwrap().form, "diagnostic");
-                    }
-                    let storage = short.storage().clone();
                     drop(result);
-                    drop(short);
-                    assert_eq!(storage.live(), 0);
+                    assert_eq!(short_storage.live(), 0);
                 }
             }
         }

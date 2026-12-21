@@ -5,14 +5,13 @@
 
 use super::super::StateClauseKind;
 use super::{
-    aggregate, binding_at, bindings, bound, check_reference_order, guard_part_constraint_start,
-    integer_value, malformed, matches_id, node_path, path_step_kind, read_charge, reference,
-    references, same_place_path, spelling, stage_storage, text_member, typed_members, typed_target,
-    word, work, Budget, CheckedNodeId, CheckedNodeKind, CheckedPackageRefusalCause,
-    CheckedPackageRefusalCode, CheckedTerm, ExpressionForm, Graph, GraphIndex, MemberKind,
-    ModelOwners, OrderAt, Path, PathStepKind, ReadContext, Refusal, Resolved,
-    Site, SourceOrderKey, Step, TermNode, TimedModelForm, Trail, ValidationFailure, ValueForm,
-    WireFailure,
+    Budget, CheckedNodeId, CheckedNodeKind, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
+    CheckedTerm, ExpressionForm, Graph, GraphIndex, MemberKind, ModelOwners, OrderAt, Path,
+    PathStepKind, ReadContext, Refusal, Resolved, Site, SourceOrderKey, Step, TermNode,
+    TimedModelForm, Trail, ValidationFailure, ValueForm, WireFailure, aggregate, binding_at,
+    bindings, bound, check_reference_order, guard_part_constraint_start, integer_value, malformed,
+    matches_id, node_path, path_step_kind, read_charge, reference, references, same_place_path,
+    spelling, stage_storage, text_member, typed_members, typed_target, word, work,
 };
 use crate::checked_package::v2::stage_storage::ScratchVec;
 use ix_trace_rs::implements;
@@ -127,7 +126,12 @@ fn path(
 ) -> Result<ScratchVec<Step<'static>>, ValidationFailure> {
     let trail = Trail::Base(prefix);
     let position = match prefix {
-        [Step::Key("semantic_graph"), Step::Key("nodes"), Step::Index(position), ..] => *position,
+        [
+            Step::Key("semantic_graph"),
+            Step::Key("nodes"),
+            Step::Index(position),
+            ..,
+        ] => *position,
         _ => 0,
     };
     let site = stage_storage::Site::new(

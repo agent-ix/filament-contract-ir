@@ -5265,10 +5265,15 @@ mod tests {
             // The typed member through the production strict typed reader.
             let record = &read.record;
             let node = super::super::TermNode::of(record.member.as_ref().expect("member"));
+            let bounds = filament_exact::Bounds::unbounded();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
             let typed = CheckedOperationMember::from_validated_node(
                 node,
                 &record.member_ids,
-                &mut super::super::ReadContext::new(u64::MAX),
+                &mut super::super::ReadContext::bounded(&bounds, &storage),
             )
             .expect("unmetered read")
             .expect("admitted typed member");

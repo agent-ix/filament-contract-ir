@@ -3473,6 +3473,18 @@ pub(super) fn poll_bounded_step(
     budget.charge(requested, at, form, visits)
 }
 
+/// Poll the kernel before a bounded projection inspection. This has no
+/// visit-count contract; the supplied locus values only identify diagnostics.
+pub(super) fn poll_projection_step(
+    budget: &mut ProjectionBudget<'_>,
+    requested: &CheckedNodeId,
+    at: &CheckedNodeId,
+    form: &'static str,
+    _units: u128,
+) -> Result<(), ExactTypeProjectionError> {
+    poll_bounded_step(budget, requested, at, form, 1)
+}
+
 fn charge_native_text_pair(
     budget: &mut ProjectionBudget<'_>,
     _at: &CheckedNodeId,

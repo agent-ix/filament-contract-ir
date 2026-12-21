@@ -871,7 +871,12 @@ pub(super) fn with_unmetered_ids_row<R>(
     row: &[CheckedOperandEntry],
     body: impl FnOnce(Ids<'_, '_>) -> R,
 ) -> R {
-    let mut budget = super::v2::NativeJoinBudget::unlimited();
+    let bounds = filament_exact::Bounds::unbounded();
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
+    let mut budget = super::v2::ReadContext::bounded(&bounds, &storage);
     let site = Site::new(super::v2::PackageReadStage::Graph, 0, "reference");
     body(Ids {
         sink: &mut budget,
@@ -2360,7 +2365,7 @@ pub(in crate::checked_package) mod storage_probe {
 
 #[cfg(test)]
 mod term_fault_storage_tests {
-    use super::super::v2::{NativeJoinBudget, PackageReadStage, TermNode};
+    use super::super::v2::{PackageReadStage, ReadContext, TermNode};
     use super::*;
     use ix_trace_rs::trace;
 
@@ -2400,7 +2405,11 @@ mod term_fault_storage_tests {
             let at = Trail::Base(&steps);
             let expected_path = format!("/semantic_graph/nodes/2/body{suffix}");
             let run = |bound: u64| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, bound);
+                let bounds = filament_exact::Bounds::unbounded();
+                let storage = filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    bound,
+                );
                 let outcome = validate_term(
                     TermNode::from_ref(document.root()),
                     TermGrammar::V2,
@@ -2408,13 +2417,13 @@ mod term_fault_storage_tests {
                     &at,
                     &mut |_, _, _, _, _| Ok(()),
                     Ids {
-                        sink: &mut budget,
+                        sink: &mut ReadContext::bounded(&bounds, &storage),
                         site: Site::new(PackageReadStage::Graph, 2, "value"),
                         row: &[],
                     },
                 );
-                let held = budget.storage().live();
-                (outcome, held, budget)
+                let held = storage.live();
+                (outcome, held, storage)
             };
             let (expected, required, ample) = run(u64::MAX);
             let Err(ValidationFailure::Refused(refusal)) = &expected else {
@@ -2440,8 +2449,8 @@ mod term_fault_storage_tests {
             assert_eq!(value_outcome, expected);
             // The diagnostic holds live storage until it is dropped.
             assert!(required > 0);
-            assert_eq!(ample.storage().live(), required);
-            let storage = ample.storage().clone();
+            assert_eq!(ample.live(), required);
+            let storage = ample.clone();
             drop(ample);
             drop(expected);
             assert_eq!(storage.live(), 0);
@@ -2454,7 +2463,7 @@ mod term_fault_storage_tests {
                         filament_exact::PhysicalStop::WorkspaceLimit { .. }
                     )))
                 ));
-                let storage = short.storage().clone();
+                let storage = short.clone();
                 drop(outcome);
                 drop(short);
                 assert_eq!(storage.live(), 0);

@@ -1038,8 +1038,7 @@ mod tests {
 
     #[trace("TC-472", "FR-038-AC-505")]
     #[test]
-    fn capability_table_one_byte_short_is_denied_at_its_locus_and_the_smallest_sufficient_bound_admits(
-    ) {
+    fn capability_table_one_byte_short_stops_and_sufficient_bound_admits() {
         let wire = wire(&["b", "a", "c"], &[]);
         let run = |limit: u64| {
             let (bounds, storage) = budget(limit);
@@ -1160,8 +1159,7 @@ mod tests {
 
     #[trace("TC-472", "FR-038-AC-505")]
     #[test]
-    fn extension_region_table_is_denied_one_byte_short_and_a_refusal_follows_the_sufficient_bound()
-    {
+    fn extension_region_table_stops_one_byte_short_and_refuses_at_sufficient_bound() {
         let (wire, kinds) = extension_with_two_regions();
         let run = |limit: u64| {
             let (bounds, storage) = budget(limit);
