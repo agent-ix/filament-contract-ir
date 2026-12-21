@@ -193,6 +193,67 @@ pub struct CheckedModelPopulationCatalog<'a> {
     entries: u64,
 }
 
+/// Complete selected-model population catalog produced under `Bounds`.
+#[derive(Debug, Eq, PartialEq)]
+pub struct CheckedModelPopulationCatalogBounded<'a> {
+    roots: Vec<CheckedSelectedModelPopulations<'a>>,
+}
+
+impl<'a> CheckedModelPopulationCatalogBounded<'a> {
+    /// Selected model roots in ascending selected identity order.
+    pub fn roots(&self) -> &[CheckedSelectedModelPopulations<'a>] {
+        &self.roots
+    }
+}
+
+/// Why a bounded selected-model population catalog was not returned.
+#[derive(Debug, Eq, PartialEq)]
+pub enum CheckedModelPopulationCatalogBoundedError<'a> {
+    /// Execution stopped before publication of a complete catalog.
+    Stopped(filament_exact::Stop),
+    /// An admitted root's retained node is unavailable.
+    MissingRoot { model_identity: &'a str },
+    /// An admitted population has no retained member set.
+    MissingMembers {
+        /// Selected model and original population whose member set is missing.
+        locus: CheckedModelPopulationCatalogLocus<'a>,
+    },
+    /// A population member cannot name an admitted object type.
+    UnresolvedMember {
+        /// The offending member's position in the selected catalog.
+        locus: CheckedModelPopulationCatalogLocus<'a>,
+        /// Why its type could not be selected.
+        reason: CheckedModelPopulationMemberUnresolved,
+    },
+}
+
+impl fmt::Display for CheckedModelPopulationCatalogBoundedError<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Stopped(stop) => write!(
+                formatter,
+                "selected-model population catalog stopped: {stop:?}"
+            ),
+            Self::MissingRoot { model_identity } => write!(
+                formatter,
+                "selected model root is missing for {model_identity}"
+            ),
+            Self::MissingMembers { locus } => write!(
+                formatter,
+                "selected population member set is missing for {}",
+                locus.population.unwrap_or(locus.model_identity)
+            ),
+            Self::UnresolvedMember { locus, reason } => write!(
+                formatter,
+                "selected population member {} has {reason:?} type",
+                locus.member.unwrap_or(locus.model_identity)
+            ),
+        }
+    }
+}
+
+impl std::error::Error for CheckedModelPopulationCatalogBoundedError<'_> {}
+
 impl<'a> CheckedModelPopulationCatalog<'a> {
     /// Selected model roots in ascending selected identity order.
     pub fn roots(&self) -> &[CheckedSelectedModelPopulations<'a>] {
@@ -325,6 +386,67 @@ fn normalized_member<'a>(
     })
 }
 
+struct BoundedCatalogBudget {
+    bounds: filament_exact::Bounds,
+    storage: filament_exact::StorageBudget,
+}
+
+impl BoundedCatalogBudget {
+    fn visit<'a>(&self) -> Result<(), CheckedModelPopulationCatalogBoundedError<'a>> {
+        self.bounds
+            .poll()
+            .map_err(CheckedModelPopulationCatalogBoundedError::Stopped)?;
+        Ok(())
+    }
+}
+
+fn normalized_member_bounded<'a>(
+    model: &'a DomainModel,
+    original: &'a str,
+    budget: &BoundedCatalogBudget,
+    locus: CheckedModelPopulationCatalogLocus<'a>,
+) -> Result<EffectiveId, CheckedModelPopulationCatalogBoundedError<'a>> {
+    let mut current = original;
+    for _step in 0..=model.population_alias_count() {
+        budget.visit()?;
+        let Some(target) = model.population_alias_target(current) else {
+            let reason = if model.object_types.contains_key(current) {
+                None
+            } else if model.population_member_declaration_exists(current) {
+                Some(CheckedModelPopulationMemberUnresolved::WrongKind)
+            } else {
+                Some(CheckedModelPopulationMemberUnresolved::MissingType)
+            };
+            if let Some(reason) = reason {
+                return Err(
+                    CheckedModelPopulationCatalogBoundedError::UnresolvedMember { locus, reason },
+                );
+            }
+            let bytes = model.identity.len().saturating_add(current.len());
+            let _scratch = budget
+                .storage
+                .reserve(filament_exact::length_amount(bytes))
+                .map_err(CheckedModelPopulationCatalogBoundedError::Stopped)?;
+            let original = OriginalDeclarationKey::construct(
+                model.identity.to_string(),
+                current.to_owned(),
+                &budget.bounds,
+                &budget.storage,
+            )
+            .map_err(CheckedModelPopulationCatalogBoundedError::Stopped)?;
+            return EffectiveId::construct(None, original, &budget.bounds, &budget.storage)
+                .map_err(CheckedModelPopulationCatalogBoundedError::Stopped);
+        };
+        current = target;
+    }
+    Err(
+        CheckedModelPopulationCatalogBoundedError::UnresolvedMember {
+            locus,
+            reason: CheckedModelPopulationMemberUnresolved::AliasCycle,
+        },
+    )
+}
+
 impl CheckedPackageV2 {
     /// Returns every admitted selected model's populations, including unused
     /// declarations, without rereading a document or accepting caller model data.
@@ -400,5 +522,100 @@ impl CheckedPackageV2 {
             work: budget.work,
             entries: budget.entries,
         })
+    }
+
+    /// Returns every selected model population under exact execution and storage bounds.
+    /// Unlike the accounting-oriented sibling, this method has no generic work
+    /// or descriptor limit; a stopped operation returns no partial catalog.
+    pub fn selected_model_population_catalog_bounded(
+        &self,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<
+        CheckedModelPopulationCatalogBounded<'_>,
+        CheckedModelPopulationCatalogBoundedError<'_>,
+    > {
+        let budget = BoundedCatalogBudget {
+            bounds: bounds.clone(),
+            storage: storage.clone(),
+        };
+        budget.visit()?;
+        let mut roots = Vec::new();
+        for model in self.models.selected_models() {
+            let root = self.wire.semantic_graph.nodes.get(model.root).ok_or(
+                CheckedModelPopulationCatalogBoundedError::MissingRoot {
+                    model_identity: &model.identity,
+                },
+            )?;
+            let root_locus = CheckedModelPopulationCatalogLocus {
+                model_identity: &model.identity,
+                root: &root.node_id,
+                population: None,
+                member: None,
+                alias_step: None,
+            };
+            budget.visit()?;
+            let mut populations = Vec::new();
+            for original in &model.populations {
+                let population_locus = CheckedModelPopulationCatalogLocus {
+                    population: Some(original),
+                    ..root_locus
+                };
+                budget.visit()?;
+                let retained = model.population_members.get(original).ok_or(
+                    CheckedModelPopulationCatalogBoundedError::MissingMembers {
+                        locus: population_locus,
+                    },
+                )?;
+                let mut members = Vec::new();
+                for original_member in retained {
+                    let member_locus = CheckedModelPopulationCatalogLocus {
+                        member: Some(original_member),
+                        ..population_locus
+                    };
+                    budget.visit()?;
+                    let normalized =
+                        normalized_member_bounded(model, original_member, &budget, member_locus)?;
+                    members.push(CheckedModelPopulationMember {
+                        original: original_member,
+                        normalized,
+                    });
+                }
+                populations.push(CheckedModelPopulation { original, members });
+            }
+            roots.push(CheckedSelectedModelPopulations {
+                model_identity: &model.identity,
+                root: &root.node_id,
+                populations,
+            });
+        }
+        Ok(CheckedModelPopulationCatalogBounded { roots })
+    }
+}
+
+#[cfg(test)]
+mod bounded_tests {
+    use super::{BoundedCatalogBudget, CheckedModelPopulationCatalogBoundedError};
+    use filament_exact::{CancelCause, Stop};
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-038-AC-474")]
+    fn bounded_catalog_propagates_a_pre_cancelled_stop() {
+        let bounds = crate::exact_fixture::bounds();
+        bounds.cancel().cancel(CancelCause::Deadline);
+        let budget = BoundedCatalogBudget {
+            bounds,
+            storage: crate::exact_fixture::storage(),
+        };
+
+        assert!(matches!(
+            budget.visit(),
+            Err(CheckedModelPopulationCatalogBoundedError::Stopped(
+                Stop::Cancelled {
+                    cause: CancelCause::Deadline
+                }
+            ))
+        ));
     }
 }

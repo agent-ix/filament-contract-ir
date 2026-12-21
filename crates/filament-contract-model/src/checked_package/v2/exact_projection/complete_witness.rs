@@ -160,6 +160,20 @@ impl SelectedExactIdentities {
         })()
     }
 
+    /// Join model-tuple and source-unit rows under caller value and storage bounds.
+    pub fn with_admitted_type_rows_bounded(
+        &self,
+        package: &CheckedPackageV2,
+        tuple_rows: &[SelectedTupleDeclarationRow],
+        source_unit_rows: &[SelectedSourceUnitRow],
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<Self, super::ExactTypeProjectionBoundedError> {
+        let mut budget = super::bounded_projection_budget(bounds, storage);
+        self.with_admitted_type_rows(package, tuple_rows, source_unit_rows, &mut budget)
+            .map_err(super::bounded_projection_error)
+    }
+
     /// Validate every retained row and the package-derived completeness domain.
     ///
     /// Checks binding, supplied contents and then completeness, in that order.

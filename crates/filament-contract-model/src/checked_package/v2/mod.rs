@@ -203,9 +203,10 @@ pub use contract_package::{
 };
 pub use dispatch_projection::{CheckedDispatchReadError, CheckedDispatchView};
 pub use equality_projection::{
-    AdmittedEqualityReadError, AdmittedEqualityReadErrorCode, EqualityDimensionRole,
-    EqualityFactWitness, EqualityOperandTypeRole, EqualityUnitRole, EqualityWitnessKind,
-    LeasedEqualityDecision, SelectedEqualityApplicationRow, SelectedEqualityFactRow,
+    AdmittedEqualityBoundedReadError, AdmittedEqualityReadError, AdmittedEqualityReadErrorCode,
+    EqualityDimensionRole, EqualityFactWitness, EqualityOperandTypeRole, EqualityUnitRole,
+    EqualityWitnessKind, LeasedEqualityDecision, SelectedEqualityApplicationRow,
+    SelectedEqualityFactRow,
 };
 pub use execution_point_accessor::{CheckedExecutionPointError, CheckedExecutionPointRefusal};
 pub use guarantee_terms::{
@@ -231,7 +232,8 @@ pub use model_fields::{
     CheckedVariantPayloadType,
 };
 pub use model_population_catalog::{
-    CheckedModelPopulation, CheckedModelPopulationCatalog, CheckedModelPopulationCatalogError,
+    CheckedModelPopulation, CheckedModelPopulationCatalog, CheckedModelPopulationCatalogBounded,
+    CheckedModelPopulationCatalogBoundedError, CheckedModelPopulationCatalogError,
     CheckedModelPopulationCatalogLimitKind, CheckedModelPopulationCatalogLimits,
     CheckedModelPopulationCatalogLocus, CheckedModelPopulationMember,
     CheckedModelPopulationMemberUnresolved, CheckedSelectedModelPopulations,
@@ -266,13 +268,14 @@ pub use timed_model::{
 mod exact_projection;
 pub use claim_names::ClaimNameRow;
 pub use exact_projection::{
-    ExactTypeProjection, ExactTypeProjectionError, ExactTypeProjectionErrorCode, ModelUnionScope,
-    SelectedEnumDeclarationRow, SelectedEnumMemberRow, SelectedExactDeclarationForm,
-    SelectedExactDeclarationRow, SelectedExactFieldRow, SelectedExactIdentities,
-    SelectedExactIdentity, SelectedModelUnionCaseRow, SelectedModelUnionPayload,
-    SelectedModelUnionRow, SelectedRecordFieldView, SelectedRecordView,
-    SelectedSourceCollectionRow, SelectedSourceEnumRow, SelectedSourceRecordMemberRow,
-    SelectedSourceRecordRow, SelectedSourceTupleRow, SelectedSourceUnionRow, SelectedSourceUnitRow,
+    ExactTypeProjection, ExactTypeProjectionBoundedError, ExactTypeProjectionError,
+    ExactTypeProjectionErrorCode, ModelUnionScope, SelectedEnumDeclarationRow,
+    SelectedEnumMemberRow, SelectedExactDeclarationForm, SelectedExactDeclarationRow,
+    SelectedExactFieldRow, SelectedExactIdentities, SelectedExactIdentity,
+    SelectedModelUnionCaseRow, SelectedModelUnionPayload, SelectedModelUnionRow,
+    SelectedRecordFieldView, SelectedRecordView, SelectedSourceCollectionRow,
+    SelectedSourceEnumRow, SelectedSourceRecordMemberRow, SelectedSourceRecordRow,
+    SelectedSourceTupleRow, SelectedSourceUnionRow, SelectedSourceUnitRow,
     SelectedTupleDeclarationRow, SelectedTuplePositionRow, SelectedUnionClockPayloadRow,
     SelectedUnionMemberRow,
 };
@@ -299,8 +302,8 @@ pub use relationship_end::{
     CheckedRelationshipEnd, CheckedRelationshipEndError, CheckedRelationshipEndFlags,
 };
 pub use runtime_type_projection::{
-    SelectedTypeDeclarations, SelectedTypeDeclarationsError, SelectedTypeDimension,
-    SelectedTypeModelUnit, SelectedTypeObject, SelectedTypeObjectClockField,
+    SelectedTypeDeclarations, SelectedTypeDeclarationsBoundedError, SelectedTypeDeclarationsError,
+    SelectedTypeDimension, SelectedTypeModelUnit, SelectedTypeObject, SelectedTypeObjectClockField,
     SelectedTypeObjectField, SelectedTypeObjectOperation, SelectedTypeOperationParameter,
     SelectedTypeRecord, SelectedTypeTuple, SelectedTypeUnit,
 };
