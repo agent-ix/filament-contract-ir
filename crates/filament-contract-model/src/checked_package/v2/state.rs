@@ -176,7 +176,7 @@ pub(super) fn validate_state(
             .and_then(Option::as_ref)
             .and_then(typed_transition_body)
             .ok_or_else(|| shape_refusal(cx, node, position))?;
-        check_transition(node, position, &body, terms, &graph, cx)?;
+        check_transition(node, position, &body, terms, &graph, body_table, cx)?;
         if repeated == Some(position) {
             return Err(refuse_at(
                 cx,
@@ -1107,6 +1107,7 @@ fn check_transition(
     body: &TransitionBody,
     terms: &[Option<CheckedTerm>],
     graph: &StepGraph<'_, '_>,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let target_at = |index: usize| {

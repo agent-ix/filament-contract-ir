@@ -3585,11 +3585,22 @@ impl ContractPackageWireV1 {
             self.semantic_graph.nodes.iter().map(|node| &node.node_id),
             &mut *cx,
         )?;
+        let body_handles = self
+            .semantic_graph
+            .nodes
+            .iter()
+            .map(|node| node.body.clone())
+            .collect::<Vec<_>>();
+        let body_table = super::graph_storage::BodyTable::new(
+            &body_handles,
+            &self.semantic_graph.operand_rows,
+        );
         super::structural::validate_structural_nodes(
             &self.semantic_graph.nodes,
             &kinds,
             &terms,
             &graph_index,
+            &body_table,
             &mut *cx,
         )?;
         super::identity::validate_nominal_nodes(
