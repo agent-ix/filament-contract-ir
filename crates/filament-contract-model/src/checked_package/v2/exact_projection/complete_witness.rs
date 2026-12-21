@@ -15,6 +15,7 @@ use super::{
     SelectedSourceUnitRow, SelectedTupleDeclarationRow,
 };
 use filament_exact::{NodeKey, UnitId};
+use ix_trace_rs::implements;
 
 impl SelectedExactIdentities {
     pub(super) fn check_binding(
@@ -223,6 +224,7 @@ impl SelectedExactIdentities {
     ///
     /// A validation refusal and a kernel stop remain distinct outcomes. The
     /// input witness is unchanged on either outcome.
+    #[implements("FR-352-AC-25", "FR-352-AC-27")]
     pub fn validate_and_rebind_bounded(
         &self,
         package: &CheckedPackageV2,
@@ -1387,6 +1389,7 @@ mod tests {
         }
     }
 
+    #[trace("TC-467", "FR-352-AC-25", "FR-352-AC-27")]
     #[test]
     fn validate_and_rebind_bounded_distinguishes_refusal_from_stop() {
         let (package, ids) = super::super::super::relationship_end::tests::admitted();
