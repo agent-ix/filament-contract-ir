@@ -145,13 +145,71 @@ fn review_inherited_selectors_own_their_exact_collection_depth() {
     }
 }
 
-#[cfg(feature = "test-support")]
+/// One discrete visit of a read, found by raising the visit limit to exactly
+/// admit each denied visit: the visits admitted before it, the visits it
+/// needed, where it was denied, and the value whose visit failed.
+struct VisitStep {
+    prefix: u64,
+    amount: u128,
+    form: &'static str,
+    path: Option<String>,
+}
+
+fn read_with_visits(
+    wire: &Value,
+    document: &Value,
+    work: u64,
+) -> (
+    filament_contract_model::CheckedPackageV2BudgetedReadResult,
+    filament_contract_model::NativeJoinBudget,
+) {
+    filament_contract_model::initialize_operation_catalog().unwrap();
+    let bytes = serde_json::to_vec(wire).unwrap();
+    let evidence = evidence(wire, document);
+    let mut budget = filament_contract_model::NativeJoinBudget::new(work, u64::MAX);
+    let result = filament_contract_model::CheckedPackageV2::read_with_budget(
+        &bytes,
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+        &mut budget,
+    );
+    (result, budget)
+}
+
+/// Every visit of the read in order, and the visits the whole read makes.
+fn visit_steps(wire: &Value, document: &Value) -> (Vec<VisitStep>, u64) {
+    use filament_contract_model::CheckedPackageV2BudgetedReadResult as Result;
+    let mut steps = Vec::new();
+    let mut limit = 0;
+    loop {
+        let (result, budget) = read_with_visits(wire, document, limit);
+        match result {
+            Result::Admitted(_) => {
+                assert_eq!(budget.visits(), limit);
+                return (steps, limit);
+            }
+            Result::Incomplete(incomplete) => {
+                let denial = budget.visit_denial().expect("a visit denial");
+                steps.push(VisitStep {
+                    prefix: budget.visits(),
+                    amount: denial.visits,
+                    form: budget.denial_locus().expect("a denial locus").form,
+                    path: incomplete
+                        .path
+                        .as_ref()
+                        .map(|path| path.as_str().to_owned()),
+                });
+                limit = budget.visits() + u64::try_from(denial.visits).unwrap();
+            }
+            other => panic!("a visit limit of {limit} stops the read: {other:?}"),
+        }
+    }
+}
+
 #[trace("FR-038-AC-508", "FSpec-FR-322-AC-569", "FSpec-FR-772-AC-3")]
 #[test]
-fn review_domain_index_charges_actual_graph_and_consumer_visits_once() {
-    use filament_contract_model::{
-        CheckedPackageV2BudgetedReadResult as Result, NativeBudgetResource as Resource,
-    };
+fn review_domain_index_visits_actual_graph_and_consumers_once() {
+    use filament_contract_model::CheckedPackageV2BudgetedReadResult as Result;
     let mut counts = Vec::new();
     for (subject, uses) in [
         ("index-small", 1),
@@ -160,36 +218,23 @@ fn review_domain_index_charges_actual_graph_and_consumer_visits_once() {
         ("index-three-uses", 3),
     ] {
         let (wire, document, _) = review_case(subject);
-        let (observed, events) = funded(&wire, &document, u64::MAX, u64::MAX);
-        assert!(
-            matches!(&observed.result, Result::Admitted(_)),
-            "{subject}: {:?}",
-            observed.result
-        );
+        let (steps, total) = visit_steps(&wire, &document);
         let nodes = wire["semantic_graph"]["nodes"].as_array().unwrap().len() as u64;
-        let mut work = 0;
-        for event in events
-            .iter()
-            .filter(|event| event.resource == Resource::Work)
-        {
-            assert_eq!(
-                event.consumed_before, work,
-                "every real work request retains its original prefix"
-            );
-            assert!(event.admitted);
-            work += u64::try_from(event.amount).unwrap();
-        }
-        assert_eq!(work, observed.budget.consumed().work);
         let charged = |form| {
-            events
+            steps
                 .iter()
-                .filter(|event| {
-                    event.resource == Resource::Work
-                        && event.locus.is_some_and(|locus| locus.form == form)
-                })
-                .map(|event| u64::try_from(event.amount).unwrap())
+                .filter(|step| step.form == form)
+                .map(|step| u64::try_from(step.amount).unwrap())
                 .sum::<u64>()
         };
+        assert_eq!(
+            steps
+                .iter()
+                .map(|step| u64::try_from(step.amount).unwrap())
+                .sum::<u64>(),
+            total,
+            "every visit of the read is one of the steps"
+        );
         assert_eq!(charged("guard_domain_index_init"), nodes);
         assert_eq!(
             charged("guard_domain_index"),
@@ -201,25 +246,13 @@ fn review_domain_index_charges_actual_graph_and_consumer_visits_once() {
             uses,
             "each actual family domain is registered once"
         );
-        let first_scan = *events
+        let first_scan = steps
             .iter()
-            .find(|event| {
-                event.resource == Resource::Work
-                    && event
-                        .locus
-                        .is_some_and(|locus| locus.form == "guard_domain_index")
-            })
+            .find(|step| step.form == "guard_domain_index")
             .unwrap();
-        let bound = first_scan.consumed_before + u64::try_from(first_scan.amount).unwrap() - 1;
-        let (denied, denial_events) = funded(&wire, &document, bound, u64::MAX);
-        let _ = crate::fspec_read_proof::assert_native_denial(
-            &denied,
-            first_scan,
-            bound,
-            &denial_events,
-        );
-        assert_eq!(denied.budget.consumed().work, first_scan.consumed_before);
-        let Result::BudgetIncomplete(incomplete) = &denied.result else {
+        let (denied, budget) = read_with_visits(&wire, &document, first_scan.prefix);
+        assert_eq!(budget.visits(), first_scan.prefix);
+        let Result::Incomplete(incomplete) = &denied else {
             panic!("{subject}: first index visit must deny without partial admission");
         };
         assert_eq!(
@@ -227,12 +260,6 @@ fn review_domain_index_charges_actual_graph_and_consumer_visits_once() {
             Some("/semantic_graph/nodes/0")
         );
         assert!(wire.pointer("/semantic_graph/nodes/0").is_some());
-        eprintln!(
-            "guard-index {subject}: nodes={nodes} registrations={uses} work={} first-scan-prefix={} attempted={}",
-            observed.budget.consumed().work,
-            first_scan.consumed_before,
-            first_scan.amount
-        );
         counts.push((nodes, uses));
     }
     assert_eq!(
@@ -246,67 +273,36 @@ fn review_domain_index_charges_actual_graph_and_consumer_visits_once() {
     );
 }
 
-#[cfg(feature = "test-support")]
-fn funded(
-    wire: &Value,
-    document: &Value,
-    work: u64,
-    storage: u64,
-) -> (
-    crate::fspec_read_proof::Observation,
-    Vec<filament_contract_model::NativeBudgetEvent>,
-) {
-    filament_contract_model::initialize_operation_catalog().unwrap();
-    let bytes = serde_json::to_vec(wire).unwrap();
-    let evidence = evidence(wire, document);
-    crate::fspec_read_proof::observe_native::<crate::fspec_read_proof::DriverCounter>(
-        &bytes,
-        &evidence,
-        CheckedPackageReadLimits::bounded(),
-        work,
-        storage,
-    )
-}
-
-#[cfg(feature = "test-support")]
 #[trace("FR-038-AC-26", "FR-038-AC-508", "FSpec-FR-322-AC-569")]
 #[test]
-fn scoped_order_work_denial_uses_the_actual_nested_member() {
-    use filament_contract_model::{
-        CheckedPackageV2BudgetedReadResult as Result, NativeBudgetResource as Resource,
-    };
+fn scoped_order_visit_denial_uses_the_actual_nested_member() {
+    use filament_contract_model::CheckedPackageV2BudgetedReadResult as Result;
     for (subject, member) in [("each", 1), ("nested-each", 2)] {
         let (wire, document) = authored(subject);
-        let (reference, events) = funded(&wire, &document, u64::MAX, u64::MAX);
-        assert!(matches!(&reference.result, Result::Admitted(_)));
-        let needed = reference.budget.consumed().work;
-        let (exact, _) = funded(&wire, &document, needed, u64::MAX);
+        let (steps, needed) = visit_steps(&wire, &document);
+        let (exact, budget) = read_with_visits(&wire, &document, needed);
         assert!(
-            matches!(&exact.result, Result::Admitted(_)),
-            "the exact original work funds the whole read"
+            matches!(&exact, Result::Admitted(_)),
+            "the exact visits admit the whole read"
         );
-        assert_eq!(exact.budget.consumed().work, needed);
-        let charge = *events
+        assert_eq!(budget.visits(), needed);
+        let charge = steps
             .iter()
-            .find(|event| {
-                event.resource == Resource::Work
-                    && event
-                        .locus
-                        .is_some_and(|locus| locus.form == "guard_family_order")
-            })
+            .find(|step| step.form == "guard_family_order")
             .unwrap();
         assert_eq!(charge.amount, 1);
-        let bound = charge.consumed_before + u64::try_from(charge.amount).unwrap() - 1;
-        let (denied, denial_events) = funded(&wire, &document, bound, u64::MAX);
-        let _ =
-            crate::fspec_read_proof::assert_native_denial(&denied, charge, bound, &denial_events);
+        let (denied, budget) = read_with_visits(&wire, &document, charge.prefix);
         assert_eq!(
-            denied.budget.consumed().work,
-            charge.consumed_before,
-            "the original paid prefix is retained"
+            budget.visits(),
+            charge.prefix,
+            "the admitted prefix is retained"
         );
-        let Result::BudgetIncomplete(incomplete) = &denied.result else {
-            panic!("work denial owns its diagnostic: {:?}", denied.result);
+        assert_eq!(
+            budget.denial_locus().map(|locus| locus.form),
+            Some("guard_family_order")
+        );
+        let Result::Incomplete(incomplete) = &denied else {
+            panic!("a visit denial owns its pointer: {denied:?}");
         };
         let expected = format!(
             "/semantic_graph/nodes/94/body/members/1/value/members/0/members/1/value/members/0/members/3/value/members/0/members/{member}"
@@ -315,66 +311,49 @@ fn scoped_order_work_denial_uses_the_actual_nested_member() {
             incomplete.path.as_ref().map(ToString::to_string),
             Some(expected.clone())
         );
+        assert_eq!(charge.path.as_deref(), Some(expected.as_str()));
         assert!(
             wire.pointer(&expected).is_some(),
             "the denied member resolves in the actual input"
         );
-        eprintln!(
-            "guard-order {subject}: exact-work={needed} paid-prefix={} attempted={} locus={expected}",
-            charge.consumed_before, charge.amount
-        );
     }
 }
 
-#[cfg(feature = "test-support")]
+/// The authored scoped-path package reads under a lease its package holds
+/// until it drops, and a storage bound below that lease is a workspace stop,
+/// never a refusal.
 #[trace("FR-038-AC-26", "FR-038-AC-508", "FSpec-FR-322-AC-569")]
 #[test]
-fn scoped_path_storage_denial_retains_its_original_request_and_locus() {
-    use filament_contract_model::{
-        CheckedPackageV2BudgetedReadResult as Result, NativeBudgetResource as Resource,
+fn scoped_path_storage_denial_is_a_workspace_stop_under_a_lease() {
+    use crate::fspec_read_proof::{
+        assert_bounds_below_stop, assert_lease_properties, ReadViewScope,
     };
     let (wire, document) = authored("nested-each");
-    let (reference, events) = funded(&wire, &document, u64::MAX, u64::MAX);
-    assert!(matches!(&reference.result, Result::Admitted(_)));
-    let needed = reference.budget.read_storage_consumed();
-    let (exact, _) = funded(&wire, &document, u64::MAX, needed);
-    assert!(
-        matches!(&exact.result, Result::Admitted(_)),
-        "exact original read-storage funds the whole read"
+    filament_contract_model::initialize_operation_catalog().unwrap();
+    let bytes = serde_json::to_vec(&wire).unwrap();
+    let evidence = evidence(&wire, &document);
+    let limits = CheckedPackageReadLimits::bounded();
+    let plain = filament_contract_model::CheckedPackageV2::read(&bytes, limits, &evidence);
+    assert!(matches!(
+        plain,
+        filament_contract_model::CheckedPackageV2ReadResult::Admitted(_)
+    ));
+    let report = assert_lease_properties(
+        "nested-each",
+        &bytes,
+        limits,
+        &evidence,
+        &plain,
+        ReadViewScope::Core,
     );
-    assert_eq!(exact.budget.read_storage_consumed(), needed);
-    let charge = *events
-        .iter()
-        .find(|event| {
-            event.resource == Resource::ReadStorage
-                && event.amount > 0
-                && event
-                    .locus
-                    .is_some_and(|locus| locus.form == "guard_scope_path")
-        })
-        .unwrap();
-    let bound = charge.consumed_before + u64::try_from(charge.amount).unwrap() - 1;
-    let (denied, denial_events) = funded(&wire, &document, u64::MAX, bound);
-    let _ = crate::fspec_read_proof::assert_native_denial(&denied, charge, bound, &denial_events);
-    let first = denial_events.iter().find(|event| !event.admitted).unwrap();
-    assert_eq!(first.consumed_before, charge.consumed_before);
-    assert_eq!(first.amount, charge.amount);
-    let Result::BudgetIncomplete(incomplete) = &denied.result else {
-        panic!(
-            "the selected path allocation leaves room for its diagnostic: {:?}",
-            denied.result
-        );
-    };
-    let path = incomplete
-        .path
-        .as_ref()
-        .expect("scoped storage locus")
-        .as_str();
-    assert_eq!(path, "/semantic_graph/nodes/94/body/members/1/value");
-    assert!(wire.pointer(path).is_some());
-    eprintln!(
-        "guard-storage: exact-read-storage={needed} paid-prefix={} attempted={} locus={path}",
-        charge.consumed_before, charge.amount
+    assert!(report.live > 0);
+    assert_bounds_below_stop(
+        "nested-each",
+        &bytes,
+        limits,
+        &evidence,
+        limits.work,
+        report.live,
     );
 }
 

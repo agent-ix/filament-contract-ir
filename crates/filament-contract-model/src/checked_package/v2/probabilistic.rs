@@ -11,7 +11,7 @@ use super::read_charge;
 use super::stage_storage::{self, Refusal, Site};
 use super::{
     BodyTerm, LiteralKind, PackageReadStage, ProbabilisticForm,
-    RawSemanticNodeV2 as CheckedSemanticNodeV2, TermNode, TermView, WorkMeter,
+    RawSemanticNodeV2 as CheckedSemanticNodeV2, ReadContext, TermNode, TermView,
 };
 use crate::checked_package::common::{Step, Trail, ValidationFailure};
 use crate::checked_package::shared::{
@@ -42,12 +42,7 @@ impl Path {
     }
     fn holder(&self) -> usize {
         match self.steps[..self.len] {
-            [
-                Step::Key("semantic_graph"),
-                Step::Key("nodes"),
-                Step::Index(index),
-                ..,
-            ] => index,
+            [Step::Key("semantic_graph"), Step::Key("nodes"), Step::Index(index), ..] => index,
             _ => unreachable!("probabilistic positions are graph-node positions"),
         }
     }
@@ -105,7 +100,7 @@ pub(super) fn check_wire(
         Ok(()) => Ok(()),
         Err(Fail::Storage(failure)) => Err(failure),
         Err(Fail::Wire(failed)) => Err(stage_storage::refuse(
-            &mut WorkMeter::over(budget),
+            &mut ReadContext::over(budget),
             &failed.site(),
             Refusal::new(CheckedPackageRefusalCode::MalformedWire, failed.trail()),
         )),
@@ -114,7 +109,7 @@ pub(super) fn check_wire(
                 Refusal::new(CheckedPackageRefusalCode::InvalidPackage, failed.trail());
             refusal.cause = Some(CheckedPackageRefusalCause::InvalidValue);
             Err(stage_storage::refuse(
-                &mut WorkMeter::over(budget),
+                &mut ReadContext::over(budget),
                 &failed.site(),
                 refusal,
             ))
@@ -123,7 +118,7 @@ pub(super) fn check_wire(
 }
 
 fn visit(budget: &mut NativeJoinBudget, at: Path) -> Result<(), Fail> {
-    stage_storage::work(&mut WorkMeter::over(budget), &at.site(), 1)?;
+    stage_storage::work(&mut ReadContext::over(budget), &at.site(), 1)?;
     Ok(())
 }
 
@@ -416,7 +411,7 @@ fn weight(budget: &mut NativeJoinBudget, bound: Bound<'_>, positive: bool) -> Re
     if !coprime(
         numerator,
         denominator,
-        &mut WorkMeter::over(budget),
+        &mut ReadContext::over(budget),
         at.site(),
     )? {
         return Err(invalid(at.key("value")));
@@ -446,7 +441,7 @@ mod tests {
     use crate::checked_package::common::ValidationFailure;
     use crate::checked_package::shared::{CheckedPackageRefusalCause, CheckedPackageRefusalCode};
     use ix_trace_rs::trace;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     fn id(name: &str) -> Value {
         json!({"package": "test/probabilistic", "path": [name], "ordinal": 0})
@@ -1054,9 +1049,8 @@ mod tests {
     #[trace("TC-476", "FR-369-AC-5")]
     #[test]
     fn one_visit_is_charged_per_node_and_per_member() {
-        let ample = || NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(u64::MAX);
-        let limited =
-            |work| NativeJoinBudget::new(work, u64::MAX).with_read_storage_limit(u64::MAX);
+        let ample = || NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let limited = |work| NativeJoinBudget::new(work, u64::MAX);
         let wire_of = |form: &str, body: Value| {
             let wire: RawCheckedPackageWireV2 =
                 serde_json::from_value(wire(vec![node(form, body)])).expect("wire");
@@ -1074,7 +1068,7 @@ mod tests {
         let work = |form: &str, body: Value| {
             let mut budget = ample();
             run(&mut budget, form, body).expect("admits");
-            budget.consumed().work
+            budget.visits()
         };
         // The work one exact weight costs, measured on its own.
         let weight_work = |spelling: &str| {
@@ -1103,10 +1097,11 @@ mod tests {
             let mut budget = ample();
             super::weight(&mut budget, (weight_term, super::node_path(0)), false)
                 .unwrap_or_else(|_| panic!("a valid weight"));
-            budget.consumed().work
+            budget.visits()
         };
+        // Exact arithmetic is held to the value limits, not visits.
         let w = weight_work("1");
-        assert!(w > 0);
+        assert_eq!(w, 0);
         let workload_rows = |rows: usize| {
             let mut body = workload("1");
             let row = body["members"][2]["value"]["members"][0].clone();
@@ -1150,14 +1145,14 @@ mod tests {
         let mut budget = limited(1);
         let failure = run(&mut budget, "workload", workload_rows(2)).expect_err("short");
         assert!(
-            matches!(failure, ValidationFailure::Budget(_)),
+            matches!(failure, ValidationFailure::Incomplete(_)),
             "{failure:?}"
         );
-        assert_eq!(budget.consumed().work, 1);
-        assert!(budget.first_unpaid().is_some());
+        assert_eq!(budget.visits(), 1);
+        assert!(budget.visit_denial().is_some());
         let mut none = limited(0);
         run(&mut none, "reward", reward()).expect_err("no allowance for the node");
-        assert_eq!(none.consumed().work, 0);
+        assert_eq!(none.visits(), 0);
         // A budget one unit short of the total is denied at the last charge.
         for (form, body) in [
             ("workload", workload_rows(2)),
@@ -1168,11 +1163,11 @@ mod tests {
             let mut short = limited(total - 1);
             let failure = run(&mut short, form, body).expect_err("one unit short");
             assert!(
-                matches!(failure, ValidationFailure::Budget(_)),
+                matches!(failure, ValidationFailure::Incomplete(_)),
                 "{form}: {failure:?}"
             );
-            assert!(short.consumed().work < total, "{form}");
-            assert!(short.first_unpaid().is_some(), "{form}");
+            assert!(short.visits() < total, "{form}");
+            assert!(short.visit_denial().is_some(), "{form}");
         }
     }
 }

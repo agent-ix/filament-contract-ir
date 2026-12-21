@@ -7,6 +7,7 @@
 //!
 //! Implements: FR-377 "Behavior".
 
+use crate::checked_package::v2::stage_storage::ScratchVec;
 use filament_exact::Integer as Exact;
 use ix_trace_rs::implements;
 
@@ -14,11 +15,11 @@ use super::super::operation_effects::own_operation;
 use super::super::stage_storage::{self, Path, Refusal, Site};
 use super::super::{
     CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedTerm, ClaimForm, LiteralKind,
-    ModelForm, ProbabilisticForm, ScalarTypeForm, TemporalForm, TimedModelForm, ValueForm,
-    WorkMeter,
+    ModelForm, ProbabilisticForm, ReadContext, ScalarTypeForm, TemporalForm, TimedModelForm,
+    ValueForm,
 };
 use super::{
-    FORM, Join, binding_at, binding_name, bound, invalid, members, node_at, target, text, visit,
+    binding_at, binding_name, bound, invalid, members, node_at, target, text, visit, Join, FORM,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -44,8 +45,8 @@ struct Timed<'a> {
 
 /// The probabilistic nodes and timed roots by selected model, built once.
 struct Index<'a> {
-    rows: Vec<Row<'a>>,
-    timed: Vec<Timed<'a>>,
+    rows: ScratchVec<Row<'a>>,
+    timed: ScratchVec<Timed<'a>>,
 }
 
 /// The identity of the selected model a model node or model root belongs to.
@@ -66,14 +67,14 @@ fn identity_of<'a>(join: &Join<'a>, id: &CheckedNodeId) -> Option<&'a str> {
 }
 
 impl<'a> Index<'a> {
-    fn build(join: &Join<'a>, meter: &mut WorkMeter) -> Result<Self, ValidationFailure> {
+    fn build(join: &Join<'a>, cx: &mut ReadContext) -> Result<Self, ValidationFailure> {
         let site = Site::new(super::PackageReadStage::Graph, 0, FORM, Path::root());
         let probabilistic = join
             .kinds
             .iter()
             .filter(|kind| matches!(kind, CheckedNodeKind::Probabilistic(_)))
             .count();
-        let mut rows: Vec<Row<'a>> = stage_storage::vec(meter, &site, probabilistic)?;
+        let mut rows: ScratchVec<Row<'a>> = stage_storage::vec(cx, &site, probabilistic)?;
         for (rank, &position) in join.by_id.iter().enumerate() {
             let class = match join.kinds[position] {
                 CheckedNodeKind::Probabilistic(ProbabilisticForm::Reward) => REWARD,
@@ -101,7 +102,7 @@ impl<'a> Index<'a> {
             .iter()
             .filter(|kind| **kind == CheckedNodeKind::TimedModel(TimedModelForm::Model))
             .count();
-        let mut timed: Vec<Timed<'a>> = stage_storage::vec(meter, &site, roots)?;
+        let mut timed: ScratchVec<Timed<'a>> = stage_storage::vec(cx, &site, roots)?;
         for &position in &join.by_id {
             if join.kinds[position] != CheckedNodeKind::TimedModel(TimedModelForm::Model) {
                 continue;
@@ -151,12 +152,12 @@ impl<'a> Index<'a> {
 
 /// Checks every `claim`/`probabilistic_claim` node in ascending node-id order,
 /// rule 6 and then rule 7 on each, and refuses the first failure.
-pub(super) fn validate(join: &Join<'_>, meter: &mut WorkMeter) -> Result<(), ValidationFailure> {
+pub(super) fn validate(join: &Join<'_>, cx: &mut ReadContext) -> Result<(), ValidationFailure> {
     let claim = CheckedNodeKind::Claim(ClaimForm::ProbabilisticClaim);
     if !join.kinds.contains(&claim) {
         return Ok(());
     }
-    let index = Index::build(join, meter)?;
+    let index = Index::build(join, cx)?;
     for &position in &join.by_id {
         if join.kinds[position] == claim {
             Check {
@@ -164,7 +165,7 @@ pub(super) fn validate(join: &Join<'_>, meter: &mut WorkMeter) -> Result<(), Val
                 index: &index,
                 position,
             }
-            .run(meter)?;
+            .run(cx)?;
         }
     }
     Ok(())
@@ -200,9 +201,9 @@ enum RewardType<'a> {
 
 impl<'j, 'a> Check<'j, 'a> {
     #[implements("FR-377-AC-5")]
-    fn run(&self, meter: &mut WorkMeter) -> Result<(), ValidationFailure> {
+    fn run(&self, cx: &mut ReadContext) -> Result<(), ValidationFailure> {
         let position = self.position;
-        visit(meter, position, node_at(position))?;
+        visit(cx, position, node_at(position))?;
         let body = &self.join.terms[position];
         let shaped = matches!(body, CheckedTerm::Aggregate { .. })
             && members(body).len() == BINDINGS.len()
@@ -211,19 +212,19 @@ impl<'j, 'a> Check<'j, 'a> {
                 .zip(BINDINGS)
                 .all(|(member, name)| binding_name(member) == Some(name));
         if !shaped {
-            return Err(invalid(meter, position, node_at(position).key("body")));
+            return Err(invalid(cx, position, node_at(position).key("body")));
         }
-        let subject = self.subject(meter, body)?;
-        self.scheduler(meter, body, subject)?;
-        let rewards = self.rewards(meter, body, subject)?;
-        self.exact_set(meter, body, 3, DISTRIBUTION, subject, "")?;
-        self.exact_set(meter, body, 4, DELAY, subject, "")?;
-        self.statement(meter, body, subject, rewards)?;
-        self.profile(meter, body)
+        let subject = self.subject(cx, body)?;
+        self.scheduler(cx, body, subject)?;
+        let rewards = self.rewards(cx, body, subject)?;
+        self.exact_set(cx, body, 3, DISTRIBUTION, subject, "")?;
+        self.exact_set(cx, body, 4, DELAY, subject, "")?;
+        self.statement(cx, body, subject, rewards)?;
+        self.profile(cx, body)
     }
 
     #[implements("FR-377-AC-5")]
-    fn profile(&self, meter: &mut WorkMeter, body: &CheckedTerm) -> Result<(), ValidationFailure> {
+    fn profile(&self, cx: &mut ReadContext, body: &CheckedTerm) -> Result<(), ValidationFailure> {
         let CheckedTerm::Aggregate {
             temporal_profile, ..
         } = body
@@ -238,11 +239,11 @@ impl<'j, 'a> Check<'j, 'a> {
             return Ok(());
         }
         let at = node_at(self.position).key("body").key("temporal_profile");
-        visit(meter, self.position, at)?;
+        visit(cx, self.position, at)?;
         let mut matches = 0;
         if let Some(named) = temporal_profile {
             for selection in &self.join.lock.profile_selections {
-                visit(meter, self.position, at)?;
+                visit(cx, self.position, at)?;
                 if selection.role == super::super::CheckedSelectionRole::TemporalProfile
                     && selection.definition == *named
                 {
@@ -252,7 +253,7 @@ impl<'j, 'a> Check<'j, 'a> {
         }
         if matches != 1 {
             return Err(super::fail(
-                meter,
+                cx,
                 self.position,
                 at,
                 Cause::OperationLawUnselected,
@@ -264,7 +265,7 @@ impl<'j, 'a> Check<'j, 'a> {
     /// Rule 6, `subject`: a `reference` to a `model`/`model_root` node.
     fn subject(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         body: &CheckedTerm,
     ) -> Result<&'a str, ValidationFailure> {
         let join = self.join;
@@ -275,7 +276,7 @@ impl<'j, 'a> Check<'j, 'a> {
         match root.and_then(|root| join.nodes[root].owner.as_ref()) {
             Some(CheckedNodeOwner::ModelRoot { identity }) => Ok(identity),
             _ => Err(invalid(
-                meter,
+                cx,
                 self.position,
                 binding_at(self.position, 0).key("target"),
             )),
@@ -286,7 +287,7 @@ impl<'j, 'a> Check<'j, 'a> {
     /// aggregate of exactly one `fairness` binding.
     fn scheduler(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         body: &CheckedTerm,
         subject: &str,
     ) -> Result<(), ValidationFailure> {
@@ -305,7 +306,7 @@ impl<'j, 'a> Check<'j, 'a> {
                     .and_then(target)
                     .and_then(|model| identity_of(join, model));
                 if model != Some(subject) {
-                    return Err(invalid(meter, position, at.key("target")));
+                    return Err(invalid(cx, position, at.key("target")));
                 }
                 Ok(())
             }
@@ -316,12 +317,12 @@ impl<'j, 'a> Check<'j, 'a> {
                 let Some(set) =
                     bound(term, 0).filter(|set| matches!(set, CheckedTerm::Aggregate { .. }))
                 else {
-                    return Err(invalid(meter, position, at));
+                    return Err(invalid(cx, position, at));
                 };
                 let set_at = at.key("members").index(0).key("value");
-                self.fairness(meter, set, set_at, subject)
+                self.fairness(cx, set, set_at, subject)
             }
-            _ => Err(invalid(meter, position, at)),
+            _ => Err(invalid(cx, position, at)),
         }
     }
 
@@ -329,7 +330,7 @@ impl<'j, 'a> Check<'j, 'a> {
     /// and `operation` of the subject's model, in strictly ascending order.
     fn fairness(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         set: &CheckedTerm,
         set_at: Path<'static>,
         subject: &str,
@@ -339,7 +340,7 @@ impl<'j, 'a> Check<'j, 'a> {
         let mut previous: Option<(&CheckedNodeId, &str, &str, &str)> = None;
         for (row, member) in members(set).iter().enumerate() {
             let member_at = set_at.key("members").index(row);
-            visit(meter, position, member_at)?;
+            visit(cx, position, member_at)?;
             let shaped = matches!(member, CheckedTerm::Aggregate { .. })
                 && members(member).len() == 4
                 && members(member)
@@ -361,7 +362,7 @@ impl<'j, 'a> Check<'j, 'a> {
                 })
                 .flatten();
             let Some((kind, granularity, declaring, operation)) = parts else {
-                return Err(invalid(meter, position, member_at));
+                return Err(invalid(cx, position, member_at));
             };
             let declared = join
                 .position(declaring)
@@ -376,7 +377,7 @@ impl<'j, 'a> Check<'j, 'a> {
             // over every node of the package (QSL-2554 review FND-003).
             let key = (declaring, operation, kind, granularity);
             if declared.is_none() || previous.is_some_and(|earlier| earlier >= key) {
-                return Err(invalid(meter, position, member_at));
+                return Err(invalid(cx, position, member_at));
             }
             previous = Some(key);
         }
@@ -388,7 +389,7 @@ impl<'j, 'a> Check<'j, 'a> {
     /// first member, when there is one.
     fn rewards(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         body: &CheckedTerm,
         subject: &str,
     ) -> Result<Option<RewardType<'a>>, ValidationFailure> {
@@ -404,7 +405,7 @@ impl<'j, 'a> Check<'j, 'a> {
             .and_then(|reward| bound(&join.terms[reward], 2))
             .and_then(text)
             .unwrap_or_default();
-        self.exact_set(meter, body, 2, REWARD, subject, name)?;
+        self.exact_set(cx, body, 2, REWARD, subject, name)?;
         Ok(first.and_then(|reward| self.reward_type(reward)))
     }
 
@@ -440,7 +441,7 @@ impl<'j, 'a> Check<'j, 'a> {
     /// node-id order. One visit is charged for each member, ahead of it.
     fn exact_set(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         body: &CheckedTerm,
         at: usize,
         class: u8,
@@ -454,12 +455,12 @@ impl<'j, 'a> Check<'j, 'a> {
             members: listed, ..
         }) = bound(body, at)
         else {
-            return Err(invalid(meter, position, set_at));
+            return Err(invalid(cx, position, set_at));
         };
         let expected = self.index.group(class, subject, name);
         let mut exact = listed.len() == expected.len();
         for (row, member) in listed.iter().enumerate() {
-            visit(meter, position, set_at.key("members").index(row))?;
+            visit(cx, position, set_at.key("members").index(row))?;
             exact &= target(member).is_some_and(|id| {
                 expected
                     .get(row)
@@ -469,14 +470,14 @@ impl<'j, 'a> Check<'j, 'a> {
         if exact {
             Ok(())
         } else {
-            Err(invalid(meter, position, set_at))
+            Err(invalid(cx, position, set_at))
         }
     }
 
     /// Rule 7 over bindings 6 to 9.
     fn statement(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         body: &CheckedTerm,
         subject: &str,
         reward: Option<RewardType<'a>>,
@@ -487,10 +488,10 @@ impl<'j, 'a> Check<'j, 'a> {
             FORM,
             Path::root(),
         );
-        let items = stage_storage::vec(meter, &site, ITEMS)?;
+        let items = stage_storage::vec(cx, &site, ITEMS)?;
         let mut parse = Parse {
             check: self,
-            meter,
+            cx,
             items,
             reads_reward: false,
             theta: None,
@@ -510,7 +511,7 @@ impl<'j, 'a> Check<'j, 'a> {
         for item in &items {
             if let Item::Time { at, dense } = item {
                 if time.is_none_or(|root| *dense && !root.dense) {
-                    return Err(invalid(meter, position, *at));
+                    return Err(invalid(cx, position, *at));
                 }
             }
         }
@@ -521,7 +522,7 @@ impl<'j, 'a> Check<'j, 'a> {
             } = item
             {
                 if self.exact_defect(term, expect) {
-                    return Err(invalid(meter, position, *at));
+                    return Err(invalid(cx, position, *at));
                 }
             }
         }
@@ -535,21 +536,21 @@ impl<'j, 'a> Check<'j, 'a> {
                 ..
             } = item
             {
-                if self.range_defect(meter, term, *range, *theta)? {
-                    return Err(invalid(meter, position, *at));
+                if self.range_defect(cx, term, *range, *theta)? {
+                    return Err(invalid(cx, position, *at));
                 }
             }
         }
         // 5. Targets.
         for item in &items {
             if let Item::Target { id, at, slot } = item {
-                self.target_defect(meter, id, *at, *slot)?;
+                self.target_defect(cx, id, *at, *slot)?;
             }
         }
         // 6. Reward.
         let named = members(bound(body, 2).unwrap_or(body)).is_empty();
         if named == reads_reward {
-            return Err(invalid(meter, position, binding_at(position, 2)));
+            return Err(invalid(cx, position, binding_at(position, 2)));
         }
         let _ = held;
         Ok(())
@@ -591,7 +592,7 @@ impl<'j, 'a> Check<'j, 'a> {
     /// Whether a value is out of its range (rule 7, check 4).
     fn range_defect(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         term: &CheckedTerm,
         range: Range,
         theta: Option<&CheckedTerm>,
@@ -608,13 +609,13 @@ impl<'j, 'a> Check<'j, 'a> {
             Range::None => Ok(false),
             Range::NonNegative => Ok(text.starts_with('-')),
             Range::Open01 => {
-                let Some((numerator, denominator)) = meter.canonical_rational(&text)? else {
+                let Some((numerator, denominator)) = cx.canonical_rational(&text)? else {
                     return Ok(true);
                 };
                 Ok(!(numerator > zero && numerator < denominator))
             }
             Range::Indifference => {
-                let Some((numerator, denominator)) = meter.canonical_rational(&text)? else {
+                let Some((numerator, denominator)) = cx.canonical_rational(&text)? else {
                     return Ok(true);
                 };
                 if !(numerator > zero) {
@@ -624,14 +625,14 @@ impl<'j, 'a> Check<'j, 'a> {
                     return Ok(false);
                 };
                 // θ − ι <= 0 or θ + ι >= 1, with θ = a/b and ι = c/d.
-                let Some((a, b)) = meter.canonical_rational(&theta)? else {
+                let Some((a, b)) = cx.canonical_rational(&theta)? else {
                     return Ok(true);
                 };
                 let (c, d) = (numerator, denominator);
-                let left = meter.exact_mul(&a, &d)?;
-                let right = meter.exact_mul(&c, &b)?;
-                let whole = meter.exact_mul(&b, &d)?;
-                let sum = meter.exact_add(&left, &right)?;
+                let left = cx.exact_mul(&a, &d)?;
+                let right = cx.exact_mul(&c, &b)?;
+                let whole = cx.exact_mul(&b, &d)?;
+                let sum = cx.exact_add(&left, &right)?;
                 Ok(left <= right || sum >= whole)
             }
         }
@@ -640,7 +641,7 @@ impl<'j, 'a> Check<'j, 'a> {
     /// Rule 7, check 5: the target of a predicate, formula or parameter slot.
     fn target_defect(
         &self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         id: &CheckedNodeId,
         at: Path<'static>,
         slot: Slot,
@@ -650,11 +651,7 @@ impl<'j, 'a> Check<'j, 'a> {
         let kind = found.map(|found| join.kinds[found]);
         let mut refused = |code: Code, cause: Cause| {
             let site = Site::new(super::PackageReadStage::Graph, self.position, FORM, at);
-            stage_storage::refuse(
-                meter,
-                &site,
-                Refusal::new(code, at).because(cause).at_node(id),
-            )
+            stage_storage::refuse(cx, &site, Refusal::new(code, at).because(cause).at_node(id))
         };
         let admitted = match slot {
             Slot::Predicate => {
@@ -753,8 +750,8 @@ enum Measure {
 /// binding nested in them, ahead of inspecting it.
 struct Parse<'c, 'm, 'b, 'j, 'a> {
     check: &'c Check<'j, 'a>,
-    meter: &'m mut WorkMeter<'b>,
-    items: Vec<Item<'a>>,
+    cx: &'m mut ReadContext<'b>,
+    items: ScratchVec<Item<'a>>,
     reads_reward: bool,
     /// The probability a confidence's `indifference` must keep clear of 0 and 1.
     theta: Option<&'a CheckedTerm>,
@@ -769,11 +766,11 @@ where
     'j: 'a,
 {
     fn bad(&mut self, at: Path<'static>) -> ValidationFailure {
-        invalid(self.meter, self.check.position, at)
+        invalid(self.cx, self.check.position, at)
     }
 
     fn charge(&mut self, at: Path<'static>) -> Step<()> {
-        visit(self.meter, self.check.position, at)
+        visit(self.cx, self.check.position, at)
     }
 
     #[ix_trace_rs::string_edge]

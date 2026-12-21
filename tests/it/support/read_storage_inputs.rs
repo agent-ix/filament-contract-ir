@@ -291,7 +291,7 @@ pub fn selected_models_two_512k() -> Input {
 
 /// Adds many literal bodies that the strict reader detaches into its retained
 /// checked-JSON document. This exercises the `json_payload` reservation path
-/// at capacities large enough to exceed the whole-read allowance when unpaid.
+/// at capacities large enough to exceed the whole-read allowance when unreserved.
 pub fn retained_literal_payloads(count: usize) -> Input {
     assert!(count > 0);
     let mut value = v2_all_families();

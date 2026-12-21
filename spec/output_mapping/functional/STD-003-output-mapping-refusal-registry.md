@@ -75,7 +75,7 @@ before any revision in the bound package is read.
 
 ## Accounting and Mapper-Seam Codes
 
-Emitted by [FR-033](./FR-033-account-for-output-obligations.md) while charging a
+Emitted by [FR-033](./FR-033-account-for-output-obligations.md) while counting a
 dispatched mapper's candidates against the admitted limits.
 
 | Code | Condition | Required location |
@@ -84,7 +84,7 @@ dispatched mapper's candidates against the admitted limits.
 | `obligation_limit_exceeded` | The obligation count exceeds its declared limit | `request.obligations` |
 | `expression_node_limit_exceeded` | The accounted expression-node count exceeds its declared limit | `request.expression_nodes` |
 | `nesting_depth_limit_exceeded` | The accounted nesting depth exceeds its declared limit | `request.nesting_depth` |
-| `mapping_work_limit_exceeded` | Aggregate mapping work exceeds its declared limit | `mapping.work`; `request.obligations` when the charge is per obligation |
+| `mapping_work_limit_exceeded` | Aggregate mapping work exceeds its declared limit | `mapping.work`; `request.obligations` when the count is per obligation |
 | `record_limit_exceeded` | The record count exceeds its declared limit | `request.obligations` |
 | `emitted_bytes_limit_exceeded` | Accounted emitted bytes exceed the declared limit | `mapping.emitted_bytes` |
 | `arithmetic_overflow` | An accounting counter or region endpoint overflows its width | `record.output_regions.start`; `record.output_regions.end`; `candidate.fragment`; `candidate.output_regions.start`; `candidate.output_regions.end`; `package.target_bytes`; `package.records.output_regions.start`; `package.records.output_regions.end`; `request.obligations`; `request.expression_nodes`; `request`; `mapping.work`; `mapping.emitted_bytes` |

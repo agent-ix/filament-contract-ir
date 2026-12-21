@@ -52,13 +52,14 @@ use super::model_members::{
     Budget, MemberKind, MemberType, ModelOwners, ModelRefusal, Owner, Resolved,
 };
 use super::native_join_budget::PackageReadStage;
+use super::native_join_storage::{copy_node, Leased};
 use super::rust_spelling::{is_rust_field, is_rust_identifier, is_rust_path, is_rust_receiver};
 use super::stage_storage::{self, Path, Refusal, Site as ChargeSite};
 use super::state::resolve_operation;
 use super::term_view::TermNode;
 use super::{
     BodyTerm, BoundedDomainForm, CheckedNodeKind, CheckedSemanticNodeV2, CorrespondenceForm,
-    ModelForm, RelationForm, ScalarTypeForm, WorkMeter,
+    ModelForm, ReadContext, RelationForm, ScalarTypeForm,
 };
 use crate::checked_package::common::{
     validate_term, Ids, ReferenceVisitor, TermGrammar, Trail, ValidationFailure,
@@ -143,8 +144,8 @@ struct AbstractionBody {
 impl AbstractionBody {
     /// Every `type`, `population` and `context` target: the unique,
     /// structural-ID-ascending set a node's `dependencies` must equal.
-    fn targets(&self, meter: &mut WorkMeter) -> Result<Vec<&CheckedNodeId>, ValidationFailure> {
-        let mut targets = meter.vec(
+    fn targets(&self, cx: &mut ReadContext) -> Result<Vec<&CheckedNodeId>, ValidationFailure> {
+        let mut targets = cx.vec(
             self.objects.len()
                 + self.populations.len()
                 + self.frames.len()
@@ -164,7 +165,7 @@ impl AbstractionBody {
         }
         targets.sort_unstable();
         targets.dedup();
-        Ok(targets)
+        Ok(cx.retained(targets))
     }
 
     fn view_count(&self) -> usize {
@@ -223,7 +224,8 @@ pub(super) fn scan_body<'a, V: TermSource<'a>>(
     }
     let Ids { sink, site, .. } = ids;
     let cell = super::read_charge::SinkCell::new(sink);
-    scan_members(body, at, &mut cell.reservation(site))
+    let mut reservation = cell.reservation(site);
+    scan_members(body, at, &mut reservation)
 }
 
 /// The small marker propagated after the parser recorded its first fault.
@@ -234,9 +236,9 @@ pub(super) struct Fault {
     pub(super) path: Path<'static>,
     pub(super) budget: Option<ValidationFailure>,
 }
-/// The original row and actual caller meter used by every owned projection.
+/// The original row and actual caller's read context used by every owned projection.
 pub(super) struct Parse<'a, 'b> {
-    pub(super) meter: std::cell::RefCell<&'a mut WorkMeter<'b>>,
+    pub(super) cx: std::cell::RefCell<&'a mut ReadContext<'b>>,
     pub(super) row: &'a [CheckedOperandEntry],
     pub(super) position: usize,
     locus: &'a CheckedNodeId,
@@ -245,13 +247,13 @@ pub(super) struct Parse<'a, 'b> {
 }
 impl<'a, 'b> Parse<'a, 'b> {
     pub(super) fn new(
-        meter: &'a mut WorkMeter<'b>,
+        cx: &'a mut ReadContext<'b>,
         row: &'a [CheckedOperandEntry],
         position: usize,
         locus: &'a CheckedNodeId,
     ) -> Self {
         Self {
-            meter: std::cell::RefCell::new(meter),
+            cx: std::cell::RefCell::new(cx),
             row,
             position,
             locus,
@@ -263,7 +265,7 @@ impl<'a, 'b> Parse<'a, 'b> {
         if self.denied.borrow().is_some() {
             return None;
         }
-        match self.meter.borrow_mut().boxed_str(text) {
+        match self.cx.borrow_mut().boxed_str(text) {
             Ok(text) => Some(text),
             Err(stop) => {
                 self.budget(stop);
@@ -285,8 +287,8 @@ impl<'a, 'b> Parse<'a, 'b> {
     }
     fn invalid_trail(&self, trail: &Trail<'_>) -> Defect {
         if self.denied.borrow().is_none() {
-            let mut meter = self.meter.borrow_mut();
-            meter.at_node(self.position, "correspondence");
+            let mut cx = self.cx.borrow_mut();
+            cx.at_node(self.position, "correspondence");
             let site = ChargeSite::new(
                 PackageReadStage::Graph,
                 self.position,
@@ -295,14 +297,14 @@ impl<'a, 'b> Parse<'a, 'b> {
             );
             let refusal = Refusal::new(CheckedPackageRefusalCode::InvalidSemanticGraph, *trail)
                 .at_node(self.locus);
-            *self.denied.borrow_mut() = Some(stage_storage::refuse(&mut meter, &site, refusal));
+            *self.denied.borrow_mut() = Some(stage_storage::refuse(&mut cx, &site, refusal));
         }
         Defect
     }
     fn malformed_trail(&self, trail: &Trail<'_>) -> Defect {
         if self.denied.borrow().is_none() {
-            let mut meter = self.meter.borrow_mut();
-            meter.at_node(self.position, "correspondence");
+            let mut cx = self.cx.borrow_mut();
+            cx.at_node(self.position, "correspondence");
             let site = ChargeSite::new(
                 PackageReadStage::Graph,
                 self.position,
@@ -311,7 +313,7 @@ impl<'a, 'b> Parse<'a, 'b> {
             );
             let refusal =
                 Refusal::new(CheckedPackageRefusalCode::MalformedWire, *trail).at_node(self.locus);
-            *self.denied.borrow_mut() = Some(stage_storage::refuse(&mut meter, &site, refusal));
+            *self.denied.borrow_mut() = Some(stage_storage::refuse(&mut cx, &site, refusal));
         }
         Defect
     }
@@ -342,10 +344,9 @@ impl<'a, 'b> Parse<'a, 'b> {
         }
     }
     fn vec<T>(&self, count: usize) -> Result<Vec<T>, Defect> {
-        self.meter
-            .borrow_mut()
-            .vec(count)
-            .map_err(|stop| self.budget(stop))
+        let mut cx = self.cx.borrow_mut();
+        let items = cx.vec(count).map_err(|stop| self.budget(stop))?;
+        Ok(cx.retained(items))
     }
 }
 
@@ -358,14 +359,14 @@ pub(super) fn node_key(
     let Some(value) = object.get(key).filter(|value| value.is_object()) else {
         return Err(ctx.invalid(at));
     };
-    let mut meter = ctx.meter.borrow_mut();
+    let mut cx = ctx.cx.borrow_mut();
     match value
         .node_id_in(
-            &mut **meter,
+            &mut **cx,
             super::read_charge::Site::new(PackageReadStage::Graph, ctx.position, "correspondence"),
             ctx.row,
         )
-        .map_err(|_| ctx.budget(super::read_charge::ReadStorage::denial(&**meter)))?
+        .map_err(|_| ctx.budget(super::read_charge::ReadStorage::denial(&**cx)))?
     {
         super::term_view::NodeIdRead::Id(id) => Ok(id),
         _ => Err(ctx.invalid_code(CheckedPackageRefusalCode::MalformedWire, at.key(key))),
@@ -477,10 +478,10 @@ fn node_key_trail(
         return Err(ctx.malformed_trail(&at.key(key)));
     }
     let result = {
-        let mut meter = ctx.meter.borrow_mut();
+        let mut cx = ctx.cx.borrow_mut();
         value
             .node_id_in(
-                &mut **meter,
+                &mut **cx,
                 super::read_charge::Site::new(
                     PackageReadStage::Graph,
                     ctx.position,
@@ -488,7 +489,7 @@ fn node_key_trail(
                 ),
                 ctx.row,
             )
-            .map_err(|_| ctx.budget(super::read_charge::ReadStorage::denial(&**meter)))?
+            .map_err(|_| ctx.budget(super::read_charge::ReadStorage::denial(&**cx)))?
     };
     match result {
         super::term_view::NodeIdRead::Id(id) => Ok(id),
@@ -719,7 +720,7 @@ fn read_body(
 }
 
 pub(super) fn failure(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     code: CheckedPackageRefusalCode,
     path: Path<'static>,
     cause: Option<CheckedPackageRefusalCause>,
@@ -733,42 +734,42 @@ pub(super) fn failure(
     let mut refusal = Refusal::new(code, path).at_node(locus);
     refusal.cause = cause;
     stage_storage::refuse(
-        meter,
+        cx,
         &ChargeSite::new(PackageReadStage::Graph, position, "correspondence", path),
         refusal,
     )
 }
 fn failure_trail(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     position: usize,
     code: CheckedPackageRefusalCode,
     path: &Trail<'_>,
     cause: Option<CheckedPackageRefusalCause>,
     locus: &CheckedNodeId,
 ) -> ValidationFailure {
-    meter.at_node(position, "correspondence");
+    cx.at_node(position, "correspondence");
     let mut refusal = Refusal::new(code, *path).at_node(locus);
     refusal.cause = cause;
     let site = ChargeSite::new(PackageReadStage::Graph, position, "correspondence", *path);
-    stage_storage::refuse(meter, &site, refusal)
+    stage_storage::refuse(cx, &site, refusal)
 }
 pub(super) fn model_refusal(
     refusal: ModelRefusal,
     path: Path<'static>,
     locus: &CheckedNodeId,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> ValidationFailure {
-    failure(meter, refusal.code, path, Some(refusal.cause), locus)
+    failure(cx, refusal.code, path, Some(refusal.cause), locus)
 }
 fn model_refusal_trail<Body>(
     refusal: ModelRefusal,
     path: &Trail<'_>,
     locus: &CheckedNodeId,
     site: &Site<'_, Body>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> ValidationFailure {
     failure_trail(
-        meter,
+        cx,
         site.position,
         refusal.code,
         path,
@@ -779,10 +780,10 @@ fn model_refusal_trail<Body>(
 pub(super) fn conflict(
     path: Path<'static>,
     locus: &CheckedNodeId,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> ValidationFailure {
     failure(
-        meter,
+        cx,
         CheckedPackageRefusalCode::InvalidModelBinding,
         path,
         Some(CheckedPackageRefusalCause::ConflictingBinding),
@@ -793,10 +794,10 @@ fn conflict_trail<Body>(
     path: &Trail<'_>,
     locus: &CheckedNodeId,
     site: &Site<'_, Body>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> ValidationFailure {
     failure_trail(
-        meter,
+        cx,
         site.position,
         CheckedPackageRefusalCode::InvalidModelBinding,
         path,
@@ -818,19 +819,19 @@ impl<Body> Site<'_, Body> {
     pub(super) fn body_at(&self) -> Path<'static> {
         self.node_at().key("body")
     }
-    pub(super) fn invalid(&self, path: Path<'static>, meter: &mut WorkMeter) -> ValidationFailure {
-        meter.at_node(self.position, "correspondence");
+    pub(super) fn invalid(&self, path: Path<'static>, cx: &mut ReadContext) -> ValidationFailure {
+        cx.at_node(self.position, "correspondence");
         failure(
-            meter,
+            cx,
             CheckedPackageRefusalCode::InvalidSemanticGraph,
             path,
             None,
             &self.node.node_id,
         )
     }
-    fn invalid_trail(&self, path: &Trail<'_>, meter: &mut WorkMeter) -> ValidationFailure {
+    fn invalid_trail(&self, path: &Trail<'_>, cx: &mut ReadContext) -> ValidationFailure {
         failure_trail(
-            meter,
+            cx,
             self.position,
             CheckedPackageRefusalCode::InvalidSemanticGraph,
             path,
@@ -842,13 +843,13 @@ impl<Body> Site<'_, Body> {
 pub(super) fn defect_failure<Body>(
     defect: Fault,
     site: &Site<'_, Body>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> ValidationFailure {
     if let Some(stop) = defect.budget {
         stop
     } else {
-        meter.at_node(site.position, "correspondence");
-        failure(meter, defect.code, defect.path, None, &site.node.node_id)
+        cx.at_node(site.position, "correspondence");
+        failure(cx, defect.code, defect.path, None, &site.node.node_id)
     }
 }
 
@@ -862,7 +863,7 @@ pub(super) fn validate_abstraction<Body: super::model_members::EmptyAggregateBod
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
     index: &GraphIndex<'_>,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let graph = StepGraph {
         nodes,
@@ -871,8 +872,8 @@ pub(super) fn validate_abstraction<Body: super::model_members::EmptyAggregateBod
         owners,
         structural_keys,
     };
-    meter.at_node(0, "correspondence");
-    let mut admitted = meter.vec(
+    cx.at_node(0, "correspondence");
+    let mut admitted = cx.vec(
         graph
             .each(CheckedNodeKind::Correspondence(
                 CorrespondenceForm::AbstractionRelation,
@@ -882,30 +883,30 @@ pub(super) fn validate_abstraction<Body: super::model_members::EmptyAggregateBod
     for (position, node) in graph.each(CheckedNodeKind::Correspondence(
         CorrespondenceForm::AbstractionRelation,
     )) {
-        meter.at_node(position, "correspondence");
+        cx.at_node(position, "correspondence");
         let site = Site { node, position };
-        let body = check_node(&site, &graph, meter)?;
+        let body = check_node(&site, &graph, cx)?;
         admitted.push((position, body));
     }
-    check_keys(&admitted, meter)
+    check_keys(&admitted, cx)
 }
 
 /// One node's own checks, shape through members, returning its body.
 fn check_node<Body: super::model_members::EmptyAggregateBody>(
     site: &Site<'_, Body>,
     graph: &StepGraph<'_, '_, Body>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<AbstractionBody, ValidationFailure> {
     let node = site.node;
     // An application at the body root is the closed term grammar's, not this
     // body's: the temporal and state steps refused it already where they place
     // it, and the shape check opening this step refuses the rest.
-    let Some((document, row)) = meter.body(site.position) else {
-        return Err(site.invalid(site.body_at(), meter));
+    let Some((document, row)) = cx.body(site.position) else {
+        return Err(site.invalid(site.body_at(), cx));
     };
     if document.kind() == Some(BodyTerm::Application) {
         return Err(failure(
-            meter,
+            cx,
             CheckedPackageRefusalCode::IllTyped,
             site.node_at(),
             Some(CheckedPackageRefusalCause::OperatorIneligible),
@@ -913,14 +914,14 @@ fn check_node<Body: super::model_members::EmptyAggregateBody>(
         ));
     }
     let result = {
-        let ctx = Parse::new(meter, row, site.position, &site.node.node_id);
+        let ctx = Parse::new(cx, row, site.position, &site.node.node_id);
         read_body(document, &site.body_at(), &ctx).map_err(|defect| ctx.finish(defect))
     };
-    let body = result.map_err(|defect| defect_failure(defect, site, meter))?;
-    check_identity(site, &body, meter)?;
-    check_order(site, &body, meter)?;
-    check_targets(site, &body, graph, meter)?;
-    check_members(site, &body, graph, meter)?;
+    let body = result.map_err(|defect| defect_failure(defect, site, cx))?;
+    check_identity(site, &body, cx)?;
+    check_order(site, &body, cx)?;
+    check_targets(site, &body, graph, cx)?;
+    check_members(site, &body, graph, cx)?;
     Ok(body)
 }
 
@@ -929,13 +930,13 @@ fn check_node<Body: super::model_members::EmptyAggregateBody>(
 fn check_identity<Body>(
     site: &Site<'_, Body>,
     body: &AbstractionBody,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let node = site.node;
-    if node.semantic_type == node.node_id && node.dependencies.iter().eq(body.targets(meter)?) {
+    if node.semantic_type == node.node_id && node.dependencies.iter().eq(body.targets(cx)?) {
         Ok(())
     } else {
-        Err(site.invalid(site.node_at(), meter))
+        Err(site.invalid(site.node_at(), cx))
     }
 }
 
@@ -958,18 +959,18 @@ pub(super) fn ascending<K: Ord>(keys: impl Iterator<Item = K>) -> bool {
 fn check_order<Body>(
     site: &Site<'_, Body>,
     body: &AbstractionBody,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let body_at = site.body_at();
     let out_of_order =
-        |array_at: Path<'static>, meter: &mut WorkMeter| Err(site.invalid(array_at, meter));
+        |array_at: Path<'static>, cx: &mut ReadContext| Err(site.invalid(array_at, cx));
     let objects_at = body_at.key("objects");
     if !ascending(body.objects.iter().map(|entry| &entry.type_id)) {
-        return out_of_order(objects_at, meter);
+        return out_of_order(objects_at, cx);
     }
     for (index, entry) in body.objects.iter().enumerate() {
         if !ascending(entry.fields.iter().map(|field| field.name.as_ref())) {
-            return out_of_order(objects_at.index(index).key("fields"), meter);
+            return out_of_order(objects_at.index(index).key("fields"), cx);
         }
         for (field_index, field) in entry.fields.iter().enumerate() {
             let path = objects_at
@@ -978,21 +979,21 @@ fn check_order<Body>(
                 .index(field_index)
                 .key("view");
             let at = Trail::Base(path.steps());
-            view_ordered(&field.view, &at, site, meter)?;
+            view_ordered(&field.view, &at, site, cx)?;
         }
     }
     if !ascending(body.populations.iter().map(|entry| &entry.population)) {
-        return out_of_order(body_at.key("populations"), meter);
+        return out_of_order(body_at.key("populations"), cx);
     }
     if !ascending(body.relationships.iter().map(|entry| &entry.relationship)) {
-        return out_of_order(body_at.key("relationships"), meter);
+        return out_of_order(body_at.key("relationships"), cx);
     }
     let frames_at = body_at.key("frames");
     fn frame_key(entry: &FrameEntry) -> (&CheckedNodeId, &str) {
         (&entry.context, entry.operation.as_ref())
     }
     if !ascending(body.frames.iter().map(frame_key)) {
-        return out_of_order(frames_at, meter);
+        return out_of_order(frames_at, cx);
     }
     for (index, entry) in body.frames.iter().enumerate() {
         if !ascending(
@@ -1001,7 +1002,7 @@ fn check_order<Body>(
                 .iter()
                 .map(|parameter| parameter.name.as_ref()),
         ) {
-            return out_of_order(frames_at.index(index).key("parameters"), meter);
+            return out_of_order(frames_at.index(index).key("parameters"), cx);
         }
         for (parameter_index, parameter) in entry.parameters.iter().enumerate() {
             let path = frames_at
@@ -1010,12 +1011,12 @@ fn check_order<Body>(
                 .index(parameter_index)
                 .key("view");
             let at = Trail::Base(path.steps());
-            view_ordered(&parameter.view, &at, site, meter)?;
+            view_ordered(&parameter.view, &at, site, cx)?;
         }
         if let Some(view) = entry.result_view.as_ref() {
             let path = frames_at.index(index).key("result_view");
             let at = Trail::Base(path.steps());
-            view_ordered(view, &at, site, meter)?;
+            view_ordered(view, &at, site, cx)?;
         }
     }
     Ok(())
@@ -1026,20 +1027,20 @@ fn check_relationship<Body: super::model_members::EmptyAggregateBody>(
     entry: &RelationshipEntry,
     at: &Path<'static>,
     graph: &StepGraph<'_, '_, Body>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    let malformed = |path: Path<'static>, meter: &mut WorkMeter| {
-        model_refusal(ModelRefusal::malformed(), path, &entry.relationship, meter)
+    let malformed = |path: Path<'static>, cx: &mut ReadContext| {
+        model_refusal(ModelRefusal::malformed(), path, &entry.relationship, cx)
     };
     if !is_rust_path(&entry.collection) {
-        return Err(malformed(at.key("collection"), meter));
+        return Err(malformed(at.key("collection"), cx));
     }
     for (name, path) in [
         (entry.source.as_ref(), at.key("source")),
         (entry.target.as_ref(), at.key("target")),
     ] {
         if !is_rust_field(name) {
-            return Err(malformed(path, meter));
+            return Err(malformed(path, cx));
         }
     }
     for (field, path) in [
@@ -1047,20 +1048,20 @@ fn check_relationship<Body: super::model_members::EmptyAggregateBody>(
         (entry.target_position.as_deref(), at.key("target_position")),
     ] {
         if field.is_some_and(|field| !is_rust_field(field)) {
-            return Err(malformed(path, meter));
+            return Err(malformed(path, cx));
         }
     }
     let Some(owner) = graph.owners.owner_by_key(&entry.relationship) else {
-        return Err(malformed(*at, meter));
+        return Err(malformed(*at, cx));
     };
     let Some(declaration) = owner.package.relationships.get(owner.node) else {
-        return Err(malformed(*at, meter));
+        return Err(malformed(*at, cx));
     };
     if declaration.source.multiplicity.ordered != entry.source_position.is_some() {
-        return Err(malformed(at.key("source_position"), meter));
+        return Err(malformed(at.key("source_position"), cx));
     }
     if declaration.target.multiplicity.ordered != entry.target_position.is_some() {
-        return Err(malformed(at.key("target_position"), meter));
+        return Err(malformed(at.key("target_position"), cx));
     }
     Ok(())
 }
@@ -1070,16 +1071,16 @@ fn view_ordered<Body>(
     root: &ValueView,
     at: &Trail<'_>,
     site: &Site<'_, Body>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     if !ascending(root.members.iter().map(|member| member.name.as_ref())) {
-        return Err(site.invalid_trail(&at.key("members"), meter));
+        return Err(site.invalid_trail(&at.key("members"), cx));
     }
     for (index, member) in root.members.iter().enumerate() {
         let members_at = at.key("members");
         let member_at = members_at.index(index);
         let view_at = member_at.key("view");
-        view_ordered(&member.view, &view_at, site, meter)?;
+        view_ordered(&member.view, &view_at, site, cx)?;
     }
     Ok(())
 }
@@ -1105,7 +1106,7 @@ fn check_targets<Body: super::model_members::EmptyAggregateBody>(
     site: &Site<'_, Body>,
     body: &AbstractionBody,
     graph: &StepGraph<'_, '_, Body>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let body_at = site.body_at();
     let mut target = |entry_at: Path<'static>,
@@ -1113,7 +1114,7 @@ fn check_targets<Body: super::model_members::EmptyAggregateBody>(
                       admits: fn(CheckedNodeKind) -> bool,
                       owned: bool| {
         let (declaring, kind) = join(site.node, id, admits, graph)
-            .map_err(|refusal| model_refusal(refusal, entry_at, id, meter))?;
+            .map_err(|refusal| model_refusal(refusal, entry_at, id, cx))?;
         if owned
             && graph
                 .owners
@@ -1122,7 +1123,7 @@ fn check_targets<Body: super::model_members::EmptyAggregateBody>(
             graph
                 .owners
                 .recover(declaring)
-                .map_err(|refusal| model_refusal(refusal, entry_at, id, meter))?;
+                .map_err(|refusal| model_refusal(refusal, entry_at, id, cx))?;
         }
         Ok(())
     };
@@ -1151,7 +1152,7 @@ fn check_targets<Body: super::model_members::EmptyAggregateBody>(
                 .index(field_index)
                 .key("view");
             let at = Trail::Base(path.steps());
-            check_view_targets(&field.view, &at, site, graph, meter)?;
+            check_view_targets(&field.view, &at, site, graph, cx)?;
         }
     }
     for (frame_index, frame) in body.frames.iter().enumerate() {
@@ -1163,17 +1164,17 @@ fn check_targets<Body: super::model_members::EmptyAggregateBody>(
                 .index(parameter_index)
                 .key("view");
             let at = Trail::Base(path.steps());
-            check_view_targets(&parameter.view, &at, site, graph, meter)?;
+            check_view_targets(&parameter.view, &at, site, graph, cx)?;
         }
         if let Some(view) = &frame.result_view {
             let path = body_at.key("frames").index(frame_index).key("result_view");
             let at = Trail::Base(path.steps());
-            check_view_targets(view, &at, site, graph, meter)?;
+            check_view_targets(view, &at, site, graph, cx)?;
         }
     }
     for (index, entry) in body.relationships.iter().enumerate() {
         let at = body_at.key("relationships").index(index);
-        check_relationship(entry, &at, graph, meter)?;
+        check_relationship(entry, &at, graph, cx)?;
     }
     Ok(())
 }
@@ -1208,25 +1209,25 @@ fn check_view_targets<Body: super::model_members::EmptyAggregateBody>(
     at: &Trail<'_>,
     site: &Site<'_, Body>,
     graph: &StepGraph<'_, '_, Body>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let (declaring, kind) =
         join(site.node, &root.type_id, is_value_type, graph).map_err(|refusal| {
-            model_refusal_trail(refusal, &at.key("type"), &root.type_id, site, meter)
+            model_refusal_trail(refusal, &at.key("type"), &root.type_id, site, cx)
         })?;
     if graph
         .owners
         .is_model_declaration_node(declaring, kind.tag())
     {
         graph.owners.recover(declaring).map_err(|refusal| {
-            model_refusal_trail(refusal, &at.key("type"), &root.type_id, site, meter)
+            model_refusal_trail(refusal, &at.key("type"), &root.type_id, site, cx)
         })?;
     }
     for (index, member) in root.members.iter().enumerate() {
         let members_at = at.key("members");
         let member_at = members_at.index(index);
         let view_at = member_at.key("view");
-        check_view_targets(&member.view, &view_at, site, graph, meter)?;
+        check_view_targets(&member.view, &view_at, site, graph, cx)?;
     }
     Ok(())
 }
@@ -1234,11 +1235,11 @@ fn check_view_targets<Body: super::model_members::EmptyAggregateBody>(
 fn member_type_id(
     owner: Owner<'_>,
     member_type: &MemberType,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<CheckedNodeId>, ValidationFailure> {
     member_type.node_id_in(
         &owner.package.checked_package,
-        &mut Budget::new(meter, owner.package.root, owner.package.bytes),
+        &mut Budget::new(cx, owner.package.root, owner.package.bytes),
     )
 }
 
@@ -1249,9 +1250,9 @@ fn member_type_id(
 fn resolved_value_view_type_id(
     view: &ValueView,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<CheckedNodeId>, ValidationFailure> {
-    super::node_index::resolve_id_charged(&view.type_id, structural_keys, meter)
+    super::node_index::resolve_id_charged(&view.type_id, structural_keys, cx)
 }
 
 #[implements("FR-346-AC-10")]
@@ -1304,15 +1305,15 @@ fn value_view_type_matches<Body: super::model_members::EmptyAggregateBody>(
     expected: Option<&CheckedNodeId>,
     view: &ValueView,
     graph: &StepGraph<'_, '_, Body>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
-    let resolved_view = resolved_value_view_type_id(view, graph.structural_keys, meter)?;
+    let resolved_view = resolved_value_view_type_id(view, graph.structural_keys, cx)?;
     let node = graph.node(&view.type_id);
     let resolved_semantic_type = match node {
         Some((declaration, _)) => super::node_index::resolve_id_charged(
             &declaration.semantic_type,
             graph.structural_keys,
-            meter,
+            cx,
         )?,
         None => None,
     };
@@ -1337,19 +1338,19 @@ fn require_view_type<Body: super::model_members::EmptyAggregateBody>(
     graph: &StepGraph<'_, '_, Body>,
     at: &Path<'static>,
     locus: &CheckedNodeId,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     match (member_type, view) {
         (None, None) => Ok(()),
         (Some(member_type), Some(view)) => {
-            let expected = member_type_id(owner, member_type, meter)?;
-            if value_view_type_matches(expected.as_ref(), view, graph, meter)? {
+            let expected = member_type_id(owner, member_type, cx)?;
+            if value_view_type_matches(expected.as_ref(), view, graph, cx)? {
                 Ok(())
             } else {
-                Err(model_refusal(ModelRefusal::malformed(), *at, locus, meter))
+                Err(model_refusal(ModelRefusal::malformed(), *at, locus, cx))
             }
         }
-        _ => Err(model_refusal(ModelRefusal::malformed(), *at, locus, meter)),
+        _ => Err(model_refusal(ModelRefusal::malformed(), *at, locus, cx)),
     }
 }
 
@@ -1362,13 +1363,13 @@ fn require_view_type_trail<Body: super::model_members::EmptyAggregateBody>(
     at: &Trail<'_>,
     locus: &CheckedNodeId,
     site: &Site<'_, Body>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     match (member_type, view) {
         (None, None) => Ok(()),
         (Some(member_type), Some(view)) => {
-            let expected = member_type_id(owner, member_type, meter)?;
-            if value_view_type_matches(expected.as_ref(), view, graph, meter)? {
+            let expected = member_type_id(owner, member_type, cx)?;
+            if value_view_type_matches(expected.as_ref(), view, graph, cx)? {
                 Ok(())
             } else {
                 Err(model_refusal_trail(
@@ -1376,7 +1377,7 @@ fn require_view_type_trail<Body: super::model_members::EmptyAggregateBody>(
                     at,
                     locus,
                     site,
-                    meter,
+                    cx,
                 ))
             }
         }
@@ -1385,7 +1386,7 @@ fn require_view_type_trail<Body: super::model_members::EmptyAggregateBody>(
             at,
             locus,
             site,
-            meter,
+            cx,
         )),
     }
 }
@@ -1395,44 +1396,44 @@ fn check_members<Body: super::model_members::EmptyAggregateBody>(
     site: &Site<'_, Body>,
     body: &AbstractionBody,
     graph: &StepGraph<'_, '_, Body>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let body_at = site.body_at();
-    let malformed = |at: Path<'static>, locus: &CheckedNodeId, meter: &mut WorkMeter| {
-        model_refusal(ModelRefusal::malformed(), at, locus, meter)
+    let malformed = |at: Path<'static>, locus: &CheckedNodeId, cx: &mut ReadContext| {
+        model_refusal(ModelRefusal::malformed(), at, locus, cx)
     };
     for (index, entry) in body.objects.iter().enumerate() {
         let at = body_at.key("objects").index(index);
-        check_object(entry, &at, graph, meter)?;
+        check_object(entry, &at, graph, cx)?;
         for (field_index, field) in entry.fields.iter().enumerate() {
             let path = at.key("fields").index(field_index).key("view");
             let view_at = Trail::Base(path.steps());
-            check_value_view_members(&field.view, &view_at, site, graph, meter)?;
+            check_value_view_members(&field.view, &view_at, site, graph, cx)?;
         }
     }
     for (index, entry) in body.populations.iter().enumerate() {
         if !is_rust_path(&entry.collection) {
             let at = body_at.key("populations").index(index);
-            return Err(malformed(at, &entry.population, meter));
+            return Err(malformed(at, &entry.population, cx));
         }
     }
     for (index, entry) in body.frames.iter().enumerate() {
         let at = body_at.key("frames").index(index);
-        check_frame(entry, &at, graph, meter)?;
+        check_frame(entry, &at, graph, cx)?;
         for (parameter_index, parameter) in entry.parameters.iter().enumerate() {
             let path = at.key("parameters").index(parameter_index).key("view");
             let view_at = Trail::Base(path.steps());
-            check_value_view_members(&parameter.view, &view_at, site, graph, meter)?;
+            check_value_view_members(&parameter.view, &view_at, site, graph, cx)?;
         }
         if let Some(view) = &entry.result_view {
             let path = at.key("result_view");
             let view_at = Trail::Base(path.steps());
-            check_value_view_members(view, &view_at, site, graph, meter)?;
+            check_value_view_members(view, &view_at, site, graph, cx)?;
         }
     }
     for (index, entry) in body.relationships.iter().enumerate() {
         let at = body_at.key("relationships").index(index);
-        check_relationship(entry, &at, graph, meter)?;
+        check_relationship(entry, &at, graph, cx)?;
     }
     Ok(())
 }
@@ -1465,7 +1466,7 @@ fn check_value_view_members<Body: super::model_members::EmptyAggregateBody>(
     at: &Trail<'_>,
     site: &Site<'_, Body>,
     graph: &StepGraph<'_, '_, Body>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let Some((declaring, kind)) = graph.node(&root.type_id) else {
         return Err(model_refusal_trail(
@@ -1473,7 +1474,7 @@ fn check_value_view_members<Body: super::model_members::EmptyAggregateBody>(
             &at.key("type"),
             &root.type_id,
             site,
-            meter,
+            cx,
         ));
     };
     if matches!(
@@ -1489,7 +1490,7 @@ fn check_value_view_members<Body: super::model_members::EmptyAggregateBody>(
             at,
             &root.type_id,
             site,
-            meter,
+            cx,
         ));
     }
     if !graph
@@ -1502,33 +1503,33 @@ fn check_value_view_members<Body: super::model_members::EmptyAggregateBody>(
                 &at.key("members"),
                 &root.type_id,
                 site,
-                meter,
+                cx,
             ));
         }
         return Ok(());
     }
     if let Some(repeat) = super::graph_storage::first_repeat(
         root.members.iter().map(|member| member.name.as_ref()),
-        meter,
+        cx,
     )? {
         let members_at = at.key("members");
         return Err(conflict_trail(
             &members_at.index(repeat),
             &root.type_id,
             site,
-            meter,
+            cx,
         ));
     }
     if let Some(repeat) = super::graph_storage::first_repeat(
         root.members.iter().map(|member| member.rust_name.as_ref()),
-        meter,
+        cx,
     )? {
         let members_at = at.key("members");
         return Err(conflict_trail(
             &members_at.index(repeat),
             &root.type_id,
             site,
-            meter,
+            cx,
         ));
     }
     if kind == CheckedNodeKind::Model(ModelForm::VariantType) {
@@ -1538,7 +1539,7 @@ fn check_value_view_members<Body: super::model_members::EmptyAggregateBody>(
                 &at.key("members"),
                 &root.type_id,
                 site,
-                meter,
+                cx,
             ));
         };
         for (member_index, member) in root.members.iter().enumerate() {
@@ -1550,18 +1551,18 @@ fn check_value_view_members<Body: super::model_members::EmptyAggregateBody>(
                     &member_at,
                     &root.type_id,
                     site,
-                    meter,
+                    cx,
                 ));
             }
             let Some(expected) =
-                selected_variant_member_type(owner, &root.type_id, &member.name, meter)?
+                selected_variant_member_type(owner, &root.type_id, &member.name, cx)?
             else {
                 return Err(model_refusal_trail(
                     ModelRefusal::malformed(),
                     &member_at,
                     &root.type_id,
                     site,
-                    meter,
+                    cx,
                 ));
             };
             let view_at = member_at.key("view");
@@ -1573,9 +1574,9 @@ fn check_value_view_members<Body: super::model_members::EmptyAggregateBody>(
                 &view_at,
                 &root.type_id,
                 site,
-                meter,
+                cx,
             )?;
-            check_value_view_members(&member.view, &view_at, site, graph, meter)?;
+            check_value_view_members(&member.view, &view_at, site, graph, cx)?;
         }
         return Ok(());
     }
@@ -1586,7 +1587,7 @@ fn check_value_view_members<Body: super::model_members::EmptyAggregateBody>(
                 &at.key("members"),
                 &root.type_id,
                 site,
-                meter,
+                cx,
             ));
         };
         for (member_index, member) in root.members.iter().enumerate() {
@@ -1598,16 +1599,16 @@ fn check_value_view_members<Body: super::model_members::EmptyAggregateBody>(
                     &member_at,
                     &root.type_id,
                     site,
-                    meter,
+                    cx,
                 ));
             }
-            let Some(expected) = selected_tuple_member_type(owner, &member.name, meter)? else {
+            let Some(expected) = selected_tuple_member_type(owner, &member.name, cx)? else {
                 return Err(model_refusal_trail(
                     ModelRefusal::malformed(),
                     &member_at,
                     &root.type_id,
                     site,
-                    meter,
+                    cx,
                 ));
             };
             let view_at = member_at.key("view");
@@ -1619,9 +1620,9 @@ fn check_value_view_members<Body: super::model_members::EmptyAggregateBody>(
                 &view_at,
                 &root.type_id,
                 site,
-                meter,
+                cx,
             )?;
-            check_value_view_members(&member.view, &view_at, site, graph, meter)?;
+            check_value_view_members(&member.view, &view_at, site, graph, cx)?;
         }
         return Ok(());
     }
@@ -1634,13 +1635,13 @@ fn check_value_view_members<Body: super::model_members::EmptyAggregateBody>(
                 &member_at,
                 &root.type_id,
                 site,
-                meter,
+                cx,
             ));
         }
         let (field_owner, resolved) =
             match graph
                 .owners
-                .resolve_member(declaring, MemberKind::Field, &member.name, meter)
+                .resolve_member(declaring, MemberKind::Field, &member.name, cx)
             {
                 Ok(Ok((owner, resolved))) => (owner, resolved),
                 Ok(Err(refusal)) => {
@@ -1649,7 +1650,7 @@ fn check_value_view_members<Body: super::model_members::EmptyAggregateBody>(
                         &member_at,
                         &root.type_id,
                         site,
-                        meter,
+                        cx,
                     ));
                 }
                 Err(stop) => return Err(stop),
@@ -1660,7 +1661,7 @@ fn check_value_view_members<Body: super::model_members::EmptyAggregateBody>(
                 &member_at,
                 &root.type_id,
                 site,
-                meter,
+                cx,
             ));
         };
         let view_at = member_at.key("view");
@@ -1672,9 +1673,9 @@ fn check_value_view_members<Body: super::model_members::EmptyAggregateBody>(
             &view_at,
             &root.type_id,
             site,
-            meter,
+            cx,
         )?;
-        check_value_view_members(&member.view, &view_at, site, graph, meter)?;
+        check_value_view_members(&member.view, &view_at, site, graph, cx)?;
     }
     Ok(())
 }
@@ -1684,8 +1685,8 @@ fn selected_variant_member_type(
     owner: Owner<'_>,
     type_id: &CheckedNodeId,
     case_name: &str,
-    meter: &mut WorkMeter,
-) -> Result<Option<MemberType>, ValidationFailure> {
+    cx: &mut ReadContext,
+) -> Result<Option<Leased<MemberType>>, ValidationFailure> {
     let case = owner
         .package
         .variant_types
@@ -1696,17 +1697,19 @@ fn selected_variant_member_type(
     };
     match case.payload.as_ref() {
         Some(payload) => {
-            let mut budget = Budget::new(meter, owner.package.root, owner.package.bytes);
-            let member_type = match budget.reader_budget("member_type") {
-                Some(reader_budget) => owner.package.element_type_runtime(payload, reader_budget),
-                None => return Err(budget.reader_denial()),
-            };
+            let mut budget = Budget::new(cx, owner.package.root, owner.package.bytes);
+            let member_type = owner
+                .package
+                .element_type_runtime(payload, budget.reader_budget("member_type"));
             member_type.map_err(|_| budget.reader_denial())
         }
         None => {
-            let mut budget = Budget::new(meter, owner.package.root, owner.package.bytes);
-            let id = budget.clone_id(type_id, "member_type")?;
-            Ok(Some(MemberType::Variant(id)))
+            let mut budget = Budget::new(cx, owner.package.root, owner.package.bytes);
+            let reader = budget.reader_budget("member_type");
+            reader.bounds().poll().map_err(ValidationFailure::Stopped)?;
+            let (id, lease) =
+                copy_node(type_id, reader.storage()).map_err(ValidationFailure::Stopped)?;
+            Ok(Some(Leased::new((MemberType::Variant(id), lease))))
         }
     }
 }
@@ -1715,8 +1718,8 @@ fn selected_variant_member_type(
 fn selected_tuple_member_type(
     owner: Owner<'_>,
     position_name: &str,
-    meter: &mut WorkMeter,
-) -> Result<Option<MemberType>, ValidationFailure> {
+    cx: &mut ReadContext,
+) -> Result<Option<Leased<MemberType>>, ValidationFailure> {
     let position_bytes = position_name.as_bytes();
     if position_bytes.is_empty()
         || (position_bytes.len() > 1 && position_bytes[0] == b'0')
@@ -1735,11 +1738,10 @@ fn selected_tuple_member_type(
     else {
         return Ok(None);
     };
-    let mut budget = Budget::new(meter, owner.package.root, owner.package.bytes);
-    let member_type = match budget.reader_budget("member_type") {
-        Some(reader_budget) => owner.package.element_type_runtime(type_ref, reader_budget),
-        None => return Err(budget.reader_denial()),
-    };
+    let mut budget = Budget::new(cx, owner.package.root, owner.package.bytes);
+    let member_type = owner
+        .package
+        .element_type_runtime(type_ref, budget.reader_budget("member_type"));
     member_type.map_err(|_| budget.reader_denial())
 }
 
@@ -1749,14 +1751,14 @@ fn check_object<Body: super::model_members::EmptyAggregateBody>(
     entry: &ObjectEntry,
     at: &Path<'static>,
     graph: &StepGraph<'_, '_, Body>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let fields_at = at.key("fields");
     if let Some(repeat) = super::graph_storage::first_repeat(
         entry.fields.iter().map(|field| field.name.as_ref()),
-        meter,
+        cx,
     )? {
-        return Err(conflict(fields_at.index(repeat), &entry.type_id, meter));
+        return Err(conflict(fields_at.index(repeat), &entry.type_id, cx));
     }
     if let Some((declaring, kind)) = graph.node(&entry.type_id) {
         if graph
@@ -1764,12 +1766,10 @@ fn check_object<Body: super::model_members::EmptyAggregateBody>(
             .is_model_declaration_node(declaring, kind.tag())
         {
             for (index, field) in entry.fields.iter().enumerate() {
-                let resolved = graph.owners.resolve_member(
-                    declaring,
-                    MemberKind::Field,
-                    &field.name,
-                    meter,
-                )?;
+                let resolved =
+                    graph
+                        .owners
+                        .resolve_member(declaring, MemberKind::Field, &field.name, cx)?;
                 let (owner, resolved) = match resolved {
                     Ok(resolved) => resolved,
                     Err(refusal) => {
@@ -1785,7 +1785,7 @@ fn check_object<Body: super::model_members::EmptyAggregateBody>(
                             refusal,
                             fields_at.index(index),
                             &entry.type_id,
-                            meter,
+                            cx,
                         ));
                     }
                 };
@@ -1794,14 +1794,14 @@ fn check_object<Body: super::model_members::EmptyAggregateBody>(
                         ModelRefusal::malformed(),
                         fields_at.index(index),
                         &entry.type_id,
-                        meter,
+                        cx,
                     ));
                 };
                 let member_type = resolved.member_type.map_or_else(
                     || {
                         owner.package.field_type_charged(
                             resolved.declaration,
-                            &mut Budget::new(meter, owner.package.root, owner.package.bytes),
+                            &mut Budget::new(cx, owner.package.root, owner.package.bytes),
                             "member_type",
                         )
                     },
@@ -1814,30 +1814,30 @@ fn check_object<Body: super::model_members::EmptyAggregateBody>(
                     graph,
                     &fields_at.index(index).key("view"),
                     &entry.type_id,
-                    meter,
+                    cx,
                 )?;
             }
         }
     }
-    let malformed = |at: Path<'static>, meter: &mut WorkMeter| {
-        model_refusal(ModelRefusal::malformed(), at, &entry.type_id, meter)
+    let malformed = |at: Path<'static>, cx: &mut ReadContext| {
+        model_refusal(ModelRefusal::malformed(), at, &entry.type_id, cx)
     };
     if !is_rust_path(&entry.rust_type) {
-        return Err(malformed(*at, meter));
+        return Err(malformed(*at, cx));
     }
     if entry
         .identity_field
         .as_deref()
         .is_some_and(|field| !is_rust_field(field))
     {
-        return Err(malformed(at.key("identity").key("field"), meter));
+        return Err(malformed(at.key("identity").key("field"), cx));
     }
     match entry
         .fields
         .iter()
         .position(|field| !is_rust_field(&field.rust))
     {
-        Some(index) => Err(malformed(fields_at.index(index), meter)),
+        Some(index) => Err(malformed(fields_at.index(index), cx)),
         None => Ok(()),
     }
 }
@@ -1849,19 +1849,19 @@ fn check_frame<Body: super::model_members::EmptyAggregateBody>(
     entry: &FrameEntry,
     at: &Path<'static>,
     graph: &StepGraph<'_, '_, Body>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let parameters_at = at.key("parameters");
-    let malformed = |at: Path<'static>, meter: &mut WorkMeter| {
-        model_refusal(ModelRefusal::malformed(), at, &entry.context, meter)
+    let malformed = |at: Path<'static>, cx: &mut ReadContext| {
+        model_refusal(ModelRefusal::malformed(), at, &entry.context, cx)
     };
     if let Some((context, kind)) = graph.node(&entry.context) {
-        match resolve_operation(context, kind, &entry.operation, graph, meter)? {
-            Err(refusal) => return Err(model_refusal(refusal, *at, &entry.context, meter)),
+        match resolve_operation(context, kind, &entry.operation, graph, cx)? {
+            Err(refusal) => return Err(model_refusal(refusal, *at, &entry.context, cx)),
             Ok(Some((owner, operation))) => {
                 // Domain selection validated the declared names (FR-154-AC-14);
                 // compare the frame's list with that admitted declaration.
-                let mut declared = meter.vec(operation.parameters.len())?;
+                let mut declared = cx.vec(operation.parameters.len())?;
                 let mut present = true;
                 for slot in &operation.parameters {
                     if let Some(name) = slot.name.as_deref() {
@@ -1878,7 +1878,7 @@ fn check_frame<Body: super::model_members::EmptyAggregateBody>(
                         .iter()
                         .map(|parameter| parameter.name.as_ref()));
                 if !exact {
-                    return Err(malformed(*at, meter));
+                    return Err(malformed(*at, cx));
                 }
                 for (index, parameter) in entry.parameters.iter().enumerate() {
                     let Some(slot) = operation
@@ -1886,12 +1886,12 @@ fn check_frame<Body: super::model_members::EmptyAggregateBody>(
                         .iter()
                         .find(|slot| slot.name.as_deref() == Some(parameter.name.as_ref()))
                     else {
-                        return Err(malformed(parameters_at.index(index), meter));
+                        return Err(malformed(parameters_at.index(index), cx));
                     };
                     let member_type = owner.package.slot_type_charged(
                         slot,
                         false,
-                        &mut Budget::new(meter, owner.package.root, owner.package.bytes),
+                        &mut Budget::new(cx, owner.package.root, owner.package.bytes),
                         "member_type",
                     )?;
                     require_view_type(
@@ -1901,19 +1901,19 @@ fn check_frame<Body: super::model_members::EmptyAggregateBody>(
                         graph,
                         &parameters_at.index(index).key("view"),
                         &entry.context,
-                        meter,
+                        cx,
                     )?;
                 }
                 let result_type = match (&operation.result, &entry.result_view) {
                     (Some(slot), Some(_)) => owner.package.slot_type_charged(
                         slot,
                         false,
-                        &mut Budget::new(meter, owner.package.root, owner.package.bytes),
+                        &mut Budget::new(cx, owner.package.root, owner.package.bytes),
                         "member_type",
                     )?,
                     (None, None) => None,
                     _ => {
-                        return Err(malformed(at.key("result_view"), meter));
+                        return Err(malformed(at.key("result_view"), cx));
                     }
                 };
                 require_view_type(
@@ -1923,7 +1923,7 @@ fn check_frame<Body: super::model_members::EmptyAggregateBody>(
                     graph,
                     &at.key("result_view"),
                     &entry.context,
-                    meter,
+                    cx,
                 )?;
             }
             // A context that is not a model declaration node: its operation
@@ -1936,26 +1936,26 @@ fn check_frame<Body: super::model_members::EmptyAggregateBody>(
             .parameters
             .iter()
             .map(|parameter| parameter.rust.as_ref()),
-        meter,
+        cx,
     )? {
-        return Err(malformed(parameters_at.index(repeat), meter));
+        return Err(malformed(parameters_at.index(repeat), cx));
     }
     if let Some(clash) = entry
         .parameters
         .iter()
         .position(|parameter| parameter.rust == entry.receiver)
     {
-        return Err(malformed(parameters_at.index(clash), meter));
+        return Err(malformed(parameters_at.index(clash), cx));
     }
     if !is_rust_path(&entry.function) || !is_rust_receiver(&entry.receiver) {
-        return Err(malformed(*at, meter));
+        return Err(malformed(*at, cx));
     }
     match entry
         .parameters
         .iter()
         .position(|parameter| !is_rust_identifier(&parameter.rust))
     {
-        Some(index) => Err(malformed(parameters_at.index(index), meter)),
+        Some(index) => Err(malformed(parameters_at.index(index), cx)),
         None => Ok(()),
     }
 }
@@ -1966,7 +1966,7 @@ fn check_frame<Body: super::model_members::EmptyAggregateBody>(
 /// `conflicting-binding`.
 fn check_keys(
     admitted: &[(usize, AbstractionBody)],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     #[derive(Eq, PartialEq, Ord, PartialOrd)]
     enum Key<'a> {
@@ -1984,7 +1984,7 @@ fn check_keys(
                 + body.frames.len()
         })
         .sum();
-    let mut rows = meter.vec(count)?;
+    let mut rows = cx.vec(count)?;
     for (position, body) in admitted {
         let at = Path::root()
             .key("semantic_graph")
@@ -2024,11 +2024,10 @@ fn check_keys(
             )
         }));
     }
-    if let Some(repeat) = super::graph_storage::first_repeat(rows.iter().map(|row| &row.0), meter)?
-    {
+    if let Some(repeat) = super::graph_storage::first_repeat(rows.iter().map(|row| &row.0), cx)? {
         let (_, at, id, position) = &rows[repeat];
-        meter.at_node(*position, "correspondence");
-        return Err(conflict(*at, id, meter));
+        cx.at_node(*position, "correspondence");
+        return Err(conflict(*at, id, cx));
     }
     Ok(())
 }
@@ -2037,6 +2036,7 @@ fn check_keys(
 mod document_storage_tests {
     use super::super::{test_support::node_id, CheckedJson, CheckedNodeOwner, NativeJoinBudget};
     use super::*;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use ix_trace_rs::trace;
     use serde_json::json;
 
@@ -2131,42 +2131,45 @@ mod document_storage_tests {
         };
         let status_id = declaration_id("acme/orders", DeclarationForm::VariantType, STATUS);
         let result_id = declaration_id("acme/orders", DeclarationForm::VariantType, RESULT);
-        let mut budget =
-            NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(u64::MAX);
-        let mut meter = WorkMeter::over(&mut budget);
+        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let mut cx = ReadContext::over(&mut budget);
 
         assert_eq!(
-            selected_variant_member_type(status_owner, &status_id, "Ready", &mut meter)
-                .expect("enum case type derivation is admitted"),
-            Some(MemberType::Variant(status_id.clone()))
+            selected_variant_member_type(status_owner, &status_id, "Ready", &mut cx)
+                .expect("enum case type derivation is admitted")
+                .as_deref(),
+            Some(&MemberType::Variant(status_id.clone()))
         );
         assert_eq!(
-            selected_variant_member_type(result_owner, &result_id, "Pair", &mut meter)
-                .expect("union payload type derivation is admitted"),
-            Some(MemberType::Tuple(declaration_id(
+            selected_variant_member_type(result_owner, &result_id, "Pair", &mut cx)
+                .expect("union payload type derivation is admitted")
+                .as_deref(),
+            Some(&MemberType::Tuple(declaration_id(
                 "acme/orders",
                 DeclarationForm::TupleValueType,
                 PAIR,
             )))
         );
         assert_eq!(
-            selected_tuple_member_type(tuple_owner, "0", &mut meter)
-                .expect("tuple position type derivation is admitted"),
-            Some(MemberType::Boolean)
+            selected_tuple_member_type(tuple_owner, "0", &mut cx)
+                .expect("tuple position type derivation is admitted")
+                .as_deref(),
+            Some(&MemberType::Boolean)
         );
         assert_eq!(
-            selected_tuple_member_type(tuple_owner, "1", &mut meter)
-                .expect("tuple position type derivation is admitted"),
-            Some(MemberType::Integer)
+            selected_tuple_member_type(tuple_owner, "1", &mut cx)
+                .expect("tuple position type derivation is admitted")
+                .as_deref(),
+            Some(&MemberType::Integer)
         );
         assert!(
-            selected_variant_member_type(status_owner, &status_id, "Missing", &mut meter)
+            selected_variant_member_type(status_owner, &status_id, "Missing", &mut cx)
                 .expect("unknown enum case is a normal refusal")
                 .is_none()
         );
         for invalid in ["01", "+1", "", "1a", "٩"] {
             assert!(
-                selected_tuple_member_type(tuple_owner, invalid, &mut meter)
+                selected_tuple_member_type(tuple_owner, invalid, &mut cx)
                     .expect("noncanonical tuple position is a normal refusal")
                     .is_none(),
                 "{invalid:?} is not a canonical tuple index"
@@ -2198,10 +2201,9 @@ mod document_storage_tests {
             "populations": [],
             "frames": []
         }));
-        let mut budget =
-            NativeJoinBudget::new(u64::MAX, u64::MAX).with_read_storage_limit(u64::MAX);
-        let mut meter = WorkMeter::over(&mut budget);
-        let context = Parse::new(&mut meter, &[], 0, &node.node_id);
+        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let mut cx = ReadContext::over(&mut budget);
+        let context = Parse::new(&mut cx, &[], 0, &node.node_id);
         let body = match read_body(TermNode::of(&node.body), &Path::root(), &context) {
             Ok(body) => body,
             Err(_) => panic!("numeric tuple position passes value-view wire parsing"),
@@ -2303,9 +2305,9 @@ mod document_storage_tests {
             },
             members: Vec::new(),
         };
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
-        let mut meter = WorkMeter::over(&mut budget);
-        let resolved = resolved_value_view_type_id(&view, &structural_keys, &mut meter)
+        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let mut cx = ReadContext::over(&mut budget);
+        let resolved = resolved_value_view_type_id(&view, &structural_keys, &mut cx)
             .expect("graph operands resolve")
             .expect("all graph indices are present");
         assert_eq!(resolved, expected);
@@ -2334,7 +2336,7 @@ mod document_storage_tests {
             },
             members: Vec::new(),
         };
-        let resolved = resolved_value_view_type_id(&view, &structural_keys, &mut meter)
+        let resolved = resolved_value_view_type_id(&view, &structural_keys, &mut cx)
             .expect("nested graph operands resolve")
             .expect("all nested graph indices are present");
         assert_eq!(resolved, expected);
@@ -2346,7 +2348,7 @@ mod document_storage_tests {
             CheckedNodeKind::CompositeType(super::super::CompositeTypeForm::Sequence),
             CheckedNodeKind::Model(ModelForm::ValueType),
         ];
-        let index = GraphIndex::build(nodes.iter().map(|node| &node.node_id), &mut meter)
+        let index = GraphIndex::build(nodes.iter().map(|node| &node.node_id), &mut cx)
             .expect("graph index");
         let owners = ModelOwners::default();
         let graph = StepGraph {
@@ -2360,13 +2362,10 @@ mod document_storage_tests {
             type_id: nodes[4].node_id.clone(),
             members: Vec::new(),
         };
-        assert!(value_view_type_matches(
-            Some(&structural_keys[3]),
-            &wrapper_view,
-            &graph,
-            &mut meter,
-        )
-        .expect("semantic type operand resolves through structural keys"));
+        assert!(
+            value_view_type_matches(Some(&structural_keys[3]), &wrapper_view, &graph, &mut cx,)
+                .expect("semantic type operand resolves through structural keys")
+        );
     }
 
     #[trace("FR-451-AC-10", "FR-322-AC-380")]
@@ -2451,13 +2450,13 @@ mod document_storage_tests {
             },
         };
         let run = |view: &ValueView| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
-            let mut meter = WorkMeter::over(&mut budget);
-            meter.at_node(4, "correspondence");
+            let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+            let mut cx = ReadContext::over(&mut budget);
+            cx.at_node(4, "correspondence");
             let path = Path::root().key("view");
             let at = Trail::Base(path.steps());
-            view_ordered(view, &at, &site, &mut meter)?;
-            check_value_view_members(view, &at, &site, &graph, &mut meter)
+            view_ordered(view, &at, &site, &mut cx)?;
+            check_value_view_members(view, &at, &site, &graph, &mut cx)
         };
         for parent in [1, 2] {
             let mut view = ValueView {
@@ -2511,7 +2510,7 @@ mod document_storage_tests {
 
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn abstraction_document_projects_original_rows_with_exact_storage_and_target_fault() {
+    fn abstraction_document_projects_original_rows_with_live_storage_and_target_fault() {
         for target in [false, true] {
             let body = if target {
                 json!({"term":"abstraction_relation","objects":[{"type":{"package":"pkg","path":[{"operand":0}],"ordinal":0},"rust_type":["Thing"],"fields":[]}],"populations":[],"frames":[]})
@@ -2542,23 +2541,23 @@ mod document_storage_tests {
             let rows = [vec![crate::CheckedOperandEntry::Node(42)]];
             let owners = ModelOwners::default();
             let run = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
                 let mut result = None;
                 let measured = allocation_counter::measure(|| {
-                    let mut meter = WorkMeter::over(&mut budget);
-                    meter.attach_bodies(&handles, &rows);
+                    let mut cx = ReadContext::over(&mut budget);
+                    cx.attach_bodies(&handles, &rows);
                     result = Some(validate_abstraction(
                         &nodes,
                         &kinds,
                         &structural_keys,
                         &index,
                         &owners,
-                        &mut meter,
+                        &mut cx,
                     ));
                 });
                 (result.unwrap(), measured.bytes_total, budget)
             };
-            let (result, allocated, budget) = run(u64::MAX);
+            let (result, _, budget) = run(u64::MAX);
             if target {
                 let Err(ValidationFailure::Refused(refusal)) = result else {
                     panic!("missing resolved target");
@@ -2571,14 +2570,17 @@ mod document_storage_tests {
             } else {
                 result.unwrap();
             }
-            let required = budget.read_storage_consumed();
-            assert_eq!(allocated, required);
-            assert_eq!(run(required).0.is_ok(), !target);
-            assert!(matches!(
-                run(required - 1).0,
-                Err(ValidationFailure::Budget(_))
-            ));
-            assert_eq!(run(0).1, 0);
+            drop(budget);
+            let needed =
+                smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
+            assert!(needed > 0);
+            assert_eq!(run(needed).0.is_ok(), !target);
+            let (short, _, budget) = run(needed - 1);
+            assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
+            let storage = budget.storage().clone();
+            drop(short);
+            drop(budget);
+            assert_eq!(storage.live(), 0);
         }
     }
 
@@ -2636,12 +2638,12 @@ mod document_storage_tests {
             .key("body")
             .key("objects")
             .index(0);
-        let mut probe = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
+        let mut probe = NativeJoinBudget::new(u64::MAX, u64::MAX);
         {
-            let mut meter = WorkMeter::over(&mut probe);
-            meter.at_node(7, "correspondence");
+            let mut cx = ReadContext::over(&mut probe);
+            cx.at_node(7, "correspondence");
             assert!(owners
-                .resolve_member(&nodes[0], MemberKind::Field, "absent", &mut meter)
+                .resolve_member(&nodes[0], MemberKind::Field, "absent", &mut cx)
                 .unwrap()
                 .is_err());
         }
@@ -2650,16 +2652,16 @@ mod document_storage_tests {
             NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 0)
         );
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
-                let mut meter = WorkMeter::over(&mut budget);
-                meter.at_node(7, "correspondence");
-                result = Some(check_object(&entry, &at, &graph, &mut meter));
+                let mut cx = ReadContext::over(&mut budget);
+                cx.at_node(7, "correspondence");
+                result = Some(check_object(&entry, &at, &graph, &mut cx));
             });
             (result.unwrap(), measured.bytes_total, budget)
         };
-        let (result, allocated, budget) = run(u64::MAX);
+        let (result, _, budget) = run(u64::MAX);
         let Err(ValidationFailure::Refused(refusal)) = result else {
             panic!("unexposed field");
         };
@@ -2668,17 +2670,20 @@ mod document_storage_tests {
             refusal.loci[0].path.as_ref().unwrap().as_str(),
             "/semantic_graph/nodes/7/body/objects/0/fields/0"
         );
-        let required = budget.read_storage_consumed();
-        assert_eq!(allocated, required);
-        assert!(matches!(
-            run(required).0,
-            Err(ValidationFailure::Refused(_))
-        ));
-        let (short, _, short_budget) = run(required - 1);
-        assert!(matches!(short, Err(ValidationFailure::Budget(_))));
+        drop(budget);
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
+        assert!(needed > 0);
+        assert!(matches!(run(needed).0, Err(ValidationFailure::Refused(_))));
+        let (short, _, short_budget) = run(needed - 1);
+        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
         assert_eq!(
-            short_budget.first_unpaid_locus().unwrap().source,
+            short_budget.denial_locus().unwrap().source,
             NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 7)
         );
+        let storage = short_budget.storage().clone();
+        drop(short);
+        drop(short_budget);
+        assert_eq!(storage.live(), 0);
     }
 }

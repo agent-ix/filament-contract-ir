@@ -5,14 +5,15 @@
 
 use crate::fspec_read_proof::assert_admitted_views_equal;
 use crate::support::checked_package::{
-    canonical, evidence_for, index_fixture_node_ids, v2_all_families, v2_nominal,
-    v2_reference_chain,
+    canonical, evidence_for, index_fixture_node_ids, least_storage_bound, v2_all_families,
+    v2_nominal, v2_reference_chain,
 };
 use filament_contract_model::{
     initialize_operation_catalog, CheckedPackageEvidence, CheckedPackageReadLimits,
     CheckedPackageRefusalCode, CheckedPackageV2, CheckedPackageV2BudgetedReadResult,
     CheckedPackageV2ReadResult, NativeJoinBudget,
 };
+use filament_exact::{StorageBudget, StorageClass};
 use ix_trace_rs::trace;
 use serde_json::Value;
 
@@ -100,9 +101,30 @@ fn budgeted(input: &Input, budget: &mut NativeJoinBudget) -> CheckedPackageV2Bud
     CheckedPackageV2::read_with_budget(&input.bytes, input.limits, &input.evidence, budget)
 }
 
+/// A context bound to its own storage owner of `bound` bytes.
+fn owned(visits: u64, bound: u64) -> (NativeJoinBudget, StorageBudget) {
+    let storage = StorageBudget::new(StorageClass::Workspace, bound);
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    (
+        NativeJoinBudget::new(visits, bound).with_execution(&bounds, &storage),
+        storage,
+    )
+}
+
+/// The least storage bound under which the read does not stop on storage.
+fn storage_need(input: &Input) -> u64 {
+    least_storage_bound(u64::from(u32::MAX), |bound| {
+        !matches!(
+            budgeted(input, &mut owned(u64::MAX, bound).0),
+            CheckedPackageV2BudgetedReadResult::Stopped(_)
+        )
+    })
+}
+
 /// Over the corpus, every budget at least as large as the read's measured
-/// requirement returns the unlimited budget's outcome, equal to the
-/// unbudgeted read's; a repeated read charges the same and stops alike.
+/// visit count and storage need returns the unlimited budget's outcome,
+/// equal to the unbudgeted read's; a repeated read visits the same and
+/// leaves nothing live once its outcome drops.
 #[trace("TC-472", "FR-038-AC-512")]
 #[test]
 fn a_sufficient_budget_returns_the_unlimited_budgets_outcome_over_the_corpus() {
@@ -114,8 +136,8 @@ fn a_sufficient_budget_returns_the_unlimited_budgets_outcome_over_the_corpus() {
         let label = &input.label;
         let mut unlimited = NativeJoinBudget::unlimited();
         let reference = budgeted(input, &mut unlimited);
-        let work = unlimited.consumed().work;
-        let storage = unlimited.read_storage_consumed();
+        let work = unlimited.visits();
+        let storage = storage_need(input);
 
         // The unbudgeted entry maps onto the same outcome.
         let unbudgeted = plain(input);
@@ -137,13 +159,6 @@ fn a_sufficient_budget_returns_the_unlimited_budgets_outcome_over_the_corpus() {
                 CheckedPackageV2ReadResult::Incomplete(left),
                 CheckedPackageV2BudgetedReadResult::Incomplete(right),
             ) => assert_eq!(left, right, "{label}"),
-            (
-                CheckedPackageV2ReadResult::Incomplete(left),
-                CheckedPackageV2BudgetedReadResult::BudgetIncomplete(right),
-            ) => {
-                assert_eq!(left.consumed, right.consumed, "{label}");
-                assert_eq!(left.path, right.path, "{label}");
-            }
             (left, right) => panic!("{label}: mismatched public outcomes: {left:?} / {right:?}"),
         }
 
@@ -154,8 +169,7 @@ fn a_sufficient_budget_returns_the_unlimited_budgets_outcome_over_the_corpus() {
             (u64::MAX, storage),
             (work.saturating_add(1), storage.saturating_add(1)),
         ] {
-            let mut sufficient =
-                NativeJoinBudget::new(work_limit, 0).with_read_storage_limit(storage_limit);
+            let (mut sufficient, owner) = owned(work_limit, storage_limit);
             let result = budgeted(input, &mut sufficient);
             assert_eq!(
                 result, reference,
@@ -168,55 +182,52 @@ fn a_sufficient_budget_returns_the_unlimited_budgets_outcome_over_the_corpus() {
             {
                 assert_admitted_views_equal(expected, actual, label);
             }
-            assert_eq!(sufficient.consumed().work, work, "{label}");
-            assert_eq!(sufficient.read_storage_consumed(), storage, "{label}");
+            assert_eq!(sufficient.visits(), work, "{label}");
+            drop(result);
+            assert_eq!(owner.live(), 0, "{label}");
         }
 
-        // Repeating the read charges equally and stops at the same place.
+        // Repeating the read visits equally and stops at the same place.
         let mut again = NativeJoinBudget::unlimited();
         assert_eq!(budgeted(input, &mut again), reference, "{label}");
-        assert_eq!(again.consumed(), unlimited.consumed(), "{label}");
-        assert_eq!(again.read_storage_consumed(), storage, "{label}");
-        assert_eq!(again.first_unpaid(), unlimited.first_unpaid(), "{label}");
-        assert_eq!(
-            again.first_unpaid_locus(),
-            unlimited.first_unpaid_locus(),
-            "{label}"
-        );
+        assert_eq!(again.visits(), work, "{label}");
+        assert_eq!(again.visit_denial(), unlimited.visit_denial(), "{label}");
+        assert_eq!(again.denial_locus(), unlimited.denial_locus(), "{label}");
     }
     assert!(admitted >= 2, "the corpus admits genuine packages");
 }
 
-/// Reading the same bytes twice under one-below limits stops at the same first
-/// unpaid charge and locus.
+/// Reading the same bytes twice under one-below limits stops at the same
+/// outcome and locus, and a stop or visit-limit outcome follows a denial.
 #[trace("TC-472", "FR-038-AC-512")]
 #[test]
-fn a_repeated_insufficient_read_stops_at_the_same_first_unpaid_charge() {
+fn a_repeated_insufficient_read_stops_at_the_same_place() {
     initialize_operation_catalog().expect("catalogue reads");
     for input in corpus() {
         let mut measure = NativeJoinBudget::unlimited();
         let reference = budgeted(&input, &mut measure);
-        let work = measure.consumed().work;
-        let storage = measure.read_storage_consumed();
+        let work = measure.visits();
+        let storage = storage_need(&input);
         for (work_limit, storage_limit) in [
             (work.saturating_sub(1), u64::MAX),
             (u64::MAX, storage.saturating_sub(1)),
             (work.saturating_sub(1), storage.saturating_sub(1)),
         ] {
-            // A zero-cost structural refusal (for example Bytes) has no
-            // last paid charge to deny, so its full refusal must remain equal.
+            // A structural refusal checked before any visit or reservation
+            // (for example Bytes) has nothing to deny, so it stays equal.
             let run = || {
-                let mut budget =
-                    NativeJoinBudget::new(work_limit, 0).with_read_storage_limit(storage_limit);
+                let (mut budget, owner) = owned(work_limit, storage_limit);
                 let result = budgeted(&input, &mut budget);
-                (
+                let stopped = matches!(result, CheckedPackageV2BudgetedReadResult::Stopped(_));
+                let outcome = (
                     result,
-                    budget.consumed(),
-                    budget.read_storage_consumed(),
-                    budget.first_unpaid(),
-                    budget.first_unpaid_read_storage(),
-                    budget.first_unpaid_locus(),
-                )
+                    budget.visits(),
+                    budget.visit_denial(),
+                    budget.denial_locus(),
+                    stopped,
+                );
+                assert!(!stopped || owner.live() == 0, "{}", input.label);
+                outcome
             };
             let first = run();
             assert_eq!(
@@ -225,25 +236,21 @@ fn a_repeated_insufficient_read_stops_at_the_same_first_unpaid_charge() {
                 "{}: {work_limit}/{storage_limit}",
                 input.label
             );
-            if first.3.is_some() || first.4.is_some() {
-                assert!(
-                    first.5.is_some(),
-                    "{}: denied charge has a locus",
-                    input.label
-                );
+            if first.2.is_some() || first.4 {
+                assert!(first.3.is_some(), "{}: a denial has a locus", input.label);
                 assert!(
                     matches!(
                         first.0,
-                        CheckedPackageV2BudgetedReadResult::BudgetIncomplete(_)
-                            | CheckedPackageV2BudgetedReadResult::Exhausted(_)
+                        CheckedPackageV2BudgetedReadResult::Incomplete(_)
+                            | CheckedPackageV2BudgetedReadResult::Stopped(_)
                     ),
-                    "{}: no package or semantic refusal after budget denial",
+                    "{}: no package or semantic refusal after a denial",
                     input.label
                 );
             } else {
                 assert_eq!(
                     first.0, reference,
-                    "{}: structural refusal without budget denial",
+                    "{}: structural refusal without a denial",
                     input.label
                 );
             }
@@ -282,19 +289,19 @@ fn sufficient_budgets_preserve_the_first_refusal_with_two_header_faults() {
         panic!("the unlimited budget must preserve the semantic refusal");
     };
     assert_eq!(reference, expected);
+    let storage = storage_need(&input);
     for (work, storage) in [
-        (measured.consumed().work, measured.read_storage_consumed()),
-        (u64::MAX, measured.read_storage_consumed()),
-        (measured.consumed().work, u64::MAX),
+        (measured.visits(), storage),
+        (u64::MAX, storage),
+        (measured.visits(), u64::MAX),
     ] {
-        let mut budget = NativeJoinBudget::new(work, 0).with_read_storage_limit(storage);
+        let (mut budget, _owner) = owned(work, storage);
         let CheckedPackageV2BudgetedReadResult::Refused(actual) = budgeted(&input, &mut budget)
         else {
             panic!("sufficient {work}/{storage} must preserve the first refusal");
         };
         assert_eq!(actual, expected);
-        assert_eq!(budget.first_unpaid(), None);
-        assert_eq!(budget.first_unpaid_read_storage(), None);
+        assert_eq!(budget.visit_denial(), None);
     }
 }
 
@@ -329,113 +336,4 @@ fn core_outcome_comparison_does_not_lower_but_explicit_view_proof_visits_every_n
     assert_eq!(full.comparisons, 1);
     assert_eq!(full.nodes, nodes);
     assert_eq!(full.lower_calls, 2 * nodes);
-}
-
-#[cfg(feature = "test-support")]
-#[trace("TC-472", "FR-038-AC-512")]
-#[test]
-fn core_observer_keeps_reader_values_and_full_observer_checks_every_node() {
-    use crate::fspec_read_proof::{equivalence::take_oracle_visits, Counter, ReadViewScope};
-    struct ScopeCounter;
-    impl Counter for ScopeCounter {
-        fn measure(read: impl FnOnce()) -> u64 {
-            crate::measure_fspec_read_requests(read)
-        }
-    }
-    let input = input("original nominal observer scope", &v2_nominal());
-    take_oracle_visits();
-    let (core, core_events) = crate::fspec_read_proof::observe_native_with_scope::<ScopeCounter>(
-        &input.bytes,
-        &input.evidence,
-        input.limits,
-        u64::MAX,
-        u64::MAX,
-        ReadViewScope::Core,
-    );
-    let CheckedPackageV2BudgetedReadResult::Admitted(package) = &core.result else {
-        panic!("genuine nominal control must admit");
-    };
-    let nodes = package.resolved_graph().nodes.len();
-    assert!(nodes > 0);
-    assert!(!core_events.is_empty());
-    assert_eq!(take_oracle_visits().lower_calls, 0);
-    let (full, full_events) = crate::fspec_read_proof::observe_native_with_scope::<ScopeCounter>(
-        &input.bytes,
-        &input.evidence,
-        input.limits,
-        u64::MAX,
-        u64::MAX,
-        ReadViewScope::Full,
-    );
-    assert_eq!(core.result, full.result);
-    assert_eq!(core.requested, full.requested);
-    assert_eq!(core.budget, full.budget);
-    assert_eq!(core_events, full_events);
-    let full_visits = take_oracle_visits();
-    assert_eq!(
-        full_visits.comparisons, 2,
-        "OFF/count and OFF/record full comparisons"
-    );
-    assert_eq!(full_visits.nodes, 2 * nodes);
-    assert_eq!(full_visits.lower_calls, 4 * nodes);
-    // Existing explicit AC512 providers use this unscoped API. Its strong
-    // semantics remain independent of any process proof-mode environment.
-    let (legacy, legacy_events) = crate::fspec_read_proof::observe_native::<ScopeCounter>(
-        &input.bytes,
-        &input.evidence,
-        input.limits,
-        u64::MAX,
-        u64::MAX,
-    );
-    assert_eq!(legacy.result, full.result);
-    assert_eq!(legacy.requested, full.requested);
-    assert_eq!(legacy.budget, full.budget);
-    assert_eq!(legacy_events, full_events);
-    let legacy_visits = take_oracle_visits();
-    assert_eq!(legacy_visits.comparisons, 2);
-    assert_eq!(legacy_visits.nodes, 2 * nodes);
-    assert_eq!(legacy_visits.lower_calls, 4 * nodes);
-}
-
-#[cfg(feature = "test-support")]
-#[trace("TC-472", "FR-038-AC-512")]
-#[test]
-fn direct_full_native_reference_checks_admitted_views_without_a_mode_environment() {
-    use crate::fspec_read_proof::{equivalence::take_oracle_visits, Counter};
-    struct ScopeCounter;
-    impl Counter for ScopeCounter {
-        fn measure(read: impl FnOnce()) -> u64 {
-            crate::measure_fspec_read_requests(read)
-        }
-    }
-    let input = input("original nominal direct full proof", &v2_nominal());
-    let reference = crate::fspec_read_proof::measure_at::<ScopeCounter>(
-        &input.bytes,
-        &input.evidence,
-        input.limits,
-        u64::MAX,
-        u64::MAX,
-    );
-    let CheckedPackageV2BudgetedReadResult::Admitted(package) = &reference.result else {
-        panic!("genuine nominal control must admit");
-    };
-    let nodes = package.resolved_graph().nodes.len();
-    take_oracle_visits();
-    let (_, events, complete) = crate::fspec_read_proof::full_native_reference(
-        &input.bytes,
-        input.limits,
-        &input.evidence,
-        &reference,
-        None,
-    );
-    assert_eq!(complete["outcome"], "admitted");
-    assert_eq!(
-        complete["public_view_equivalence"],
-        "derived-views-and-per-node-lowering"
-    );
-    assert!(!events.is_empty());
-    let visits = take_oracle_visits();
-    assert!(visits.comparisons > 0);
-    assert_eq!(visits.nodes, visits.comparisons * nodes);
-    assert_eq!(visits.lower_calls, 2 * visits.nodes);
 }

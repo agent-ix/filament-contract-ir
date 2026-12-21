@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! FR-038: metered, package-authored domains of structural comparison operands.
+//! FR-038: bounded, package-authored domains of structural comparison operands.
 
+use super::native_join_storage::{check_text_bytes, copy_node, copy_text, LeasedVec};
 use super::retained_index::NodePositions;
 use super::structural::{
     is_integer_bound, is_non_negative_integer, typed_aggregate, typed_binding, typed_reference,
@@ -12,11 +13,15 @@ use super::{
     CheckedPackageV2, CheckedScalarOperandChild, CheckedSemanticNodeV2, CheckedTerm,
     CompositeTypeForm, LiteralKind, ScalarTypeForm, ValueForm,
 };
+use filament_exact::{Bounds, Needed, PhysicalStop, Stop, StorageBox, StorageBudget, StorageLease};
 #[cfg(test)]
 use serde_json::Value;
 use thiserror::Error;
 
 /// The authentic operands of one selected application occurrence.
+///
+/// The retained paths, texts and vectors stay reserved in the caller's storage
+/// owner until the last clone of the result drops.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CheckedCompositeOperands {
     /// The selected application node.
@@ -27,9 +32,23 @@ pub struct CheckedCompositeOperands {
     pub operator: CheckedCompositeOperator,
     /// One entry per argument, without deduplication.
     pub operands: Vec<CheckedCompositeOperand>,
-    /// The exact logical work consumed by this projection.
-    pub consumed_work: u64,
+    /// The reservation covering every retained allocation of this result.
+    storage: StorageBox<RetainedStorage>,
 }
+
+/// A live reservation carried by a result; it takes no part in equality.
+#[derive(Debug)]
+struct RetainedStorage {
+    _lease: StorageLease,
+}
+
+impl PartialEq for RetainedStorage {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for RetainedStorage {}
 
 /// The closed structural comparison operators supported by composite operand projection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -252,49 +271,179 @@ pub enum CheckedCompositeOperandError {
         ordinal: Option<u64>,
         type_node: Option<CheckedNodeId>,
     },
-    /// The first unpayable attempted charge, including overflow.
+    /// The first visit past the limit, including counter overflow.
     #[error("composite accessor work limit exhausted")]
-    WorkLimit { limit: u64, consumed: u64 },
+    WorkLimit { limit: u64 },
+    /// A storage bound denial, allocator failure, cancellation or value limit.
+    #[error("composite accessor stopped")]
+    Stopped { stop: Stop },
 }
 
 type Error = CheckedCompositeOperandError;
 type Result<T> = std::result::Result<T, Error>;
 
-struct Meter {
+/// Discrete visits against the caller's limit, with the storage owner every
+/// retained allocation of one projection is reserved from.
+struct Walk<'b> {
     limit: u64,
-    consumed: u64,
+    visits: u64,
+    bounds: &'b Bounds,
+    storage: &'b StorageBudget,
+    /// The one growing reservation of everything the result retains.
+    retained: StorageLease,
 }
 
-impl Meter {
-    fn charge(&mut self, amount: u64) -> Result<()> {
-        let next = self.consumed.checked_add(amount);
-        self.consumed = next.unwrap_or(u64::MAX);
-        if next.is_none() || self.consumed > self.limit {
-            Err(Error::WorkLimit {
-                limit: self.limit,
-                consumed: self.consumed,
-            })
-        } else {
-            Ok(())
+fn stopped(stop: Stop) -> Error {
+    Error::Stopped { stop }
+}
+
+fn allocation_bytes<T>(capacity: usize) -> Result<u64> {
+    std::alloc::Layout::array::<T>(capacity)
+        .ok()
+        .and_then(|layout| u64::try_from(layout.size()).ok())
+        .ok_or(stopped(Stop::Physical(PhysicalStop::Capacity {
+            requested: Needed::Unrepresentable,
+        })))
+}
+
+impl<'b> Walk<'b> {
+    fn new(limit: u64, bounds: &'b Bounds, storage: &'b StorageBudget) -> Result<Self> {
+        Ok(Self {
+            limit,
+            visits: 0,
+            bounds,
+            storage,
+            retained: storage.reserve(0).map_err(stopped)?,
+        })
+    }
+
+    /// Count one visit; cancellation and an exhausted limit stop it.
+    fn visit(&mut self) -> Result<()> {
+        self.visits(1)
+    }
+
+    fn visits(&mut self, amount: u64) -> Result<()> {
+        self.bounds.poll().map_err(stopped)?;
+        match self.visits.checked_add(amount) {
+            Some(next) if next <= self.limit => {
+                self.visits = next;
+                Ok(())
+            }
+            _ => Err(Error::WorkLimit { limit: self.limit }),
         }
     }
 
-    fn length(&mut self, length: usize) -> Result<()> {
-        let amount = u64::try_from(length).map_err(|_| Error::WorkLimit {
-            limit: self.limit,
-            consumed: u64::MAX,
-        })?;
-        self.charge(amount)
+    /// Text examined in place is admitted by the caller's text limit alone.
+    fn examine(&self, text: &str) -> Result<()> {
+        check_text_bytes(self.bounds, text.len()).map_err(stopped)
     }
 
-    fn path(&mut self, path: &[u32]) -> Result<Vec<u32>> {
-        self.length(path.len())?;
-        Ok(path.to_vec())
+    /// Grow the result reservation before the allocation it covers.
+    fn reserve(&mut self, bytes: u64) -> Result<()> {
+        let total = self
+            .retained
+            .bytes()
+            .checked_add(bytes)
+            .ok_or(stopped(Stop::Physical(PhysicalStop::Capacity {
+                requested: Needed::Unrepresentable,
+            })))?;
+        self.retained.resize(total).map_err(stopped)
+    }
+
+    fn release(&mut self, bytes: u64) {
+        let total = self.retained.bytes().saturating_sub(bytes);
+        self.retained
+            .resize(total)
+            .expect("shrinking an admitted reservation is infallible");
+    }
+
+    fn adopt(&mut self, lease: StorageLease) {
+        self.retained
+            .merge(lease)
+            .expect("one storage owner backs the whole projection");
+    }
+
+    /// A retained vector with exactly `capacity` reserved and allocated.
+    fn vec<T>(&mut self, capacity: usize) -> Result<Vec<T>> {
+        self.bounds.poll().map_err(stopped)?;
+        let bytes = allocation_bytes::<T>(capacity)?;
+        self.reserve(bytes)?;
+        let mut items = Vec::new();
+        items.try_reserve_exact(capacity).map_err(|_| {
+            stopped(Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: usize::try_from(bytes).unwrap_or(usize::MAX),
+            }))
+        })?;
+        Ok(items)
+    }
+
+    /// Push onto a retained vector, reserving its grown allocation first.
+    fn push<T>(&mut self, items: &mut Vec<T>, item: T) -> Result<()> {
+        self.bounds.poll().map_err(stopped)?;
+        if items.len() == items.capacity() {
+            let old = allocation_bytes::<T>(items.capacity())?;
+            let capacity = items
+                .capacity()
+                .checked_mul(2)
+                .map(|doubled| doubled.max(4))
+                .ok_or(stopped(Stop::Physical(PhysicalStop::Capacity {
+                    requested: Needed::Unrepresentable,
+                })))?;
+            let new = allocation_bytes::<T>(capacity)?;
+            self.reserve(new)?;
+            items
+                .try_reserve_exact(capacity - items.len())
+                .map_err(|_| {
+                    stopped(Stop::Physical(PhysicalStop::Allocation {
+                        requested_bytes: usize::try_from(new).unwrap_or(usize::MAX),
+                    }))
+                })?;
+            self.release(old);
+        }
+        items.push(item);
+        Ok(())
+    }
+
+    /// A retained path of `prefix` followed by `last`; one visit per element.
+    fn path(&mut self, prefix: &[u32], last: Option<u32>) -> Result<Vec<u32>> {
+        let length = prefix.len() + usize::from(last.is_some());
+        self.visits(u64::try_from(length).unwrap_or(u64::MAX))?;
+        let mut path = self.vec(length)?;
+        path.extend_from_slice(prefix);
+        path.extend(last);
+        Ok(path)
     }
 
     fn text(&mut self, text: &str) -> Result<Box<str>> {
-        self.length(text.len())?;
-        Ok(text.into())
+        self.examine(text)?;
+        let (text, lease) = copy_text(text, self.storage).map_err(stopped)?;
+        self.adopt(lease);
+        Ok(text)
+    }
+
+    fn node(&mut self, id: &CheckedNodeId) -> Result<CheckedNodeId> {
+        self.bounds.poll().map_err(stopped)?;
+        let (id, lease) = copy_node(id, self.storage).map_err(stopped)?;
+        self.adopt(lease);
+        Ok(id)
+    }
+
+    /// Scratch that releases its reservation when it drops.
+    fn scratch<T>(&self) -> Result<LeasedVec<T>> {
+        self.bounds.poll().map_err(stopped)?;
+        LeasedVec::with_capacity(self.storage, 0).map_err(stopped)
+    }
+
+    /// Move the accumulated reservation into the result.
+    fn finish(self) -> Result<StorageBox<RetainedStorage>> {
+        StorageBox::admitted(
+            RetainedStorage {
+                _lease: self.retained,
+            },
+            self.bounds,
+            self.storage,
+        )
+        .map_err(stopped)
     }
 }
 
@@ -308,9 +457,9 @@ impl<'a> Graph<'a> {
     fn node(
         &self,
         id: &CheckedNodeId,
-        meter: &mut Meter,
+        walk: &mut Walk<'_>,
     ) -> Result<Option<&'a CheckedSemanticNodeV2>> {
-        meter.charge(1)?;
+        walk.visit()?;
         Ok(self
             .position(id)
             .and_then(|position| self.nodes.get(position)))
@@ -371,26 +520,28 @@ impl CheckedPackageV2 {
     /// Returns authored domains in argument order with their typed operator:
     /// `Eq` for `structural.eq` or `Ne` for `structural.ne`.
     ///
-    /// The supplied occurrence must belong to the application. The finite work
-    /// limit bounds logical graph visits, retained paths and copied text. No
-    /// partial result or harness-bound substitution is returned on refusal.
+    /// The supplied occurrence must belong to the application. `work_limit`
+    /// bounds discrete visits: graph-node resolutions, visited shapes and
+    /// positions, traversed edges and retained path elements. Every retained
+    /// path, text and vector is reserved from `storage` before it is allocated
+    /// and stays reserved until the result and its clones drop. No partial
+    /// result or harness-bound substitution is returned on refusal.
     pub fn composite_application_operands(
         &self,
         application: &CheckedNodeId,
         occurrence: &CheckedOccurrence,
         work_limit: u64,
+        bounds: &Bounds,
+        storage: &StorageBudget,
     ) -> Result<CheckedCompositeOperands> {
         let graph = Graph {
             nodes: &self.wire.semantic_graph.nodes,
             kinds: &self.kinds,
             index: self.node_index.as_ref(),
         };
-        let mut meter = Meter {
-            limit: work_limit,
-            consumed: 0,
-        };
+        let mut walk = Walk::new(work_limit, bounds, storage)?;
         let node = graph
-            .node(application, &mut meter)?
+            .node(application, &mut walk)?
             .ok_or_else(|| Error::UnknownNode {
                 node: application.clone(),
             })?;
@@ -421,10 +572,10 @@ impl CheckedPackageV2 {
                 application: application.clone(),
             }
         })?;
-        let mut operands = Vec::new();
+        let mut operands = walk.vec(arguments.len())?;
         for (index, argument) in arguments.iter().enumerate() {
             let ordinal = argument_ordinal(index)?;
-            meter.charge(1)?;
+            walk.visit()?;
             if let CheckedTerm::Literal {
                 type_id,
                 value_kind,
@@ -448,14 +599,13 @@ impl CheckedPackageV2 {
             let CheckedTerm::Reference { target: id } = argument else {
                 return Err(Error::MalformedChild { ordinal });
             };
-            let id = id.clone();
             let child = graph
-                .node(&id, &mut meter)?
+                .node(id, &mut walk)?
                 .ok_or_else(|| Error::MissingChild {
                     ordinal,
                     child: id.clone(),
                 })?;
-            if let Some(CheckedTerm::Application { result_type, .. }) = self.term(&id) {
+            if let Some(CheckedTerm::Application { result_type, .. }) = self.term(id) {
                 return Err(unsupported(
                     ordinal,
                     Some(result_type.clone()),
@@ -463,24 +613,34 @@ impl CheckedPackageV2 {
                 ));
             }
             // An accessor of the admitted package, outside the read: its
-            // visited set is its own.
-            let mut seen = std::collections::BTreeSet::new();
+            // visited set is its own, and releases with the call.
+            let mut seen = walk.scratch::<usize>()?;
+            let mut denied = None;
             let resolution = super::operations::resolve_family_with_selected(
                 &child.semantic_type,
                 |visit| match visit {
                     super::operations::FamilyVisit::Node(id) => {
-                        graph.node(id, &mut meter).map(|node| {
+                        graph.node(id, &mut walk).map(|node| {
                             node.and_then(|node| graph.kind(node).map(|kind| (node, kind)))
                         })
                     }
                     super::operations::FamilyVisit::Forward => {
-                        meter.charge(1)?;
+                        walk.visit()?;
                         Ok(None)
                     }
                 },
                 |id| self.models.variant_family(id),
-                &mut |id| seen.insert(id.clone()),
+                &mut |id| match graph.position(id) {
+                    Some(position) => seen.insert_unique(position).unwrap_or_else(|stop| {
+                        denied = Some(stop);
+                        false
+                    }),
+                    None => false,
+                },
             )?;
+            if let Some(stop) = denied {
+                return Err(stopped(stop));
+            }
             let family = match resolution {
                 super::operations::FamilyResolution::Family(family) => Some(family),
                 super::operations::FamilyResolution::NoFamily => None,
@@ -498,25 +658,27 @@ impl CheckedPackageV2 {
             let domain = if graph.kind(child) == Some(CheckedNodeKind::Value(ValueForm::Parameter))
             {
                 let (shape, positions) =
-                    project_type(&graph, &id, &child.semantic_type, ordinal, &mut meter)?;
+                    project_type(&graph, id, &child.semantic_type, ordinal, &mut walk)?;
                 CheckedCompositeOperandDomain::Parameter { shape, positions }
             } else {
-                closed_literal(&graph, child, ordinal, &mut meter)?;
+                closed_literal(&graph, child, ordinal, &mut walk)?;
                 CheckedCompositeOperandDomain::Literal
             };
-            operands.push(CheckedCompositeOperand {
+            let operand = CheckedCompositeOperand {
                 ordinal,
-                child: CheckedScalarOperandChild::GraphChild(id),
-                semantic_type: child.semantic_type.clone(),
+                child: CheckedScalarOperandChild::GraphChild(walk.node(id)?),
+                semantic_type: walk.node(&child.semantic_type)?,
                 domain,
-            });
+            };
+            walk.push(&mut operands, operand)?;
         }
+        let retained_application = walk.node(application)?;
         Ok(CheckedCompositeOperands {
-            application: application.clone(),
+            application: retained_application,
             occurrence: occurrence.clone(),
             operator,
             operands,
-            consumed_work: meter.consumed,
+            storage: walk.finish()?,
         })
     }
 }
@@ -535,17 +697,17 @@ fn child_ordinal(index: usize, ordinal: u64, node: &CheckedNodeId) -> Result<u32
     })
 }
 
-fn forwarding_target(
-    graph: &Graph<'_>,
-    node: &CheckedSemanticNodeV2,
+fn forwarding_target<'a>(
+    graph: &Graph<'a>,
+    node: &'a CheckedSemanticNodeV2,
     kind: CheckedNodeKind,
-) -> Option<CheckedNodeId> {
+) -> Option<&'a CheckedNodeId> {
     match kind {
         CheckedNodeKind::CompositeType(CompositeTypeForm::Alias) => {
             let [inner] = typed_aggregate(graph.term(node)?)? else {
                 return None;
             };
-            typed_reference(inner).cloned()
+            typed_reference(inner)
         }
         CheckedNodeKind::BoundedDomain(form)
             if !matches!(
@@ -553,39 +715,39 @@ fn forwarding_target(
                 BoundedDomainForm::ModelPopulation | BoundedDomainForm::FiniteTracePopulation
             ) =>
         {
-            Some(node.semantic_type.clone())
+            Some(&node.semantic_type)
         }
         _ => None,
     }
 }
 
-fn descriptor_kind(
-    graph: &Graph<'_>,
-    id: &CheckedNodeId,
+fn descriptor_kind<'a>(
+    graph: &Graph<'a>,
+    id: &'a CheckedNodeId,
     ordinal: u64,
-    meter: &mut Meter,
+    walk: &mut Walk<'_>,
 ) -> Result<CheckedNodeKind> {
-    let mut current = id.clone();
-    let mut seen = Vec::new();
+    let mut current = id;
+    let mut seen = walk.scratch::<&CheckedNodeId>()?;
     loop {
         let node = graph
-            .node(&current, meter)?
+            .node(current, walk)?
             .ok_or_else(|| type_error(ordinal, Some(current.clone())))?;
         let kind = graph
             .kind(node)
             .ok_or_else(|| type_error(ordinal, Some(current.clone())))?;
         if seen.contains(&current) {
-            return Err(type_error(ordinal, Some(current)));
+            return Err(type_error(ordinal, Some(current.clone())));
         }
         if let Some(next) = forwarding_target(graph, node, kind) {
-            meter.charge(1)?;
-            seen.push(current);
+            walk.visit()?;
+            seen.push(current).map_err(stopped)?;
             current = next;
         } else if matches!(
             kind,
             CheckedNodeKind::CompositeType(CompositeTypeForm::Alias)
         ) {
-            return Err(type_error(ordinal, Some(current)));
+            return Err(type_error(ordinal, Some(current.clone())));
         } else {
             return Ok(kind);
         }
@@ -603,9 +765,9 @@ enum Suppression {
 struct TypeFrame<'a> {
     node: &'a CheckedSemanticNodeV2,
     kind: CheckedNodeKind,
-    path: Vec<u32>,
     suppression: Suppression,
     next: usize,
+    /// Index of this frame's entry, whose path is the frame's path.
     shape: usize,
 }
 
@@ -622,18 +784,18 @@ fn position(
     source: &CheckedNodeId,
     path: &[u32],
     authored: CheckedAuthoredCompositeDomain,
-    meter: &mut Meter,
+    walk: &mut Walk<'_>,
 ) -> Result<()> {
-    let path = meter.path(path)?;
-    positions.push(CheckedCompositeDomainPosition {
-        key: CheckedCompositeDomainKey::Node {
-            node: root.clone(),
-            path,
-        },
-        type_node: source.clone(),
+    let key = CheckedCompositeDomainKey::Node {
+        node: walk.node(root)?,
+        path: walk.path(path, None)?,
+    };
+    let position = CheckedCompositeDomainPosition {
+        key,
+        type_node: walk.node(source)?,
         authored,
-    });
-    Ok(())
+    };
+    walk.push(positions, position)
 }
 
 fn depth_position(
@@ -643,9 +805,9 @@ fn depth_position(
     entered: &[u32],
     reentry: &[u32],
     ordinal: u64,
-    meter: &mut Meter,
+    walk: &mut Walk<'_>,
 ) -> Result<()> {
-    meter.charge(1)?;
+    walk.visit()?;
     if let Some(found) = positions.iter_mut().find(|entry| {
         matches!(&entry.key, CheckedCompositeDomainKey::Node { node, path } if node == root && path == entered)
     }) {
@@ -653,20 +815,29 @@ fn depth_position(
             return Err(Error::MalformedDomain { ordinal, type_node: Some(declaration.clone()) });
         };
         if !reentry_paths.iter().any(|path| path == reentry) {
-            reentry_paths.push(meter.path(reentry)?);
+            let reentry = walk.path(reentry, None)?;
+            walk.push(reentry_paths, reentry)?;
             reentry_paths.sort();
         }
+        Ok(())
     } else {
-        let entered = meter.path(entered)?;
-        let reentry = meter.path(reentry)?;
-        positions.push(CheckedCompositeDomainPosition {
-            key: CheckedCompositeDomainKey::Node { node: root.clone(), path: entered },
-            type_node: declaration.clone(), authored: CheckedAuthoredCompositeDomain::UnboundedDepth {
-                declaration: declaration.clone(), reentry_paths: vec![reentry],
+        let key = CheckedCompositeDomainKey::Node {
+            node: walk.node(root)?,
+            path: walk.path(entered, None)?,
+        };
+        let mut reentry_paths = walk.vec(1)?;
+        let reentry = walk.path(reentry, None)?;
+        walk.push(&mut reentry_paths, reentry)?;
+        let position = CheckedCompositeDomainPosition {
+            key,
+            type_node: walk.node(declaration)?,
+            authored: CheckedAuthoredCompositeDomain::UnboundedDepth {
+                declaration: walk.node(declaration)?,
+                reentry_paths,
             },
-        });
+        };
+        walk.push(positions, position)
     }
-    Ok(())
 }
 
 fn bound(
@@ -675,7 +846,7 @@ fn bound(
     name: &str,
     ordinal: u64,
     natural: bool,
-    meter: &mut Meter,
+    walk: &mut Walk<'_>,
 ) -> Result<CheckedCanonicalIntegerBound> {
     let malformed = || type_error(ordinal, Some(node.node_id.clone()));
     let Some(CheckedTerm::Aggregate { members, .. }) = graph.term(node) else {
@@ -699,7 +870,7 @@ fn bound(
         return Err(malformed());
     };
     let text = value.as_str().ok_or_else(malformed)?;
-    meter.length(text.len())?;
+    walk.examine(text)?;
     let valid = if natural {
         is_non_negative_integer(text)
     } else {
@@ -708,14 +879,14 @@ fn bound(
     if !valid {
         return Err(malformed());
     }
-    Ok(CheckedCanonicalIntegerBound(text.into()))
+    Ok(CheckedCanonicalIntegerBound(walk.text(text)?))
 }
 
-fn descriptor(
-    graph: &Graph<'_>,
-    frame: &TypeFrame<'_>,
+fn descriptor<'a>(
+    graph: &Graph<'a>,
+    frame: &TypeFrame<'a>,
     ordinal: u64,
-    meter: &mut Meter,
+    walk: &mut Walk<'_>,
 ) -> Result<(Option<CheckedAuthoredCompositeDomain>, Suppression)> {
     use CheckedAuthoredCompositeDomain as D;
     use CheckedNodeKind as K;
@@ -745,7 +916,7 @@ fn descriptor(
     ) && frame.kind != K::ScalarType(ScalarTypeForm::Boolean)
         && inherited == Suppression::None
     {
-        meter.charge(1)?;
+        walk.visit()?;
     }
     let value = match frame.kind {
         K::ScalarType(ScalarTypeForm::Boolean) => (None, Suppression::None),
@@ -767,10 +938,11 @@ fn descriptor(
             else {
                 return Err(malformed());
             };
-            let members = names
-                .iter()
-                .map(|member| meter.text(member))
-                .collect::<Result<Vec<_>>>()?;
+            let mut members = walk.vec(names.len())?;
+            for member in names {
+                let member = walk.text(member)?;
+                walk.push(&mut members, member)?;
+            }
             (
                 Some(D::Enum {
                     ordered: *ordered,
@@ -796,7 +968,7 @@ fn descriptor(
             inherited,
         ),
         K::BoundedDomain(BoundedDomainForm::IntegerRange) => {
-            let source = descriptor_kind(graph, &node.semantic_type, ordinal, meter)?;
+            let source = descriptor_kind(graph, &node.semantic_type, ordinal, walk)?;
             if source != K::ScalarType(ScalarTypeForm::Integer) {
                 return Err(malformed());
             }
@@ -805,15 +977,15 @@ fn descriptor(
             } else {
                 (
                     Some(D::IntegerRange {
-                        lower: bound(graph, node, "min", ordinal, false, meter)?,
-                        upper: bound(graph, node, "max", ordinal, false, meter)?,
+                        lower: bound(graph, node, "min", ordinal, false, walk)?,
+                        upper: bound(graph, node, "max", ordinal, false, walk)?,
                     }),
                     Suppression::Integer,
                 )
             }
         }
         K::BoundedDomain(BoundedDomainForm::CollectionBounds) => {
-            let source = descriptor_kind(graph, &node.semantic_type, ordinal, meter)?;
+            let source = descriptor_kind(graph, &node.semantic_type, ordinal, walk)?;
             let kind = collection(source).ok_or_else(malformed)?;
             if suppress(Suppression::Collection)? {
                 (None, inherited)
@@ -821,8 +993,8 @@ fn descriptor(
                 (
                     Some(D::Collection {
                         kind,
-                        minimum: bound(graph, node, "min", ordinal, true, meter)?,
-                        maximum: bound(graph, node, "max", ordinal, true, meter)?,
+                        minimum: bound(graph, node, "min", ordinal, true, walk)?,
+                        maximum: bound(graph, node, "max", ordinal, true, walk)?,
                     }),
                     Suppression::Collection,
                 )
@@ -834,7 +1006,7 @@ fn descriptor(
             | BoundedDomainForm::FloatRounding
             | BoundedDomainForm::TextBounds,
         ) => {
-            let source = descriptor_kind(graph, &node.semantic_type, ordinal, meter)?;
+            let source = descriptor_kind(graph, &node.semantic_type, ordinal, walk)?;
             let valid = matches!(
                 (frame.kind, source),
                 (
@@ -903,12 +1075,13 @@ fn descriptor(
     Ok(value)
 }
 
-fn next_edge(
-    graph: &Graph<'_>,
-    frame: &mut TypeFrame<'_>,
+/// The next retained edge of `frame` and the type node it targets.
+fn next_edge<'a>(
+    graph: &Graph<'a>,
+    frame: &mut TypeFrame<'a>,
     ordinal: u64,
-    meter: &mut Meter,
-) -> Result<Option<CheckedCompositeChildEdge>> {
+    walk: &mut Walk<'_>,
+) -> Result<Option<(CheckedCompositeChildEdge, &'a CheckedNodeId)>> {
     use CheckedNodeKind as K;
     let node = frame.node;
     let malformed = || type_error(ordinal, Some(node.node_id.clone()));
@@ -952,7 +1125,7 @@ fn next_edge(
     if many && members.is_some_and(|m| index >= m.len()) || !many && index != 0 {
         return Ok(None);
     }
-    meter.charge(1)?;
+    walk.visit()?;
     let edge_ordinal = indexed
         .then(|| child_ordinal(index, ordinal, &node.node_id))
         .transpose()?;
@@ -962,17 +1135,17 @@ fn next_edge(
             let CheckedTerm::Binding { name, value, .. } = member else {
                 return Err(malformed());
             };
-            let name = meter.text(name.as_ref())?;
+            let name = walk.text(name.as_ref())?;
             if let CheckedTerm::Aggregate { members, .. } = value.as_ref() {
                 let [optional] = members.as_slice() else {
                     return Err(malformed());
                 };
                 let inner = typed_binding(optional, "optional").ok_or_else(malformed)?;
-                let target = typed_reference(inner).cloned().ok_or_else(malformed)?;
+                let target = typed_reference(inner).ok_or_else(malformed)?;
                 (target, Some(name), true)
             } else {
                 (
-                    typed_reference(value).cloned().ok_or_else(malformed)?,
+                    typed_reference(value).ok_or_else(malformed)?,
                     Some(name),
                     false,
                 )
@@ -984,14 +1157,12 @@ fn next_edge(
                 return Err(malformed());
             }
             (
-                typed_reference(members.get(index).ok_or_else(malformed)?)
-                    .cloned()
-                    .ok_or_else(malformed)?,
+                typed_reference(members.get(index).ok_or_else(malformed)?).ok_or_else(malformed)?,
                 None,
                 false,
             )
         }
-        K::BoundedDomain(_) => (node.semantic_type.clone(), None, false),
+        K::BoundedDomain(_) => (&node.semantic_type, None, false),
         _ => return Err(malformed()),
     };
     frame.next = index
@@ -1000,50 +1171,78 @@ fn next_edge(
             ordinal: Some(ordinal),
             type_node: Some(node.node_id.clone()),
         })?;
-    Ok(Some(CheckedCompositeChildEdge {
-        target,
+    let edge = CheckedCompositeChildEdge {
+        target: walk.node(target)?,
         ordinal: edge_ordinal,
         name,
         optional_presence,
-    }))
+    };
+    Ok(Some((edge, target)))
 }
 
-fn project_type(
-    graph: &Graph<'_>,
+/// A type node awaiting entry, with the parent entry its path extends.
+struct Pending<'a> {
+    id: &'a CheckedNodeId,
+    parent: Option<usize>,
+    index: Option<u32>,
+    suppression: Suppression,
+    optional_presence: bool,
+}
+
+fn project_type<'a>(
+    graph: &Graph<'a>,
     root: &CheckedNodeId,
-    ty: &CheckedNodeId,
+    ty: &'a CheckedNodeId,
     ordinal: u64,
-    meter: &mut Meter,
+    walk: &mut Walk<'_>,
 ) -> Result<(
     Vec<CheckedCompositeShapeEntry>,
     Vec<CheckedCompositeDomainPosition>,
 )> {
     let mut shape = Vec::new();
     let mut positions = Vec::new();
-    let mut stack: Vec<TypeFrame<'_>> = Vec::new();
-    let mut pending = Some((ty.clone(), Vec::new(), Suppression::None, false));
+    let mut stack = walk.scratch::<TypeFrame<'a>>()?;
+    let mut pending = Some(Pending {
+        id: ty,
+        parent: None,
+        index: None,
+        suppression: Suppression::None,
+        optional_presence: false,
+    });
     loop {
-        if let Some((id, path, suppression, optional_presence)) = pending.take() {
+        if let Some(entering) = pending.take() {
+            let id = entering.id;
             let node = graph
-                .node(&id, meter)?
+                .node(id, walk)?
                 .ok_or_else(|| type_error(ordinal, Some(id.clone())))?;
-            meter.charge(1)?;
+            walk.visit()?;
             let kind = graph
                 .kind(node)
                 .ok_or_else(|| type_error(ordinal, Some(id.clone())))?;
-            if optional_presence
+            if entering.optional_presence
                 && kind != CheckedNodeKind::CompositeType(CompositeTypeForm::Option)
             {
-                return Err(type_error(ordinal, Some(id)));
+                return Err(type_error(ordinal, Some(id.clone())));
             }
             let shape_index = shape.len();
-            shape.push(CheckedCompositeShapeEntry {
-                type_node: id.clone(),
+            let parent_path: &[u32] = match entering.parent {
+                Some(parent) => {
+                    let parent: &CheckedCompositeShapeEntry = shape
+                        .get(parent)
+                        .ok_or_else(|| type_error(ordinal, Some(id.clone())))?;
+                    &parent.path
+                }
+                None => &[],
+            };
+            let path = walk.path(parent_path, entering.index)?;
+            let entry = CheckedCompositeShapeEntry {
+                type_node: walk.node(id)?,
                 kind,
-                path: meter.path(&path)?,
+                path,
                 edges: Vec::new(),
-            });
-            if let Some(reentered) = stack.iter().position(|frame| frame.node.node_id == id) {
+            };
+            walk.push(&mut shape, entry)?;
+            if let Some(reentered) = stack.iter().position(|frame| frame.node.node_id == *id) {
                 let original = stack
                     .get(reentered)
                     .ok_or_else(|| type_error(ordinal, Some(id.clone())))?;
@@ -1051,53 +1250,63 @@ fn project_type(
                     depth_position(
                         &mut positions,
                         root,
-                        &id,
-                        &original.path,
-                        &path,
+                        id,
+                        &shape[original.shape].path,
+                        &shape[shape_index].path,
                         ordinal,
-                        meter,
+                        walk,
                     )?;
                     continue;
                 }
                 if !stack.iter().skip(reentered).any(|frame| anchor(frame.kind)) {
-                    return Err(type_error(ordinal, Some(id)));
+                    return Err(type_error(ordinal, Some(id.clone())));
                 }
             }
             let mut frame = TypeFrame {
                 node,
                 kind,
-                path,
-                suppression,
+                suppression: entering.suppression,
                 next: 0,
                 shape: shape_index,
             };
-            let (authored, suppression) = descriptor(graph, &frame, ordinal, meter)?;
+            let (authored, suppression) = descriptor(graph, &frame, ordinal, walk)?;
             frame.suppression = suppression;
             if let Some(authored) = authored {
-                position(&mut positions, root, &id, &frame.path, authored, meter)?;
+                position(
+                    &mut positions,
+                    root,
+                    id,
+                    &shape[shape_index].path,
+                    authored,
+                    walk,
+                )?;
             }
-            stack.push(frame);
+            stack.push(frame).map_err(stopped)?;
         }
-        let Some(frame) = stack.last_mut() else {
+        let top = stack.len().checked_sub(1);
+        let Some(frame) = top.and_then(|top| stack.get_mut(top)) else {
             break;
         };
-        match next_edge(graph, frame, ordinal, meter)? {
-            Some(edge) => {
-                let mut path = frame.path.clone();
-                let suppression = if let Some(index) = edge.ordinal {
-                    path.push(index);
+        match next_edge(graph, frame, ordinal, walk)? {
+            Some((edge, target)) => {
+                let index = edge.ordinal;
+                let suppression = if index.is_some() {
                     Suppression::None
                 } else {
                     frame.suppression
                 };
-                let id = edge.target.clone();
                 let optional_presence = edge.optional_presence;
-                shape
+                let entry = shape
                     .get_mut(frame.shape)
-                    .ok_or_else(|| type_error(ordinal, Some(frame.node.node_id.clone())))?
-                    .edges
-                    .push(edge);
-                pending = Some((id, path, suppression, optional_presence));
+                    .ok_or_else(|| type_error(ordinal, Some(frame.node.node_id.clone())))?;
+                walk.push(&mut entry.edges, edge)?;
+                pending = Some(Pending {
+                    id: target,
+                    parent: Some(frame.shape),
+                    index,
+                    suppression,
+                    optional_presence,
+                });
             }
             None => {
                 stack.pop();
@@ -1123,7 +1332,7 @@ fn closed_narrow(
     graph: &Graph<'_>,
     node: &CheckedSemanticNodeV2,
     ordinal: u64,
-    meter: &mut Meter,
+    walk: &mut Walk<'_>,
 ) -> Result<bool> {
     let Some(CheckedTerm::Application {
         operator,
@@ -1138,7 +1347,7 @@ fn closed_narrow(
     if operation.identity() != Some("filament.op.numeric.narrow") {
         return Ok(false);
     }
-    meter.charge(1)?;
+    walk.visit()?;
     let malformed = || type_error(ordinal, Some(node.semantic_type.clone()));
     let record = operation.record();
     if graph.kind(node)
@@ -1157,8 +1366,8 @@ fn closed_narrow(
     {
         return Err(malformed());
     }
-    let range = graph.node(result_type, meter)?.ok_or_else(malformed)?;
-    meter.charge(1)?;
+    let range = graph.node(result_type, walk)?.ok_or_else(malformed)?;
+    walk.visit()?;
     if graph.kind(range)
         != Some(CheckedNodeKind::BoundedDomain(
             BoundedDomainForm::IntegerRange,
@@ -1168,9 +1377,9 @@ fn closed_narrow(
     }
     let range_error = || type_error(ordinal, Some(range.node_id.clone()));
     let integer = graph
-        .node(&range.semantic_type, meter)?
+        .node(&range.semantic_type, walk)?
         .ok_or_else(range_error)?;
-    meter.charge(1)?;
+    walk.visit()?;
     if graph.kind(integer) != Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Integer)) {
         return Err(range_error());
     }
@@ -1180,13 +1389,13 @@ fn closed_narrow(
     if members.len() != 2 {
         return Err(range_error());
     }
-    let mut endpoints = Vec::with_capacity(2);
-    for (term, expected) in members.iter().zip(["min", "max"]) {
-        meter.charge(1)?;
+    let mut endpoints = [""; 2];
+    for ((term, expected), endpoint) in members.iter().zip(["min", "max"]).zip(&mut endpoints) {
+        walk.visit()?;
         let CheckedTerm::Binding { name, value, .. } = term else {
             return Err(range_error());
         };
-        meter.charge(1)?;
+        walk.visit()?;
         let CheckedTerm::Literal {
             type_id,
             value_kind,
@@ -1198,7 +1407,7 @@ fn closed_narrow(
         let Some(text) = value.as_str() else {
             return Err(range_error());
         };
-        meter.length(text.len())?;
+        walk.examine(text)?;
         if name.as_ref() != expected
             || *value_kind != LiteralKind::Integer
             || type_id != &integer.node_id
@@ -1206,17 +1415,17 @@ fn closed_narrow(
         {
             return Err(range_error());
         }
-        endpoints.push(text);
+        *endpoint = text;
     }
     if decimal_order(endpoints[0], endpoints[1]).is_gt() {
         return Err(range_error());
     }
-    meter.charge(1)?;
+    walk.visit()?;
     let CheckedTerm::Reference { target } = &arguments[0] else {
         return Err(malformed());
     };
-    let literal = graph.node(target, meter)?.ok_or_else(malformed)?;
-    meter.charge(1)?;
+    let literal = graph.node(target, walk)?.ok_or_else(malformed)?;
+    walk.visit()?;
     let nonliteral = || {
         unsupported(
             ordinal,
@@ -1239,7 +1448,7 @@ fn closed_narrow(
     let Some(text) = value.as_str() else {
         return Err(literal_error());
     };
-    meter.length(text.len())?;
+    walk.examine(text)?;
     if *value_kind != LiteralKind::Integer
         || type_id != &integer.node_id
         || literal.semantic_type != integer.node_id
@@ -1253,11 +1462,11 @@ fn closed_narrow(
     Ok(true)
 }
 
-fn closed_literal(
-    graph: &Graph<'_>,
-    root: &CheckedSemanticNodeV2,
+fn closed_literal<'a>(
+    graph: &Graph<'a>,
+    root: &'a CheckedSemanticNodeV2,
     ordinal: u64,
-    meter: &mut Meter,
+    walk: &mut Walk<'_>,
 ) -> Result<()> {
     if !matches!(
         graph.kind(root),
@@ -1277,21 +1486,22 @@ fn closed_literal(
         ));
     }
     enum Step<'a> {
-        Node(CheckedNodeId),
+        Node(&'a CheckedNodeId),
         Term(&'a CheckedTerm, &'a CheckedSemanticNodeV2),
         Members(std::slice::Iter<'a, CheckedTerm>, &'a CheckedSemanticNodeV2),
         Leave,
     }
-    let mut stack = vec![Step::Node(root.node_id.clone())];
-    let mut ancestors: Vec<&CheckedNodeId> = Vec::new();
+    let mut stack = walk.scratch::<Step<'a>>()?;
+    stack.push(Step::Node(&root.node_id)).map_err(stopped)?;
+    let mut ancestors = walk.scratch::<&'a CheckedNodeId>()?;
     while let Some(step) = stack.pop() {
         match step {
             Step::Node(id) => {
-                let node = graph.node(&id, meter)?.ok_or_else(|| Error::MissingChild {
+                let node = graph.node(id, walk)?.ok_or_else(|| Error::MissingChild {
                     ordinal,
                     child: id.clone(),
                 })?;
-                meter.charge(1)?;
+                walk.visit()?;
                 let nonliteral = || {
                     unsupported(
                         ordinal,
@@ -1302,13 +1512,13 @@ fn closed_literal(
                 if ancestors.contains(&&node.node_id) {
                     return Err(nonliteral());
                 }
-                if closed_narrow(graph, node, ordinal, meter)? {
+                if closed_narrow(graph, node, ordinal, walk)? {
                     continue;
                 }
                 match graph.kind(node) {
                     Some(CheckedNodeKind::Value(ValueForm::UnionValue)) => {
                         let ty = graph
-                            .node(&node.semantic_type, meter)?
+                            .node(&node.semantic_type, walk)?
                             .ok_or_else(|| type_error(ordinal, Some(node.semantic_type.clone())))?;
                         if graph.kind(ty)
                             != Some(CheckedNodeKind::CompositeType(CompositeTypeForm::Union))
@@ -1331,9 +1541,11 @@ fn closed_literal(
                     )) => {}
                     _ => return Err(nonliteral()),
                 }
-                ancestors.push(&node.node_id);
-                stack.push(Step::Leave);
-                stack.push(Step::Term(graph.term(node).ok_or_else(nonliteral)?, node));
+                ancestors.push(&node.node_id).map_err(stopped)?;
+                stack.push(Step::Leave).map_err(stopped)?;
+                stack
+                    .push(Step::Term(graph.term(node).ok_or_else(nonliteral)?, node))
+                    .map_err(stopped)?;
             }
             Step::Term(term, owner) => {
                 let nonliteral = || {
@@ -1346,24 +1558,26 @@ fn closed_literal(
                 match term {
                     CheckedTerm::Literal { .. } => {}
                     CheckedTerm::Reference { target } => {
-                        meter.charge(1)?;
-                        stack.push(Step::Node(target.clone()));
+                        walk.visit()?;
+                        stack.push(Step::Node(target)).map_err(stopped)?;
                     }
                     CheckedTerm::Aggregate { members, .. } => {
-                        stack.push(Step::Members(members.iter(), owner));
+                        stack
+                            .push(Step::Members(members.iter(), owner))
+                            .map_err(stopped)?;
                     }
                     CheckedTerm::Binding { value, .. } => {
-                        meter.charge(1)?;
-                        stack.push(Step::Term(value, owner));
+                        walk.visit()?;
+                        stack.push(Step::Term(value, owner)).map_err(stopped)?;
                     }
                     _ => return Err(nonliteral()),
                 }
             }
             Step::Members(mut members, owner) => {
                 if let Some(member) = members.next() {
-                    meter.charge(1)?;
-                    stack.push(Step::Members(members, owner));
-                    stack.push(Step::Term(member, owner));
+                    walk.visit()?;
+                    stack.push(Step::Members(members, owner)).map_err(stopped)?;
+                    stack.push(Step::Term(member, owner)).map_err(stopped)?;
                 }
             }
             Step::Leave => {
@@ -1376,7 +1590,7 @@ fn closed_literal(
 
 #[cfg(test)]
 pub(in crate::checked_package::v2) mod tests {
-    use super::super::CheckedOccurrenceRole;
+    use super::super::{smallest_allowance, CheckedOccurrenceRole};
     use super::*;
     use crate::{
         CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageRefusalCode,
@@ -1386,6 +1600,30 @@ pub(in crate::checked_package::v2) mod tests {
     use serde_json::json;
     use std::collections::BTreeMap;
     use std::sync::OnceLock;
+
+    /// The visit limit stopped the read: the selection's own visit or the
+    /// equality read's.
+    fn is_visit_stop(error: &super::super::SelectedFactsError) -> bool {
+        match error.code {
+            super::super::SelectedFactsErrorCode::ExhaustedWork => true,
+            super::super::SelectedFactsErrorCode::Equality => {
+                error.equality.as_ref().is_some_and(|equality| {
+                    equality.code == super::super::AdmittedEqualityReadErrorCode::WorkLimit
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// The live storage bound stopped the equality read.
+    fn is_workspace_stop(stop: &Option<filament_exact::Stop>) -> bool {
+        matches!(
+            stop,
+            Some(filament_exact::Stop::Physical(
+                filament_exact::PhysicalStop::WorkspaceLimit { .. }
+            ))
+        )
+    }
 
     fn raw_id(digit: char) -> CheckedNodeId {
         CheckedNodeId {
@@ -1505,15 +1743,41 @@ pub(in crate::checked_package::v2) mod tests {
         package
     }
 
-    fn read(package: &CheckedPackageV2) -> Result<CheckedCompositeOperands> {
+    fn expression_occurrence() -> CheckedOccurrence {
+        CheckedOccurrence {
+            role: CheckedOccurrenceRole::Expression,
+            ordinal: 0,
+        }
+    }
+
+    fn read_with(package: &CheckedPackageV2, work_limit: u64) -> Result<CheckedCompositeOperands> {
         package.composite_application_operands(
             &id('6'),
-            &CheckedOccurrence {
-                role: CheckedOccurrenceRole::Expression,
-                ordinal: 0,
-            },
-            100_000,
+            &expression_occurrence(),
+            work_limit,
+            &crate::exact_fixture::bounds(),
+            &crate::exact_fixture::storage(),
         )
+    }
+
+    fn read(package: &CheckedPackageV2) -> Result<CheckedCompositeOperands> {
+        read_with(package, 100_000)
+    }
+
+    /// The least visit limit that does not refuse with `WorkLimit`, by bisection.
+    fn least_limit(package: &CheckedPackageV2) -> u64 {
+        let refused = |limit| matches!(read_with(package, limit), Err(Error::WorkLimit { .. }));
+        let (mut low, mut high) = (0, 100_000);
+        assert!(!refused(high), "a generous limit must not refuse");
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if refused(middle) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        low
     }
 
     fn boolean_equality_wire() -> Value {
@@ -2270,7 +2534,7 @@ pub(in crate::checked_package::v2) mod tests {
     #[trace("TC-048", "FR-353-AC-2", "FR-353-AC-4")]
     #[test]
     fn float_equality_reads_distinct_source_refs_as_one_typed_witness() {
-        use filament_exact::{Location, NodeKey, Origin, PathSegment, Role};
+        use filament_exact::PathSegment;
         use filament_semantic_value::declaration::EqualitySchedule;
 
         let (wire, scalar, rounded, _, _) = float_equality_wire();
@@ -2287,7 +2551,7 @@ pub(in crate::checked_package::v2) mod tests {
             role: CheckedOccurrenceRole::Expression,
             ordinal: 0,
         };
-        let original = NodeKey::new(
+        let original = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("float-equality".into())],
             0,
@@ -2298,7 +2562,10 @@ pub(in crate::checked_package::v2) mod tests {
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            Location::new(original.clone(), Origin::new(Role::from("expression"), 0)),
+            crate::exact_fixture::location(
+                original.clone(),
+                crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
+            ),
         );
         let retained = package
             .checked_term_data()
@@ -2325,7 +2592,7 @@ pub(in crate::checked_package::v2) mod tests {
         ));
         assert_eq!(admitted.left().source(), &expected_type);
         assert_eq!(admitted.right().source(), &expected_type);
-        let measured = ample.consumed().work;
+        let measured = ample.visits();
         assert!(measured > 0);
         let mut exact_budget = super::super::NativeJoinBudget::new(measured, u64::MAX);
         assert_eq!(
@@ -2339,7 +2606,7 @@ pub(in crate::checked_package::v2) mod tests {
             ),
             Ok(admitted)
         );
-        assert_eq!(exact_budget.consumed().work, measured);
+        assert_eq!(exact_budget.visits(), measured);
         let mut one_less = super::super::NativeJoinBudget::new(measured - 1, u64::MAX);
         let refused = package
             .admitted_equality(
@@ -2364,10 +2631,7 @@ pub(in crate::checked_package::v2) mod tests {
     #[test]
     fn float_equality_refuses_width_and_rounding_mismatches() {
         use crate::{CheckedPackageV2, CheckedPackageV2ReadResult};
-        use filament_exact::{
-            FloatType, IeeeWidth, Location, NodeKey, Origin, PathSegment, Role, RoundingMode,
-            ValueType,
-        };
+        use filament_exact::{FloatType, IeeeWidth, PathSegment, RoundingMode, ValueType};
 
         let (wire, scalar, rounded, _, _) = float_equality_wire();
         let package = match CheckedPackageV2::read(
@@ -2383,7 +2647,7 @@ pub(in crate::checked_package::v2) mod tests {
             role: CheckedOccurrenceRole::Expression,
             ordinal: 0,
         };
-        let original = NodeKey::new(
+        let original = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("float-equality-mismatch".into())],
             0,
@@ -2394,7 +2658,10 @@ pub(in crate::checked_package::v2) mod tests {
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            Location::new(original.clone(), Origin::new(Role::from("expression"), 0)),
+            crate::exact_fixture::location(
+                original.clone(),
+                crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
+            ),
         );
         let retained = package
             .checked_term_data()
@@ -2422,7 +2689,7 @@ pub(in crate::checked_package::v2) mod tests {
                     checked_application: application.clone(),
                     occurrence: occurrence.clone(),
                     source_map_entry: application_row.source_map_entry.clone(),
-                    structural_key: NodeKey::new(
+                    structural_key: crate::exact_fixture::node_key(
                         "composite",
                         vec![PathSegment::Text(format!("float-source-{position}"))],
                         0,
@@ -2434,7 +2701,7 @@ pub(in crate::checked_package::v2) mod tests {
                         .owner
                         .clone(),
                     structural_node,
-                    value_type: Some(ValueType::Float(float_type)),
+                    value_type: Some(ValueType::Float(float_type).into()),
                     fact: super::super::EqualityFactWitness::OperandType {
                         position,
                         role: super::super::EqualityOperandTypeRole::Source,
@@ -2468,7 +2735,7 @@ pub(in crate::checked_package::v2) mod tests {
     /// Trace: FR-353-AC-7, FR-357-AC-6.
     #[test]
     fn bounded_text_equality_names_missing_text_identity() {
-        use filament_exact::{Location, NodeKey, Origin, PathSegment, Role};
+        use filament_exact::PathSegment;
 
         let wire = bounded_text_equality_wire();
         let package = match CheckedPackageV2::read(
@@ -2484,7 +2751,7 @@ pub(in crate::checked_package::v2) mod tests {
             role: CheckedOccurrenceRole::Expression,
             ordinal: 0,
         };
-        let original = NodeKey::new(
+        let original = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("text-equality".into())],
             0,
@@ -2495,7 +2762,10 @@ pub(in crate::checked_package::v2) mod tests {
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            Location::new(original, Origin::new(Role::from("expression"), 0)),
+            crate::exact_fixture::location(
+                original,
+                crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
+            ),
         );
         let missing = package
             .admitted_equality(
@@ -2516,7 +2786,7 @@ pub(in crate::checked_package::v2) mod tests {
             Some(super::super::EqualityWitnessKind::TextType)
         );
         assert_eq!(
-            missing.at.as_deref().expect("paid diagnostic").clone(),
+            missing.at.as_deref().expect("leased diagnostic").clone(),
             serde_json::from_value(
                 wire["checked_term_data"]["equality_decisions"][0]["left"]["source_type"].clone()
             )
@@ -2540,7 +2810,6 @@ pub(in crate::checked_package::v2) mod tests {
                     equality_applications: &[row],
                     equality_facts: &[],
                 },
-                100_000,
                 &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
             )
             .expect_err("selected-fact read preserves the native Text witness refusal");
@@ -2548,15 +2817,24 @@ pub(in crate::checked_package::v2) mod tests {
             selected_error.code,
             super::super::SelectedFactsErrorCode::Equality
         );
-        assert_eq!(Some(selected_error.at.as_ref()), missing.at.as_deref());
-        assert_eq!(selected_error.equality.as_deref(), Some(&missing));
+        assert_eq!(selected_error.at.as_deref(), missing.at.as_deref());
+        // The selected-fact read visits its own rows first, so only the
+        // caller-relative visit count differs from the direct read.
+        let mut nested = selected_error
+            .equality
+            .as_deref()
+            .expect("equality refusal")
+            .clone();
+        assert!(nested.consumed_work > missing.consumed_work);
+        nested.consumed_work = missing.consumed_work;
+        assert_eq!(nested, missing);
     }
 
     /// Trace: FR-353-AC-1, FR-353-AC-7, FR-357-AC-5, FR-357-AC-6, FR-357-AC-7.
     /// Provenance: IR-1209 FSL per-fact Text type rows.
     #[test]
     fn bounded_text_equality_reads_joined_type_rows() {
-        use filament_exact::{Location, NodeKey, Origin, PathSegment, Role, ValueType};
+        use filament_exact::{PathSegment, ValueType};
         use filament_semantic_value::declaration::EqualitySchedule;
 
         let wire = bounded_text_equality_wire();
@@ -2573,7 +2851,7 @@ pub(in crate::checked_package::v2) mod tests {
             role: CheckedOccurrenceRole::Expression,
             ordinal: 0,
         };
-        let original = NodeKey::new(
+        let original = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("text-equality".into())],
             0,
@@ -2584,13 +2862,16 @@ pub(in crate::checked_package::v2) mod tests {
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            Location::new(original.clone(), Origin::new(Role::from("expression"), 0)),
+            crate::exact_fixture::location(
+                original.clone(),
+                crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
+            ),
         );
         let type_id: CheckedNodeId = serde_json::from_value(
             wire["checked_term_data"]["equality_decisions"][0]["left"]["source_type"].clone(),
         )
         .expect("Text type id");
-        let type_key = NodeKey::new(
+        let type_key = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("bounded-text".into())],
             0,
@@ -2616,10 +2897,13 @@ pub(in crate::checked_package::v2) mod tests {
                     structural_key: type_key.clone(),
                     structural_node: type_id.clone(),
                     owner: package.node(&type_id).expect("type node").owner.clone(),
-                    value_type: Some(ValueType::Text(
-                        filament_exact::TextType::new(0, 8, filament_exact::TextProfile::Nfc)
-                            .expect("Text bounds"),
-                    )),
+                    value_type: Some(
+                        ValueType::Text(
+                            filament_exact::TextType::new(0, 8, filament_exact::TextProfile::Nfc)
+                                .expect("Text bounds"),
+                        )
+                        .into(),
+                    ),
                     fact,
                 });
             }
@@ -2642,42 +2926,42 @@ pub(in crate::checked_package::v2) mod tests {
             application: application.clone(),
             occurrence: occurrence.clone(),
         };
+        let selected_read_with =
+            |fact_rows: &[super::super::SelectedEqualityFactRow],
+             budget: &mut crate::NativeJoinBudget| {
+                package.project_selected_facts(
+                    super::super::SelectedFactIds {
+                        declarations: &[],
+                        fields: &[],
+                        equalities: std::slice::from_ref(&selected),
+                    },
+                    super::super::SelectedFactRows {
+                        declarations: &[],
+                        fields: &[],
+                        source_units: &[],
+                        equality_applications: std::slice::from_ref(&application_row),
+                        equality_facts: fact_rows,
+                    },
+                    budget,
+                )
+            };
         let selected_read = |fact_rows: &[super::super::SelectedEqualityFactRow]| {
-            package.project_selected_facts(
-                super::super::SelectedFactIds {
-                    declarations: &[],
-                    fields: &[],
-                    equalities: std::slice::from_ref(&selected),
-                },
-                super::super::SelectedFactRows {
-                    declarations: &[],
-                    fields: &[],
-                    source_units: &[],
-                    equality_applications: std::slice::from_ref(&application_row),
-                    equality_facts: fact_rows,
-                },
-                100_000,
+            selected_read_with(
+                fact_rows,
                 &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
             )
         };
-        let complete = selected_read(&facts).expect("selected Text facts join");
+        let mut measured = crate::NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let complete = selected_read_with(&facts, &mut measured).expect("selected Text facts join");
         assert_eq!(complete.equalities.len(), 1);
         assert_eq!(complete.equalities[0].decision, admitted);
-        let mut oversized_facts = facts.clone();
-        oversized_facts[0].structural_key = NodeKey::new(
-            "composite",
-            vec![PathSegment::Text("x".repeat(1_000_000))],
-            0,
-        )
-        .unwrap();
-        let denied =
-            selected_read(&oversized_facts).expect_err("fact material is charged before copying");
-        assert_eq!(
-            denied.code,
-            super::super::SelectedFactsErrorCode::ExhaustedWork
-        );
-        assert_eq!(denied.at.as_ref(), &type_id);
-        assert!(denied.attempted_work > 0);
+        let needed = measured.visits();
+        assert!(needed > 0);
+        let mut one_less = crate::NativeJoinBudget::new(needed - 1, u64::MAX);
+        let denied = selected_read_with(&facts, &mut one_less)
+            .expect_err("one visit below the joined read refuses");
+        assert!(is_visit_stop(&denied), "{denied:?}");
+        assert!(denied.at.is_some());
 
         facts.push(facts[0].clone());
         let duplicate_selected =
@@ -2690,7 +2974,7 @@ pub(in crate::checked_package::v2) mod tests {
             duplicate_selected.equality.as_ref().unwrap().code,
             super::super::AdmittedEqualityReadErrorCode::DuplicateEqualityWitness
         );
-        assert_eq!(duplicate_selected.at.as_ref(), &type_id);
+        assert_eq!(duplicate_selected.at.as_deref(), Some(&type_id));
         let duplicate = package
             .admitted_equality(
                 &application,
@@ -2706,7 +2990,7 @@ pub(in crate::checked_package::v2) mod tests {
             super::super::AdmittedEqualityReadErrorCode::DuplicateEqualityWitness
         );
         assert_eq!(
-            duplicate.at.as_deref().expect("paid diagnostic").clone(),
+            duplicate.at.as_deref().expect("leased diagnostic").clone(),
             type_id
         );
     }
@@ -2715,7 +2999,7 @@ pub(in crate::checked_package::v2) mod tests {
     /// Provenance: IR-1209 checker-held Plan type and exact declaration key.
     #[test]
     fn declaration_plan_equality_reads_typed_rows() {
-        use filament_exact::{Location, NodeKey, Origin, PathSegment, Role, ValueType};
+        use filament_exact::{PathSegment, ValueType};
         use filament_semantic_value::declaration::EqualitySchedule;
 
         let mut wire = boolean_equality_wire();
@@ -2746,20 +3030,27 @@ pub(in crate::checked_package::v2) mod tests {
             role: CheckedOccurrenceRole::Expression,
             ordinal: 0,
         };
-        let original = NodeKey::new(
+        let original = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("plan-equality".into())],
             0,
         )
         .expect("application key");
-        let declaration = NodeKey::new("composite", vec![PathSegment::Text("record".into())], 0)
-            .expect("declaration key");
+        let declaration = crate::exact_fixture::node_key(
+            "composite",
+            vec![PathSegment::Text("record".into())],
+            0,
+        )
+        .expect("declaration key");
         let application_row = super::super::SelectedEqualityApplicationRow::new(
             application.clone(),
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            Location::new(original.clone(), Origin::new(Role::from("expression"), 0)),
+            crate::exact_fixture::location(
+                original.clone(),
+                crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
+            ),
         );
         let mut facts = Vec::new();
         for position in 0..2 {
@@ -2785,7 +3076,7 @@ pub(in crate::checked_package::v2) mod tests {
                         .expect("declaration node")
                         .owner
                         .clone(),
-                    value_type: Some(ValueType::Composite(declaration.clone())),
+                    value_type: Some(ValueType::Composite(declaration.clone()).into()),
                     fact,
                 });
             }
@@ -2808,7 +3099,7 @@ pub(in crate::checked_package::v2) mod tests {
     /// Provenance: IR-1209 compound quantity UnitId per-fact rows.
     #[test]
     fn compound_quantity_equality_reads_unit_rows() {
-        use filament_exact::{Location, NodeKey, Origin, PathSegment, Role, UnitId, ValueType};
+        use filament_exact::{PathSegment, UnitId, ValueType};
         use filament_semantic_value::declaration::EqualitySchedule;
 
         let mut wire = boolean_equality_wire();
@@ -2941,13 +3232,13 @@ pub(in crate::checked_package::v2) mod tests {
             role: CheckedOccurrenceRole::Expression,
             ordinal: 0,
         };
-        let original = NodeKey::new(
+        let original = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("quantity-equality".into())],
             0,
         )
         .expect("application key");
-        let unit_key = NodeKey::new(
+        let unit_key = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("dimensionless-unit".into())],
             0,
@@ -2958,23 +3249,26 @@ pub(in crate::checked_package::v2) mod tests {
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            Location::new(original.clone(), Origin::new(Role::from("expression"), 0)),
+            crate::exact_fixture::location(
+                original.clone(),
+                crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
+            ),
         );
-        let source_key = NodeKey::new(
+        let source_key = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("a-source-root".into())],
             0,
         )
         .expect("source key");
-        let model_key = NodeKey::new(
+        let model_key = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("b-model-root".into())],
             0,
         )
         .expect("model key");
-        let unit_id = UnitId::compound(vec![
-            (source_key.clone(), "2".parse().expect("source exponent")),
-            (model_key.clone(), "-1".parse().expect("model exponent")),
+        let unit_id = crate::exact_fixture::compound(vec![
+            (source_key.clone(), crate::exact_fixture::integer("2")),
+            (model_key.clone(), crate::exact_fixture::integer("-1")),
         ]);
         let mut facts = Vec::new();
         for position in 0..2 {
@@ -3004,7 +3298,7 @@ pub(in crate::checked_package::v2) mod tests {
                     structural_key: unit_key.clone(),
                     structural_node: ids[&'a'].clone(),
                     owner: package.node(&ids[&'a']).expect("unit node").owner.clone(),
-                    value_type,
+                    value_type: value_type.map(Into::into),
                     fact,
                 });
             }
@@ -3014,7 +3308,7 @@ pub(in crate::checked_package::v2) mod tests {
             "test",
             "composite",
             vec!["fixture".into(), "source_root".into()],
-            UnitId::declared(source_key.clone()),
+            UnitId::Declared(source_key.clone()),
         );
         let admitted = package
             .admitted_equality(
@@ -3055,16 +3349,16 @@ pub(in crate::checked_package::v2) mod tests {
             missing_source
                 .at
                 .as_deref()
-                .expect("paid diagnostic")
+                .expect("leased diagnostic")
                 .clone(),
             serde_json::from_value(source_root.clone()).expect("source root id")
         );
         let mut reversed = facts.clone();
         for row in &mut reversed {
             if let super::super::EqualityFactWitness::Unit { unit_id, .. } = &mut row.fact {
-                *unit_id = UnitId::compound(vec![
-                    (model_key.clone(), "-1".parse().expect("model exponent")),
-                    (source_key.clone(), "2".parse().expect("source exponent")),
+                *unit_id = crate::exact_fixture::compound(vec![
+                    (model_key.clone(), crate::exact_fixture::integer("-1")),
+                    (source_key.clone(), crate::exact_fixture::integer("2")),
                 ]);
             }
         }
@@ -3083,7 +3377,11 @@ pub(in crate::checked_package::v2) mod tests {
             super::super::AdmittedEqualityReadErrorCode::MismatchedEqualityWitness
         );
         assert_eq!(
-            wrong_order.at.as_deref().expect("paid diagnostic").clone(),
+            wrong_order
+                .at
+                .as_deref()
+                .expect("leased diagnostic")
+                .clone(),
             serde_json::from_value(source_root).expect("source root id")
         );
     }
@@ -3092,7 +3390,7 @@ pub(in crate::checked_package::v2) mod tests {
     /// Provenance: IR-1209 declared unit and dimension identity rows.
     #[test]
     fn declared_quantity_equality_reads_dimension_rows() {
-        use filament_exact::{Location, NodeKey, Origin, PathSegment, Role, UnitId, ValueType};
+        use filament_exact::{PathSegment, UnitId, ValueType};
         use filament_semantic_value::declaration::EqualitySchedule;
 
         let mut wire = boolean_equality_wire();
@@ -3233,28 +3531,37 @@ pub(in crate::checked_package::v2) mod tests {
             role: CheckedOccurrenceRole::Expression,
             ordinal: 0,
         };
-        let original = NodeKey::new(
+        let original = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("declared-quantity-equality".into())],
             0,
         )
         .expect("app key");
         let unit_key =
-            NodeKey::new("composite", vec![PathSegment::Text("unit".into())], 0).expect("unit key");
-        let root_key = NodeKey::new("composite", vec![PathSegment::Text("root".into())], 0)
-            .expect("root unit key");
-        let dimension_key =
-            NodeKey::new("composite", vec![PathSegment::Text("dimension".into())], 0)
-                .expect("dimension key");
-        let base_key = NodeKey::new("composite", vec![PathSegment::Text("base".into())], 0)
-            .expect("base dimension key");
-        let unit_id = UnitId::declared(unit_key.clone());
+            crate::exact_fixture::node_key("composite", vec![PathSegment::Text("unit".into())], 0)
+                .expect("unit key");
+        let root_key =
+            crate::exact_fixture::node_key("composite", vec![PathSegment::Text("root".into())], 0)
+                .expect("root unit key");
+        let dimension_key = crate::exact_fixture::node_key(
+            "composite",
+            vec![PathSegment::Text("dimension".into())],
+            0,
+        )
+        .expect("dimension key");
+        let base_key =
+            crate::exact_fixture::node_key("composite", vec![PathSegment::Text("base".into())], 0)
+                .expect("base dimension key");
+        let unit_id = UnitId::Declared(unit_key.clone());
         let application_row = super::super::SelectedEqualityApplicationRow::new(
             application.clone(),
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            Location::new(original.clone(), Origin::new(Role::from("expression"), 0)),
+            crate::exact_fixture::location(
+                original.clone(),
+                crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
+            ),
         );
         let mut facts = Vec::new();
         for position in 0..2 {
@@ -3354,7 +3661,7 @@ pub(in crate::checked_package::v2) mod tests {
                     structural_key: key,
                     structural_node: node.clone(),
                     owner: package.node(&node).expect("fact node").owner.clone(),
-                    value_type,
+                    value_type: value_type.map(Into::into),
                     fact,
                 });
             }
@@ -3385,10 +3692,16 @@ pub(in crate::checked_package::v2) mod tests {
         };
         assert_eq!(path.len(), 1);
         assert_eq!(path[0].target, root_key);
-        assert_eq!(path[0].scale.numerator().to_string(), "2");
-        assert_eq!(path[0].scale.denominator().to_string(), "1");
-        assert_eq!(path[0].offset.numerator().to_string(), "1");
-        assert_eq!(path[0].offset.denominator().to_string(), "1");
+        assert_eq!(
+            path[0].scale.numerator(),
+            &filament_exact::Integer::from(2_u64)
+        );
+        assert_eq!(path[0].scale.denominator(), &filament_exact::Integer::one());
+        assert_eq!(path[0].offset.numerator(), &filament_exact::Integer::one());
+        assert_eq!(
+            path[0].offset.denominator(),
+            &filament_exact::Integer::one()
+        );
         let filament_semantic_value::quantity::QuantityUnit::Declared(resolved) = admitted
             .resolved_units()
             .get(unit_id.clone())
@@ -3397,10 +3710,22 @@ pub(in crate::checked_package::v2) mod tests {
             panic!("FSV declared unit")
         };
         let canonical = resolved.canonical();
-        assert_eq!(canonical.scale().numerator().to_string(), "2");
-        assert_eq!(canonical.scale().denominator().to_string(), "1");
-        assert_eq!(canonical.offset().numerator().to_string(), "1");
-        assert_eq!(canonical.offset().denominator().to_string(), "1");
+        assert_eq!(
+            canonical.scale().numerator(),
+            &filament_exact::Integer::from(2_u64)
+        );
+        assert_eq!(
+            canonical.scale().denominator(),
+            &filament_exact::Integer::one()
+        );
+        assert_eq!(
+            canonical.offset().numerator(),
+            &filament_exact::Integer::one()
+        );
+        assert_eq!(
+            canonical.offset().denominator(),
+            &filament_exact::Integer::one()
+        );
         let mut low = 0;
         let mut high = 1000;
         while low + 1 < high {
@@ -3471,7 +3796,7 @@ pub(in crate::checked_package::v2) mod tests {
             super::super::AdmittedEqualityReadErrorCode::MismatchedEqualityWitness
         );
         assert_eq!(
-            mismatch.at.as_deref().expect("paid diagnostic").clone(),
+            mismatch.at.as_deref().expect("leased diagnostic").clone(),
             unit_node
         );
         facts.retain(|row| {
@@ -3499,7 +3824,7 @@ pub(in crate::checked_package::v2) mod tests {
             Some(super::super::EqualityWitnessKind::DimensionDeclaration)
         );
         assert_eq!(
-            missing.at.as_deref().expect("paid diagnostic").clone(),
+            missing.at.as_deref().expect("leased diagnostic").clone(),
             dimension_node
         );
     }
@@ -3508,9 +3833,7 @@ pub(in crate::checked_package::v2) mod tests {
     /// Provenance: IR-1209 FSL enum per-member structural rows.
     #[test]
     fn enum_equality_reads_member_rows() {
-        use filament_exact::{
-            EnumShape, Location, NodeKey, Origin, PathSegment, Role, ValueType, VariantId,
-        };
+        use filament_exact::{PathSegment, ValueType};
         use filament_semantic_value::declaration::EqualitySchedule;
 
         let mut wire = boolean_equality_wire();
@@ -3577,15 +3900,19 @@ pub(in crate::checked_package::v2) mod tests {
             role: CheckedOccurrenceRole::Expression,
             ordinal: 0,
         };
-        let original = NodeKey::new(
+        let original = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("enum-equality".into())],
             0,
         )
         .expect("application key");
-        let enum_key = NodeKey::new("composite", vec![PathSegment::Text("Choice".into())], 0)
-            .expect("enum key");
-        let member_key = NodeKey::new(
+        let enum_key = crate::exact_fixture::node_key(
+            "composite",
+            vec![PathSegment::Text("Choice".into())],
+            0,
+        )
+        .expect("enum key");
+        let member_key = crate::exact_fixture::node_key(
             "composite",
             vec![
                 PathSegment::Text("Choice".into()),
@@ -3594,16 +3921,19 @@ pub(in crate::checked_package::v2) mod tests {
             0,
         )
         .expect("member key");
-        let shape = ValueType::Enum(EnumShape::new(
+        let shape = ValueType::Enum(crate::exact_fixture::enum_shape(
             false,
-            [VariantId::new(enum_key.clone(), "Ready").expect("variant")],
+            [crate::exact_fixture::variant(enum_key.clone(), "Ready").expect("variant")],
         ));
         let application_row = super::super::SelectedEqualityApplicationRow::new(
             application.clone(),
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            Location::new(original.clone(), Origin::new(Role::from("expression"), 0)),
+            crate::exact_fixture::location(
+                original.clone(),
+                crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
+            ),
         );
         let mut facts = Vec::new();
         for position in 0..2 {
@@ -3615,7 +3945,7 @@ pub(in crate::checked_package::v2) mod tests {
                 structural_key: enum_key.clone(),
                 structural_node: enum_id.clone(),
                 owner: package.node(&enum_id).expect("enum node").owner.clone(),
-                value_type: Some(shape.clone()),
+                value_type: Some(crate::exact_fixture::copy_value(&shape).into()),
                 fact: super::super::EqualityFactWitness::OperandType {
                     position,
                     role: super::super::EqualityOperandTypeRole::Source,
@@ -3630,7 +3960,7 @@ pub(in crate::checked_package::v2) mod tests {
             structural_key: member_key.clone(),
             structural_node: member_id.clone(),
             owner: package.node(&member_id).expect("member node").owner.clone(),
-            value_type: Some(shape.clone()),
+            value_type: Some(crate::exact_fixture::copy_value(&shape).into()),
             fact: super::super::EqualityFactWitness::EnumMember {
                 source_declaration: enum_key.clone(),
                 source_declaration_node: enum_id.clone(),
@@ -3657,40 +3987,28 @@ pub(in crate::checked_package::v2) mod tests {
         assert_eq!(admitted.schedule(), EqualitySchedule::Enum);
         assert_eq!(admitted.left().source(), &shape);
         assert_eq!(admitted.enum_members().len(), 1);
-        let required = ample.consumed();
-        assert!(required.storage > 0);
-        let mut exact = super::super::NativeJoinBudget::new(required.work, required.storage);
-        assert_eq!(
+        #[allow(clippy::result_large_err)]
+        let read_with_storage = |storage: u64| {
             package.admitted_equality(
                 &application,
                 &occurrence,
                 std::slice::from_ref(&application_row),
                 &facts,
                 &[],
-                &mut exact,
-            ),
-            Ok(admitted.clone())
-        );
-        assert_eq!(exact.consumed(), required);
-        let mut short = super::super::NativeJoinBudget::new(u64::MAX, required.storage - 1);
-        let refusal = package
-            .admitted_equality(
-                &application,
-                &occurrence,
-                std::slice::from_ref(&application_row),
-                &facts,
-                &[],
-                &mut short,
+                &mut super::super::NativeJoinBudget::new(u64::MAX, storage),
             )
-            .expect_err("enum row material stops one storage unit below exact");
+        };
+        let needed =
+            smallest_allowance(|storage| read_with_storage(storage).as_ref() == Ok(&admitted));
+        assert!(needed > 0, "the retained decision holds live storage");
+        assert_eq!(read_with_storage(needed).as_ref(), Ok(&admitted));
+        let refusal = read_with_storage(needed - 1)
+            .expect_err("enum row material stops one storage byte below the smallest allowance");
         assert_eq!(
             refusal.code,
-            super::super::AdmittedEqualityReadErrorCode::StorageLimit
+            super::super::AdmittedEqualityReadErrorCode::Stopped
         );
-        assert_eq!(
-            short.first_unpaid().expect("storage denial").kind,
-            super::super::NativeJoinChargeKind::Storage
-        );
+        assert!(is_workspace_stop(&refusal.stop));
         let super::super::EqualityFactWitness::EnumMember { case, .. } = &mut facts[2].fact else {
             panic!("enum member fact");
         };
@@ -3710,7 +4028,7 @@ pub(in crate::checked_package::v2) mod tests {
             super::super::AdmittedEqualityReadErrorCode::MismatchedEqualityWitness
         );
         assert_eq!(
-            mismatch.at.as_deref().expect("paid diagnostic").clone(),
+            mismatch.at.as_deref().expect("leased diagnostic").clone(),
             member_id
         );
     }
@@ -3754,7 +4072,7 @@ pub(in crate::checked_package::v2) mod tests {
     /// Trace: FR-353-AC-7.
     #[test]
     fn non_text_bounded_decimal_retains_plan_witness_refusal() {
-        use filament_exact::{Location, NodeKey, Origin, PathSegment, Role};
+        use filament_exact::PathSegment;
 
         let wire = converted_decimal_equality_wire();
         let package = match CheckedPackageV2::read(
@@ -3770,7 +4088,7 @@ pub(in crate::checked_package::v2) mod tests {
             role: CheckedOccurrenceRole::Expression,
             ordinal: 0,
         };
-        let original = NodeKey::new(
+        let original = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("decimal-equality".into())],
             0,
@@ -3781,7 +4099,10 @@ pub(in crate::checked_package::v2) mod tests {
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            Location::new(original, Origin::new(Role::from("expression"), 0)),
+            crate::exact_fixture::location(
+                original,
+                crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
+            ),
         );
         let missing = package
             .admitted_equality(
@@ -3802,7 +4123,7 @@ pub(in crate::checked_package::v2) mod tests {
             Some(super::super::EqualityWitnessKind::PlanType)
         );
         assert_eq!(
-            missing.at.as_deref().expect("paid diagnostic").clone(),
+            missing.at.as_deref().expect("leased diagnostic").clone(),
             serde_json::from_value(
                 wire["checked_term_data"]["equality_decisions"][0]["left"]["conversion_target"]
                     .clone()
@@ -3836,7 +4157,7 @@ pub(in crate::checked_package::v2) mod tests {
     /// Provenance: IR-1209 scoped application and primitive Plan path.
     #[test]
     fn admitted_equality_joins_application_and_bounds_read() {
-        use filament_exact::{Location, NodeKey, Origin, PathSegment, Role, ValueType};
+        use filament_exact::{PathSegment, ValueType};
         use filament_semantic_value::declaration::{
             CheckedEquality, EqualityOperator, EqualitySchedule,
         };
@@ -3855,7 +4176,7 @@ pub(in crate::checked_package::v2) mod tests {
             role: CheckedOccurrenceRole::Expression,
             ordinal: 0,
         };
-        let original = NodeKey::new(
+        let original = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("original-equality".into())],
             0,
@@ -3866,7 +4187,10 @@ pub(in crate::checked_package::v2) mod tests {
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).expect("source row"),
             original.clone(),
-            Location::new(original.clone(), Origin::new(Role::from("expression"), 0)),
+            crate::exact_fixture::location(
+                original.clone(),
+                crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
+            ),
         );
         let mut ample = super::super::NativeJoinBudget::new(u64::MAX, u64::MAX);
         let admitted = package
@@ -3889,26 +4213,39 @@ pub(in crate::checked_package::v2) mod tests {
             EqualitySchedule::Plan
         );
 
-        let measured = ample.consumed();
-        let minimum = measured.work;
+        let minimum = ample.visits();
         assert!(minimum > 0);
-        assert!(measured.storage > 0);
-        assert_eq!(ample.last_success_delta(), Some(measured));
-        let mut exact = super::super::NativeJoinBudget::new(measured.work, measured.storage);
-        assert_eq!(
+        #[allow(clippy::result_large_err)]
+        let read_with_storage = |storage: u64| {
             package.admitted_equality(
                 &application,
                 &occurrence,
                 std::slice::from_ref(&row),
                 &[],
                 &[],
-                &mut exact
-            ),
-            Ok(admitted.clone())
+                &mut super::super::NativeJoinBudget::new(u64::MAX, storage),
+            )
+        };
+        let needed =
+            smallest_allowance(|storage| read_with_storage(storage).as_ref() == Ok(&admitted));
+        assert!(needed > 0, "the retained decision holds live storage");
+        let mut exact = super::super::NativeJoinBudget::new(minimum, needed);
+        assert_eq!(
+            package
+                .admitted_equality(
+                    &application,
+                    &occurrence,
+                    std::slice::from_ref(&row),
+                    &[],
+                    &[],
+                    &mut exact
+                )
+                .as_ref(),
+            Ok(&admitted)
         );
-        assert_eq!(exact.consumed(), measured);
+        assert_eq!(exact.visits(), minimum);
         let mut shared = super::super::NativeJoinBudget::new(
-            measured.work.saturating_mul(2).saturating_sub(1),
+            minimum.saturating_mul(2).saturating_sub(1),
             u64::MAX,
         );
         let first = package.admitted_equality(
@@ -3919,8 +4256,8 @@ pub(in crate::checked_package::v2) mod tests {
             &[],
             &mut shared,
         );
-        assert_eq!(first, Ok(admitted.clone()));
-        assert_eq!(shared.last_success_delta(), Some(measured));
+        assert_eq!(first.as_ref(), Ok(&admitted));
+        assert_eq!(shared.visits(), minimum);
         let second = package.admitted_equality(
             &application,
             &occurrence,
@@ -3933,14 +4270,10 @@ pub(in crate::checked_package::v2) mod tests {
             second.unwrap_err().code,
             super::super::AdmittedEqualityReadErrorCode::WorkLimit
         );
-        assert_eq!(shared.last_success_delta(), None);
-        assert_eq!(
-            shared.first_unpaid().expect("second read stops").kind,
-            super::super::NativeJoinChargeKind::Work
-        );
-        assert!(shared.first_unpaid().expect("second read stops").amount > 0);
-        assert!(shared.consumed().work >= measured.work);
-        let mut storage_short = super::super::NativeJoinBudget::new(u64::MAX, measured.storage - 1);
+        assert!(shared.visit_denial().expect("second read stops").visits > 0);
+        assert!(shared.visits() >= minimum);
+        assert!(shared.visits() <= shared.visit_limit());
+        let mut storage_short = super::super::NativeJoinBudget::new(u64::MAX, needed - 1);
         let storage_error = package
             .admitted_equality(
                 &application,
@@ -3950,25 +4283,13 @@ pub(in crate::checked_package::v2) mod tests {
                 &[],
                 &mut storage_short,
             )
-            .expect_err("one less storage unit refuses");
+            .expect_err("one less storage byte refuses");
         assert_eq!(
             storage_error.code,
-            super::super::AdmittedEqualityReadErrorCode::StorageLimit
+            super::super::AdmittedEqualityReadErrorCode::Stopped
         );
-        assert_eq!(
-            storage_short
-                .first_unpaid()
-                .expect("first denied charge")
-                .kind,
-            super::super::NativeJoinChargeKind::Storage
-        );
-        assert!(
-            storage_short
-                .first_unpaid()
-                .expect("first denied charge")
-                .amount
-                > 0
-        );
+        assert!(is_workspace_stop(&storage_error.stop));
+        assert_eq!(storage_short.visit_denial(), None);
         let mut zero_storage = super::super::NativeJoinBudget::new(u64::MAX, 0);
         let zero_error = package
             .admitted_equality(
@@ -3982,8 +4303,9 @@ pub(in crate::checked_package::v2) mod tests {
             .expect_err("zero storage refuses without owned diagnostic");
         assert_eq!(
             zero_error.code,
-            super::super::AdmittedEqualityReadErrorCode::StorageLimit
+            super::super::AdmittedEqualityReadErrorCode::Stopped
         );
+        assert!(is_workspace_stop(&zero_error.stop));
         assert_eq!(zero_error.application, None);
         assert_eq!(zero_error.at, None);
         assert_eq!(zero_error.materialization, None);
@@ -3996,7 +4318,7 @@ pub(in crate::checked_package::v2) mod tests {
                 &[],
                 &mut super::super::NativeJoinBudget::new(minimum - 1, u64::MAX),
             )
-            .expect_err("one less work unit refuses");
+            .expect_err("one visit less refuses");
         assert_eq!(
             short.code,
             super::super::AdmittedEqualityReadErrorCode::WorkLimit
@@ -4032,10 +4354,10 @@ pub(in crate::checked_package::v2) mod tests {
             super::super::AdmittedEqualityReadErrorCode::DuplicateEqualityWitness
         );
         let mut changed_location = row.clone();
-        changed_location.location = Location::new(
-            NodeKey::new("composite", vec![PathSegment::Text("other".into())], 0)
+        changed_location.location = crate::exact_fixture::location(
+            crate::exact_fixture::node_key("composite", vec![PathSegment::Text("other".into())], 0)
                 .expect("other original key"),
-            Origin::new(Role::from("expression"), 0),
+            crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
         );
         let mismatch = package
             .admitted_equality(
@@ -4104,7 +4426,7 @@ pub(in crate::checked_package::v2) mod tests {
     /// Trace: FR-357-AC-5, FR-357-AC-6, FR-357-AC-7.
     #[test]
     fn selected_facts_keep_opaque_equality_and_native_refusal() {
-        use filament_exact::{Location, NodeKey, Origin, PathSegment, Role};
+        use filament_exact::PathSegment;
 
         let wire = boolean_equality_wire();
         let package = match CheckedPackageV2::read(
@@ -4120,7 +4442,7 @@ pub(in crate::checked_package::v2) mod tests {
             role: CheckedOccurrenceRole::Expression,
             ordinal: 0,
         };
-        let original = NodeKey::new(
+        let original = crate::exact_fixture::node_key(
             "composite",
             vec![PathSegment::Text("selected-equality".into())],
             0,
@@ -4131,7 +4453,10 @@ pub(in crate::checked_package::v2) mod tests {
             occurrence.clone(),
             serde_json::from_value(wire["source_map"][5].clone()).unwrap(),
             original.clone(),
-            Location::new(original.clone(), Origin::new(Role::from("expression"), 0)),
+            crate::exact_fixture::location(
+                original.clone(),
+                crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
+            ),
         );
         let id = super::super::SelectedFactEqualityId {
             application: application.clone(),
@@ -4150,48 +4475,41 @@ pub(in crate::checked_package::v2) mod tests {
             equality_facts: &[],
         };
         let application_rows = [row.clone()];
+        let mut complete_budget = crate::NativeJoinBudget::new(u64::MAX, u64::MAX);
         let complete = package
-            .project_selected_facts(
-                ids(),
-                rows(&application_rows),
-                100_000,
-                &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
-            )
+            .project_selected_facts(ids(), rows(&application_rows), &mut complete_budget)
             .unwrap();
+        let needed = complete_budget.visits();
+        assert!(needed > 0);
         assert!(complete.declarations.is_empty());
         assert!(complete.fields.is_empty());
         assert_eq!(complete.equalities.len(), 1);
         assert_eq!(complete.equalities[0].id, id);
         assert_eq!(complete.equalities[0].decision.application(), &original);
+        let mut exact_budget = crate::NativeJoinBudget::new(needed, u64::MAX);
         assert_eq!(
-            package.clone().project_selected_facts(
-                ids(),
-                rows(&application_rows),
-                complete.work,
-                &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX)
-            ),
-            Ok(complete.clone()),
+            package
+                .clone()
+                .project_selected_facts(ids(), rows(&application_rows), &mut exact_budget)
+                .as_ref(),
+            Ok(&complete),
         );
+        assert_eq!(exact_budget.visits(), needed);
+        let mut short_budget = crate::NativeJoinBudget::new(needed - 1, u64::MAX);
         let short = package
-            .project_selected_facts(
-                ids(),
-                rows(&application_rows),
-                complete.work - 1,
-                &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
-            )
-            .expect_err("one below complete allowance refuses");
+            .project_selected_facts(ids(), rows(&application_rows), &mut short_budget)
+            .expect_err("one below the visits needed refuses");
+        assert!(is_visit_stop(&short), "{short:?}");
+        assert!(short.at.is_some());
+        assert!(short_budget.visits() <= short_budget.visit_limit());
         assert_eq!(
-            short.code,
-            super::super::SelectedFactsErrorCode::ExhaustedWork
+            short_budget.visit_denial(),
+            Some(crate::NativeJoinVisitDenial { visits: 1 })
         );
-        assert_eq!(short.at.as_ref(), &application);
-        assert!(short.attempted_work > 0);
-        assert_eq!(short.occurrence, None);
         let missing = package
             .project_selected_facts(
                 ids(),
                 rows(&[]),
-                100_000,
                 &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
             )
             .unwrap_err();
@@ -4200,16 +4518,16 @@ pub(in crate::checked_package::v2) mod tests {
             super::super::SelectedFactsErrorCode::MissingRow
         );
         let mut wrong_location = row.clone();
-        wrong_location.location = Location::new(
-            NodeKey::new("other", vec![PathSegment::Text("wrong".into())], 0).unwrap(),
-            Origin::new(Role::from("expression"), 0),
+        wrong_location.location = crate::exact_fixture::location(
+            crate::exact_fixture::node_key("other", vec![PathSegment::Text("wrong".into())], 0)
+                .unwrap(),
+            crate::exact_fixture::origin(crate::exact_fixture::role("expression"), 0),
         );
         let mismatched_rows = [wrong_location];
         let mismatch = package
             .project_selected_facts(
                 ids(),
                 rows(&mismatched_rows),
-                100_000,
                 &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
             )
             .unwrap_err();
@@ -4224,22 +4542,17 @@ pub(in crate::checked_package::v2) mod tests {
         let mut unrelated = row.clone();
         unrelated.application = self::id('1');
         let more_rows = [unrelated, row.clone()];
+        let mut more_budget = crate::NativeJoinBudget::new(u64::MAX, u64::MAX);
         let more = package
-            .project_selected_facts(
-                ids(),
-                rows(&more_rows),
-                100_000,
-                &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
-            )
+            .project_selected_facts(ids(), rows(&more_rows), &mut more_budget)
             .unwrap();
         assert_eq!(more.equalities, complete.equalities);
-        assert!(more.work > complete.work);
+        assert!(more_budget.visits() > needed);
         let duplicate_rows = [row.clone(), row];
         let duplicate = package
             .project_selected_facts(
                 ids(),
                 rows(&duplicate_rows),
-                100_000,
                 &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
             )
             .unwrap_err();
@@ -4257,7 +4570,6 @@ pub(in crate::checked_package::v2) mod tests {
                     equalities: &[foreign.clone()],
                 },
                 rows(&application_rows),
-                100_000,
                 &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
             )
             .unwrap_err();
@@ -4265,7 +4577,7 @@ pub(in crate::checked_package::v2) mod tests {
             foreign_error.code,
             super::super::SelectedFactsErrorCode::ForeignNode
         );
-        assert_eq!(foreign_error.at.as_ref(), &foreign.application);
+        assert_eq!(foreign_error.at.as_deref(), Some(&foreign.application));
         let mut wrong_occurrence = id.clone();
         wrong_occurrence.occurrence.ordinal = 1;
         let wrong_occurrence_error = package
@@ -4276,7 +4588,6 @@ pub(in crate::checked_package::v2) mod tests {
                     equalities: &[wrong_occurrence],
                 },
                 rows(&application_rows),
-                100_000,
                 &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
             )
             .unwrap_err();
@@ -4538,31 +4849,17 @@ pub(in crate::checked_package::v2) mod tests {
         // child and family resolutions (3); root resolution+visit (2); the
         // record member, binding and reference edges (3); narrow resolution+
         // visit+wrapper (3); range and Integer resolution+visit (4); two range
-        // member+binding edges (4); narrow argument edge (1); literal
-        // resolution+visit (2); and each of the three decimal bytes (3).
+        // member+binding edges (4); narrow argument edge (1); and literal
+        // resolution+visit (2). Decimal text is examined in place and is not
+        // priced.
+        let needed = least_limit(&p);
+        assert_eq!(needed, 1 + 2 * (3 + 2 + 3 + 3 + 4 + 4 + 1 + 2));
+        assert_eq!(read_with(&p, needed), Ok(success));
         assert_eq!(
-            success.consumed_work,
-            1 + 2 * (3 + 2 + 3 + 3 + 4 + 4 + 1 + 2 + 3)
+            read_with(&p, needed - 1),
+            Err(Error::WorkLimit { limit: needed - 1 })
         );
-        let occurrence = CheckedOccurrence {
-            role: CheckedOccurrenceRole::Expression,
-            ordinal: 0,
-        };
-        assert_eq!(
-            p.composite_application_operands(&id('6'), &occurrence, success.consumed_work),
-            Ok(success.clone())
-        );
-        assert!(matches!(
-            p.composite_application_operands(&id('6'), &occurrence, success.consumed_work - 1),
-            Err(Error::WorkLimit { .. })
-        ));
-        assert_eq!(
-            p.composite_application_operands(&id('6'), &occurrence, 0),
-            Err(Error::WorkLimit {
-                limit: 0,
-                consumed: 1
-            })
-        );
+        assert_eq!(read_with(&p, 0), Err(Error::WorkLimit { limit: 0 }));
     }
 
     #[trace("TC-048")]
@@ -4683,25 +4980,20 @@ pub(in crate::checked_package::v2) mod tests {
 
     #[trace("TC-048", "FR-038-AC-235")]
     #[test]
-    fn narrow_full_decimal_bytes_and_graph_order_have_independent_exact_work() {
+    fn narrow_long_decimals_are_examined_in_place_and_graph_order_keeps_visits() {
         let lower = format!("-{}", "9".repeat(300));
         let upper = "8".repeat(400);
         let p = narrow_record(&lower, &upper, "0");
-        let expected = 1 + 2 * (22 + lower.len() as u64 + upper.len() as u64 + 1);
+        let expected = 1 + 2 * 22;
         let result = read(&p).expect("long endpoints checked without narrowing");
-        assert_eq!(result.consumed_work, expected);
-        let occurrence = CheckedOccurrence {
-            role: CheckedOccurrenceRole::Expression,
-            ordinal: 0,
-        };
+        assert_eq!(least_limit(&p), expected);
+        assert_eq!(read_with(&p, expected), Ok(result.clone()));
         assert_eq!(
-            p.composite_application_operands(&id('6'), &occurrence, expected),
-            Ok(result.clone())
+            read_with(&p, expected - 1),
+            Err(Error::WorkLimit {
+                limit: expected - 1
+            })
         );
-        assert!(matches!(
-            p.composite_application_operands(&id('6'), &occurrence, expected - 1),
-            Err(Error::WorkLimit { .. })
-        ));
         let mut permuted = p;
         std::sync::Arc::make_mut(&mut permuted.wire)
             .semantic_graph
@@ -4714,46 +5006,76 @@ pub(in crate::checked_package::v2) mod tests {
 
     #[trace("TC-048", "FR-038-AC-235")]
     #[test]
+    fn narrow_endpoint_text_beyond_the_value_limit_stops_instead_of_pricing_visits() {
+        use filament_exact::{Bounds, Cancel, LimitKind, Stop, ValueLimits};
+
+        let p = narrow_record(&format!("-{}", "9".repeat(300)), &"8".repeat(400), "0");
+        let limits = ValueLimits {
+            text_input_bytes: 100,
+            ..*crate::exact_fixture::bounds().limits()
+        };
+        let refusal = p
+            .composite_application_operands(
+                &id('6'),
+                &expression_occurrence(),
+                u64::MAX,
+                &Bounds::new(limits, Cancel::new()),
+                &crate::exact_fixture::storage(),
+            )
+            .expect_err("endpoint text over the caller's text limit");
+        assert!(
+            matches!(
+                refusal,
+                Error::Stopped {
+                    stop: Stop::ValueLimit {
+                        limit: LimitKind::TextInputBytes,
+                        bound: 100,
+                        ..
+                    }
+                }
+            ),
+            "{refusal:?}"
+        );
+    }
+
+    #[trace("TC-048", "FR-038-AC-235")]
+    #[test]
     fn narrow_work_exhaustion_precedes_wrapper_membership_and_later_operand_errors() {
-        let occurrence = CheckedOccurrence {
-            role: CheckedOccurrenceRole::Expression,
-            ordinal: 0,
+        // At the least sufficient limit the typed defect is reported; one
+        // visit fewer reports exhaustion instead, so a denied visit wins.
+        let assert_exhaustion_first = |package: &CheckedPackageV2, expected: Error| {
+            let reached = least_limit(package);
+            assert!(reached > 0);
+            assert_eq!(read_with(package, reached), Err(expected));
+            assert_eq!(
+                read_with(package, reached - 1),
+                Err(Error::WorkLimit { limit: reached - 1 })
+            );
         };
         let mut malformed = narrow_record("0", "9", "3");
         edit_body(&mut malformed, 7, |body| body["operator"] = json!("binary"));
         sync_term(&mut malformed, 7);
-        assert_eq!(
-            malformed.composite_application_operands(&id('6'), &occurrence, 11),
-            Err(Error::WorkLimit {
-                limit: 11,
-                consumed: 12
-            })
-        );
+        assert_exhaustion_first(&malformed, type_error(0, Some(id('7'))));
         let mut outside = narrow_record("0", "9", "4");
         // Make the inclusive maximum smaller without changing decimal lengths.
         edit_body(&mut outside, 6, |body| {
             body["members"][1]["value"]["value"] = json!("3")
         });
         sync_term(&mut outside, 6);
-        assert_eq!(
-            outside.composite_application_operands(&id('6'), &occurrence, 25),
-            Err(Error::WorkLimit {
-                limit: 25,
-                consumed: 26
-            })
-        );
+        assert_exhaustion_first(&outside, type_error(0, Some(id('7'))));
         let mut later = narrow_record("0", "9", "3");
         application_arguments(&mut later)[1] = CheckedTerm::Literal {
             type_id: id('2'),
             value_kind: LiteralKind::Integer,
             value: crate::checked_package::CheckedJson::scalar(&json!("1")),
         };
-        assert_eq!(
-            later.composite_application_operands(&id('6'), &occurrence, 26),
-            Err(Error::WorkLimit {
-                limit: 26,
-                consumed: 27
-            })
+        assert_exhaustion_first(
+            &later,
+            unsupported(
+                1,
+                Some(id('2')),
+                CheckedUnsupportedCompositeOperand::InlineInteger,
+            ),
         );
     }
 
@@ -4898,12 +5220,11 @@ pub(in crate::checked_package::v2) mod tests {
                 2,
             ),
         ] {
-            let mut meter = Meter {
-                limit: 100_000,
-                consumed: 0,
-            };
+            let bounds = crate::exact_fixture::bounds();
+            let storage = crate::exact_fixture::storage();
+            let mut walk = Walk::new(100_000, &bounds, &storage).expect("walk");
             let (shape, positions) =
-                project_type(&graph, &root, &ty, 0, &mut meter).expect("type-walk mapping");
+                project_type(&graph, &root, &ty, 0, &mut walk).expect("type-walk mapping");
             assert_eq!(shape.len(), expected_shape);
             assert_eq!(shape[0].type_node, ty);
             assert_eq!(shape[0].kind, kind);
@@ -4966,20 +5287,7 @@ pub(in crate::checked_package::v2) mod tests {
                 child: id('9')
             })
         );
-        assert_eq!(
-            p.composite_application_operands(
-                &id('6'),
-                &CheckedOccurrence {
-                    role: CheckedOccurrenceRole::Expression,
-                    ordinal: 0
-                },
-                0
-            ),
-            Err(Error::WorkLimit {
-                limit: 0,
-                consumed: 1
-            })
-        );
+        assert_eq!(read_with(&p, 0), Err(Error::WorkLimit { limit: 0 }));
     }
 
     #[trace("TC-048", "FR-038-AC-181", "FR-038-AC-178")]
@@ -5217,19 +5525,13 @@ pub(in crate::checked_package::v2) mod tests {
 
     #[trace("TC-048", "FR-038-AC-181")]
     #[test]
-    fn attempted_meter_overflow_is_a_refusal_even_at_the_maximum_limit() {
-        let mut meter = Meter {
-            limit: u64::MAX,
-            consumed: u64::MAX,
-        };
-        assert_eq!(
-            meter.charge(1),
-            Err(Error::WorkLimit {
-                limit: u64::MAX,
-                consumed: u64::MAX
-            })
-        );
-        assert_eq!(meter.consumed, u64::MAX);
+    fn attempted_visit_overflow_is_a_refusal_even_at_the_maximum_limit() {
+        let bounds = crate::exact_fixture::bounds();
+        let storage = crate::exact_fixture::storage();
+        let mut walk = Walk::new(u64::MAX, &bounds, &storage).expect("walk");
+        walk.visits = u64::MAX;
+        assert_eq!(walk.visit(), Err(Error::WorkLimit { limit: u64::MAX }));
+        assert_eq!(walk.visits, u64::MAX);
     }
 
     #[cfg(target_pointer_width = "64")]

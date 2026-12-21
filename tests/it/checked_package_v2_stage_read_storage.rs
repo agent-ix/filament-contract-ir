@@ -2,166 +2,125 @@
 // Copyright (C) 2026 Agent-IX
 
 //! The source-map, equivalence, extension, capability, diagnostic,
-//! operation-effect and checked-term-data stages charge every heap request to
-//! the caller's budget before it is made (TC-472).
+//! operation-effect and checked-term-data stages lease their heap from the
+//! caller's storage owner before it is requested (TC-472). Each scenario's
+//! read holds its lease until the last handle drops, stops with a workspace
+//! limit under any bound below what it needs, and the content a stage adds
+//! to the package adds to the lease.
 
-use crate::support::checked_package::{
-    canonical, evidence_for, node_id, nominal_fixture_members, nominal_package, v2_all_families,
+use crate::fspec_read_proof::{
+    assert_bounds_below_stop, assert_lease_properties, is_workspace_stop, Execution, LeaseReport,
+    ReadViewScope,
 };
-#[cfg(feature = "test-support")]
 use crate::support::checked_package::{
-    domain_package_document, index_fixture_node_ids, rebuild_source_map, refresh_identity,
-    select_model,
-};
-#[cfg(feature = "test-support")]
-use filament_contract_model::{
-    with_native_budget_observer, CheckedPackageEvidence, CheckedPackageV2ReadResult,
-    NativeBudgetEvent, NativeBudgetResource,
+    canonical, domain_package_document, evidence_for, index_fixture_node_ids, node_id,
+    nominal_fixture_members, nominal_package, rebuild_source_map, refresh_identity, select_model,
+    v2_all_families,
 };
 use filament_contract_model::{
-    CheckedPackagePendingOutcome, CheckedPackageReadLimits, CheckedPackageRefusalCode,
-    CheckedPackageV2, CheckedPackageV2BudgetedReadResult, NativeJoinBudget, NativeJoinLocusSource,
-    PackageReadResource, PackageReadStage,
+    CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits,
+    CheckedPackageRefusalCode, CheckedPackageV2, CheckedPackageV2BudgetedReadResult as Budgeted,
+    CheckedPackageV2ReadResult, NativeJoinBudget, NativeJoinLocusSource, PackageReadStage,
 };
+use filament_exact::{Needed, PhysicalStop, Stop};
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
-#[cfg(feature = "test-support")]
-use std::cell::RefCell;
 
-/// One heap request of the read, in the order it was made.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Request {
-    pub stage: PackageReadStage,
-    pub index: usize,
-    pub form: &'static str,
-    pub amount: u128,
-    /// Read storage admitted before this request.
-    pub before: u64,
+/// Where a storage denial happened: the stage, its index and its form.
+type Locus = Option<(PackageReadStage, usize, &'static str)>;
+
+/// A read stopped at a storage bound: where, and the live bytes it needed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Denial {
+    locus: Locus,
+    needed: u64,
 }
 
-type Reader<'a> = &'a dyn Fn(&mut NativeJoinBudget) -> CheckedPackageV2BudgetedReadResult;
-
-fn reader(wire: &Value) -> impl Fn(&mut NativeJoinBudget) -> CheckedPackageV2BudgetedReadResult {
-    let bytes = canonical(wire);
-    let evidence = evidence_for(wire);
-    move |budget| {
-        CheckedPackageV2::read_with_budget(
-            &bytes,
-            CheckedPackageReadLimits::bounded(),
-            &evidence,
-            budget,
-        )
-    }
+fn limits() -> CheckedPackageReadLimits {
+    CheckedPackageReadLimits::bounded()
 }
 
-fn read_at(read: Reader<'_>, limit: u64) -> (CheckedPackageV2BudgetedReadResult, NativeJoinBudget) {
-    let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-    let result = read(&mut budget);
-    (result, budget)
-}
-
-/// The request a read with `limit` bytes of read storage stops at, if any.
-fn denial_at(read: Reader<'_>, limit: u64) -> Option<Request> {
-    let (result, budget) = read_at(read, limit);
-    if matches!(result, CheckedPackageV2BudgetedReadResult::Admitted(_)) {
-        return None;
-    }
-    let locus = budget.first_unpaid_locus().expect("a denial has a locus");
-    let NativeJoinLocusSource::PackageRead(stage, index) = locus.source else {
-        panic!("a read denial is at a package read locus: {locus:?}");
-    };
-    Some(Request {
-        stage,
-        index,
-        form: locus.form,
-        amount: budget
-            .first_unpaid_read_storage()
-            .expect("read storage denial"),
-        before: limit,
-    })
-}
-
-/// Every request the read makes while it is in `stage`, found by raising the
-/// limit to exactly admit each request in turn. Labels need not increase:
-/// retained tables built after the validators can charge the graph stage.
-fn stage_requests(read: Reader<'_>, stage: PackageReadStage) -> Vec<Request> {
-    let total = {
-        let (result, budget) = read_at(read, u64::MAX);
-        assert!(
-            matches!(result, CheckedPackageV2BudgetedReadResult::Admitted(_)),
-            "{result:?}"
-        );
-        budget.read_storage_consumed()
-    };
-    let mut limit = 0;
-    let mut found = Vec::new();
-    while let Some(mut request) = denial_at(read, limit) {
-        request.before = limit;
-        let next = limit
-            .checked_add(u64::try_from(request.amount).expect("amount fits"))
-            .expect("request boundary fits");
-        assert!(
-            next > limit && next <= total,
-            "request boundary advances within the measured read"
-        );
-        limit = next;
-        // The retained tables are charged after every stage, at the graph
-        // stage's locus, so the requests of other stages are stepped over.
-        if request.stage == stage {
-            found.push(request);
+/// A read of `bytes` over a storage owner bounded at `bound`, with its denial
+/// when it stops. A storage stop is never a refusal or an incomplete, and
+/// leaves nothing live once its result drops.
+fn read_at_bound(bytes: &[u8], evidence: &CheckedPackageEvidence, bound: u64) -> Option<Denial> {
+    let execution = Execution::with_storage_bound(limits(), bound);
+    let (result, budget) = execution.read(bytes, limits(), evidence, limits().work);
+    let denial = match &result {
+        Budgeted::Admitted(_) => None,
+        Budgeted::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit {
+            bound: stopped,
+            requested: Needed::Exact(needed),
+            ..
+        })) => {
+            assert_eq!(*stopped, bound);
+            assert!(*needed > bound);
+            Some(Denial {
+                locus: budget.denial_locus().map(|locus| {
+                    let NativeJoinLocusSource::PackageRead(stage, index) = locus.source else {
+                        panic!("a read denial is at a package read locus: {locus:?}");
+                    };
+                    (stage, index, locus.form)
+                }),
+                needed: *needed,
+            })
         }
+        other => panic!("a storage bound of {bound} stops the read, got {other:?}"),
+    };
+    drop((result, budget));
+    assert_eq!(
+        execution.storage.live(),
+        0,
+        "nothing stays live at bound {bound}"
+    );
+    denial
+}
+
+/// Every storage denial of the read, in the order a growing bound meets them:
+/// the bound is raised to exactly admit each denied request. Only a request
+/// that raises the read's live bytes above all before it can be denied, and
+/// every bound between a denial's start and its need is denied at that
+/// request, never as a refusal of the input.
+fn denials(bytes: &[u8], evidence: &CheckedPackageEvidence) -> Vec<Denial> {
+    let mut bound = 0;
+    let mut found = Vec::new();
+    while let Some(denial) = read_at_bound(bytes, evidence, bound) {
+        assert_eq!(
+            read_at_bound(bytes, evidence, denial.needed - 1),
+            Some(denial),
+            "the whole range up to the need is denied at one request"
+        );
+        bound = denial.needed;
+        found.push(denial);
     }
-    assert_eq!(limit, total, "every charged request boundary is visited");
     found
 }
 
-/// Each request of `requests` is charged before it is made: the allowance
-/// exactly covering it gets past it, and one byte short is denied at it with
-/// its locus and amount.
-fn assert_exact_and_one_short(read: Reader<'_>, requests: &[Request]) {
-    assert!(!requests.is_empty(), "the stage makes requests");
-    for (position, request) in requests.iter().enumerate() {
-        let exact = request.before + u64::try_from(request.amount).unwrap();
-        let short = denial_at(read, exact - 1).expect("one byte short is denied");
-        assert_eq!(
-            (short.stage, short.index, short.form, short.amount),
-            (request.stage, request.index, request.form, request.amount),
-            "request {position}"
-        );
-        if let Some(next) = denial_at(read, exact) {
-            assert!(
-                next.stage != request.stage
-                    || requests.get(position + 1).is_some_and(|following| {
-                        (
-                            following.stage,
-                            following.index,
-                            following.form,
-                            following.amount,
-                        ) == (next.stage, next.index, next.form, next.amount)
-                    }),
-                "request {position} got past at its allowance"
-            );
-        }
-    }
-}
-
-fn check_stage(wire: &Value, stage: PackageReadStage, form: &str) {
-    let read = reader(wire);
-    let requests = stage_requests(&read, stage);
-    assert!(
-        requests.iter().all(|request| request.form == form),
-        "{requests:?}"
+/// The lease properties of `wire`'s plain read, and its storage denials.
+fn assert_scenario(label: &str, wire: &Value) -> (LeaseReport, Vec<Denial>) {
+    let (bytes, evidence) = (canonical(wire), evidence_for(wire));
+    let plain = CheckedPackageV2::read(&bytes, limits(), &evidence);
+    let report = assert_lease_properties(
+        label,
+        &bytes,
+        limits(),
+        &evidence,
+        &plain,
+        ReadViewScope::Core,
     );
-    assert_exact_and_one_short(&read, &requests);
+    let found = denials(&bytes, &evidence);
+    assert!(
+        !found.is_empty(),
+        "{label}: some storage bound stops the read"
+    );
+    (report, found)
 }
 
-#[cfg(feature = "test-support")]
 struct ReadInput {
     bytes: Vec<u8>,
     evidence: CheckedPackageEvidence,
 }
 
-#[cfg(feature = "test-support")]
 fn named_package(name: &str) -> Value {
     let mut package = v2_all_families();
     package["name"] = json!(name);
@@ -169,7 +128,6 @@ fn named_package(name: &str) -> Value {
     package
 }
 
-#[cfg(feature = "test-support")]
 fn direct_dependencies_input() -> ReadInput {
     let mut package = named_package("allocation-root");
     let mut evidence = evidence_for(&package);
@@ -197,7 +155,6 @@ fn direct_dependencies_input() -> ReadInput {
     }
 }
 
-#[cfg(feature = "test-support")]
 fn two_selected_models_input() -> ReadInput {
     let mut package = v2_all_families();
     package["name"] = json!("allocation-model-root");
@@ -253,422 +210,172 @@ fn two_selected_models_input() -> ReadInput {
     }
 }
 
-#[cfg(feature = "test-support")]
-thread_local! {
-    static OBSERVED_READ_STORAGE: RefCell<Vec<NativeBudgetEvent>> = const { RefCell::new(Vec::new()) };
-}
-
-#[cfg(feature = "test-support")]
-fn capture_read_storage(event: NativeBudgetEvent) {
-    if event.admitted {
-        OBSERVED_READ_STORAGE.with(|events| events.borrow_mut().push(event));
+/// The smallest bound of `0..=high` for which `admits` holds.
+fn smallest(high: u64, admits: impl Fn(u64) -> bool) -> u64 {
+    let (mut low, mut high) = (0_u64, high);
+    assert!(admits(high), "the upper bound admits");
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if admits(middle) {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
     }
+    high
 }
 
-#[cfg(feature = "test-support")]
-fn read_storage_requests(
-    bytes: &[u8],
-    evidence: &filament_contract_model::CheckedPackageEvidence,
-) -> Vec<Request> {
-    requests_of(
-        observed_events(bytes, evidence),
-        NativeBudgetResource::ReadStorage,
-    )
-}
-
-/// Every admitted charge of the read, of every resource, in the order made.
-#[cfg(feature = "test-support")]
-fn observed_events(
-    bytes: &[u8],
-    evidence: &filament_contract_model::CheckedPackageEvidence,
-) -> Vec<NativeBudgetEvent> {
-    let mut budget = NativeJoinBudget::unlimited();
-    let (result, events) = observed_read(bytes, evidence, &mut budget);
-    assert!(matches!(
-        result,
-        CheckedPackageV2BudgetedReadResult::Admitted(_)
-    ));
-    events
-}
-
-#[cfg(feature = "test-support")]
-fn observed_read(
-    bytes: &[u8],
-    evidence: &filament_contract_model::CheckedPackageEvidence,
-    budget: &mut NativeJoinBudget,
-) -> (CheckedPackageV2BudgetedReadResult, Vec<NativeBudgetEvent>) {
-    OBSERVED_READ_STORAGE.with(|events| events.borrow_mut().clear());
-    let result = with_native_budget_observer(capture_read_storage, || {
-        CheckedPackageV2::read_with_budget(
-            bytes,
-            CheckedPackageReadLimits::bounded(),
-            evidence,
-            budget,
-        )
-    });
-    (
-        result,
-        OBSERVED_READ_STORAGE.with(|events| std::mem::take(&mut *events.borrow_mut())),
-    )
-}
-
-#[cfg(feature = "test-support")]
-fn requests_of(events: Vec<NativeBudgetEvent>, resource: NativeBudgetResource) -> Vec<Request> {
-    events
-        .into_iter()
-        .filter(|event| event.resource == resource)
-        .map(|event| {
-            let locus = event.locus.expect("read-storage request has a locus");
-            let NativeJoinLocusSource::PackageRead(stage, index) = locus.source else {
-                panic!("strict-reader storage requests use package-read loci");
-            };
-            Request {
-                stage,
-                index,
-                form: locus.form,
-                amount: event.amount,
-                before: event.consumed_before,
-            }
-        })
-        .collect()
-}
-
-#[cfg(feature = "test-support")]
-fn assert_one_byte_short_at_input(
-    bytes: &[u8],
-    evidence: &filament_contract_model::CheckedPackageEvidence,
-    request: &Request,
-) {
-    let amount = u64::try_from(request.amount).expect("read-storage request fits u64");
-    let limit = request.before + amount - 1;
-    let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-    let result = CheckedPackageV2::read_with_budget(
-        bytes,
-        CheckedPackageReadLimits::bounded(),
-        evidence,
-        &mut budget,
-    );
-    assert!(!matches!(
-        result,
-        CheckedPackageV2BudgetedReadResult::Admitted(_)
-    ));
-    assert_eq!(
-        budget
-            .first_unpaid_locus()
-            .map(|locus| (locus.source, locus.form)),
-        Some((
-            NativeJoinLocusSource::PackageRead(request.stage, request.index),
-            request.form
-        ))
-    );
-    assert_eq!(budget.first_unpaid_read_storage(), Some(request.amount));
-}
-
-/// A read whose allowance ends exactly where `request` ends admits the
-/// request: it consumed the whole allowance and was refused at a later one
-/// (or admitted, when `request` is the read's last).
-#[cfg(feature = "test-support")]
-fn assert_exact_allowance_admits(
-    bytes: &[u8],
-    evidence: &filament_contract_model::CheckedPackageEvidence,
-    request: &Request,
-) {
-    let amount = u64::try_from(request.amount).expect("read-storage request fits u64");
-    let limit = request.before + amount;
-    let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-    let result = CheckedPackageV2::read_with_budget(
-        bytes,
-        CheckedPackageReadLimits::bounded(),
-        evidence,
-        &mut budget,
-    );
-    assert_eq!(budget.read_storage_consumed(), limit, "{request:?}");
-    if !matches!(result, CheckedPackageV2BudgetedReadResult::Admitted(_)) {
-        let unpaid = budget.first_unpaid_read_storage().expect("a later denial");
-        assert!(unpaid > 0, "{request:?}");
-    }
-}
-
-/// The second selected model's requests, split at the scan of its document:
-/// the reader's reservations, the retained document `Arc`, and the declaration
-/// tables decoded from the document.
-#[cfg(feature = "test-support")]
-struct SecondModel {
-    reader: Vec<Request>,
-    retained_document: Request,
-    tables: Vec<Request>,
-}
-
-#[cfg(feature = "test-support")]
-fn second_model(requests: &[Request]) -> SecondModel {
-    let second: Vec<&Request> = requests
-        .iter()
-        .filter(|request| request.stage == PackageReadStage::ModelDocument && request.index == 1)
-        .collect();
-    let first_scan = second
-        .iter()
-        .position(|request| request.form == "declarations")
-        .expect("the second document is scanned");
-    let retained = first_scan
-        + second[first_scan..]
-            .iter()
-            .position(|request| request.form == "model_document")
-            .expect("the second document is retained");
-    SecondModel {
-        reader: second[..first_scan]
-            .iter()
-            .map(|request| (*request).clone())
-            .collect(),
-        retained_document: second[retained].clone(),
-        tables: second[retained + 1..]
-            .iter()
-            .map(|request| (*request).clone())
-            .collect(),
-    }
-}
-
-#[cfg(feature = "test-support")]
 #[trace("TC-472", "FR-038-AC-503")]
 #[test]
-fn second_selected_model_denials_precede_admission_at_its_document_reservations() {
+fn second_selected_model_document_is_leased_and_denied_at_its_reservations() {
     let input = two_selected_models_input();
-    let requests = read_storage_requests(&input.bytes, &input.evidence);
-    let second = second_model(&requests);
+    let plain = CheckedPackageV2::read(&input.bytes, limits(), &input.evidence);
     assert!(
-        second.reader.len() > 2,
-        "the 512 KiB document is read through several reservations"
+        matches!(
+            plain,
+            filament_contract_model::CheckedPackageV2ReadResult::Admitted(_)
+        ),
+        "the two-model package admits: {plain:?}"
     );
-    assert!(second
-        .reader
-        .iter()
-        .all(|request| request.form == "model_document"));
-    // The last reservation the reader makes, not the retained document.
-    let last_reader = second.reader.last().expect("reader reservations");
-    // The type reference's owned text is a table charge of the document.
-    let reference = u128::try_from("ix://allocation/model-b/Large".len()).unwrap();
-    let amounts: Vec<u128> = second.tables.iter().map(|request| request.amount).collect();
+    let report = assert_lease_properties(
+        "two selected models",
+        &input.bytes,
+        limits(),
+        &input.evidence,
+        &plain,
+        ReadViewScope::Core,
+    );
     assert!(
-        amounts
-            .iter()
-            .filter(|amount| **amount == reference)
-            .count()
-            >= 2,
-        "{amounts:?}"
+        report.live >= 1 << 20,
+        "the package retains both 512 KiB model documents: {}",
+        report.live
     );
-    assert!(second
-        .tables
-        .iter()
-        .all(|table| table.form == "declarations"));
-    // The declaration index of the two models holds two entries, and each of
-    // its two original-identity row tables is one three-word row per entry.
-    let rows = u128::try_from(2 * 3 * std::mem::size_of::<usize>()).unwrap();
-    let index_tables: Vec<Request> = requests
-        .iter()
-        .filter(|request| {
-            request.stage == PackageReadStage::Graph
-                && request.index == 0
-                && request.form == "declarations"
-        })
-        .cloned()
-        .collect();
-    assert_eq!(
-        index_tables
+    let found = denials(&input.bytes, &input.evidence);
+    assert!(
+        found
             .iter()
-            .filter(|request| request.amount == rows)
-            .count(),
-        2,
-        "{index_tables:?}"
+            .any(|denial| denial.locus
+                == Some((PackageReadStage::ModelDocument, 1, "model_document"))),
+        "the second document's reservations are denied at its own locus: {found:?}"
     );
-    let denied = std::iter::once(&second.reader[0])
-        .chain(std::iter::once(last_reader))
-        .chain(std::iter::once(&second.retained_document))
-        .chain(second.tables.iter())
-        .chain(index_tables.iter());
-    for request in denied {
-        assert_one_byte_short_at_input(&input.bytes, &input.evidence, request);
-        assert_exact_allowance_admits(&input.bytes, &input.evidence, request);
+    assert!(
+        found.iter().any(|denial| denial.needed >= 2 * (512 << 10)),
+        "a bound below two documents denies a request: {found:?}"
+    );
+}
+
+/// The visit limit that stops the read at the second selected model's
+/// document, found by raising the limit to exactly admit each denied visit.
+fn visit_limit_at_second_document(input: &ReadInput) -> (u64, u128) {
+    let mut limit = 0;
+    loop {
+        let execution = Execution::for_reader(limits());
+        let (result, budget) = execution.read(&input.bytes, limits(), &input.evidence, limit);
+        assert!(
+            matches!(
+                &result,
+                Budgeted::Incomplete(incomplete) if incomplete.limit_kind == CheckedPackageLimit::Work
+            ),
+            "a visit limit of {limit} stops the read before it admits: {result:?}"
+        );
+        let denial = budget.visit_denial().expect("a visit denial");
+        let at_second = budget.denial_locus().is_some_and(|locus| {
+            locus.source == NativeJoinLocusSource::PackageRead(PackageReadStage::ModelDocument, 1)
+                && locus.form == "model_document"
+        });
+        if at_second {
+            return (limit, denial.visits);
+        }
+        limit = budget.visits() + u64::try_from(denial.visits).expect("bounded visits");
     }
 }
 
-#[cfg(feature = "test-support")]
 #[trace("TC-472", "FR-038-AC-503")]
 #[test]
-fn second_selected_model_work_is_charged_before_its_document_is_read() {
+fn second_selected_model_visits_are_admitted_before_its_document_is_leased() {
     let input = two_selected_models_input();
-    let events = observed_events(&input.bytes, &input.evidence);
-    let work = events
-        .iter()
-        .find(|event| {
-            event.resource == NativeBudgetResource::Work
-                && event.locus.is_some_and(|locus| {
-                    locus.source
-                        == NativeJoinLocusSource::PackageRead(PackageReadStage::ModelDocument, 1)
-                        && locus.form == "model_document"
-                })
-        })
-        .expect("the second document's work is charged");
-    // One unit for each started 1024 bytes of the 512 KiB document.
-    assert_eq!(work.amount, 512);
-    let allowance = u64::try_from(work.amount).unwrap() - 1;
-    let mut budget = NativeJoinBudget::new(work.consumed_before + allowance, 0)
-        .with_read_storage_limit(u64::MAX);
-    let (result, denied) = observed_read(&input.bytes, &input.evidence, &mut budget);
-    assert!(!matches!(
-        result,
-        CheckedPackageV2BudgetedReadResult::Admitted(_)
-    ));
-    let second_document = |event: &&NativeBudgetEvent| {
-        event.resource == NativeBudgetResource::ReadStorage
-            && event.locus.is_some_and(|locus| {
-                locus.source
-                    == NativeJoinLocusSource::PackageRead(PackageReadStage::ModelDocument, 1)
-                    && locus.form == "model_document"
-            })
+    let (limit, visits) = visit_limit_at_second_document(&input);
+    // The document is one visit whatever its length; its bytes are storage.
+    assert_eq!(visits, 1);
+    let reaches = |bound: u64| {
+        let execution = Execution::with_storage_bound(limits(), bound);
+        let (result, _) = execution.read(&input.bytes, limits(), &input.evidence, limit);
+        matches!(result, Budgeted::Incomplete(_))
     };
+    let admits = |bound: u64| {
+        let execution = Execution::with_storage_bound(limits(), bound);
+        let (result, _) = execution.read(&input.bytes, limits(), &input.evidence, limits().work);
+        matches!(result, Budgeted::Admitted(_))
+    };
+    let ceiling = Execution::for_reader(limits()).storage.bound();
+    let at_denial = smallest(ceiling, reaches);
+    let whole_read = smallest(ceiling, admits);
     assert!(
-        events.iter().filter(second_document).count() > 0
-            && denied.iter().filter(second_document).count() == 0,
-        "no byte of the second document is requested before its work is paid"
+        whole_read - at_denial >= 512 << 10,
+        "the read leases no byte of the second document before its visits are admitted: \
+         {at_denial} bytes reach the denial, {whole_read} admit the whole read"
     );
 }
 
-#[cfg(feature = "test-support")]
-/// Trace: FR-378-AC-4, FR-038-AC-507
 #[trace("TC-472", "FR-038-AC-507", "FR-378-AC-4")]
 #[test]
-fn retained_dependency_and_package_allocations_are_denied_before_admission() {
+fn retained_dependency_and_package_allocations_hold_one_lease_until_dropped() {
     let input = direct_dependencies_input();
-    let requests = read_storage_requests(&input.bytes, &input.evidence);
-    let retained: Vec<&Request> = requests
-        .iter()
-        .filter(|request| request.stage == PackageReadStage::Retained)
-        .collect();
-    for form in [
-        "direct_dependencies",
-        "closure_index",
-        "semantic_graph",
-        "node_index",
-        "package",
-        "admission_binding",
-        "result",
-    ] {
-        assert!(
-            retained.iter().any(|request| request.form == form),
-            "{form}"
-        );
-    }
-    assert!(
-        retained
-            .iter()
-            .filter(|request| request.form == "package")
-            .count()
-            >= 7,
-        "each retained shared package Arc has its own charged allocation"
+    let plain = CheckedPackageV2::read(&input.bytes, limits(), &input.evidence);
+    let with_dependencies = assert_lease_properties(
+        "64 direct dependencies",
+        &input.bytes,
+        limits(),
+        &input.evidence,
+        &plain,
+        ReadViewScope::Core,
+    );
+    assert!(matches!(plain, CheckedPackageV2ReadResult::Admitted(_)));
+    let root = named_package("allocation-root");
+    let bare = CheckedPackageV2::read(&canonical(&root), limits(), &evidence_for(&root));
+    let without = assert_lease_properties(
+        "no direct dependencies",
+        &canonical(&root),
+        limits(),
+        &evidence_for(&root),
+        &bare,
+        ReadViewScope::Core,
     );
     assert!(
-        retained.iter().all(|request| request.index == 0),
-        "every retained request is at PackageRead(Retained, 0)"
+        with_dependencies.live > without.live,
+        "the retained dependency tables and closure are leased with the package: {} over {}",
+        with_dependencies.live,
+        without.live
     );
-    // The result Box is the read's final request, and it is retained.
-    let last = requests.last().expect("the read makes requests");
-    assert_eq!(
-        (last.stage, last.index, last.form),
-        (PackageReadStage::Retained, 0, "result")
-    );
-    for request in retained.iter().filter(|request| {
-        matches!(
-            request.form,
-            "direct_dependencies"
-                | "closure_index"
-                | "semantic_graph"
-                | "node_index"
-                | "package"
-                | "admission_binding"
-                | "result"
-        )
-    }) {
-        assert_one_byte_short_at_input(&input.bytes, &input.evidence, request);
-        assert_exact_allowance_admits(&input.bytes, &input.evidence, request);
-    }
-    // The read's full requirement admits; one byte below it is refused at
-    // the final request.
-    let required = last.before + u64::try_from(last.amount).unwrap();
-    let (full, budget) = read_at(&reader_of(&input), required);
-    assert!(matches!(
-        full,
-        CheckedPackageV2BudgetedReadResult::Admitted(_)
-    ));
-    assert_eq!(budget.read_storage_consumed(), required);
-    let (short, budget) = read_at(&reader_of(&input), required - 1);
-    assert!(!matches!(
-        short,
-        CheckedPackageV2BudgetedReadResult::Admitted(_)
-    ));
-    let locus = budget.first_unpaid_locus().expect("a denial has a locus");
-    assert_eq!(
-        (locus.source, locus.form),
-        (
-            NativeJoinLocusSource::PackageRead(PackageReadStage::Retained, 0),
-            "result"
-        )
-    );
-}
-
-#[cfg(feature = "test-support")]
-fn reader_of(
-    input: &ReadInput,
-) -> impl Fn(&mut NativeJoinBudget) -> CheckedPackageV2BudgetedReadResult + '_ {
-    move |budget| {
-        CheckedPackageV2::read_with_budget(
-            &input.bytes,
-            CheckedPackageReadLimits::bounded(),
-            &input.evidence,
-            budget,
-        )
-    }
 }
 
 #[trace("TC-472", "FR-038-AC-505")]
 #[test]
-fn source_map_tables_are_charged_one_byte_short_and_admitted_at_the_exact_allowance() {
+fn source_map_tables_are_leased_and_denied_without_refusal() {
+    assert_scenario("source map", &v2_all_families());
+}
+
+/// IR-1590: a storage bound that runs out anywhere in the canonical
+/// re-encode, at the first byte or the last byte of any of its requests, ends
+/// the read as a typed workspace stop, never as a `noncanonical_wire` refusal
+/// of bytes that are canonical.
+#[trace("TC-472", "FR-038-AC-505", "FR-038-AC-615")]
+#[test]
+fn canonical_re_encode_denials_are_storage_stops_never_noncanonical_wire() {
     let wire = v2_all_families();
-    check_stage(&wire, PackageReadStage::SourceMap, "source_map");
-    let requests = stage_requests(&reader(&wire), PackageReadStage::SourceMap);
+    let (bytes, evidence) = (canonical(&wire), evidence_for(&wire));
+    let found = denials(&bytes, &evidence);
     assert!(
-        requests.iter().any(|request| request.index > 0),
-        "the per-entry region table is charged at its entry"
+        found.len() >= 3,
+        "the read's live storage rises through several requests: {found:?}"
     );
-}
-
-/// IR-1590: a budget that runs out anywhere in the canonical re-encode, at
-/// the first byte or the last byte of any of its requests, ends the read as
-/// the typed read-storage stop at the canonical stage, never as a
-/// `noncanonical_wire` refusal of bytes that are canonical.
-#[trace("TC-472", "FR-038-AC-505")]
-#[test]
-fn canonical_re_encode_denials_are_budget_stops_never_noncanonical_wire() {
-    let read = reader(&v2_all_families());
-    let requests = stage_requests(&read, PackageReadStage::Canonical);
-    assert!(requests.len() >= 3, "the re-encode grows several times");
-    for request in &requests {
-        let exact = request.before + u64::try_from(request.amount).unwrap();
-        for limit in [request.before, request.before + 1, exact - 1] {
-            let (result, budget) = read_at(&read, limit);
-            let denied = match &result {
-                CheckedPackageV2BudgetedReadResult::BudgetIncomplete(stop) => stop.denied,
-                CheckedPackageV2BudgetedReadResult::Exhausted(stop) => stop.denied,
-                other => panic!("limit {limit}: typed stop, got {other:?}"),
-            };
-            assert_eq!(denied.resource, PackageReadResource::ReadStorage);
-            assert_eq!(denied.amount, request.amount, "limit {limit}");
-            let locus = budget.first_unpaid_locus().expect("a denial has a locus");
-            assert_eq!(
-                (locus.source, locus.form),
-                (
-                    NativeJoinLocusSource::PackageRead(PackageReadStage::Canonical, 0),
-                    "canonical_bytes"
-                ),
-                "limit {limit}"
+    for denial in &found {
+        for bound in [denial.needed - 1, denial.needed.saturating_sub(2)] {
+            let execution = Execution::with_storage_bound(limits(), bound);
+            let (result, _) = execution.read(&bytes, limits(), &evidence, limits().work);
+            assert!(
+                is_workspace_stop(&result),
+                "bound {bound}: a typed stop, never a refusal: {result:?}"
             );
         }
     }
@@ -676,21 +383,16 @@ fn canonical_re_encode_denials_are_budget_stops_never_noncanonical_wire() {
 
 #[trace("TC-472", "FR-038-AC-505")]
 #[test]
-fn capability_table_is_charged_at_the_capability_report() {
-    check_stage(
-        &v2_all_families(),
-        PackageReadStage::Capabilities,
-        "capability_report",
-    );
+fn capability_table_is_leased_with_the_package() {
+    assert_scenario("capability report", &v2_all_families());
 }
 
 #[trace("TC-472", "FR-038-AC-505")]
 #[test]
-fn equivalence_tables_are_charged_at_the_equivalence_stage() {
-    check_stage(
-        &crate::checked_package_v2_dimension_equivalence::package(),
-        PackageReadStage::Equivalence,
+fn equivalence_tables_are_leased_with_the_package() {
+    assert_scenario(
         "equivalence",
+        &crate::checked_package_v2_dimension_equivalence::package(),
     );
 }
 
@@ -704,24 +406,6 @@ fn with_diagnostic() -> Value {
         "loci": [{"source": source, "start": 0, "end": 1}]
     }]);
     wire
-}
-
-#[trace("TC-472", "FR-038-AC-506")]
-#[test]
-fn diagnostic_node_table_is_charged_at_the_diagnostic_entries() {
-    let read = reader(&with_diagnostic());
-    let requests = stage_requests(&read, PackageReadStage::Diagnostics);
-    assert!(
-        requests
-            .iter()
-            .all(|request| matches!(request.form, "diagnostics.entries" | "walk")),
-        "{requests:?}"
-    );
-    assert!(
-        requests.iter().any(|request| request.form == "walk"),
-        "the detail's term walk is charged at the diagnostics stage: {requests:?}"
-    );
-    assert_exact_and_one_short(&read, &requests);
 }
 
 fn effect_row(operation: &str) -> Value {
@@ -745,141 +429,142 @@ fn with_effects() -> Value {
 
 #[trace("TC-472", "FR-038-AC-506")]
 #[test]
-fn operation_effect_tables_are_charged_at_their_rows() {
-    let wire = with_effects();
-    check_stage(
-        &wire,
-        PackageReadStage::OperationEffects,
-        "operation_effects",
+fn diagnostic_node_table_is_leased_at_the_diagnostic_entries() {
+    let (base, _) = assert_scenario("no diagnostics", &v2_all_families());
+    let (with, _) = assert_scenario("a diagnostic with a term detail", &with_diagnostic());
+    assert!(
+        with.live > base.live,
+        "the diagnostic entry and its detail's term walk add to the lease: {} over {}",
+        with.live,
+        base.live
     );
 }
 
 #[trace("TC-472", "FR-038-AC-506")]
 #[test]
-fn checked_term_data_tables_are_charged_at_the_checked_term_data() {
+fn operation_effect_tables_are_leased_at_their_rows() {
+    let (base, _) = assert_scenario("no effect rows", &v2_all_families());
+    let (with, _) = assert_scenario("two effect rows", &with_effects());
+    assert!(
+        with.live > base.live,
+        "the operation-effect rows add to the lease: {} over {}",
+        with.live,
+        base.live
+    );
+}
+
+#[trace("TC-472", "FR-038-AC-506")]
+#[test]
+fn checked_term_data_tables_are_leased_at_the_checked_term_data() {
     let mut wire = v2_all_families();
     let use_locations = wire["checked_term_data"]["use_locations"].take();
     wire["checked_term_data"] = json!({
         "equality_decisions": [], "protocol_locations": [], "dispatch_tables": [],
         "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims": [], "use_locations": use_locations
     });
-    check_stage(
-        &wire,
-        PackageReadStage::CheckedTermData,
-        "checked_term_data",
-    );
+    assert_scenario("checked term data", &wire);
 }
 
-/// The smallest work limit under which `wire` admits.
+/// The smallest visit limit under which `wire` admits.
 fn exact_work(wire: &Value) -> u64 {
-    let read = reader(wire);
+    let (bytes, evidence) = (canonical(wire), evidence_for(wire));
     let (mut low, mut high) = (0_u64, u64::MAX / 2);
     while low + 1 < high {
         let middle = low + (high - low) / 2;
-        let mut budget = NativeJoinBudget::new(middle, 0).with_read_storage_limit(u64::MAX);
-        match read(&mut budget) {
-            CheckedPackageV2BudgetedReadResult::Admitted(_) => high = middle,
+        let mut budget = NativeJoinBudget::new(middle, u64::MAX);
+        match CheckedPackageV2::read_with_budget(&bytes, limits(), &evidence, &mut budget) {
+            Budgeted::Admitted(_) => high = middle,
             _ => low = middle,
         }
     }
     high
 }
 
-/// A work denial in a stage owns a pointer: it is charged to read storage at
-/// the denial's locus with form `diagnostic` before it is built, and the
-/// outcome is `exhausted` when that charge is denied (FR-038-AC-510).
-#[trace("TC-472", "FR-038-AC-510")]
+/// A visit denial in a stage owns a pointer: the pointer is leased with the
+/// incomplete outcome at the denial's locus, and a storage bound below that
+/// lease stops the read instead (FR-038-AC-510).
+#[trace("TC-472", "FR-038-AC-510", "FR-038-AC-496")]
 #[test]
-fn work_denial_pointer_is_charged_before_it_is_built() {
+fn visit_denial_pointer_is_leased_with_the_outcome() {
     let wire = with_effects();
-    let read = reader(&wire);
-    let mut denied =
-        NativeJoinBudget::new(exact_work(&wire) - 1, 0).with_read_storage_limit(u64::MAX);
-    let CheckedPackageV2BudgetedReadResult::BudgetIncomplete(incomplete) = read(&mut denied) else {
-        panic!("one unit of work short is a budget outcome");
+    let (bytes, evidence) = (canonical(&wire), evidence_for(&wire));
+    let work = exact_work(&wire) - 1;
+    let execution = Execution::for_reader(limits());
+    let (result, budget) = execution.read(&bytes, limits(), &evidence, work);
+    let Budgeted::Incomplete(incomplete) = &result else {
+        panic!("one visit short is an incomplete outcome: {result:?}");
     };
-    assert_eq!(incomplete.denied.resource, PackageReadResource::Work);
-    let path = incomplete.path.expect("the value whose charge failed");
-    let full = denied.read_storage_consumed();
+    assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
+    let path = incomplete
+        .path
+        .as_ref()
+        .expect("the value whose visit failed");
     let owner_root = wire["semantic_graph"]["nodes"]
         .as_array()
         .expect("nodes")
         .iter()
         .position(|node| node["semantic_form"] == "model_root")
         .expect("selected model root");
-    let expected_owner_path = format!("/semantic_graph/nodes/{owner_root}/owner");
-    assert_eq!(path.as_str(), expected_owner_path);
-
-    // The pointer was paid for within the read's read storage: with exactly
-    // that much the outcome is affordable, with one byte less it is
-    // exhausted at the work denial's own locus.
-    let mut exact = NativeJoinBudget::new(exact_work(&wire) - 1, 0).with_read_storage_limit(full);
-    assert!(matches!(
-        read(&mut exact),
-        CheckedPackageV2BudgetedReadResult::BudgetIncomplete(_)
-    ));
-    let mut short =
-        NativeJoinBudget::new(exact_work(&wire) - 1, 0).with_read_storage_limit(full - 1);
-    let CheckedPackageV2BudgetedReadResult::Exhausted(exhausted) = read(&mut short) else {
-        panic!("a pointer one byte short is exhausted");
-    };
-    assert_eq!(exhausted.denied.resource, PackageReadResource::Work);
-    assert_eq!(exhausted.locus.form, "declarations");
-    let NativeJoinLocusSource::PackageRead(stage, index) = exhausted.locus.source else {
-        panic!("a package read locus");
-    };
-    assert!(
-        stage == PackageReadStage::Graph && index == owner_root,
-        "{stage:?} for {path}"
+    assert_eq!(
+        path.as_str(),
+        format!("/semantic_graph/nodes/{owner_root}/owner")
+    );
+    let locus = budget.denial_locus().expect("a visit denial has a locus");
+    assert_eq!(locus.form, "declarations");
+    assert_eq!(
+        locus.source,
+        NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, owner_root)
+    );
+    let live = execution.storage.live();
+    assert!(live > 0, "the pointer is held under a lease");
+    drop((result, budget));
+    assert_eq!(execution.storage.live(), 0);
+    assert_bounds_below_stop(
+        "visit denial pointer",
+        &bytes,
+        limits(),
+        &evidence,
+        work,
+        live,
     );
 }
 
-/// A refusal a stage builds is an owned diagnostic: charged at the stage's
-/// locus with form `diagnostic`, and `exhausted` with the refusal code pending
-/// when that charge is denied (FR-038-AC-510).
-#[trace("TC-472", "FR-038-AC-510")]
+/// A refusal a stage builds is an owned diagnostic: leased with the refusal,
+/// and a storage bound below that lease stops the read instead of returning
+/// the refusal (FR-038-AC-510).
+#[trace("TC-472", "FR-038-AC-510", "FR-038-AC-496")]
 #[test]
-fn stage_refusal_diagnostic_is_charged_and_exhausts_when_denied() {
+fn stage_refusal_diagnostic_is_leased_and_stops_when_denied() {
     let mut wire = v2_all_families();
     wire["source_map"][3]["regions"] = json!([]);
-    let read = reader(&wire);
-    let mut unlimited = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
-    let CheckedPackageV2BudgetedReadResult::Refused(refusal) = read(&mut unlimited) else {
-        panic!("an entry without regions refuses");
+    let (bytes, evidence) = (canonical(&wire), evidence_for(&wire));
+    let execution = Execution::for_reader(limits());
+    let (result, budget) = execution.read(&bytes, limits(), &evidence, limits().work);
+    drop(budget);
+    let Budgeted::Refused(refusal) = &result else {
+        panic!("an entry without regions refuses: {result:?}");
     };
     assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidSourceMap);
-    let total = unlimited.read_storage_consumed();
-
-    let mut exact = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(total);
-    assert!(matches!(
-        read(&mut exact),
-        CheckedPackageV2BudgetedReadResult::Refused(_)
-    ));
-    let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(total - 1);
-    let CheckedPackageV2BudgetedReadResult::Exhausted(exhausted) = read(&mut short) else {
-        panic!("a refusal diagnostic one byte short is exhausted");
-    };
-    assert_eq!(
-        exhausted.pending,
-        Some(CheckedPackagePendingOutcome::Refused(
-            CheckedPackageRefusalCode::InvalidSourceMap
-        ))
-    );
-    assert_eq!(
-        (exhausted.locus.source, exhausted.locus.form),
-        (
-            NativeJoinLocusSource::PackageRead(PackageReadStage::SourceMap, 3),
-            "diagnostic"
-        )
+    let live = execution.storage.live();
+    assert!(live > 0, "the refusal holds its diagnostic");
+    drop(result);
+    assert_eq!(execution.storage.live(), 0);
+    assert_bounds_below_stop(
+        "source-map refusal",
+        &bytes,
+        limits(),
+        &evidence,
+        limits().work,
+        live,
     );
 }
 
 /// A diagnostic detail naming a node the graph does not hold refuses at the
-/// nested target; its pointer is a charged diagnostic, and denying that charge
-/// exhausts the read at the diagnostics stage (FR-038-AC-506, AC-510).
-#[trace("TC-472", "FR-038-AC-506")]
+/// nested target; its pointer and diagnostic are leased, and denying that
+/// lease stops the read (FR-038-AC-506, AC-510).
+#[trace("TC-472", "FR-038-AC-506", "FR-038-AC-496")]
 #[test]
-fn unresolved_detail_target_refusal_is_charged_at_the_diagnostic_entry() {
+fn unresolved_detail_target_refusal_is_leased_at_the_diagnostic_entry() {
     let mut wire = v2_all_families();
     let mut missing = wire["semantic_graph"]["nodes"][0]["node_id"].clone();
     missing["ordinal"] = json!(987_654);
@@ -889,10 +574,12 @@ fn unresolved_detail_target_refusal_is_charged_at_the_diagnostic_entry() {
         "details": [{"term": "aggregate", "members": [{"term": "reference", "target": missing}]}],
         "loci": [{"source": source, "start": 0, "end": 1}]
     }]);
-    let read = reader(&wire);
-    let mut unlimited = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
-    let CheckedPackageV2BudgetedReadResult::Refused(refusal) = read(&mut unlimited) else {
-        panic!("an unresolved detail target refuses");
+    let (bytes, evidence) = (canonical(&wire), evidence_for(&wire));
+    let execution = Execution::for_reader(limits());
+    let (result, budget) = execution.read(&bytes, limits(), &evidence, limits().work);
+    drop(budget);
+    let Budgeted::Refused(refusal) = &result else {
+        panic!("an unresolved detail target refuses: {result:?}");
     };
     assert_eq!(
         refusal.code,
@@ -906,29 +593,17 @@ fn unresolved_detail_target_refusal_is_charged_at_the_diagnostic_entry() {
             .map(|path| path.as_str()),
         Some("/diagnostics/entries/0/details/0/members/0/target")
     );
-    let total = unlimited.read_storage_consumed();
-
-    let mut exact = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(total);
-    assert!(matches!(
-        read(&mut exact),
-        CheckedPackageV2BudgetedReadResult::Refused(_)
-    ));
-    let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(total - 1);
-    let CheckedPackageV2BudgetedReadResult::Exhausted(exhausted) = read(&mut short) else {
-        panic!("a refusal diagnostic one byte short is exhausted");
-    };
-    assert_eq!(
-        exhausted.pending,
-        Some(CheckedPackagePendingOutcome::Refused(
-            CheckedPackageRefusalCode::InvalidSemanticGraph
-        ))
-    );
-    assert_eq!(
-        (exhausted.locus.source, exhausted.locus.form),
-        (
-            NativeJoinLocusSource::PackageRead(PackageReadStage::Diagnostics, 0),
-            "diagnostic"
-        )
+    let live = execution.storage.live();
+    assert!(live > 0, "the refusal holds its diagnostic");
+    drop(result);
+    assert_eq!(execution.storage.live(), 0);
+    assert_bounds_below_stop(
+        "unresolved detail target",
+        &bytes,
+        limits(),
+        &evidence,
+        limits().work,
+        live,
     );
 }
 
@@ -984,14 +659,8 @@ fn with_equality_decision() -> Value {
 
 #[trace("TC-472", "FR-038-AC-506")]
 #[test]
-fn equality_decision_tables_are_charged_one_byte_short_at_the_checked_term_data() {
+fn equality_decision_tables_are_leased_at_the_checked_term_data() {
     let wire = with_equality_decision();
-    check_stage(
-        &wire,
-        PackageReadStage::CheckedTermData,
-        "checked_term_data",
-    );
-    let requests = stage_requests(&reader(&wire), PackageReadStage::CheckedTermData);
-    // The node table, the source-map table and the decision table.
-    assert!(requests.len() >= 3, "{requests:?}");
+    let (report, _) = assert_scenario("equality decision", &wire);
+    assert!(report.live > 0);
 }

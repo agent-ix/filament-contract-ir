@@ -131,7 +131,8 @@ and does not copy it.
 | A dependency closure that holds the importing package's own name, directly or through a library | IR | `invalid_package`/`definition-cycle`, with the selection path to that entry |
 | Duplicate or malformed structural node id, unresolved reference, cycle outside one recursion group, other graph-form defects | IR | `malformed_wire`, `invalid_semantic_graph` and the other codes FR-322 fixes, at the pointer of the value at fault |
 | Frame, anchor or state-clause body defect | IR | the cause tag FR-322's pairing fixes, with the node key |
-| A limit reached | IR | `Incomplete` with the limit, the consumed amount and, except for the byte budget, the pointer of the value whose charge failed |
+| A structural cap, the byte limit or the visit limit reached | IR | `Incomplete` with the limit, the visit count reached and, except for the byte limit, the pointer of the value at which the limit was reached |
+| A value limit, live storage bound, allocation failure or cancellation | IR | `Stopped` with the original typed Exact `Stop`; never a refusal or `Incomplete` |
 | Item cannot lower | IR | one of seven record kinds (`lowered`, `unsupported`, `requires_bound`, `invalid_input`, `failed`, `invalid_body`, `body_incomplete`); the last two are never produced for an admitted package |
 | FSL emits something IR refuses | IR reports; FSL or FSpec fixes the producer or the text | see precedence below |
 | FSpec text and FSpec's reference reader (its checked-package test harness) disagree | FSpec | IR follows the reference reader as its own policy and records a known deviation until FSpec rules |

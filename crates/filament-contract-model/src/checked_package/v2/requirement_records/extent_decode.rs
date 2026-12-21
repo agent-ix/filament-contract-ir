@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Streams the selected requirement variant through the funded document decoder.
+//! Streams the selected requirement variant through the bounded document decoder.
 
 use super::{DomainKey, RequirementDomain, RequirementExtentWire};
 use crate::checked_package::shared::CheckedNodeId;

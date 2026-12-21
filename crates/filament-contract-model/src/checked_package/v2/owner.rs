@@ -1,15 +1,15 @@
 //! Closed node-owner wire and selected-evidence joins for FR-038-AC-153..155.
 
-use super::CheckedJson;
 use super::native_join_budget::{NativeJoinBudget, PackageReadStage};
 use super::read_charge::{self, Site};
 use super::stage_storage::{self, Path, Refusal, Site as StageSite};
+use super::CheckedJson;
 use super::{
     CheckedDeclaration, CheckedNodeKind, CheckedNodeOwner, CheckedNodeTag, CheckedTerm,
     DomainModel, LiteralKind, ProtocolForm, RawCheckedPackageWireV2 as CheckedPackageWireV2,
-    RawSemanticNodeV2 as CheckedSemanticNodeV2, TermItems, TermNode, TermView, WorkMeter,
+    RawSemanticNodeV2 as CheckedSemanticNodeV2, ReadContext, TermItems, TermNode, TermView,
 };
-use crate::checked_package::common::{ValidationFailure, node_pointer};
+use crate::checked_package::common::{node_pointer, ValidationFailure};
 use crate::checked_package::shared::CheckedOperandEntry;
 use crate::checked_package::shared::{
     CheckedOccurrenceRole, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
@@ -23,7 +23,7 @@ fn node_path(position: usize) -> Path<'static> {
         .index(position)
 }
 fn owner_failure(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     position: usize,
     path: Path<'_>,
     code: CheckedPackageRefusalCode,
@@ -38,7 +38,7 @@ fn owner_failure(
     if let Some(node) = node {
         refusal = refusal.at_node(node);
     }
-    stage_storage::refuse(meter, &site, refusal)
+    stage_storage::refuse(cx, &site, refusal)
 }
 
 /// Whether a node is a standalone `relation`/`membership` node. Checked-package
@@ -153,9 +153,9 @@ fn check_one(
     } else {
         let at = node_path(position);
         let at = if owner.is_some() { at.key("owner") } else { at };
-        let mut meter = WorkMeter::over(budget);
+        let mut cx = ReadContext::over(budget);
         Err(owner_failure(
-            &mut meter,
+            &mut cx,
             position,
             at,
             CheckedPackageRefusalCode::MalformedWire,
@@ -213,8 +213,8 @@ fn entry_candidates(
     bodies: &[CheckedJson],
     rows: &[Vec<CheckedOperandEntry>],
     budget: &mut NativeJoinBudget,
-) -> Result<Vec<super::CheckedNodeId>, ValidationFailure> {
-    let mut candidates = Vec::new();
+) -> Result<stage_storage::ScratchVec<super::CheckedNodeId>, ValidationFailure> {
+    let mut candidates = stage_storage::ScratchVec::default();
     for (position, node) in nodes.iter().enumerate() {
         if CheckedNodeTag::from_wire(&node.node_tag)
             .and_then(|tag| CheckedNodeKind::decode(tag, &node.semantic_form))
@@ -246,7 +246,7 @@ fn entry_candidates(
 struct AnonymousNodes<'a> {
     nodes: &'a [CheckedSemanticNodeV2],
     /// Graph positions by node ID, sorted by ID then position.
-    positions: Vec<(&'a super::CheckedNodeId, usize)>,
+    positions: stage_storage::ScratchVec<(&'a super::CheckedNodeId, usize)>,
 }
 
 impl<'a> AnonymousNodes<'a> {
@@ -267,7 +267,8 @@ fn anonymous_function_nodes<'a>(
     monitor_entries: &[super::CheckedNodeId],
     budget: &mut NativeJoinBudget,
 ) -> Result<AnonymousNodes<'a>, ValidationFailure> {
-    let mut targets: Vec<super::CheckedNodeId> = Vec::new();
+    let mut targets: stage_storage::ScratchVec<super::CheckedNodeId> =
+        stage_storage::ScratchVec::default();
     for (position, node) in nodes.iter().enumerate() {
         if node.owner.is_some()
             || node.declaration.is_some()
@@ -308,7 +309,7 @@ fn anonymous_function_nodes<'a>(
     }
     targets.sort_unstable();
     targets.dedup();
-    let mut positions = Vec::new();
+    let mut positions = stage_storage::ScratchVec::default();
     for (position, node) in nodes.iter().enumerate() {
         if targets.binary_search(&node.node_id).is_ok() {
             read_charge::push(
@@ -603,10 +604,10 @@ fn missing_owner(
     node: &CheckedSemanticNodeV2,
     position: usize,
     at: Path<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> ValidationFailure {
     owner_failure(
-        meter,
+        cx,
         position,
         at,
         CheckedPackageRefusalCode::MissingDeclaration,
@@ -621,10 +622,10 @@ pub(super) fn validate_owner_joins(
     kinds: &[CheckedNodeKind],
     terms: &[Option<CheckedTerm>],
     models: &[DomainModel],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    meter.at_node(0, "owner");
-    let mut selected_sources = meter.vec(wire.lock.sources.len())?;
+    cx.at_node(0, "owner");
+    let mut selected_sources = cx.vec(wire.lock.sources.len())?;
     selected_sources.extend(
         wire.lock
             .sources
@@ -632,8 +633,8 @@ pub(super) fn validate_owner_joins(
             .map(|source| (source.authority.as_ref(), source.identity.as_ref())),
     );
     selected_sources.sort_unstable();
-    let mut selected_models = meter.vec(models.len())?;
-    let mut model_operations = meter.vec(models.len())?;
+    let mut selected_models = cx.vec(models.len())?;
+    let mut model_operations = cx.vec(models.len())?;
     for (model_index, model) in models.iter().enumerate() {
         selected_models.push((model.identity.as_ref(), model_index, model));
         let count = model
@@ -641,7 +642,7 @@ pub(super) fn validate_owner_joins(
             .values()
             .map(|object| object.operations.len())
             .sum();
-        let mut operations = meter.vec(count)?;
+        let mut operations = cx.vec(count)?;
         operations.extend(
             model
                 .object_types
@@ -662,7 +663,7 @@ pub(super) fn validate_owner_joins(
     model_operations.reverse();
     model_operations.dedup_by_key(|row| row.0);
     model_operations.reverse();
-    let mut source_entries = meter.vec(
+    let mut source_entries = cx.vec(
         wire.source_map
             .iter()
             .filter(|entry| entry.role == CheckedOccurrenceRole::Declaration)
@@ -676,7 +677,7 @@ pub(super) fn validate_owner_joins(
             .map(|(i, entry)| (&entry.node_id, i, entry)),
     );
     source_entries.sort_unstable_by(|a, b| a.0.cmp(b.0).then(a.1.cmp(&b.1)));
-    let mut positions = meter.vec(wire.semantic_graph.nodes.len())?;
+    let mut positions = cx.vec(wire.semantic_graph.nodes.len())?;
     positions.extend(0..wire.semantic_graph.nodes.len());
     positions.sort_unstable_by(|&left, &right| {
         wire.semantic_graph.nodes[left]
@@ -704,7 +705,7 @@ pub(super) fn validate_owner_joins(
                     .binary_search(&(authority.as_ref(), identity.as_ref()))
                     .is_err()
                 {
-                    return Err(missing_owner(node, position, at, meter));
+                    return Err(missing_owner(node, position, at, cx));
                 }
                 let start = source_entries.partition_point(|entry| entry.0 < &node.node_id);
                 let end = source_entries.partition_point(|entry| entry.0 <= &node.node_id);
@@ -718,7 +719,7 @@ pub(super) fn validate_owner_joins(
                                     || region.source.identity != *identity
                                 {
                                     return Err(owner_failure(
-                                        meter,
+                                        cx,
                                         position,
                                         Path::root().key("source_map").index(entry_index),
                                         CheckedPackageRefusalCode::InvalidPackage,
@@ -740,10 +741,10 @@ pub(super) fn validate_owner_joins(
                     .ok()
                     .map(|i| &selected_models[i])
                 else {
-                    return Err(missing_owner(node, position, at, meter));
+                    return Err(missing_owner(node, position, at, cx));
                 };
                 stage_storage::work(
-                    meter,
+                    cx,
                     &StageSite::new(PackageReadStage::Graph, position, "owner", at),
                     1,
                 )?;
@@ -761,7 +762,7 @@ pub(super) fn validate_owner_joins(
                             })
                     })
                 }) {
-                    return Err(missing_owner(node, position, at, meter));
+                    return Err(missing_owner(node, position, at, cx));
                 }
                 // A declared clause is always checked as linked.
                 if node.check_mode == Some(super::CheckMode::Kernel)
@@ -781,7 +782,7 @@ pub(super) fn validate_owner_joins(
                         })
                 {
                     return Err(owner_failure(
-                        meter,
+                        cx,
                         position,
                         node_path(position).key("check_mode"),
                         CheckedPackageRefusalCode::InvalidPackage,
@@ -804,7 +805,7 @@ pub(super) fn validate_owner_joins(
                         |term| matches!(term, CheckedTerm::Aggregate { members, .. } if members.is_empty()),
                     ))
                 {
-                    return Err(owner_failure(meter,position,node_path(position).key("node_id"),CheckedPackageRefusalCode::InvalidPackage,Some(CheckedPackageRefusalCause::InvalidDerivedShape),Some(&node.node_id)));
+                    return Err(owner_failure(cx,position,node_path(position).key("node_id"),CheckedPackageRefusalCode::InvalidPackage,Some(CheckedPackageRefusalCause::InvalidDerivedShape),Some(&node.node_id)));
                 }
             }
             Some(CheckedNodeOwner::ModelRoot { .. }) | None => {}
@@ -911,8 +912,9 @@ impl<'de> Deserialize<'de> for CheckedNodeOwner {
 #[cfg(test)]
 mod anonymous_lookup_tests {
     use super::*;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::JsonPointer;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     fn node(index: usize, tag: &str, form: &str, body: Value) -> Value {
         let id = json!({"package":"test/owners", "path":[index.to_string()], "ordinal":0});
@@ -952,7 +954,7 @@ mod anonymous_lookup_tests {
     #[ix_trace_rs::trace("TC-472", "FR-038-AC-511")]
     #[test]
     fn selected_model_join_uses_the_last_authentic_document() {
-        use super::super::model_members::tests::{GADGET, WIDGET, document, object_type, read};
+        use super::super::model_members::tests::{document, object_type, read, GADGET, WIDGET};
         let widget = read(&document(vec![object_type(WIDGET, &[], vec![])])).unwrap();
         let gadget = read(&document(vec![object_type(GADGET, &[], vec![])])).unwrap();
         assert_eq!(widget.identity, gadget.identity);
@@ -972,23 +974,21 @@ mod anonymous_lookup_tests {
             temporal_profile: None,
         })];
         let models = [gadget, widget];
-        assert!(
-            validate_owner_joins(
-                &input,
-                &kinds,
-                &terms,
-                &models,
-                &mut WorkMeter::new(u64::MAX)
-            )
-            .is_ok()
-        );
+        assert!(validate_owner_joins(
+            &input,
+            &kinds,
+            &terms,
+            &models,
+            &mut ReadContext::new(u64::MAX)
+        )
+        .is_ok());
         let [gadget, widget] = models;
         let failure = validate_owner_joins(
             &input,
             &kinds,
             &terms,
             &[widget, gadget],
-            &mut WorkMeter::new(u64::MAX),
+            &mut ReadContext::new(u64::MAX),
         )
         .unwrap_err();
         let ValidationFailure::Refused(refusal) = failure else {
@@ -1025,14 +1025,12 @@ mod anonymous_lookup_tests {
             "integer",
             json!({"term":"aggregate", "members":[]}),
         );
-        assert!(
-            validate(&wire(vec![
-                function.clone(),
-                wrong.clone(),
-                expression.clone()
-            ]))
-            .is_ok()
-        );
+        assert!(validate(&wire(vec![
+            function.clone(),
+            wrong.clone(),
+            expression.clone()
+        ]))
+        .is_ok());
         let failure = validate(&wire(vec![function, expression, wrong]))
             .expect_err("last duplicate has wrong target kind");
         let ValidationFailure::Refused(refusal) = failure else {
@@ -1092,25 +1090,24 @@ mod anonymous_lookup_tests {
             .map(|n| n.body.clone())
             .collect::<Vec<_>>();
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-            let mut result = None;
-            let allocated = allocation_counter::measure(|| {
-                result = Some(validate_owner_schema(&input, &bodies, &mut budget))
-            })
-            .bytes_total;
-            (result.unwrap(), allocated, budget)
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let result = validate_owner_schema(&input, &bodies, &mut budget);
+            (result, budget)
         };
-        let (result, allocated, budget) = run(u64::MAX);
+        let (result, budget) = run(u64::MAX);
         result.unwrap();
-        let required = budget.read_storage_consumed();
-        assert!(required > 0);
-        assert_eq!(allocated, required);
-        let (result, allocated, budget) = run(required);
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0, "the lookup tables are scratch");
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
+        assert!(needed > 0);
+        let (result, _) = run(needed);
         result.unwrap();
-        assert_eq!(allocated, budget.read_storage_consumed());
-        let (result, allocated, budget) = run(required - 1);
-        assert!(matches!(result, Err(ValidationFailure::Budget(_))));
-        assert_eq!(allocated, budget.read_storage_consumed());
-        assert!(budget.first_unpaid_read_storage().is_some());
+        let (result, budget) = run(needed - 1);
+        assert!(result.as_ref().is_err_and(is_storage_failure), "{result:?}");
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0);
     }
 }

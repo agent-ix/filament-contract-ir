@@ -6,12 +6,13 @@
 use super::frame::StepGraph;
 use super::graph_storage::GraphIndex;
 use super::model_members::ModelOwners;
-use super::stage_storage::{Path, charge_at, node_path, refuse_at};
+use super::stage_storage::ScratchVec;
+use super::stage_storage::{charge_at, node_path, refuse_at, Path};
 use super::structural::{typed_anchor_body, typed_clause_body, typed_parameter_binding};
 use super::{
     CheckedNodeKind, CheckedNodeOwner, CheckedSemanticNodeV2, CheckedTerm, ClaimForm,
-    CompositeTypeForm, CorrespondenceForm, LiteralKind, ModelForm, RawSemanticNodeV2,
-    ScalarTypeForm, StateClauseKind, StateForm, ValueForm, WorkMeter,
+    CompositeTypeForm, CorrespondenceForm, LiteralKind, ModelForm, RawSemanticNodeV2, ReadContext,
+    ScalarTypeForm, StateClauseKind, StateForm, ValueForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -123,7 +124,7 @@ impl CheckedSemanticNodeV2 {
         if self.node_tag.as_ref() != "claim" || self.semantic_form.as_ref() != "step_relation" {
             return None;
         }
-        let mut unmetered = WorkMeter::new(u64::MAX);
+        let mut unmetered = ReadContext::new(u64::MAX);
         let parsed = view(&self.body, node_path(0).key("body"), &mut unmetered).ok()?;
         let entries = parsed.ok()?.declaration?;
         entries
@@ -281,7 +282,7 @@ struct StepView<'a> {
 fn view<'a>(
     term: &'a CheckedTerm,
     at: Path<'static>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Result<StepView<'a>, Path<'static>>, ValidationFailure> {
     let Some(entries) = members(term) else {
         return Ok(Err(at));
@@ -312,7 +313,7 @@ fn view<'a>(
     let Some(subject_entries) = members(subjects) else {
         return Ok(Err(subject_at));
     };
-    let mut selected = meter.vec(subject_entries.len())?;
+    let mut selected = cx.vec(subject_entries.len())?;
     for (i, entry) in subject_entries.iter().enumerate() {
         let path = subject_at.key("members").index(i);
         let Some((alias, target)) = named_binding(entry) else {
@@ -326,7 +327,7 @@ fn view<'a>(
     let Some(execution_entries) = members(executions) else {
         return Ok(Err(execution_at));
     };
-    let mut variables = meter.vec(execution_entries.len())?;
+    let mut variables = cx.vec(execution_entries.len())?;
     for (i, entry) in execution_entries.iter().enumerate() {
         let path = execution_at.key("members").index(i);
         let Some((variable, value)) = named_binding(entry) else {
@@ -344,17 +345,11 @@ fn view<'a>(
             ],
             path.key("value"),
         );
-        let [
-            alias,
-            operation,
-            parameters,
-            preconditions,
-            postconditions,
-            implementation,
-        ] = match ordered_members {
-            Ok(found) => found,
-            Err(path) => return Ok(Err(path)),
-        };
+        let [alias, operation, parameters, preconditions, postconditions, implementation] =
+            match ordered_members {
+                Ok(found) => found,
+                Err(path) => return Ok(Err(path)),
+            };
         let member_at = |member: usize| path.key("value").key("members").index(member).key("value");
         let alias = match alias {
             CheckedTerm::Literal {
@@ -403,7 +398,7 @@ fn view<'a>(
     let Some(invariant_entries) = members(invariants) else {
         return Ok(Err(invariant_at));
     };
-    let mut invariant_sets = meter.vec(invariant_entries.len())?;
+    let mut invariant_sets = cx.vec(invariant_entries.len())?;
     for (i, entry) in invariant_entries.iter().enumerate() {
         let path = invariant_at.key("members").index(i);
         let Some((alias, value)) = named_binding(entry) else {
@@ -433,9 +428,9 @@ fn view<'a>(
         }
     };
     Ok(Ok(StepView {
-        subjects: selected,
-        executions: variables,
-        invariants: invariant_sets,
+        subjects: cx.retained(selected),
+        executions: cx.retained(variables),
+        invariants: cx.retained(invariant_sets),
         body,
         declaration,
     }))
@@ -444,7 +439,7 @@ fn view<'a>(
 /// The owned typed production of a step relation body. It is off the read
 /// path and holds no budget.
 fn parse(term: &CheckedTerm, at: Path<'static>) -> Option<CheckedStepRelationBody> {
-    let mut unmetered = WorkMeter::new(u64::MAX);
+    let mut unmetered = ReadContext::new(u64::MAX);
     let Ok(parsed) = view(term, at, &mut unmetered) else {
         return None;
     };
@@ -480,18 +475,18 @@ fn parse(term: &CheckedTerm, at: Path<'static>) -> Option<CheckedStepRelationBod
 }
 
 fn refuse(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     code: Code,
     cause: Option<Cause>,
     path: Path<'_>,
     node: &CheckedNodeId,
 ) -> ValidationFailure {
-    refuse_at(meter, code, cause, path, node)
+    refuse_at(cx, code, cause, path, node)
 }
 
-fn malformed(meter: &mut WorkMeter, path: Path<'_>, node: &CheckedNodeId) -> ValidationFailure {
+fn malformed(cx: &mut ReadContext, path: Path<'_>, node: &CheckedNodeId) -> ValidationFailure {
     refuse(
-        meter,
+        cx,
         Code::InvalidModelBinding,
         Some(Cause::MalformedDeclaration),
         path,
@@ -545,7 +540,7 @@ fn first_repeated<K: Eq>(sorted: &[(K, usize)]) -> Option<usize> {
 fn clauses_are(
     graph: &StepGraph<'_, '_>,
     terms: &[Option<CheckedTerm>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: Path<'static>,
     provided: &[CheckedTerm],
     wants: impl Fn(&super::structural::ClauseBody<'_>) -> bool,
@@ -553,7 +548,7 @@ fn clauses_are(
     let mut expected = targets(provided);
     let mut agrees = true;
     for (clause_pos, clause) in graph.each(CheckedNodeKind::State(StateForm::StateClause)) {
-        charge_at(meter, at)?;
+        charge_at(cx, at)?;
         let parsed = terms
             .get(clause_pos)
             .and_then(Option::as_ref)
@@ -573,7 +568,7 @@ pub(super) fn validate_step_relations(
     index: &GraphIndex<'_>,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let graph = StepGraph {
         nodes,
@@ -583,20 +578,20 @@ pub(super) fn validate_step_relations(
         structural_keys: &[],
     };
     for (position, node) in graph.each(CheckedNodeKind::Claim(ClaimForm::StepRelation)) {
-        meter.at_node(position, "claim");
+        cx.at_node(position, "claim");
         let at = node_path(position).key("body");
         let term = terms
             .get(position)
             .and_then(Option::as_ref)
-            .ok_or_else(|| refuse(meter, Code::InvalidSemanticGraph, None, at, &node.node_id))?;
-        let body = view(term, at, meter)?
-            .map_err(|path| refuse(meter, Code::InvalidSemanticGraph, None, path, &node.node_id))?;
+            .ok_or_else(|| refuse(cx, Code::InvalidSemanticGraph, None, at, &node.node_id))?;
+        let body = view(term, at, cx)?
+            .map_err(|path| refuse(cx, Code::InvalidSemanticGraph, None, path, &node.node_id))?;
         let subject_at = at.key("members").index(0).key("value").key("members");
         let execution_at = at.key("members").index(1).key("value").key("members");
         let invariant_at = at.key("members").index(2).key("value").key("members");
         let body_at = at.key("members").index(3).key("value").key("target");
         // The subjects' aliases, sorted for lookup; the first repeat refuses.
-        let mut aliases = meter.vec::<(&str, usize)>(body.subjects.len())?;
+        let mut aliases = cx.vec::<(&str, usize)>(body.subjects.len())?;
         aliases.extend(
             body.subjects
                 .iter()
@@ -606,14 +601,14 @@ pub(super) fn validate_step_relations(
         aliases.sort_unstable();
         if let Some(i) = first_repeated(&aliases) {
             return Err(refuse(
-                meter,
+                cx,
                 Code::InvalidSemanticGraph,
                 None,
                 subject_at.index(i),
                 &node.node_id,
             ));
         }
-        let mut variable_keys = meter.vec::<(&str, usize)>(body.executions.len())?;
+        let mut variable_keys = cx.vec::<(&str, usize)>(body.executions.len())?;
         variable_keys.extend(
             body.executions
                 .iter()
@@ -623,11 +618,11 @@ pub(super) fn validate_step_relations(
         variable_keys.sort_unstable();
         let repeated_variable = first_repeated(&variable_keys);
         drop(variable_keys);
-        let mut named = meter.vec::<&str>(body.executions.len())?;
+        let mut named = cx.vec::<&str>(body.executions.len())?;
         for (i, entry) in body.executions.iter().enumerate() {
             if repeated_variable == Some(i) {
                 return Err(refuse(
-                    meter,
+                    cx,
                     Code::InvalidSemanticGraph,
                     None,
                     execution_at.index(i),
@@ -639,7 +634,7 @@ pub(super) fn validate_step_relations(
                 .is_none_or(|(_, kind)| kind != CheckedNodeKind::ScalarType(ScalarTypeForm::Text))
             {
                 return Err(refuse(
-                    meter,
+                    cx,
                     Code::InvalidSemanticGraph,
                     None,
                     execution_at.index(i).key("value").key("members").index(0),
@@ -651,7 +646,7 @@ pub(super) fn validate_step_relations(
                 .is_err()
             {
                 return Err(refuse(
-                    meter,
+                    cx,
                     Code::MissingDeclaration,
                     Some(Cause::MissingName),
                     execution_at.index(i).key("value").key("members").index(0),
@@ -664,7 +659,7 @@ pub(super) fn validate_step_relations(
         for (i, &(alias, _)) in body.subjects.iter().enumerate() {
             if named.binary_search(&alias).is_err() {
                 return Err(refuse(
-                    meter,
+                    cx,
                     Code::InvalidSemanticGraph,
                     None,
                     subject_at.index(i),
@@ -674,7 +669,7 @@ pub(super) fn validate_step_relations(
         }
         drop(named);
         // The first occurrence of each execution alias, in source order.
-        let mut occurrences = meter.vec::<(&str, usize)>(body.executions.len())?;
+        let mut occurrences = cx.vec::<(&str, usize)>(body.executions.len())?;
         occurrences.extend(
             body.executions
                 .iter()
@@ -682,7 +677,7 @@ pub(super) fn validate_step_relations(
                 .map(|(i, entry)| (entry.alias, i)),
         );
         occurrences.sort_unstable();
-        let mut heads = meter.vec::<usize>(occurrences.len())?;
+        let mut heads = cx.vec::<usize>(occurrences.len())?;
         heads.extend(
             occurrences
                 .iter()
@@ -699,7 +694,7 @@ pub(super) fn validate_step_relations(
         for (i, (&(alias, _), &first)) in body.subjects.iter().zip(&heads).enumerate() {
             if body.executions.get(first).map(|entry| entry.alias) != Some(alias) {
                 return Err(refuse(
-                    meter,
+                    cx,
                     Code::InvalidSemanticGraph,
                     None,
                     subject_at.index(i),
@@ -709,25 +704,25 @@ pub(super) fn validate_step_relations(
         }
         drop(heads);
         drop(occurrences);
-        let mut subject_models = meter.vec::<(&str, &str)>(body.subjects.len())?;
+        let mut subject_models = cx.vec::<(&str, &str)>(body.subjects.len())?;
         for (i, &(alias, target)) in body.subjects.iter().enumerate() {
             let Some((model_node, kind)) = graph.node(target) else {
                 return Err(malformed(
-                    meter,
+                    cx,
                     subject_at.index(i).key("value").key("target"),
                     target,
                 ));
             };
             if kind != CheckedNodeKind::Model(ModelForm::ModelRoot) {
                 return Err(malformed(
-                    meter,
+                    cx,
                     subject_at.index(i).key("value").key("target"),
                     target,
                 ));
             }
             let Some(model) = subject_model(model_node) else {
                 return Err(malformed(
-                    meter,
+                    cx,
                     subject_at.index(i).key("value").key("target"),
                     target,
                 ));
@@ -742,13 +737,13 @@ pub(super) fn validate_step_relations(
                 .index(REQUIRED_MEMBERS)
                 .key("value")
                 .key("members");
-            let mut covered = meter.filled(body.subjects.len(), false)?;
+            let mut covered = cx.filled(body.subjects.len(), false)?;
             for (i, entry) in entries.iter().enumerate() {
                 let entry_at = declaration_at.index(i);
-                charge_at(meter, entry_at)?;
+                charge_at(cx, entry_at)?;
                 let Some((alias, value)) = named_binding(entry) else {
                     return Err(refuse(
-                        meter,
+                        cx,
                         Code::InvalidSemanticGraph,
                         None,
                         entry_at,
@@ -763,7 +758,7 @@ pub(super) fn validate_step_relations(
                     .filter(|&slot| covered.get(slot) == Some(&false));
                 let Some(slot) = slot else {
                     return Err(refuse(
-                        meter,
+                        cx,
                         Code::InvalidSemanticGraph,
                         None,
                         entry_at.key("name"),
@@ -778,7 +773,7 @@ pub(super) fn validate_step_relations(
                     .is_some_and(|(target, &(_, expected))| target == expected);
                 if !joined {
                     return Err(refuse(
-                        meter,
+                        cx,
                         Code::InvalidSemanticGraph,
                         None,
                         entry_at.key("value").key("target"),
@@ -788,7 +783,7 @@ pub(super) fn validate_step_relations(
             }
             if entries.len() != body.subjects.len() {
                 return Err(refuse(
-                    meter,
+                    cx,
                     Code::InvalidSemanticGraph,
                     None,
                     declaration_at.index(entries.len()),
@@ -803,11 +798,11 @@ pub(super) fn validate_step_relations(
                 .ok()
                 .map(|at| subject_models[at].1)
         };
-        let mut anchors = meter.vec(body.executions.len())?;
+        let mut anchors = cx.vec(body.executions.len())?;
         for (i, entry) in body.executions.iter().enumerate() {
             let Some((_, kind)) = graph.node(entry.operation) else {
                 return Err(malformed(
-                    meter,
+                    cx,
                     execution_at
                         .index(i)
                         .key("value")
@@ -832,11 +827,11 @@ pub(super) fn validate_step_relations(
                 .key("value")
                 .key("target");
             let Some(anchor_body) = anchor_body else {
-                return Err(malformed(meter, operation_at, entry.operation));
+                return Err(malformed(cx, operation_at, entry.operation));
             };
             let Some(model) = model_of(entry.alias) else {
                 return Err(refuse(
-                    meter,
+                    cx,
                     Code::MissingDeclaration,
                     Some(Cause::MissingName),
                     execution_at.index(i).key("value").key("members").index(0),
@@ -848,7 +843,7 @@ pub(super) fn validate_step_relations(
                 .is_some_and(|(context, _)| same_model(context, model, &graph));
             if kind != CheckedNodeKind::State(StateForm::OperationAnchor) || !context_ok {
                 return Err(malformed(
-                    meter,
+                    cx,
                     execution_at
                         .index(i)
                         .key("value")
@@ -879,7 +874,7 @@ pub(super) fn validate_step_relations(
                 });
                 if !valid {
                     return Err(malformed(
-                        meter,
+                        cx,
                         execution_at
                             .index(i)
                             .key("value")
@@ -902,21 +897,21 @@ pub(super) fn validate_step_relations(
                 .index(2)
                 .key("value");
             let Some((context, kind)) = graph.node(anchor.context) else {
-                return Err(malformed(meter, param_at, entry.operation));
+                return Err(malformed(cx, param_at, entry.operation));
             };
             let expected =
-                super::state::resolve_operation(context, kind, anchor.operation, &graph, meter)?;
+                super::state::resolve_operation(context, kind, anchor.operation, &graph, cx)?;
             let Ok(Some((owner, operation))) = expected else {
-                return Err(malformed(meter, param_at, entry.operation));
+                return Err(malformed(cx, param_at, entry.operation));
             };
             let expected_count =
                 1 + usize::from(operation.result.is_some()) + operation.parameters.len();
             if entry.parameters.len() != expected_count {
-                return Err(malformed(meter, param_at, entry.operation));
+                return Err(malformed(cx, param_at, entry.operation));
             }
             for (j, id) in targets(entry.parameters).enumerate() {
                 let Some((parameter, kind)) = graph.node(id) else {
-                    return Err(malformed(meter, param_at, id));
+                    return Err(malformed(cx, param_at, id));
                 };
                 let declared = graph
                     .index
@@ -954,7 +949,7 @@ pub(super) fn validate_step_relations(
                         == Some(anchor.context)
                 } else {
                     let mut budget = super::model_members::Budget::new(
-                        meter,
+                        cx,
                         owner.package.root,
                         owner.package.bytes,
                     );
@@ -984,7 +979,7 @@ pub(super) fn validate_step_relations(
                         .map(std::sync::Arc::as_ref);
                     match (actual, expected.as_ref()) {
                         (Some(actual), Some(expected)) => {
-                            meter.compare_ids(actual, expected)? == std::cmp::Ordering::Equal
+                            cx.compare_ids(actual, expected)? == std::cmp::Ordering::Equal
                         }
                         _ => false,
                     }
@@ -993,7 +988,7 @@ pub(super) fn validate_step_relations(
                     == expected_name.map(|name| (name, true));
                 if kind != CheckedNodeKind::Value(ValueForm::Parameter) || !type_ok || !declared_ok
                 {
-                    return Err(malformed(meter, param_at, id));
+                    return Err(malformed(cx, param_at, id));
                 }
                 level += 1;
             }
@@ -1004,14 +999,14 @@ pub(super) fn validate_step_relations(
                 let matches = clauses_are(
                     &graph,
                     terms,
-                    meter,
+                    cx,
                     execution_at.index(i),
                     provided,
                     |parsed| parsed.clause == clause_kind && *parsed.anchor == *entry.operation,
                 )?;
                 if !matches {
                     return Err(malformed(
-                        meter,
+                        cx,
                         execution_at
                             .index(i)
                             .key("value")
@@ -1024,19 +1019,19 @@ pub(super) fn validate_step_relations(
             }
         }
         if body.invariants.len() != body.subjects.len() {
-            return Err(malformed(meter, invariant_at, &node.node_id));
+            return Err(malformed(cx, invariant_at, &node.node_id));
         }
         for (i, (&(alias, model_id), &(found, provided))) in
             body.subjects.iter().zip(&body.invariants).enumerate()
         {
             let path = invariant_at.index(i);
             if alias != found {
-                return Err(malformed(meter, path, model_id));
+                return Err(malformed(cx, path, model_id));
             }
             let Some(model) = model_of(alias) else {
-                return Err(malformed(meter, path, model_id));
+                return Err(malformed(cx, path, model_id));
             };
-            let matches = clauses_are(&graph, terms, meter, path, provided, |parsed| {
+            let matches = clauses_are(&graph, terms, cx, path, provided, |parsed| {
                 parsed.clause == StateClauseKind::Invariant
                     && graph.node(parsed.anchor).is_some_and(|(context, kind)| {
                         matches!(
@@ -1050,7 +1045,7 @@ pub(super) fn validate_step_relations(
                     })
             })?;
             if !matches {
-                return Err(malformed(meter, path.key("value"), model_id));
+                return Err(malformed(cx, path.key("value"), model_id));
             }
         }
         let valid_body = graph.node(body.body).is_some_and(|(expression, kind)| {
@@ -1063,7 +1058,7 @@ pub(super) fn validate_step_relations(
         });
         if !valid_body {
             return Err(refuse(
-                meter,
+                cx,
                 Code::IllTyped,
                 Some(Cause::NonBooleanRoot),
                 body_at,
@@ -1075,7 +1070,7 @@ pub(super) fn validate_step_relations(
             .iter()
             .map(|entry| entry.parameters.len())
             .sum();
-        let mut binders = meter.vec::<&CheckedNodeId>(binder_count)?;
+        let mut binders = cx.vec::<&CheckedNodeId>(binder_count)?;
         binders.extend(
             body.executions
                 .iter()
@@ -1084,9 +1079,9 @@ pub(super) fn validate_step_relations(
         binders.sort_unstable();
         // The nodes met, by position; a target that names no node is met once
         // per distinct id, in a small sorted table.
-        let mut seen = meter.filled(nodes.len(), false)?;
-        let mut unresolved: Vec<&CheckedNodeId> = Vec::new();
-        let mut pending = meter.vec::<&CheckedNodeId>(1)?;
+        let mut seen = cx.filled(nodes.len(), false)?;
+        let mut unresolved: ScratchVec<&CheckedNodeId> = ScratchVec::default();
+        let mut pending = cx.vec::<&CheckedNodeId>(1)?;
         pending.push(body.body);
         while let Some(target) = pending.pop() {
             match graph.index.get(target) {
@@ -1101,21 +1096,21 @@ pub(super) fn validate_step_relations(
                 None => match unresolved.binary_search(&target) {
                     Ok(_) => continue,
                     Err(at) => {
-                        meter.room(&mut unresolved, 1)?;
+                        cx.room(&mut unresolved, 1)?;
                         unresolved.insert(at, target);
                     }
                 },
             }
-            charge_at(meter, body_at)?;
+            charge_at(cx, body_at)?;
             let Some((read, kind)) = graph.node(target) else {
                 continue;
             };
             if kind == CheckedNodeKind::Value(ValueForm::Parameter) {
                 if binders.binary_search(&target).is_err() {
-                    return Err(malformed(meter, body_at, target));
+                    return Err(malformed(cx, body_at, target));
                 }
             } else {
-                meter.room(&mut pending, read.dependencies.len())?;
+                cx.room(&mut pending, read.dependencies.len())?;
                 pending.extend(read.dependencies.iter());
             }
         }
@@ -1142,7 +1137,7 @@ pub(super) fn validate_step_relations(
                 != 1
         {
             return Err(refuse(
-                meter,
+                cx,
                 Code::InvalidSemanticGraph,
                 None,
                 node_path(position),

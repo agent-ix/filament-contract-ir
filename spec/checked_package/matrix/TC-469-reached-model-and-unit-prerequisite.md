@@ -35,11 +35,11 @@ The read returns one record, one object and their ordered complete fields,
 own object operations with admitted effects, one source unit and a two-unit
 model conversion-target chain with distinct owners and exact conversions. It
 retains the supplied Exact identities, deduplicates the shared record, and excludes unrelated
-selected declarations and variants. The exact allowance succeeds; one less
-refuses with an exhausted typed cause. Each missing, foreign, duplicate or
+selected declarations and variants. The exact bounds succeed; one less
+returns the typed storage stop or visit denial. Each missing, foreign, duplicate or
 unwitnessed reached variant claim refuses at a native node or row, with no
 partial facts. The package clone agrees and an unrelated inspected row adds
-charged work without changing returned facts. The unrelated selected model
-does not change the exact allowance. Changed owner/original, stale rows,
+a visit without changing returned facts. The unrelated selected model
+does not change the exact bounds. Changed owner/original, stale rows,
 unresolved reached references and unrepresentable reached types refuse with
 their typed native causes and no partial facts.

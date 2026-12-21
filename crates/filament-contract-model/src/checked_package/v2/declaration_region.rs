@@ -5,8 +5,9 @@
 //! FR-322-AC-461): one source interval covering the whole declaration, under
 //! the source of the occurrence's own `source_map` region and containing it.
 
+use super::stage_storage::ScratchVec;
 use super::stage_storage::{self, Site};
-use super::{CheckedNodeId, CheckedOccurrenceRole, WorkMeter};
+use super::{CheckedNodeId, CheckedOccurrenceRole, ReadContext};
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedSourceMapEntry, CheckedSourceRegion};
 
@@ -14,7 +15,7 @@ pub(super) type Key<'a> = (&'a CheckedNodeId, &'a CheckedOccurrenceRole, u64);
 
 /// The source-map entries of a package by (node, role, ordinal), ascending.
 pub(super) struct SourceEntries<'a> {
-    keys: Vec<(Key<'a>, usize)>,
+    keys: ScratchVec<(Key<'a>, usize)>,
     entries: &'a [CheckedSourceMapEntry],
 }
 
@@ -25,11 +26,11 @@ impl<'a> SourceEntries<'a> {
         entries: &'a [CheckedSourceMapEntry],
         needed: bool,
         site: &Site<'_>,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Self, ValidationFailure> {
-        let mut keys: Vec<(Key<'a>, usize)> = Vec::new();
+        let mut keys: ScratchVec<(Key<'a>, usize)> = ScratchVec::default();
         if needed {
-            keys = stage_storage::vec(meter, site, entries.len())?;
+            keys = stage_storage::vec(cx, site, entries.len())?;
             keys.extend(
                 entries.iter().enumerate().map(|(position, entry)| {
                     ((&entry.node_id, &entry.role, entry.ordinal), position)
@@ -66,13 +67,13 @@ impl<'a> SourceEntries<'a> {
         role: &CheckedOccurrenceRole,
         ordinal: u64,
         site: &Site<'_>,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<bool, ValidationFailure> {
         let Some(entry) = self.entry(id, role, ordinal) else {
             return Ok(true);
         };
         for held in &entry.regions {
-            stage_storage::work(meter, site, 1)?;
+            stage_storage::work(cx, site, 1)?;
             if held.source != region.source || held.start < region.start || region.end < held.end {
                 return Ok(false);
             }
@@ -91,7 +92,7 @@ impl<'a> SourceEntries<'a> {
         role: &CheckedOccurrenceRole,
         ordinal: u64,
         site: &Site<'_>,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<bool, ValidationFailure> {
         let Some(entry) = self.entry(id, role, ordinal) else {
             return Ok(true);
@@ -100,7 +101,7 @@ impl<'a> SourceEntries<'a> {
             return Ok(true);
         }
         for held in &entry.regions {
-            stage_storage::work(meter, site, 1)?;
+            stage_storage::work(cx, site, 1)?;
             if held != region {
                 return Ok(false);
             }

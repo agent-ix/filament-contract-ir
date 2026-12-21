@@ -9,11 +9,12 @@ use super::dependency_references::SuppliedDependencies;
 use super::graph_storage::{GraphIndex, SortedTable};
 use super::model_members::DomainModel;
 use super::natural::coprime;
+use super::stage_storage::ScratchVec;
 use super::term_view::TermNode;
 use super::{
     BoundedDomainForm, CheckedNodeKind, CheckedSemanticNodeV2, ClaimForm, CompositeTypeForm,
-    CorrespondenceForm, ExpressionForm, FunctionForm, ModelForm, ProtocolForm, RelationForm,
-    ScalarTypeForm, StateForm, TemporalForm, ValueForm, WorkMeter,
+    CorrespondenceForm, ExpressionForm, FunctionForm, ModelForm, ProtocolForm, ReadContext,
+    RelationForm, ScalarTypeForm, StateForm, TemporalForm, ValueForm,
 };
 use super::{CheckedPackageLockV2, RawCheckedPackageWireV2};
 use crate::checked_package::common::{node_pointer, ValidationFailure};
@@ -237,7 +238,7 @@ impl CheckedDimensionOperand {
     fn from_term(
         value: TermNode<'_>,
         row: &[CheckedOperandEntry],
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Option<Self>, ValidationFailure> {
         if !value.is_object() {
             return Ok(None);
@@ -249,18 +250,18 @@ impl CheckedDimensionOperand {
             let Some(node) = value.get("node") else {
                 return Ok(None);
             };
-            let Some(node) = meter.read_id(node, row)?.spelled() else {
+            let Some(node) = cx.read_id(node, row)?.spelled() else {
                 return Ok(None);
             };
             let Ok(node) = CheckedDeclaredNodeId::try_new(node) else {
                 return Ok(None);
             };
             Ok(Some(Self::Package(CheckedPackageNodeRef {
-                package: meter.boxed_str(package)?,
+                package: cx.boxed_str(package)?,
                 node,
             })))
         } else {
-            Ok(meter.read_id(value, row)?.spelled().map(Self::Local))
+            Ok(cx.read_id(value, row)?.spelled().map(Self::Local))
         }
     }
 
@@ -630,54 +631,54 @@ impl NominalBody {
     }
 
     /// Copies an admitted nominal body, reserving every retained block first.
-    fn duplicate(&self, meter: &mut WorkMeter) -> Result<Self, ValidationFailure> {
+    fn duplicate(&self, cx: &mut ReadContext) -> Result<Self, ValidationFailure> {
         fn rational(
             value: &CheckedRational,
-            meter: &mut WorkMeter,
+            cx: &mut ReadContext,
         ) -> Result<CheckedRational, ValidationFailure> {
             Ok(CheckedRational {
-                numerator: meter.boxed_str(&value.numerator)?,
-                denominator: meter.boxed_str(&value.denominator)?,
+                numerator: cx.boxed_str(&value.numerator)?,
+                denominator: cx.boxed_str(&value.denominator)?,
             })
         }
         fn operand(
             value: &CheckedDimensionOperand,
-            meter: &mut WorkMeter,
+            cx: &mut ReadContext,
         ) -> Result<CheckedDimensionOperand, ValidationFailure> {
             Ok(match value {
                 CheckedDimensionOperand::Local(id) => {
-                    CheckedDimensionOperand::Local(meter.clone_id(id)?)
+                    CheckedDimensionOperand::Local(cx.clone_id(id)?)
                 }
                 CheckedDimensionOperand::Package(reference) => {
                     CheckedDimensionOperand::Package(CheckedPackageNodeRef {
-                        package: meter.boxed_str(&reference.package)?,
-                        node: CheckedDeclaredNodeId(meter.clone_id(reference.node.node_id())?),
+                        package: cx.boxed_str(&reference.package)?,
+                        node: CheckedDeclaredNodeId(cx.clone_id(reference.node.node_id())?),
                     })
                 }
             })
         }
         let kind = match &self.kind {
             NominalBodyKind::Enum { ordered, members } => {
-                let mut copied = meter.vec(members.len())?;
+                let mut copied = cx.vec(members.len())?;
                 for member in members {
-                    copied.push(meter.boxed_str(member)?);
+                    copied.push(cx.boxed_str(member)?);
                 }
                 NominalBodyKind::Enum {
                     ordered: *ordered,
-                    members: copied,
+                    members: cx.retained(copied),
                 }
             }
             NominalBodyKind::Dimension { base, terms } => {
-                let mut copied = meter.vec(terms.len())?;
+                let mut copied = cx.vec(terms.len())?;
                 for term in terms {
                     copied.push(DimensionTerm {
-                        dimension_node_id: meter.clone_id(&term.dimension_node_id)?,
-                        exponent: meter.boxed_str(&term.exponent)?,
+                        dimension_node_id: cx.clone_id(&term.dimension_node_id)?,
+                        exponent: cx.boxed_str(&term.exponent)?,
                     });
                 }
                 NominalBodyKind::Dimension {
                     base: *base,
-                    terms: copied,
+                    terms: cx.retained(copied),
                 }
             }
             NominalBodyKind::Unit {
@@ -686,23 +687,23 @@ impl NominalBody {
                 scale,
                 offset,
             } => NominalBodyKind::Unit {
-                dimension_node_id: meter.clone_id(dimension_node_id)?,
+                dimension_node_id: cx.clone_id(dimension_node_id)?,
                 target_unit_node_id: target_unit_node_id
                     .as_ref()
-                    .map(|id| meter.clone_id(id))
+                    .map(|id| cx.clone_id(id))
                     .transpose()?,
-                scale: rational(scale, meter)?,
-                offset: rational(offset, meter)?,
+                scale: rational(scale, cx)?,
+                offset: rational(offset, cx)?,
             },
             NominalBodyKind::DimensionEquivalence {
                 dimension_node_ids,
                 root_scale,
             } => NominalBodyKind::DimensionEquivalence {
                 dimension_node_ids: [
-                    operand(&dimension_node_ids[0], meter)?,
-                    operand(&dimension_node_ids[1], meter)?,
+                    operand(&dimension_node_ids[0], cx)?,
+                    operand(&dimension_node_ids[1], cx)?,
                 ],
-                root_scale: rational(root_scale, meter)?,
+                root_scale: rational(root_scale, cx)?,
             },
         };
         Ok(Self { kind })
@@ -898,7 +899,7 @@ impl NominalBody {
 
     /// [`Self::from_value`] over a node of the retained document, whose
     /// operand slots read through `row`. Every list, name, number text and ID
-    /// the body keeps is charged to the meter before it is allocated, and
+    /// the body keeps is charged to the read context before it is allocated, and
     /// the same first defect is refused at the same path: a body-relative member
     /// path, except that a `root_scale` value defect and a `dimension_node_ids`
     /// length other than two refuse at the owning node (FR-322-AC-268).
@@ -909,7 +910,7 @@ impl NominalBody {
         row: &[CheckedOperandEntry],
         at: &dyn Fn() -> JsonPointer,
         node_at: &dyn Fn() -> JsonPointer,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Self, ValidationFailure> {
         let malformed =
             |path| ValidationFailure::refused(CheckedPackageRefusalCode::MalformedWire, path);
@@ -920,14 +921,14 @@ impl NominalBody {
             .get("term")
             .and_then(TermNode::as_str)
             .ok_or_else(|| malformed(at().key("term")))?;
-        let node_ref = |meter: &mut WorkMeter, member: &str| {
+        let node_ref = |cx: &mut ReadContext, member: &str| {
             let read = match body.get(member) {
-                Some(value) => meter.read_id(value, row)?.spelled(),
+                Some(value) => cx.read_id(value, row)?.spelled(),
                 None => None,
             };
             read.ok_or_else(|| malformed(at().key(member)))
         };
-        let rational = |meter: &mut WorkMeter, member: &str, positive_numerator: bool| {
+        let rational = |cx: &mut ReadContext, member: &str, positive_numerator: bool| {
             let path = || at().key(member);
             let node_path = || node_at();
             let value = body.get(member).ok_or_else(|| {
@@ -982,8 +983,8 @@ impl NominalBody {
                     })
                 })?;
             Ok(CheckedRational {
-                numerator: meter.boxed_str(numerator)?,
-                denominator: meter.boxed_str(denominator)?,
+                numerator: cx.boxed_str(numerator)?,
+                denominator: cx.boxed_str(denominator)?,
             })
         };
         let kind = match term {
@@ -999,19 +1000,22 @@ impl NominalBody {
                     .ok_or_else(|| malformed(at().key("members")))?;
                 // The distinct names, sorted, so a repeat is found without a
                 // tree.
-                let mut unique: Vec<&str> = meter.vec(values.len())?;
-                let mut members = meter.vec(values.len())?;
+                let mut unique: ScratchVec<&str> = cx.vec(values.len())?;
+                let mut members = cx.vec(values.len())?;
                 for (index, value) in values.enumerate() {
                     let member = value
                         .as_str()
                         .filter(|text| is_identifier(text))
                         .ok_or_else(|| malformed(at().key("members").index(index)))?;
-                    if !meter.insert_sorted(&mut unique, member)? {
+                    if !cx.insert_sorted(&mut unique, member)? {
                         return Err(malformed(at().key("members").index(index)));
                     }
-                    members.push(meter.boxed_str(member)?);
+                    members.push(cx.boxed_str(member)?);
                 }
-                Ok(NominalBodyKind::Enum { ordered, members })
+                Ok(NominalBodyKind::Enum {
+                    ordered,
+                    members: cx.retained(members),
+                })
             }
             "dimension" if body.exact_members(&["term", "base", "terms"]) => {
                 let base = body
@@ -1022,7 +1026,7 @@ impl NominalBody {
                     .get("terms")
                     .and_then(TermNode::items)
                     .ok_or_else(|| malformed(at().key("terms")))?;
-                let mut terms = meter.vec(values.len())?;
+                let mut terms = cx.vec(values.len())?;
                 for (index, value) in values.enumerate() {
                     let path = || at().key("terms").index(index);
                     if !value.is_object()
@@ -1031,7 +1035,7 @@ impl NominalBody {
                         return Err(malformed(path()));
                     }
                     let dimension_node_id = match value.get("dimension_node_id") {
-                        Some(id) => meter.read_id(id, row)?.spelled(),
+                        Some(id) => cx.read_id(id, row)?.spelled(),
                         None => None,
                     }
                     .ok_or_else(|| malformed(path().key("dimension_node_id")))?;
@@ -1042,10 +1046,13 @@ impl NominalBody {
                         .ok_or_else(|| malformed(path().key("exponent")))?;
                     terms.push(DimensionTerm {
                         dimension_node_id,
-                        exponent: meter.boxed_str(exponent)?,
+                        exponent: cx.boxed_str(exponent)?,
                     });
                 }
-                Ok(NominalBodyKind::Dimension { base, terms })
+                Ok(NominalBodyKind::Dimension {
+                    base,
+                    terms: cx.retained(terms),
+                })
             }
             "unit"
                 if body.exact_members(&[
@@ -1060,18 +1067,17 @@ impl NominalBody {
                 let target_unit_node_id = match target {
                     Some(value) if value.is_null() => None,
                     Some(value) => Some(
-                        meter
-                            .read_id(value, row)?
+                        cx.read_id(value, row)?
                             .spelled()
                             .ok_or_else(|| malformed(at().key("target_unit_node_id")))?,
                     ),
                     None => return Err(malformed(at().key("target_unit_node_id"))),
                 };
                 Ok(NominalBodyKind::Unit {
-                    dimension_node_id: node_ref(meter, "dimension_node_id")?,
+                    dimension_node_id: node_ref(cx, "dimension_node_id")?,
                     target_unit_node_id,
-                    scale: rational(meter, "scale", false)?,
-                    offset: rational(meter, "offset", false)?,
+                    scale: rational(cx, "scale", false)?,
+                    offset: rational(cx, "offset", false)?,
                 })
             }
             "dimension_equivalence"
@@ -1085,18 +1091,18 @@ impl NominalBody {
                     return Err(malformed(owner_node_pointer(at)));
                 }
                 let mut values = values;
-                let mut operand = |meter: &mut WorkMeter, index: usize| {
+                let mut operand = |cx: &mut ReadContext, index: usize| {
                     let value = values
                         .next()
                         .ok_or_else(|| malformed(at().key("dimension_node_ids")))?;
-                    CheckedDimensionOperand::from_term(value, row, meter)?
+                    CheckedDimensionOperand::from_term(value, row, cx)?
                         .ok_or_else(|| malformed(at().key("dimension_node_ids").index(index)))
                 };
-                let first = operand(meter, 0)?;
-                let second = operand(meter, 1)?;
+                let first = operand(cx, 0)?;
+                let second = operand(cx, 1)?;
                 Ok(NominalBodyKind::DimensionEquivalence {
                     dimension_node_ids: [first, second],
-                    root_scale: rational(meter, "root_scale", true)?,
+                    root_scale: rational(cx, "root_scale", true)?,
                 })
             }
             "dimension_equivalence"
@@ -1522,7 +1528,7 @@ type ModelNodes<'a> = SortedTable<(&'a str, &'a str), &'a CheckedNodeId>;
 /// insertion would hold.
 fn model_node_table<'a>(
     nodes: impl Iterator<Item = (Option<&'a super::CheckedNodeOwner>, &'a CheckedNodeId)> + Clone,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<ModelNodes<'a>, ValidationFailure> {
     let owned = |(owner, id): (Option<&'a super::CheckedNodeOwner>, &'a CheckedNodeId)| match owner
     {
@@ -1533,7 +1539,7 @@ fn model_node_table<'a>(
         _ => None,
     };
     let count = nodes.clone().filter_map(owned).count();
-    let mut entries = meter.vec(count)?;
+    let mut entries = cx.vec(count)?;
     entries.extend(nodes.filter_map(owned));
     Ok(SortedTable::from_vec(entries, |left, right| {
         std::ptr::from_ref(*right).cmp(&std::ptr::from_ref(*left))
@@ -1550,8 +1556,8 @@ enum BodyInput<'a> {
 
 impl<'a> BodyInput<'a> {
     /// The body of graph node `position` of the graph being validated.
-    fn of_graph(position: usize, meter: &WorkMeter<'a>) -> Self {
-        Self::Document(meter.body(position))
+    fn of_graph(position: usize, cx: &ReadContext<'a>) -> Self {
+        Self::Document(cx.body(position))
     }
 
     /// The string member `name` of an object body.
@@ -1574,7 +1580,7 @@ impl<'a> BodyInput<'a> {
         declaration: &CheckedNodeId,
         case: &str,
         position: usize,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<bool, ValidationFailure> {
         match self {
             Self::Document(Some((body, row))) => {
@@ -1585,11 +1591,11 @@ impl<'a> BodyInput<'a> {
                 {
                     return Ok(false);
                 }
-                meter.at_node(position, "enum_member");
+                cx.at_node(position, "enum_member");
                 let Some(spelled) = body.get("type") else {
                     return Ok(false);
                 };
-                Ok(meter.read_id(spelled, row)?.spelled().as_ref() == Some(declaration))
+                Ok(cx.read_id(spelled, row)?.spelled().as_ref() == Some(declaration))
             }
             Self::Document(None) => Ok(false),
             Self::Typed(super::CheckedTerm::Literal {
@@ -1597,7 +1603,7 @@ impl<'a> BodyInput<'a> {
                 value_kind: super::LiteralKind::Enum,
                 value,
             }) => Ok(value.as_str() == Some(case)
-                && meter.compare_ids(type_id, declaration)? == Ordering::Equal),
+                && cx.compare_ids(type_id, declaration)? == Ordering::Equal),
             Self::Typed(_) => Ok(false),
         }
     }
@@ -1623,20 +1629,20 @@ impl<'a> BodyInput<'a> {
     fn nominal(
         self,
         position: usize,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<NominalBody, ValidationFailure> {
         let at = || node_pointer(position).key("body");
         match self {
             Self::Document(Some((body, row))) => {
                 let node_at = || node_pointer(position);
-                NominalBody::from_document(body, row, &at, &node_at, meter)
+                NominalBody::from_document(body, row, &at, &node_at, cx)
             }
             Self::Document(None) => Err(ValidationFailure::refused(
                 CheckedPackageRefusalCode::MalformedWire,
                 at(),
             )),
             Self::Typed(term) => match NominalBody::from_term(term) {
-                Some(body) => body.duplicate(meter),
+                Some(body) => body.duplicate(cx),
                 None => {
                     let path = super::stage_storage::Path::root()
                         .key("semantic_graph")
@@ -1644,7 +1650,7 @@ impl<'a> BodyInput<'a> {
                         .index(position)
                         .key("body");
                     Err(super::stage_storage::refuse(
-                        meter,
+                        cx,
                         &super::stage_storage::Site::new(
                             super::PackageReadStage::Graph,
                             position,
@@ -1666,18 +1672,18 @@ impl<'a> BodyInput<'a> {
 /// document: a body outside the closed forms is refused at the node's body.
 fn read_nominal_body(
     position: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<NominalBody, ValidationFailure> {
-    BodyInput::of_graph(position, meter).nominal(position, meter)
+    BodyInput::of_graph(position, cx).nominal(position, cx)
 }
 
 /// [`read_nominal_body`] for a caller that treats a body outside the closed
 /// forms as absent; a refusal of the budget still stops the read.
 pub(super) fn nominal_body_if_closed(
     position: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<NominalBody>, ValidationFailure> {
-    match read_nominal_body(position, meter) {
+    match read_nominal_body(position, cx) {
         Ok(body) => Ok(Some(body)),
         Err(ValidationFailure::Refused(_)) => Ok(None),
         Err(stopped) => Err(stopped),
@@ -1691,17 +1697,17 @@ fn record_from_node<B>(
     position: usize,
     models: &[DomainModel],
     model_nodes: &ModelNodes<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<NominalRecord, ValidationFailure> {
     let at = || node_pointer(position);
     if kind == NominalKind::EnumMember {
         let case = body
             .string_member("value")
             .ok_or_else(|| invalid(at().key("body").key("value")))?;
-        let body_is_literal = body.is_enum_literal(&node.semantic_type, case, position, meter)?;
+        let body_is_literal = body.is_enum_literal(&node.semantic_type, case, position, cx)?;
         return Ok(NominalRecord::EnumMember(EnumMemberRecord {
-            declaration_node_id: meter.clone_id(&node.semantic_type)?,
-            case: meter.boxed_str(case)?,
+            declaration_node_id: cx.clone_id(&node.semantic_type)?,
+            case: cx.boxed_str(case)?,
             body_is_literal,
         }));
     }
@@ -1709,32 +1715,32 @@ fn record_from_node<B>(
         node.owner.as_ref(),
         Some(super::CheckedNodeOwner::Model { .. })
     ) {
-        return model_record_from_node(node, body, kind, position, models, model_nodes, meter);
+        return model_record_from_node(node, body, kind, position, models, model_nodes, cx);
     }
     let source_owner = match node.owner.as_ref() {
         Some(super::CheckedNodeOwner::Source {
             authority,
             identity,
         }) => NominalOwner::Source {
-            authority: meter.boxed_str(authority)?,
-            identity: meter.boxed_str(identity)?,
+            authority: cx.boxed_str(authority)?,
+            identity: cx.boxed_str(identity)?,
         },
         Some(super::CheckedNodeOwner::Model { identity, node }) => NominalOwner::Model {
-            identity: meter.boxed_str(identity)?,
-            node: meter.boxed_str(node)?,
+            identity: cx.boxed_str(identity)?,
+            node: cx.boxed_str(node)?,
         },
         _ => return Err(invalid(at().key("owner"))),
     };
-    let body = body.nominal(position, meter)?;
+    let body = body.nominal(position, cx)?;
     let mut declared = || -> Result<Vec<Box<str>>, ValidationFailure> {
         let Some(declaration) = node.declaration.as_ref() else {
             return Err(invalid(at().key("declaration")));
         };
-        let mut name = meter.vec(declaration.qualified_name.len())?;
+        let mut name = cx.vec(declaration.qualified_name.len())?;
         for segment in &declaration.qualified_name {
-            name.push(meter.boxed_str(segment)?);
+            name.push(cx.boxed_str(segment)?);
         }
-        Ok(name)
+        Ok(cx.retained(name))
     };
     match (kind, body.into_kind()) {
         (NominalKind::EnumDeclaration, NominalBodyKind::Enum { ordered, members }) => {
@@ -1791,8 +1797,8 @@ fn record_from_node<B>(
                         identity,
                     },
                     dimension_node_ids: [
-                        meter.clone_id(dimension_node_ids[0].node_id())?,
-                        meter.clone_id(dimension_node_ids[1].node_id())?,
+                        cx.clone_id(dimension_node_ids[0].node_id())?,
+                        cx.clone_id(dimension_node_ids[1].node_id())?,
                     ],
                     operands: dimension_node_ids,
                     root_scale,
@@ -1804,10 +1810,10 @@ fn record_from_node<B>(
 }
 
 /// A one-segment declaration name, charged first.
-fn single_segment(name: &str, meter: &mut WorkMeter) -> Result<Vec<Box<str>>, ValidationFailure> {
-    let mut segments = meter.vec(1)?;
-    segments.push(meter.boxed_str(name)?);
-    Ok(segments)
+fn single_segment(name: &str, cx: &mut ReadContext) -> Result<Vec<Box<str>>, ValidationFailure> {
+    let mut segments = cx.vec(1)?;
+    segments.push(cx.boxed_str(name)?);
+    Ok(cx.retained(segments))
 }
 
 fn model_record_from_node<B>(
@@ -1817,7 +1823,7 @@ fn model_record_from_node<B>(
     position: usize,
     models: &[DomainModel],
     model_nodes: &ModelNodes<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<NominalRecord, ValidationFailure> {
     use crate::checked_package::shared::CheckedNodePathSegment as Segment;
     let at = || node_pointer(position);
@@ -1851,15 +1857,15 @@ fn model_record_from_node<B>(
         .iter()
         .find(|model| model.identity.as_ref() == identity.as_ref())
         .ok_or_else(|| invalid(at().key("owner")))?;
-    let resolve = |meter: &mut WorkMeter, fcd_identity: &str| match model_nodes
+    let resolve = |cx: &mut ReadContext, fcd_identity: &str| match model_nodes
         .get(&(identity, fcd_identity))
     {
-        Some(id) => meter.clone_id(id),
+        Some(id) => cx.clone_id(id),
         None => Err(invalid(at().key("owner"))),
     };
     let owner = NominalOwner::Model {
-        identity: meter.boxed_str(identity)?,
-        node: meter.boxed_str(owner_node)?,
+        identity: cx.boxed_str(identity)?,
+        node: cx.boxed_str(owner_node)?,
     };
     match kind {
         NominalKind::Dimension => {
@@ -1867,18 +1873,18 @@ fn model_record_from_node<B>(
                 .dimensions
                 .get(owner_node)
                 .ok_or_else(|| invalid(at().key("owner")))?;
-            let mut terms = meter.vec(selected.terms.len())?;
+            let mut terms = cx.vec(selected.terms.len())?;
             for (target, exponent) in &selected.terms {
                 terms.push(DimensionTerm {
-                    dimension_node_id: resolve(meter, target)?,
-                    exponent: meter.boxed_str(exponent)?,
+                    dimension_node_id: resolve(cx, target)?,
+                    exponent: cx.boxed_str(exponent)?,
                 });
             }
             Ok(NominalRecord::Dimension(DimensionRecord {
                 owner,
-                qualified_declaration: single_segment(&selected.name, meter)?,
+                qualified_declaration: single_segment(&selected.name, cx)?,
                 base: selected.base,
-                terms,
+                terms: cx.retained(terms),
             }))
         }
         NominalKind::Unit => {
@@ -1886,25 +1892,25 @@ fn model_record_from_node<B>(
                 .units
                 .get(owner_node)
                 .ok_or_else(|| invalid(at().key("owner")))?;
-            let ratio = |text: &str, meter: &mut WorkMeter| {
+            let ratio = |text: &str, cx: &mut ReadContext| {
                 let (numerator, denominator) = text.split_once('/').unwrap_or((text, "1"));
                 Ok::<_, ValidationFailure>(CheckedRational {
-                    numerator: meter.boxed_str(numerator)?,
-                    denominator: meter.boxed_str(denominator)?,
+                    numerator: cx.boxed_str(numerator)?,
+                    denominator: cx.boxed_str(denominator)?,
                 })
             };
-            let dimension_node_id = resolve(meter, &selected.dimension)?;
+            let dimension_node_id = resolve(cx, &selected.dimension)?;
             let target_unit_node_id = match selected.target.as_deref() {
-                Some(target) => Some(resolve(meter, target)?),
+                Some(target) => Some(resolve(cx, target)?),
                 None => None,
             };
             Ok(NominalRecord::Unit(UnitRecord {
                 owner,
-                qualified_declaration: single_segment(&selected.name, meter)?,
+                qualified_declaration: single_segment(&selected.name, cx)?,
                 dimension_node_id,
                 target_unit_node_id,
-                scale: ratio(&selected.scale, meter)?,
-                offset: ratio(&selected.offset, meter)?,
+                scale: ratio(&selected.scale, cx)?,
+                offset: ratio(&selected.offset, cx)?,
             }))
         }
         _ => Err(invalid(at().key("owner"))),
@@ -1922,15 +1928,15 @@ pub(super) fn validate_nominal_nodes<B>(
     models: &[DomainModel],
     dependencies: &SuppliedDependencies<'_>,
     terms: &[Option<super::CheckedTerm>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Vec<CheckedNodeId>, ValidationFailure> {
     let model_nodes = model_node_table(
         nodes
             .iter()
             .map(|node| (node.owner.as_ref(), &node.node_id)),
-        meter,
+        cx,
     )?;
-    let mut records: Vec<Option<NominalRecord>> = meter.vec(nodes.len())?;
+    let mut records: ScratchVec<Option<NominalRecord>> = cx.vec(nodes.len())?;
     records.resize_with(nodes.len(), || None);
     for &position in index.values() {
         if let Some(required) = NominalKind::required_by(kinds[position]) {
@@ -1948,24 +1954,24 @@ pub(super) fn validate_nominal_nodes<B>(
                 position,
                 models,
                 &model_nodes,
-                meter,
+                cx,
             )?);
         }
     }
     // Of two models with one identity the later one is kept.
-    let mut identified = meter.vec::<(&str, &DomainModel)>(models.len())?;
+    let mut identified = cx.vec::<(&str, &DomainModel)>(models.len())?;
     identified.extend(models.iter().map(|model| (model.identity.as_ref(), model)));
     let selected_models = SortedTable::from_vec(identified, |left, right| {
         std::ptr::from_ref(*right).cmp(&std::ptr::from_ref(*left))
     });
-    let imported = imported_nominals(dependencies, meter)?;
-    let mut imported_ids = meter.vec(imported.len())?;
+    let imported = imported_nominals(dependencies, cx)?;
+    let mut imported_ids = cx.vec(imported.len())?;
     for (id, _) in imported.iter() {
-        imported_ids.push(meter.clone_id(id)?);
+        imported_ids.push(cx.clone_id(id)?);
     }
     imported_ids.sort_unstable();
     imported_ids.dedup();
-    let mut owners = meter.vec(nodes.len())?;
+    let mut owners = cx.vec(nodes.len())?;
     owners.extend(nodes.iter().map(|node| node.owner.as_ref()));
     let graph = NominalGraph {
         owners,
@@ -1975,9 +1981,9 @@ pub(super) fn validate_nominal_nodes<B>(
         selected_models,
         imported,
     };
-    let mut roots: Vec<&CheckedNodeId> = Vec::new();
-    let mut equivalence_pairs: Vec<&[CheckedNodeId; 2]> = Vec::new();
-    let mut equivalences = Vec::new();
+    let mut roots: ScratchVec<&CheckedNodeId> = ScratchVec::default();
+    let mut equivalence_pairs: ScratchVec<&[CheckedNodeId; 2]> = ScratchVec::default();
+    let mut equivalences = ScratchVec::default();
     for &position in index.values() {
         let node = &nodes[position];
         let kind = kinds[position];
@@ -1985,7 +1991,7 @@ pub(super) fn validate_nominal_nodes<B>(
             node: NominalNode::of(node),
             position,
         };
-        meter.at_node(position, super::graph_storage::node_form(&node.node_tag));
+        cx.at_node(position, super::graph_storage::node_form(&node.node_tag));
         let required = NominalKind::required_by(kind);
         let record = match (required, records[position].as_ref()) {
             (None, None) => continue,
@@ -1998,50 +2004,43 @@ pub(super) fn validate_nominal_nodes<B>(
             _ => return Err(invalid(site.nominal_member(&[]))),
         };
         let at = super::natural::site(
-            meter,
+            cx,
             super::stage_storage::Path::root()
                 .key("semantic_graph")
                 .key("nodes")
                 .index(position)
                 .key("body"),
         );
-        super::natural::work_at(meter, at, 1)?;
+        super::natural::work_at(cx, at, 1)?;
         match record {
             NominalRecord::EnumDeclaration(declaration) => {
-                validate_enum_declaration(declaration, &site, &graph, lock, meter)?;
+                validate_enum_declaration(declaration, &site, &graph, lock, cx)?;
             }
             NominalRecord::EnumMember(member) => {
-                validate_enum_member(&site, member, &graph, meter)?;
+                validate_enum_member(&site, member, &graph, cx)?;
             }
             NominalRecord::Dimension(dimension) => {
-                validate_dimension(&site, dimension, &graph, lock, meter)?;
+                validate_dimension(&site, dimension, &graph, lock, cx)?;
             }
             NominalRecord::DimensionEquivalence(equivalence) => {
-                validate_dimension_equivalence(
-                    &site,
-                    equivalence,
-                    &graph,
-                    dependencies,
-                    lock,
-                    meter,
-                )?;
+                validate_dimension_equivalence(&site, equivalence, &graph, dependencies, lock, cx)?;
                 let first =
-                    meter.insert_sorted(&mut equivalence_pairs, &equivalence.dimension_node_ids)?;
+                    cx.insert_sorted(&mut equivalence_pairs, &equivalence.dimension_node_ids)?;
                 require(first, || site.pointer())?;
-                meter.push(&mut equivalences, (position, equivalence))?;
+                cx.push(&mut equivalences, (position, equivalence))?;
             }
             NominalRecord::Unit(unit) => {
-                validate_unit(&site, unit, &graph, lock, meter)?;
+                validate_unit(&site, unit, &graph, lock, cx)?;
                 if unit.target_unit_node_id.is_none() {
                     // A dimension has exactly one targetless root unit.
-                    let first = meter.insert_sorted(&mut roots, &unit.dimension_node_id)?;
+                    let first = cx.insert_sorted(&mut roots, &unit.dimension_node_id)?;
                     require(first, || site.nominal_member(&["target_unit_node_id"]))?;
                 }
             }
         }
     }
-    validate_equivalence_graph(&graph, &equivalences, meter)?;
-    Ok(imported_ids)
+    validate_equivalence_graph(&graph, &equivalences, cx)?;
+    Ok(cx.retained(imported_ids))
 }
 
 /// Reuses admitted dependency meanings for cross-package nominal references.
@@ -2049,29 +2048,29 @@ pub(super) fn validate_nominal_nodes<B>(
 /// charges those visits before any local equivalence comparison.
 fn imported_nominals<'e>(
     dependencies: &SuppliedDependencies<'e>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<SortedTable<&'e CheckedNodeId, NominalRecord>, ValidationFailure> {
     // Requests made here are charged to the imported nominal, by its position
     // in its own package, and the caller's site returns when the walk ends.
-    let caller_site = meter.site();
-    let mut pending = dependencies.packages(meter)?;
-    let mut seen: Vec<&str> = Vec::new();
-    let mut records: Vec<(&CheckedNodeId, NominalRecord)> = Vec::new();
+    let caller_site = cx.site();
+    let mut pending = dependencies.packages(cx)?;
+    let mut seen: ScratchVec<&str> = ScratchVec::default();
+    let mut records: ScratchVec<(&CheckedNodeId, NominalRecord)> = ScratchVec::default();
     while let Some(package) = pending.pop() {
-        meter.charge(1, || JsonPointer::root().key("lock"))?;
-        if !meter.insert_sorted(&mut seen, package.name())? {
+        cx.charge(1, || JsonPointer::root().key("lock"))?;
+        if !cx.insert_sorted(&mut seen, package.name())? {
             continue;
         }
-        meter.room(&mut pending, package.direct_dependencies.len())?;
+        cx.room(&mut pending, package.direct_dependencies.len())?;
         pending.extend(package.direct_dependencies.iter().map(AsRef::as_ref));
         let at = super::natural::site(
-            meter,
+            cx,
             super::stage_storage::Path::root()
                 .key("semantic_graph")
                 .key("nodes"),
         );
         super::natural::work_at(
-            meter,
+            cx,
             at,
             u64::try_from(package.resolved_graph().nodes.len()).unwrap_or(u64::MAX),
         )?;
@@ -2081,7 +2080,7 @@ fn imported_nominals<'e>(
                 .nodes
                 .iter()
                 .map(|node| (node.owner.as_ref(), &node.node_id)),
-            meter,
+            cx,
         )?;
         for (position, (node, kind)) in package
             .resolved_graph()
@@ -2093,7 +2092,7 @@ fn imported_nominals<'e>(
             let Some(required) = NominalKind::required_by(*kind) else {
                 continue;
             };
-            meter.at_row("imported_nominals", position);
+            cx.at_row("imported_nominals", position);
             let record = record_from_node(
                 node,
                 BodyInput::Typed(&node.body),
@@ -2101,12 +2100,12 @@ fn imported_nominals<'e>(
                 position,
                 package.models.selected_models(),
                 &model_nodes,
-                meter,
+                cx,
             )?;
-            meter.push(&mut records, (&node.node_id, record))?;
+            cx.push(&mut records, (&node.node_id, record))?;
         }
     }
-    meter.restore_site(caller_site);
+    cx.restore_site(caller_site);
     // A node id names one node, so each id holds its one record.
     Ok(SortedTable::from_vec(records, |_, _| Ordering::Equal))
 }
@@ -2117,13 +2116,13 @@ fn validate_dimension_equivalence(
     graph: &NominalGraph<'_>,
     dependencies: &SuppliedDependencies<'_>,
     lock: &CheckedPackageLockV2,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let ids = &equivalence.dimension_node_ids;
     for (position, operand) in equivalence.operands.iter().enumerate() {
         let id = operand.node_id();
         let at = || site.nominal_member(&["dimension_node_ids"]).index(position);
-        meter.charge(1, || {
+        cx.charge(1, || {
             site.nominal_member(&["dimension_node_ids"]).index(position)
         })?;
         match operand {
@@ -2172,7 +2171,7 @@ fn validate_dimension_equivalence(
         )?;
     }
     require(ids[0] < ids[1], || site.pointer())?;
-    meter.charge(
+    cx.charge(
         u64::try_from(lock.sources.len()).unwrap_or(u64::MAX),
         || site.nominal_member(&["owner"]),
     )?;
@@ -2185,7 +2184,7 @@ fn validate_dimension_equivalence(
     )?;
     validate_rational(
         &equivalence.root_scale,
-        meter,
+        cx,
         super::stage_storage::Path::root()
             .key("semantic_graph")
             .key("nodes")
@@ -2212,18 +2211,12 @@ fn validate_dimension_equivalence(
     Ok(())
 }
 
-/// An exact ratio. Every operation charges the work meter, and every limb
-/// block it needs the read-storage budget, before allocating or multiplying
-/// integers from the untrusted package.
+/// An exact ratio. Arithmetic borrows the reader's value bounds and storage
+/// instead of pricing limb work.
 #[derive(Debug, Eq, PartialEq)]
 struct ExactRatio {
     numerator: Integer,
     denominator: Integer,
-}
-
-/// The bytes a big-endian rendering of `value` takes, at least one.
-fn byte_length(value: &Integer) -> u64 {
-    value.magnitude_bits().div_ceil(8).max(1)
 }
 
 impl ExactRatio {
@@ -2243,10 +2236,10 @@ impl ExactRatio {
 
     fn parse(
         value: &CheckedRational,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         at: &dyn Fn() -> JsonPointer,
     ) -> Result<Self, ValidationFailure> {
-        Self::parse_parts(&value.numerator, &value.denominator, meter, at)
+        Self::parse_parts(&value.numerator, &value.denominator, cx, at)
     }
 
     /// The ratio `numerator / denominator` from its two decimal texts, read
@@ -2254,17 +2247,13 @@ impl ExactRatio {
     fn parse_parts(
         numerator: &str,
         denominator: &str,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         at: &dyn Fn() -> JsonPointer,
     ) -> Result<Self, ValidationFailure> {
-        meter.charge(
-            u64::try_from(numerator.len().saturating_add(denominator.len())).unwrap_or(u64::MAX),
-            at,
-        )?;
-        let numerator = meter
+        let numerator = cx
             .exact_integer(numerator)?
             .ok_or_else(|| invalid(at().key("numerator")))?;
-        let denominator = meter
+        let denominator = cx
             .exact_integer(denominator)?
             .ok_or_else(|| invalid(at().key("denominator")))?;
         if denominator.is_zero() {
@@ -2276,17 +2265,17 @@ impl ExactRatio {
         })
     }
 
-    fn duplicate(&self, meter: &mut WorkMeter) -> Result<Self, ValidationFailure> {
+    fn duplicate(&self, cx: &mut ReadContext) -> Result<Self, ValidationFailure> {
         Ok(Self {
-            numerator: meter.exact_clone(&self.numerator)?,
-            denominator: meter.exact_clone(&self.denominator)?,
+            numerator: cx.exact_clone(&self.numerator)?,
+            denominator: cx.exact_clone(&self.denominator)?,
         })
     }
 
-    fn inverse(&self, meter: &mut WorkMeter) -> Result<Self, ValidationFailure> {
+    fn inverse(&self, cx: &mut ReadContext) -> Result<Self, ValidationFailure> {
         Ok(Self {
-            numerator: meter.exact_clone(&self.denominator)?,
-            denominator: meter.exact_clone(&self.numerator)?,
+            numerator: cx.exact_clone(&self.denominator)?,
+            denominator: cx.exact_clone(&self.numerator)?,
         })
     }
 
@@ -2294,97 +2283,84 @@ impl ExactRatio {
     fn reduced(
         numerator: Integer,
         denominator: Integer,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         at: &dyn Fn() -> JsonPointer,
     ) -> Result<Self, ValidationFailure> {
-        let common = meter.exact_gcd(&numerator, &denominator)?;
-        let (Some(numerator), Some(denominator)) = (
-            meter.exact_div(&numerator, &common)?,
-            meter.exact_div(&denominator, &common)?,
-        ) else {
+        if denominator.is_zero() {
             return Err(invalid(at()));
-        };
+        }
+        let reduced = cx.exact_rational(&numerator, &denominator)?;
         Ok(Self {
-            numerator,
-            denominator,
+            numerator: cx.exact_clone(reduced.numerator())?,
+            denominator: cx.exact_clone(reduced.denominator())?,
         })
     }
 
     fn multiply(
         &self,
         other: &Self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         at: &dyn Fn() -> JsonPointer,
     ) -> Result<Self, ValidationFailure> {
-        let size = byte_length(&self.numerator)
-            .saturating_add(byte_length(&self.denominator))
-            .saturating_add(byte_length(&other.numerator))
-            .saturating_add(byte_length(&other.denominator));
-        meter.charge(size.saturating_mul(size).saturating_mul(size).max(1), at)?;
-        let numerator = meter.exact_mul(&self.numerator, &other.numerator)?;
-        let denominator = meter.exact_mul(&self.denominator, &other.denominator)?;
-        Self::reduced(numerator, denominator, meter, at)
+        let numerator = cx.exact_mul(&self.numerator, &other.numerator)?;
+        let denominator = cx.exact_mul(&self.denominator, &other.denominator)?;
+        Self::reduced(numerator, denominator, cx, at)
     }
 
     fn add(
         &self,
         other: &Self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         at: &dyn Fn() -> JsonPointer,
     ) -> Result<Self, ValidationFailure> {
-        let size = byte_length(&self.numerator)
-            .saturating_add(byte_length(&self.denominator))
-            .saturating_add(byte_length(&other.numerator))
-            .saturating_add(byte_length(&other.denominator));
-        meter.charge(size.saturating_mul(size).saturating_mul(size).max(1), at)?;
-        let left = meter.exact_mul(&self.numerator, &other.denominator)?;
-        let right = meter.exact_mul(&other.numerator, &self.denominator)?;
-        let numerator = meter.exact_add(&left, &right)?;
-        let denominator = meter.exact_mul(&self.denominator, &other.denominator)?;
-        Self::reduced(numerator, denominator, meter, at)
+        let left = cx.exact_mul(&self.numerator, &other.denominator)?;
+        let right = cx.exact_mul(&other.numerator, &self.denominator)?;
+        let numerator = cx.exact_add(&left, &right)?;
+        let denominator = cx.exact_mul(&self.denominator, &other.denominator)?;
+        Self::reduced(numerator, denominator, cx, at)
     }
 
     fn divide(
         &self,
         other: &Self,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         at: &dyn Fn() -> JsonPointer,
     ) -> Result<Self, ValidationFailure> {
-        let inverse = other.inverse(meter)?;
-        self.multiply(&inverse, meter, at)
+        let inverse = other.inverse(cx)?;
+        self.multiply(&inverse, cx, at)
     }
 
     fn power(
         &self,
         exponent: &str,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         at: &dyn Fn() -> JsonPointer,
     ) -> Result<Self, ValidationFailure> {
         let (negative, magnitude) = match exponent.strip_prefix('-') {
             Some(magnitude) => (true, magnitude),
             None => (false, exponent),
         };
-        meter.charge(u64::try_from(magnitude.len()).unwrap_or(u64::MAX), at)?;
-        let mut exponent = meter
-            .exact_integer(magnitude)?
-            .ok_or_else(|| invalid(at()))?;
+        let mut exponent = cx.exact_integer(magnitude)?.ok_or_else(|| invalid(at()))?;
         let two = Integer::from(2_u64);
-        let mut power = self.duplicate(meter)?;
+        let mut power = self.duplicate(cx)?;
         let mut result = Self::one();
         while !exponent.is_zero() {
-            meter.charge(byte_length(&exponent), at)?;
+            cx.execution
+                .bounds
+                .poll()
+                .map_err(ValidationFailure::Stopped)?;
             if !exponent.is_even() {
-                result = result.multiply(&power, meter, at)?;
+                result = result.multiply(&power, cx, at)?;
             }
-            exponent = meter
+            exponent = cx
                 .exact_div(&exponent, &two)?
                 .ok_or_else(|| invalid(at()))?;
             if !exponent.is_zero() {
-                power = power.multiply(&power, meter, at)?;
+                power = power.multiply(&power, cx, at)?;
             }
         }
         if negative {
-            result.inverse(meter)
+            result.inverse(cx)
         } else {
             Ok(result)
         }
@@ -2400,23 +2376,34 @@ impl ExactRatio {
 /// stage owns their shape refusal; a denied reservation always stops the read.
 pub(super) fn duration_terms<B>(
     nodes: &[CheckedSemanticNodeV2<B>],
-    meter: &mut WorkMeter,
-) -> Result<Vec<Option<super::CheckedTerm>>, ValidationFailure> {
-    let mut terms = meter.vec(nodes.len())?;
+    cx: &mut ReadContext,
+) -> Result<ScratchVec<Option<super::CheckedTerm>>, ValidationFailure> {
+    let mut terms = cx.vec(nodes.len())?;
     for (position, node) in nodes.iter().enumerate() {
         let body = if node.node_tag.as_ref() == "scalar_type"
             && matches!(node.semantic_form.as_ref(), "unit" | "dimension")
         {
-            nominal_body_if_closed(position, meter)?
+            nominal_body_if_closed(position, cx)?
         } else {
             None
         };
-        terms.push(if let Some(body) = body {
-            meter.reserve(std::mem::size_of::<NominalBody>())?;
+        let term = if let Some(body) = body {
+            let bytes = std::mem::size_of::<NominalBody>();
+            cx.reserve(bytes)?;
+            // The box lives exactly as long as the list, which never grows:
+            // its storage joins the list's lease and is released with it.
+            let boxed = cx.budget_mut().take_read_allocation(bytes as u64);
+            match terms.parts_mut().1 {
+                Some(lease) => lease
+                    .merge(boxed)
+                    .expect("the list and its boxes share the read's storage owner"),
+                none => *none = Some(boxed),
+            }
             Some(super::CheckedTerm::NominalBody(Box::new(body)))
         } else {
             None
-        });
+        };
+        terms.push(term);
     }
     Ok(terms)
 }
@@ -2436,10 +2423,10 @@ pub(super) fn source_clock_unit_is_linear_time<B>(
     terms: &[Option<super::CheckedTerm>],
     name: &str,
     source_owner: &super::CheckedNodeOwner,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     let at = || JsonPointer::root().key("semantic_graph").key("nodes");
-    meter.charge(u64::try_from(nodes.len()).unwrap_or(u64::MAX), at)?;
+    cx.charge(u64::try_from(nodes.len()).unwrap_or(u64::MAX), at)?;
     let Some((position, unit)) = nodes.iter().enumerate().find(|(_, node)| {
         node.node_tag.as_ref() == "scalar_type"
             && node.semantic_form.as_ref() == "unit"
@@ -2500,19 +2487,19 @@ pub(super) fn source_clock_unit_is_linear_time<B>(
         unit_scale,
         unit_offset,
     );
-    let mut seen = Vec::new();
-    meter.insert_sorted(&mut seen, position)?;
+    let mut seen = ScratchVec::default();
+    cx.insert_sorted(&mut seen, position)?;
     loop {
-        meter.at_node(position, "scalar_type");
-        let edge_scale = ExactRatio::parse(current.2, meter, &at)?;
-        let edge_offset = ExactRatio::parse(current.3, meter, &at)?;
+        cx.at_node(position, "scalar_type");
+        let edge_scale = ExactRatio::parse(current.2, cx, &at)?;
+        let edge_offset = ExactRatio::parse(current.3, cx, &at)?;
         offset = offset
-            .multiply(&edge_scale, meter, &at)?
-            .add(&edge_offset, meter, &at)?;
+            .multiply(&edge_scale, cx, &at)?
+            .add(&edge_offset, cx, &at)?;
         let Some(target) = current.1.as_ref() else {
             break;
         };
-        meter.charge(u64::try_from(nodes.len()).unwrap_or(u64::MAX), at)?;
+        cx.charge(u64::try_from(nodes.len()).unwrap_or(u64::MAX), at)?;
         let Some((target_position, target_unit)) = nodes
             .iter()
             .enumerate()
@@ -2520,7 +2507,7 @@ pub(super) fn source_clock_unit_is_linear_time<B>(
         else {
             return Ok(false);
         };
-        if !meter.insert_sorted(&mut seen, target_position)?
+        if !cx.insert_sorted(&mut seen, target_position)?
             || target_unit.owner != unit.owner
             || target_unit.node_tag.as_ref() != "scalar_type"
             || target_unit.semantic_form.as_ref() != "unit"
@@ -2552,9 +2539,9 @@ pub(super) fn duration_unit_key<B>(
     nodes: &[CheckedSemanticNodeV2<B>],
     terms: &[Option<super::CheckedTerm>],
     name: &str,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<CheckedNodeId>, ValidationFailure> {
-    meter.charge(u64::try_from(nodes.len()).unwrap_or(u64::MAX), || {
+    cx.charge(u64::try_from(nodes.len()).unwrap_or(u64::MAX), || {
         JsonPointer::root().key("semantic_graph").key("nodes")
     })?;
     let Some((position, node)) = nodes.iter().enumerate().find(|(_, node)| {
@@ -2591,8 +2578,8 @@ pub(super) fn duration_unit_key<B>(
         return Ok(None);
     }
     let at = || node_pointer(position);
-    meter.at_node(position, "scalar_type");
-    meter.charge(u64::try_from(nodes.len()).unwrap_or(u64::MAX), at)?;
+    cx.at_node(position, "scalar_type");
+    cx.charge(u64::try_from(nodes.len()).unwrap_or(u64::MAX), at)?;
     let Some((dimension_position, dimension)) = nodes
         .iter()
         .enumerate()
@@ -2627,15 +2614,15 @@ pub(super) fn duration_unit_key<B>(
         unit_scale,
         unit_offset,
     );
-    let mut seen: Vec<usize> = Vec::new();
+    let mut seen: ScratchVec<usize> = ScratchVec::default();
     loop {
-        meter.charge(u64::try_from(nodes.len()).unwrap_or(u64::MAX), at)?;
-        let edge_scale = ExactRatio::parse(current.2, meter, &at)?;
-        let edge_offset = ExactRatio::parse(current.3, meter, &at)?;
+        cx.charge(u64::try_from(nodes.len()).unwrap_or(u64::MAX), at)?;
+        let edge_scale = ExactRatio::parse(current.2, cx, &at)?;
+        let edge_offset = ExactRatio::parse(current.3, cx, &at)?;
         offset = offset
-            .multiply(&edge_scale, meter, &at)?
-            .add(&edge_offset, meter, &at)?;
-        scale = scale.multiply(&edge_scale, meter, &at)?;
+            .multiply(&edge_scale, cx, &at)?
+            .add(&edge_offset, cx, &at)?;
+        scale = scale.multiply(&edge_scale, cx, &at)?;
         let Some(target) = current.1.as_ref() else {
             break;
         };
@@ -2647,7 +2634,7 @@ pub(super) fn duration_unit_key<B>(
             return Ok(None);
         };
         // A node id names one node, so a repeated target is a repeated position.
-        if !meter.insert_sorted(&mut seen, next_position)? {
+        if !cx.insert_sorted(&mut seen, next_position)? {
             return Ok(None);
         }
         let Some(body) = nominal_term(terms, next_position) else {
@@ -2670,7 +2657,7 @@ pub(super) fn duration_unit_key<B>(
     if scale != ExactRatio::one() || offset != ExactRatio::zero() {
         return Ok(None);
     }
-    Ok(Some(meter.clone_id(&node.node_id)?))
+    Ok(Some(cx.clone_id(&node.node_id)?))
 }
 
 /// Resolve a selected model's `s` after its FCD document has been admitted.
@@ -2680,7 +2667,7 @@ pub(super) fn duration_unit_key<B>(
 pub(super) fn model_duration_unit_key<B>(
     nodes: &[CheckedSemanticNodeV2<B>],
     model: &DomainModel,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<CheckedNodeId>, ValidationFailure> {
     let identity = model.identity.as_ref();
     let Some((unit_identity, unit)) = model
@@ -2721,23 +2708,23 @@ pub(super) fn model_duration_unit_key<B>(
     let mut scale = ExactRatio::one();
     let mut offset = ExactRatio::zero();
     let mut current = unit;
-    let mut seen: Vec<&str> = Vec::new();
+    let mut seen: ScratchVec<&str> = ScratchVec::default();
     loop {
-        meter.charge(u64::try_from(nodes.len()).unwrap_or(u64::MAX), at)?;
-        let ratio = |text: &str, meter: &mut WorkMeter| {
+        cx.charge(u64::try_from(nodes.len()).unwrap_or(u64::MAX), at)?;
+        let ratio = |text: &str, cx: &mut ReadContext| {
             let (numerator, denominator) = text.split_once('/').unwrap_or((text, "1"));
-            ExactRatio::parse_parts(numerator, denominator, meter, &at)
+            ExactRatio::parse_parts(numerator, denominator, cx, &at)
         };
-        let edge_scale = ratio(&current.scale, meter)?;
-        let edge_offset = ratio(&current.offset, meter)?;
+        let edge_scale = ratio(&current.scale, cx)?;
+        let edge_offset = ratio(&current.offset, cx)?;
         offset = offset
-            .multiply(&edge_scale, meter, &at)?
-            .add(&edge_offset, meter, &at)?;
-        scale = scale.multiply(&edge_scale, meter, &at)?;
+            .multiply(&edge_scale, cx, &at)?
+            .add(&edge_offset, cx, &at)?;
+        scale = scale.multiply(&edge_scale, cx, &at)?;
         let Some(target) = current.target.as_deref() else {
             break;
         };
-        if !meter.insert_sorted(&mut seen, target)? || node_for(target).is_none() {
+        if !cx.insert_sorted(&mut seen, target)? || node_for(target).is_none() {
             return Ok(None);
         }
         let Some(next) = model.units.get(target) else {
@@ -2751,7 +2738,7 @@ pub(super) fn model_duration_unit_key<B>(
     if scale != ExactRatio::one() || offset != ExactRatio::zero() {
         return Ok(None);
     }
-    Ok(Some(meter.clone_id(&unit_node.node_id)?))
+    Ok(Some(cx.clone_id(&unit_node.node_id)?))
 }
 
 /// The canonical base component and exact root scale of each dimension an
@@ -2759,7 +2746,7 @@ pub(super) fn model_duration_unit_key<B>(
 /// block; an entry names its component by that block's index.
 struct Potentials<'a> {
     ids: Vec<&'a CheckedNodeId>,
-    entries: Vec<Option<(usize, ExactRatio)>>,
+    entries: ScratchVec<Option<(usize, ExactRatio)>>,
 }
 
 impl<'a> Potentials<'a> {
@@ -2787,9 +2774,9 @@ fn equivalence_potentials<'a>(
     graph: &'a NominalGraph<'a>,
     edges: &'a [(usize, &'a DimensionEquivalenceRecord)],
     base_only: bool,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Potentials<'a>, ValidationFailure> {
-    meter.charge(
+    cx.charge(
         u64::try_from(graph.owners.len()).unwrap_or(u64::MAX),
         || JsonPointer::root().key("semantic_graph").key("nodes"),
     )?;
@@ -2800,7 +2787,7 @@ fn equivalence_potentials<'a>(
         .len()
         .saturating_add(graph.imported.len())
         .saturating_add(edges.len().saturating_mul(2));
-    let mut ids: Vec<&CheckedNodeId> = meter.vec(reachable)?;
+    let mut ids: ScratchVec<&CheckedNodeId> = cx.vec(reachable)?;
     ids.extend(graph.index.keys().copied());
     ids.extend(graph.imported.iter().map(|(id, _)| *id));
     for (_, edge) in edges {
@@ -2810,8 +2797,8 @@ fn equivalence_potentials<'a>(
     ids.dedup();
     let count = ids.len();
     let mut potentials = Potentials {
-        ids,
-        entries: meter.vec(count)?,
+        ids: cx.retained(ids),
+        entries: cx.vec(count)?,
     };
     potentials.entries.resize_with(count, || None);
     let located = |potentials: &Potentials<'_>, id: &CheckedNodeId| {
@@ -2821,9 +2808,9 @@ fn equivalence_potentials<'a>(
     };
     // The members of each component as a circular list, and the size of the
     // component at the position of the dimension that names it.
-    let mut next: Vec<usize> = meter.vec(count)?;
+    let mut next: ScratchVec<usize> = cx.vec(count)?;
     next.extend(0..count);
-    let mut size: Vec<usize> = meter.vec(count)?;
+    let mut size: ScratchVec<usize> = cx.vec(count)?;
     size.resize(count, 1);
     for (position, edge) in edges {
         let ends = &edge.dimension_node_ids;
@@ -2832,9 +2819,9 @@ fn equivalence_potentials<'a>(
             continue;
         }
         let at = || node_pointer(*position);
-        meter.at_node(*position, "scalar_type");
+        cx.at_node(*position, "scalar_type");
         // The first end's root is `ratio` times the second end's.
-        let ratio = ExactRatio::parse(&edge.root_scale, meter, &at)?;
+        let ratio = ExactRatio::parse(&edge.root_scale, cx, &at)?;
         let first = located(&potentials, &ends[0])?;
         let second = located(&potentials, &ends[1])?;
         for end in [first, second] {
@@ -2850,7 +2837,7 @@ fn equivalence_potentials<'a>(
         };
         let (first_component, second_component) = (*first_component, *second_component);
         // The potential the first end must have, in the second's component.
-        let required = second_ratio.multiply(&ratio, meter, &at)?;
+        let required = second_ratio.multiply(&ratio, cx, &at)?;
         if first_component == second_component {
             require(*first_ratio == required, at)?;
             continue;
@@ -2858,10 +2845,10 @@ fn equivalence_potentials<'a>(
         // Rewrite the smaller component into the larger, so that each
         // dimension is rewritten a logarithmic number of times at most.
         let (kept, moved, factor) = if size[first_component] >= size[second_component] {
-            let factor = first_ratio.divide(&required, meter, &at)?;
+            let factor = first_ratio.divide(&required, cx, &at)?;
             (first_component, second_component, factor)
         } else {
-            let factor = required.divide(first_ratio, meter, &at)?;
+            let factor = required.divide(first_ratio, cx, &at)?;
             (second_component, first_component, factor)
         };
         let mut member = moved;
@@ -2869,7 +2856,7 @@ fn equivalence_potentials<'a>(
             let Some((_, held)) = potentials.entries[member].as_ref() else {
                 return Err(invalid(at()));
             };
-            let rewritten = held.multiply(&factor, meter, &at)?;
+            let rewritten = held.multiply(&factor, cx, &at)?;
             potentials.entries[member] = Some((kept, rewritten));
             member = next[member];
             if member == moved {
@@ -2904,7 +2891,7 @@ fn normalized_dimension<'a>(
     id: &CheckedNodeId,
     graph: &NominalGraph<'_>,
     bases: &Potentials<'a>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: &dyn Fn() -> JsonPointer,
 ) -> Result<(DimensionPowers<'a>, ExactRatio), ValidationFailure> {
     let Some(NominalRecord::Dimension(dimension)) = graph.nominal(id) else {
@@ -2914,15 +2901,15 @@ fn normalized_dimension<'a>(
         let Some((component, scale)) = bases.get(id) else {
             return Err(invalid(at()));
         };
-        let mut map = meter.vec(1)?;
+        let mut map = cx.vec(1)?;
         map.push((component, Integer::one()));
-        return Ok((map, scale.duplicate(meter)?));
+        return Ok((cx.retained(map), scale.duplicate(cx)?));
     }
-    let mut map: Vec<(&CheckedNodeId, Integer)> = meter.vec(dimension.terms.len())?;
+    let mut map: ScratchVec<(&CheckedNodeId, Integer)> = cx.vec(dimension.terms.len())?;
     let mut scale = ExactRatio::one();
     for term in &dimension.terms {
-        meter.charge(u64::try_from(term.exponent.len()).unwrap_or(u64::MAX), at)?;
-        let exponent = meter
+        cx.charge(u64::try_from(term.exponent.len()).unwrap_or(u64::MAX), at)?;
+        let exponent = cx
             .exact_integer(&term.exponent)?
             .ok_or_else(|| invalid(at()))?;
         let Some((component, base_scale)) = bases.get(&term.dimension_node_id) else {
@@ -2930,26 +2917,26 @@ fn normalized_dimension<'a>(
         };
         match map.binary_search_by(|(held, _)| (*held).cmp(component)) {
             Ok(held) => {
-                let sum = meter.exact_add(&map[held].1, &exponent)?;
+                let sum = cx.exact_add(&map[held].1, &exponent)?;
                 map[held].1 = sum;
             }
             Err(held) => map.insert(held, (component, exponent)),
         }
-        scale = scale.multiply(&base_scale.power(&term.exponent, meter, at)?, meter, at)?;
+        scale = scale.multiply(&base_scale.power(&term.exponent, cx, at)?, cx, at)?;
     }
     map.retain(|(_, exponent)| !exponent.is_zero());
-    Ok((map, scale))
+    Ok((cx.retained(map), scale))
 }
 
 fn validate_equivalence_graph(
     graph: &NominalGraph<'_>,
     edges: &[(usize, &DimensionEquivalenceRecord)],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     if edges.is_empty() {
         return Ok(());
     }
-    let bases = equivalence_potentials(graph, edges, true, meter)?;
+    let bases = equivalence_potentials(graph, edges, true, cx)?;
     for (position, edge) in edges {
         let ids = &edge.dimension_node_ids;
         let both_base = ids
@@ -2959,17 +2946,17 @@ fn validate_equivalence_graph(
             continue;
         }
         let at = || node_pointer(*position);
-        meter.at_node(*position, "scalar_type");
-        let (left_map, left_scale) = normalized_dimension(&ids[0], graph, &bases, meter, &at)?;
-        let (right_map, right_scale) = normalized_dimension(&ids[1], graph, &bases, meter, &at)?;
+        cx.at_node(*position, "scalar_type");
+        let (left_map, left_scale) = normalized_dimension(&ids[0], graph, &bases, cx, &at)?;
+        let (right_map, right_scale) = normalized_dimension(&ids[1], graph, &bases, cx, &at)?;
         require(left_map == right_map, at)?;
-        let expected = left_scale.divide(&right_scale, meter, &at)?;
-        let actual = ExactRatio::parse(&edge.root_scale, meter, &at)?;
+        let expected = left_scale.divide(&right_scale, cx, &at)?;
+        let actual = ExactRatio::parse(&edge.root_scale, cx, &at)?;
         require(actual == expected, at)?;
     }
     // A derived edge may complete a cycle through other derived edges, so
     // check the whole equivalence graph after base-root consistency.
-    equivalence_potentials(graph, edges, false, meter)?;
+    equivalence_potentials(graph, edges, false, cx)?;
     Ok(())
 }
 
@@ -2979,7 +2966,7 @@ fn validate_equivalence_graph(
 pub(super) fn validate_equivalence_occurrences(
     wire: &RawCheckedPackageWireV2,
     kinds: &[CheckedNodeKind],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     use super::native_join_budget::PackageReadStage;
     use super::stage_storage::{self, Path, Refusal, Site};
@@ -2992,20 +2979,20 @@ pub(super) fn validate_equivalence_occurrences(
     let site = |index: usize, at: Path<'static>| {
         Site::new(PackageReadStage::Equivalence, index, "equivalence", at)
     };
-    let invalid = |meter: &mut WorkMeter, position: usize, member: &'static str| {
+    let invalid = |cx: &mut ReadContext, position: usize, member: &'static str| {
         let at = Path::root()
             .key("semantic_graph")
             .key("nodes")
             .index(position)
             .key(member);
         stage_storage::refuse(
-            meter,
+            cx,
             &site(position, at),
             Refusal::new(CheckedPackageRefusalCode::InvalidSemanticGraph, at),
         )
     };
     stage_storage::work(
-        meter,
+        cx,
         &site(0, source_map),
         u64::try_from(wire.source_map.len()).unwrap_or(u64::MAX),
     )?;
@@ -3015,8 +3002,8 @@ pub(super) fn validate_equivalence_occurrences(
         .filter(|entry| entry.role == crate::checked_package::shared::CheckedOccurrenceRole::Anchor)
         .count();
     // The anchors, ascending by node then source-map position.
-    let mut anchors: Vec<(&CheckedNodeId, usize)> =
-        stage_storage::vec(meter, &site(0, source_map), anchor_count)?;
+    let mut anchors: stage_storage::ScratchVec<(&CheckedNodeId, usize)> =
+        stage_storage::scratch_vec(cx, &site(0, source_map), anchor_count)?;
     anchors.extend(
         wire.source_map
             .iter()
@@ -3028,8 +3015,8 @@ pub(super) fn validate_equivalence_occurrences(
     );
     anchors.sort_unstable();
     // Each declaration's source, start, graph position and ordinal.
-    let mut by_source: Vec<(&str, &str, u64, usize, u64)> =
-        stage_storage::vec(meter, &site(0, source_map), declarations)?;
+    let mut by_source: stage_storage::ScratchVec<(&str, &str, u64, usize, u64)> =
+        stage_storage::scratch_vec(cx, &site(0, source_map), declarations)?;
 
     for (position, (node, kind)) in wire.semantic_graph.nodes.iter().zip(kinds).enumerate() {
         if *kind != equivalence {
@@ -3040,14 +3027,14 @@ pub(super) fn validate_equivalence_occurrences(
             identity,
         }) = node.owner.as_ref()
         else {
-            return Err(invalid(meter, position, "owner"));
+            return Err(invalid(cx, position, "owner"));
         };
         let node_at = Path::root()
             .key("semantic_graph")
             .key("nodes")
             .index(position)
             .key("occurrences");
-        stage_storage::work(meter, &site(position, node_at), 1)?;
+        stage_storage::work(cx, &site(position, node_at), 1)?;
         // The last anchor of a node stands for it.
         let after = anchors.partition_point(|(id, _)| (*id).cmp(&node.node_id).is_le());
         let entry = after
@@ -3056,7 +3043,7 @@ pub(super) fn validate_equivalence_occurrences(
             .filter(|(id, _)| **id == node.node_id)
             .map(|(_, entry)| &wire.source_map[entry]);
         let Some(entry) = entry else {
-            return Err(invalid(meter, position, "occurrences"));
+            return Err(invalid(cx, position, "occurrences"));
         };
         let Some(start) = entry
             .regions
@@ -3067,7 +3054,7 @@ pub(super) fn validate_equivalence_occurrences(
             .map(|region| region.start)
             .min()
         else {
-            return Err(invalid(meter, position, "occurrences"));
+            return Err(invalid(cx, position, "occurrences"));
         };
         by_source.push((&**authority, &**identity, start, position, entry.ordinal));
     }
@@ -3080,7 +3067,7 @@ pub(super) fn validate_equivalence_occurrences(
             expected = 0;
         }
         if actual != expected {
-            return Err(invalid(meter, position, "occurrences"));
+            return Err(invalid(cx, position, "occurrences"));
         }
         expected += 1;
     }
@@ -3088,7 +3075,7 @@ pub(super) fn validate_equivalence_occurrences(
 }
 
 struct NominalGraph<'a> {
-    owners: Vec<Option<&'a super::CheckedNodeOwner>>,
+    owners: ScratchVec<Option<&'a super::CheckedNodeOwner>>,
     kinds: &'a [CheckedNodeKind],
     index: &'a GraphIndex<'a>,
     records: &'a [Option<NominalRecord>],
@@ -3263,40 +3250,40 @@ fn positive_integer(value: &str) -> bool {
 /// denominator, and the pair reduced (its GCD work charged at `at`).
 fn validate_rational(
     rational: &CheckedRational,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: super::stage_storage::Path<'_>,
 ) -> Result<(), ValidationFailure> {
-    validate_rational_parts(&rational.numerator, &rational.denominator, meter, at)
+    validate_rational_parts(&rational.numerator, &rational.denominator, cx, at)
 }
 
 /// Shared signed exact-rational syntax and reserved reduction check.
 pub(super) fn validate_rational_parts(
     numerator: &str,
     denominator: &str,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: super::stage_storage::Path<'_>,
 ) -> Result<(), ValidationFailure> {
-    let fail = |meter: &mut WorkMeter, path| {
+    let fail = |cx: &mut ReadContext, path| {
         super::stage_storage::refuse(
-            meter,
-            &super::natural::site(meter, path),
+            cx,
+            &super::natural::site(cx, path),
             super::stage_storage::Refusal::new(
                 CheckedPackageRefusalCode::InvalidSemanticGraph,
                 path,
             ),
         )
     };
-    let numerator = integer_magnitude(numerator).ok_or_else(|| fail(meter, at.key("numerator")))?;
+    let numerator = integer_magnitude(numerator).ok_or_else(|| fail(cx, at.key("numerator")))?;
     if !positive_integer(denominator) {
-        return Err(fail(meter, at.key("denominator")));
+        return Err(fail(cx, at.key("denominator")));
     }
     if !coprime(
         numerator.digits,
         denominator,
-        meter,
-        super::natural::site(meter, at),
+        cx,
+        super::natural::site(cx, at),
     )? {
-        return Err(fail(meter, at));
+        return Err(fail(cx, at));
     }
     Ok(())
 }
@@ -3306,7 +3293,7 @@ fn validate_enum_declaration(
     site: &Site<'_>,
     graph: &NominalGraph<'_>,
     lock: &CheckedPackageLockV2,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     validate_owner(&declaration.owner, lock, graph, || {
         site.nominal_member(&["owner"])
@@ -3318,10 +3305,10 @@ fn validate_enum_declaration(
         site.nominal_member(&["members"])
     })?;
     let member_at = |index: usize| site.nominal_member(&["members"]).index(index);
-    let mut seen: Vec<&str> = meter.vec(declaration.members.len())?;
+    let mut seen: ScratchVec<&str> = cx.vec(declaration.members.len())?;
     for (index, member) in declaration.members.iter().enumerate() {
-        meter.charge(1, || member_at(index))?;
-        let first = is_identifier(member) && meter.insert_sorted(&mut seen, member.as_ref())?;
+        cx.charge(1, || member_at(index))?;
+        let first = is_identifier(member) && cx.insert_sorted(&mut seen, member.as_ref())?;
         require(first, || member_at(index))?;
     }
     if !declaration.ordered {
@@ -3342,7 +3329,7 @@ fn validate_enum_member(
     site: &Site<'_>,
     member: &EnumMemberRecord,
     graph: &NominalGraph<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let node = site.node;
     if graph.is_model_variant(&member.declaration_node_id) {
@@ -3362,8 +3349,8 @@ fn validate_enum_member(
                 .key("body")
                 .key("value");
             return Err(super::stage_storage::refuse(
-                meter,
-                &super::natural::site(meter, at),
+                cx,
+                &super::natural::site(cx, at),
                 super::stage_storage::Refusal::new(
                     CheckedPackageRefusalCode::InvalidSemanticGraph,
                     at,
@@ -3394,7 +3381,7 @@ fn validate_dimension(
     dimension: &DimensionRecord,
     graph: &NominalGraph<'_>,
     lock: &CheckedPackageLockV2,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let node = site.node;
     validate_owner(&dimension.owner, lock, graph, || {
@@ -3407,14 +3394,14 @@ fn validate_dimension(
         site.member("semantic_type")
     })?;
     let term_at = |index: usize| site.nominal_member(&["terms"]).index(index);
-    let mut bases: Vec<&CheckedNodeId> = meter.vec(dimension.terms.len())?;
+    let mut bases: ScratchVec<&CheckedNodeId> = cx.vec(dimension.terms.len())?;
     for (index, term) in dimension.terms.iter().enumerate() {
-        meter.charge(1, || term_at(index))?;
+        cx.charge(1, || term_at(index))?;
         let exponent_at = || term_at(index).key("exponent");
         let magnitude = integer_magnitude(&term.exponent).ok_or_else(|| invalid(exponent_at()))?;
         require(!magnitude.zero, exponent_at)?;
         let base_at = || term_at(index).key("dimension_node_id");
-        let first = meter.insert_sorted(&mut bases, &term.dimension_node_id)?;
+        let first = cx.insert_sorted(&mut bases, &term.dimension_node_id)?;
         require(first, base_at)?;
         let Some(NominalRecord::Dimension(base)) = graph.nominal(&term.dimension_node_id) else {
             return Err(invalid(base_at()));
@@ -3431,7 +3418,7 @@ fn validate_dimension(
         dimension.terms.iter().map(|term| &term.dimension_node_id),
         dimension.terms.len(),
         node.dependencies,
-        meter,
+        cx,
     )?;
     require(same, || site.member("dependencies"))
 }
@@ -3442,11 +3429,11 @@ fn same_ids<'a>(
     expected: impl Iterator<Item = &'a CheckedNodeId>,
     expected_len: usize,
     actual: &'a [CheckedNodeId],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
-    let mut wanted = meter.vec(expected_len)?;
+    let mut wanted = cx.vec(expected_len)?;
     wanted.extend(expected);
-    let mut held = meter.vec(actual.len())?;
+    let mut held = cx.vec(actual.len())?;
     held.extend(actual.iter());
     wanted.sort_unstable();
     held.sort_unstable();
@@ -3458,7 +3445,7 @@ fn validate_unit(
     unit: &UnitRecord,
     graph: &NominalGraph<'_>,
     lock: &CheckedPackageLockV2,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let node = site.node;
     validate_owner(&unit.owner, lock, graph, || site.nominal_member(&["owner"]))?;
@@ -3474,7 +3461,7 @@ fn validate_unit(
     )?;
     validate_rational(
         &unit.scale,
-        meter,
+        cx,
         super::stage_storage::Path::root()
             .key("semantic_graph")
             .key("nodes")
@@ -3484,7 +3471,7 @@ fn validate_unit(
     )?;
     validate_rational(
         &unit.offset,
-        meter,
+        cx,
         super::stage_storage::Path::root()
             .key("semantic_graph")
             .key("nodes")
@@ -3509,14 +3496,14 @@ fn validate_unit(
                 integer_magnitude(&unit.scale.numerator).is_none_or(|m| !m.zero),
                 || site.nominal_member(&["scale", "numerator"]),
             )?;
-            validate_unit_path(site, unit, graph, meter)?;
+            validate_unit_path(site, unit, graph, cx)?;
         }
     }
     let same = same_ids(
         std::iter::once(&unit.dimension_node_id).chain(unit.target_unit_node_id.as_ref()),
         1 + usize::from(unit.target_unit_node_id.is_some()),
         node.dependencies,
-        meter,
+        cx,
     )?;
     require(same, || site.member("dependencies"))
 }
@@ -3550,20 +3537,20 @@ fn validate_unit_path(
     site: &Site<'_>,
     unit: &UnitRecord,
     graph: &NominalGraph<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let link_at = |position: usize| {
         node_pointer(position)
             .key("body")
             .key("target_unit_node_id")
     };
-    let mut visited: Vec<&CheckedNodeId> = meter.vec(1)?;
+    let mut visited: ScratchVec<&CheckedNodeId> = cx.vec(1)?;
     visited.push(site.node.node_id);
     let mut from = site.position;
     let mut next = unit.target_unit_node_id.as_ref();
     while let Some(target) = next {
-        meter.charge(1, || link_at(from))?;
-        let first = meter.insert_sorted(&mut visited, target)?;
+        cx.charge(1, || link_at(from))?;
+        let first = cx.insert_sorted(&mut visited, target)?;
         require(first, || link_at(from))?;
         let Some(NominalRecord::Unit(target_unit)) = graph.nominal(target) else {
             return Err(invalid(link_at(from)));
@@ -3584,6 +3571,7 @@ mod tests {
     use super::super::checked_json::CheckedJson;
     use super::super::RawSemanticNodeV2 as CheckedSemanticNodeV2;
     use super::*;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::NativeJoinBudget;
     use ix_trace_rs::trace;
     use serde_json::json;
@@ -3598,7 +3586,7 @@ mod tests {
 
     /// The in-place slash join and the dependency multiset comparison agree
     /// with the strings and sorted collections they replace, and the
-    /// comparison's blocks are charged first (FR-038-AC-504).
+    /// comparison's blocks are reserved first (FR-038-AC-504).
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
     fn slash_joins_and_id_multisets_agree_with_their_allocating_forms() {
@@ -3616,10 +3604,9 @@ mod tests {
         assert!(joined_with_slashes(&[], ""));
         let (a, b, c) = (id("p", "a"), id("p", "b"), id("q", "a"));
         let run = |limit: u64, expected: &[&CheckedNodeId], actual: &[CheckedNodeId]| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-            let mut meter = WorkMeter::over(&mut budget);
-            let same = same_ids(expected.iter().copied(), expected.len(), actual, &mut meter).ok();
-            (same, budget.read_storage_consumed())
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let mut cx = ReadContext::over(&mut budget);
+            same_ids(expected.iter().copied(), expected.len(), actual, &mut cx)
         };
         let cases: [(&[&CheckedNodeId], Vec<CheckedNodeId>); 5] = [
             (&[&a, &b], vec![b.clone(), a.clone()]),
@@ -3628,33 +3615,50 @@ mod tests {
             (&[&a], vec![a.clone(), a.clone()]),
             (&[], vec![]),
         ];
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(u64::MAX);
-        let mut meter = WorkMeter::over(&mut budget);
-        assert_eq!(meter.clone_id(&a).ok(), Some(a.clone()));
-        let spent = budget.read_storage_consumed();
-        assert!(spent > 0, "a cloned id is charged");
-        let mut short = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(spent - 1);
-        assert!(WorkMeter::over(&mut short).clone_id(&a).is_err());
+        let clone_stopped = |limit: u64| {
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let cloned = ReadContext::over(&mut budget).clone_id(&a);
+            if let Ok(copy) = &cloned {
+                assert_eq!(copy, &a);
+            }
+            cloned.as_ref().is_err_and(is_storage_failure)
+        };
+        let needed = smallest_unstopped(clone_stopped);
+        assert!(needed > 0, "a cloned id reserves live storage");
+        assert!(!clone_stopped(needed));
+        assert!(clone_stopped(needed - 1));
         for (expected, actual) in &cases {
             let mut left: Vec<_> = expected.to_vec();
             let mut right: Vec<_> = actual.iter().collect();
             left.sort();
             right.sort();
-            let (same, spent) = run(u64::MAX, expected, actual);
-            assert_eq!(same, Some(left == right));
-            if spent > 0 {
-                assert_eq!(run(spent - 1, expected, actual).0, None, "one byte short");
+            assert_eq!(run(u64::MAX, expected, actual).ok(), Some(left == right));
+            let needed = smallest_unstopped(|limit| {
+                run(limit, expected, actual)
+                    .as_ref()
+                    .is_err_and(is_storage_failure)
+            });
+            if needed > 0 {
+                assert_eq!(
+                    run(needed, expected, actual).ok(),
+                    Some(left == right),
+                    "the smallest sufficient bound admits"
+                );
+                assert!(
+                    run(needed - 1, expected, actual).is_err_and(|f| is_storage_failure(&f)),
+                    "one byte short stops"
+                );
             }
         }
     }
 
-    /// Resolving the one-second Time unit asks for every block before it
-    /// makes it: the measured requirement admits and one byte below is
-    /// denied, for a chain of units, for a unit that stops resolving, and for
-    /// the resolved ID's own copy (FR-038-AC-504).
+    /// Resolving the one-second Time unit reserves every block before it
+    /// makes it: the smallest sufficient bound admits and one byte below
+    /// stops with the storage bound, for a chain of units, for a unit that
+    /// stops resolving, and for the resolved ID's own copy (FR-038-AC-504).
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn duration_unit_resolution_allocates_exactly_what_it_requests() {
+    fn duration_unit_resolution_reserves_live_storage_before_it_allocates() {
         let source = json!({"kind":"source","authority":"agent-ix","identity":"example"});
         let dimension: CheckedSemanticNodeV2 = serde_json::from_value(json!({
             "node_id":{"package":"example","path":["Time"],"ordinal":0},
@@ -3682,35 +3686,37 @@ mod tests {
         let second = unit("s", Some(&root.node_id), ("3", "3"));
         let wrong = unit("s", Some(&root.node_id), ("2", "1"));
         let measure = |nodes: &[CheckedSemanticNodeV2], limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let bodies =
                 super::super::graph_storage::OwnedBodies::of(nodes).expect("canonical bodies");
-            let mut found = None;
-            let measured = allocation_counter::measure(|| {
-                let mut meter = WorkMeter::over(&mut budget);
-                bodies.attach(&mut meter);
-                found = Some(duration_terms(nodes, &mut meter).and_then(|terms| {
-                    duration_unit_key(nodes, &terms, "ix://filament/unit/s", &mut meter)
-                }));
-            });
-            let found = found.expect("ran");
-            if limit == u64::MAX {
-                assert_eq!(measured.bytes_total, budget.read_storage_consumed());
-            }
-            (found.ok(), budget.read_storage_consumed())
+            let mut cx = ReadContext::over(&mut budget);
+            bodies.attach(&mut cx);
+            duration_terms(nodes, &mut cx)
+                .and_then(|terms| duration_unit_key(nodes, &terms, "ix://filament/unit/s", &mut cx))
         };
         for (nodes, resolves) in [
             (vec![dimension.clone(), root.clone(), second.clone()], true),
             (vec![dimension.clone(), root.clone(), wrong], false),
         ] {
-            let (found, spent) = measure(&nodes, u64::MAX);
-            assert_eq!(found, Some(resolves.then(|| second.node_id.clone())));
-            assert!(spent > 0, "resolution is charged");
-            assert_eq!(measure(&nodes, spent).0, found, "the measured limit admits");
+            let found = measure(&nodes, u64::MAX);
             assert_eq!(
-                measure(&nodes, spent - 1).0,
-                None,
-                "one byte short is denied"
+                found.as_ref().ok(),
+                Some(&resolves.then(|| second.node_id.clone()))
+            );
+            let needed = smallest_unstopped(|limit| {
+                measure(&nodes, limit)
+                    .as_ref()
+                    .is_err_and(is_storage_failure)
+            });
+            assert!(needed > 0, "resolution reserves live storage");
+            assert_eq!(
+                measure(&nodes, needed).ok(),
+                found.ok(),
+                "the smallest sufficient bound admits"
+            );
+            assert!(
+                measure(&nodes, needed - 1).is_err_and(|f| is_storage_failure(&f)),
+                "one byte short stops with the storage bound"
             );
         }
     }
@@ -3764,8 +3770,8 @@ mod tests {
             "units":[{"identity":"ix://acme/rpc/unit/ms","name":"ms",
                 "dimension":"ix://acme/rpc/dimension/Time","scale":"1/1000","offset":"0"}]
         });
-        let mut meter = WorkMeter::new(u64::MAX);
-        let mut budget = super::super::model_members::Budget::new(&mut meter, 0, 1 << 20);
+        let mut cx = ReadContext::new(u64::MAX);
+        let mut budget = super::super::model_members::Budget::new(&mut cx, 0, 1 << 20);
         let unit_refs = crate::checked_package::v2::model_members::UnitRefs::default();
         let model = super::super::model_members::read_semantic_ir(
             super::super::model_members::view_of(&document),
@@ -3794,20 +3800,20 @@ mod tests {
             nodes
                 .iter()
                 .map(|node| (node.owner.as_ref(), &node.node_id)),
-            &mut WorkMeter::new(u64::MAX),
+            &mut ReadContext::new(u64::MAX),
         )
         .expect("model node table");
         let bodies = super::super::graph_storage::OwnedBodies::of(nodes).expect("canonical bodies");
-        let mut meter = WorkMeter::new(u64::MAX);
-        bodies.attach(&mut meter);
+        let mut cx = ReadContext::new(u64::MAX);
+        bodies.attach(&mut cx);
         let record = record_from_node(
             &unit,
-            BodyInput::of_graph(1, &meter),
+            BodyInput::of_graph(1, &cx),
             NominalKind::Unit,
             1,
             &[model],
             &model_nodes,
-            &mut meter,
+            &mut cx,
         )
         .expect("model unit join");
         let NominalRecord::Unit(record) = record else {
@@ -3831,17 +3837,17 @@ mod tests {
         .expect("canonical malformed body");
         let malformed_bodies = super::super::graph_storage::OwnedBodies::of([&malformed])
             .expect("canonical malformed body");
-        let mut malformed_meter = WorkMeter::new(u64::MAX);
-        malformed_bodies.attach(&mut malformed_meter);
+        let mut malformed_cx = ReadContext::new(u64::MAX);
+        malformed_bodies.attach(&mut malformed_cx);
         assert!(matches!(
             record_from_node(
                 &malformed,
-                BodyInput::of_graph(0, &malformed_meter),
+                BodyInput::of_graph(0, &malformed_cx),
                 NominalKind::Unit,
                 1,
                 &[],
                 &model_nodes,
-                &mut malformed_meter
+                &mut malformed_cx
             ),
             Err(ValidationFailure::Refused(refusal))
                 if refusal.code == CheckedPackageRefusalCode::MalformedWire
@@ -3870,7 +3876,7 @@ mod tests {
             .map(|(position, node)| (&node.node_id, position))
             .collect::<GraphIndex<'_>>();
         assert!(matches!(
-            super::super::validate_declaration_names(&declarations, &kinds, &index, &mut WorkMeter::new(u64::MAX)),
+            super::super::validate_declaration_names(&declarations, &kinds, &index, &mut ReadContext::new(u64::MAX)),
             Err(ValidationFailure::Refused(refusal))
                 if refusal.code == CheckedPackageRefusalCode::AmbiguousDeclaration
                     && refusal.cause == Some(crate::CheckedPackageRefusalCause::AmbiguousName)
@@ -4158,9 +4164,9 @@ mod tests {
         let mut closed = 0;
         for (slotted, resolved) in &bodies {
             let handle = CheckedJson::from_serializable(slotted).expect("canonical");
-            let mut meter = WorkMeter::new(u64::MAX);
+            let mut cx = ReadContext::new(u64::MAX);
             let read =
-                NominalBody::from_document(TermNode::of(&handle), &row, &at, &node_at, &mut meter);
+                NominalBody::from_document(TermNode::of(&handle), &row, &at, &node_at, &mut cx);
             let expected = NominalBody::from_value(resolved, at());
             match (&read, &expected) {
                 (Ok(read), Ok(expected)) => {
@@ -4176,13 +4182,14 @@ mod tests {
         assert!(closed >= 5, "the corpus holds closed bodies of every form");
     }
 
-    /// Every list, name, number text and ID a nominal body keeps is charged
-    /// before it is allocated: the bytes the allocator is asked for equal the
-    /// bytes charged, the measured requirement admits and one byte below is
-    /// denied at the graph locus (FR-038-AC-504).
+    /// Every list, name, number text and ID a nominal body keeps is reserved
+    /// from the live storage bound before it is allocated: the bodies hold
+    /// live storage until dropped, the smallest sufficient bound admits and
+    /// one byte below stops with the storage bound at the graph locus
+    /// (FR-038-AC-504).
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn nominal_body_allocates_exactly_what_it_charges() {
+    fn nominal_body_reserves_live_storage_before_it_allocates() {
         use super::super::native_join_budget::{NativeJoinLocusSource, PackageReadStage};
         let id = |name: &str| json!({"package":"example","path":[name,{"operand":0}],"ordinal":0});
         let rational = |n: &str, d: &str| json!({"numerator":n,"denominator":d});
@@ -4206,39 +4213,53 @@ mod tests {
         let at = || JsonPointer::root().key("body");
         let node_at = || JsonPointer::root();
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
             let mut read = Vec::with_capacity(handles.len());
-            let measured = allocation_counter::measure(|| {
-                let mut meter = WorkMeter::over(&mut budget);
-                meter.at_node(2, "scalar_type");
+            let mut stopped = false;
+            {
+                let mut cx = ReadContext::over(&mut budget);
+                cx.at_node(2, "scalar_type");
                 for handle in &handles {
                     match NominalBody::from_document(
                         TermNode::of(handle),
                         &row,
                         &at,
                         &node_at,
-                        &mut meter,
+                        &mut cx,
                     ) {
                         Ok(body) => read.push(body),
-                        Err(_) => break,
+                        Err(failure) => {
+                            stopped = is_storage_failure(&failure);
+                            break;
+                        }
                     }
                 }
-            });
+            }
             let complete = read.len() == handles.len();
+            let held = budget.storage().live();
+            let locus = budget.denial_locus();
+            let storage = budget.storage().clone();
+            drop(read);
+            drop(budget);
             (
-                complete.then_some(read.len()),
-                measured.bytes_total,
-                budget.read_storage_consumed(),
-                budget.first_unpaid_locus(),
+                complete.then_some(handles.len()),
+                stopped,
+                held,
+                locus,
+                storage.live(),
             )
         };
-        let (read, allocated, charged, _) = run(u64::MAX);
+        let (read, _, held, _, live_after) = run(u64::MAX);
         assert_eq!(read, Some(4));
-        assert!(charged > 0);
-        assert_eq!(allocated, charged, "allocated == requested");
-        assert_eq!(run(charged).0, read, "the measured limit admits");
-        let (short, _, _, locus) = run(charged - 1);
-        assert_eq!(short, None, "one byte short is denied");
+        assert!(held > 0, "the read bodies hold live storage");
+        assert_eq!(live_after, 0);
+        let needed = smallest_unstopped(|limit| run(limit).1);
+        assert!(needed > 0);
+        assert_eq!(run(needed).0, read, "the smallest sufficient bound admits");
+        let (short, stopped, _, locus, live_after) = run(needed - 1);
+        assert_eq!(short, None, "one byte short stops");
+        assert!(stopped, "with the typed storage stop");
+        assert_eq!(live_after, 0);
         let locus = locus.expect("a denied request has a locus");
         assert_eq!(
             locus.source,

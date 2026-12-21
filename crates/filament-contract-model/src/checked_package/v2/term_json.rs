@@ -18,7 +18,7 @@ use super::native_join_budget::PackageReadStage;
 use super::read_charge::{Denied as ReadDenied, ReadStorage, Site as ReadSite};
 use super::stage_storage::{self, Position, Refusal, Site};
 use super::term_view::NodeIdRead;
-use super::{BodyTerm, StepIdentityField, StepIdentityKind, TermItems, TermNode, WorkMeter};
+use super::{BodyTerm, ReadContext, StepIdentityField, StepIdentityKind, TermItems, TermNode};
 use crate::checked_package::common::{
     ReferenceMember, ReferenceSite, Step, TermField, TermTag, Trail, ValidationFailure,
 };
@@ -42,7 +42,7 @@ pub(super) struct Checked<'s> {
 }
 
 /// Validates the semantic term `term` at `at`, charging the heap it requests
-/// to `meter` at `site`'s stage and index, and reports each reference target to
+/// to `cx` at `site`'s stage and index, and reports each reference target to
 /// `visit` with the site that carried it. `visit` answers whether the position
 /// of the target is to be remembered; the first position it asks for is
 /// returned in [`Checked::remembered`]. `is_body_root` is as for
@@ -57,12 +57,12 @@ pub(super) fn validate_term_json<'s>(
     term: NodeRef<'s>,
     is_body_root: bool,
     at: &Trail<'s>,
-    meter: &mut WorkMeter<'_>,
+    cx: &mut ReadContext<'_>,
     site: &Site<'_>,
     visit: &mut dyn FnMut(&CheckedNodeId, ReferenceSite) -> bool,
 ) -> Result<Checked<'s>, ValidationFailure> {
     let shared = Shared {
-        meter: RefCell::new(meter),
+        cx: RefCell::new(cx),
         failure: RefCell::new(None),
     };
     let depth = depth(at);
@@ -152,7 +152,7 @@ fn collect<'s>(trail: &Trail<'s>, into: &mut Vec<Step<'s>>) {
 
 /// What the walk and its reservation both charge through.
 struct Shared<'m, 'b> {
-    meter: RefCell<&'m mut WorkMeter<'b>>,
+    cx: RefCell<&'m mut ReadContext<'b>>,
     /// The failure of the request the reservation refused.
     failure: RefCell<Option<ValidationFailure>>,
 }
@@ -169,8 +169,8 @@ struct Charges<'a, 'm, 'b, 's> {
 impl Reservation for Charges<'_, '_, '_, '_> {
     fn reserve(&mut self, bytes: usize) -> Result<(), Denied> {
         let site = Site::new(self.stage, self.index, FORM, Position::Trail(self.at));
-        let mut meter = self.shared.meter.borrow_mut();
-        match stage_storage::reserve(&mut meter, &site, bytes) {
+        let mut cx = self.shared.cx.borrow_mut();
+        match stage_storage::reserve(&mut cx, &site, bytes) {
             Ok(()) => Ok(()),
             Err(failure) => {
                 *self.shared.failure.borrow_mut() = Some(failure);
@@ -205,8 +205,8 @@ impl<'s> TermWalk<'_, '_, '_, 's, '_> {
     /// Admits `bytes` of heap at `position` before it is requested.
     fn charge_at(&self, position: Position<'_>, bytes: usize) -> Result<(), ValidationFailure> {
         let site = Site::new(self.stage, self.index, FORM, position);
-        let mut meter = self.shared.meter.borrow_mut();
-        stage_storage::reserve(&mut meter, &site, bytes)
+        let mut cx = self.shared.cx.borrow_mut();
+        stage_storage::reserve(&mut cx, &site, bytes)
     }
 
     /// Admits `bytes` of heap at the entered term.
@@ -227,8 +227,8 @@ impl<'s> TermWalk<'_, '_, '_, 's, '_> {
             None => base,
         };
         let site = Site::new(self.stage, self.index, FORM, Position::Trail(position));
-        let mut meter = self.shared.meter.borrow_mut();
-        stage_storage::refuse(&mut meter, &site, Refusal::new(code, position))
+        let mut cx = self.shared.cx.borrow_mut();
+        stage_storage::refuse(&mut cx, &site, Refusal::new(code, position))
     }
 
     fn invalid(&self, member: Option<&str>) -> ValidationFailure {
@@ -549,26 +549,25 @@ struct Storage<'x, 'm, 'b> {
 }
 
 impl ReadStorage for Storage<'_, '_, '_> {
-    #[implements("FSpec-FR-330-AC-17")]
-    fn read_storage_consumed(&self) -> u64 {
-        self.shared.meter.borrow().read_storage_consumed()
-    }
-
     fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
-        ReadStorage::known_name(&**self.shared.meter.borrow(), text)
+        ReadStorage::known_name(&**self.shared.cx.borrow(), text)
     }
 
     fn reserve(&mut self, bytes: u128, _site: ReadSite) -> Result<(), ReadDenied> {
         let site = Site::new(self.stage, self.index, FORM, Position::Trail(self.at));
-        let mut meter = self.shared.meter.borrow_mut();
+        let mut cx = self.shared.cx.borrow_mut();
         let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
-        match stage_storage::reserve(&mut meter, &site, bytes) {
+        match stage_storage::reserve(&mut cx, &site, bytes) {
             Ok(()) => Ok(()),
             Err(failure) => {
                 *self.failure.borrow_mut() = Some(failure);
                 Err(ReadDenied)
             }
         }
+    }
+
+    fn release(&mut self, bytes: u64) {
+        ReadStorage::release(&mut **self.shared.cx.borrow_mut(), bytes);
     }
 
     #[implements("FR-038-AC-506")]
@@ -578,7 +577,7 @@ impl ReadStorage for Storage<'_, '_, '_> {
         _site: ReadSite,
         at: &mut dyn FnMut() -> crate::checked_package::shared::JsonPointer,
     ) -> Result<(), ValidationFailure> {
-        self.shared.meter.borrow_mut().charge(work, at)
+        self.shared.cx.borrow_mut().charge(work, at)
     }
 
     fn denial(&self) -> ValidationFailure {
@@ -592,6 +591,7 @@ impl ReadStorage for Storage<'_, '_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::common::{validate_term, with_unmetered_ids, TermGrammar};
     use crate::checked_package::v2::checked_json::CheckedJson;
     use crate::checked_package::v2::native_join_budget::NativeJoinBudget;
@@ -697,7 +697,7 @@ mod tests {
                     )
                 });
                 let json = CheckedJson::from_serializable(&term).expect("canonical term");
-                let mut meter = WorkMeter::new(u64::MAX);
+                let mut cx = ReadContext::new(u64::MAX);
                 let site = Site::new(
                     PackageReadStage::Diagnostics,
                     0,
@@ -710,7 +710,7 @@ mod tests {
                     json.node(),
                     is_body_root,
                     &Trail::Base(&base),
-                    &mut meter,
+                    &mut cx,
                     &site,
                     &mut |target, site| {
                         targets.push((target.clone(), site));
@@ -738,13 +738,14 @@ mod tests {
         }
     }
 
-    /// A term of 20000 nested aggregates is validated on a 256 KiB stack, and
-    /// the heap it requests is the heap it charged.
+    /// A term of 20000 nested aggregates is validated on a 256 KiB stack, its
+    /// walk stack reserves live storage, and a bound below that need stops the
+    /// walk with the typed storage stop.
     #[trace("TC-472", "FR-038-AC-506")]
     #[test]
-    fn a_deep_term_is_validated_on_a_small_stack_and_charged_exactly() {
+    fn a_deep_term_is_validated_on_a_small_stack_within_live_storage() {
         const LEVELS: usize = 20_000;
-        let (required, work) = std::thread::Builder::new()
+        let (needed, work) = std::thread::Builder::new()
             .stack_size(256 * 1024)
             .spawn(|| {
                 let mut text = String::new();
@@ -758,47 +759,50 @@ mod tests {
                 let document = filament_canonical::read(text.as_bytes(), u64::MAX).expect("read");
                 let node = document.root().id();
                 let json = CheckedJson::new(std::sync::Arc::new(document), node);
-                let mut budget = NativeJoinBudget::unlimited();
-                let mut work = None;
-                let measured = allocation_counter::measure(|| {
-                    let mut meter = WorkMeter::over(&mut budget);
-                    let site = Site::new(
-                        PackageReadStage::Diagnostics,
-                        0,
-                        "diagnostics.entries",
-                        stage_storage::Path::root(),
-                    );
-                    work = Some(
+                let run = |limit: u64| {
+                    let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+                    let outcome = {
+                        let mut cx = ReadContext::over(&mut budget);
+                        let site = Site::new(
+                            PackageReadStage::Diagnostics,
+                            0,
+                            "diagnostics.entries",
+                            stage_storage::Path::root(),
+                        );
                         validate_term_json(
                             json.node(),
                             true,
                             &Trail::Base(&[]),
-                            &mut meter,
+                            &mut cx,
                             &site,
                             &mut |_, _| false,
                         )
-                        .map(|checked| checked.work),
-                    );
-                });
-                assert_eq!(
-                    measured.bytes_total,
-                    budget.read_storage_consumed(),
-                    "bytes allocated equal bytes charged"
-                );
-                (budget.read_storage_consumed(), work.expect("ran"))
+                        .map(|checked| checked.work)
+                    };
+                    let storage = budget.storage().clone();
+                    drop(budget);
+                    assert_eq!(storage.live(), 0, "the walk's storage is released");
+                    outcome
+                };
+                let work = run(u64::MAX);
+                let needed =
+                    smallest_unstopped(|limit| run(limit).as_ref().is_err_and(is_storage_failure));
+                assert_eq!(run(needed), work);
+                assert!(run(needed - 1).is_err_and(|failure| is_storage_failure(&failure)));
+                (needed, work)
             })
             .expect("spawns")
             .join()
             .expect("the walk ran to completion");
-        assert!(required > 0);
+        assert!(needed > 0);
         assert_eq!(work, Ok(LEVELS as u64 + 1));
     }
 
-    /// Every limit below the measured requirement denies, allocating no more
-    /// than the limit admits; the requirement itself admits.
+    /// Every limit below the smallest sufficient one stops with the typed
+    /// storage stop and leaves nothing live; that limit admits.
     #[trace("TC-472", "FR-038-AC-506")]
     #[test]
-    fn every_limit_below_the_requirement_denies_within_the_limit() {
+    fn every_limit_below_the_requirement_stops_with_nothing_live() {
         let term = application(vec![
             json!({"term": "reference", "target": id("a")}),
             json!({"term": "reference", "target": id("b")}),
@@ -806,47 +810,43 @@ mod tests {
         ]);
         let json = CheckedJson::from_serializable(&term).expect("canonical term");
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-            let mut outcome = None;
-            let measured = allocation_counter::measure(|| {
-                let mut meter = WorkMeter::over(&mut budget);
+            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let outcome = {
+                let mut cx = ReadContext::over(&mut budget);
                 let site = Site::new(
                     PackageReadStage::Diagnostics,
                     0,
                     "diagnostics.entries",
                     stage_storage::Path::root(),
                 );
-                outcome = Some(
-                    validate_term_json(
-                        json.node(),
-                        true,
-                        &Trail::Base(&[Step::Key("body")]),
-                        &mut meter,
-                        &site,
-                        &mut |_, _| true,
-                    )
-                    .map(|checked| checked.work),
-                );
-            });
-            (
-                outcome.expect("ran"),
-                measured.bytes_total,
-                budget.read_storage_consumed(),
-            )
+                validate_term_json(
+                    json.node(),
+                    true,
+                    &Trail::Base(&[Step::Key("body")]),
+                    &mut cx,
+                    &site,
+                    &mut |_, _| true,
+                )
+                .map(|checked| checked.work)
+            };
+            let storage = budget.storage().clone();
+            drop(budget);
+            (outcome, storage.live())
         };
-        let (outcome, allocated, required) = run(u64::MAX);
+        let (outcome, live_after) = run(u64::MAX);
         assert!(outcome.is_ok());
-        assert_eq!(allocated, required, "bytes allocated equal bytes charged");
-        let (outcome, _, consumed) = run(required);
-        assert!(outcome.is_ok());
-        assert_eq!(consumed, required);
-        for limit in 0..required {
-            let (outcome, allocated, _) = run(limit);
+        assert_eq!(live_after, 0);
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
+        assert!(needed > 0);
+        assert!(run(needed).0.is_ok());
+        for limit in 0..needed {
+            let (outcome, live_after) = run(limit);
             assert!(
-                matches!(outcome, Err(ValidationFailure::Budget(_))),
+                outcome.as_ref().is_err_and(is_storage_failure),
                 "limit {limit}: {outcome:?}"
             );
-            assert!(allocated <= limit, "limit {limit}: allocated {allocated}");
+            assert_eq!(live_after, 0, "limit {limit}");
         }
     }
 }

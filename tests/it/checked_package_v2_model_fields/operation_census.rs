@@ -2,48 +2,7 @@
 //! Complete operation declarations read through the admitted public facade.
 
 use super::*;
-use filament_contract_model::{CheckedModelOperationMeter, CheckedOperationReadErrorCode as Code};
-
-struct RecordingMeter {
-    limit: u64,
-    consumed: u64,
-    charges: Vec<u64>,
-    first_denied: Option<u64>,
-}
-
-impl RecordingMeter {
-    fn new(limit: u64) -> Self {
-        Self {
-            limit,
-            consumed: 0,
-            charges: Vec::new(),
-            first_denied: None,
-        }
-    }
-}
-
-impl CheckedModelOperationMeter for RecordingMeter {
-    fn remaining_work(&self) -> u64 {
-        self.limit - self.consumed
-    }
-
-    fn charge_work(&mut self, work: u64) -> bool {
-        self.charges.push(work);
-        if self.first_denied.is_some() {
-            return false;
-        }
-        match self.consumed.checked_add(work) {
-            Some(next) if next <= self.limit => {
-                self.consumed = next;
-                true
-            }
-            _ => {
-                self.first_denied = Some(work);
-                false
-            }
-        }
-    }
-}
+use filament_contract_model::CheckedOperationReadErrorCode as Code;
 
 fn operation(owner: &str, name: &str) -> Value {
     json!({"identity":format!("{}/{name}",orders(owner)),"name":name,
@@ -139,9 +98,9 @@ fn ledger_own_operations_preserve_signature_and_witnessed_effect() {
             IDENTITY,
             SelectedExactDeclarationForm::ObjectType,
             orders("Ledger"),
-            SelectedExactIdentity::Object(EffectiveId::new(
+            SelectedExactIdentity::Object(filament_contract_model::exact_fixture::effective(
                 None,
-                OriginalDeclarationKey::new(IDENTITY, orders("Ledger")),
+                filament_contract_model::exact_fixture::original(IDENTITY, orders("Ledger")),
             )),
         )],
         [],
@@ -152,11 +111,8 @@ fn ledger_own_operations_preserve_signature_and_witnessed_effect() {
     let projected = admitted
         .project_selected_type_declarations(&witnessed, &[], &[], &mut measured_budget)
         .expect("witnessed Ledger type environment");
-    let measured = measured_budget
-        .last_success_delta()
-        .expect("successful projection records its native budget delta");
-    let mut exact_budget =
-        filament_contract_model::NativeJoinBudget::new(measured.work, measured.storage);
+    let measured = measured_budget.visits();
+    let mut exact_budget = filament_contract_model::NativeJoinBudget::new(measured, u64::MAX);
     assert_eq!(
         admitted.clone().project_selected_type_declarations(
             &witnessed,
@@ -166,19 +122,27 @@ fn ledger_own_operations_preserve_signature_and_witnessed_effect() {
         ),
         Ok(projected.clone()),
     );
-    assert_eq!(exact_budget.last_success_delta(), Some(measured));
-    let mut short_storage =
-        filament_contract_model::NativeJoinBudget::new(measured.work, measured.storage - 1);
+    assert_eq!(exact_budget.visits(), measured);
+    let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let mut no_storage = filament_contract_model::NativeJoinBudget::new(measured, 0)
+        .with_execution(&bounds, &storage);
     let denied = admitted
         .clone()
-        .project_selected_type_declarations(&witnessed, &[], &[], &mut short_storage)
-        .expect_err("one below the measured helper storage refuses");
+        .project_selected_type_declarations(&witnessed, &[], &[], &mut no_storage)
+        .expect_err("a storage bound below the live need refuses");
     assert_eq!(
         denied.code,
-        filament_contract_model::ExactTypeProjectionErrorCode::ExhaustedStorage
+        filament_contract_model::ExactTypeProjectionErrorCode::Stopped
     );
-    assert_eq!(denied.denied, short_storage.first_unpaid());
-    assert_eq!(short_storage.last_success_delta(), None);
+    assert!(matches!(
+        denied.stop,
+        Some(filament_exact::Stop::Physical(
+            filament_exact::PhysicalStop::WorkspaceLimit { .. }
+        ))
+    ));
+    drop(denied);
+    assert_eq!(storage.live(), 0);
     let object = &projected.objects()[0];
     assert_eq!(object.original_identity(), orders("Ledger"));
     assert_eq!(object.operations().len(), 2);
@@ -207,7 +171,7 @@ fn ledger_own_operations_preserve_signature_and_witnessed_effect() {
             &witnessed,
             &[],
             &[],
-            &mut filament_contract_model::NativeJoinBudget::new(projected.work() - 1, u64::MAX),
+            &mut filament_contract_model::NativeJoinBudget::new(measured - 1, u64::MAX),
         )
         .expect_err("finite work refuses before exposing a partial view");
     assert_eq!(exhausted.code, ExactTypeProjectionErrorCode::ExhaustedWork);
@@ -626,7 +590,7 @@ fn context_refusals_and_exact_work_boundary_do_not_expose_partial_tables() {
 
 #[trace("TC-464", "FR-355-AC-4")]
 #[test]
-fn caller_meter_keeps_paid_prefix_before_a_denied_chunk() {
+fn the_census_completes_at_its_visit_count_and_refuses_one_below() {
     let doc = document(vec![with_operations(
         "Node",
         &[],
@@ -635,32 +599,28 @@ fn caller_meter_keeps_paid_prefix_before_a_denied_chunk() {
     let admitted = admit(&doc, &[("Node", OBJECT)], &[]);
     let id = declaration_id("Node");
 
-    let mut complete = RecordingMeter::new(u64::MAX);
-    admitted
-        .model_operations_with_meter(&id, &mut complete)
-        .expect("complete caller-metered census");
-    let (denied_index, denied_amount) = complete
-        .charges
-        .iter()
-        .copied()
-        .enumerate()
-        .find(|(_, amount)| *amount > 1)
-        .expect("the operation candidate list has a chunked charge");
-    assert!(denied_index > 0, "the denial must follow paid work");
-    let paid_prefix: u64 = complete.charges[..denied_index].iter().sum();
-    let limit = paid_prefix + denied_amount - 1;
-
-    let mut short = RecordingMeter::new(limit);
-    let refusal = admitted
-        .model_operations_with_meter(&id, &mut short)
-        .expect_err("the later chunk exceeds the caller's remaining work");
-
-    assert_eq!(refusal.code, Code::WorkLimit);
-    assert_eq!(refusal.limit, limit);
-    assert_eq!(refusal.work, paid_prefix + denied_amount);
-    assert_eq!(short.consumed, paid_prefix);
-    assert_eq!(short.first_denied, Some(denied_amount));
-    assert_eq!(short.charges.last(), Some(&denied_amount));
+    let (mut low, mut high) = (0_u64, 10_000_u64);
+    assert!(admitted.model_operations(&id, high).is_ok());
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if admitted.model_operations(&id, mid).is_ok() {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    let needed = low;
+    assert!(
+        needed > 1,
+        "the census visits the context and its operations"
+    );
+    assert!(admitted.model_operations(&id, needed).is_ok());
+    let short = admitted
+        .model_operations(&id, needed - 1)
+        .expect_err("one visit fewer returns no partial census");
+    assert_eq!(short.code, Code::WorkLimit);
+    assert_eq!(short.limit, needed - 1);
+    assert!(short.work > short.limit);
 }
 
 #[trace("TC-464", "FR-355-AC-1", "FR-355-AC-4")]

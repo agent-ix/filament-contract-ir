@@ -99,7 +99,7 @@ type comes from IR (AD-001 Replay ownership; FR-039 "Items FSL owns"), and no FS
 | Condition | Reported by | Outcome |
 | --- | --- | --- |
 | FSL's emission is refused by the reader | IR reports (AD-004 codes); FSL owns the producer defect | a failing FSL test, never a widened reader (AD-004 precedence) |
-| A reader limit is reached | IR (`Incomplete` with limit, consumed, pointer) | FSL converts to its own `V2ReadIncomplete::Limit` (`V2ReadIncomplete` in `fsl-package/src/checked_v2.rs`) and its own limits struct is converted into IR's (`for_ir`, same file) |
+| A reader limit is reached | IR (`Incomplete` with limit, visit count, pointer; a typed `Stopped` is propagated unchanged) | FSL converts to its own `V2ReadIncomplete::Limit` (`V2ReadIncomplete` in `fsl-package/src/checked_v2.rs`) and its own limits struct is converted into IR's (`for_ir`, same file) |
 | FSL's extent classification and IR's `requires_bound` disagree | FSL's agreement test (TC-440, test-only: `fsl-package/src/emit/extent_agreement.rs`, mounted under `cfg(test)`) | a failing FSL test; one fixture (a quantity) is an ignored test because the emitter omits the record |
 | FSL emits duplicate or malformed structural ids, or a dependency whose name does not bind its selection | IR returns the applicable typed refusal | FSL's emission test fails |
 | A FSL crate appears on an IR production path or as a direct root dependency | IR's TC-041 checks resolved model production edges and every direct root dependency kind; `make deny` rejects unlisted Git sources | IR test or `make deny` fails |

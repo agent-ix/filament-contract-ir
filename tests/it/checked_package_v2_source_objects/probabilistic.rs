@@ -360,7 +360,7 @@ fn edit(package: &mut Value, form: &str, change: impl FnOnce(&mut Value)) {
 /// workload of `rows` rows. The registry holds 520 parameters and 257 rows, so
 /// the 8-byte buffer the strict read keeps for the listed parameters and the
 /// 16-byte `named` buffer of the workload would each exceed the 4096-byte
-/// unpaid allowance were they not charged.
+/// unreserved allowance were they not charged.
 fn wide(parameters: usize, rows: usize) -> Value {
     let mut package = package();
     let names: Vec<String> = (0..parameters)
@@ -1047,74 +1047,66 @@ fn a_source_operation_reference_without_a_text_operation_refuses_at_the_operatio
     }
 }
 
-/// Every request the read makes at the graph stage, as `(form, amount)`, found
-/// by raising the read-storage limit to admit each in turn.
-fn graph_requests(package: &Value) -> Vec<(&'static str, u128)> {
-    let package = indexed(package);
-    graph_requests_of(&canonical(&package), &evidence_of(&package))
+/// The bounded read of `bytes` with `evidence`, for the shared request walk.
+fn reader<'a>(
+    bytes: &'a [u8],
+    evidence: &'a filament_contract_model::CheckedPackageEvidence,
+) -> impl Fn(
+    &mut filament_contract_model::NativeJoinBudget,
+) -> filament_contract_model::CheckedPackageV2BudgetedReadResult
+       + 'a {
+    move |budget| {
+        CheckedPackageV2::read_with_budget(
+            bytes,
+            CheckedPackageReadLimits::bounded(),
+            evidence,
+            budget,
+        )
+    }
 }
 
-/// [`graph_requests`] over the bytes and evidence of a package.
+/// Every graph-stage reservation of the read of `bytes` that raises its live
+/// peak, as `(form, amount)` with the bytes it adds to that peak, found by
+/// raising the live storage bound past each in turn.
 pub(crate) fn graph_requests_of(
     bytes: &[u8],
     evidence: &filament_contract_model::CheckedPackageEvidence,
 ) -> Vec<(&'static str, u128)> {
-    use filament_contract_model::{
-        CheckedPackageV2BudgetedReadResult as Result, NativeJoinBudget, NativeJoinLocusSource,
-        PackageReadStage,
-    };
-    let read = |limit: u64| {
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-        let result = CheckedPackageV2::read_with_budget(
-            bytes,
-            CheckedPackageReadLimits::bounded(),
-            evidence,
-            &mut budget,
-        );
-        (result, budget)
-    };
-    let total = read(u64::MAX).1.read_storage_consumed();
-    let (mut limit, mut found) = (0, Vec::new());
-    loop {
-        let (result, budget) = read(limit);
-        if matches!(result, Result::Admitted(_)) {
-            break;
-        }
-        let locus = budget.first_unpaid_locus().expect("a denial has a locus");
-        let amount = budget.first_unpaid_read_storage().expect("storage denial");
-        if matches!(
-            locus.source,
-            NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, _)
-        ) {
-            found.push((locus.form, amount));
-        }
-        limit += u64::try_from(amount).expect("amount");
-        assert!(limit <= total);
-    }
-    found
+    let read = reader(bytes, evidence);
+    crate::checked_package_v2_graph_read_storage::stage_requests(
+        &read,
+        filament_contract_model::PackageReadStage::Graph,
+    )
+    .into_iter()
+    .map(|request| (request.form, request.amount))
+    .collect()
 }
 
 /// FR-369-AC-27: the buffer the strict read keeps for a source reward's
-/// listed parameters (`usize`, one each) is charged to the read-storage budget
-/// before it is made. The package whose reward lists 22 parameters makes
-/// exactly one request of its size (8 x 22 bytes) at a probabilistic node. A
-/// source workload keeps no buffer: its rows are keyed by (declaring node,
-/// operation name) and checked in order against the previous row alone
-/// (QSL-2707). The selected-model workload's buffer, 16 bytes a row (`&str`), is pinned
-/// by `a_wide_model_owner_workload_is_admitted_and_its_named_buffer_charged`.
+/// listed parameters is reserved from the read's live storage owner before
+/// it is made, at a probabilistic node: one byte short of that reservation's
+/// live need stops the read there, and its exact need gets past it. A source
+/// workload keeps no buffer: its rows are keyed by (declaring node,
+/// operation name) and checked in order against the previous row alone.
 #[trace("TC-484", "FR-369-AC-27")]
 #[test]
 fn the_source_buffers_are_charged_before_they_are_made() {
-    let word = u128::try_from(std::mem::size_of::<usize>()).expect("bytes");
-    let listed = word * 22;
-    let requests = graph_requests(&wide(22, 13));
-    let amounts: Vec<u128> = requests
-        .iter()
-        .filter(|(form, _)| *form == "probabilistic")
-        .map(|(_, amount)| *amount)
-        .collect();
-    let count = |amount: u128| amounts.iter().filter(|&&found| found == amount).count();
-    assert_eq!(count(listed), 1, "{amounts:?}");
+    use crate::checked_package_v2_graph_read_storage::{
+        assert_exact_and_one_short, stage_requests,
+    };
+    let package = indexed(&wide(22, 13));
+    let (bytes, evidence) = (canonical(&package), evidence_of(&package));
+    let read = reader(&bytes, &evidence);
+    let probabilistic: Vec<_> =
+        stage_requests(&read, filament_contract_model::PackageReadStage::Graph)
+            .into_iter()
+            .filter(|request| request.form == "probabilistic")
+            .collect();
+    assert!(
+        !probabilistic.is_empty(),
+        "the reward buffer is reserved at a probabilistic node"
+    );
+    assert_exact_and_one_short(&read, &probabilistic);
 }
 
 mod join;

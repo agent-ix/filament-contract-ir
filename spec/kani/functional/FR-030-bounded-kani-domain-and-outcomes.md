@@ -61,7 +61,7 @@ FSL terminal map is a prerequisite of IR-701, not an existing behavior or an
 IR model dependency. Until that producer exists, IR-701 cannot claim a
 requested/deadline cancellation mapping from a live Kani run. Neither
 Contract IR nor a consumer derives the origin from `code`, `source_id`,
-`context`, elapsed time, a generic timeout, or a failed charge. The source is
+`context`, elapsed time, a generic timeout, or a denied work limit. The source is
 part of the `Cancelled` variant of `KaniOutcomeKind`, so every cancelled
 outcome has exactly one source and no other kind has one. `TimedOut` remains a
 distinct outcome for a run that exceeded its execution timeout without a

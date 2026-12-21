@@ -361,7 +361,7 @@ dependencies = [
 [[package]]
 name = "filament-exact"
 version = "0.3.1"
-source = "git+https://github.com/agent-ix/filament-exact?rev=35894215325b3e02a33f96df194836219c3e19fd#35894215325b3e02a33f96df194836219c3e19fd"
+source = "git+https://github.com/agent-ix/filament-exact?rev=e6b18d79c25923c6453c49bfc79759257de009e2#e6b18d79c25923c6453c49bfc79759257de009e2"
 dependencies = [
  "allocator-api2",
  "arrayvec",
@@ -370,6 +370,9 @@ dependencies = [
  "num-integer",
  "num-traits",
  "once_cell",
+ "ryu-js",
+ "serde",
+ "serde_json",
  "spin",
  "thiserror",
  "triomphe",
@@ -380,7 +383,7 @@ dependencies = [
 [[package]]
 name = "filament-semantic-value"
 version = "0.1.6"
-source = "git+https://github.com/agent-ix/filament-semantic-value?rev=c57d072c7628ab46d50c5753d0c0f5f7040ec674#c57d072c7628ab46d50c5753d0c0f5f7040ec674"
+source = "git+https://github.com/agent-ix/filament-semantic-value?rev=202260b7f6a1d199329878b192c0215d7895da4e#202260b7f6a1d199329878b192c0215d7895da4e"
 dependencies = [
  "filament-canonical",
  "filament-exact",
@@ -391,17 +394,31 @@ dependencies = [
 ]
 
 [[package]]
-name = "filament-verification-contracts"
+name = "filament-specification-qualification"
 version = "0.2.1"
-source = "git+https://github.com/agent-ix/filament-verification-contracts?rev=ed348066f72daa4ab05582b7ee71fafa4c59fb77#ed348066f72daa4ab05582b7ee71fafa4c59fb77"
+source = "git+https://github.com/agent-ix/filament-specification?tag=v0.2.1#e4077f7ef6e6be9a0a699b48b6ad5c41a78c61e0"
+dependencies = [
+ "ix-trace-rs",
+ "serde_json",
+]
+
+[[package]]
+name = "filament-verification-contracts"
+version = "0.3.1"
+source = "git+https://github.com/agent-ix/filament-verification-contracts?tag=v0.3.1#fcc1d465644ef46fbaefb58c859821cb9f7738fd"
 dependencies = [
  "filament-canonical",
+ "filament-specification-qualification",
+ "heck",
+ "ix-trace-rs",
  "jsonschema 0.55.1",
+ "quote",
  "regress",
  "schemars",
  "serde",
  "serde_json",
  "sha2",
+ "syn 2.0.119",
  "thiserror",
  "time",
  "typify",

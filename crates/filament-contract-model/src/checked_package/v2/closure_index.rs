@@ -82,7 +82,7 @@ impl ClosureIndex {
             sum.saturating_add(1)
                 .saturating_add(package.closure_index.len())
         });
-        let mut unique: Vec<&Arc<CheckedPackageV2>> =
+        let mut unique: super::stage_storage::ScratchVec<&Arc<CheckedPackageV2>> =
             read_charge::with_capacity(budget, site, candidates)?;
         for package in packages {
             unique.push(package);

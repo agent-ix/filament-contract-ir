@@ -18,6 +18,7 @@ use super::operation_catalog::{
     CatalogLeafSource, CatalogResult, FamilyClass, OperationCatalog, OperationCatalogEntry,
 };
 use super::stage_storage;
+use super::stage_storage::ScratchVec;
 use super::structural::{
     typed_aggregate, typed_reference, typed_union_type_body, typed_union_value_body, UnionMember,
 };
@@ -34,8 +35,8 @@ use super::{
     CheckedNodeOwner, CheckedNodeTag, CheckedPackageLockV2, CheckedTerm, ClaimForm,
     CompositeTypeForm, CorrespondenceForm, ExpressionForm, FunctionForm, LawRole, LiteralKind,
     ModelForm, OperationConstraintKind, OperationMemberKind, OperationModeKind, ProtocolForm,
-    RawSemanticNodeV2 as CheckedSemanticNodeV2, RelationForm, ScalarTypeForm, StateForm,
-    TemporalForm, ValueForm, WorkMeter,
+    RawSemanticNodeV2 as CheckedSemanticNodeV2, ReadContext, RelationForm, ScalarTypeForm,
+    StateForm, TemporalForm, ValueForm,
 };
 use crate::checked_package::common::node_pointer;
 use crate::checked_package::common::ValidationFailure;
@@ -82,10 +83,10 @@ impl Application<'_> {
         code: CheckedPackageRefusalCode,
         path: super::stage_storage::Path<'_>,
         cause: CheckedPackageRefusalCause,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> ValidationFailure {
         super::stage_storage::refuse(
-            meter,
+            cx,
             &super::stage_storage::Site::new(
                 super::PackageReadStage::Graph,
                 self.position,
@@ -140,28 +141,28 @@ impl OperationWire {
 
     fn copy_laws(
         laws: &[OperationLawWire],
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Vec<OperationLawWire>, ValidationFailure> {
-        let mut copied = meter.vec(laws.len())?;
+        let mut copied = cx.vec(laws.len())?;
         for law in laws {
             copied.push(OperationLawWire {
-                role: meter.boxed_str(&law.role)?,
+                role: cx.boxed_str(&law.role)?,
                 definition: CheckedArtifactRef {
-                    authority: meter.boxed_str(&law.definition.authority)?,
-                    identity: meter.boxed_str(&law.definition.identity)?,
+                    authority: cx.boxed_str(&law.definition.authority)?,
+                    identity: cx.boxed_str(&law.definition.identity)?,
                 },
             });
         }
-        Ok(copied)
+        Ok(cx.retained(copied))
     }
     fn copy_mode(
         mode: Option<&OperationModeWire>,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Option<OperationModeWire>, ValidationFailure> {
         mode.map(|mode| {
             Ok(OperationModeWire {
-                kind: meter.boxed_str(&mode.kind)?,
-                value: meter.boxed_str(&mode.value)?,
+                kind: cx.boxed_str(&mode.kind)?,
+                value: cx.boxed_str(&mode.value)?,
             })
         })
         .transpose()
@@ -169,29 +170,29 @@ impl OperationWire {
 
     pub(super) fn from_record(
         record: &CheckedApplicationOperationRecord,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Option<Self>, ValidationFailure> {
         let Some(identity) = record.identity.as_deref() else {
             return Ok(None);
         };
-        let identity = meter.boxed_str(identity)?;
-        let laws = Self::copy_laws(&record.laws, meter)?;
-        let mode = Self::copy_mode(record.mode.as_ref(), meter)?;
-        let mut leaves = meter.vec(record.leaves.len())?;
+        let identity = cx.boxed_str(identity)?;
+        let laws = Self::copy_laws(&record.laws, cx)?;
+        let mode = Self::copy_mode(record.mode.as_ref(), cx)?;
+        let mut leaves = cx.vec(record.leaves.len())?;
         for leaf in &record.leaves {
-            let mut path = meter.vec(leaf.path.len())?;
+            let mut path = cx.vec(leaf.path.len())?;
             for segment in &leaf.path {
-                path.push(meter.boxed_str(segment)?);
+                path.push(cx.boxed_str(segment)?);
             }
             leaves.push(OperationLeafWire {
-                path,
-                laws: Self::copy_laws(&leaf.laws, meter)?,
-                mode: Self::copy_mode(leaf.mode.as_ref(), meter)?,
+                path: cx.retained(path),
+                laws: Self::copy_laws(&leaf.laws, cx)?,
+                mode: Self::copy_mode(leaf.mode.as_ref(), cx)?,
             });
         }
-        let declaration = record.copy_member_declaration(meter)?;
-        let context = record.copy_member_context(meter)?;
-        let mut copy_id = |id: Option<&CheckedNodeId>| id.map(|id| meter.clone_id(id)).transpose();
+        let declaration = record.copy_member_declaration(cx)?;
+        let context = record.copy_member_context(cx)?;
+        let mut copy_id = |id: Option<&CheckedNodeId>| id.map(|id| cx.clone_id(id)).transpose();
         let member_ids = CheckedOperationMemberIds {
             declaration,
             context,
@@ -206,7 +207,7 @@ impl OperationWire {
             laws,
             mode,
             member: record.member.clone(),
-            leaves,
+            leaves: cx.retained(leaves),
             member_ids,
         }))
     }
@@ -232,7 +233,7 @@ impl OperationWire {
     fn admitted_views(
         &self,
         entry: &OperationCatalogEntry,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Option<CheckedOperationViews>, ValidationFailure> {
         macro_rules! need {
             ($value:expr) => {
@@ -244,50 +245,50 @@ impl OperationWire {
         }
         fn definition(
             value: &CheckedArtifactRef,
-            meter: &mut WorkMeter,
+            cx: &mut ReadContext,
         ) -> Result<CheckedArtifactRef, ValidationFailure> {
             Ok(CheckedArtifactRef {
-                authority: meter.boxed_str(&value.authority)?,
-                identity: meter.boxed_str(&value.identity)?,
+                authority: cx.boxed_str(&value.authority)?,
+                identity: cx.boxed_str(&value.identity)?,
             })
         }
         fn mode(
             value: &OperationModeWire,
-            meter: &mut WorkMeter,
+            cx: &mut ReadContext,
         ) -> Result<Option<CheckedOperationMode>, ValidationFailure> {
             Ok(Some(CheckedOperationMode {
                 kind: need!(value.kind_class()),
-                value: meter.boxed_str(&value.value)?,
+                value: cx.boxed_str(&value.value)?,
             }))
         }
         fn laws(
             values: &[OperationLawWire],
-            meter: &mut WorkMeter,
+            cx: &mut ReadContext,
         ) -> Result<Option<Vec<CheckedOperationLaw>>, ValidationFailure> {
-            let mut laws = meter.vec(values.len())?;
+            let mut laws = cx.vec(values.len())?;
             for law in values {
                 laws.push(CheckedOperationLaw {
                     role: need!(law.role_class()),
-                    definition: definition(&law.definition, meter)?,
+                    definition: definition(&law.definition, cx)?,
                 });
             }
-            Ok(Some(laws))
+            Ok(Some(cx.retained(laws)))
         }
         let member = match self.member_node() {
             Some(member) => Some(need!(CheckedOperationMember::from_validated_node(
                 member,
                 &self.member_ids,
-                meter
+                cx
             )?)),
             None => None,
         };
         let member_declaration = member_declaration(self)
-            .map(|id| meter.clone_id(id))
+            .map(|id| cx.clone_id(id))
             .transpose()?;
         let projection_field = match member.as_ref() {
             Some(CheckedOperationMember::Field {
                 declaration, name, ..
-            }) => Some((meter.clone_id(declaration)?, meter.boxed_str(name)?)),
+            }) => Some((cx.clone_id(declaration)?, cx.boxed_str(name)?)),
             _ => None,
         };
         let state_clause_kind = match member.as_ref() {
@@ -295,59 +296,62 @@ impl OperationWire {
             _ => None,
         };
         let mode_view = match self.mode.as_ref() {
-            Some(value) => Some((need!(value.kind_class()), meter.boxed_str(&value.value)?)),
+            Some(value) => Some((need!(value.kind_class()), cx.boxed_str(&value.value)?)),
             None => None,
         };
-        let mut constraints = meter.vec(entry.constraints.len())?;
+        let mut constraints = cx.vec(entry.constraints.len())?;
         for constraint in &entry.constraints {
             constraints.push(CheckedOperationConstraint {
                 kind: constraint.kind,
-                operands: meter.copy_slice(&constraint.operands)?,
+                operands: {
+                    let operands = cx.copy_slice(&constraint.operands)?;
+                    cx.retained(operands)
+                },
                 family: constraint
                     .family
                     .as_deref()
-                    .map(|family| meter.boxed_str(family))
+                    .map(|family| cx.boxed_str(family))
                     .transpose()?,
             });
         }
-        let mut leaves = meter.vec(self.leaves.len())?;
+        let mut leaves = cx.vec(self.leaves.len())?;
         for leaf in &self.leaves {
-            let mut path = meter.vec(leaf.path.len())?;
+            let mut path = cx.vec(leaf.path.len())?;
             for segment in &leaf.path {
-                path.push(meter.boxed_str(segment)?);
+                path.push(cx.boxed_str(segment)?);
             }
             leaves.push(CheckedOperationLeaf {
-                path,
-                laws: need!(laws(&leaf.laws, meter)?),
+                path: cx.retained(path),
+                laws: need!(laws(&leaf.laws, cx)?),
                 mode: match leaf.mode.as_ref() {
-                    Some(value) => Some(need!(mode(value, meter)?)),
+                    Some(value) => Some(need!(mode(value, cx)?)),
                     None => None,
                 },
             });
         }
-        let mut law_definitions = meter.vec(self.laws.len())?;
+        let mut law_definitions = cx.vec(self.laws.len())?;
         for law in &self.laws {
-            law_definitions.push(definition(&law.definition, meter)?);
+            law_definitions.push(definition(&law.definition, cx)?);
         }
         let record = CheckedOperationRecord {
-            identity: meter.boxed_str(&self.identity)?,
+            identity: cx.boxed_str(&self.identity)?,
             mode: match self.mode.as_ref() {
-                Some(value) => Some(need!(mode(value, meter)?)),
+                Some(value) => Some(need!(mode(value, cx)?)),
                 None => None,
             },
-            laws: need!(laws(&self.laws, meter)?),
+            laws: need!(laws(&self.laws, cx)?),
             member,
-            constraints,
-            leaves,
+            constraints: cx.retained(constraints),
+            leaves: cx.retained(leaves),
         };
-        meter.reserve(std::mem::size_of::<CheckedOperationRecord>())?;
+        cx.reserve(std::mem::size_of::<CheckedOperationRecord>())?;
         Ok(Some(CheckedOperationViews {
             record: Some(Box::new(record)),
             state_clause_kind,
             projection_field,
             member_declaration,
             mode: mode_view,
-            law_definitions,
+            law_definitions: cx.retained(law_definitions),
         }))
     }
 }
@@ -366,7 +370,7 @@ impl OperationModeWire {
 impl<'de> Deserialize<'de> for OperationWire {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let operation = super::typed_terms::CheckedApplicationOperation::deserialize(deserializer)?;
-        Self::from_record(operation.record(), &mut WorkMeter::new(u64::MAX))
+        Self::from_record(operation.record(), &mut ReadContext::new(u64::MAX))
             .map_err(|_| serde::de::Error::custom("operation record could not be copied"))?
             .ok_or_else(|| serde::de::Error::custom("missing operation identity"))
     }
@@ -406,11 +410,11 @@ pub(super) fn validate_operations(
     lock: &CheckedPackageLockV2,
     owners: &ModelOwners<'_>,
     dependencies: &SuppliedDependencies<'_>,
-    meter: &mut WorkMeter,
-) -> Result<Vec<(usize, CheckedOperationViews)>, ValidationFailure> {
+    cx: &mut ReadContext,
+) -> Result<ScratchVec<(usize, CheckedOperationViews)>, ValidationFailure> {
     let catalog = order.catalog;
-    meter.restore_site(None);
-    let flat_index = FlatWireIndex::new(order.wire_index, meter)?;
+    cx.restore_site(None);
+    let flat_index = FlatWireIndex::new(order.wire_index, cx)?;
     let graph = Graph {
         nodes,
         kinds,
@@ -420,16 +424,16 @@ pub(super) fn validate_operations(
     };
     let references = DependencyReferences::new(dependencies);
     let scoped_domains =
-        super::timed_model::scoped_guard_domain_index(terms, kinds, order.wire_index, meter)?;
-    let mut admitted_views = Vec::new();
+        super::timed_model::scoped_guard_domain_index(terms, kinds, order.wire_index, cx)?;
+    let mut admitted_views = ScratchVec::default();
     // Temporal placement precedes every operation refusal, including one at
     // a structurally earlier node (FR-038-AC-67).
     for &position in order.wire_index.values() {
-        if let Some(failure) = case_placement_defect(position, &graph, meter) {
+        if let Some(failure) = case_placement_defect(position, &graph, cx) {
             return Err(failure);
         }
     }
-    let binder_reads = BinderReads::new(&graph, meter)?;
+    let binder_reads = BinderReads::new(&graph, cx)?;
     let mut events = EventReach::new(&graph, owners);
     // Select the first defect of this whole step by rebuilt structural key.
     // Comparing only defective entries keeps a valid deep chain linear in
@@ -438,9 +442,9 @@ pub(super) fn validate_operations(
     let mut first_refusal = None;
     for &position in order.wire_index.values() {
         let node = &nodes[position];
-        meter.at_node(position, super::graph_storage::node_form(&node.node_tag));
+        cx.at_node(position, super::graph_storage::node_form(&node.node_tag));
         let checked = (|| -> Result<(), ValidationFailure> {
-            if let Some(failure) = binder_reads.stray_defect(position, &graph, meter)? {
+            if let Some(failure) = binder_reads.stray_defect(position, &graph, cx)? {
                 return Err(failure);
             }
             if !matches!(
@@ -449,19 +453,19 @@ pub(super) fn validate_operations(
             ) {
                 // Union, literal and dependency-reference joins share this
                 // structural-order step (FSpec FR-322, step 7; FR-440).
-                if let Some(failure) = union_defect(position, &graph, owners, meter)? {
+                if let Some(failure) = union_defect(position, &graph, owners, cx)? {
                     return Err(failure);
                 }
-                if let Some(failure) = tuple_value_defect(position, &graph, owners, meter)? {
+                if let Some(failure) = tuple_value_defect(position, &graph, owners, cx)? {
                     return Err(failure);
                 }
                 if let Some(term) = graph.terms.get(position).and_then(Option::as_ref) {
-                    references.walk_admitted(Referrer { node, position }, term, meter)?;
+                    references.walk_admitted(Referrer { node, position }, term, cx)?;
                 }
-                if let Some(failure) = literal_defect(node, position, &graph, owners, meter)? {
+                if let Some(failure) = literal_defect(node, position, &graph, owners, cx)? {
                     return Err(failure);
                 }
-                if let Some(failure) = body_root_defect(position, &graph, owners, meter)? {
+                if let Some(failure) = body_root_defect(position, &graph, owners, cx)? {
                     return Err(failure);
                 }
                 return Ok(());
@@ -482,12 +486,12 @@ pub(super) fn validate_operations(
                     allow_unselected_law_definitions: order.allow_unselected_law_definitions,
                 },
                 &mut events,
-                meter,
+                cx,
                 &mut admitted_views,
             )? {
                 return Err(failure);
             }
-            if let Some(failure) = body_root_defect(position, &graph, owners, meter)? {
+            if let Some(failure) = body_root_defect(position, &graph, owners, cx)? {
                 return Err(failure);
             }
             Ok(())
@@ -496,30 +500,21 @@ pub(super) fn validate_operations(
             if !matches!(failure, ValidationFailure::Refused(_)) {
                 return Err(failure);
             }
-            // Every built diagnostic keeps its charge. Move only the payment
-            // marker with its candidate, so a later defect cannot pay for or
-            // erase payment of the structurally first refusal.
-            let paid = meter
-                .budget_mut()
-                .and_then(super::NativeJoinBudget::take_paid);
-            if first_refusal.as_ref().is_none_or(|(first, _, _)| {
+            if first_refusal.as_ref().is_none_or(|(first, _)| {
                 order
                     .wire_index
                     .resolved_at(position, order.structural_keys)
                     < order.wire_index.resolved_at(*first, order.structural_keys)
             }) {
-                first_refusal = Some((position, failure, paid));
+                first_refusal = Some((position, failure));
             }
         }
     }
-    if let Some((_, failure, paid)) = first_refusal {
-        if let (Some(budget), Some(outcome)) = (meter.budget_mut(), paid) {
-            budget.set_paid(outcome);
-        }
+    if let Some((_, failure)) = first_refusal {
         return Err(failure);
     }
-    validate_slot_uses(&graph, &scoped_domains.edges, meter)?;
-    one_alias_one_type(nodes, terms, meter)?;
+    validate_slot_uses(&graph, &scoped_domains.edges, cx)?;
+    one_alias_one_type(nodes, terms, cx)?;
     Ok(admitted_views)
 }
 
@@ -534,7 +529,7 @@ fn executable_size(kind: CheckedNodeKind, identity: &str, arity: usize) -> bool 
 fn validate_slot_uses(
     graph: &Graph<'_>,
     scoped_edges: &[*const CheckedNodeId],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let is_slots = |position: usize| {
         matches!(
@@ -545,7 +540,7 @@ fn validate_slot_uses(
     if !graph.index.values().any(|&position| is_slots(position)) {
         return Ok(());
     }
-    let mut used = meter.filled(graph.nodes.len(), false)?;
+    let mut used = cx.filled(graph.nodes.len(), false)?;
     for &position in graph.index.values() {
         let Some(root) = graph.terms.get(position).and_then(Option::as_ref) else {
             continue;
@@ -583,7 +578,7 @@ fn validate_slot_uses(
                 used[slot] |= legal;
                 Some(legal)
             },
-            meter,
+            cx,
         )?;
     }
     for &position in graph.index.values() {
@@ -596,7 +591,7 @@ fn validate_slot_uses(
                 CheckedPackageRefusalCode::IllTyped,
                 application.read_node().key("body"),
                 CheckedPackageRefusalCause::OperatorIneligible,
-                meter,
+                cx,
             ));
         }
     }
@@ -635,9 +630,9 @@ fn first_alias_conflict<D: PartialEq>(
 fn one_alias_one_type(
     nodes: &[CheckedSemanticNodeV2],
     terms: &[Option<CheckedTerm>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    let mut labelled: Vec<((&str, &str), &CheckedNodeId, usize)> = Vec::new();
+    let mut labelled: ScratchVec<((&str, &str), &CheckedNodeId, usize)> = ScratchVec::default();
     for (position, term) in terms.iter().enumerate() {
         let Some(CheckedTerm::Application { operation, .. }) = term else {
             continue;
@@ -654,7 +649,7 @@ fn one_alias_one_type(
             continue;
         }
         if let Some(alias) = alias_of(member) {
-            meter.room(&mut labelled, 1)?;
+            cx.room(&mut labelled, 1)?;
             labelled.push((alias, declaration, position));
         }
     }
@@ -700,8 +695,8 @@ impl<'a> FlatNodeKey<'a> {
 }
 
 impl<'a> FlatWireIndex<'a> {
-    fn new(index: &GraphIndex<'a>, meter: &mut WorkMeter) -> Result<Self, ValidationFailure> {
-        let mut flat = meter.vec(index.len())?;
+    fn new(index: &GraphIndex<'a>, cx: &mut ReadContext) -> Result<Self, ValidationFailure> {
+        let mut flat = cx.vec(index.len())?;
         let mut has_nested = false;
         for (&id, &position) in index {
             if let Some(key) = FlatNodeKey::new(id) {
@@ -802,7 +797,7 @@ fn model_correspondence_literal_defect(
     term: &CheckedTerm,
     graph: &Graph<'_>,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
     let CheckedTerm::ModelCorrespondence {
         literal_types,
@@ -812,27 +807,27 @@ fn model_correspondence_literal_defect(
         return Ok(None);
     };
     // Keep the member path on the stack. Only a denied work charge or a
-    // malformed literal needs an owned pointer, paid before construction.
+    // malformed literal needs an owned pointer, reserved before construction.
     let members_at = stage_storage::node_path(position)
         .key("body")
         .key("members");
     for (member_index, member) in members.iter().enumerate() {
         let member_at = members_at.index(member_index);
-        stage_storage::charge_at(meter, member_at)?;
+        stage_storage::charge_at(cx, member_at)?;
         let Some(type_id) = usize::try_from(member.type_ref)
             .ok()
             .and_then(|index| literal_types.get(index))
         else {
             // The closed-body reader has already range-checked this index.
             return Ok(Some(stage_storage::refuse_unlocated(
-                meter,
+                cx,
                 CheckedPackageRefusalCode::InvalidSemanticGraph,
                 member_at.key("type_ref"),
             )));
         };
-        let mismatch = |meter: &mut WorkMeter| {
+        let mismatch = |cx: &mut ReadContext| {
             stage_storage::refuse_at(
-                meter,
+                cx,
                 CheckedPackageRefusalCode::IllTyped,
                 Some(CheckedPackageRefusalCause::TypeMismatch),
                 member_at.key("value"),
@@ -840,18 +835,25 @@ fn model_correspondence_literal_defect(
             )
         };
         let Some(value_kind) = literal_kind_for_type(type_id, graph, owners) else {
-            return Ok(Some(mismatch(meter)));
+            return Ok(Some(mismatch(cx)));
         };
         if (value_kind == LiteralKind::Reference
             && !reference_literal_target_is_object(type_id, graph))
-            || super::typed_terms::literal_value(value_kind, &member.value).is_none()
+            || super::typed_terms::decode_literal(
+                value_kind,
+                &member.value,
+                &cx.execution.bounds,
+                &cx.execution.storage,
+            )
+            .map_err(ValidationFailure::Stopped)?
+            .is_none()
         {
-            return Ok(Some(mismatch(meter)));
+            return Ok(Some(mismatch(cx)));
         }
         if value_kind == LiteralKind::Text
-            && text_literal_membership(type_id, &member.value, graph)? == Some(false)
+            && text_literal_membership(type_id, &member.value, graph, cx)? == Some(false)
         {
-            return Ok(Some(mismatch(meter)));
+            return Ok(Some(mismatch(cx)));
         }
     }
     Ok(None)
@@ -865,13 +867,13 @@ fn literal_defect<'t>(
     position: usize,
     graph: &Graph<'t>,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
     let Some(root) = graph.terms.get(position).and_then(Option::as_ref) else {
         return Ok(None);
     };
     if let Some(failure) =
-        model_correspondence_literal_defect(node, position, root, graph, owners, meter)?
+        model_correspondence_literal_defect(node, position, root, graph, owners, cx)?
     {
         return Ok(Some(failure));
     }
@@ -880,11 +882,11 @@ fn literal_defect<'t>(
     }
     // Each term waits with the step that reached it, so a path is built only
     // for the one refusal that names it.
-    let mut steps: Vec<Step> = meter.vec(1)?;
+    let mut steps: ScratchVec<Step> = cx.vec(1)?;
     steps.push(Step::BODY);
-    let mut pending: Vec<(&'t CheckedTerm, usize)> = meter.vec(1)?;
+    let mut pending: ScratchVec<(&'t CheckedTerm, usize)> = cx.vec(1)?;
     pending.push((root, 0));
-    let mut native: Vec<(bool, usize)> = Vec::new();
+    let mut native: ScratchVec<(bool, usize)> = ScratchVec::default();
     while let Some((term, path)) = pending.pop() {
         if let CheckedTerm::Literal {
             type_id,
@@ -892,6 +894,15 @@ fn literal_defect<'t>(
             value,
         } = term
         {
+            // Every literal is admitted under the reader's original value
+            // bounds, including nodes without a resolved operand family.
+            let decoded = super::typed_terms::decode_literal(
+                *kind,
+                value,
+                &cx.execution.bounds,
+                &cx.execution.storage,
+            )
+            .map_err(ValidationFailure::Stopped)?;
             let family = resolve_selected_family(type_id, graph, owners);
             // IEEE bits require their own width and quantities require a unit
             // even when the declared node has no operand family. Other literal
@@ -934,7 +945,7 @@ fn literal_defect<'t>(
                 )));
             }
             if *kind == LiteralKind::Text {
-                match text_literal_membership(type_id, value, graph) {
+                match text_literal_membership(type_id, value, graph, cx) {
                     Ok(Some(false)) => {
                         return Ok(Some(ValidationFailure::refused_at(
                             CheckedPackageRefusalCode::IllTyped,
@@ -950,9 +961,7 @@ fn literal_defect<'t>(
             let valid_native =
                 match kind {
                     LiteralKind::String => Some(value.is_string()),
-                    LiteralKind::Bytes | LiteralKind::JsonObject => {
-                        Some(super::typed_terms::literal_value(*kind, value).is_some())
-                    }
+                    LiteralKind::Bytes | LiteralKind::JsonObject => Some(decoded.is_some()),
                     LiteralKind::Uuid => Some(value.as_str().is_some_and(canonical_uuid)),
                     LiteralKind::Timestamp => Some(value.as_str().is_some_and(|text| {
                         text.parse::<i128>().is_ok_and(|n| displays_as(n, text))
@@ -982,7 +991,7 @@ fn literal_defect<'t>(
                             None
                         } else {
                             Some(match value.as_str() {
-                                Some(text) => meter.canonical_rational(text)?.is_some(),
+                                Some(text) => cx.canonical_rational(text)?.is_some(),
                                 None => false,
                             })
                         }
@@ -998,17 +1007,17 @@ fn literal_defect<'t>(
                     | LiteralKind::None => None,
                 };
             if let Some(valid) = valid_native {
-                meter.push(&mut native, (valid, path))?;
+                cx.push(&mut native, (valid, path))?;
             }
         }
-        let child = |meter: &mut WorkMeter,
-                     steps: &mut Vec<Step>,
-                     pending: &mut Vec<(&'t CheckedTerm, usize)>,
+        let child = |cx: &mut ReadContext,
+                     steps: &mut ScratchVec<Step>,
+                     pending: &mut ScratchVec<(&'t CheckedTerm, usize)>,
                      term: &'t CheckedTerm,
                      key: &'static str,
                      index: Option<usize>|
          -> Result<(), ValidationFailure> {
-            meter.push(
+            cx.push(
                 steps,
                 Step {
                     parent: path,
@@ -1016,47 +1025,26 @@ fn literal_defect<'t>(
                     index,
                 },
             )?;
-            meter.push(pending, (term, steps.len() - 1))
+            cx.push(pending, (term, steps.len() - 1))
         };
         match term {
             CheckedTerm::Application { arguments, .. } => {
                 for (index, term) in arguments.iter().enumerate().rev() {
-                    child(
-                        meter,
-                        &mut steps,
-                        &mut pending,
-                        term,
-                        "arguments",
-                        Some(index),
-                    )?;
+                    child(cx, &mut steps, &mut pending, term, "arguments", Some(index))?;
                 }
             }
             CheckedTerm::Aggregate { members, .. } => {
                 for (index, term) in members.iter().enumerate().rev() {
-                    child(
-                        meter,
-                        &mut steps,
-                        &mut pending,
-                        term,
-                        "members",
-                        Some(index),
-                    )?;
+                    child(cx, &mut steps, &mut pending, term, "members", Some(index))?;
                 }
             }
             CheckedTerm::OperationAnchorBody(body) => {
                 for (index, term) in body.members.iter().enumerate().rev() {
-                    child(
-                        meter,
-                        &mut steps,
-                        &mut pending,
-                        term,
-                        "members",
-                        Some(index),
-                    )?;
+                    child(cx, &mut steps, &mut pending, term, "members", Some(index))?;
                 }
             }
             CheckedTerm::Binding { value, .. } => {
-                child(meter, &mut steps, &mut pending, value, "value", None)?;
+                child(cx, &mut steps, &mut pending, value, "value", None)?;
             }
             CheckedTerm::Literal { .. }
             | CheckedTerm::Reference { .. }
@@ -1142,6 +1130,7 @@ fn text_literal_membership(
     type_id: &CheckedNodeId,
     value: &super::CheckedJson,
     graph: &Graph<'_>,
+    cx: &ReadContext,
 ) -> Result<Option<bool>, ValidationFailure> {
     let Some(&position) = graph.index.get(type_id) else {
         return Ok(None);
@@ -1173,13 +1162,32 @@ fn text_literal_membership(
     let Some(retained) = value.as_str() else {
         return Ok(Some(false));
     };
-    let normalized = profile
-        .normalization()
-        .is_none_or(|form| retained.chars().eq(form.apply(retained)));
+    let text_type =
+        filament_exact::TextType::new(0, u64::MAX, profile).expect("unrestricted text domain");
+    let normalized = match filament_exact::text_from_str(
+        retained,
+        &text_type,
+        &cx.execution.bounds,
+        &cx.execution.storage,
+    ) {
+        filament_exact::Outcome::Completed(text) => text.retained() == retained,
+        filament_exact::Outcome::Stopped(stop) => return Err(ValidationFailure::Stopped(stop)),
+    };
     // u64::MAX has twenty digits; the length is printed on the stack.
     let mut digits = [0_u8; 20];
     let mut at = digits.len();
-    let mut rest = profile.length(retained);
+    let mut rest = 0_u64;
+    if profile == TextProfile::BinaryUtf8 {
+        rest = u64::try_from(retained.len()).unwrap_or(u64::MAX);
+    } else {
+        for _ in retained.chars() {
+            cx.execution
+                .bounds
+                .poll()
+                .map_err(ValidationFailure::Stopped)?;
+            rest += 1;
+        }
+    }
     loop {
         at -= 1;
         digits[at] = b'0' + (rest % 10) as u8;
@@ -1345,7 +1353,7 @@ fn check_bounded_dimensions(
     application: Application<'_>,
     operation: &OperationWire,
     graph: &Graph<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Option<ValidationFailure> {
     if !matches!(
         operation.identity.as_ref(),
@@ -1411,7 +1419,7 @@ fn check_bounded_dimensions(
             CheckedPackageRefusalCode::IllTyped,
             application.read_node(),
             CheckedPackageRefusalCause::OperatorIneligible,
-            meter,
+            cx,
         )
     })
 }
@@ -1485,15 +1493,15 @@ fn is_model_deref_argument(argument: &CheckedTerm, graph: &Graph<'_>) -> bool {
         if operation.identity() == Some("filament.op.model.deref"))
 }
 
-/// Structural forwarding already paid for by one application's operation check.
+/// Structural forwarding already reserved by one application's operation check.
 #[derive(Default)]
 struct StructuralTypes {
-    resolved: Vec<(usize, (usize, CheckedNodeKind))>,
+    resolved: ScratchVec<(usize, (usize, CheckedNodeKind))>,
 }
 
 /// Shared accounting state while one application checks operands and leaves.
 struct OperationWork<'a, 'b> {
-    meter: &'a mut WorkMeter<'b>,
+    cx: &'a mut ReadContext<'b>,
     structural: &'a mut StructuralTypes,
 }
 
@@ -1542,11 +1550,11 @@ impl OperationPath {
     }
 }
 fn work_at_path(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     at: &impl DiagnosticPath,
     amount: u64,
 ) -> Result<(), ValidationFailure> {
-    let locus = meter.budget_mut().and_then(|budget| budget.active_locus());
+    let locus = cx.budget_mut().active_locus();
     let (stage, index, form) = match locus {
         Some(super::NativeJoinLocus {
             source: super::NativeJoinLocusSource::PackageRead(stage, index),
@@ -1555,7 +1563,7 @@ fn work_at_path(
         _ => (super::PackageReadStage::Graph, 0, "leaves"),
     };
     super::stage_storage::work(
-        meter,
+        cx,
         &super::stage_storage::Site::new(stage, index, form, at.position()),
         amount,
     )
@@ -1568,14 +1576,14 @@ impl StructuralTypes {
         &mut self,
         type_id: &CheckedNodeId,
         graph: &Graph<'_>,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         at: &impl DiagnosticPath,
     ) -> Result<Option<(usize, CheckedNodeKind)>, ValidationFailure> {
         let Some(mut position) = graph.index.get(type_id).copied() else {
             return Ok(None);
         };
-        let mut walked = Vec::new();
-        let mut seen = Vec::new();
+        let mut walked = ScratchVec::default();
+        let mut seen = ScratchVec::default();
         let resolved = loop {
             if let Ok(at) = self
                 .resolved
@@ -1583,7 +1591,7 @@ impl StructuralTypes {
             {
                 break Some(self.resolved[at].1);
             }
-            if !meter.insert_sorted(&mut seen, position)? {
+            if !cx.insert_sorted(&mut seen, position)? {
                 break None;
             }
             let Some(kind) = graph.kinds.get(position).copied() else {
@@ -1600,8 +1608,8 @@ impl StructuralTypes {
             if !forwards {
                 break Some((position, kind));
             }
-            work_at_path(meter, at, 1)?;
-            meter.push(&mut walked, position)?;
+            work_at_path(cx, at, 1)?;
+            cx.push(&mut walked, position)?;
             if node.semantic_type == node.node_id {
                 break Some((position, kind));
             }
@@ -1618,7 +1626,7 @@ impl StructuralTypes {
                 {
                     Ok(at) => self.resolved[at].1 = found,
                     Err(at) => {
-                        meter.room(&mut self.resolved, 1)?;
+                        cx.room(&mut self.resolved, 1)?;
                         self.resolved.insert(at, (position, found));
                     }
                 }
@@ -1707,13 +1715,13 @@ fn expression_scope_depth(
     target: &CheckedNodeId,
     graph: &Graph<'_>,
     application: Application<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<usize>, ValidationFailure> {
-    let mut pending = meter.vec(graph.nodes.len())?;
-    let mut visited = meter.vec(graph.nodes.len())?;
-    meter.push(&mut pending, (root, 0_usize))?;
+    let mut pending = cx.vec(graph.nodes.len())?;
+    let mut visited = cx.vec(graph.nodes.len())?;
+    cx.push(&mut pending, (root, 0_usize))?;
     while let Some((term, depth)) = pending.pop() {
-        work_at_path(meter, &application.read_node().key("node_id"), 1)?;
+        work_at_path(cx, &application.read_node().key("node_id"), 1)?;
         match term {
             CheckedTerm::Reference { target: reference } => {
                 if reference == target {
@@ -1730,7 +1738,7 @@ fn expression_scope_depth(
                 }
                 let mut already_visited = false;
                 for &(seen, seen_depth) in &visited {
-                    work_at_path(meter, &application.read_node().key("node_id"), 1)?;
+                    work_at_path(cx, &application.read_node().key("node_id"), 1)?;
                     if (seen, seen_depth) == (position, depth) {
                         already_visited = true;
                         break;
@@ -1739,9 +1747,9 @@ fn expression_scope_depth(
                 if already_visited {
                     continue;
                 }
-                meter.push(&mut visited, (position, depth))?;
+                cx.push(&mut visited, (position, depth))?;
                 if let Some(node_term) = graph.terms.get(position).and_then(Option::as_ref) {
-                    meter.push(&mut pending, (node_term, depth))?;
+                    cx.push(&mut pending, (node_term, depth))?;
                 }
             }
             CheckedTerm::Application {
@@ -1764,7 +1772,7 @@ fn expression_scope_depth(
                     let at = |extra: usize| depth.checked_add(extra);
                     if let CheckedTerm::Binding { value, .. } = argument {
                         if is_let {
-                            meter.push(&mut pending, (value, depth))?;
+                            cx.push(&mut pending, (value, depth))?;
                             inside = 1;
                         } else if let (true, CheckedTerm::Aggregate { members, .. }) =
                             (is_fold, value.as_ref())
@@ -1775,29 +1783,29 @@ fn expression_scope_depth(
                                 else {
                                     return Ok(None);
                                 };
-                                meter.push(&mut pending, (value, next))?;
+                                cx.push(&mut pending, (value, next))?;
                             }
                         } else {
                             let Some(next) = at(1) else {
                                 return Ok(None);
                             };
-                            meter.push(&mut pending, (value, next))?;
+                            cx.push(&mut pending, (value, next))?;
                         }
                     } else {
                         let Some(next) = at(inside) else {
                             return Ok(None);
                         };
-                        meter.push(&mut pending, (argument, next))?;
+                        cx.push(&mut pending, (argument, next))?;
                     }
                 }
             }
             CheckedTerm::Aggregate { members, .. } => {
                 for member in members {
-                    meter.push(&mut pending, (member, depth))?;
+                    cx.push(&mut pending, (member, depth))?;
                 }
             }
             CheckedTerm::Binding { value, .. } => {
-                meter.push(&mut pending, (value, depth))?;
+                cx.push(&mut pending, (value, depth))?;
             }
             _ => {}
         }
@@ -1809,11 +1817,11 @@ fn sequence_function_level(
     target: &CheckedNodeId,
     graph: &Graph<'_>,
     application: Application<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<usize>, ValidationFailure> {
     let mut found = None;
     for (position, kind) in graph.kinds.iter().enumerate() {
-        work_at_path(meter, &application.read_node().key("node_id"), 1)?;
+        work_at_path(cx, &application.read_node().key("node_id"), 1)?;
         if !matches!(kind, CheckedNodeKind::Function(_)) {
             continue;
         }
@@ -1825,7 +1833,7 @@ fn sequence_function_level(
         let mut parameter_count = None;
         let mut body = None;
         for member in members {
-            work_at_path(meter, &application.read_node().key("node_id"), 1)?;
+            work_at_path(cx, &application.read_node().key("node_id"), 1)?;
             let CheckedTerm::Binding { name, value, .. } = member else {
                 continue;
             };
@@ -1842,7 +1850,7 @@ fn sequence_function_level(
         let (Some(parameter_count), Some(body)) = (parameter_count, body) else {
             continue;
         };
-        if let Some(depth) = expression_scope_depth(body, target, graph, application, meter)? {
+        if let Some(depth) = expression_scope_depth(body, target, graph, application, cx)? {
             let Some(level) = parameter_count.checked_add(depth) else {
                 return Ok(None);
             };
@@ -1853,7 +1861,7 @@ fn sequence_function_level(
         }
     }
     for (position, kind) in graph.kinds.iter().enumerate() {
-        work_at_path(meter, &application.read_node().key("node_id"), 1)?;
+        work_at_path(cx, &application.read_node().key("node_id"), 1)?;
         if *kind != CheckedNodeKind::State(StateForm::StateClause) {
             continue;
         }
@@ -1875,7 +1883,7 @@ fn sequence_function_level(
         let Some(condition) = graph.terms.get(condition_position).and_then(Option::as_ref) else {
             continue;
         };
-        if let Some(depth) = expression_scope_depth(condition, target, graph, application, meter)? {
+        if let Some(depth) = expression_scope_depth(condition, target, graph, application, cx)? {
             let Some(level) = clause.parameter_count().checked_add(depth) else {
                 return Ok(None);
             };
@@ -1886,16 +1894,16 @@ fn sequence_function_level(
         }
     }
     for term in graph.terms {
-        work_at_path(meter, &application.read_node().key("node_id"), 1)?;
+        work_at_path(cx, &application.read_node().key("node_id"), 1)?;
         let Some(CheckedTerm::Refinement { objects, .. }) = term.as_ref() else {
             continue;
         };
         for object in objects {
-            work_at_path(meter, &application.read_node().key("node_id"), 1)?;
+            work_at_path(cx, &application.read_node().key("node_id"), 1)?;
             for field in &object.fields {
-                work_at_path(meter, &application.read_node().key("node_id"), 1)?;
+                work_at_path(cx, &application.read_node().key("node_id"), 1)?;
                 if let Some(depth) =
-                    expression_scope_depth(&field.expression, target, graph, application, meter)?
+                    expression_scope_depth(&field.expression, target, graph, application, cx)?
                 {
                     let Some(level) = depth.checked_add(1) else {
                         return Ok(None);
@@ -1910,17 +1918,17 @@ fn sequence_function_level(
     }
     let mut leaves: Option<ClauseLeaves<'_>> = None;
     for (position, kind) in graph.kinds.iter().enumerate() {
-        work_at_path(meter, &application.read_node().key("node_id"), 1)?;
+        work_at_path(cx, &application.read_node().key("node_id"), 1)?;
         if *kind != CheckedNodeKind::Temporal(TemporalForm::TemporalClause) {
             continue;
         }
         if leaves.is_none() {
-            leaves = Some(ClauseLeaves::new(graph, application, meter)?);
+            leaves = Some(ClauseLeaves::new(graph, application, cx)?);
         }
         let Some(leaves) = leaves.as_mut() else {
             continue;
         };
-        if !leaves.levels(position, target, graph, application, meter, &mut found)? {
+        if !leaves.levels(position, target, graph, application, cx, &mut found)? {
             return Ok(None);
         }
     }
@@ -1928,13 +1936,13 @@ fn sequence_function_level(
 }
 
 /// The scratch the temporal clause pass of [`sequence_function_level`] reuses
-/// across clauses, reserved once and charged to the work meter, and the nodes
+/// across clauses, reserved once and charged to the read context, and the nodes
 /// that are hyper body wrappers.
 struct ClauseLeaves<'g> {
-    roots: Vec<(&'g CheckedTerm, usize)>,
-    pending: Vec<&'g CheckedNodeId>,
+    roots: ScratchVec<(&'g CheckedTerm, usize)>,
+    pending: ScratchVec<&'g CheckedNodeId>,
     /// The clause (plus one) that last visited each formula position.
-    stamp: Vec<usize>,
+    stamp: ScratchVec<usize>,
     /// The `body` wrapper node of every `claim`/`hyperproperty` node.
     wrappers: Vec<&'g CheckedNodeId>,
     reach: super::graph_storage::Stamps,
@@ -1944,11 +1952,11 @@ impl<'g> ClauseLeaves<'g> {
     fn new(
         graph: &Graph<'g>,
         application: Application<'_>,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Self, ValidationFailure> {
-        let mut wrappers = meter.vec(graph.nodes.len())?;
+        let mut wrappers = cx.vec(graph.nodes.len())?;
         for (position, kind) in graph.kinds.iter().enumerate() {
-            work_at_path(meter, &application.read_node().key("node_id"), 1)?;
+            work_at_path(cx, &application.read_node().key("node_id"), 1)?;
             if *kind != CheckedNodeKind::Claim(ClaimForm::Hyperproperty) {
                 continue;
             }
@@ -1962,17 +1970,17 @@ impl<'g> ClauseLeaves<'g> {
                     if let (super::TermBindingName::Body, CheckedTerm::Reference { target }) =
                         (name.internal_kind(), value.as_ref())
                     {
-                        meter.push(&mut wrappers, target)?;
+                        cx.push(&mut wrappers, target)?;
                     }
                 }
             }
         }
         Ok(Self {
-            roots: meter.vec(graph.nodes.len())?,
-            pending: meter.vec(graph.nodes.len())?,
-            stamp: meter.filled(graph.nodes.len(), 0_usize)?,
-            wrappers,
-            reach: super::graph_storage::Stamps::new(graph.nodes.len(), meter)?,
+            roots: cx.vec(graph.nodes.len())?,
+            pending: cx.vec(graph.nodes.len())?,
+            stamp: cx.filled(graph.nodes.len(), 0_usize)?,
+            wrappers: cx.retained(wrappers),
+            reach: super::graph_storage::Stamps::new(graph.nodes.len(), cx)?,
         })
     }
 
@@ -1982,7 +1990,7 @@ impl<'g> ClauseLeaves<'g> {
         &mut self,
         formula: &CheckedNodeId,
         graph: &Graph<'g>,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<usize, ValidationFailure> {
         let Some(start) = graph.index.get(formula).copied() else {
             return Ok(0);
@@ -1994,7 +2002,7 @@ impl<'g> ClauseLeaves<'g> {
             graph.index,
             graph.terms,
             &mut self.reach,
-            meter,
+            cx,
         )?;
         let mut count = 0;
         let mut previous: Option<&str> = None;
@@ -2035,7 +2043,7 @@ impl<'g> ClauseLeaves<'g> {
         target: &CheckedNodeId,
         graph: &Graph<'g>,
         application: Application<'_>,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
         found: &mut Option<usize>,
     ) -> Result<bool, ValidationFailure> {
         let Some(CheckedTerm::Application { arguments, .. }) =
@@ -2054,7 +2062,7 @@ impl<'g> ClauseLeaves<'g> {
         let mut guard = None;
         if let CheckedTerm::Aggregate { members, .. } = activation {
             for member in members {
-                work_at_path(meter, &application.read_node().key("node_id"), 1)?;
+                work_at_path(cx, &application.read_node().key("node_id"), 1)?;
                 if let CheckedTerm::Binding { name, value, .. } = member {
                     match name.as_ref() {
                         "trigger" => scope = scope.saturating_add(1),
@@ -2067,20 +2075,20 @@ impl<'g> ClauseLeaves<'g> {
         let guard_scope = scope;
         if let CheckedTerm::Aggregate { members, .. } = captures {
             for member in members {
-                work_at_path(meter, &application.read_node().key("node_id"), 1)?;
+                work_at_path(cx, &application.read_node().key("node_id"), 1)?;
                 if let CheckedTerm::Binding { value, .. } = member {
-                    meter.push(&mut self.roots, (value.as_ref(), scope))?;
+                    cx.push(&mut self.roots, (value.as_ref(), scope))?;
                 }
                 scope = scope.saturating_add(1);
             }
         }
         if let Some(guard) = guard {
-            meter.push(&mut self.roots, (guard, guard_scope))?;
+            cx.push(&mut self.roots, (guard, guard_scope))?;
         }
         let mark = clause.saturating_add(1);
-        meter.push(&mut self.pending, formula)?;
+        cx.push(&mut self.pending, formula)?;
         while let Some(node) = self.pending.pop() {
-            work_at_path(meter, &application.read_node().key("node_id"), 1)?;
+            work_at_path(cx, &application.read_node().key("node_id"), 1)?;
             let Some(position) = graph.index.get(node).copied() else {
                 continue;
             };
@@ -2095,24 +2103,24 @@ impl<'g> ClauseLeaves<'g> {
             let Some(term) = graph.terms.get(position).and_then(Option::as_ref) else {
                 continue;
             };
-            meter.push(&mut self.roots, (term, scope))?;
+            cx.push(&mut self.roots, (term, scope))?;
             if let CheckedTerm::Application { arguments, .. } = term {
                 for argument in arguments {
                     if let CheckedTerm::Reference { target } = argument {
-                        meter.push(&mut self.pending, target)?;
+                        cx.push(&mut self.pending, target)?;
                     }
                 }
             }
         }
         let mut wrapper = false;
         for held in &self.wrappers {
-            work_at_path(meter, &application.read_node().key("node_id"), 1)?;
+            work_at_path(cx, &application.read_node().key("node_id"), 1)?;
             wrapper |= graph.index.get(held).copied() == Some(clause);
         }
         let mut slots: Option<usize> = None;
         for index in 0..self.roots.len() {
             let (root, root_scope) = self.roots[index];
-            if let Some(depth) = expression_scope_depth(root, target, graph, application, meter)? {
+            if let Some(depth) = expression_scope_depth(root, target, graph, application, cx)? {
                 let Some(level) = root_scope.checked_add(depth) else {
                     return Ok(false);
                 };
@@ -2120,7 +2128,7 @@ impl<'g> ClauseLeaves<'g> {
                     let slots = match slots {
                         Some(slots) => slots,
                         None => {
-                            let counted = self.slot_count(formula, graph, meter)?;
+                            let counted = self.slot_count(formula, graph, cx)?;
                             slots = Some(counted);
                             counted
                         }
@@ -2147,7 +2155,7 @@ fn check_sequence_bounds(
     application: Application<'_>,
     operation: &OperationWire,
     graph: &Graph<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
     if operation.identity.as_ref() != "filament.op.collection.seq" {
         return Ok(None);
@@ -2170,7 +2178,7 @@ fn check_sequence_bounds(
     else {
         return Ok(Some(refuse()));
     };
-    let bounds = |argument: &CheckedTerm| {
+    let range_text = |argument: &CheckedTerm| {
         let type_id = operand_type_node_typed(argument, graph.nodes, graph.kinds, graph.index)?;
         let position = *graph.index.get(type_id)?;
         if graph.kinds.get(position)
@@ -2182,20 +2190,21 @@ fn check_sequence_bounds(
         }
         let (lower, upper) =
             super::extension::integer_range_bounds(graph.terms.get(position)?.as_ref()?)?;
-        Some((
-            lower.parse::<Integer>().ok()?,
-            upper.parse::<Integer>().ok()?,
-        ))
+        Some((lower, upper))
     };
     let [lower @ CheckedTerm::Reference { .. }, upper @ CheckedTerm::Reference { .. }, CheckedTerm::Binding { name, value, .. }] =
         arguments.as_slice()
     else {
         return Ok(Some(refuse()));
     };
-    let Some((lo_min, _)) = bounds(lower) else {
+    let Some((lo_min, _)) = range_text(lower) else {
         return Ok(Some(refuse()));
     };
-    let Some((_, hi_max)) = bounds(upper) else {
+    let Some((_, hi_max)) = range_text(upper) else {
+        return Ok(Some(refuse()));
+    };
+    let (Some(lo_min), Some(hi_max)) = (cx.exact_integer(lo_min)?, cx.exact_integer(hi_max)?)
+    else {
         return Ok(Some(refuse()));
     };
     let Some(member) = member_declaration(operation) else {
@@ -2215,13 +2224,13 @@ fn check_sequence_bounds(
         return Ok(Some(refuse()));
     }
     let Some(binder_level) =
-        sequence_function_level(&application.node.node_id, graph, application, meter)?
+        sequence_function_level(&application.node.node_id, graph, application, cx)?
     else {
         return Ok(Some(refuse()));
     };
     let mut index_type = None;
     for (position, kind) in graph.kinds.iter().enumerate() {
-        work_at_path(meter, &application.read_node().key("node_id"), 1)?;
+        work_at_path(cx, &application.read_node().key("node_id"), 1)?;
         if *kind != CheckedNodeKind::Value(ValueForm::Parameter) {
             continue;
         }
@@ -2233,7 +2242,7 @@ fn check_sequence_bounds(
         let mut parameter_name = None;
         let mut parameter_level = None;
         for member in members {
-            work_at_path(meter, &application.read_node().key("node_id"), 1)?;
+            work_at_path(cx, &application.read_node().key("node_id"), 1)?;
             if let CheckedTerm::Binding {
                 name: field, value, ..
             } = member
@@ -2277,10 +2286,10 @@ fn check_sequence_bounds(
     else {
         return Ok(Some(refuse()));
     };
-    let Ok(index_lower) = index_lower.parse::<Integer>() else {
+    let Some(index_lower) = cx.exact_integer(index_lower)? else {
         return Ok(Some(refuse()));
     };
-    let Ok(index_upper) = index_upper.parse::<Integer>() else {
+    let Some(index_upper) = cx.exact_integer(index_upper)? else {
         return Ok(Some(refuse()));
     };
     if index_lower != lo_min || index_upper != hi_max {
@@ -2289,7 +2298,8 @@ fn check_sequence_bounds(
     let expected_max = if hi_max < lo_min {
         Integer::from(0_i64)
     } else {
-        hi_max.sub(&lo_min).add(&Integer::from(1_i64))
+        let span = cx.exact_sub(&hi_max, &lo_min)?;
+        cx.exact_add(&span, &Integer::from(1_i64))?
     };
     let Some(result_position) = graph.index.get(result_type).copied() else {
         return Ok(Some(refuse()));
@@ -2326,7 +2336,7 @@ fn check_sequence_bounds(
     else {
         return Ok(Some(refuse()));
     };
-    if minimum != "0" || maximum.parse::<Integer>().ok().as_ref() != Some(&expected_max) {
+    if minimum != "0" || cx.exact_integer(maximum)?.as_ref() != Some(&expected_max) {
         return Ok(Some(refuse()));
     }
     Ok(None)
@@ -2374,7 +2384,7 @@ fn check_type_argument_alias(
     operation: &OperationWire,
     lock: &CheckedPackageLockV2,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
     let Some((package, node)) = operation.member_node().and_then(alias_of) else {
         return Ok(None);
@@ -2410,7 +2420,7 @@ fn check_type_argument_alias(
         }
         return Ok(None);
     };
-    let mut budget = Budget::new(meter, model.root, model.bytes);
+    let mut budget = Budget::new(cx, model.root, model.bytes);
     let Some(resolved) = model.alias_resolved_node(node, &mut budget)? else {
         return Ok(Some(application.refuse(
             CheckedPackageRefusalCode::MissingDeclaration,
@@ -2428,10 +2438,11 @@ fn check_type_argument_alias(
         CheckedPackageRefusalCause::TypeMismatch,
     );
     if let ValidationFailure::Refused(refusal) = &mut failure {
-        refusal.type_argument_detail = Some(Box::new(CheckedTypeArgumentRefusalDetail {
-            expected: resolved,
-            actual: declaration.cloned(),
-        }));
+        refusal.building_mut().type_argument_detail =
+            Some(Box::new(CheckedTypeArgumentRefusalDetail {
+                expected: resolved,
+                actual: declaration.cloned(),
+            }));
     }
     Ok(Some(failure))
 }
@@ -2448,8 +2459,8 @@ fn operation_defect(
     references: DependencyReferences<'_>,
     resolution: OperationResolution<'_>,
     events: &mut EventReach,
-    meter: &mut WorkMeter,
-    admitted_views: &mut Vec<(usize, CheckedOperationViews)>,
+    cx: &mut ReadContext,
+    admitted_views: &mut ScratchVec<(usize, CheckedOperationViews)>,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
     let OperationResolution {
         scoped_domain,
@@ -2489,14 +2500,14 @@ fn operation_defect(
             at,
         )));
     }
-    let Some(operation) = OperationWire::from_record(operation_value.record(), meter)? else {
+    let Some(operation) = OperationWire::from_record(operation_value.record(), cx)? else {
         return Ok(Some(ValidationFailure::refused(
             CheckedPackageRefusalCode::InvalidSemanticGraph,
             application.body(&["operation"]),
         )));
     };
     work_at_path(
-        meter,
+        cx,
         &OperationPath::Read(application.read_node().key("body").key("operation")),
         1 + u64::try_from(operation.laws.len()).unwrap_or(u64::MAX)
             + u64::try_from(operation.leaves.len()).unwrap_or(u64::MAX),
@@ -2685,8 +2696,7 @@ fn operation_defect(
         }
     }
     if wire_member_kind == Some(Some(OperationMemberKind::TypeArgument)) {
-        if let Some(failure) =
-            check_type_argument_alias(application, &operation, lock, owners, meter)?
+        if let Some(failure) = check_type_argument_alias(application, &operation, lock, owners, cx)?
         {
             return Ok(Some(failure));
         }
@@ -2712,9 +2722,9 @@ fn operation_defect(
             position: application.position,
         },
         term,
-        meter,
+        cx,
     )?;
-    if let Some(failure) = literal_defect(node, application.position, graph, owners, meter)? {
+    if let Some(failure) = literal_defect(node, application.position, graph, owners, cx)? {
         return Ok(Some(failure));
     }
 
@@ -2757,7 +2767,7 @@ fn operation_defect(
             else {
                 continue;
             };
-            if owners.bears_clock(type_id, meter)? {
+            if owners.bears_clock(type_id, cx)? {
                 return Ok(Some(application.refuse(
                     CheckedPackageRefusalCode::InvalidTimedModel,
                     node_pointer(application.position),
@@ -2811,7 +2821,7 @@ fn operation_defect(
         )));
     }
     let projects_event =
-        is_event_field_projection(application, &operation, graph, owners, events, meter)?;
+        is_event_field_projection(application, &operation, graph, owners, events, cx)?;
     if let Some(failure) = check_event_operands(
         application,
         entry,
@@ -2819,20 +2829,20 @@ fn operation_defect(
         graph,
         owners,
         events,
-        meter,
+        cx,
     )? {
         return Ok(Some(failure));
     }
-    let place_presence = check_place_presence(application, &operation, graph, owners, meter)?;
+    let place_presence = check_place_presence(application, &operation, graph, owners, cx)?;
     let place_reference =
-        check_place_reference(application, &operation, graph, owners, catalog, meter)?;
+        check_place_reference(application, &operation, graph, owners, catalog, cx)?;
     let place_slot_domain = check_place_slot_domain(
         application,
         &operation.identity,
         graph,
         owners,
         scoped_domain,
-        meter,
+        cx,
     )?;
     if !place_presence && !place_slot_domain && !place_reference {
         if let Some(failure) = check_operands(
@@ -2844,7 +2854,7 @@ fn operation_defect(
             catalog,
             fast_index,
             &mut OperationWork {
-                meter: &mut *meter,
+                cx: &mut *cx,
                 structural: &mut structural,
             },
         )? {
@@ -2864,7 +2874,7 @@ fn operation_defect(
     {
         return Ok(Some(failure));
     }
-    if let Some(failure) = check_sequence_bounds(application, &operation, graph, meter)? {
+    if let Some(failure) = check_sequence_bounds(application, &operation, graph, cx)? {
         return Ok(Some(failure));
     }
     if let Some(failure) = check_inner_result(application, entry, graph, owners) {
@@ -2874,13 +2884,12 @@ fn operation_defect(
         return Ok(Some(failure));
     }
     if let Some(failure) =
-        check_control_result(application, &operation, graph, owners, binder_reads, meter)?
+        check_control_result(application, &operation, graph, owners, binder_reads, cx)?
     {
         return Ok(Some(failure));
     }
     if entry.member == Some(OperationMemberKind::Position) {
-        if let Some(failure) = check_tuple_position(application, &operation, graph, owners, meter)?
-        {
+        if let Some(failure) = check_tuple_position(application, &operation, graph, owners, cx)? {
             return Ok(Some(failure));
         }
     }
@@ -2939,25 +2948,17 @@ fn operation_defect(
                         declaring,
                         graph,
                         owners,
-                        meter,
+                        cx,
                     )?
                 } else {
-                    check_model_member(
-                        application,
-                        &operation,
-                        kind,
-                        declaring,
-                        graph,
-                        owners,
-                        meter,
-                    )?
+                    check_model_member(application, &operation, kind, declaring, graph, owners, cx)?
                 };
                 if let Some(failure) = failure {
                     return Ok(Some(failure));
                 }
             }
             _ if kind == MemberKind::Field => {
-                if let Some(failure) = check_field_member(application, &operation, graph, meter)? {
+                if let Some(failure) = check_field_member(application, &operation, graph, cx)? {
                     return Ok(Some(failure));
                 }
             }
@@ -2969,20 +2970,20 @@ fn operation_defect(
         Some(super::KnownOperation::ModelNavigate | super::KnownOperation::ModelReaches)
     ) {
         if let Some(failure) =
-            check_relationship_member(application, &operation, graph, owners, meter)?
+            check_relationship_member(application, &operation, graph, owners, cx)?
         {
             return Ok(Some(failure));
         }
     }
     if entry.known == Some(super::KnownOperation::FunctionCall) {
-        if let Some(failure) = check_function_call(application, graph, owners, meter)? {
+        if let Some(failure) = check_function_call(application, graph, owners, cx)? {
             return Ok(Some(failure));
         }
     }
     if let Some(failure) = check_quantity_conversion(application, &operation, graph) {
         return Ok(Some(failure));
     }
-    if let Some(failure) = check_bounded_dimensions(application, &operation, graph, meter) {
+    if let Some(failure) = check_bounded_dimensions(application, &operation, graph, cx) {
         return Ok(Some(failure));
     }
     if let Some(failure) = check_mode_type(application, entry, &operation, graph, owners, catalog) {
@@ -3001,7 +3002,7 @@ fn operation_defect(
         lock,
         catalog,
         &mut OperationWork {
-            meter,
+            cx,
             structural: &mut structural,
         },
     )?;
@@ -3024,13 +3025,13 @@ fn operation_defect(
         )));
     }
     if leaf_defect.is_none() {
-        let Some(views) = operation.admitted_views(entry, meter)? else {
+        let Some(views) = operation.admitted_views(entry, cx)? else {
             return Ok(Some(ValidationFailure::refused(
                 CheckedPackageRefusalCode::InvalidSemanticGraph,
                 application.body(&["operation"]),
             )));
         };
-        meter.push(admitted_views, (application.position, views))?;
+        cx.push(admitted_views, (application.position, views))?;
     }
     Ok(leaf_defect)
 }
@@ -3750,7 +3751,7 @@ struct EventReach {
     declared: bool,
     /// Per node position, what earlier walks found. Empty until a walk first
     /// expands a type.
-    marks: Vec<EventMark>,
+    marks: ScratchVec<EventMark>,
 }
 
 impl EventReach {
@@ -3760,7 +3761,7 @@ impl EventReach {
                 .kinds
                 .contains(&CheckedNodeKind::Model(ModelForm::EventType))
                 || owners.selects_events(),
-            marks: Vec::new(),
+            marks: ScratchVec::default(),
         }
     }
 
@@ -3772,13 +3773,13 @@ impl EventReach {
         term: &CheckedTerm,
         graph: &Graph<'_>,
         owners: &ModelOwners<'_>,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<bool, ValidationFailure> {
         if !self.declared {
             return Ok(false);
         }
         match operand_type_node_typed(term, graph.nodes, graph.kinds, graph.index) {
-            Some(type_id) => self.type_reaches_event(application, type_id, graph, owners, meter),
+            Some(type_id) => self.type_reaches_event(application, type_id, graph, owners, cx),
             None => Ok(false),
         }
     }
@@ -3800,7 +3801,7 @@ impl EventReach {
         type_id: &CheckedNodeId,
         graph: &Graph<'_>,
         owners: &ModelOwners<'_>,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<bool, ValidationFailure> {
         if !self.declared {
             return Ok(false);
@@ -3808,9 +3809,9 @@ impl EventReach {
         let Some(root) = graph.index.get(type_id).copied() else {
             return Ok(false);
         };
-        let mut expanded: Vec<ExpandedType> = Vec::new();
-        let mut pending: Vec<(usize, Option<usize>)> = Vec::new();
-        let mut members: Vec<&CheckedTerm> = Vec::new();
+        let mut expanded: ScratchVec<ExpandedType> = ScratchVec::default();
+        let mut pending: ScratchVec<(usize, Option<usize>)> = ScratchVec::default();
+        let mut members: ScratchVec<&CheckedTerm> = ScratchVec::default();
         let mut next = Some((root, None));
         while let Some((position, holder)) = next {
             let (Some(node), Some(&kind)) = (graph.nodes.get(position), graph.kinds.get(position))
@@ -3820,12 +3821,12 @@ impl EventReach {
             };
             match self.marks.get(position).copied() {
                 Some(EventMark::Reaches) => {
-                    work_at_path(meter, &application.read_node().key("node_id"), 1)?;
+                    work_at_path(cx, &application.read_node().key("node_id"), 1)?;
                     self.keep_reaching(&expanded, holder);
                     return Ok(true);
                 }
                 Some(EventMark::Eventless) => {
-                    work_at_path(meter, &application.read_node().key("node_id"), 1)?;
+                    work_at_path(cx, &application.read_node().key("node_id"), 1)?;
                     next = pending.pop();
                     continue;
                 }
@@ -3840,8 +3841,8 @@ impl EventReach {
                     ModelForm::RecordValueType | ModelForm::TupleValueType | ModelForm::VariantType,
                 ) => {
                     let entry =
-                        self.expand(application, (position, holder), &mut expanded, graph, meter)?;
-                    if owners.holds_event(&node.node_id, meter)? {
+                        self.expand(application, (position, holder), &mut expanded, graph, cx)?;
+                    if owners.holds_event(&node.node_id, cx)? {
                         self.keep_reaching(&expanded, Some(entry));
                         return Ok(true);
                     }
@@ -3849,9 +3850,9 @@ impl EventReach {
                 CheckedNodeKind::CompositeType(CompositeTypeForm::Alias)
                 | CheckedNodeKind::BoundedDomain(_) => {
                     let entry =
-                        self.expand(application, (position, holder), &mut expanded, graph, meter)?;
+                        self.expand(application, (position, holder), &mut expanded, graph, cx)?;
                     if let Some(&inner) = graph.index.get(&node.semantic_type) {
-                        meter.push(&mut pending, (inner, Some(entry)))?;
+                        cx.push(&mut pending, (inner, Some(entry)))?;
                     }
                 }
                 CheckedNodeKind::CompositeType(
@@ -3866,24 +3867,24 @@ impl EventReach {
                     | CompositeTypeForm::Union,
                 ) => {
                     let entry =
-                        self.expand(application, (position, holder), &mut expanded, graph, meter)?;
+                        self.expand(application, (position, holder), &mut expanded, graph, cx)?;
                     if let Some(body) = graph.terms.get(position).and_then(Option::as_ref) {
-                        meter.push(&mut members, body)?;
+                        cx.push(&mut members, body)?;
                     }
                     while let Some(term) = members.pop() {
-                        work_at_path(meter, &application.read_node().key("node_id"), 1)?;
+                        work_at_path(cx, &application.read_node().key("node_id"), 1)?;
                         match term {
                             CheckedTerm::Reference { target } => {
                                 if let Some(&held) = graph.index.get(target) {
-                                    meter.push(&mut pending, (held, Some(entry)))?;
+                                    cx.push(&mut pending, (held, Some(entry)))?;
                                 }
                             }
                             CheckedTerm::Binding { value, .. } => {
-                                meter.push(&mut members, value.as_ref())?;
+                                cx.push(&mut members, value.as_ref())?;
                             }
                             CheckedTerm::Aggregate { members: inner, .. } => {
                                 for member in inner {
-                                    meter.push(&mut members, member)?;
+                                    cx.push(&mut members, member)?;
                                 }
                             }
                             _ => {}
@@ -3903,19 +3904,19 @@ impl EventReach {
         &mut self,
         application: Application<'_>,
         expanded_type: ExpandedType,
-        expanded: &mut Vec<ExpandedType>,
+        expanded: &mut ScratchVec<ExpandedType>,
         graph: &Graph<'_>,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<usize, ValidationFailure> {
         if self.marks.is_empty() {
-            self.marks = meter.filled(graph.nodes.len(), EventMark::Unwalked)?;
+            self.marks = cx.filled(graph.nodes.len(), EventMark::Unwalked)?;
         }
         if let Some(mark) = self.marks.get_mut(expanded_type.0) {
             *mark = EventMark::Eventless;
         }
-        work_at_path(meter, &application.read_node().key("node_id"), 1)?;
+        work_at_path(cx, &application.read_node().key("node_id"), 1)?;
         let entry = expanded.len();
-        meter.push(expanded, expanded_type)?;
+        cx.push(expanded, expanded_type)?;
         Ok(entry)
     }
 
@@ -3954,7 +3955,7 @@ fn check_event_operands(
     graph: &Graph<'_>,
     owners: &ModelOwners<'_>,
     events: &mut EventReach,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
     let Some(arguments) = admitted_arguments(application, graph) else {
         return Ok(None);
@@ -3979,7 +3980,7 @@ fn check_event_operands(
                 graph,
                 owners,
                 events,
-                meter,
+                cx,
             )?,
             CheckedTerm::Aggregate { members, .. }
                 if reads_over && position == TEMPORAL_ACTIVATION_OPERAND =>
@@ -3991,10 +3992,10 @@ fn check_event_operands(
                     graph,
                     owners,
                     events,
-                    meter,
+                    cx,
                 )?
             }
-            _ => events.term_reaches_event(application, argument, graph, owners, meter)?,
+            _ => events.term_reaches_event(application, argument, graph, owners, cx)?,
         };
         if reads_event {
             return Ok(Some(application.refuse(
@@ -4020,7 +4021,7 @@ fn is_event_field_projection(
     graph: &Graph<'_>,
     owners: &ModelOwners<'_>,
     events: &mut EventReach,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     if operation.field_projection_identity() != FieldProjectionIdentity::RecordProject
         || operation.member_kind_class() != Some(Some(OperationMemberKind::Field))
@@ -4057,7 +4058,7 @@ fn is_event_field_projection(
     if !event_value || declaring != Some(operand) {
         return Ok(false);
     }
-    Ok(!events.type_reaches_event(application, result_type, graph, owners, meter)?)
+    Ok(!events.type_reaches_event(application, result_type, graph, owners, cx)?)
 }
 
 /// Whether a temporal clause's activation holds a `guard` binding that reads a
@@ -4071,14 +4072,14 @@ fn guard_reads_event(
     graph: &Graph<'_>,
     owners: &ModelOwners<'_>,
     events: &mut EventReach,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     for member in activation {
         let CheckedTerm::Binding { name, value, .. } = member else {
             continue;
         };
         if name.as_ref() == "guard"
-            && bound_value_reads_event(application, operator, value, graph, owners, events, meter)?
+            && bound_value_reads_event(application, operator, value, graph, owners, events, cx)?
         {
             return Ok(true);
         }
@@ -4097,7 +4098,7 @@ fn bound_value_reads_event(
     graph: &Graph<'_>,
     owners: &ModelOwners<'_>,
     events: &mut EventReach,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     let mut next = Some(match value {
         CheckedTerm::Aggregate { members, .. } if operator == ApplicationOperator::Case => {
@@ -4109,7 +4110,7 @@ fn bound_value_reads_event(
         _ => value,
     });
     // Only an aggregate of several members needs the worklist.
-    let mut pending: Vec<&CheckedTerm> = Vec::new();
+    let mut pending: ScratchVec<&CheckedTerm> = ScratchVec::default();
     while let Some(term) = next {
         match term {
             CheckedTerm::Binding { value, .. } => {
@@ -4119,15 +4120,15 @@ fn bound_value_reads_event(
             CheckedTerm::Aggregate { members, .. } => {
                 if let Some((first, rest)) = members.split_first() {
                     for member in rest {
-                        work_at_path(meter, &application.read_node().key("node_id"), 1)?;
-                        meter.push(&mut pending, member)?;
+                        work_at_path(cx, &application.read_node().key("node_id"), 1)?;
+                        cx.push(&mut pending, member)?;
                     }
                     next = Some(first);
                     continue;
                 }
             }
             _ => {
-                if events.term_reaches_event(application, term, graph, owners, meter)? {
+                if events.term_reaches_event(application, term, graph, owners, cx)? {
                     return Ok(true);
                 }
             }
@@ -4188,12 +4189,12 @@ fn check_operands(
         typed_arguments,
         graph,
         catalog,
-        work.meter,
+        work.cx,
     )? {
         return Ok(Some(failure));
     }
     if let Some(failure) =
-        check_quantifier_slot_binder(application, operation, typed_arguments, graph, work.meter)?
+        check_quantifier_slot_binder(application, operation, typed_arguments, graph, work.cx)?
     {
         return Ok(Some(failure));
     }
@@ -4322,7 +4323,7 @@ fn check_operands(
         {
             continue;
         }
-        let mut indices = work.meter.vec(constraint.operands.len())?;
+        let mut indices = work.cx.vec(constraint.operands.len())?;
         for position in &constraint.operands {
             indices.push(usize::try_from(*position).expect("checked catalogue operand position"));
         }
@@ -4380,7 +4381,7 @@ fn check_operands(
                         [first, second],
                         graph,
                         owners,
-                        work.meter,
+                        work.cx,
                     )? {
                         return Ok(Some(failure));
                     }
@@ -4398,8 +4399,7 @@ fn check_operands(
                         {
                             // Charge the two additional edges through the
                             // singleton aggregate and its element binding.
-                            work.meter
-                                .charge(2, || node_pointer(application.position))?;
+                            work.cx.charge(2, || node_pointer(application.position))?;
                         }
                     }
                 }
@@ -4450,7 +4450,7 @@ fn check_operands(
                         required,
                         graph,
                         owners,
-                        work.meter,
+                        work.cx,
                         work.structural,
                     )?
                 } else {
@@ -4474,7 +4474,7 @@ fn check_operands(
                         [first, second],
                         graph,
                         owners,
-                        work.meter,
+                        work.cx,
                     )? {
                         return Ok(Some(failure));
                     }
@@ -4559,22 +4559,22 @@ fn union_type<'g>(
     type_id: &CheckedNodeId,
     graph: &Graph<'g>,
     owners: &'g ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     structural: &mut StructuralTypes,
     at: &impl DiagnosticPath,
 ) -> Result<Option<Vec<UnionMember<'g>>>, ValidationFailure> {
-    let Some((position, kind)) = structural.resolve(type_id, graph, meter, at)? else {
+    let Some((position, kind)) = structural.resolve(type_id, graph, cx, at)? else {
         return Ok(None);
     };
     match kind {
         CheckedNodeKind::CompositeType(CompositeTypeForm::Union) => {
             match graph.terms.get(position).and_then(Option::as_ref) {
-                Some(term) => typed_union_type_body(term, meter),
+                Some(term) => typed_union_type_body(term, cx),
                 None => Ok(None),
             }
         }
         CheckedNodeKind::Model(ModelForm::VariantType) => {
-            selected_union_members(&graph.nodes[position].node_id, owners, meter)
+            selected_union_members(&graph.nodes[position].node_id, owners, cx)
         }
         _ => Ok(None),
     }
@@ -4585,7 +4585,7 @@ fn union_type<'g>(
 fn selected_union_members<'m>(
     type_id: &CheckedNodeId,
     owners: &'m ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<Vec<UnionMember<'m>>>, ValidationFailure> {
     let Some(owner) = owners.owner_by_key(type_id) else {
         return Ok(None);
@@ -4599,7 +4599,7 @@ fn selected_union_members<'m>(
     if !cases.values().any(|case| case.payload.is_some()) {
         return Ok(None);
     }
-    let mut budget = Budget::new(meter, owner.package.root, owner.package.bytes);
+    let mut budget = Budget::new(cx, owner.package.root, owner.package.bytes);
     budget.charge(units(cases.len()))?;
     let mut members = budget.vec(cases.len(), "union_members")?;
     for (name, case) in cases {
@@ -4648,7 +4648,7 @@ fn union_arms_hold(
     arms_from: usize,
     graph: &Graph<'_>,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     structural: &mut StructuralTypes,
 ) -> Result<bool, ValidationFailure> {
     let Graph {
@@ -4668,7 +4668,7 @@ fn union_arms_hold(
         type_id,
         graph,
         owners,
-        meter,
+        cx,
         structural,
         &OperationPath::Read(
             super::stage_storage::Path::root()
@@ -4720,7 +4720,7 @@ fn union_arms_hold(
             } = binders
             {
                 for (binder, payload) in binders.iter().zip(&member.payload) {
-                    if !binder_matches_payload(binder, payload, graph, meter)? {
+                    if !binder_matches_payload(binder, payload, graph, cx)? {
                         binders_hold = false;
                         break;
                     }
@@ -4738,7 +4738,7 @@ fn union_arms_hold(
                 operand_type_node_typed(body, nodes, kinds, index),
                 graph,
                 owners,
-                meter,
+                cx,
             )?
         {
             return Ok(false);
@@ -4748,14 +4748,14 @@ fn union_arms_hold(
 }
 
 /// Whether the rebuilt key `held` is the key `expected`, compared through the
-/// meter: both may nest as deep as their operand chains.
+/// read context: both may nest as deep as their operand chains.
 fn same_key(
     held: Option<&CheckedNodeId>,
     expected: &CheckedNodeId,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     match held {
-        Some(held) => Ok(meter.compare_ids(held, expected)? == std::cmp::Ordering::Equal),
+        Some(held) => Ok(cx.compare_ids(held, expected)? == std::cmp::Ordering::Equal),
         None => Ok(false),
     }
 }
@@ -4764,7 +4764,7 @@ fn binder_matches_payload(
     binder: &CheckedTerm,
     payload: &CheckedNodeId,
     graph: &Graph<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     let Some(position) =
         referenced_type(binder).and_then(|target| graph.index.get(target).copied())
@@ -4778,7 +4778,7 @@ fn binder_matches_payload(
     same_key(
         graph.structural_id(&graph.nodes[position].semantic_type),
         expected,
-        meter,
+        cx,
     )
 }
 
@@ -4808,7 +4808,7 @@ fn is_type_node(kind: CheckedNodeKind) -> bool {
 fn case_placement_defect(
     position: usize,
     graph: &Graph<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Option<ValidationFailure> {
     let node = &graph.nodes[position];
     let kind = graph.kinds[position];
@@ -4828,7 +4828,7 @@ fn case_placement_defect(
             refusal = refusal.because(cause);
         }
         Some(super::stage_storage::refuse(
-            meter,
+            cx,
             &super::stage_storage::Site::new(
                 super::PackageReadStage::Graph,
                 position,
@@ -4872,7 +4872,7 @@ fn union_defect(
     position: usize,
     graph: &Graph<'_>,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
     let Graph {
         nodes,
@@ -4894,10 +4894,10 @@ fn union_defect(
         let Some(term) = graph.terms.get(position).and_then(Option::as_ref) else {
             return Ok(None);
         };
-        let Some(members) = typed_union_type_body(term, meter)? else {
+        let Some(members) = typed_union_type_body(term, cx)? else {
             return Ok(None);
         };
-        let mut names = meter.vec(members.len())?;
+        let mut names = cx.vec(members.len())?;
         names.extend(members.iter().map(|member| member.name));
         names.sort_unstable();
         if names.windows(2).any(|pair| pair[0] == pair[1]) {
@@ -4946,12 +4946,12 @@ fn union_defect(
         let members = match kinds[declared] {
             CheckedNodeKind::CompositeType(CompositeTypeForm::Union) => {
                 match graph.terms.get(declared).and_then(Option::as_ref) {
-                    Some(term) => typed_union_type_body(term, meter)?,
+                    Some(term) => typed_union_type_body(term, cx)?,
                     None => None,
                 }
             }
             CheckedNodeKind::Model(ModelForm::VariantType) => {
-                selected_union_members(&node.semantic_type, owners, meter)?
+                selected_union_members(&node.semantic_type, owners, cx)?
             }
             _ => None,
         };
@@ -4979,7 +4979,7 @@ fn union_defect(
                 operand_type_node_typed(term, nodes, kinds, index),
                 graph,
                 owners,
-                meter,
+                cx,
             )? {
                 return Ok(mismatch());
             }
@@ -4995,7 +4995,7 @@ fn tuple_value_defect(
     position: usize,
     graph: &Graph<'_>,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
     let Graph {
         nodes,
@@ -5053,7 +5053,7 @@ fn tuple_value_defect(
                     operand_type_node_typed(value, nodes, kinds, index),
                     graph,
                     owners,
-                    meter,
+                    cx,
                 )? {
                     return Ok(mismatch());
                 }
@@ -5103,7 +5103,7 @@ fn tuple_value_defect(
                             false
                         } else {
                             let mut budget =
-                                Budget::new(meter, owner.package.root, owner.package.bytes);
+                                Budget::new(cx, owner.package.root, owner.package.bytes);
                             owner.package.conforms_to(
                                 actual_owner.node,
                                 expected_name,
@@ -5114,12 +5114,12 @@ fn tuple_value_defect(
                 } else {
                     let expected = member_type.node_id_in(
                         &owner.package.checked_package,
-                        &mut Budget::new(meter, owner.package.root, owner.package.bytes),
+                        &mut Budget::new(cx, owner.package.root, owner.package.bytes),
                     )?;
                     let Some(expected) = expected else {
                         return Ok(None);
                     };
-                    conforms_to_type(&expected, actual, graph, owners, meter)?
+                    conforms_to_type(&expected, actual, graph, owners, cx)?
                 };
                 if !conforms {
                     return Ok(mismatch());
@@ -5147,7 +5147,7 @@ fn conforms_to_type(
     actual: Option<&CheckedNodeId>,
     graph: &Graph<'_>,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     let Some(actual) = actual else {
         return Ok(false);
@@ -5155,7 +5155,7 @@ fn conforms_to_type(
     let Some(actual_key) = graph.structural_id(actual) else {
         return Ok(false);
     };
-    if meter.compare_ids(
+    if cx.compare_ids(
         actual_key,
         graph.structural_id(expected).unwrap_or(expected),
     )? == std::cmp::Ordering::Equal
@@ -5179,7 +5179,7 @@ fn conforms_to_type(
     {
         return Ok(false);
     }
-    let mut budget = Budget::new(meter, parameter.package.root, parameter.package.bytes);
+    let mut budget = Budget::new(cx, parameter.package.root, parameter.package.bytes);
     parameter
         .package
         .conforms_to(argument.node, parameter.node, &mut budget)
@@ -5192,33 +5192,41 @@ fn conforms_to_type(
 /// `expected`'s. Nothing else is contained: a rational, decimal, IEEE or
 /// quantity type, a constructor over a contained element and `Integer` at an
 /// `Int[..]` are not.
-fn integer_contains(expected: &CheckedNodeId, actual: &CheckedNodeId, graph: &Graph<'_>) -> bool {
+fn integer_contains(
+    expected: &CheckedNodeId,
+    actual: &CheckedNodeId,
+    graph: &Graph<'_>,
+    cx: &mut ReadContext,
+) -> Result<bool, ValidationFailure> {
     let (Some(&expected), Some(&actual)) = (graph.index.get(expected), graph.index.get(actual))
     else {
-        return false;
+        return Ok(false);
     };
     let range = CheckedNodeKind::BoundedDomain(BoundedDomainForm::IntegerRange);
-    let bounds = |position: usize| -> Option<(Integer, Integer)> {
-        let (lower, upper) =
-            super::extension::integer_range_bounds(graph.terms.get(position)?.as_ref()?)?;
-        Some((
-            lower.parse::<Integer>().ok()?,
-            upper.parse::<Integer>().ok()?,
-        ))
+    let mut bounds = |position: usize| -> Result<Option<(Integer, Integer)>, ValidationFailure> {
+        let Some((lower, upper)) = graph
+            .terms
+            .get(position)
+            .and_then(Option::as_ref)
+            .and_then(super::extension::integer_range_bounds)
+        else {
+            return Ok(None);
+        };
+        Ok(cx.exact_integer(lower)?.zip(cx.exact_integer(upper)?))
     };
     if graph.kinds.get(actual) != Some(&range) {
-        return false;
+        return Ok(false);
     }
-    match graph.kinds.get(expected) {
+    Ok(match graph.kinds.get(expected) {
         Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Integer)) => true,
-        Some(kind) if *kind == range => match (bounds(expected), bounds(actual)) {
+        Some(kind) if *kind == range => match (bounds(expected)?, bounds(actual)?) {
             (Some((expected_lower, expected_upper)), Some((lower, upper))) => {
                 expected_lower <= lower && upper <= expected_upper
             }
             _ => false,
         },
         _ => false,
-    }
+    })
 }
 
 /// Implements: FR-322 "Integer containment": a result position admits the
@@ -5231,12 +5239,15 @@ fn admits_at_result(
     actual: Option<&CheckedNodeId>,
     graph: &Graph<'_>,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
-    if conforms_to_type(expected, actual, graph, owners, meter)? {
+    if conforms_to_type(expected, actual, graph, owners, cx)? {
         return Ok(true);
     }
-    Ok(actual.is_some_and(|actual| integer_contains(expected, actual, graph)))
+    match actual {
+        Some(actual) => integer_contains(expected, actual, graph, cx),
+        None => Ok(false),
+    }
 }
 
 /// Implements: FR-322 "Integer containment" ("The `if` check"): a
@@ -5253,7 +5264,7 @@ fn check_control_result(
     graph: &Graph<'_>,
     owners: &ModelOwners<'_>,
     binder_reads: Option<&BinderReads<'_>>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
     let branches = match operation.identity.as_ref() {
         "filament.op.control.if" => 1..3,
@@ -5286,7 +5297,7 @@ fn check_control_result(
     };
     if operation.identity.as_ref() == "filament.op.control.let" {
         if let Some(failure) =
-            check_let_binder(application, arguments, graph, owners, binder_reads, meter)?
+            check_let_binder(application, arguments, graph, owners, binder_reads, cx)?
         {
             return Ok(Some(failure));
         }
@@ -5295,7 +5306,7 @@ fn check_control_result(
         let Some(actual) = operand_type_node_typed(branch, nodes, kinds, index) else {
             continue;
         };
-        if !admits_at_result(result_type, Some(actual), graph, owners, meter)? {
+        if !admits_at_result(result_type, Some(actual), graph, owners, cx)? {
             return Ok(Some(refuse()));
         }
     }
@@ -5343,7 +5354,7 @@ fn check_let_binder(
     graph: &Graph<'_>,
     owners: &ModelOwners<'_>,
     binder_reads: Option<&BinderReads<'_>>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
     let Some(CheckedTerm::Binding {
         name,
@@ -5353,12 +5364,12 @@ fn check_let_binder(
     else {
         return Ok(None);
     };
-    let invalid = |path, meter: &mut WorkMeter| {
+    let invalid = |path, cx: &mut ReadContext| {
         application.refuse_read(
             CheckedPackageRefusalCode::InvalidPackage,
             path,
             CheckedPackageRefusalCause::InvalidValue,
-            meter,
+            cx,
         )
     };
     let Some(binder) = binder else {
@@ -5368,7 +5379,7 @@ fn check_let_binder(
                 .key("body")
                 .key("arguments")
                 .index(0),
-            meter,
+            cx,
         )));
     };
     let at_binder = || {
@@ -5380,12 +5391,12 @@ fn check_let_binder(
             .key("binder")
     };
     let Some(position) = graph.index.get(binder).copied() else {
-        return Ok(Some(invalid(at_binder(), meter)));
+        return Ok(Some(invalid(at_binder(), cx)));
     };
-    work_at_path(meter, &application.read_node().key("node_id"), 1)?;
+    work_at_path(cx, &application.read_node().key("node_id"), 1)?;
     let mut listed = false;
     for dependency in &application.node.dependencies {
-        work_at_path(meter, &application.read_node().key("node_id"), 1)?;
+        work_at_path(cx, &application.read_node().key("node_id"), 1)?;
         if graph.index.get(dependency).copied() == Some(position) {
             listed = true;
             break;
@@ -5397,17 +5408,17 @@ fn check_let_binder(
     .flatten();
     let Some(_) = declared.filter(|(declared_name, _)| listed && *declared_name == name.as_ref())
     else {
-        return Ok(Some(invalid(at_binder(), meter)));
+        return Ok(Some(invalid(at_binder(), cx)));
     };
     let local_reads;
     let reads = match binder_reads {
         Some(reads) => reads,
         None => {
-            local_reads = BinderReads::new(graph, meter)?;
+            local_reads = BinderReads::new(graph, cx)?;
             &local_reads
         }
     };
-    if let Some(failure) = reads.wrong_read(application.position, position, graph, meter)? {
+    if let Some(failure) = reads.wrong_read(application.position, position, graph, cx)? {
         return Ok(Some(failure));
     }
     // The binder check proper.
@@ -5419,7 +5430,7 @@ fn check_let_binder(
         Some(bound),
         graph,
         owners,
-        meter,
+        cx,
     )? {
         return Ok(None);
     }
@@ -5427,7 +5438,7 @@ fn check_let_binder(
         CheckedPackageRefusalCode::IllTyped,
         application.read_node(),
         CheckedPackageRefusalCause::OperatorIneligible,
-        meter,
+        cx,
     )))
 }
 
@@ -5441,7 +5452,7 @@ fn body_root_defect(
     position: usize,
     graph: &Graph<'_>,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
     let Graph {
         nodes,
@@ -5472,7 +5483,7 @@ fn body_root_defect(
     let Some(root_type) = root_type else {
         return Ok(None);
     };
-    if admits_at_result(&node.semantic_type, Some(root_type), graph, owners, meter)? {
+    if admits_at_result(&node.semantic_type, Some(root_type), graph, owners, cx)? {
         return Ok(None);
     }
     Ok(Some(ValidationFailure::refused_at(
@@ -5492,7 +5503,7 @@ fn check_function_call(
     application: Application<'_>,
     graph: &Graph<'_>,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
     let Graph {
         nodes,
@@ -5564,7 +5575,7 @@ fn check_function_call(
             operand_type_node_typed(&arguments[position], nodes, kinds, index),
             graph,
             owners,
-            meter,
+            cx,
         )? {
             return ineligible(argument_at(position));
         }
@@ -5586,7 +5597,7 @@ fn check_reference_edge(
     operands: [usize; 2],
     graph: &Graph<'_>,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
     let [source, target] = operands;
     let member_at = |member: &str| application.body(&["operation", "member", member]);
@@ -5639,7 +5650,7 @@ fn check_reference_edge(
         .and_then(super::TermNode::as_str)
         .unwrap_or("");
     let resolved = {
-        let mut budget = Budget::new(meter, owner.package.root, owner.package.bytes);
+        let mut budget = Budget::new(cx, owner.package.root, owner.package.bytes);
         match owner
             .package
             .resolve(owner.node, MemberKind::Field, name, &mut budget)
@@ -5674,7 +5685,7 @@ fn check_reference_edge(
     let edge = MemberType::Reference(edge_id.clone());
     let is_edge = match owner.package.field_type_charged(
         field.declaration,
-        &mut super::model_members::Budget::new(meter, owner.package.root, owner.package.bytes),
+        &mut super::model_members::Budget::new(cx, owner.package.root, owner.package.bytes),
         "member_type",
     )? {
         Some(MemberType::Option(inner)) => *inner == edge,
@@ -5712,7 +5723,7 @@ fn check_reference_edge(
     if !std::ptr::eq(end_owner.package, owner.package) || end_owner.object_type().is_none() {
         return ineligible(argument_at(target));
     }
-    let mut budget = Budget::new(meter, owner.package.root, owner.package.bytes);
+    let mut budget = Budget::new(cx, owner.package.root, owner.package.bytes);
     if owner
         .package
         .conforms_to(end_owner.node, edge_owner, &mut budget)?
@@ -5754,7 +5765,7 @@ fn check_tuple_position(
     operation: &OperationWire,
     graph: &Graph<'_>,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
     // The published TW-18..20 wire cases locate tuple-project failures at
     // the application node as a whole.
@@ -5813,7 +5824,7 @@ fn check_tuple_position(
     };
     if owner.package.duration_unit_absent(
         position_ref,
-        &mut Budget::new(meter, owner.package.root, owner.package.bytes),
+        &mut Budget::new(cx, owner.package.root, owner.package.bytes),
     )? {
         return Ok(Some(application.refuse(
             CheckedPackageRefusalCode::MissingDeclaration,
@@ -5823,7 +5834,7 @@ fn check_tuple_position(
     }
     let Some(position_type) = owner.package.element_type_in(
         position_ref,
-        &mut super::model_members::Budget::new(meter, owner.package.root, owner.package.bytes),
+        &mut super::model_members::Budget::new(cx, owner.package.root, owner.package.bytes),
     )?
     else {
         return ineligible();
@@ -5841,11 +5852,11 @@ fn check_tuple_position(
             CheckedPackageRefusalCause::ClockReadOutsideConstraint,
         )));
     }
-    let mut budget = Budget::new(meter, owner.package.root, owner.package.bytes);
+    let mut budget = Budget::new(cx, owner.package.root, owner.package.bytes);
     budget.charge(1)?;
     let Some(expected_type) = position_type.node_id_in(
         &application.node.node_id.package,
-        &mut Budget::new(meter, owner.package.root, owner.package.bytes),
+        &mut Budget::new(cx, owner.package.root, owner.package.bytes),
     )?
     else {
         return Ok(Some(ValidationFailure::refused(
@@ -5864,7 +5875,7 @@ fn check_tuple_position(
     if !same_key(
         result_type.and_then(|id| graph.structural_id(id)),
         &expected_type,
-        meter,
+        cx,
     )? {
         return ineligible();
     }
@@ -5947,7 +5958,7 @@ fn check_relationship_member(
     operation: &OperationWire,
     graph: &Graph<'_>,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
     let member_at = |member: &str| application.body(&["operation", "member", member]);
     let argument_at = |position: usize| application.body(&["arguments"]).index(position);
@@ -5976,7 +5987,7 @@ fn check_relationship_member(
     let Some(relationship) = owner.package.relationships.get(owner.node) else {
         return refuse(member_at("declaration"), ModelRefusal::unselected());
     };
-    let mut budget = Budget::new(meter, owner.package.root, owner.package.bytes);
+    let mut budget = Budget::new(cx, owner.package.root, owner.package.bytes);
     budget.charge(1)?;
     let name = operation
         .member_node()
@@ -6068,7 +6079,7 @@ fn check_relationship_member(
             member_at("destination_type"),
         )));
     };
-    let member_type = match relationship.navigation_type(forward, meter.clone_id(destination_id)?) {
+    let member_type = match relationship.navigation_type(forward, cx.clone_id(destination_id)?) {
         Ok(member_type) => member_type,
         Err(refusal) => return refuse(member_at("name"), refusal),
     };
@@ -6082,7 +6093,7 @@ fn check_relationship_member(
     };
     let Some(expected_id) = expected.node_id_in(
         &application.node.node_id.package,
-        &mut Budget::new(meter, owner.package.root, owner.package.bytes),
+        &mut Budget::new(cx, owner.package.root, owner.package.bytes),
     )?
     else {
         return ineligible(application.body(&["result_type"]));
@@ -6098,7 +6109,7 @@ fn check_relationship_member(
     if !same_key(
         result.and_then(|id| graph.structural_id(id)),
         &expected_id,
-        meter,
+        cx,
     )? {
         return ineligible(application.body(&["result_type"]));
     }
@@ -6218,7 +6229,7 @@ fn check_conforming_reference(
     operands: [usize; 2],
     graph: &Graph<'_>,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
     let at = |position: usize| application.body(&["arguments"]).index(position);
     let ineligible = |position: usize| {
@@ -6228,7 +6239,7 @@ fn check_conforming_reference(
             ModelRefusal::ineligible(),
         )))
     };
-    let mut recovered = meter.vec(2)?;
+    let mut recovered = cx.vec(2)?;
     let Some(arguments) = admitted_arguments(application, graph) else {
         return Ok(None);
     };
@@ -6269,7 +6280,7 @@ fn check_conforming_reference(
     if !std::ptr::eq(a.package, b.package) {
         return ineligible(operands[1]);
     }
-    let mut budget = Budget::new(meter, a.package.root, a.package.bytes);
+    let mut budget = Budget::new(cx, a.package.root, a.package.bytes);
     if a.package.conforms(a.node, b.node, &mut budget)? {
         Ok(None)
     } else {
@@ -6362,7 +6373,7 @@ fn check_place_presence(
     operation: &OperationWire,
     graph: &Graph<'_>,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     if application.node.semantic_form.as_ref() != "presence_read"
         || operation.identity.as_ref() != "filament.op.option.present"
@@ -6401,7 +6412,7 @@ fn check_place_presence(
                 .key("arguments")
                 .index(0),
             CheckedPackageRefusalCause::OperatorIneligible,
-            meter,
+            cx,
         ));
     };
     let Some(place_body) = graph.terms.get(place).and_then(Option::as_ref) else {
@@ -6411,7 +6422,7 @@ fn check_place_presence(
         return Ok(false);
     };
     work_at_path(
-        meter,
+        cx,
         &OperationPath::Read(application.read_node().key("body").key("arguments")),
         units(selectors.len()),
     )?;
@@ -6420,7 +6431,7 @@ fn check_place_presence(
             CheckedPackageRefusalCode::IllTyped,
             application.read_node().key("body").key("arguments"),
             CheckedPackageRefusalCause::OperatorIneligible,
-            meter,
+            cx,
         ));
     }
     let result_type = graph
@@ -6435,13 +6446,13 @@ fn check_place_presence(
         .and_then(|id| graph.index.get(id).copied())
         .and_then(|position| graph.kinds.get(position))
         != Some(&CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean))
-        || !same_key(result_type, &application.node.semantic_type, meter)?
+        || !same_key(result_type, &application.node.semantic_type, cx)?
     {
         return Err(application.refuse_read(
             CheckedPackageRefusalCode::IllTyped,
             application.read_node().key("body").key("result_type"),
             CheckedPackageRefusalCause::OperatorIneligible,
-            meter,
+            cx,
         ));
     }
     let owner_type = presence_value_type(&arguments[1], graph);
@@ -6452,7 +6463,7 @@ fn check_place_presence(
             CheckedPackageRefusalCode::IllTyped,
             arguments_at.index(1),
             CheckedPackageRefusalCause::OperatorIneligible,
-            meter,
+            cx,
         ));
     }
     if owner_family != Some("reference") {
@@ -6460,11 +6471,11 @@ fn check_place_presence(
             CheckedPackageRefusalCode::IllTyped,
             arguments_at.index(1),
             CheckedPackageRefusalCause::TypeMismatch,
-            meter,
+            cx,
         ));
     }
     let owner_type = owner_type.and_then(|type_id| reference_target(type_id, graph));
-    if !reference_owner_conforms(owner_type, model, graph, owners, meter)? {
+    if !reference_owner_conforms(owner_type, model, graph, owners, cx)? {
         return Err(application.refuse_read(
             CheckedPackageRefusalCode::IllTyped,
             application
@@ -6473,13 +6484,13 @@ fn check_place_presence(
                 .key("arguments")
                 .index(1),
             CheckedPackageRefusalCause::TypeMismatch,
-            meter,
+            cx,
         ));
     }
     for (offset, selector) in selectors.iter().enumerate() {
         let argument_index = offset + 2;
         let actual = presence_value_type(&arguments[argument_index], graph);
-        if !same_key(actual, selector, meter)? {
+        if !same_key(actual, selector, cx)? {
             return Err(application.refuse_read(
                 CheckedPackageRefusalCode::IllTyped,
                 application
@@ -6488,7 +6499,7 @@ fn check_place_presence(
                     .key("arguments")
                     .index(argument_index),
                 CheckedPackageRefusalCause::TypeMismatch,
-                meter,
+                cx,
             ));
         }
     }
@@ -6504,18 +6515,18 @@ fn check_place_reference(
     graph: &Graph<'_>,
     owners: &ModelOwners<'_>,
     catalog: &OperationCatalog,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     if operation.identity.as_ref() != "filament.op.clock_reference.ref" {
         return Ok(false);
     }
     let arguments_at = application.read_node().key("body").key("arguments");
-    let refuse = |meter: &mut WorkMeter, path, cause| {
-        application.refuse_read(CheckedPackageRefusalCode::IllTyped, path, cause, meter)
+    let refuse = |cx: &mut ReadContext, path, cause| {
+        application.refuse_read(CheckedPackageRefusalCode::IllTyped, path, cause, cx)
     };
     if application.node.semantic_form.as_ref() != "place_reference" {
         return Err(refuse(
-            meter,
+            cx,
             application.read_node().key("semantic_form"),
             CheckedPackageRefusalCause::OperatorIneligible,
         ));
@@ -6535,7 +6546,7 @@ fn check_place_reference(
         });
     let Some(place) = place else {
         return Err(refuse(
-            meter,
+            cx,
             arguments_at.index(0),
             CheckedPackageRefusalCause::OperatorIneligible,
         ));
@@ -6547,20 +6558,20 @@ fn check_place_reference(
         return Ok(false);
     };
     work_at_path(
-        meter,
+        cx,
         &OperationPath::Read(arguments_at),
         units(selectors.len()),
     )?;
     if arguments.len() != selectors.len() + 2 {
         return Err(refuse(
-            meter,
+            cx,
             arguments_at,
             CheckedPackageRefusalCause::OperatorIneligible,
         ));
     }
     if place_path_has_map_slot(place_body) {
         return Err(refuse(
-            meter,
+            cx,
             arguments_at.index(0),
             CheckedPackageRefusalCause::TypeMismatch,
         ));
@@ -6577,23 +6588,23 @@ fn check_place_reference(
     );
     if owner_family == Some("object") {
         return Err(refuse(
-            meter,
+            cx,
             arguments_at.index(1),
             CheckedPackageRefusalCause::OperatorIneligible,
         ));
     }
     if owner_family != Some("reference") {
         return Err(refuse(
-            meter,
+            cx,
             arguments_at.index(1),
             CheckedPackageRefusalCause::TypeMismatch,
         ));
     }
     let owner_type =
         presence_value_type(owner, graph).and_then(|type_id| reference_target(type_id, graph));
-    if !reference_owner_conforms(owner_type, model, graph, owners, meter)? {
+    if !reference_owner_conforms(owner_type, model, graph, owners, cx)? {
         return Err(refuse(
-            meter,
+            cx,
             arguments_at.index(1),
             CheckedPackageRefusalCause::TypeMismatch,
         ));
@@ -6602,10 +6613,10 @@ fn check_place_reference(
         if !same_key(
             presence_value_type(&arguments[offset + 2], graph),
             selector,
-            meter,
+            cx,
         )? {
             return Err(refuse(
-                meter,
+                cx,
                 arguments_at.index(offset + 2),
                 CheckedPackageRefusalCause::TypeMismatch,
             ));
@@ -6623,10 +6634,10 @@ fn check_place_reference(
         .and_then(|id| graph.index.get(id).copied())
         .and_then(|position| graph.kinds.get(position))
         != Some(&CheckedNodeKind::ScalarType(ScalarTypeForm::ClockReference))
-        || !same_key(result_type, &application.node.semantic_type, meter)?
+        || !same_key(result_type, &application.node.semantic_type, cx)?
     {
         return Err(refuse(
-            meter,
+            cx,
             application.read_node().key("body").key("result_type"),
             CheckedPackageRefusalCause::TypeMismatch,
         ));
@@ -6653,12 +6664,12 @@ fn reference_owner_conforms(
     expected: &CheckedNodeId,
     graph: &Graph<'_>,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     let Some(actual) = actual else {
         return Ok(false);
     };
-    if same_key(Some(actual), expected, meter)? {
+    if same_key(Some(actual), expected, cx)? {
         return Ok(true);
     }
     let (Some(&actual_position), Some(&expected_position)) =
@@ -6684,7 +6695,7 @@ fn reference_owner_conforms(
     if actual_owner.object_type().is_none() || expected_owner.object_type().is_none() {
         return Ok(false);
     }
-    let mut budget = Budget::new(meter, actual_owner.package.root, actual_owner.package.bytes);
+    let mut budget = Budget::new(cx, actual_owner.package.root, actual_owner.package.bytes);
     actual_owner
         .package
         .conforms_to(actual_owner.node, expected_owner.node, &mut budget)
@@ -6702,7 +6713,7 @@ fn check_place_slot_domain(
     graph: &Graph<'_>,
     owners: &ModelOwners<'_>,
     scoped_domain: bool,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     if identity != "filament.op.option.slots" {
         return Ok(false);
@@ -6712,19 +6723,19 @@ fn check_place_slot_domain(
             CheckedPackageRefusalCode::IllTyped,
             application.read_node().key("semantic_form"),
             CheckedPackageRefusalCause::OperatorIneligible,
-            meter,
+            cx,
         ));
     }
     let Some(arguments) = admitted_arguments(application, graph) else {
         return Ok(false);
     };
     let arguments_at = application.read_node().key("body").key("arguments");
-    let refuse = |meter: &mut WorkMeter, path| {
+    let refuse = |cx: &mut ReadContext, path| {
         application.refuse_read(
             CheckedPackageRefusalCode::IllTyped,
             path,
             CheckedPackageRefusalCause::OperatorIneligible,
-            meter,
+            cx,
         )
     };
     let place = arguments
@@ -6738,7 +6749,7 @@ fn check_place_slot_domain(
                 == Some(&CheckedNodeKind::TimedModel(super::TimedModelForm::Place))
         });
     let Some(place) = place else {
-        return Err(refuse(meter, arguments_at.index(0)));
+        return Err(refuse(cx, arguments_at.index(0)));
     };
     let Some(place_body) = graph.terms.get(place).and_then(Option::as_ref) else {
         return Ok(false);
@@ -6747,39 +6758,39 @@ fn check_place_slot_domain(
         return Ok(false);
     };
     let Some(mut last_step) = path_steps.last() else {
-        return Err(refuse(meter, arguments_at.index(0)));
+        return Err(refuse(cx, arguments_at.index(0)));
     };
     if operation_spelling(operation_bound(last_step, 0)) != Some("slot") {
         if !scoped_domain {
-            return Err(refuse(meter, arguments_at.index(0)));
+            return Err(refuse(cx, arguments_at.index(0)));
         }
         let mut selected = None;
         for step in path_steps.iter().rev() {
-            work_at_path(meter, &OperationPath::Read(arguments_at.index(0)), 1)?;
+            work_at_path(cx, &OperationPath::Read(arguments_at.index(0)), 1)?;
             if operation_spelling(operation_bound(step, 0)) == Some("slot") {
                 selected = Some(step);
                 break;
             }
         }
         let Some(slot) = selected else {
-            return Err(refuse(meter, arguments_at.index(0)));
+            return Err(refuse(cx, arguments_at.index(0)));
         };
         last_step = slot;
     }
     let Some((model, selectors)) = super::timed_model::place_template(place_body) else {
-        return Err(refuse(meter, arguments_at.index(0)));
+        return Err(refuse(cx, arguments_at.index(0)));
     };
     let selector_count = selectors.len();
     if selector_count == 0 || arguments.len() != selector_count + 1 {
-        return Err(refuse(meter, arguments_at));
+        return Err(refuse(cx, arguments_at));
     }
     work_at_path(
-        meter,
+        cx,
         &OperationPath::Read(arguments_at),
         units(selector_count),
     )?;
     let Some(last_selector) = selectors.iter().last() else {
-        return Err(refuse(meter, arguments_at.index(0)));
+        return Err(refuse(cx, arguments_at.index(0)));
     };
     let result_type = graph
         .terms
@@ -6791,7 +6802,7 @@ fn check_place_slot_domain(
         });
     if !slot_domain_result_matches(result_type, last_selector, last_step, graph) {
         return Err(refuse(
-            meter,
+            cx,
             application.read_node().key("body").key("result_type"),
         ));
     }
@@ -6803,7 +6814,7 @@ fn check_place_slot_domain(
             CheckedPackageRefusalCode::IllTyped,
             arguments_at.index(1),
             CheckedPackageRefusalCause::OperatorIneligible,
-            meter,
+            cx,
         ));
     }
     if owner_family != Some("reference") {
@@ -6811,27 +6822,27 @@ fn check_place_slot_domain(
             CheckedPackageRefusalCode::IllTyped,
             arguments_at.index(1),
             CheckedPackageRefusalCause::TypeMismatch,
-            meter,
+            cx,
         ));
     }
     let owner_type = raw_owner_type.and_then(|type_id| reference_target(type_id, graph));
-    if !reference_owner_conforms(owner_type, model, graph, owners, meter)? {
+    if !reference_owner_conforms(owner_type, model, graph, owners, cx)? {
         return Err(application.refuse_read(
             CheckedPackageRefusalCode::IllTyped,
             arguments_at.index(1),
             CheckedPackageRefusalCause::TypeMismatch,
-            meter,
+            cx,
         ));
     }
     for (index, (argument, selector)) in arguments.iter().skip(2).zip(selectors.iter()).enumerate()
     {
         let actual = presence_value_type(argument, graph);
-        if !same_key(actual, selector, meter)? {
+        if !same_key(actual, selector, cx)? {
             return Err(application.refuse_read(
                 CheckedPackageRefusalCode::IllTyped,
                 arguments_at.index(index + 2),
                 CheckedPackageRefusalCause::TypeMismatch,
-                meter,
+                cx,
             ));
         }
     }
@@ -6850,7 +6861,7 @@ pub(super) fn validate_scoped_slot_arguments<'g>(
     index: &'g GraphIndex<'g>,
     owners: &ModelOwners<'_>,
     position: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let Some(CheckedTerm::Application { operation, .. }) =
         terms.get(position).and_then(Option::as_ref)
@@ -6867,8 +6878,8 @@ pub(super) fn validate_scoped_slot_arguments<'g>(
         index,
         structural_keys: &[],
     };
-    let previous = meter.site();
-    meter.at_node(position, "guard_domain_arguments");
+    let previous = cx.site();
+    cx.at_node(position, "guard_domain_arguments");
     let checked = check_place_slot_domain(
         Application {
             node: &nodes[position],
@@ -6878,9 +6889,9 @@ pub(super) fn validate_scoped_slot_arguments<'g>(
         &graph,
         owners,
         true,
-        meter,
+        cx,
     );
-    meter.restore_site(previous);
+    cx.restore_site(previous);
     checked.map(|_| ())
 }
 
@@ -6992,7 +7003,7 @@ fn check_quantifier_domain_only_use(
     arguments: &[CheckedTerm],
     graph: &Graph<'_>,
     catalog: &OperationCatalog,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
     let arguments_at = application.read_node().key("body").key("arguments");
     let is_quantifier = matches!(
@@ -7005,7 +7016,7 @@ fn check_quantifier_domain_only_use(
         arguments.len(),
     );
     for (index, argument) in arguments.iter().enumerate() {
-        work_at_path(meter, &arguments_at, 1)?;
+        work_at_path(cx, &arguments_at, 1)?;
         let CheckedTerm::Reference { target } = argument else {
             continue;
         };
@@ -7031,7 +7042,7 @@ fn check_quantifier_domain_only_use(
                 CheckedPackageRefusalCode::IllTyped,
                 arguments_at.index(index),
                 CheckedPackageRefusalCause::OperatorIneligible,
-                meter,
+                cx,
             )));
         }
     }
@@ -7043,7 +7054,7 @@ fn check_quantifier_slot_binder(
     operation: &OperationWire,
     arguments: &[CheckedTerm],
     graph: &Graph<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
     if !matches!(
         operation.identity.as_ref(),
@@ -7092,7 +7103,7 @@ fn check_quantifier_slot_binder(
     };
     let mut binder_type = None;
     for (position, kind) in graph.kinds.iter().enumerate() {
-        work_at_path(meter, &application.read_node().key("node_id"), 1)?;
+        work_at_path(cx, &application.read_node().key("node_id"), 1)?;
         if *kind != CheckedNodeKind::Value(ValueForm::Parameter) {
             continue;
         }
@@ -7103,7 +7114,7 @@ fn check_quantifier_slot_binder(
         };
         let mut parameter_name = None;
         for member in members {
-            work_at_path(meter, &application.read_node().key("node_id"), 1)?;
+            work_at_path(cx, &application.read_node().key("node_id"), 1)?;
             if let CheckedTerm::Binding {
                 name: field, value, ..
             } = member
@@ -7121,7 +7132,7 @@ fn check_quantifier_slot_binder(
                 &graph.nodes[position].node_id,
                 graph,
                 application,
-                meter,
+                cx,
             )?
             .is_none()
         {
@@ -7138,7 +7149,7 @@ fn check_quantifier_slot_binder(
             )));
         }
     }
-    if !same_key(binder_type, &expected_type, meter)? {
+    if !same_key(binder_type, &expected_type, cx)? {
         return Ok(Some(application.refuse(
             CheckedPackageRefusalCode::IllTyped,
             binder_at,
@@ -7183,7 +7194,7 @@ fn check_model_member(
     declaring: &CheckedSemanticNodeV2,
     graph: &Graph<'_>,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
     let member_at = |member: &str| application.body(&["operation", "member", member]);
     let argument_at = |position: usize| application.body(&["arguments"]).index(position);
@@ -7214,7 +7225,7 @@ fn check_model_member(
     // Implements: FR-347. the operand is the declaring type, or a record that conforms to
     // it when that type is a record value type.
     if kind == MemberKind::Field
-        && !conforms_to_type(&declaring.node_id, type_node(0), graph, owners, meter)?
+        && !conforms_to_type(&declaring.node_id, type_node(0), graph, owners, cx)?
     {
         return ineligible(argument_at(0));
     }
@@ -7227,7 +7238,7 @@ fn check_model_member(
     if kind == MemberKind::Operation && owner.form == DeclarationForm::RecordValueType {
         return ineligible(member_at("name"));
     }
-    let mut budget = Budget::new(meter, owner.package.root, owner.package.bytes);
+    let mut budget = Budget::new(cx, owner.package.root, owner.package.bytes);
     let resolved = match owner.package.resolve(owner.node, kind, name, &mut budget) {
         Ok(resolved) => resolved,
         Err(ModelFailure::Refused(refusal)) => return refuse(member_at("name"), refusal),
@@ -7238,7 +7249,7 @@ fn check_model_member(
             let Some(member_type) = field.member_type.as_ref() else {
                 let member_type = owner.package.field_type_charged(
                     field.declaration,
-                    &mut Budget::new(meter, owner.package.root, owner.package.bytes),
+                    &mut Budget::new(cx, owner.package.root, owner.package.bytes),
                     "member_type",
                 )?;
                 return check_member_result(
@@ -7246,25 +7257,19 @@ fn check_model_member(
                     owner.package,
                     member_type.as_ref(),
                     graph,
-                    meter,
+                    cx,
                 );
             };
-            return check_member_result(
-                application,
-                owner.package,
-                Some(member_type),
-                graph,
-                meter,
-            );
+            return check_member_result(application, owner.package, Some(member_type), graph, cx);
         }
         Resolved::Operation(resolved) => {
             if object.interface {
                 return ineligible(member_at("name"));
             }
-            let receiver = MemberType::Reference(meter.clone_id(&declaring.node_id)?);
+            let receiver = MemberType::Reference(cx.clone_id(&declaring.node_id)?);
             let Some(receiver_id) = receiver.node_id_in(
                 &application.node.node_id.package,
-                &mut Budget::new(meter, owner.package.root, owner.package.bytes),
+                &mut Budget::new(cx, owner.package.root, owner.package.bytes),
             )?
             else {
                 return ineligible(argument_at(0));
@@ -7272,7 +7277,7 @@ fn check_model_member(
             if !same_key(
                 type_node(0).and_then(|id| graph.structural_id(id)),
                 &receiver_id,
-                meter,
+                cx,
             )? {
                 return ineligible(argument_at(0));
             }
@@ -7285,7 +7290,7 @@ fn check_model_member(
                     parameter,
                     false,
                     &mut super::model_members::Budget::new(
-                        meter,
+                        cx,
                         owner.package.root,
                         owner.package.bytes,
                     ),
@@ -7296,12 +7301,12 @@ fn check_model_member(
                 };
                 let Some(expected_id) = expected.node_id_in(
                     &application.node.node_id.package,
-                    &mut Budget::new(meter, owner.package.root, owner.package.bytes),
+                    &mut Budget::new(cx, owner.package.root, owner.package.bytes),
                 )?
                 else {
                     return ineligible(argument_at(position));
                 };
-                if !conforms_to_type(&expected_id, type_node(position), graph, owners, meter)? {
+                if !conforms_to_type(&expected_id, type_node(position), graph, owners, cx)? {
                     return ineligible(argument_at(position));
                 }
             }
@@ -7309,7 +7314,7 @@ fn check_model_member(
                 owner.package.slot_type_charged(
                     result,
                     false,
-                    &mut Budget::new(meter, owner.package.root, owner.package.bytes),
+                    &mut Budget::new(cx, owner.package.root, owner.package.bytes),
                     "member_type",
                 )?
             } else {
@@ -7317,13 +7322,7 @@ fn check_model_member(
             }
         }
     };
-    check_member_result(
-        application,
-        owner.package,
-        member_type.as_ref(),
-        graph,
-        meter,
-    )
+    check_member_result(application, owner.package, member_type.as_ref(), graph, cx)
 }
 
 /// FR-322 steps 2 to 4 for an event field projection's `field` member: the
@@ -7338,7 +7337,7 @@ fn check_event_field_projection(
     declaring: &CheckedSemanticNodeV2,
     graph: &Graph<'_>,
     owners: &ModelOwners<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
     let member_at = |member: &str| application.body(&["operation", "member", member]);
     let refuse = |path: JsonPointer, refusal: ModelRefusal| {
@@ -7348,7 +7347,7 @@ fn check_event_field_projection(
         Ok(recovered) => recovered,
         Err(refusal) => return refuse(member_at("declaration"), refusal),
     };
-    let mut budget = Budget::new(meter, package.root, package.bytes);
+    let mut budget = Budget::new(cx, package.root, package.bytes);
     let field = match package.resolve(
         event,
         MemberKind::Field,
@@ -7363,14 +7362,14 @@ fn check_event_field_projection(
         Err(ModelFailure::Limit(failure)) => return Err(failure),
     };
     if let Some(member_type) = field.member_type.as_ref() {
-        check_member_result(application, package, Some(member_type), graph, meter)
+        check_member_result(application, package, Some(member_type), graph, cx)
     } else {
         let member_type = package.field_type_charged(
             field.declaration,
-            &mut Budget::new(meter, package.root, package.bytes),
+            &mut Budget::new(cx, package.root, package.bytes),
             "member_type",
         )?;
-        check_member_result(application, package, member_type.as_ref(), graph, meter)
+        check_member_result(application, package, member_type.as_ref(), graph, cx)
     }
 }
 
@@ -7390,7 +7389,7 @@ fn check_member_result(
     package: &super::model_members::DomainModel,
     member_type: Option<&MemberType>,
     graph: &Graph<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
     let ineligible = |path: JsonPointer| {
         Ok(Some(model_refusal(
@@ -7412,7 +7411,7 @@ fn check_member_result(
         });
     let Some(member_id) = member_type.node_id_in(
         &application.node.node_id.package,
-        &mut Budget::new(meter, package.root, package.bytes),
+        &mut Budget::new(cx, package.root, package.bytes),
     )?
     else {
         return ineligible(application.body(&["result_type"]));
@@ -7420,7 +7419,7 @@ fn check_member_result(
     if !same_key(
         result_type.and_then(|id| graph.structural_id(id)),
         &member_id,
-        meter,
+        cx,
     )? {
         return ineligible(application.body(&["result_type"]));
     }
@@ -7458,7 +7457,7 @@ fn check_field_member(
     application: Application<'_>,
     operation: &OperationWire,
     graph: &Graph<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<Option<ValidationFailure>, ValidationFailure> {
     let Some(member) = operation.member_node() else {
         return Ok(None);
@@ -7511,7 +7510,7 @@ fn check_field_member(
     let expected = super::source_object::bound_type(bound).and_then(|id| graph.structural_id(id));
     let held = result_type.and_then(|id| graph.structural_id(id));
     let matches = match expected {
-        Some(expected) => same_key(held, expected, meter)?,
+        Some(expected) => same_key(held, expected, cx)?,
         None => false,
     };
     Ok((!matches).then(|| {
@@ -7691,11 +7690,11 @@ fn referenced_type(term: &CheckedTerm) -> Option<&CheckedNodeId> {
 fn inner_type(
     type_id: &CheckedNodeId,
     graph: &Graph<'_>,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     structural: &mut StructuralTypes,
     at: &impl DiagnosticPath,
 ) -> Result<Option<CheckedNodeId>, ValidationFailure> {
-    let Some((position, kind)) = structural.resolve(type_id, graph, meter, at)? else {
+    let Some((position, kind)) = structural.resolve(type_id, graph, cx, at)? else {
         return Ok(None);
     };
     let CheckedNodeKind::CompositeType(
@@ -7717,7 +7716,7 @@ fn inner_type(
             _ => None,
         })
         .and_then(referenced_type)
-        .map(|id| meter.clone_id(id))
+        .map(|id| cx.clone_id(id))
         .transpose()
 }
 
@@ -7736,7 +7735,7 @@ enum LeafWalkEnd {
 /// The `text_profile` a text type pins: the first node of its alias and
 /// bounded-domain chain that binds one (FSpec FR-322). Every node of a chain
 /// walked has the same answer as the node it forwards to, so each is memoised
-/// in `memo`, and each step not already known is charged to `meter`: a long
+/// in `memo`, and each step not already known is charged to `cx`: a long
 /// alias chain named by many fields costs its length once, not once per field.
 fn text_profile_pin(
     type_id: &CheckedNodeId,
@@ -7746,23 +7745,23 @@ fn text_profile_pin(
     let Some(mut position) = index.get(type_id).copied() else {
         return Ok(None);
     };
-    let mut walked = Vec::new();
-    let mut seen = Vec::new();
+    let mut walked = ScratchVec::default();
+    let mut seen = ScratchVec::default();
     let found = loop {
         if let Some(known) = walk.pins.get(&position) {
             break known
                 .as_deref()
-                .map(|pin| walk.meter.boxed_str(pin))
+                .map(|pin| walk.cx.boxed_str(pin))
                 .transpose()
                 .map_err(LeafWalkEnd::Work)?;
         }
         let at = &walk.at;
-        work_at_path(walk.meter, at, 1).map_err(LeafWalkEnd::Work)?;
+        work_at_path(walk.cx, at, 1).map_err(LeafWalkEnd::Work)?;
         let node = &nodes[position];
-        walk.meter
+        walk.cx
             .push(&mut walked, position)
             .map_err(LeafWalkEnd::Work)?;
-        walk.meter
+        walk.cx
             .insert_sorted(&mut seen, position)
             .map_err(LeafWalkEnd::Work)?;
         if let Some(pin) = type_pin(
@@ -7771,7 +7770,7 @@ fn text_profile_pin(
             walk.terms,
             index,
         ) {
-            break Some(walk.meter.boxed_str(pin).map_err(LeafWalkEnd::Work)?);
+            break Some(walk.cx.boxed_str(pin).map_err(LeafWalkEnd::Work)?);
         }
         let Some(kind) = kinds.get(position).copied() else {
             break None;
@@ -7793,11 +7792,11 @@ fn text_profile_pin(
     for position in walked {
         let pin = found
             .as_deref()
-            .map(|pin| walk.meter.boxed_str(pin))
+            .map(|pin| walk.cx.boxed_str(pin))
             .transpose()
             .map_err(LeafWalkEnd::Work)?;
         walk.pins
-            .insert(position, pin, walk.meter)
+            .insert(position, pin, walk.cx)
             .map_err(LeafWalkEnd::Work)?;
     }
     Ok(found)
@@ -7837,7 +7836,7 @@ enum Anchor {
 /// segments it adds (`field:<name>`, `position:<n>` or `inner`, or, through a
 /// union, `member:<Name>` then `position:<i>`) and where it leads.
 struct LeafChild {
-    segments: Vec<Box<str>>,
+    segments: ScratchVec<Box<str>>,
     /// The edge's target as the type names it. A text type's profile is read
     /// through it, since the pin lives in a wrapper above the shared `text`
     /// scalar.
@@ -7849,12 +7848,12 @@ struct LeafChild {
 
 /// A type node's edges as its body names them: the segments and the target
 /// node key, in declaration order.
-type RawEdges = Vec<(Vec<Box<str>>, CheckedNodeId)>;
+type RawEdges = ScratchVec<(ScratchVec<Box<str>>, CheckedNodeId)>;
 
 /// A type node's anchor and its outgoing edges, in declaration order.
 struct Expansion {
     anchor: Anchor,
-    children: Vec<LeafChild>,
+    children: ScratchVec<LeafChild>,
 }
 
 /// One type node being walked: how many of its edges are done and, when
@@ -7907,13 +7906,13 @@ impl OpenComposites {
         position: usize,
         component: usize,
         depth: usize,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<(), ValidationFailure> {
-        self.entered_at.insert(position, depth, meter)?;
+        self.entered_at.insert(position, depth, cx)?;
         if let Some(open) = self.per_component.get_mut(&component) {
             *open += 1;
         } else {
-            self.per_component.insert(component, 1, meter)?;
+            self.per_component.insert(component, 1, cx)?;
         }
         Ok(())
     }
@@ -7988,7 +7987,7 @@ fn path_is(leaf: &OperationLeafWire, prefix: &[Box<str>], last: Option<&str>) ->
 /// there (see [`OpenComposites::touches`]). An option or collection is noted
 /// while it is on the path; reaching it again with no composite entered
 /// between the two visits is a record-free cycle, which is refused. Every
-/// edge entered, a reentry included, is charged to the work meter. The walks
+/// edge entered, a reentry included, is charged to the read context. The walks
 /// are iterative over an explicit heap stack, so nesting and cycles cost
 /// heap, never call stack, and the work budget alone bounds them.
 ///
@@ -8004,7 +8003,7 @@ struct LeafWalk<'g, 'm, 'b> {
     kinds: &'g [CheckedNodeKind],
     index: &'g GraphIndex<'g>,
     terms: &'g [Option<CheckedTerm>],
-    meter: &'m mut WorkMeter<'b>,
+    cx: &'m mut ReadContext<'b>,
     structural: &'m mut StructuralTypes,
     at: OperationPath,
     operation_at: OperationPath,
@@ -8018,15 +8017,15 @@ struct LeafWalk<'g, 'm, 'b> {
     /// The strongly connected component of each node.
     component_of: SortedTable<usize, usize>,
     /// Whether a `text` type is reachable from each component.
-    component_text: Vec<bool>,
+    component_text: ScratchVec<bool>,
     /// Whether an IEEE type is reachable from each component. A compared
     /// type reaching one is ineligible even though it has no text leaf.
-    component_ieee: Vec<bool>,
+    component_ieee: ScratchVec<bool>,
     open: OpenComposites,
     /// The open-composite count at each held visit of an option or
     /// collection, dropped when the walk leaves the node.
-    noted: SortedTable<usize, Vec<usize>>,
-    stack: Vec<LeafFrame>,
+    noted: SortedTable<usize, ScratchVec<usize>>,
+    stack: ScratchVec<LeafFrame>,
 }
 
 /// One node of the component search and how many of its edges are done.
@@ -8039,7 +8038,7 @@ struct ComponentVisit {
 impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
     fn new(
         graph: Graph<'g>,
-        meter: &'m mut WorkMeter<'b>,
+        cx: &'m mut ReadContext<'b>,
         structural: &'m mut StructuralTypes,
         at: impl Into<OperationPath>,
         operation_at: impl Into<OperationPath>,
@@ -8049,7 +8048,7 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
             kinds: graph.kinds,
             index: graph.index,
             terms: graph.terms,
-            meter,
+            cx,
             structural,
             at: at.into(),
             operation_at: operation_at.into(),
@@ -8057,18 +8056,18 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
             pins: SortedTable::new(),
             expanded: SortedTable::new(),
             component_of: SortedTable::new(),
-            component_text: Vec::new(),
-            component_ieee: Vec::new(),
+            component_text: ScratchVec::default(),
+            component_ieee: ScratchVec::default(),
             open: OpenComposites::default(),
             noted: SortedTable::new(),
-            stack: Vec::new(),
+            stack: ScratchVec::default(),
         }
     }
 
     /// One unit to the work budget, at `operation.leaves`.
     fn charge(&mut self) -> Result<(), LeafWalkEnd> {
         let at = &self.at;
-        work_at_path(self.meter, at, 1).map_err(LeafWalkEnd::Work)
+        work_at_path(self.cx, at, 1).map_err(LeafWalkEnd::Work)
     }
 
     /// The anchor and edges of the node at `position`: a `record`'s
@@ -8087,13 +8086,13 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
             Some(CheckedTerm::Aggregate { members, .. }) => Ok(members.as_slice()),
             _ => Err(LeafWalkEnd::Unresolved),
         };
-        let meter = &mut self.meter;
+        let cx = &mut self.cx;
         let reference =
             |term| super::structural::typed_reference(term).ok_or(LeafWalkEnd::Unresolved);
         match kind {
             CheckedNodeKind::CompositeType(CompositeTypeForm::Record) => {
                 let members = members()?;
-                let mut edges = meter.vec(members.len()).map_err(LeafWalkEnd::Work)?;
+                let mut edges = cx.vec(members.len()).map_err(LeafWalkEnd::Work)?;
                 for member in members {
                     let CheckedTerm::Binding { name, value, .. } = member else {
                         return Err(LeafWalkEnd::Unresolved);
@@ -8116,28 +8115,26 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
                     } else {
                         reference(value)?
                     };
-                    let mut segments = meter.vec(1).map_err(LeafWalkEnd::Work)?;
+                    let mut segments = cx.vec(1).map_err(LeafWalkEnd::Work)?;
                     segments.push(
-                        meter
-                            .formatted(format_args!("field:{name}"))
+                        cx.formatted(format_args!("field:{name}"))
                             .map_err(LeafWalkEnd::Work)?,
                     );
-                    edges.push((segments, meter.clone_id(target).map_err(LeafWalkEnd::Work)?));
+                    edges.push((segments, cx.clone_id(target).map_err(LeafWalkEnd::Work)?));
                 }
                 Ok((Anchor::Composite, edges))
             }
             CheckedNodeKind::CompositeType(CompositeTypeForm::Tuple) => {
                 let members = members()?;
-                let mut edges = meter.vec(members.len()).map_err(LeafWalkEnd::Work)?;
+                let mut edges = cx.vec(members.len()).map_err(LeafWalkEnd::Work)?;
                 for (at, member) in members.iter().enumerate() {
                     let target = reference(member)?;
-                    let mut segments = meter.vec(1).map_err(LeafWalkEnd::Work)?;
+                    let mut segments = cx.vec(1).map_err(LeafWalkEnd::Work)?;
                     segments.push(
-                        meter
-                            .formatted(format_args!("position:{at}"))
+                        cx.formatted(format_args!("position:{at}"))
                             .map_err(LeafWalkEnd::Work)?,
                     );
-                    edges.push((segments, meter.clone_id(target).map_err(LeafWalkEnd::Work)?));
+                    edges.push((segments, cx.clone_id(target).map_err(LeafWalkEnd::Work)?));
                 }
                 Ok((Anchor::Composite, edges))
             }
@@ -8148,7 +8145,7 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
                 if members.is_empty() {
                     return Err(LeafWalkEnd::Unresolved);
                 }
-                let mut edges = Vec::new();
+                let mut edges = ScratchVec::default();
                 for member in members {
                     let CheckedTerm::Binding { name, value, .. } = member else {
                         return Err(LeafWalkEnd::Unresolved);
@@ -8164,20 +8161,17 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
                     };
                     for (at, member) in payload.iter().enumerate() {
                         let target = reference(member)?;
-                        let mut segments = meter.vec(2).map_err(LeafWalkEnd::Work)?;
+                        let mut segments = cx.vec(2).map_err(LeafWalkEnd::Work)?;
                         segments.push(
-                            meter
-                                .formatted(format_args!("member:{name}"))
+                            cx.formatted(format_args!("member:{name}"))
                                 .map_err(LeafWalkEnd::Work)?,
                         );
                         segments.push(
-                            meter
-                                .formatted(format_args!("position:{at}"))
+                            cx.formatted(format_args!("position:{at}"))
                                 .map_err(LeafWalkEnd::Work)?,
                         );
-                        let target = meter.clone_id(target).map_err(LeafWalkEnd::Work)?;
-                        meter
-                            .push(&mut edges, (segments, target))
+                        let target = cx.clone_id(target).map_err(LeafWalkEnd::Work)?;
+                        cx.push(&mut edges, (segments, target))
                             .map_err(LeafWalkEnd::Work)?;
                     }
                 }
@@ -8191,20 +8185,20 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
                 | CompositeTypeForm::OrderedSet,
             ) => {
                 let target = reference(members()?.first().ok_or(LeafWalkEnd::Unresolved)?)?;
-                let mut edges = meter.vec(1).map_err(LeafWalkEnd::Work)?;
-                let mut segments = meter.vec(1).map_err(LeafWalkEnd::Work)?;
-                segments.push(meter.boxed_str("inner").map_err(LeafWalkEnd::Work)?);
-                edges.push((segments, meter.clone_id(target).map_err(LeafWalkEnd::Work)?));
+                let mut edges = cx.vec(1).map_err(LeafWalkEnd::Work)?;
+                let mut segments = cx.vec(1).map_err(LeafWalkEnd::Work)?;
+                segments.push(cx.boxed_str("inner").map_err(LeafWalkEnd::Work)?);
+                edges.push((segments, cx.clone_id(target).map_err(LeafWalkEnd::Work)?));
                 Ok((Anchor::Wrapper, edges))
             }
-            _ => Ok((Anchor::Leaf, Vec::new())),
+            _ => Ok((Anchor::Leaf, ScratchVec::default())),
         }
     }
 
     /// The edge adding `segments` to `target`, resolved to its structural node.
     fn edge(
         &mut self,
-        segments: Vec<Box<str>>,
+        segments: ScratchVec<Box<str>>,
         target: CheckedNodeId,
     ) -> Result<LeafChild, LeafWalkEnd> {
         let graph = Graph {
@@ -8216,7 +8210,7 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
         };
         let (position, kind) = self
             .structural
-            .resolve(&target, &graph, self.meter, &self.operation_at)
+            .resolve(&target, &graph, self.cx, &self.operation_at)
             .map_err(LeafWalkEnd::Work)?
             .ok_or(LeafWalkEnd::Unresolved)?;
         Ok(LeafChild {
@@ -8251,15 +8245,15 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
 
     /// Finds the strongly connected components of the type graph below
     /// `root`, and for each whether a `text` type is reachable from it, one
-    /// unit of work per node. The walks need both: an open composite that
+    /// visit per node. The walks need both: an open composite that
     /// is reachable from a node shares the node's component (it is an
     /// ancestor on the path), and a reentry derives a recursion leaf only
     /// where text is reachable. Iterative (Tarjan), on a heap stack.
     fn analyse(&mut self, root: &LeafChild) -> Result<(), LeafWalkEnd> {
         // Each node's discovery number and lowest reachable number.
         let mut numbers: SortedTable<usize, (usize, usize)> = SortedTable::new();
-        let mut members: Vec<usize> = Vec::new();
-        let mut calls: Vec<ComponentVisit> = Vec::new();
+        let mut members: ScratchVec<usize> = ScratchVec::default();
+        let mut calls: ScratchVec<ComponentVisit> = ScratchVec::default();
         self.discover(root, &mut numbers, &mut members, &mut calls)?;
         while let Some(call) = calls.last_mut() {
             let expansion = Rc::clone(&call.expansion);
@@ -8300,30 +8294,30 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
         &mut self,
         edge: &LeafChild,
         numbers: &mut SortedTable<usize, (usize, usize)>,
-        members: &mut Vec<usize>,
-        calls: &mut Vec<ComponentVisit>,
+        members: &mut ScratchVec<usize>,
+        calls: &mut ScratchVec<ComponentVisit>,
     ) -> Result<(), LeafWalkEnd> {
         self.charge()?;
         let (anchor, raw) = self.children(edge.position, edge.kind)?;
-        let mut children = self.meter.vec(raw.len()).map_err(LeafWalkEnd::Work)?;
+        let mut children = self.cx.vec(raw.len()).map_err(LeafWalkEnd::Work)?;
         for (segment, target) in raw {
             children.push(self.edge(segment, target)?);
         }
-        self.meter
+        self.cx
             .reserve(std::mem::size_of::<Expansion>() + 2 * std::mem::size_of::<usize>())
             .map_err(LeafWalkEnd::Work)?;
         let expansion = Rc::new(Expansion { anchor, children });
         self.expanded
-            .insert(edge.position, Rc::clone(&expansion), self.meter)
+            .insert(edge.position, Rc::clone(&expansion), self.cx)
             .map_err(LeafWalkEnd::Work)?;
         let number = numbers.len();
         numbers
-            .insert(edge.position, (number, number), self.meter)
+            .insert(edge.position, (number, number), self.cx)
             .map_err(LeafWalkEnd::Work)?;
-        self.meter
+        self.cx
             .push(members, edge.position)
             .map_err(LeafWalkEnd::Work)?;
-        self.meter
+        self.cx
             .push(
                 calls,
                 ComponentVisit {
@@ -8346,12 +8340,12 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
         members: &mut Vec<usize>,
     ) -> Result<(), LeafWalkEnd> {
         let component = self.component_text.len();
-        let mut closed = Vec::new();
+        let mut closed = ScratchVec::default();
         while let Some(member) = members.pop() {
             self.component_of
-                .insert(member, component, self.meter)
+                .insert(member, component, self.cx)
                 .map_err(LeafWalkEnd::Work)?;
-            self.meter
+            self.cx
                 .push(&mut closed, member)
                 .map_err(LeafWalkEnd::Work)?;
             if member == root {
@@ -8381,10 +8375,10 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
                 }
             }
         }
-        self.meter
+        self.cx
             .push(&mut self.component_text, text)
             .map_err(LeafWalkEnd::Work)?;
-        self.meter
+        self.cx
             .push(&mut self.component_ieee, ieee)
             .map_err(LeafWalkEnd::Work)?;
         Ok(())
@@ -8392,13 +8386,13 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
 
     /// The edge from the root of the compared type, which names no segment.
     fn root_edge(&mut self, root: &CheckedNodeId) -> Result<LeafChild, LeafWalkEnd> {
-        let root = self.meter.clone_id(root).map_err(LeafWalkEnd::Work)?;
-        self.edge(Vec::new(), root)
+        let root = self.cx.clone_id(root).map_err(LeafWalkEnd::Work)?;
+        self.edge(ScratchVec::default(), root)
     }
 
     /// One edge entered while counting: its own contribution, or the frame
     /// of its edges still to sum. Every entry, a reentry included, is one
-    /// unit of work.
+    /// visit.
     fn enter(&mut self, edge: &LeafChild) -> Result<LeafEntry, LeafWalkEnd> {
         self.charge()?;
         // A text leaf whose type chain pins no profile cannot be decided
@@ -8423,20 +8417,20 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
         let expansion = self.expansion(edge.position)?;
         if expansion.children.is_empty() {
             self.memo
-                .insert(edge.position, 0, self.meter)
+                .insert(edge.position, 0, self.cx)
                 .map_err(LeafWalkEnd::Work)?;
             return Ok(LeafEntry::Count(0));
         }
         match expansion.anchor {
             Anchor::Composite => self
                 .open
-                .open(edge.position, component, 0, self.meter)
+                .open(edge.position, component, 0, self.cx)
                 .map_err(LeafWalkEnd::Work)?,
             Anchor::Wrapper => {
                 let composites = self.open.len();
                 if !self.noted.contains_key(&edge.position) {
                     self.noted
-                        .insert(edge.position, Vec::new(), self.meter)
+                        .insert(edge.position, ScratchVec::default(), self.cx)
                         .map_err(LeafWalkEnd::Work)?;
                 }
                 let held = self
@@ -8448,13 +8442,11 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
                     // visits: a record-free cycle.
                     return Err(LeafWalkEnd::Unresolved);
                 }
-                self.meter
-                    .push(held, composites)
-                    .map_err(LeafWalkEnd::Work)?;
+                self.cx.push(held, composites).map_err(LeafWalkEnd::Work)?;
             }
             Anchor::Leaf => {}
         }
-        self.meter
+        self.cx
             .push(
                 &mut self.stack,
                 LeafFrame {
@@ -8490,7 +8482,7 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
         }
         if frame.closed {
             self.memo
-                .insert(frame.position, frame.total, self.meter)
+                .insert(frame.position, frame.total, self.cx)
                 .map_err(LeafWalkEnd::Work)?;
         }
         Ok(())
@@ -8555,8 +8547,8 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
         text_laws: &[CheckedArtifactRef],
     ) -> Result<LeafShape, LeafWalkEnd> {
         let root = self.root_edge(root)?;
-        let mut pins: Vec<Option<Box<str>>> = Vec::new();
-        let mut path: Vec<Box<str>> = Vec::new();
+        let mut pins: ScratchVec<Option<Box<str>>> = ScratchVec::default();
+        let mut path: ScratchVec<Box<str>> = ScratchVec::default();
         self.open = OpenComposites::default();
         let mut visited = self.visit(&root, &path, supplied, text_laws, &mut pins)?;
         'walk: loop {
@@ -8578,11 +8570,11 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
                 let expansion = Rc::clone(&frame.expansion);
                 if let Some(child) = expansion.children.get(frame.next) {
                     frame.next += 1;
-                    self.meter
+                    self.cx
                         .room(&mut path, child.segments.len())
                         .map_err(LeafWalkEnd::Work)?;
                     for segment in &child.segments {
-                        path.push(self.meter.boxed_str(segment).map_err(LeafWalkEnd::Work)?);
+                        path.push(self.cx.boxed_str(segment).map_err(LeafWalkEnd::Work)?);
                     }
                     break self.visit(child, &path, supplied, text_laws, &mut pins)?;
                 }
@@ -8597,7 +8589,7 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
             };
         }
         Ok(match supplied.get(pins.len()) {
-            None => Ok(pins),
+            None => Ok(self.cx.retained(pins)),
             Some(leaf) if is_recursion_leaf(leaf) => Err(LeafFault::Member(pins.len(), "path")),
             Some(_) => Err(LeafFault::Unplaced(pins.len())),
         })
@@ -8607,14 +8599,14 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
     /// a text leaf or a reentry that derives a recursion leaf is compared
     /// with the next supplied entry; a node that derives nothing is skipped
     /// when its memoised count says so; any other is descended into. Every
-    /// edge is one unit of work.
+    /// edge is one visit.
     fn visit(
         &mut self,
         edge: &LeafChild,
         path: &[Box<str>],
         supplied: &[OperationLeafWire],
         text_laws: &[CheckedArtifactRef],
-        pins: &mut Vec<Option<Box<str>>>,
+        pins: &mut ScratchVec<Option<Box<str>>>,
     ) -> Result<Visited, LeafWalkEnd> {
         self.charge()?;
         let placed = pins.len();
@@ -8634,9 +8626,7 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
             if !lawful {
                 return Ok(Visited::Fault(LeafFault::Member(placed, "laws")));
             }
-            self.meter
-                .push(pins, Some(pin))
-                .map_err(LeafWalkEnd::Work)?;
+            self.cx.push(pins, Some(pin)).map_err(LeafWalkEnd::Work)?;
             return Ok(Visited::Done);
         }
         let component = self.component(edge.position)?;
@@ -8646,7 +8636,7 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
                     return Ok(Visited::Fault(LeafFault::Missing));
                 };
                 let segment = self
-                    .meter
+                    .cx
                     .formatted(format_args!("recursion:{depth}"))
                     .map_err(LeafWalkEnd::Work)?;
                 if !is_recursion_leaf(leaf) || !path_is(leaf, path, Some(&segment)) {
@@ -8655,7 +8645,7 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
                 if !leaf.laws.is_empty() {
                     return Ok(Visited::Fault(LeafFault::Member(placed, "laws")));
                 }
-                self.meter.push(pins, None).map_err(LeafWalkEnd::Work)?;
+                self.cx.push(pins, None).map_err(LeafWalkEnd::Work)?;
             }
             return Ok(Visited::Done);
         }
@@ -8666,10 +8656,10 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
         }
         if expansion.anchor == Anchor::Composite {
             self.open
-                .open(edge.position, component, path.len(), self.meter)
+                .open(edge.position, component, path.len(), self.cx)
                 .map_err(LeafWalkEnd::Work)?;
         }
-        self.meter
+        self.cx
             .push(
                 &mut self.stack,
                 LeafFrame {
@@ -8755,7 +8745,7 @@ fn check_leaf_count(
         CatalogLeafSource::OperandZero => arguments
             .first()
             .and_then(|argument| operand_type_node_typed(argument, nodes, kinds, index))
-            .map(|id| work.meter.clone_id(id))
+            .map(|id| work.cx.clone_id(id))
             .transpose()?
             .map(Some),
         CatalogLeafSource::InnerZero => {
@@ -8764,7 +8754,7 @@ fn check_leaf_count(
                 .and_then(|argument| operand_type_node_typed(argument, nodes, kinds, index))
             {
                 Some(ty) => {
-                    inner_type(ty, graph, work.meter, work.structural, &operation_at)?.map(Some)
+                    inner_type(ty, graph, work.cx, work.structural, &operation_at)?.map(Some)
                 }
                 None => None,
             }
@@ -8782,7 +8772,7 @@ fn check_leaf_count(
                 Some(result) => {
                     match work
                         .structural
-                        .resolve(result, graph, work.meter, &operation_at)?
+                        .resolve(result, graph, work.cx, &operation_at)?
                     {
                         Some((
                             _,
@@ -8791,10 +8781,8 @@ fn check_leaf_count(
                                 | CompositeTypeForm::Bag
                                 | CompositeTypeForm::OrderedSet,
                             ),
-                        )) => {
-                            inner_type(result, graph, work.meter, work.structural, &operation_at)?
-                                .map(Some)
-                        }
+                        )) => inner_type(result, graph, work.cx, work.structural, &operation_at)?
+                            .map(Some),
                         Some(_) => Some(None),
                         None => None,
                     }
@@ -8818,13 +8806,7 @@ fn check_leaf_count(
             )))
         };
     };
-    let mut walk = LeafWalk::new(
-        *graph,
-        work.meter,
-        work.structural,
-        at.clone(),
-        operation_at,
-    );
+    let mut walk = LeafWalk::new(*graph, work.cx, work.structural, at.clone(), operation_at);
     let refuse = |code, path: JsonPointer, cause| Ok(Some(application.refuse(code, path, cause)));
     let walked = walk.count(&compared).and_then(|derived| {
         if operation.leaves.len() < derived {
@@ -8923,9 +8905,10 @@ mod tests {
         operand_type_node_typed, operation_defect, Application, ApplicationOperator, CheckedNodeId,
         CheckedNodeKind, CheckedNodeTag, CheckedPackageLockV2, CheckedPackageRefusalCause,
         CheckedPackageRefusalCode, CheckedSemanticNodeV2, DependencyReferences, ExpressionForm,
-        Graph, LawRole, MemberKind, ModelOwners, OperationWire, StructuralTypes,
-        SuppliedDependencies, TemporalForm, ValidationFailure, WorkMeter,
+        Graph, LawRole, MemberKind, ModelOwners, OperationWire, ReadContext, StructuralTypes,
+        SuppliedDependencies, TemporalForm, ValidationFailure,
     };
+    use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::shared::{
         CheckedArtifactRef, CheckedPackageLimit, CheckedSelection, JsonPointer,
     };
@@ -8966,10 +8949,9 @@ mod tests {
 
     #[trace("TC-472", "FR-038-AC-508", "FR-038-AC-511")]
     #[test]
-    fn correspondence_member_work_denial_builds_only_a_paid_pointer() {
+    fn correspondence_member_work_denial_is_the_visit_limits_incomplete_at_the_member() {
         use super::super::{
-            NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadResource,
-            PackageReadStage,
+            NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
         };
 
         let body = json!({
@@ -8998,39 +8980,41 @@ mod tests {
         };
         let owners = ModelOwners::default();
         let path = "/semantic_graph/nodes/0/body/members/1";
-        let bytes = path.len() as u64;
-        for (storage, expected, requested) in [(bytes - 1, None, 0), (bytes, Some(path), bytes)] {
-            let mut budget = NativeJoinBudget::new(1, 0).with_read_storage_limit(storage);
-            let mut result = None;
-            let allocation = allocation_counter::measure(|| {
-                let mut meter = WorkMeter::over(&mut budget);
-                meter.at_node(0, "correspondence");
-                result = Some(super::literal_defect(
-                    &nodes[0], 0, &graph, &owners, &mut meter,
-                ));
-            });
-            let Some(Err(ValidationFailure::Budget(stop))) = result else {
-                panic!("the second member must exhaust work: {result:?}");
+        // The denial names the member's pointer whatever the storage bound.
+        for storage in [0, u64::MAX] {
+            let mut budget = NativeJoinBudget::new(1, storage);
+            let result = {
+                let mut cx = ReadContext::over(&mut budget);
+                cx.at_node(0, "correspondence");
+                super::literal_defect(&nodes[0], 0, &graph, &owners, &mut cx)
             };
-            assert_eq!(stop.resource, PackageReadResource::Work);
-            assert_eq!(stop.amount, 1);
-            assert_eq!(stop.path.as_ref().map(JsonPointer::as_str), expected);
-            assert_eq!(budget.consumed().work, 1);
+            let Err(ValidationFailure::Incomplete(incomplete)) = result else {
+                panic!("the second member must exhaust the visit limit: {result:?}");
+            };
             assert_eq!(
-                budget.first_unpaid_locus(),
+                incomplete.limit_kind,
+                crate::checked_package::shared::CheckedPackageLimit::Work
+            );
+            assert_eq!((incomplete.limit, incomplete.consumed), (1, 2));
+            assert_eq!(
+                incomplete.path.as_ref().map(JsonPointer::as_str),
+                Some(path)
+            );
+            assert_eq!(budget.visits(), 1);
+            assert_eq!(
+                budget.denial_locus(),
                 Some(NativeJoinLocus {
                     source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 0),
                     form: "correspondence",
                 })
             );
-            assert_eq!(allocation.bytes_total, requested);
-            assert_eq!(budget.read_storage_consumed(), requested);
+            assert_eq!(budget.storage().live(), 0);
         }
     }
 
     #[trace("TC-472", "FR-038-AC-511")]
     #[test]
-    fn presence_refusal_prepays_the_pointer_and_owned_node_locus() {
+    fn presence_refusal_reserves_the_pointer_and_owned_node_locus() {
         let id = super::super::test_support::id('a');
         let node: CheckedSemanticNodeV2 = serde_json::from_value(json!({
             "node_id":id,"schema_version":"filament.checked-semantic-graph/v2",
@@ -9044,50 +9028,45 @@ mod tests {
             position: 13,
         };
         let run = |limit| {
-            let mut budget =
-                crate::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-            let mut outcome = None;
-            let measured = allocation_counter::measure(|| {
-                let mut meter = WorkMeter::over(&mut budget);
-                outcome = Some(
-                    application.refuse_read(
-                        CheckedPackageRefusalCode::IllTyped,
-                        application
-                            .read_node()
-                            .key("body")
-                            .key("arguments")
-                            .index(3),
-                        CheckedPackageRefusalCause::TypeMismatch,
-                        &mut meter,
-                    ),
-                );
-            });
-            (outcome.expect("ran"), measured.bytes_total, budget)
+            let mut budget = crate::NativeJoinBudget::new(u64::MAX, limit);
+            let outcome = {
+                let mut cx = ReadContext::over(&mut budget);
+                application.refuse_read(
+                    CheckedPackageRefusalCode::IllTyped,
+                    application
+                        .read_node()
+                        .key("body")
+                        .key("arguments")
+                        .index(3),
+                    CheckedPackageRefusalCause::TypeMismatch,
+                    &mut cx,
+                )
+            };
+            (outcome, budget)
         };
-        let (refused, allocated, budget) = run(u64::MAX);
-        let charged = budget.read_storage_consumed();
-        assert_eq!(allocated, charged);
+        let (refused, budget) = run(u64::MAX);
         assert!(matches!(&refused, ValidationFailure::Refused(failure)
             if failure.code == CheckedPackageRefusalCode::IllTyped
                 && failure.cause == Some(CheckedPackageRefusalCause::TypeMismatch)
                 && failure.primary_path().is_some_and(|path| path.as_str() == "/semantic_graph/nodes/13/body/arguments/3")
                 && failure.locus.as_ref() == Some(&node.node_id)));
-        let (exact, allocated, budget) = run(charged);
-        assert_eq!(exact, refused);
-        assert_eq!(allocated, budget.read_storage_consumed());
-        let (short, allocated, budget) = run(charged - 1);
-        assert!(matches!(short, ValidationFailure::Budget(_)));
-        assert_eq!((allocated, budget.read_storage_consumed()), (0, 0));
-        assert_eq!(
-            budget.first_unpaid_read_storage(),
-            Some(u128::from(charged))
-        );
+        // The refusal holds its pointer and node copy as live storage.
+        assert!(budget.storage().live() > 0);
+        let storage = budget.storage().clone();
+        drop(budget);
+        assert_eq!(storage.live(), 0);
+        let needed = smallest_unstopped(|limit| is_storage_failure(&run(limit).0));
+        assert!(needed > 0);
+        assert_eq!(run(needed).0, refused);
+        let (short, budget) = run(needed - 1);
+        assert!(is_storage_failure(&short), "{short:?}");
+        assert_eq!(budget.storage().live(), 0);
     }
 
     #[trace("TC-048", "FR-038-AC-100", "TC-472", "FR-038-AC-510", "FR-038-AC-511")]
     #[test]
-    fn case_placement_faults_prepay_paths_and_node_copies_before_allocation() {
-        use crate::checked_package::v2::{CheckedPackagePendingOutcome, NativeJoinBudget};
+    fn case_placement_faults_reserve_paths_and_node_copies_before_allocation() {
+        use crate::checked_package::v2::NativeJoinBudget;
         use CheckedPackageRefusalCause::OperatorIneligible;
         use CheckedPackageRefusalCode::{IllTyped, InvalidSemanticGraph};
         for (tag, form, operator, expected_fault) in [
@@ -9132,29 +9111,23 @@ mod tests {
                 index: &index,
                 structural_keys: &[],
             };
-            let run = |budget: &mut NativeJoinBudget| {
-                let mut outcome = None;
-                let allocated = allocation_counter::measure(|| {
-                    outcome = Some(super::case_placement_defect(
-                        0,
-                        &graph,
-                        &mut WorkMeter::over(budget),
-                    ));
-                })
-                .bytes_total;
-                (outcome.unwrap(), allocated)
+            let run = |limit: u64| {
+                let mut budget = NativeJoinBudget::new(0, limit);
+                let outcome =
+                    super::case_placement_defect(0, &graph, &mut ReadContext::over(&mut budget));
+                (outcome, budget)
+            };
+            let stopped = |outcome: &Option<ValidationFailure>| {
+                outcome.as_ref().is_some_and(is_storage_failure)
             };
             let Some((code, cause, suffix)) = expected_fault else {
-                let mut budget = NativeJoinBudget::new(0, 0);
-                assert_eq!(run(&mut budget), (None, 0));
-                assert_eq!(budget.read_storage_consumed(), 0);
-                assert_eq!(budget.consumed().work, 0);
-                assert_eq!(budget.take_paid(), None);
-                assert_eq!(budget.take_pending(), None);
+                let (outcome, budget) = run(0);
+                assert_eq!(outcome, None);
+                assert_eq!(budget.storage().live(), 0);
+                assert_eq!(budget.visits(), 0);
                 continue;
             };
-            let mut ample = NativeJoinBudget::new(0, 0).with_read_storage_limit(u64::MAX);
-            let (expected, allocated) = run(&mut ample);
+            let (expected, ample) = run(u64::MAX);
             let Some(ValidationFailure::Refused(refusal)) = &expected else {
                 panic!("placement fault")
             };
@@ -9165,28 +9138,20 @@ mod tests {
                 format!("/semantic_graph/nodes/0{suffix}")
             );
             assert_eq!(refusal.locus.as_ref(), Some(&nodes[0].node_id));
-            let required = ample.read_storage_consumed();
-            assert_eq!(allocated, required);
-            assert_eq!(
-                ample.take_paid(),
-                Some(CheckedPackagePendingOutcome::Refused(code))
-            );
-            assert_eq!(ample.consumed().work, 0);
-            let mut exact = NativeJoinBudget::new(0, 0).with_read_storage_limit(required);
-            assert_eq!(run(&mut exact), (expected.clone(), required));
-            for limit in [0, required - 1] {
-                let mut short = NativeJoinBudget::new(0, 0).with_read_storage_limit(limit);
-                assert!(matches!(
-                    run(&mut short),
-                    (Some(ValidationFailure::Budget(_)), 0)
-                ));
-                assert_eq!(short.read_storage_consumed(), 0);
+            assert!(ample.storage().live() > 0);
+            assert_eq!(ample.visits(), 0);
+            let storage = ample.storage().clone();
+            drop(ample);
+            assert_eq!(storage.live(), 0);
+            let needed = smallest_unstopped(|limit| stopped(&run(limit).0));
+            assert!(needed > 0);
+            assert_eq!(run(needed).0, expected);
+            for limit in [0, needed - 1] {
+                let (short, budget) = run(limit);
+                assert!(stopped(&short), "{short:?}");
+                assert_eq!(budget.storage().live(), 0);
                 assert_eq!(
-                    short.first_unpaid_read_storage(),
-                    Some(u128::from(required))
-                );
-                assert_eq!(
-                    short.first_unpaid_locus(),
+                    budget.denial_locus(),
                     Some(super::super::NativeJoinLocus {
                         source: super::super::NativeJoinLocusSource::PackageRead(
                             super::super::PackageReadStage::Graph,
@@ -9195,18 +9160,8 @@ mod tests {
                         form: "diagnostic",
                     })
                 );
-                assert_eq!(
-                    short.take_pending(),
-                    Some(CheckedPackagePendingOutcome::Refused(code))
-                );
-                assert_eq!(short.consumed().work, 0);
+                assert_eq!(budget.visits(), 0);
             }
-            let mut repeated = NativeJoinBudget::new(0, 0).with_read_storage_limit(2 * required);
-            assert_eq!(run(&mut repeated), (expected.clone(), required));
-            assert_eq!(run(&mut repeated), (expected, required));
-            assert_eq!(repeated.read_storage_consumed(), 2 * required);
-            assert_eq!(repeated.consumed().work, 0);
-            assert_eq!(repeated.first_unpaid_read_storage(), None);
         }
     }
 
@@ -9238,8 +9193,10 @@ mod tests {
         };
         assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
         assert_eq!(incomplete.limit, limit);
-        assert_eq!(incomplete.consumed, consumed);
-        assert_eq!(consumed, limit + 1);
+        // The admitted visits stay within the limit; the denied step's own
+        // visits push the reported count past it.
+        assert!(consumed <= limit);
+        assert!(incomplete.consumed > limit);
         assert!(matches!(
             incomplete.path,
             Some(ref path)
@@ -9309,7 +9266,7 @@ mod tests {
         .to_owned();
         let model = model_tests::read(&model_tests::relationship_document(vec![relation]))
             .expect("selected document admits");
-        let mut meter = WorkMeter::new(100_000);
+        let mut cx = ReadContext::new(100_000);
         let identity = "acme/orders";
         let widget = "ix://acme/orders/Widget";
         let gadget = "ix://acme/orders/Gadget";
@@ -9483,7 +9440,7 @@ mod tests {
             &operation,
             &graph,
             &owners,
-            &mut meter,
+            &mut cx,
         )
         .expect("work budget")
         .map(|failure| match failure {
@@ -9494,7 +9451,7 @@ mod tests {
             ),
             other => panic!("expected refusal, got {other:?}"),
         });
-        (outcome, meter.consumed())
+        (outcome, cx.consumed())
     }
 
     fn flatten_fixture_ids(
@@ -9920,50 +9877,49 @@ mod tests {
         let index: GraphIndex<'_> = [(&named, 0), (&indexed, 1), (&nested, 2)]
             .into_iter()
             .collect();
-        let fast = FlatWireIndex::new(&index, &mut WorkMeter::new(u64::MAX)).expect("flat index");
+        let fast = FlatWireIndex::new(&index, &mut ReadContext::new(u64::MAX)).expect("flat index");
         for id in [&named, &indexed, &nested, &node_id('z')] {
             assert_eq!(fast.get(id, &index), index.get(id).copied());
         }
         let flat_index: GraphIndex<'_> = [(&named, 0), (&indexed, 1)].into_iter().collect();
         let flat =
-            FlatWireIndex::new(&flat_index, &mut WorkMeter::new(u64::MAX)).expect("flat index");
+            FlatWireIndex::new(&flat_index, &mut ReadContext::new(u64::MAX)).expect("flat index");
         assert_eq!(flat.get(&nested, &flat_index), None);
     }
 
-    /// A flat operand lookup charges its exact sorted table before creating it.
+    /// A flat operand lookup reserves its sorted table before creating it.
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn flat_operand_lookup_allocates_only_charged_storage() {
+    fn flat_operand_lookup_reserves_live_storage_for_its_table() {
         use super::FlatWireIndex;
         let ids: Vec<_> = ('a'..='f').map(node_id).collect();
         let index: GraphIndex<'_> = ids.iter().enumerate().map(|(at, id)| (id, at)).collect();
         let run = |limit| {
-            let mut budget =
-                crate::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
-            let mut result = None;
-            let allocations = allocation_counter::measure(|| {
-                result = Some(FlatWireIndex::new(
-                    &index,
-                    &mut WorkMeter::over(&mut budget),
-                ));
-            });
-            (
-                result.expect("lookup ran"),
-                allocations.bytes_total,
-                budget.read_storage_consumed(),
-            )
+            let mut budget = crate::NativeJoinBudget::new(u64::MAX, limit);
+            let result = FlatWireIndex::new(&index, &mut ReadContext::over(&mut budget));
+            (result, budget)
         };
-        let (lookup, allocated, charged) = run(u64::MAX);
+        let (lookup, budget) = run(u64::MAX);
         let lookup = lookup.expect("sufficient budget");
         for (at, id) in ids.iter().enumerate() {
             assert_eq!(lookup.get(id, &index), Some(at));
         }
-        assert!(charged > 0);
-        assert_eq!(allocated, charged, "the table is the only heap request");
-        assert!(run(charged).0.is_ok());
-        let (denied, allocated, _) = run(charged - 1);
-        assert!(denied.is_err());
-        assert_eq!(allocated, 0, "denied table is never allocated");
+        assert!(budget.storage().live() > 0, "the table holds live storage");
+        let storage = budget.storage().clone();
+        drop(lookup);
+        drop(budget);
+        assert_eq!(storage.live(), 0);
+        let needed =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
+        assert!(needed > 0);
+        assert!(run(needed).0.is_ok());
+        let (denied, budget) = run(needed - 1);
+        assert!(denied.as_ref().is_err_and(is_storage_failure));
+        assert_eq!(
+            budget.storage().live(),
+            0,
+            "a denied table is never reserved"
+        );
     }
 
     #[trace("TC-048", "FR-038-AC-117")]
@@ -9979,7 +9935,7 @@ mod tests {
             })
             .collect();
         let index: GraphIndex<'_> = ids.iter().enumerate().map(|(at, id)| (id, at)).collect();
-        let fast = FlatWireIndex::new(&index, &mut WorkMeter::new(u64::MAX)).expect("flat index");
+        let fast = FlatWireIndex::new(&index, &mut ReadContext::new(u64::MAX)).expect("flat index");
         let deep = CheckedNodeId {
             package: "checked".into(),
             path: vec![Segment::Node(std::sync::Arc::new(ids[0].clone()))],
@@ -10190,7 +10146,7 @@ mod tests {
         let nodes = std::slice::from_ref(node);
         let index: GraphIndex<'_> = [(&node.node_id, 0)].into_iter().collect();
         let lock = empty_lock();
-        let mut meter = WorkMeter::new(1_000);
+        let mut cx = ReadContext::new(1_000);
         let kinds = kinds_of(nodes);
         let terms = decoded_terms(nodes);
         operation_defect(
@@ -10214,8 +10170,8 @@ mod tests {
                 allow_unselected_law_definitions: false,
             },
             &mut super::EventReach::default(),
-            &mut meter,
-            &mut Vec::new(),
+            &mut cx,
+            &mut super::ScratchVec::default(),
         )
     }
 
@@ -10264,8 +10220,8 @@ mod tests {
                 allow_unselected_law_definitions: false,
             },
             &mut super::EventReach::default(),
-            &mut WorkMeter::new(1_000),
-            &mut Vec::new(),
+            &mut ReadContext::new(1_000),
+            &mut super::ScratchVec::default(),
         );
         assert_eq!(actual, expected);
     }
@@ -10319,19 +10275,19 @@ mod tests {
         lock: &CheckedPackageLockV2,
         opaque_law_definitions: bool,
     ) -> Result<Option<ValidationFailure>, ValidationFailure> {
-        defect_for_graph_metered_mode(nodes, lock, 1_000, opaque_law_definitions)
+        defect_for_graph_bounded_mode(nodes, lock, 1_000, opaque_law_definitions)
     }
 
     /// [`defect_for_graph_locked`] under a work budget of `limit` units.
-    fn defect_for_graph_metered(
+    fn defect_for_graph_bounded(
         nodes: Vec<CheckedSemanticNodeV2>,
         lock: &CheckedPackageLockV2,
         limit: u64,
     ) -> Result<Option<ValidationFailure>, ValidationFailure> {
-        defect_for_graph_metered_mode(nodes, lock, limit, false)
+        defect_for_graph_bounded_mode(nodes, lock, limit, false)
     }
 
-    fn defect_for_graph_metered_mode(
+    fn defect_for_graph_bounded_mode(
         nodes: Vec<CheckedSemanticNodeV2>,
         lock: &CheckedPackageLockV2,
         limit: u64,
@@ -10359,7 +10315,7 @@ mod tests {
             .enumerate()
             .map(|(position, node)| (&node.node_id, position))
             .collect();
-        let mut meter = WorkMeter::new(limit);
+        let mut cx = ReadContext::new(limit);
         let kinds = kinds_of(&nodes);
         let terms = decoded_terms(&nodes);
         let structural_keys: Vec<_> = nodes
@@ -10390,10 +10346,10 @@ mod tests {
                 allow_unselected_law_definitions: false,
             },
             &mut super::EventReach::default(),
-            &mut meter,
-            &mut Vec::new(),
+            &mut cx,
+            &mut super::ScratchVec::default(),
         );
-        (result, meter.consumed())
+        (result, cx.consumed())
     }
 
     fn node_ref(fill: u8) -> serde_json::Value {
@@ -10620,7 +10576,7 @@ mod tests {
         )
         .expect("owners");
         let members =
-            super::selected_union_members(&type_id, &owners, &mut WorkMeter::new(100_000))
+            super::selected_union_members(&type_id, &owners, &mut ReadContext::new(100_000))
                 .expect("bounded member resolution")
                 .expect("payload union");
         assert_eq!(members.len(), 3);
@@ -10744,13 +10700,13 @@ mod tests {
                     vec![model_tests::field(WIDGET, "digit", type_ref)],
                 ),
             ]);
-            let mut meter = WorkMeter::new(limit);
+            let mut cx = ReadContext::new(limit);
             let model = model_tests::read(&document).expect("selected model reads");
             let mut models = [model];
-            if let Err(failure) = build_field_tables(&mut models, &mut meter) {
-                return (Err(failure), meter.consumed(), u64::MAX);
+            if let Err(failure) = build_field_tables(&mut models, &mut cx) {
+                return (Err(failure), cx.consumed(), u64::MAX);
             }
-            let admission_work = meter.consumed();
+            let admission_work = cx.consumed();
             let model = &models[0];
             let declaration = declaration_id("acme/orders", DeclarationForm::ObjectType, WIDGET);
             let member_type = model.fields.member_type(WIDGET, "digit").flatten();
@@ -10874,7 +10830,7 @@ mod tests {
             // This is deliberately independent of `check_model_member`, so
             // reintroducing a per-read `field_type_charged` walk makes the
             // assertion below fail by the alias-walk charge.
-            let mut expected_meter = WorkMeter::new(u64::MAX);
+            let mut expected_cx = ReadContext::new(u64::MAX);
             let arguments = admitted_arguments(application, &graph).expect("application args");
             let operand_type =
                 operand_type_node_typed(&arguments[0], graph.nodes, graph.kinds, graph.index)
@@ -10884,12 +10840,11 @@ mod tests {
                 Some(operand_type),
                 &graph,
                 &owners,
-                &mut expected_meter,
+                &mut expected_cx,
             )
             .expect("operand conformance"));
             let owner = owners.recover(&nodes[1]).expect("model declaration owner");
-            let mut budget =
-                Budget::new(&mut expected_meter, owner.package.root, owner.package.bytes);
+            let mut budget = Budget::new(&mut expected_cx, owner.package.root, owner.package.bytes);
             let Resolved::Field(field) = owner
                 .package
                 .resolve(owner.node, MemberKind::Field, "digit", &mut budget)
@@ -10897,33 +10852,34 @@ mod tests {
             else {
                 panic!("the selected member is a field")
             };
-            drop(budget);
             if let Some(member_type) = field.member_type.as_ref() {
                 check_member_result(
                     application,
                     owner.package,
                     Some(member_type),
                     &graph,
-                    &mut expected_meter,
+                    &mut expected_cx,
                 )
                 .expect("member result check");
             } else {
-                assert!(owner
-                    .package
-                    .field_type_charged(
-                        field.declaration,
-                        &mut Budget::new(
-                            &mut expected_meter,
-                            owner.package.root,
-                            owner.package.bytes,
-                        ),
-                        "member_type",
-                    )
-                    .expect("fallback derivation is funded")
-                    .is_none());
+                assert!(
+                    owner
+                        .package
+                        .field_type_charged(
+                            field.declaration,
+                            &mut Budget::new(
+                                &mut expected_cx,
+                                owner.package.root,
+                                owner.package.bytes,
+                            ),
+                            "member_type",
+                        )
+                        .expect("fallback derivation is admitted")
+                        .is_none()
+                );
             }
             let reads = if unsupported_field_type { 1_usize } else { 2 };
-            let expected_total = admission_work + reads as u64 * expected_meter.consumed();
+            let expected_total = admission_work + reads as u64 * expected_cx.consumed();
 
             for _ in 0..reads {
                 let result = super::check_model_member(
@@ -10933,17 +10889,17 @@ mod tests {
                     &nodes[1],
                     &graph,
                     &owners,
-                    &mut meter,
+                    &mut cx,
                 );
                 match result {
                     Ok(None) if !unsupported_field_type => {}
                     Ok(Some(failure)) | Err(failure) => {
-                        return (Err(failure), meter.consumed(), expected_total);
+                        return (Err(failure), cx.consumed(), expected_total);
                     }
-                    Ok(None) => return (Ok(()), meter.consumed(), expected_total),
+                    Ok(None) => return (Ok(()), cx.consumed(), expected_total),
                 }
             }
-            (Ok(()), meter.consumed(), expected_total)
+            (Ok(()), cx.consumed(), expected_total)
         }
 
         fn assert_work_incomplete_at_selected_owner(result: Result<(), ValidationFailure>) {
@@ -11902,11 +11858,11 @@ mod tests {
         Result<Option<ValidationFailure>, ValidationFailure>,
         CheckedNodeId,
     ) {
-        leaves_defect_metered(identity, leaves, types, operands, result, lock, 1_000)
+        leaves_defect_bounded(identity, leaves, types, operands, result, lock, 1_000)
     }
 
     /// [`leaves_defect_locked`] under a work budget of `limit` units.
-    fn leaves_defect_metered(
+    fn leaves_defect_bounded(
         identity: &str,
         leaves: Value,
         mut types: Vec<CheckedSemanticNodeV2>,
@@ -11937,7 +11893,7 @@ mod tests {
         let locus = root.node_id.clone();
         let mut graph = vec![root];
         graph.append(&mut types);
-        (defect_for_graph_metered(graph, lock, limit), locus)
+        (defect_for_graph_bounded(graph, lock, limit), locus)
     }
 
     fn leaves_missing(
@@ -12433,8 +12389,8 @@ mod tests {
 
     /// The `text_profile` pin of an alias chain is memoised and charged, so a
     /// record whose 300 fields each name a different alias of one 300-link
-    /// chain costs the chain once (about 600 work units, inside the 1 000 the
-    /// test meter allows) rather than once per field, which would exhaust it.
+    /// chain costs the chain once (about 600 visits, inside the 1 000 the
+    /// test context allows) rather than once per field, which would exhaust it.
     #[trace("TC-048", "FR-038-AC-44")]
     #[test]
     fn tc_048_text_profile_pin_of_an_alias_chain_is_memoised_and_charged() {
@@ -12462,7 +12418,7 @@ mod tests {
         }
         graph.extend(profiled_text());
         let run = |limit: u64| {
-            leaves_defect_metered(
+            leaves_defect_bounded(
                 "filament.op.structural.eq",
                 json!([]),
                 graph.clone(),
@@ -12519,11 +12475,11 @@ mod tests {
         (nodes, leaves)
     }
 
-    /// Actual leaf derivation pays for graph caches, paths, keys, expansions
+    /// Actual leaf derivation reserves graph caches, paths, keys, expansions
     /// and both walks before each allocation, including the pin memo copies.
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn structural_leaf_walk_allocates_only_charged_storage() {
+    fn structural_leaf_walk_reserves_live_storage_before_allocating() {
         let (nodes, leaves) = structural_shared_chain();
         let kinds = kinds_of(&nodes);
         let index: GraphIndex<'_> = nodes
@@ -12549,46 +12505,44 @@ mod tests {
             .expect("text profile");
         let root = node_id('r');
         let run = |limit| {
-            let mut budget =
-                crate::NativeJoinBudget::new(u64::MAX, 0).with_read_storage_limit(limit);
+            let mut budget = crate::NativeJoinBudget::new(u64::MAX, limit);
             let at = pointer("/semantic_graph/nodes/0/body/operation/leaves");
             let operation_at = pointer("/semantic_graph/nodes/0/body/operation");
-            let mut result = None;
-            let allocated = allocation_counter::measure(|| {
-                let mut meter = WorkMeter::over(&mut budget);
+            let result = {
+                let mut cx = ReadContext::over(&mut budget);
                 let mut structural = StructuralTypes::default();
                 let mut walk =
-                    super::LeafWalk::new(graph, &mut meter, &mut structural, at, operation_at);
-                result = Some((|| {
+                    super::LeafWalk::new(graph, &mut cx, &mut structural, at, operation_at);
+                (|| {
                     let count = walk.count(&root).map_err(|_| ())?;
                     let pins = walk
                         .first_leaf_fault(&root, &supplied, definitions)
                         .map_err(|_| ())?
                         .map_err(|_| ())?;
                     Ok::<_, ()>((count, pins))
-                })());
-            })
-            .bytes_total;
-            (
-                result.expect("walk ran"),
-                allocated,
-                budget.read_storage_consumed(),
-            )
+                })()
+            };
+            let storage = budget.storage().clone();
+            drop(budget);
+            (result, storage.live())
         };
-        let (result, allocated, charged) = run(u64::MAX);
+        let (result, live_after) = run(u64::MAX);
         let (count, pins) = result.expect("sufficient budget");
         assert_eq!(count, 300);
         assert_eq!(pins.len(), 300);
         assert!(pins.iter().all(|pin| pin.as_deref() == Some("nfc")));
-        assert!(charged > 0);
-        assert_eq!(allocated, charged, "every derivation request was charged");
-        assert!(run(charged).0.is_ok());
-        assert!(run(charged - 1).0.is_err());
+        assert_eq!(live_after, 0, "the walk's caches are released");
+        let needed = smallest_unstopped(|limit| run(limit).0.is_err());
+        assert!(needed > 0);
+        assert!(run(needed).0.is_ok());
+        let (short, live_after) = run(needed - 1);
+        assert!(short.is_err());
+        assert_eq!(live_after, 0);
     }
 
     #[trace("TC-048", "FR-038-AC-224")]
     #[test]
-    fn structural_forwarding_is_paid_once_across_both_leaf_passes() {
+    fn structural_forwarding_is_visited_once_across_both_leaf_passes() {
         let (nodes, leaves) = structural_shared_chain();
         let kinds = kinds_of(&nodes);
         let index: GraphIndex<'_> = nodes
@@ -12612,18 +12566,18 @@ mod tests {
             .into_iter()
             .map(|leaf| serde_json::from_value(leaf).expect("lawful leaf"))
             .collect();
-        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cx = ReadContext::new(u64::MAX);
         let mut structural = StructuralTypes::default();
         let mut walk = super::LeafWalk::new(
             graph,
-            &mut meter,
+            &mut cx,
             &mut structural,
             pointer("/semantic_graph/nodes/0/body/operation/leaves"),
             pointer("/semantic_graph/nodes/0/body/operation"),
         );
-        let before_count = walk.meter.consumed();
+        let before_count = walk.cx.consumed();
         assert!(matches!(walk.count(&node_id('r')), Ok(300)));
-        let after_count = walk.meter.consumed();
+        let after_count = walk.cx.consumed();
         // Two distinct expanded nodes and 301 entered edges are the count
         // pass's leaf work. Pinning the shared profile chain costs 300 more;
         // the remaining 300 units belong to structural forwarding.
@@ -12638,7 +12592,7 @@ mod tests {
             .expect("text law");
         let placed = walk.first_leaf_fault(&node_id('r'), &supplied, laws);
         assert!(matches!(placed, Ok(Ok(ref pins)) if pins.len() == 300));
-        let after_placement = walk.meter.consumed();
+        let after_placement = walk.cx.consumed();
         assert_eq!(
             after_placement - after_count,
             301,
@@ -12647,7 +12601,7 @@ mod tests {
         assert_eq!(
             walk.structural.resolved.len(),
             300,
-            "placement reuses paid suffixes"
+            "placement reuses admitted suffixes"
         );
         assert_eq!(walk.pins.len(), 300, "pin lookup has its own memo");
     }
@@ -12671,11 +12625,11 @@ mod tests {
             structural_keys: &[],
         };
         let head = char::from_u32(0x5600).expect("test id");
-        let mut meter = WorkMeter::new(300);
+        let mut cx = ReadContext::new(300);
         let mut structural = StructuralTypes::default();
         let mut walk = super::LeafWalk::new(
             graph,
-            &mut meter,
+            &mut cx,
             &mut structural,
             pointer("/semantic_graph/nodes/0/body/operation/leaves"),
             pointer("/semantic_graph/nodes/0/body/operation"),
@@ -12684,22 +12638,22 @@ mod tests {
             super::text_profile_pin(&node_id(head), &mut walk),
             Ok(Some(ref pin)) if pin.as_ref() == "nfc"
         ));
-        assert_eq!(walk.meter.consumed(), 300);
+        assert_eq!(walk.cx.consumed(), 300);
         assert!(matches!(
             super::text_profile_pin(&node_id('x'), &mut walk),
             Ok(Some(ref pin)) if pin.as_ref() == "nfc"
         ));
-        assert_eq!(walk.meter.consumed(), 300);
+        assert_eq!(walk.cx.consumed(), 300);
         assert!(
             walk.structural.resolved.is_empty(),
             "pin lookup did not resolve structural types"
         );
 
-        let mut short_meter = WorkMeter::new(299);
+        let mut short_cx = ReadContext::new(299);
         let mut short_structural = StructuralTypes::default();
         let mut short_walk = super::LeafWalk::new(
             graph,
-            &mut short_meter,
+            &mut short_cx,
             &mut short_structural,
             pointer("/semantic_graph/nodes/0/body/operation/leaves"),
             pointer("/semantic_graph/nodes/0/body/operation"),
@@ -12752,7 +12706,7 @@ mod tests {
         );
         assert!(
             lawful_work > count_work,
-            "placement and law charges remain paid"
+            "placement and law visits remain admitted"
         );
         assert_eq!(run(lawful.clone(), lawful_work).0, Ok(None));
         let (short, consumed, _) = run(lawful, lawful_work - 1);
@@ -12789,7 +12743,7 @@ mod tests {
         } else {
             (2, kinds[2])
         };
-        let paid = if population { 1 } else { 2 };
+        let needed = if population { 1 } else { 2 };
         let expected_cache = if population {
             vec![(0, found)]
         } else {
@@ -12811,36 +12765,36 @@ mod tests {
             };
             let at = pointer("/semantic_graph/nodes/0/body/operation");
             let mut structural = StructuralTypes::default();
-            let mut meter = WorkMeter::new(u64::MAX);
+            let mut cx = ReadContext::new(u64::MAX);
             assert_eq!(
-                structural.resolve(&node_id('a'), &graph, &mut meter, &at),
+                structural.resolve(&node_id('a'), &graph, &mut cx, &at),
                 Ok(Some(found))
             );
-            assert_eq!(meter.consumed(), paid);
+            assert_eq!(cx.consumed(), needed);
             assert_eq!(structural.resolved, expected_cache);
             for head in ['a', 'b', 'a'] {
                 assert_eq!(
-                    structural.resolve(&node_id(head), &graph, &mut meter, &at),
+                    structural.resolve(&node_id(head), &graph, &mut cx, &at),
                     Ok(Some(found))
                 );
                 assert_eq!(
-                    meter.consumed(),
-                    paid,
+                    cx.consumed(),
+                    needed,
                     "a cached suffix or population stop is free"
                 );
                 assert_eq!(structural.resolved, expected_cache);
             }
             let mut short = StructuralTypes::default();
-            let mut meter = WorkMeter::new(paid - 1);
-            let result = short.resolve(&node_id('a'), &graph, &mut meter, &at);
+            let mut cx = ReadContext::new(needed - 1);
+            let result = short.resolve(&node_id('a'), &graph, &mut cx, &at);
             let Err(ValidationFailure::Incomplete(incomplete)) = result else {
                 panic!("the exact forwarding prefix must exhaust its work budget");
             };
             assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-            assert_eq!(incomplete.limit, paid - 1);
-            assert_eq!(incomplete.consumed, paid);
+            assert_eq!(incomplete.limit, needed - 1);
+            assert_eq!(incomplete.consumed, needed);
             assert_eq!(incomplete.path, Some(at));
-            assert!(short.resolved.is_empty(), "an unpaid prefix is not cached");
+            assert!(short.resolved.is_empty(), "a denied prefix is not cached");
         }
     }
 
@@ -12880,8 +12834,8 @@ mod tests {
         }
         .into();
         let expected = (!population).then(|| Box::<str>::from("nfc"));
-        let paid = if population { 2 } else { 3 };
-        let expected_pins = (0..paid as usize)
+        let needed = if population { 2 } else { 3 };
+        let expected_pins = (0..needed as usize)
             .map(|i| (i, expected.clone()))
             .collect::<BTreeMap<_, _>>();
         for nodes in [&nodes, &damaged] {
@@ -12899,20 +12853,20 @@ mod tests {
                 structural_keys: &[],
             };
             let at = pointer("/semantic_graph/nodes/0/body/operation/leaves");
-            let mut meter = WorkMeter::new(u64::MAX);
+            let mut cx = ReadContext::new(u64::MAX);
             let mut structural = StructuralTypes::default();
             let mut walk = super::LeafWalk::new(
                 graph,
-                &mut meter,
+                &mut cx,
                 &mut structural,
                 at.clone(),
                 pointer("/semantic_graph/nodes/0/body/operation"),
             );
             let Ok(actual) = super::text_profile_pin(&node_id('a'), &mut walk) else {
-                panic!("exact paid pin traversal must complete");
+                panic!("exact needed pin traversal must complete");
             };
             assert_eq!(actual, expected);
-            assert_eq!(walk.meter.consumed(), paid);
+            assert_eq!(walk.cx.consumed(), needed);
             assert_eq!(
                 walk.pins.iter().cloned().collect::<BTreeMap<_, _>>(),
                 expected_pins
@@ -12922,7 +12876,7 @@ mod tests {
                     panic!("cached pin result must be free");
                 };
                 assert_eq!(actual, expected);
-                assert_eq!(walk.meter.consumed(), paid);
+                assert_eq!(walk.cx.consumed(), needed);
                 assert_eq!(
                     walk.pins.iter().cloned().collect::<BTreeMap<_, _>>(),
                     expected_pins
@@ -12932,11 +12886,11 @@ mod tests {
                 walk.structural.resolved.is_empty(),
                 "pin and forwarding caches are independent"
             );
-            let mut short_meter = WorkMeter::new(paid - 1);
+            let mut short_cx = ReadContext::new(needed - 1);
             let mut short_structural = StructuralTypes::default();
             let mut short = super::LeafWalk::new(
                 graph,
-                &mut short_meter,
+                &mut short_cx,
                 &mut short_structural,
                 at.clone(),
                 pointer("/semantic_graph/nodes/0/body/operation"),
@@ -12947,8 +12901,8 @@ mod tests {
                 panic!("one fewer pin unit must exhaust the same prefix");
             };
             assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-            assert_eq!(incomplete.limit, paid - 1);
-            assert_eq!(incomplete.consumed, paid);
+            assert_eq!(incomplete.limit, needed - 1);
+            assert_eq!(incomplete.consumed, needed);
             assert_eq!(incomplete.path, Some(at));
             assert!(
                 short.pins.is_empty(),
@@ -12970,7 +12924,7 @@ mod tests {
         check_text_pin_population_dispatch(false);
     }
 
-    /// The pin is paid and inspected before kind availability and self-type
+    /// The pin is reserved and inspected before kind availability and self-type
     /// termination; these private states assert traversal order, not admission.
     #[trace("TC-048")]
     #[test]
@@ -13000,11 +12954,11 @@ mod tests {
             };
             let at = pointer("/semantic_graph/nodes/0/body/operation/leaves");
             for limit in [0, 1] {
-                let mut meter = WorkMeter::new(limit);
+                let mut cx = ReadContext::new(limit);
                 let mut structural = StructuralTypes::default();
                 let mut walk = super::LeafWalk::new(
                     graph,
-                    &mut meter,
+                    &mut cx,
                     &mut structural,
                     at.clone(),
                     pointer("/semantic_graph/nodes/0/body/operation"),
@@ -13031,7 +12985,8 @@ mod tests {
                         BTreeMap::from([(0, Some(Box::<str>::from("nfc")))])
                     );
                 }
-                assert_eq!(walk.meter.consumed(), 1);
+                // A denied visit is not admitted.
+                assert_eq!(walk.cx.consumed(), limit);
             }
         }
     }
@@ -13059,11 +13014,11 @@ mod tests {
                 structural_keys: &[],
             };
             let at = pointer("/semantic_graph/nodes/0/body/operation/leaves");
-            let mut meter = WorkMeter::new(2);
+            let mut cx = ReadContext::new(2);
             let mut structural = StructuralTypes::default();
             let mut walk = super::LeafWalk::new(
                 graph,
-                &mut meter,
+                &mut cx,
                 &mut structural,
                 at.clone(),
                 pointer("/semantic_graph/nodes/0/body/operation"),
@@ -13074,7 +13029,7 @@ mod tests {
                 };
                 assert_eq!(pin, None);
                 assert_eq!(
-                    walk.meter.consumed(),
+                    walk.cx.consumed(),
                     2,
                     "a revisited or missing target is not paid again"
                 );
@@ -13083,11 +13038,11 @@ mod tests {
                     BTreeMap::from([(0, None), (1, None)])
                 );
             }
-            let mut short_meter = WorkMeter::new(1);
+            let mut short_cx = ReadContext::new(1);
             let mut short_structural = StructuralTypes::default();
             let mut short = super::LeafWalk::new(
                 graph,
-                &mut short_meter,
+                &mut short_cx,
                 &mut short_structural,
                 at.clone(),
                 pointer("/semantic_graph/nodes/0/body/operation"),
@@ -13130,29 +13085,33 @@ mod tests {
         };
         let at = pointer("/semantic_graph/nodes/0/body/operation");
         let mut structural = StructuralTypes::default();
-        let mut meter = WorkMeter::new(3);
+        let mut cx = ReadContext::new(3);
         let expected = Some((3, kinds[3]));
         assert_eq!(
-            structural.resolve(&node_id('a'), &graph, &mut meter, &at),
+            structural.resolve(&node_id('a'), &graph, &mut cx, &at),
             Ok(expected)
         );
-        assert_eq!(meter.consumed(), 3);
+        assert_eq!(cx.consumed(), 3);
         for head in ['a', 'b', 'c', 'd', 'a'] {
             assert_eq!(
-                structural.resolve(&node_id(head), &graph, &mut meter, &at),
+                structural.resolve(&node_id(head), &graph, &mut cx, &at),
                 Ok(expected)
             );
-            assert_eq!(meter.consumed(), 3, "resolved suffix or terminal is free");
+            assert_eq!(cx.consumed(), 3, "resolved suffix or terminal is free");
         }
         let mut second_application = StructuralTypes::default();
-        let mut second_meter = WorkMeter::new(3);
+        let mut second_cx = ReadContext::new(3);
         assert_eq!(
-            second_application.resolve(&node_id('a'), &graph, &mut second_meter, &at),
+            second_application.resolve(&node_id('a'), &graph, &mut second_cx, &at),
             Ok(expected)
         );
-        assert_eq!(second_meter.consumed(), 3);
-        let short =
-            StructuralTypes::default().resolve(&node_id('a'), &graph, &mut WorkMeter::new(2), &at);
+        assert_eq!(second_cx.consumed(), 3);
+        let short = StructuralTypes::default().resolve(
+            &node_id('a'),
+            &graph,
+            &mut ReadContext::new(2),
+            &at,
+        );
         let Err(ValidationFailure::Incomplete(incomplete)) = short else {
             panic!("third forwarding node must return Work: {short:?}");
         };
@@ -13191,7 +13150,7 @@ mod tests {
             };
             let at = pointer("/semantic_graph/nodes/0/body/operation");
             let mut structural = StructuralTypes::default();
-            let mut exact = WorkMeter::new(3);
+            let mut exact = ReadContext::new(3);
             assert_eq!(
                 structural.resolve(&node_id('a'), &graph, &mut exact, &at),
                 Ok(None)
@@ -13200,7 +13159,7 @@ mod tests {
             let short = StructuralTypes::default().resolve(
                 &node_id('a'),
                 &graph,
-                &mut WorkMeter::new(2),
+                &mut ReadContext::new(2),
                 &at,
             );
             assert!(matches!(short, Err(ValidationFailure::Incomplete(_))));
@@ -13272,7 +13231,7 @@ mod tests {
             1,
             &graph,
             &ModelOwners::default(),
-            &mut WorkMeter::new(1),
+            &mut ReadContext::new(1),
             &mut StructuralTypes::default(),
         );
         assert_eq!(exact, Ok(true));
@@ -13282,7 +13241,7 @@ mod tests {
             1,
             &graph,
             &ModelOwners::default(),
-            &mut WorkMeter::new(0),
+            &mut ReadContext::new(0),
             &mut StructuralTypes::default(),
         );
         let Err(ValidationFailure::Incomplete(incomplete)) = short else {
@@ -13365,17 +13324,17 @@ mod tests {
         let bound = super::CheckedTerm::Reference {
             target: nodes[2].node_id.clone(),
         };
-        let mut meter = WorkMeter::new(100);
+        let mut cx = ReadContext::new(100);
         assert_eq!(
-            super::binder_matches_payload(&bound, &generated, &graph, &mut meter).ok(),
+            super::binder_matches_payload(&bound, &generated, &graph, &mut cx).ok(),
             Some(true)
         );
         assert_eq!(
-            super::binder_matches_payload(&bound, &indexed, &graph, &mut meter).ok(),
+            super::binder_matches_payload(&bound, &indexed, &graph, &mut cx).ok(),
             Some(true)
         );
         assert_eq!(
-            super::binder_matches_payload(&bound, &node_id('z'), &graph, &mut meter).ok(),
+            super::binder_matches_payload(&bound, &node_id('z'), &graph, &mut cx).ok(),
             Some(false)
         );
         assert_eq!(
@@ -13384,7 +13343,7 @@ mod tests {
                 Some(&indexed),
                 &graph,
                 &ModelOwners::default(),
-                &mut meter,
+                &mut cx,
             ),
             Ok(true),
         );
@@ -13394,7 +13353,7 @@ mod tests {
                 Some(&node_id('z')),
                 &graph,
                 &ModelOwners::default(),
-                &mut meter,
+                &mut cx,
             ),
             Ok(false),
             "an unselected wire type cannot pass by fallback equality",
@@ -13521,8 +13480,9 @@ mod tests {
                 .unwrap_or_else(|| panic!("{route} must fail at its forwarding edge"));
             assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work, "{route}");
             assert_eq!(incomplete.limit, limit, "{route}");
+            // The forwarding edge is the one visit past the admitted ones.
             assert_eq!(incomplete.consumed, limit + 1, "{route}");
-            assert_eq!(incomplete.consumed, consumed, "{route}");
+            assert_eq!(consumed, limit, "{route}");
         }
     }
 
@@ -14584,7 +14544,7 @@ mod tests {
             .enumerate()
             .map(|(position, node)| (&node.node_id, position))
             .collect();
-        let mut meter = WorkMeter::new(1_000_000);
+        let mut cx = ReadContext::new(1_000_000);
         let kinds = kinds_of(&nodes);
         let terms = decoded_terms(&nodes);
         let result = operation_defect(
@@ -14611,14 +14571,14 @@ mod tests {
                 allow_unselected_law_definitions: false,
             },
             &mut super::EventReach::default(),
-            &mut meter,
-            &mut Vec::new(),
+            &mut cx,
+            &mut super::ScratchVec::default(),
         );
         assert_eq!(result, Ok(None), "the comparison admits");
-        meter.consumed()
+        cx.consumed()
     }
 
-    /// Every edge entered is one unit of work, a reentry edge included: a
+    /// Every edge entered is one visit, a reentry edge included: a
     /// record that holds one more optional field of itself costs the edge
     /// into the option and the edge from it back to the record, once in the
     /// count and once in the pass, and the budget is what bounds a cycle.
@@ -14685,7 +14645,7 @@ mod tests {
             let mut graph = types;
             graph.push(parameter_of('a', root));
             graph.push(parameter_of('b', root));
-            leaves_defect_metered(
+            leaves_defect_bounded(
                 "filament.op.structural.eq",
                 json!([]),
                 graph,
@@ -15027,7 +14987,7 @@ mod tests {
                 0,
                 &graph,
                 &ModelOwners::default(),
-                &mut WorkMeter::new(100_000),
+                &mut ReadContext::new(100_000),
             )
         };
 
@@ -15130,7 +15090,7 @@ mod tests {
                 0,
                 &graph,
                 &ModelOwners::default(),
-                &mut WorkMeter::new(100_000),
+                &mut ReadContext::new(100_000),
             )
         };
 
@@ -15412,7 +15372,7 @@ mod tests {
                 &empty_lock(),
                 &ModelOwners::default(),
                 &SuppliedDependencies::default(),
-                &mut WorkMeter::new(1_000),
+                &mut ReadContext::new(1_000),
             );
             let Err(ValidationFailure::Refused(refusal)) = result else {
                 panic!("a defective graph refuses, got {result:?}");
@@ -15756,7 +15716,7 @@ mod tests {
                 &operation,
                 &graph,
                 &ModelOwners::default(),
-                &mut WorkMeter::new(1_000),
+                &mut ReadContext::new(1_000),
             );
             if case["expected"] == "admitted" {
                 assert_eq!(actual, Ok(true), "{id}: published admission");
@@ -15874,7 +15834,7 @@ mod tests {
             &arguments,
             &graph,
             catalog,
-            &mut WorkMeter::new(100),
+            &mut ReadContext::new(100),
         );
         assert_eq!(result, Ok(None));
 
@@ -15896,7 +15856,7 @@ mod tests {
             &later_arguments,
             &graph,
             catalog,
-            &mut WorkMeter::new(100),
+            &mut ReadContext::new(100),
         );
         assert!(matches!(
             later_result,
@@ -15934,7 +15894,7 @@ mod tests {
             &arguments,
             &graph,
             catalog,
-            &mut WorkMeter::new(100),
+            &mut ReadContext::new(100),
         );
         assert!(matches!(
             result,
@@ -15977,7 +15937,7 @@ mod tests {
             &graph,
             &ModelOwners::default(),
             false,
-            &mut WorkMeter::new(100),
+            &mut ReadContext::new(100),
         ) else {
             panic!("slot domains require the presence_read semantic form");
         };
@@ -16150,7 +16110,7 @@ mod tests {
                 &graph,
                 &ModelOwners::default(),
                 false,
-                &mut WorkMeter::new(1_000),
+                &mut ReadContext::new(1_000),
             );
             nodes.clear();
             result
@@ -16334,7 +16294,7 @@ mod tests {
             &graph,
             &ModelOwners::default(),
             operation_catalog(),
-            &mut WorkMeter::new(10_000),
+            &mut ReadContext::new(10_000),
         )
     }
 
@@ -16487,7 +16447,7 @@ mod tests {
                     .expect("binary operation");
             let catalog = operation_catalog();
             let entry = catalog.entry(identity).expect("catalogued operation");
-            let mut meter = WorkMeter::new(10_000);
+            let mut cx = ReadContext::new(10_000);
             let mut structural = StructuralTypes::default();
             let ValidationFailure::Refused(refusal) = super::check_operands(
                 Application {
@@ -16501,7 +16461,7 @@ mod tests {
                 catalog,
                 None,
                 &mut super::OperationWork {
-                    meter: &mut meter,
+                    cx: &mut cx,
                     structural: &mut structural,
                 },
             )
@@ -16713,7 +16673,7 @@ mod tests {
                 &operation,
                 arguments,
                 &graph,
-                &mut WorkMeter::new(1_000),
+                &mut ReadContext::new(1_000),
             )
         }
 

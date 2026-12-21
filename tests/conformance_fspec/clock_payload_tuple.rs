@@ -2465,7 +2465,7 @@ fn package_wire_additions_slot_domain_requires_each_use_to_be_eligible() {
         format!("/semantic_graph/nodes/{alias}/body/target")
     );
     assert_eq!(
-        serde_json::to_value(alias_refusal.locus).unwrap(),
+        serde_json::to_value(alias_refusal.locus.clone()).unwrap(),
         with_alias["semantic_graph"]["nodes"][alias]["node_id"]
     );
 

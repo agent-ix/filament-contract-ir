@@ -4,7 +4,10 @@
 use filament_contract_model::{
     CertificateNodeId, CertificatePathSegment as Segment, MAX_CERTIFICATE_NODE_ORDINAL,
 };
-use filament_exact::{NodeKey, PathSegment};
+use filament_exact::PathSegment;
+#[allow(dead_code)]
+#[path = "../src/exact_fixture.rs"]
+mod exact_fixture;
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 
@@ -29,12 +32,13 @@ fn certificate_node_id_round_trips_exact_recursive_shape_and_node_key() {
         if node.package() == "pkg" && node.path() == [Segment::Text("operand".to_owned())] && node.ordinal() == 2));
     assert_eq!(serde_json::to_value(&value).unwrap(), canonical);
 
-    let key = NodeKey::new(
+    let key = exact_fixture::node_key(
         "pkg",
         vec![
             PathSegment::Text("claim".to_owned()),
             PathSegment::Node(
-                NodeKey::new("pkg", vec![PathSegment::Text("operand".to_owned())], 2).unwrap(),
+                exact_fixture::node_key("pkg", vec![PathSegment::Text("operand".to_owned())], 2)
+                    .unwrap(),
             ),
         ],
         7,
@@ -42,7 +46,12 @@ fn certificate_node_id_round_trips_exact_recursive_shape_and_node_key() {
     .unwrap();
     let from_key = CertificateNodeId::from_node_key(&key).unwrap();
     assert_eq!(from_key, value);
-    assert_eq!(from_key.to_node_key().unwrap(), key);
+    assert_eq!(
+        from_key
+            .to_node_key(&exact_fixture::bounds(), &exact_fixture::storage())
+            .unwrap(),
+        key
+    );
 }
 
 #[trace("FR-019-AC-31", "FR-412-AC-34")]
@@ -86,16 +95,19 @@ fn certificate_node_id_reader_refuses_malformed_exact_shape() {
 fn deeply_nested_certificate_identity_round_trips_without_a_depth_cap() {
     const DEPTH: usize = 512;
 
-    let mut key = NodeKey::new("pkg", vec![PathSegment::Text("leaf".into())], 0).unwrap();
+    let mut key =
+        exact_fixture::node_key("pkg", vec![PathSegment::Text("leaf".into())], 0).unwrap();
     for ordinal in 1..=DEPTH as u64 {
-        key = NodeKey::new("pkg", vec![PathSegment::Node(key)], ordinal).unwrap();
+        key = exact_fixture::node_key("pkg", vec![PathSegment::Node(key)], ordinal).unwrap();
     }
 
     let value = CertificateNodeId::from_node_key(&key).unwrap();
     let json = value.to_json_vec().unwrap();
     drop(value);
     let decoded = CertificateNodeId::from_json_slice(&json).unwrap();
-    let recovered = decoded.to_node_key().unwrap();
+    let recovered = decoded
+        .to_node_key(&exact_fixture::bounds(), &exact_fixture::storage())
+        .unwrap();
     assert_eq!(recovered, key);
 
     let mut node = &decoded;

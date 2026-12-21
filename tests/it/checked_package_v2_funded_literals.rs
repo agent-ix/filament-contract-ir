@@ -1,24 +1,35 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
-//! Literal ownership stays with the original native decoder and caller ledger.
+//! Bounded literal admission and lifetime of decoded native storage.
 
-use crate::support::funding_replay::{assert_observed_step_order, Replay};
 use filament_contract_model::{
-    CheckedJson, CheckedLiteralReadError, CheckedLiteralValue, CheckedNativeTraversalBudget,
-    CheckedNodeId, CheckedTerm, CheckedTraversalBudget, CheckedTraversalCharge, LiteralKind,
-    NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource,
+    CheckedJson, CheckedLiteralValue, CheckedNodeId, CheckedTerm, LiteralKind,
 };
-use filament_exact::funding_replay::{assert_deny_each, Gate};
-use filament_exact::{Cancel, CancelCause, Integer};
+use filament_exact::{
+    Bounds, Cancel, CancelCause, Integer, LimitKind, PhysicalStop, Stop, StorageBudget,
+    StorageClass, ValueLimits,
+};
 use ix_trace_rs::trace;
 use serde_json::json;
-use std::mem::size_of;
 
-fn locus() -> NativeJoinLocus {
-    NativeJoinLocus {
-        source: NativeJoinLocusSource::Package,
-        form: "original_literal",
+fn limits() -> ValueLimits {
+    ValueLimits {
+        integer_bits: 4096,
+        decimal_digits: 4096,
+        scale_expansion: 4096,
+        text_input_bytes: 4096,
+        text_scalars: 4096,
+        normalized_scalars: 4096,
+        unit_edges: 128,
+        value_occurrences: 128,
     }
+}
+
+fn literal_execution() -> (Bounds, StorageBudget) {
+    (
+        Bounds::new(limits(), Cancel::new()),
+        StorageBudget::new(StorageClass::Workspace, 1 << 20),
+    )
 }
 
 fn literal(kind: LiteralKind, value: serde_json::Value) -> CheckedTerm {
@@ -33,66 +44,6 @@ fn literal(kind: LiteralKind, value: serde_json::Value) -> CheckedTerm {
     }
 }
 
-#[derive(Debug)]
-struct Original;
-static ORIGINAL: Original = Original;
-
-struct Ledger {
-    limits: [u128; 3],
-    paid: [u128; 3],
-    events: Vec<CheckedTraversalCharge>,
-    denied: Option<CheckedTraversalCharge>,
-    deny_at: Option<usize>,
-}
-impl Ledger {
-    fn new(limits: [u128; 3]) -> Self {
-        Self {
-            limits,
-            paid: [0; 3],
-            events: vec![],
-            denied: None,
-            deny_at: None,
-        }
-    }
-    fn unlimited() -> Self {
-        Self::new([u128::MAX; 3])
-    }
-}
-impl CheckedTraversalBudget for Ledger {
-    type Error = &'static Original;
-    fn charge(&mut self, event: CheckedTraversalCharge) -> Result<(), Self::Error> {
-        let amounts = match event {
-            CheckedTraversalCharge::Work { units, locus: at } => {
-                assert_eq!(at, locus());
-                [units, 0, 0]
-            }
-            CheckedTraversalCharge::Storage {
-                footprint,
-                locus: at,
-            } => {
-                assert_eq!(at, locus());
-                [0, footprint.logical_units, footprint.owned_bytes]
-            }
-            CheckedTraversalCharge::AllocationReservation { locus: at, .. } => {
-                assert_eq!(at, locus());
-                [0; 3]
-            }
-        };
-        if self.denied.is_some()
-            || self.deny_at == Some(self.events.len())
-            || (0..3).any(|index| amounts[index] > self.limits[index] - self.paid[index])
-        {
-            self.denied.get_or_insert(event);
-            return Err(&ORIGINAL);
-        }
-        for (paid, amount) in self.paid.iter_mut().zip(amounts) {
-            *paid += amount;
-        }
-        self.events.push(event);
-        Ok(())
-    }
-}
-
 #[trace(
     "FR-038-AC-668",
     "FR-038-AC-669",
@@ -100,378 +51,216 @@ impl CheckedTraversalBudget for Ledger {
     "FSpec-TC-1231"
 )]
 #[test]
-fn funded_literals_preserve_native_values_borrowed_text_and_malformed_outcomes() {
-    let cases = [
-        (LiteralKind::Boolean, json!(true)),
-        (
-            LiteralKind::Integer,
-            json!("-12345678901234567890123456789012345678901234567890"),
-        ),
-        (LiteralKind::Integer, json!(42)),
-        (
-            LiteralKind::Rational,
-            json!("-12345678901234567890123456789012345678901234567890/7"),
-        ),
-        (
-            LiteralKind::Quantity,
-            json!("2/12345678901234567890123456789012345678901234567891"),
-        ),
-        (LiteralKind::Decimal, json!("-0001.2300")),
-        (LiteralKind::Decimal, json!("-0.000")),
-        (LiteralKind::Decimal, json!("--1.0")),
-        (LiteralKind::Float32Bits, json!("80000000")),
-        (LiteralKind::Float64Bits, json!("7ff8000000000001")),
-        (LiteralKind::Text, json!("borrowed text")),
-        (LiteralKind::String, json!("native string")),
-        (LiteralKind::Bytes, json!("00ff")),
-        (LiteralKind::JsonObject, json!(r#"{"a":1}"#)),
-        (
-            LiteralKind::Uuid,
-            json!("00000000-0000-0000-0000-000000000000"),
-        ),
-        (LiteralKind::Timestamp, json!(i128::MAX.to_string())),
-        (LiteralKind::Enum, json!("READY")),
-        (LiteralKind::None, json!(null)),
-        (LiteralKind::Reference, json!("canonical-target")),
-        (LiteralKind::Bytes, json!("00FF")),
-        (LiteralKind::JsonObject, json!(r#"{"a": 1}"#)),
+fn bounded_literals_preserve_native_values_and_borrowed_text() {
+    let (bounds, storage) = literal_execution();
+    let large = "-12345678901234567890123456789012345678901234567890";
+    let integer_term = literal(LiteralKind::Integer, json!(large));
+    let read = integer_term
+        .literal_read(&bounds, &storage)
+        .unwrap()
+        .unwrap();
+    let CheckedLiteralValue::Integer(integer) = read.value else {
+        panic!("integer");
+    };
+    assert_eq!(
+        integer.to_decimal_text(&bounds, &storage).unwrap().as_str(),
+        large
+    );
+    assert!(storage.live() > 0);
+    drop(integer);
+    assert_eq!(storage.live(), 0);
+
+    let ratio_term = literal(LiteralKind::Rational, json!(format!("{large}/7")));
+    let read = ratio_term.literal_read(&bounds, &storage).unwrap().unwrap();
+    let CheckedLiteralValue::Rational {
+        numerator,
+        denominator,
+    } = read.value
+    else {
+        panic!("rational");
+    };
+    assert_eq!(
+        numerator
+            .to_decimal_text(&bounds, &storage)
+            .unwrap()
+            .as_str(),
+        large
+    );
+    assert_eq!(denominator, Integer::from(7_i64));
+    drop(numerator);
+    drop(denominator);
+    assert_eq!(storage.live(), 0);
+
+    for (text, coefficient, scale) in [("-0001.2300", -12300, 4), ("-0.000", 0, 3)] {
+        let term = literal(LiteralKind::Decimal, json!(text));
+        let read = term.literal_read(&bounds, &storage).unwrap().unwrap();
+        assert_eq!(
+            read.value,
+            CheckedLiteralValue::Decimal {
+                coefficient: Integer::from(i64::from(coefficient)),
+                scale,
+            }
+        );
+        assert_eq!(storage.live(), 0, "decimal scratch releases before return");
+    }
+
+    for (kind, text) in [
+        (LiteralKind::Text, "borrowed text"),
+        (LiteralKind::String, "native string"),
+        (LiteralKind::Enum, "READY"),
+        (LiteralKind::Reference, "canonical-target"),
+        (LiteralKind::Uuid, "00000000-0000-0000-0000-000000000000"),
+        (LiteralKind::JsonObject, r#"{"a":1}"#),
+    ] {
+        let term = literal(kind, json!(text));
+        let read = term.literal_read(&bounds, &storage).unwrap().unwrap();
+        let borrowed = match read.value {
+            CheckedLiteralValue::Text(text)
+            | CheckedLiteralValue::String(text)
+            | CheckedLiteralValue::Enum(text)
+            | CheckedLiteralValue::Reference(text)
+            | CheckedLiteralValue::Uuid(text)
+            | CheckedLiteralValue::JsonObject(text) => text,
+            _ => panic!("borrowed literal"),
+        };
+        let CheckedTerm::Literal { value, .. } = &term else {
+            unreachable!()
+        };
+        assert!(std::ptr::eq(borrowed, value.as_str().unwrap()));
+        assert_eq!(storage.live(), 0);
+    }
+
+    for (kind, value) in [
         (LiteralKind::Integer, json!("00")),
         (LiteralKind::Rational, json!("1/2/3")),
         (LiteralKind::Decimal, json!("1.2.3")),
+        (LiteralKind::Bytes, json!("00FF")),
+        (LiteralKind::JsonObject, json!(r#"{"a": 1}"#)),
         (LiteralKind::Timestamp, json!("too-large")),
         (LiteralKind::Boolean, json!("true")),
         (LiteralKind::None, json!(false)),
-    ];
-    for (kind, payload) in cases {
-        let term = literal(kind, payload);
-        let mut ledger = Ledger::unlimited();
-        let funded = term.literal_read_with_budget(&mut ledger, locus()).unwrap();
-        assert_eq!(funded, term.literal_read(), "{kind:?}");
-        if let Some(read) = funded {
-            match read.value {
-                CheckedLiteralValue::Text(text)
-                | CheckedLiteralValue::String(text)
-                | CheckedLiteralValue::Uuid(text)
-                | CheckedLiteralValue::Enum(text)
-                | CheckedLiteralValue::Reference(text) => {
-                    let CheckedTerm::Literal { value, .. } = &term else {
-                        unreachable!()
-                    };
-                    assert!(std::ptr::eq(text, value.as_str().unwrap()));
-                    assert_eq!(ledger.paid[1..], [0, 0], "borrowing creates no ownership");
-                }
-                CheckedLiteralValue::Bytes(bytes) => {
-                    assert_eq!(bytes, [0x00, 0xff]);
-                    assert!(ledger.paid[1] > 0, "decoded Bytes owns storage");
-                }
-                CheckedLiteralValue::JsonObject(text) => {
-                    let CheckedTerm::Literal { value, .. } = &term else {
-                        unreachable!()
-                    };
-                    assert!(std::ptr::eq(text, value.as_str().unwrap()));
-                    assert_eq!(
-                        ledger.paid[1..],
-                        [0, 0],
-                        "canonical JSON text stays borrowed"
-                    );
-                }
-                CheckedLiteralValue::Decimal {
-                    coefficient,
-                    scale: 4,
-                } => {
-                    assert_eq!(coefficient, Integer::from(-12300_i64));
-                }
-                CheckedLiteralValue::Decimal {
-                    coefficient,
-                    scale: 3,
-                } => {
-                    assert_eq!(coefficient, Integer::zero());
-                }
-                _ => {}
-            }
-        }
+    ] {
+        let term = literal(kind, value);
+        assert!(term.literal_read(&bounds, &storage).unwrap().is_none());
+        assert_eq!(storage.live(), 0);
     }
 }
 
 #[trace("FR-038-AC-668", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]
 #[test]
-fn funded_literal_footprints_pay_decimal_lengths_and_original_initialized_limb_block() {
-    let decimal = literal(LiteralKind::Decimal, json!("1.00"));
-    let mut ledger = Ledger::unlimited();
-    let read = decimal
-        .literal_read_with_budget(&mut ledger, locus())
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        read.value,
-        CheckedLiteralValue::Decimal {
-            coefficient: Integer::from(100_i64),
-            scale: 2
-        }
-    );
-    // Two scratch Strings each own exactly "100", and one native Integer.
-    assert_eq!(ledger.paid[1], 2 * (1 + 3) + 1);
-    assert_eq!(
-        ledger.paid[2],
-        (2 * size_of::<String>() + 6 + size_of::<Integer>()) as u128
-    );
-    let requests: Vec<_> = ledger
-        .events
-        .iter()
-        .filter_map(|event| match event {
-            CheckedTraversalCharge::AllocationReservation { bytes, .. } => Some(*bytes),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(requests, [3, 3]);
-
-    let text = format!("1{}", "0".repeat(199));
-    let integer = literal(LiteralKind::Integer, json!(text));
-    let mut ledger = Ledger::unlimited();
-    let read = integer
-        .literal_read_with_budget(&mut ledger, locus())
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        read.value,
-        CheckedLiteralValue::Integer(text.parse().unwrap())
-    );
-    // Exact's 200-digit parse requests and initializes 22 u32 limbs.
-    assert_eq!(ledger.paid[1], 1 + 88);
-    assert_eq!(ledger.paid[2], size_of::<Integer>() as u128 + 88);
-    assert!(matches!(
-        ledger.events.last(),
-        Some(CheckedTraversalCharge::AllocationReservation { bytes: 88, .. })
-    ));
-}
-
-#[trace("FR-038-AC-668", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]
-#[test]
-fn funded_literals_use_exact_remaining_original_allowances_without_refunds() {
-    let term = literal(
-        LiteralKind::Decimal,
-        json!(format!("-{}.001", "9".repeat(200))),
-    );
-    let preconsumed = [7, 11, 13];
-    let mut measured = Ledger::unlimited();
-    measured.paid = preconsumed;
-    let expected = term
-        .literal_read_with_budget(&mut measured, locus())
-        .unwrap();
-    let mut exact = Ledger::new(measured.paid);
-    exact.paid = preconsumed;
-    assert_eq!(
-        term.literal_read_with_budget(&mut exact, locus()).unwrap(),
-        expected
-    );
-    assert_eq!(exact.paid, measured.paid);
-    assert_eq!(exact.events, measured.events);
-    for resource in 0..3 {
-        for limit in [preconsumed[resource], measured.paid[resource] - 1] {
-            let mut limits = measured.paid;
-            limits[resource] = limit;
-            let mut short = Ledger::new(limits);
-            short.paid = preconsumed;
-            let error = term
-                .literal_read_with_budget(&mut short, locus())
-                .unwrap_err();
-            assert!(
-                matches!(error, CheckedLiteralReadError::Budget(original) if std::ptr::eq(original, &ORIGINAL))
-            );
-            assert_eq!(short.events, measured.events[..short.events.len()]);
-            assert!(short.paid[resource] <= limit);
-            assert!(short.denied.is_some());
-            let paid = short.paid;
-            let denied = short.denied;
-            assert!(term.literal_read_with_budget(&mut short, locus()).is_err());
-            assert_eq!(
-                short.paid, paid,
-                "retry cannot refund or reset prior payment"
-            );
-            assert_eq!(short.denied, denied, "original first denial stays first");
-        }
-    }
-}
-
-#[trace(
-    "FR-038-AC-668",
-    "FR-038-AC-669",
-    "FR-358-AC-2",
-    "FR-358-AC-3",
-    "FR-358-AC-21",
-    "FR-358-AC-22"
-)]
-#[test]
-fn funded_literal_reservation_denial_returns_original_error_and_paid_prefix() {
-    let term = literal(LiteralKind::Integer, json!("9".repeat(200)));
-    assert_deny_each_literal_event(&term);
-}
-
-/// Every event of the literal read, denied in turn, returns the original denial
-/// at the all-permit prefix (FR-419-AC-1), and its real events and allocations
-/// keep Retain before Capacity and allocation after Capacity (FR-358-AC-22).
-/// Write markers are not observable, so the write-order part of FR-419-AC-3
-/// is not checked.
-fn assert_deny_each_literal_event(term: &CheckedTerm) {
-    let owner = |gate: &mut Gate<'_, CheckedTraversalCharge>| {
-        term.literal_read_with_budget(&mut Replay(gate), locus())
-            .map(drop)
-            .map_err(|error| match error {
-                CheckedLiteralReadError::Budget(index) => index,
-                other => panic!("original caller denial required: {other:?}"),
-            })
+fn literal_raw_value_and_storage_exact_fit_and_one_over() {
+    let term = literal(LiteralKind::Integer, json!("255"));
+    let storage = StorageBudget::new(StorageClass::Builder, 1024);
+    let fit = ValueLimits {
+        integer_bits: 8,
+        decimal_digits: 3,
+        text_input_bytes: 3,
+        ..limits()
     };
-    assert_deny_each(owner, |index| index);
-    assert_observed_step_order(owner);
-}
-
-#[trace(
-    "FR-038-AC-668",
-    "FR-038-AC-669",
-    "FR-358-AC-2",
-    "FR-358-AC-3",
-    "FR-358-AC-21",
-    "FR-358-AC-22",
-    "FSpec-TC-1231"
-)]
-#[test]
-fn funded_json_object_validation_uses_original_reservations() {
-    let term = literal(LiteralKind::JsonObject, json!(r#"{"a":[1,true,null]}"#));
-    let mut measured = Ledger::unlimited();
     assert!(term
-        .literal_read_with_budget(&mut measured, locus())
+        .literal_read(&Bounds::new(fit, Cancel::new()), &storage)
         .unwrap()
         .is_some());
-    assert!(measured.events.iter().any(|event| matches!(
-        event,
-        CheckedTraversalCharge::AllocationReservation { .. }
-    )));
-    assert_deny_each_literal_event(&term);
-}
-
-#[trace("FR-038-AC-668", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]
-#[test]
-fn funded_literal_native_adapter_preserves_original_cancellation_and_counters() {
-    use filament_contract_model::CheckedTraversalBudgetError;
-    let term = literal(LiteralKind::Integer, json!("9".repeat(200)));
-    let mut original = NativeJoinBudget::new(1_000_000, 1_000_000);
-    let polls = std::sync::atomic::AtomicUsize::new(0);
-    let handle = std::sync::Arc::new(std::sync::OnceLock::<Cancel>::new());
-    let observed = std::sync::Arc::downgrade(&handle);
-    let cancel = Cancel::observing(move || {
-        if polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 3 {
-            observed
-                .upgrade()
-                .unwrap()
-                .get()
-                .unwrap()
-                .cancel(CancelCause::Deadline);
-        }
-    });
-    assert!(handle.set(cancel.clone()).is_ok());
-    let error = term
-        .literal_read_with_budget(
-            &mut CheckedNativeTraversalBudget::new(&mut original, &cancel),
-            locus(),
-        )
-        .unwrap_err();
-    let CheckedLiteralReadError::Budget(CheckedTraversalBudgetError::Cancelled {
-        cause,
-        paid,
-        locus: at,
-    }) = error
-    else {
-        panic!("original cancellation must not become allocation or exhaustion");
-    };
-    assert_eq!(cause, CancelCause::Deadline);
-    assert_eq!(paid, original.consumed());
-    assert_eq!(at, locus());
-    assert!(paid.work > 0);
-    assert_eq!(original.first_unpaid(), None);
-}
-
-#[trace("FR-038-AC-668", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]
-#[test]
-fn funded_literal_native_adapter_uses_the_original_remaining_logical_budget() {
-    use filament_contract_model::{CheckedTraversalBudgetError, NativeJoinChargeKind};
-    let term = literal(
-        LiteralKind::Decimal,
-        json!("-1234567890123456789012345678901234567890.00"),
-    );
-    let cancel = Cancel::new();
-    let prepay = |budget: &mut NativeJoinBudget| {
-        budget
-            .accounted_charge(NativeJoinChargeKind::Work, 7, locus())
-            .unwrap();
-        budget
-            .accounted_charge(NativeJoinChargeKind::Storage, 11, locus())
-            .unwrap();
-    };
-    let mut measured = NativeJoinBudget::new(1_000_000, 1_000_000);
-    prepay(&mut measured);
-    let expected = term
-        .literal_read_with_budget(
-            &mut CheckedNativeTraversalBudget::new(&mut measured, &cancel),
-            locus(),
-        )
-        .unwrap();
-    let paid = measured.consumed();
-    let mut exact = NativeJoinBudget::new(paid.work, paid.storage);
-    prepay(&mut exact);
-    assert_eq!(
-        term.literal_read_with_budget(
-            &mut CheckedNativeTraversalBudget::new(&mut exact, &cancel),
-            locus(),
-        )
-        .unwrap(),
-        expected
-    );
-    assert_eq!(exact.consumed(), paid);
-    assert_eq!(exact.read_storage_consumed(), 0);
-    for kind in [NativeJoinChargeKind::Work, NativeJoinChargeKind::Storage] {
-        for zero in [false, true] {
-            let (work, storage) = match kind {
-                NativeJoinChargeKind::Work => (if zero { 7 } else { paid.work - 1 }, paid.storage),
-                NativeJoinChargeKind::Storage => {
-                    (paid.work, if zero { 11 } else { paid.storage - 1 })
-                }
-            };
-            let mut original = NativeJoinBudget::new(work, storage);
-            prepay(&mut original);
-            let error = term
-                .literal_read_with_budget(
-                    &mut CheckedNativeTraversalBudget::new(&mut original, &cancel),
-                    locus(),
-                )
-                .unwrap_err();
-            let CheckedLiteralReadError::Budget(CheckedTraversalBudgetError::Exhausted {
-                denied,
-                bound,
-                paid,
-                locus: at,
-            }) = error
-            else {
-                panic!("original native denial")
-            };
-            assert_eq!(denied.kind, kind);
-            assert_eq!(
-                bound,
-                if kind == NativeJoinChargeKind::Work {
-                    work
-                } else {
-                    storage
-                }
-            );
-            assert_eq!(paid, original.consumed());
-            assert_eq!(at, locus());
-            assert_eq!(original.first_unpaid(), Some(denied));
-        }
+    for (values, limit) in [
+        (
+            ValueLimits {
+                text_input_bytes: 2,
+                ..fit
+            },
+            LimitKind::TextInputBytes,
+        ),
+        (
+            ValueLimits {
+                integer_bits: 7,
+                ..fit
+            },
+            LimitKind::IntegerBits,
+        ),
+        (
+            ValueLimits {
+                decimal_digits: 2,
+                ..fit
+            },
+            LimitKind::DecimalDigits,
+        ),
+    ] {
+        assert!(
+            matches!(term.literal_read(&Bounds::new(values, Cancel::new()), &storage),
+            Err(Stop::ValueLimit { limit: actual, .. }) if actual == limit)
+        );
+        assert_eq!(storage.live(), 0);
     }
+
+    let bounds = Bounds::new(limits(), Cancel::new());
+    let bytes_term = literal(LiteralKind::Bytes, json!("00ff"));
+    let exact = StorageBudget::new(StorageClass::Builder, 2);
+    let read = bytes_term.literal_read(&bounds, &exact).unwrap().unwrap();
+    let CheckedLiteralValue::Bytes(bytes) = read.value else {
+        panic!("bytes")
+    };
+    assert_eq!(bytes.as_ref(), [0x00, 0xff]);
+    assert_eq!(exact.live(), 2);
+    assert!(matches!(
+        bytes_term.literal_read(&bounds, &exact),
+        Err(Stop::Physical(PhysicalStop::WorkspaceLimit {
+            bound: 2,
+            ..
+        }))
+    ));
+    drop(bytes);
+    assert_eq!(exact.live(), 0);
+    let short = StorageBudget::new(StorageClass::Builder, 1);
+    assert!(matches!(
+        bytes_term.literal_read(&bounds, &short),
+        Err(Stop::Physical(PhysicalStop::WorkspaceLimit {
+            bound: 1,
+            ..
+        }))
+    ));
+    assert_eq!(short.live(), 0);
+
+    let decimal = literal(LiteralKind::Decimal, json!("1.00"));
+    let exact = StorageBudget::new(StorageClass::Builder, 6);
+    assert!(decimal.literal_read(&bounds, &exact).unwrap().is_some());
+    assert_eq!(exact.live(), 0);
+    let short = StorageBudget::new(StorageClass::Builder, 5);
+    assert!(matches!(
+        decimal.literal_read(&bounds, &short),
+        Err(Stop::Physical(PhysicalStop::WorkspaceLimit {
+            bound: 5,
+            ..
+        }))
+    ));
+    assert_eq!(short.live(), 0, "temporary coefficient lease rolls back");
+}
+
+#[trace("FR-038-AC-668", "FR-038-AC-669", "FR-358-AC-22")]
+#[test]
+fn literal_cancellation_precedes_size_and_storage_denial() {
+    let cancel = Cancel::new();
+    cancel.cancel(CancelCause::Deadline);
+    let bounds = Bounds::new(
+        ValueLimits {
+            text_input_bytes: 0,
+            ..limits()
+        },
+        cancel,
+    );
+    let storage = StorageBudget::new(StorageClass::Builder, 0);
+    let term = literal(LiteralKind::Bytes, json!("00ff"));
+    assert!(matches!(
+        term.literal_read(&bounds, &storage),
+        Err(Stop::Cancelled {
+            cause: CancelCause::Deadline
+        })
+    ));
+    assert_eq!(storage.live(), 0);
 }
 
 #[trace("FR-038-AC-668", "FR-038-AC-669", "FSpec-FR-322-AC-553")]
 #[test]
-fn funded_model_correspondence_member_uses_the_same_literal_owner() {
+fn bounded_model_correspondence_member_uses_the_same_decoder() {
+    let (bounds, storage) = literal_execution();
     let CheckedTerm::Literal { type_id, value, .. } = literal(LiteralKind::Rational, json!("-5/7"))
     else {
         unreachable!()
@@ -483,24 +272,19 @@ fn funded_model_correspondence_member_uses_the_same_literal_owner() {
             value,
         }],
     };
-    let mut ledger = Ledger::unlimited();
+    let read = term
+        .model_correspondence_member_read(0, LiteralKind::Rational, &bounds, &storage)
+        .unwrap()
+        .unwrap();
     assert_eq!(
-        term.model_correspondence_member_read_with_budget(
-            0,
-            LiteralKind::Rational,
-            &mut ledger,
-            locus()
-        )
-        .unwrap(),
-        term.model_correspondence_member_read(0, LiteralKind::Rational)
+        read.value,
+        CheckedLiteralValue::Rational {
+            numerator: Integer::from(-5_i64),
+            denominator: Integer::from(7_i64),
+        }
     );
     assert!(term
-        .model_correspondence_member_read_with_budget(
-            1,
-            LiteralKind::Rational,
-            &mut ledger,
-            locus()
-        )
+        .model_correspondence_member_read(1, LiteralKind::Rational, &bounds, &storage)
         .unwrap()
         .is_none());
 }

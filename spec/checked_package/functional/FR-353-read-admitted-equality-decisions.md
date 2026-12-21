@@ -32,8 +32,8 @@ as that decision.
 
 - An admitted package, the full structural `CheckedNodeId` of the equality
   `expression`/`application` node, one occurrence belonging to that node,
-  and the caller's mutable `NativeJoinBudget` with finite work and logical
-  storage allowances shared with native selected-identity joins.
+  and the caller's mutable `NativeJoinBudget` carrying its Exact `Bounds`, live
+  `StorageBudget` and discrete visit limit, shared with native selected-identity joins.
 - An equality decision from the same checking stage that produced the package,
   carried into package admission under an authoritative producer contract.
   The producer decision identifies the package, equality application node,
@@ -161,28 +161,29 @@ structural facts and joined FSL-stage identities to FSV-owned operand
 `UnitTable`, and the compared enum's filtered `EnumMemberIndex`. It SHALL
 preserve the FSL-issued identities, original operand and member order, enum
 cases/ranks/ordered flag, unit dimensions, canonical root terms/exponents and
-conversion data exactly. The read SHALL charge each visited type, witness,
-unit, conversion edge and enum member before use and return typed exhaustion
-without a partial descriptor or admitted value. The read SHALL NOT derive an
+conversion data exactly. The read SHALL count each visited type, witness,
+unit, conversion edge and enum member as one visit before use and return the
+visit-limit refusal without a partial descriptor or admitted value. The read SHALL NOT derive an
 Exact identity from a structural node or name, infer a schedule from the
 operation catalog, run semantic type checking, or treat a general FR-352
 `project_exact_type` call as a substitute for a missing witness. Mapping an
 admitted representation with joined producer identities is permitted; it
 does not select a new semantic type, conversion or comparison plan.
-The IR read SHALL include FSV descriptor materialization in the caller's shared
-work allowance, passing its remaining work through FSV's Exact meter and
-recording admitted FSV work in the same `NativeJoinBudget`.
+The IR read SHALL include FSV descriptor materialization in the caller's
+bounded execution context, passing the same immutable Exact `Bounds` and
+live `StorageBudget` to FSV. Native join visit limits count only inspections
+performed by Contract IR; they do not count Exact operations.
 It SHALL preserve FSV's stable typed materialization code and first failing
-locus on exhaustion, arithmetic failure or admitted `UnitId` form failure.
-Contract IR SHALL retain the full FSV cause, including an `Incomplete`
-record, only when it has charged the complete logical-storage footprint before
-ownership; otherwise it SHALL retain a fixed-size typed code and locus
-without the owned cause. No partial descriptor or opaque value is returned.
+locus on a value-limit refusal, arithmetic failure or admitted `UnitId` form failure.
+Contract IR SHALL preserve a typed Exact `Stop` and the original FSV locus.
+Temporary diagnostic storage and retained decision storage SHALL be admitted
+before allocation, with the storage reservation following the retained result.
+No partial descriptor or opaque value is returned.
 FSV SHALL mechanically fold the sidecar's already selected ordered exact
 affine conversion-edge path with exact arithmetic when its private
 `Unit.canonical` representation requires a scalar. The fold SHALL preserve that
 path's order and result without selecting another root or conversion route.
-An arithmetic impossibility or exhausted work allowance SHALL return a typed
+An arithmetic impossibility, value limit, storage denial, or cancellation SHALL return a typed
 failure before minting; no identity or schedule is synthesized by the fold.
 
 FSV SHALL own `AdmittedEqualityDecision` with private fields and no public
@@ -197,8 +198,8 @@ raw-field constructors. The public read SHALL return the FSV value. FSV
 `CheckedEquality::from_admitted_decision(&AdmittedEqualityDecision)` SHALL
 construct the checked value from the retained decision without calling
 `TypeEnvironment::check_equality` or another checking pass. IR SHALL pass its
-joined `EqualityDecisionDescriptor`, FSV `ReaderSeal` and remaining Exact
-`Meter` to FSV's published
+joined `EqualityDecisionDescriptor`, FSV `ReaderSeal` and the caller's Exact
+`Bounds` and `StorageBudget` to FSV's published
 `reader_admission::mint_admitted_equality_decision` boundary and preserve
 FSV's typed materialization failure. This FR assigns no opaque wrapper to IR.
 
@@ -223,15 +224,16 @@ identity and occurrence, before exposing any schedule or operand value. An
 unknown or foreign node,
 non-application node, non-equality application, ineligible operation, and
 occurrence not owned by that application SHALL each have a
-distinct typed refusal. The reader SHALL charge every inspected application,
-operand and retained decision entry against the
-finite shared work budget before inspection. IR-owned decision and row material
-and typed refusal payloads SHALL charge logical storage before allocation.
-When full materialization-cause storage is unavailable, a bounded typed code
-and original FSV locus SHALL remain available without owning the cause.
-Exhaustion SHALL return the attempted work or storage charge and first failing
-locus when its diagnostic floor is affordable; zero storage SHALL return a
-fixed-size typed refusal without an owned locus. Repeated reads and reads
+distinct typed refusal. The reader SHALL count every inspected application,
+operand and retained decision entry as a visit against the
+finite shared visit limit before inspection. IR-owned decision and row material
+and typed refusal payloads SHALL reserve live storage before allocation.
+A refusal whose locus or materialization cause cannot be built SHALL return
+the stop that prevented it, with no partial locus, witness or cause.
+A visit-limit refusal SHALL return the attempted visits and first failing
+locus as fixed-size metadata; a storage denial SHALL return the original
+`Stop::Physical(WorkspaceLimit)` and an allocator failure the original
+`Stop::Physical(Allocation)`, each without an owned locus. Repeated reads and reads
 from an equal clone SHALL return equal complete views or equal typed refusals,
 without reparsing wire or source documents or changing package equality.
 
@@ -240,6 +242,16 @@ the read returning FSV's opaque value. FSV SHALL own construction of its
 `CheckedEquality`; FSL's package reader SHALL consume that checked value
 without calling `TypeEnvironment::check_equality`. The model crate SHALL
 acquire no dependency on FSL, its checker or evaluator.
+
+### Bounded equality materialization
+
+The IR-side equality reader SHALL pass its caller's `Bounds` and
+`StorageBudget` to the FSV admitted decision mint. It SHALL preserve the typed
+`Stop` and shall not turn cancellation or storage denial into an equality
+verdict. Structural decision entry and witness inspection bounds remain
+discrete stage limits. Temporary join data is leased until its destruction;
+the complete returned decision retains the leases for its owned data.
+
 
 ## Acceptance Criteria
 
@@ -252,11 +264,11 @@ FR-353-AC-7 rather than yielding a partial admitted value.
 | FR-353-AC-1 | A public external consumer reads admitted `=` and `!=` applications by each equality application's full node identity and exact occurrence and receives FSV `AdmittedEqualityDecision`; its read-only typed API exposes the producer-selected operator, original operand positions, source and conversion target types, and exact schedule in source order. `CheckedEquality::from_admitted_decision` consumes that value without a checking pass. Two equalities referenced by one `and` parent, one referenced by `or`, and equality children referenced by aggregate-member and binding-value forms remain distinct, with an empty `term_path` in each equality row. The four TC-1070 Fixture E expressions at rows 8, 12, 15 and 17 are readable as four separate child application rows. Text, enum, quantity and plan cases retain their respective schedule; the enum case retains the complete filtered index for its compared declaration, including declaration/member identities, ordered flag, cases and ranks, while the quantity case retains every resolved `UnitTable` fact used by its schedule, including compound-unit dimensions, canonical root-unit terms/exponents and exact conversion data. The result contains no JSON body, top-level-only unit truncation, unrelated enum members or partial decision. | Test |
 | FR-353-AC-2 | Admission refuses a decision whose package, equality application node, occurrence, operator, operand position or source type differs from the complete admitted application, and refuses duplicate (`application`, `occurrence`) equality rows. An absent or foreign application, non-application node, non-equality application, or non-empty `term_path` is a named typed refusal at the first mismatching sidecar member; neither decision becomes readable. Distinct equality application nodes retain distinct decisions even when they share an operator and operand types. A parent reference, display name or type equality does not establish the join. | Test |
 | FR-353-AC-3 | An admitted equality application with no authoritative producer decision returns `UnavailableEqualityDecision`; unknown or foreign application, non-application node, non-equality application, ineligible operation and wrong occurrence return their distinct typed outcomes. A non-empty sidecar `term_path` refuses at admission. None returns a fabricated schedule, an empty unit or enum snapshot in place of a required one, or a partial view. | Test |
-| FR-353-AC-4 | A finite work limit equal to the charged read succeeds and one less returns typed exhaustion at the first uncharged application, operand or decision entry, with attempted work. Repeated reads and a package clone give equal outcomes and do not reparse package or selected source bytes. | Test |
+| FR-353-AC-4 | The admitted equality read uses the original caller Bounds and StorageBudget, preserving independent stage visit limits. A denied visit, cancellation, value or storage stop propagates without partial decision. Repeated reads and package clones agree without reparsing selected source bytes. | Test |
 | FR-353-AC-5 | Structural public-API evidence shows that IR's public `CheckedEqualityDecision` remains a raw wire carrier, while the admitted read returns FSV `AdmittedEqualityDecision` with private fields, no public raw-field constructor and a `#[doc(hidden)]` mint requiring FSV `ReaderSeal`; neither mint nor seal is re-exported through IR's public API. Cargo metadata and public-API evidence show FSV below the IR model, no FSL crate dependency in either IR package, and no IR-owned opaque wrapper. The audit records that the public hidden mint remains callable from another crate with a seal, so provenance is an API discipline rather than language-level cross-crate unforgeability; it uses no grep/source scan or hand-maintained caller ledger. FSL's corresponding public-API layering check belongs downstream. | Inspection |
 | FR-353-AC-6 | With selected FSL-stage application `NodeKey`/authored `Location` per exact equality occurrence, dimension-declaration/base-term/ordered edge-target `NodeKey`s, source and compound `UnitId`s, model enum declaration/member `NodeKey`s, Text type identity and Plan type identity rows joined to their exact admitted nodes and selected producer documents/contexts, the reader maps the sidecar's source/conversion types and schedule into FSV admitted descriptors without a checking pass. FSV privately obtains declared keys, declared roots and compound root terms from the witnessed UnitId and retained path, keeping all full native unit facts in FSV. The FSV opaque value's read-only provenance getters return the original Exact application and occurrence, and its fact getters retain the issued identities, operand/member order, enum cases/ranks/ordered flag, complete held unit facts and conversion data. `CheckedEquality::from_admitted_decision` consumes the value without rebuilding any identity or schedule. | Test |
-| FR-353-AC-7 | For each required witness kind, including application/location, dimension declaration/base terms and ordered edge targets, an absent row returns typed `UnavailableEqualityWitness` naming the missing structural node and kind before FSV minting; a foreign-document, wrong-form, duplicate, conflicting or mismatched row returns a typed refusal at its first structural locus. A work limit equal to the complete application/type/witness/unit/enum representation mapping admits, and one less returns typed exhaustion before the next charge with no partial descriptor or opaque value. Neither path fabricates an Exact key from `CheckedNodeId`, substitutes a display name, uses an unsupported general FR-352 projection, or runs semantic checking. FSV's use of the admitted UnitId and path for its native unit fields does not mint a new identity. | Test |
-| FR-353-AC-8 | For a declared quantity whose selected unit has an ordered exact affine conversion path, FSV's private admitted construction folds that path to the required canonical scalar with exact arithmetic and preserves the selected root and edge order. Changing an edge or root refuses the admitted join; arithmetic impossibility or one-less work returns a typed failure before an opaque decision exists. The fold does not choose another route, invent a unit identity, change a conversion target or recompute the selected equality schedule. | Test |
+| FR-353-AC-7 | For each required witness kind including application/location, dimensions and ordered edge targets, a missing row returns UnavailableEqualityWitness at the missing node and kind before FSV minting. Foreign-document, wrong-form, duplicate, conflicting or mismatched rows retain the first structural refusal. Representation mapping uses the original caller context and propagates Stops without a partial descriptor or opaque value. IR preserves original selected Exact identities, unit paths and schedule. | Test |
+| FR-353-AC-8 | For a declared quantity with an ordered exact affine conversion path, FSV's private admitted construction folds it using bounded exact arithmetic and retains the selected root and edge order. Changed edges or roots refuse the join, and the original arithmetic or execution stop is propagated before publication of an opaque decision. No alternative route or recalculated schedule is introduced. | Test |
 
 ## Dependencies
 
@@ -286,8 +298,8 @@ read unavailable; IR cannot fill it by inventing an Exact key.
 FSV [IR-1223](https://linear.app/agent-ix/issue/IR-1223)
 owns the opaque admitted value, hidden mint, `ReaderSeal`, no-recheck
 constructor and admitted descriptor path for held unit and filtered enum
-facts. Its published mint accepts `ReaderSeal`, `EqualityDecisionDescriptor`
-and a shared Exact `Meter`. Merged FSV PR #83 removed the redundant
+facts. Its published mint accepts `ReaderSeal`, `EqualityDecisionDescriptor`,
+the caller's Exact `Bounds` and its `StorageBudget` owner. Merged FSV PR #83 removed the redundant
 quantity-type, declared-key, explicit-root and compound-root-term descriptor
 inputs while preserving FSV's complete native facts and opaque provenance;
 its wrong-`UnitId` form returns typed `IdentityForm` at the unit locus. The IR

@@ -16,10 +16,10 @@ use super::dispatch_projection::{
     conflicting, data_site, fail, invalid, node_positions, position_of,
 };
 use super::protocol_locations::{refuse_missing_predecessor, validate_rows};
-use super::stage_storage::{self, Path};
+use super::stage_storage::{self, Path, ScratchVec};
 use super::{
     CheckedBindingNameKind, CheckedNodeKind, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
-    CheckedPackageWireV2, CheckedTerm, ExpressionForm, WorkMeter,
+    CheckedPackageWireV2, CheckedTerm, ExpressionForm, ReadContext,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::CheckedNodeId;
@@ -42,20 +42,20 @@ fn selected_names<'w, Body>(
     index: &[(&CheckedNodeId, usize)],
     kinds: &[CheckedNodeKind],
     terms: &[CheckedTerm],
-    meter: &mut WorkMeter,
-) -> Result<Vec<Option<&'w str>>, ValidationFailure> {
+    cx: &mut ReadContext,
+) -> Result<ScratchVec<Option<&'w str>>, ValidationFailure> {
     let Some(data) = &wire.checked_term_data else {
-        return Ok(Vec::new());
+        return Ok(ScratchVec::default());
     };
     let at = Path::root().key("checked_term_data").key(NAMES);
-    let mut eligible = storage_vec(meter, 0, at, 0)?;
+    let mut eligible = storage_vec(cx, 0, at, 0)?;
     for table in &data.dispatch_tables {
-        charge(meter, 0, at)?;
+        charge(cx, 0, at)?;
         for candidate in &table.candidates {
             for function in
                 std::iter::once(&candidate.operation_body).chain(&candidate.effective_precondition)
             {
-                charge(meter, 0, at)?;
+                charge(cx, 0, at)?;
                 if function.package.as_ref() == wire.name.as_ref() {
                     continue;
                 }
@@ -63,7 +63,7 @@ fn selected_names<'w, Body>(
                     matches!(kinds.get(position), Some(CheckedNodeKind::Function(_)))
                         && terms.get(position).and_then(body_binding).is_some()
                 }) {
-                    storage_push(meter, 0, at, &mut eligible, position)?;
+                    storage_push(cx, 0, at, &mut eligible, position)?;
                 }
             }
         }
@@ -71,37 +71,33 @@ fn selected_names<'w, Body>(
     eligible.sort_unstable();
     eligible.dedup();
     if eligible.is_empty() && data.selected_function_names.as_deref() == Some(&[]) {
-        return Err(invalid(meter, 0, at));
+        return Err(invalid(cx, 0, at));
     }
-    let mut names = storage_vec(meter, 0, at, terms.len())?;
+    let mut names = storage_vec(cx, 0, at, terms.len())?;
     names.resize(terms.len(), None);
     let mut previous = None;
     for (row_index, row) in data.selected_function_names.iter().flatten().enumerate() {
         let here = at.index(row_index);
-        charge(meter, row_index, here)?;
+        charge(cx, row_index, here)?;
         let Some(position) =
             position_of(index, &row.function).filter(|p| eligible.binary_search(p).is_ok())
         else {
-            return Err(invalid(meter, row_index, here.key("function")));
+            return Err(invalid(cx, row_index, here.key("function")));
         };
         let Some(slot) = names.get_mut(position) else {
-            return Err(invalid(meter, row_index, here.key("function")));
+            return Err(invalid(cx, row_index, here.key("function")));
         };
         if slot.replace(row.name.as_ref()).is_some() {
-            return Err(conflicting(meter, row_index, here));
+            return Err(conflicting(cx, row_index, here));
         }
         if previous.is_some_and(|function| function > &row.function) {
-            return Err(invalid(meter, row_index, at));
+            return Err(invalid(cx, row_index, at));
         }
         previous = Some(&row.function);
-        stage_storage::work(
-            meter,
-            &data_site(row_index, here.key("name")),
-            super::count(row.name.len()),
-        )?;
+        stage_storage::work(cx, &data_site(row_index, here.key("name")), 1)?;
         if row.name.is_empty() {
             return Err(fail(
-                meter,
+                cx,
                 row_index,
                 CheckedPackageRefusalCode::MalformedWire,
                 Some(CheckedPackageRefusalCause::InvalidValue),
@@ -110,7 +106,7 @@ fn selected_names<'w, Body>(
         }
     }
     if names.iter().filter(|name| name.is_some()).count() != eligible.len() {
-        return Err(invalid(meter, 0, at));
+        return Err(invalid(cx, 0, at));
     }
     Ok(names)
 }
@@ -126,38 +122,43 @@ fn array_path() -> Path<'static> {
     Path::root().key("checked_term_data").key(ARRAY)
 }
 
-fn charge(meter: &mut WorkMeter, row: usize, at: Path<'static>) -> Result<(), ValidationFailure> {
-    stage_storage::work(meter, &data_site(row, at), 1)
+fn charge(cx: &mut ReadContext, row: usize, at: Path<'static>) -> Result<(), ValidationFailure> {
+    stage_storage::work(cx, &data_site(row, at), 1)
 }
 
 #[implements("FR-038-AC-511", "FR-358-AC-12")]
 fn storage_vec<T>(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     row: usize,
     at: Path<'static>,
     capacity: usize,
-) -> Result<Vec<T>, ValidationFailure> {
-    stage_storage::vec(meter, &data_site(row, at), capacity)
+) -> Result<ScratchVec<T>, ValidationFailure> {
+    stage_storage::vec(cx, &data_site(row, at), capacity)
 }
 
 #[implements("FR-038-AC-511", "FR-358-AC-12")]
 fn storage_push<T>(
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
     row: usize,
     at: Path<'static>,
-    items: &mut Vec<T>,
+    items: &mut ScratchVec<T>,
     item: T,
 ) -> Result<(), ValidationFailure> {
-    if items.len() == items.capacity() {
-        let capacity = items
+    let (list, lease) = items.parts_mut();
+    if list.len() == list.capacity() {
+        let capacity = list
             .len()
             .saturating_add(1)
-            .max(items.capacity().saturating_mul(2))
+            .max(list.capacity().saturating_mul(2))
             .max(4);
-        stage_storage::reserve_items::<T>(meter, &data_site(row, at), capacity)?;
-        items.reserve_exact(capacity - items.len());
+        let bytes = super::read_charge::allocation_size::<T>(capacity)?;
+        stage_storage::reserve_items::<T>(cx, &data_site(row, at), capacity)?;
+        // The new block's lease replaces the old block's, released with it.
+        let grown = cx.budget_mut().take_read_allocation(bytes as u64);
+        list.reserve_exact(capacity - list.len());
+        *lease = Some(grown);
     }
-    items.push(item);
+    list.push(item);
     Ok(())
 }
 
@@ -165,8 +166,8 @@ fn storage_push<T>(
 /// and how many terms the walk has at each application position.
 #[derive(Default)]
 struct Walk {
-    order: Vec<usize>,
-    counts: Vec<(usize, u64)>,
+    order: ScratchVec<usize>,
+    counts: ScratchVec<(usize, u64)>,
 }
 
 /// The `body` binding of a function node: `Some(target)` when the aggregate
@@ -217,11 +218,11 @@ impl<Body> Graph<'_, '_, Body> {
         term: &CheckedTerm,
         owner: &str,
         row: usize,
-        meter: &mut WorkMeter,
-    ) -> Result<Vec<usize>, ValidationFailure> {
-        let mut found = storage_vec(meter, row, array_path(), 0)?;
-        let mut stack = storage_vec(meter, row, array_path(), 1)?;
-        storage_push(meter, row, array_path(), &mut stack, term)?;
+        cx: &mut ReadContext,
+    ) -> Result<ScratchVec<usize>, ValidationFailure> {
+        let mut found = storage_vec(cx, row, array_path(), 0)?;
+        let mut stack = storage_vec(cx, row, array_path(), 1)?;
+        storage_push(cx, row, array_path(), &mut stack, term)?;
         while let Some(next) = stack.pop() {
             match next {
                 CheckedTerm::Reference { target } => {
@@ -233,23 +234,23 @@ impl<Body> Graph<'_, '_, Body> {
                                 .copied()
                                 .is_some_and(CheckedNodeKind::is_body_walk_node)
                             {
-                                storage_push(meter, row, array_path(), &mut found, position)?;
+                                storage_push(cx, row, array_path(), &mut found, position)?;
                             }
                         }
                     }
                 }
                 CheckedTerm::Application { arguments, .. } => {
                     for child in arguments.iter().rev() {
-                        storage_push(meter, row, array_path(), &mut stack, child)?;
+                        storage_push(cx, row, array_path(), &mut stack, child)?;
                     }
                 }
                 CheckedTerm::Aggregate { members, .. } => {
                     for child in members.iter().rev() {
-                        storage_push(meter, row, array_path(), &mut stack, child)?;
+                        storage_push(cx, row, array_path(), &mut stack, child)?;
                     }
                 }
                 CheckedTerm::Binding { value, .. } => {
-                    storage_push(meter, row, array_path(), &mut stack, value)?
+                    storage_push(cx, row, array_path(), &mut stack, value)?
                 }
                 _ => {}
             }
@@ -266,7 +267,7 @@ impl<Body> Graph<'_, '_, Body> {
         &self,
         function: usize,
         row: usize,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Walk, ValidationFailure> {
         let mut walk = Walk::default();
         let Some(Some(start)) = self.terms.get(function).and_then(body_binding) else {
@@ -294,27 +295,27 @@ impl<Body> Graph<'_, '_, Body> {
         {
             return Ok(walk);
         }
-        let mut pending = storage_vec(meter, row, array_path(), 1)?;
-        storage_push(meter, row, array_path(), &mut pending, start)?;
+        let mut pending = storage_vec(cx, row, array_path(), 1)?;
+        storage_push(cx, row, array_path(), &mut pending, start)?;
         while let Some(position) = pending.pop() {
-            charge(meter, row, array_path())?;
+            charge(cx, row, array_path())?;
             let (Some(kind), Some(term)) = (self.kinds.get(position), self.terms.get(position))
             else {
                 continue;
             };
             if is_term(*kind, term) {
-                storage_push(meter, row, array_path(), &mut walk.order, position)?;
+                storage_push(cx, row, array_path(), &mut walk.order, position)?;
             }
-            let mut next = self.expression_references(term, owner, row, meter)?;
-            charge_many(meter, row, next.len())?;
+            let mut next = self.expression_references(term, owner, row, cx)?;
+            charge_many(cx, row, next.len())?;
             next.reverse();
             for child in next {
-                storage_push(meter, row, array_path(), &mut pending, child)?;
+                storage_push(cx, row, array_path(), &mut pending, child)?;
             }
         }
-        let mut sorted = storage_vec(meter, row, array_path(), walk.order.len())?;
+        let mut sorted = storage_vec(cx, row, array_path(), walk.order.len())?;
         for position in &walk.order {
-            storage_push(meter, row, array_path(), &mut sorted, *position)?;
+            storage_push(cx, row, array_path(), &mut sorted, *position)?;
         }
         sorted.sort_unstable();
         for position in sorted {
@@ -325,16 +326,16 @@ impl<Body> Graph<'_, '_, Body> {
             {
                 walk.counts.last_mut().expect("last count exists").1 += 1;
             } else {
-                storage_push(meter, row, array_path(), &mut walk.counts, (position, 1))?;
+                storage_push(cx, row, array_path(), &mut walk.counts, (position, 1))?;
             }
         }
         Ok(walk)
     }
 }
 
-fn charge_many(meter: &mut WorkMeter, row: usize, count: usize) -> Result<(), ValidationFailure> {
+fn charge_many(cx: &mut ReadContext, row: usize, count: usize) -> Result<(), ValidationFailure> {
     stage_storage::work(
-        meter,
+        cx,
         &data_site(row, array_path()),
         u64::try_from(count).unwrap_or(u64::MAX),
     )
@@ -352,14 +353,14 @@ pub(super) fn validate<Body>(
     kinds: &[CheckedNodeKind],
     terms: &[CheckedTerm],
     rows: &[CheckedBodySemanticLocation],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let names_index = if wire.checked_term_data.is_some() {
-        node_positions(wire, meter)?
+        node_positions(wire, cx)?
     } else {
-        Vec::new()
+        stage_storage::ScratchVec::default()
     };
-    let selected = selected_names(wire, &names_index, kinds, terms, meter)?;
+    let selected = selected_names(wire, &names_index, kinds, terms, cx)?;
     let (gap, index) = validate_rows(
         ARRAY,
         &wire.name,
@@ -368,12 +369,12 @@ pub(super) fn validate<Body>(
         terms,
         &wire.source_map,
         rows,
-        meter,
+        cx,
     )?;
     let index = if !names_index.is_empty() {
         names_index
     } else if rows.is_empty() {
-        node_positions(wire, meter)?
+        node_positions(wire, cx)?
     } else {
         index
     };
@@ -383,16 +384,16 @@ pub(super) fn validate<Body>(
         terms,
         index: &index,
     };
-    let mut names: Vec<(usize, &str, u64, usize)> = storage_vec(meter, 0, array_path(), 0)?;
-    let mut owners: Vec<(u64, usize, usize)> = storage_vec(meter, 0, array_path(), 0)?;
-    let mut count_keys: Vec<(usize, usize)> = storage_vec(meter, 0, array_path(), 0)?;
-    let mut walks: Vec<Option<Walk>> = storage_vec(meter, 0, array_path(), terms.len())?;
+    let mut names: ScratchVec<(usize, &str, u64, usize)> = storage_vec(cx, 0, array_path(), 0)?;
+    let mut owners: ScratchVec<(u64, usize, usize)> = storage_vec(cx, 0, array_path(), 0)?;
+    let mut count_keys: ScratchVec<(usize, usize)> = storage_vec(cx, 0, array_path(), 0)?;
+    let mut walks: ScratchVec<Option<Walk>> = storage_vec(cx, 0, array_path(), terms.len())?;
     walks.resize_with(terms.len(), || None);
     // The rows of each function and application, in array order, which is rank
     // order: rows are stored in (`application`, `occurrence`, `term_ordinal`)
     // order. Ordinals themselves are shared across functions for each
     // (`application`, `occurrence`) key.
-    let mut slots: Vec<((usize, usize), usize)> = storage_vec(meter, 0, array_path(), 0)?;
+    let mut slots: ScratchVec<((usize, usize), usize)> = storage_vec(cx, 0, array_path(), 0)?;
     for (row_index, row) in rows.iter().enumerate() {
         let here = array_path().index(row_index);
         let origin = here.key("location").key("origin");
@@ -401,7 +402,7 @@ pub(super) fn validate<Body>(
             name,
             index: function_index,
         } = &row.location.origin;
-        charge(meter, row_index, here)?;
+        charge(cx, row_index, here)?;
         let function_position = position_of(&index, function).filter(|position| {
             matches!(kinds.get(*position), Some(CheckedNodeKind::Function(_)))
                 && terms.get(*position).and_then(body_binding).is_some()
@@ -409,42 +410,42 @@ pub(super) fn validate<Body>(
                     || selected.get(*position).is_some_and(Option::is_some))
         });
         let Some(function_position) = function_position else {
-            return Err(invalid(meter, row_index, origin.key("function")));
+            return Err(invalid(cx, row_index, origin.key("function")));
         };
         if selected
             .get(function_position)
             .and_then(Option::as_ref)
             .is_some_and(|held| *held != name.as_ref())
         {
-            return Err(invalid(meter, row_index, origin.key("name")));
+            return Err(invalid(cx, row_index, origin.key("name")));
         }
         storage_push(
-            meter,
+            cx,
             row_index,
             array_path(),
             &mut names,
             (function_position, name.as_ref(), *function_index, row_index),
         )?;
         storage_push(
-            meter,
+            cx,
             row_index,
             array_path(),
             &mut owners,
             (*function_index, function_position, row_index),
         )?;
         let application = position_of(&index, &row.application)
-            .ok_or_else(|| invalid(meter, row_index, here.key("application")))?;
+            .ok_or_else(|| invalid(cx, row_index, here.key("application")))?;
         let key = (function_position, application);
-        storage_push(meter, row_index, array_path(), &mut count_keys, key)?;
-        storage_push(meter, row_index, array_path(), &mut slots, (key, row_index))?;
+        storage_push(cx, row_index, array_path(), &mut count_keys, key)?;
+        storage_push(cx, row_index, array_path(), &mut slots, (key, row_index))?;
     }
-    refuse_missing_predecessor(ARRAY, gap, meter)?;
+    refuse_missing_predecessor(ARRAY, gap, cx)?;
     names.sort_unstable_by_key(|(position, _, _, _)| *position);
     for group in names.chunk_by(|left, right| left.0 == right.0) {
         let (position, name, function_index, _) = group[0];
         for (_, held_name, held_index, row_index) in &group[1..] {
             stage_storage::work(
-                meter,
+                cx,
                 &data_site(
                     *row_index,
                     array_path()
@@ -453,11 +454,11 @@ pub(super) fn validate<Body>(
                         .key("origin")
                         .key("name"),
                 ),
-                u64::try_from(held_name.len()).unwrap_or(u64::MAX),
+                1,
             )?;
             if *held_name != name {
                 return Err(invalid(
-                    meter,
+                    cx,
                     *row_index,
                     array_path()
                         .index(*row_index)
@@ -468,7 +469,7 @@ pub(super) fn validate<Body>(
             }
             if *held_index != function_index {
                 return Err(invalid(
-                    meter,
+                    cx,
                     *row_index,
                     array_path()
                         .index(*row_index)
@@ -488,7 +489,7 @@ pub(super) fn validate<Body>(
         {
             let _ = other;
             return Err(invalid(
-                meter,
+                cx,
                 *row_index,
                 array_path()
                     .index(*row_index)
@@ -500,18 +501,18 @@ pub(super) fn validate<Body>(
     }
     slots.sort_unstable_by_key(|(key, row_index)| (*key, *row_index));
     count_keys.sort_unstable();
-    let mut counts = storage_vec(meter, 0, array_path(), 0)?;
+    let mut counts = storage_vec(cx, 0, array_path(), 0)?;
     for group in count_keys.chunk_by(|left, right| left == right) {
         let key = group[0];
         let held = u64::try_from(group.len()).unwrap_or(u64::MAX);
-        storage_push(meter, 0, array_path(), &mut counts, (key, held))?;
+        storage_push(cx, 0, array_path(), &mut counts, (key, held))?;
         let row_index = slots
             .get(slots.partition_point(|(slot, _)| *slot < key))
             .filter(|(slot, _)| *slot == key)
             .map(|(_, row)| *row)
             .unwrap_or(0);
         if walks[key.0].is_none() {
-            walks[key.0] = Some(graph.walk(key.0, row_index, meter)?);
+            walks[key.0] = Some(graph.walk(key.0, row_index, cx)?);
         }
         let terms_at = walks[key.0]
             .as_ref()
@@ -524,13 +525,13 @@ pub(super) fn validate<Body>(
             .unwrap_or(0);
         if held > terms_at {
             return Err(invalid(
-                meter,
+                cx,
                 row_index,
                 array_path().index(row_index).key("application"),
             ));
         }
     }
-    let mut functions = storage_vec(meter, 0, array_path(), 0)?;
+    let mut functions = storage_vec(cx, 0, array_path(), 0)?;
     for (position, term) in terms.iter().enumerate() {
         let is_function = matches!(kinds.get(position), Some(CheckedNodeKind::Function(_)))
             && (selected.get(position).is_some_and(Option::is_some)
@@ -543,7 +544,7 @@ pub(super) fn validate<Body>(
             continue;
         }
         if walks[position].is_none() {
-            walks[position] = Some(graph.walk(position, 0, meter)?);
+            walks[position] = Some(graph.walk(position, 0, cx)?);
         }
         let Some(walk) = walks.get(position).and_then(Option::as_ref) else {
             continue;
@@ -558,7 +559,7 @@ pub(super) fn validate<Body>(
                 if let Some(name) = selected.get(position).and_then(Option::as_ref) {
                     let site = data_site(0, array_path());
                     let mut failure = stage_storage::refuse(
-                        meter,
+                        cx,
                         &site,
                         stage_storage::Refusal::new(
                             CheckedPackageRefusalCode::InvalidPackage,
@@ -569,14 +570,14 @@ pub(super) fn validate<Body>(
                         .with_extra(name.len()),
                     );
                     if let ValidationFailure::Refused(ref mut refusal) = failure {
-                        refusal.selected_function_name = Some((*name).into());
+                        refusal.building_mut().selected_function_name = Some((*name).into());
                     }
                     return Err(failure);
                 }
-                return Err(invalid(meter, 0, array_path()));
+                return Err(invalid(cx, 0, array_path()));
             }
         }
-        storage_push(meter, 0, array_path(), &mut functions, position)?;
+        storage_push(cx, 0, array_path(), &mut functions, position)?;
     }
     // Every row-level and missing-row check has passed: rebuild the paths in
     // walk order. Each row pairs with exactly one visit, so the work is linear
@@ -585,19 +586,13 @@ pub(super) fn validate<Body>(
         let Some(walk) = walks.get(position).and_then(Option::as_ref) else {
             continue;
         };
-        let mut previous: Vec<CheckedKeyOrdinal> = storage_vec(meter, 0, array_path(), 0)?;
-        let mut ranked = storage_vec(meter, 0, array_path(), walk.order.len())?;
+        let mut previous: ScratchVec<CheckedKeyOrdinal> = storage_vec(cx, 0, array_path(), 0)?;
+        let mut ranked = storage_vec(cx, 0, array_path(), walk.order.len())?;
         for (walk_index, application) in walk.order.iter().enumerate() {
-            storage_push(
-                meter,
-                0,
-                array_path(),
-                &mut ranked,
-                (*application, walk_index),
-            )?;
+            storage_push(cx, 0, array_path(), &mut ranked, (*application, walk_index))?;
         }
         ranked.sort_unstable();
-        let mut ranks = storage_vec(meter, 0, array_path(), walk.order.len())?;
+        let mut ranks = storage_vec(cx, 0, array_path(), walk.order.len())?;
         ranks.resize(walk.order.len(), 0);
         let mut previous_application = None;
         let mut rank = 0;
@@ -617,28 +612,28 @@ pub(super) fn validate<Body>(
                 .filter(|(key, _)| *key == (position, *application))
                 .map(|(_, row)| row)
                 .copied()
-                .ok_or_else(|| invalid(meter, 0, array_path()))?;
+                .ok_or_else(|| invalid(cx, 0, array_path()))?;
             let location = &rows[row_index].location;
             let up_at = array_path().index(row_index).key("location").key("up");
-            charge(meter, row_index, up_at)?;
+            charge(cx, row_index, up_at)?;
             if !step(
                 &mut previous,
                 location.up,
                 &location.down,
                 |charge| match charge {
                     PathCharge::Work(amount) => {
-                        stage_storage::work(meter, &data_site(row_index, up_at), amount)
+                        stage_storage::work(cx, &data_site(row_index, up_at), amount)
                     }
                     PathCharge::Reserve(count) => {
                         stage_storage::reserve_items::<CheckedKeyOrdinal>(
-                            meter,
+                            cx,
                             &data_site(row_index, array_path()),
                             count,
                         )
                     }
                 },
             )? {
-                return Err(invalid(meter, row_index, up_at));
+                return Err(invalid(cx, row_index, up_at));
             }
         }
     }
@@ -787,7 +782,7 @@ mod tests {
             &terms,
             &wire.source_map,
             &rows,
-            &mut WorkMeter::new(u64::MAX),
+            &mut ReadContext::new(u64::MAX),
         )
         .unwrap();
         assert!(
@@ -805,7 +800,7 @@ mod tests {
                 &terms,
                 &wire.source_map,
                 &duplicate,
-                &mut WorkMeter::new(u64::MAX),
+                &mut ReadContext::new(u64::MAX),
             )
         else {
             panic!("duplicate ordinals across functions must refuse");
@@ -824,7 +819,7 @@ mod tests {
             &terms,
             &wire.source_map,
             &gap_rows,
-            &mut WorkMeter::new(u64::MAX),
+            &mut ReadContext::new(u64::MAX),
         )
         .unwrap();
         assert!(gap, "ordinal 2 witnesses a missing ordinal 1");
@@ -876,7 +871,7 @@ mod tests {
             &terms,
             &wire.source_map,
             &rows,
-            &mut WorkMeter::new(u64::MAX),
+            &mut ReadContext::new(u64::MAX),
         )
         .unwrap();
         assert!(!gap, "assigned ordinals are consecutive from zero");
@@ -950,7 +945,7 @@ mod tests {
             terms: &terms,
             index: &index,
         }
-        .walk(function, 0, &mut WorkMeter::new(u64::MAX))
+        .walk(function, 0, &mut ReadContext::new(u64::MAX))
         .unwrap()
         .counts
         .into_iter()
@@ -1084,13 +1079,13 @@ mod tests {
         );
         let app_value = serde_json::to_value(&app).unwrap();
         let rows = [body_row(&app_value, "caller", 0)];
-        let mut meter = WorkMeter::new(u64::MAX);
-        validate(&wire, &kinds, &terms, &rows, &mut meter)
+        let mut cx = ReadContext::new(u64::MAX);
+        validate(&wire, &kinds, &terms, &rows, &mut cx)
             .expect("the option payload application has its captured row");
 
-        let mut meter = WorkMeter::new(u64::MAX);
+        let mut cx = ReadContext::new(u64::MAX);
         let Err(ValidationFailure::Refused(refusal)) =
-            validate(&wire, &kinds, &terms, &[], &mut meter)
+            validate(&wire, &kinds, &terms, &[], &mut cx)
         else {
             panic!("a missing option payload row must refuse");
         };
@@ -1106,7 +1101,7 @@ mod tests {
 
     fn apply(previous: &mut Vec<CheckedKeyOrdinal>, up: u64, down: &[u64]) -> bool {
         let down: Vec<_> = down.iter().copied().map(key).collect();
-        step(previous, up, &down, |_| Ok(())).expect("no meter")
+        step(previous, up, &down, |_| Ok(())).expect("no cx")
     }
 
     /// FR-322-AC-510: the path is the previous path less its last `up`
@@ -1151,7 +1146,7 @@ mod tests {
     }
 
     /// BL-D1 and BL-D2: a left-nested 100,000-term sum and 100,000 nested
-    /// `let`s rebuild the paths the vector names, and the metered `up` work
+    /// `let`s rebuild the paths the vector names, and the bounded `up` work
     /// stays linear (at most the entries the rows hold).
     #[test]
     #[trace("TC-491", "FR-038-AC-597", "FR-322-AC-510")]
@@ -1170,7 +1165,7 @@ mod tests {
                 }
                 Ok(())
             },)
-            .expect("no meter"));
+            .expect("no cx"));
             assert_eq!(path.len(), k);
         }
         assert_eq!(charged, 0);
@@ -1187,7 +1182,7 @@ mod tests {
                 }
                 Ok(())
             },)
-            .expect("no meter"));
+            .expect("no cx"));
             // `k` ones then a zero.
             assert_eq!(path.len(), k + 1);
             assert_eq!(path.last(), Some(&key(0)));

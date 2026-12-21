@@ -48,12 +48,11 @@ The member is an optional top-level array, never `null`. Each row is closed:
 
 ### Row pass
 
-The reader SHALL take each row, in array order, through its charge, its joins,
+The reader SHALL take each row, in array order, through its visit, its joins,
 its key and its ordinal, in that order, and SHALL refuse at the first defect:
 
-- the charge is `1 + B + L + Bp` work, made on the one shared native join
-  budget before the row is inspected, where `B` is the row's control bytes,
-  `L` the row's alias bytes and `Bp` the previous row's control bytes;
+- the visit is one visit against the strict read's visit limit, counted
+  before the row is inspected;
 - the joins are, in order: the control exists, the control's kind and operator
   are eligible (`send`, `receive`, `attempt`, `effect`, `event`, `recommend`),
   the `occurrence` names a declaration occurrence with a `source_map` entry,
@@ -67,16 +66,15 @@ its key and its ordinal, in that order, and SHALL refuse at the first defect:
 
 ### View and coverage pass
 
-After the last row passes, the reader SHALL charge `read_storage` for one
-block of `G` bytes (the number of distinct `(control, occurrence)` groups times
+After the last row passes, the reader SHALL reserve one lease for
+the block of `G` bytes (the number of distinct `(control, occurrence)` groups times
 the native group record, which holds the row span and the position of the
-whole `source_map` entry) before requesting it; a member with no row requests
-none. It SHALL then walk every `protocol`/`control` node in ascending node-id
-order over the node index the strict read already retains, charging `work`
-before each node: `1 + 2·Bn` for a node that is not eligible and
-`1 + 2·Bn + O + m` for an eligible one, and for an eligible node with `m >= 1`
-charging `m` bytes of `read_storage` for its coverage flags before requesting
-them. The reader builds no scan, index or table of its own outside these passes.
+whole `source_map` entry) before allocating it; a member with no row reserves
+none. The retained block keeps that lease until the admitted package drops. It SHALL then walk every `protocol`/`control` node in ascending node-id
+order over the node index the strict read already retains, counting one
+visit before each node, and for an eligible node with `m >= 1`
+reserving `m` bytes for its coverage flags before allocating them and
+releasing that lease when the node's coverage check ends. The reader builds no scan, index or table of its own outside these passes.
 
 The reader SHALL refuse, at `/protocol_correlation_occurrences` and retaining
 the control, occurrence and first uncovered `canonical_index`, every eligible
@@ -84,17 +82,16 @@ control occurrence with `m >= 1` whose canonical positions `0..m` are not all
 named by the rows of its group, a group with no row included. A present `[]` is
 therefore valid exactly when every eligible control occurrence has `m = 0`.
 
-### Budget order
+### Visit and storage order
 
 A package that carries the member reserves the strict read's result box
-before the member's step, so that the step's storage limits, stated over a
-baseline that already holds it, admit on the public strict read with no growth
-of the limit. A package without the member keeps the result box as the read's
-last storage request. A denied charge returns the reader's `incomplete`
-result naming the counter and the full amount attempted, at
-`/protocol_correlation_occurrences/{i}` for a row charge and at
-`/protocol_correlation_occurrences` for the view, node and flag charges; an
-absent member charges nothing.
+before the member's step. A denied visit returns the reader's `incomplete`
+result with limit kind `Work`, at
+`/protocol_correlation_occurrences/{i}` for a row visit and at
+`/protocol_correlation_occurrences` for the node visits; a denied storage
+reservation returns `Stop::Physical(WorkspaceLimit)` with no pointer and no partial
+package, and every lease the step held is released. An
+absent member counts no visit and reserves nothing.
 
 ### Absent member and dependencies
 
@@ -152,16 +149,16 @@ top-level member.
 | FR-378-AC-1 | The reader admits FSpec TC-2113's twelve positive packages and the typed read returns each case's published table or `unavailable_correlation_provenance`: an absent member over empty and nonempty `related`, a present `[]`, every one of the six related-bearing forms, identical clauses three times, two aliases of one record, a repeated alias over two records, reversed source order, an omitted trailing duplicate (admitted, since the reader cannot detect it), a dependency answering from its own member, a root without a member over a dependency with a member (the dependency reads its own table and the root is unavailable), and a root with a member over a dependency without. A group's `source_map` entry carries every region of the entry. | Test (TC-493) |
 | FR-378-AC-2 | Each of FSpec TC-2113's twenty-one reader refusals refuses with its exact code, cause and pointer, in the joins' order, with the coverage refusal at `/protocol_correlation_occurrences` retaining the control, occurrence and first uncovered index, for an eligible occurrence with `m >= 1` whether its group has no row or too few; each schema decision (`null`, non-array, unknown row member, non-integer or oversized integer, non-identifier alias) refuses `malformed_wire` at the first error; no refusal admits a partial package. | Test (TC-493) |
 | FR-378-AC-3 | A control with a nonempty `related` argument and no member yields `unavailable_correlation_provenance` from the clause read; a control with empty `related` and no member yields the empty clause list. `protocol_correlation_clauses` returns `NotAnEligibleControl` for an absent node, a foreign-package node and each ineligible operator, `group` returns `None` for them and for an unnamed occurrence ordinal, and an eligible control returns its clauses in source order. | Test (TC-493) |
-| FR-378-AC-4 | The sixteen published budget vectors run on the public strict read with their limits stated as the baseline plus the published offset, `G` being the published group count times the native group record, with no growth of any limit: each admits at the stated limit, including CO-B11 at `B_storage + G + 7`, and each denial names the published first unpaid charge, amount and locus. A package without the member keeps the result box as the read's last storage request. | Test (TC-493) |
+| FR-378-AC-4 | On the public strict read, a package with the member admits when its storage owner holds exactly the bytes the step reserves, including the group block `G` (the published group count times the native group record); one byte fewer returns `Stop::Physical(WorkspaceLimit)` before that allocation and leaves no live lease; a visit limit one below the step's visits returns `incomplete` with limit kind `Work` at the row or member pointer FR-378's "Visit and storage order" names. The coverage flag lease releases when its node's check ends, and the admitted package's drop releases the group block. | Test (TC-493) |
 | FR-378-AC-5 | The writer writes `None` as no member, `Some(&[])` as `[]` and `Some(rows)` as exactly those rows in exactly that order, with no sort, deduplication or derivation, and the rows read back equal. For each of FSpec TC-2113's invariance pairs, the packages differ in the member alone: every other member is equal, the package bytes differ, and only the provenance read differs. | Test (TC-493) |
 
 ## Dependencies
 
 - [FR-038](./FR-038-consume-checked-package-v2.md) owns the V2 reader, writer,
   identity and shared refusal machinery.
-- [FR-358](./FR-358-compose-native-identity-join-budget.md) owns the native join budget the charges are made on.
+- [FR-358](./FR-358-compose-native-identity-join-budget.md) owns the native join context whose visit limit and storage owner the step uses.
 - `ix://agent-ix/filament-specification/FR-831` owns the row form, the joins,
-  the coverage rule and the budget charges.
+  the coverage rule and the visit counts.
 
 ## Status
 

@@ -7,15 +7,16 @@
 //! walk its body again. Two distinct node identities per key suffice to find a
 //! read different from any linked binder. Function references are boundaries;
 //! expression and value-container references propagate their term summaries.
-//! All arenas and worklists are prepaid. Paths are parent edges, materialized
+//! All arenas and worklists are reserved. Paths are parent edges, materialized
 //! only for a refused read, after the diagnostic reservation.
 
 use super::super::stage_storage::{self, Path, Refusal, Site};
 use super::{
     parameter_name_level, work_at_path, Application, CheckedNodeKind, CheckedPackageRefusalCause,
-    CheckedPackageRefusalCode, CheckedTerm, Graph, ValidationFailure, ValueForm, WorkMeter,
+    CheckedPackageRefusalCode, CheckedTerm, Graph, ReadContext, ValidationFailure, ValueForm,
 };
 use crate::checked_package::common::{Step, Trail};
+use crate::checked_package::v2::stage_storage::ScratchVec;
 use std::ops::Range;
 
 #[derive(Clone, Copy)]
@@ -51,24 +52,24 @@ struct Summary {
 }
 
 pub(super) struct BinderReads<'g> {
-    terms: Vec<Term<'g>>,
-    roots: Vec<Option<usize>>,
-    keys: Vec<Option<usize>>,
+    terms: ScratchVec<Term<'g>>,
+    roots: ScratchVec<Option<usize>>,
+    keys: ScratchVec<Option<usize>>,
     key_count: usize,
-    summaries: Vec<Summary>,
-    stray: Vec<Option<usize>>,
+    summaries: ScratchVec<Summary>,
+    stray: ScratchVec<Option<usize>>,
 }
 
 impl<'g> BinderReads<'g> {
-    pub(super) fn new(graph: &Graph<'g>, meter: &mut WorkMeter) -> Result<Self, ValidationFailure> {
-        let mut parameters = meter.vec(graph.nodes.len())?;
+    pub(super) fn new(graph: &Graph<'g>, cx: &mut ReadContext) -> Result<Self, ValidationFailure> {
+        let mut parameters = cx.vec(graph.nodes.len())?;
         for position in 0..graph.nodes.len() {
-            meter.at_node(
+            cx.at_node(
                 position,
                 super::super::graph_storage::node_form(&graph.nodes[position].node_tag),
             );
             work_at_path(
-                meter,
+                cx,
                 &Application {
                     node: &graph.nodes[position],
                     position,
@@ -83,7 +84,7 @@ impl<'g> BinderReads<'g> {
             }
         }
         parameters.sort_unstable();
-        let mut keys = meter.vec(graph.nodes.len())?;
+        let mut keys = cx.vec(graph.nodes.len())?;
         keys.resize(graph.nodes.len(), None);
         let mut key_count = 0;
         let mut previous = None;
@@ -95,22 +96,22 @@ impl<'g> BinderReads<'g> {
             keys[position] = Some(key_count - 1);
         }
         let mut index = Self {
-            terms: Vec::new(),
-            roots: meter.vec(graph.nodes.len())?,
+            terms: ScratchVec::default(),
+            roots: cx.vec(graph.nodes.len())?,
             keys,
             key_count,
-            summaries: meter.vec(1)?,
-            stray: meter.vec(graph.nodes.len())?,
+            summaries: cx.vec(1)?,
+            stray: cx.vec(graph.nodes.len())?,
         };
         index.summaries.push(Summary::default()); // zero denotes an empty subtree
         index.stray.resize(graph.nodes.len(), None);
         for (position, term) in graph.terms.iter().enumerate() {
-            meter.at_node(
+            cx.at_node(
                 position,
                 super::super::graph_storage::node_form(&graph.nodes[position].node_tag),
             );
             let root = if let Some(term) = term {
-                Some(index.push_term(term, position, None, Edge::Body, meter)?)
+                Some(index.push_term(term, position, None, Edge::Body, cx)?)
             } else {
                 None
             };
@@ -121,7 +122,7 @@ impl<'g> BinderReads<'g> {
             let entry = &index.terms[at];
             let owner = entry.owner;
             let term = entry.value;
-            meter.at_node(
+            cx.at_node(
                 owner,
                 super::super::graph_storage::node_form(&graph.nodes[owner].node_tag),
             );
@@ -129,12 +130,12 @@ impl<'g> BinderReads<'g> {
             match term {
                 CheckedTerm::Application { arguments, .. } => {
                     for (i, child) in arguments.iter().enumerate() {
-                        index.push_term(child, owner, Some(at), Edge::Argument(i), meter)?;
+                        index.push_term(child, owner, Some(at), Edge::Argument(i), cx)?;
                     }
                 }
                 CheckedTerm::Aggregate { members, .. } => {
                     for (i, child) in members.iter().enumerate() {
-                        index.push_term(child, owner, Some(at), Edge::Member(i), meter)?;
+                        index.push_term(child, owner, Some(at), Edge::Member(i), cx)?;
                     }
                 }
                 CheckedTerm::Binding { binder, value, .. } => {
@@ -147,32 +148,32 @@ impl<'g> BinderReads<'g> {
                     if binder.is_some() && !is_let && index.stray[owner].is_none() {
                         index.stray[owner] = Some(at);
                     }
-                    index.push_term(value, owner, Some(at), Edge::Value, meter)?;
+                    index.push_term(value, owner, Some(at), Edge::Value, cx)?;
                 }
                 _ => {}
             }
             index.terms[at].children = begin..index.terms.len();
             at += 1;
         }
-        let mut pending = Vec::new();
+        let mut pending = ScratchVec::default();
         // Memoize every term, including shared DAG targets, once. The graph
         // stage already refused cycles before the operation stage.
         for root in 0..index.terms.len() {
             if index.terms[root].state == 2 {
                 continue;
             }
-            meter.push(&mut pending, (root, false))?;
+            cx.push(&mut pending, (root, false))?;
             while let Some((at, finish)) = pending.pop() {
                 let owner = index.terms[at].owner;
                 let application = Application {
                     node: &graph.nodes[owner],
                     position: owner,
                 };
-                meter.at_node(
+                cx.at_node(
                     owner,
                     super::super::graph_storage::node_form(&application.node.node_tag),
                 );
-                work_at_path(meter, &application.read_node(), 1)?;
+                work_at_path(cx, &application.read_node(), 1)?;
                 if finish {
                     let mut summary = 0;
                     let mut body = 0;
@@ -186,7 +187,7 @@ impl<'g> BinderReads<'g> {
                                         term: at,
                                     },
                                     0..key_count,
-                                    meter,
+                                    cx,
                                 )?;
                             } else if follows(graph.kinds[position]) {
                                 summary = index.roots[position]
@@ -196,9 +197,9 @@ impl<'g> BinderReads<'g> {
                     }
                     for child in index.terms[at].children.clone() {
                         let child_summary = index.terms[child].summary;
-                        summary = index.union(summary, child_summary, 0..key_count, meter)?;
+                        summary = index.union(summary, child_summary, 0..key_count, cx)?;
                         if matches!(index.terms[child].edge, Edge::Argument(i) if i > 0) {
-                            body = index.union(body, child_summary, 0..key_count, meter)?;
+                            body = index.union(body, child_summary, 0..key_count, cx)?;
                         }
                     }
                     index.terms[at].summary = summary;
@@ -206,13 +207,13 @@ impl<'g> BinderReads<'g> {
                     index.terms[at].state = 2;
                 } else if index.terms[at].state == 0 {
                     index.terms[at].state = 1;
-                    meter.push(&mut pending, (at, true))?;
+                    cx.push(&mut pending, (at, true))?;
                     if let CheckedTerm::Reference { target } = index.terms[at].value {
                         if let Some(&position) = graph.index.get(target) {
                             if follows(graph.kinds[position]) {
                                 if let Some(root) = index.roots[position] {
                                     if index.terms[root].state == 0 {
-                                        meter.push(&mut pending, (root, false))?;
+                                        cx.push(&mut pending, (root, false))?;
                                     }
                                 }
                             }
@@ -220,7 +221,7 @@ impl<'g> BinderReads<'g> {
                     }
                     for child in index.terms[at].children.clone().rev() {
                         if index.terms[child].state == 0 {
-                            meter.push(&mut pending, (child, false))?;
+                            cx.push(&mut pending, (child, false))?;
                         }
                     }
                 }
@@ -235,10 +236,10 @@ impl<'g> BinderReads<'g> {
         owner: usize,
         parent: Option<usize>,
         edge: Edge,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<usize, ValidationFailure> {
         let at = self.terms.len();
-        meter.push(
+        cx.push(
             &mut self.terms,
             Term {
                 value,
@@ -257,10 +258,10 @@ impl<'g> BinderReads<'g> {
     fn store(
         &mut self,
         summary: Summary,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<usize, ValidationFailure> {
         let at = self.summaries.len();
-        meter.push(&mut self.summaries, summary)?;
+        cx.push(&mut self.summaries, summary)?;
         Ok(at)
     }
 
@@ -271,21 +272,21 @@ impl<'g> BinderReads<'g> {
         key: usize,
         read: Read,
         range: Range<usize>,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<usize, ValidationFailure> {
-        work_at_path(meter, &Path::root(), 1)?;
+        work_at_path(cx, &Path::root(), 1)?;
         let mut summary = Summary::default();
         if range.len() == 1 {
             summary.reads[0] = Some(read);
         } else {
             let middle = range.start + range.len() / 2;
             if key < middle {
-                summary.left = self.singleton(key, read, range.start..middle, meter)?;
+                summary.left = self.singleton(key, read, range.start..middle, cx)?;
             } else {
-                summary.right = self.singleton(key, read, middle..range.end, meter)?;
+                summary.right = self.singleton(key, read, middle..range.end, cx)?;
             }
         }
-        self.store(summary, meter)
+        self.store(summary, cx)
     }
 
     fn union(
@@ -293,7 +294,7 @@ impl<'g> BinderReads<'g> {
         left: usize,
         right: usize,
         range: Range<usize>,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<usize, ValidationFailure> {
         if left == right || right == 0 {
             return Ok(left);
@@ -301,7 +302,7 @@ impl<'g> BinderReads<'g> {
         if left == 0 {
             return Ok(right);
         }
-        work_at_path(meter, &Path::root(), 1)?;
+        work_at_path(cx, &Path::root(), 1)?;
         let a = self.summaries[left];
         let b = self.summaries[right];
         let mut result = a;
@@ -328,8 +329,8 @@ impl<'g> BinderReads<'g> {
             }
         } else {
             let middle = range.start + range.len() / 2;
-            result.left = self.union(a.left, b.left, range.start..middle, meter)?;
-            result.right = self.union(a.right, b.right, middle..range.end, meter)?;
+            result.left = self.union(a.left, b.left, range.start..middle, cx)?;
+            result.right = self.union(a.right, b.right, middle..range.end, cx)?;
             if result.left == a.left && result.right == a.right {
                 return Ok(left);
             }
@@ -337,7 +338,7 @@ impl<'g> BinderReads<'g> {
                 return Ok(right);
             }
         }
-        self.store(result, meter)
+        self.store(result, cx)
     }
 
     pub(super) fn wrong_read(
@@ -345,7 +346,7 @@ impl<'g> BinderReads<'g> {
         owner: usize,
         binder: usize,
         graph: &Graph<'_>,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Option<ValidationFailure>, ValidationFailure> {
         let (Some(root), Some(key)) = (self.roots[owner], self.keys[binder]) else {
             return Ok(None);
@@ -354,7 +355,7 @@ impl<'g> BinderReads<'g> {
         let mut range = 0..self.key_count;
         while summary != 0 && range.len() > 1 {
             work_at_path(
-                meter,
+                cx,
                 &Application {
                     node: &graph.nodes[owner],
                     position: owner,
@@ -377,7 +378,7 @@ impl<'g> BinderReads<'g> {
             .flatten()
             .find(|read| read.target != binder)
         {
-            return Ok(Some(self.refuse(read.term, None, graph, meter)?));
+            return Ok(Some(self.refuse(read.term, None, graph, cx)?));
         }
         Ok(None)
     }
@@ -386,10 +387,10 @@ impl<'g> BinderReads<'g> {
         &self,
         owner: usize,
         graph: &Graph<'_>,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<Option<ValidationFailure>, ValidationFailure> {
         self.stray[owner]
-            .map(|at| self.refuse(at, Some("binder"), graph, meter))
+            .map(|at| self.refuse(at, Some("binder"), graph, cx))
             .transpose()
     }
 
@@ -398,7 +399,7 @@ impl<'g> BinderReads<'g> {
         at: usize,
         member: Option<&str>,
         graph: &Graph<'_>,
-        meter: &mut WorkMeter,
+        cx: &mut ReadContext,
     ) -> Result<ValidationFailure, ValidationFailure> {
         let owner = self.terms[at].owner;
         let node = &graph.nodes[owner];
@@ -422,7 +423,7 @@ impl<'g> BinderReads<'g> {
             };
             cursor = self.terms[at].parent;
         }
-        let mut steps = stage_storage::vec(meter, &site, count)?;
+        let mut steps = stage_storage::vec(cx, &site, count)?;
         let mut cursor = Some(at);
         while let Some(at) = cursor {
             match self.terms[at].edge {
@@ -449,7 +450,7 @@ impl<'g> BinderReads<'g> {
             steps.push(Step::Key(member));
         }
         Ok(stage_storage::refuse(
-            meter,
+            cx,
             &site,
             Refusal::new(
                 CheckedPackageRefusalCode::InvalidPackage,

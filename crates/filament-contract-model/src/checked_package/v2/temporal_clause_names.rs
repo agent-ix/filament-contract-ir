@@ -5,10 +5,11 @@
 
 use super::declaration_region::SourceEntries;
 use super::graph_storage::GraphIndex;
+use super::stage_storage::ScratchVec;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
-    CheckedNodeId, CheckedNodeKind, CheckedOccurrenceRole, RawSemanticNodeV2, TemporalForm,
-    WorkMeter, identity::is_identifier,
+    identity::is_identifier, CheckedNodeId, CheckedNodeKind, CheckedOccurrenceRole,
+    RawSemanticNodeV2, ReadContext, TemporalForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -59,10 +60,10 @@ fn invalid(
     cause: Cause,
     declaration: &CheckedNodeId,
     index: usize,
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> ValidationFailure {
     stage_storage::refuse(
-        meter,
+        cx,
         &site(index, at),
         Refusal::new(Code::InvalidPackage, at)
             .because(cause)
@@ -78,16 +79,16 @@ pub(super) fn validate(
     sources: &SourceEntries<'_>,
     index: &GraphIndex<'_>,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
-    meter: &mut WorkMeter,
+    cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    let mut seen = Vec::new();
+    let mut seen = ScratchVec::default();
     let mut previous: Option<(super::graph_storage::ResolvedKey<'_>, u64)> = None;
     for (row_index, row) in rows.unwrap_or_default().iter().enumerate() {
         let at = root().index(row_index);
-        stage_storage::work(meter, &site(row_index, at), 1)?;
+        stage_storage::work(cx, &site(row_index, at), 1)?;
         if !is_identifier(&row.name) {
             return Err(stage_storage::refuse(
-                meter,
+                cx,
                 &site(row_index, at),
                 Refusal::new(Code::MalformedWire, at.key("name")),
             ));
@@ -101,12 +102,12 @@ pub(super) fn validate(
                 Cause::InvalidValue,
                 &row.declaration,
                 row_index,
-                meter,
+                cx,
             ));
         };
         let mut owned = false;
         for occurrence in &nodes[position].occurrences {
-            stage_storage::work(meter, &site(row_index, at.key("occurrence")), 1)?;
+            stage_storage::work(cx, &site(row_index, at.key("occurrence")), 1)?;
             if occurrence.role == CheckedOccurrenceRole::Claim
                 && occurrence.ordinal == row.occurrence
             {
@@ -120,7 +121,7 @@ pub(super) fn validate(
                 Cause::InvalidValue,
                 &row.declaration,
                 row_index,
-                meter,
+                cx,
             ));
         }
         if !sources.covers(
@@ -129,14 +130,14 @@ pub(super) fn validate(
             &CheckedOccurrenceRole::Claim,
             row.occurrence,
             &site(row_index, at.key("declaration_region")),
-            meter,
+            cx,
         )? {
             return Err(invalid(
                 at.key("declaration_region"),
                 Cause::InvalidValue,
                 &row.declaration,
                 row_index,
-                meter,
+                cx,
             ));
         }
         let key = (&row.declaration, row.occurrence);
@@ -147,13 +148,13 @@ pub(super) fn validate(
                     Cause::ConflictingDefinition,
                     &row.declaration,
                     row_index,
-                    meter,
+                    cx,
                 ));
             }
             Err(position) => {
                 if seen.is_empty() {
                     seen = stage_storage::vec(
-                        meter,
+                        cx,
                         &site(row_index, at),
                         rows.map_or(0, <[TemporalClauseName]>::len),
                     )?;
@@ -168,7 +169,7 @@ pub(super) fn validate(
                 Cause::InvalidValue,
                 &row.declaration,
                 row_index,
-                meter,
+                cx,
             ));
         }
         previous = Some(key);
@@ -180,14 +181,14 @@ pub(super) fn validate(
             continue;
         }
         for occurrence in &node.occurrences {
-            stage_storage::work(meter, &site(position, root()), 1)?;
+            stage_storage::work(cx, &site(position, root()), 1)?;
             if occurrence.role == CheckedOccurrenceRole::Claim
                 && seen
                     .binary_search(&(&node.node_id, occurrence.ordinal))
                     .is_err()
             {
                 return Err(stage_storage::refuse(
-                    meter,
+                    cx,
                     &site(position, root()),
                     Refusal::new(Code::InvalidPackage, root()).because(Cause::InvalidValue),
                 ));

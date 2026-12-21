@@ -1244,7 +1244,7 @@ fn reader_refuses_wrong_string_version_before_shape_identity_and_nodes() {
 
 #[trace("TC-047", "FR-035-AC-11")]
 #[test]
-fn reader_incomplete_reports_each_exhausted_meter_and_pointer() {
+fn reader_incomplete_reports_each_exhausted_limit_and_pointer() {
     let output = lower(&mixed_fixture(), &request());
     let wire = bytes(&output);
     let size = wire.len() as u64;

@@ -112,8 +112,8 @@ effects remain native result outcomes, which the join compares.
 | `trigger`, `trigger_evidence`, `trigger_scope`, `anchor`, `deliveries`, `origins`, `ledger`, `evicted` | checked (step 5); `trigger`, `trigger_scope` and `anchor` recorded |
 | `positions` (each `observation` reference and `position` stamp) | checked (steps 6, 7) and recorded (`positions`) |
 | `positions` `order_key` | recorded (`positions[].orderKey`) |
-| `positions[].valuations`, `positions[].instance_valuations` | checked (step 9); selected Boolean cells recorded (`valuations`); all provided entries charged, including unselected instance maps |
-| `positions[].aggregate_samples`, `positions[].instance_aggregate_samples` | excluded from TL construction and the correspondence record: not Boolean valuation inputs, not read or charged as entries by projection; retained in the original request identity binding at join. This exclusion does not admit aggregate atoms: the existing non-`holds` formula refusal still applies. |
+| `positions[].valuations`, `positions[].instance_valuations` | checked (step 9); selected Boolean cells recorded (`valuations`); all provided entries counted, including unselected instance maps |
+| `positions[].aggregate_samples`, `positions[].instance_aggregate_samples` | excluded from TL construction and the correspondence record: not Boolean valuation inputs, not read or counted as entries by projection; retained in the original request identity binding at join. This exclusion does not admit aggregate atoms: the existing non-`holds` formula refusal still applies. |
 | `decision_progress`, `decision_closure`, `surrounding_progress`, `surrounding_closure`, `completeness` | checked (step 8) and recorded (`native`) |
 | `authoritative_origin` | checked (history premise) and recorded |
 | `execution` | recorded (`native.execution`) and compared by the join |
@@ -332,7 +332,7 @@ discharged by exactly one step below.
    `completeness`.
 9. **Valuations.** The bridge SHALL use `native_atom_operands(subject)` and
    the checked subject's instance-bound atom selection to map native atom
-   indices to checked predicate identities. It SHALL charge every supplied
+   indices to checked predicate identities. It SHALL count every supplied
    shared and instance-map entry at every request position, including foreign
    trigger maps not selected for evaluation. An unknown atom key in either
    map returns `tl-projection-valuation` with the original request position
@@ -587,8 +587,8 @@ results and previous join and require byte equality.
 
 `TlJoinError::code()` SHALL return exactly one of `tl-join-expected-mismatch`
 (supplied join bytes differ from the rebuilt join), `tl-join-limit-reached`
-(a bridge limit, or an exhausted native package projection budget
-retaining the native owner's resource and attempted charge),
+(a bridge limit, or a native package projection stopped by its caller's
+Bounds or live StorageBudget, retaining the native owner's typed Stop),
 `tl-join-encoding` (canonical writer refusal) and `tl-join-native-report`
 (another typed native package or evidence binding refusal). These are whole-operation refusals,
 not decision rows, and leave no join.
@@ -597,8 +597,8 @@ not decision rows, and leave no join.
 
 `TlLimits` SHALL hold seven caller settings, each defaulting to the value below
 and exposed by `TlLimits::default()`. Each operation starts fresh counters and
-exposes them as its usage. Each unit SHALL be charged before the work it pays
-for; a counter equal to its setting admits, and the charge that would make it
+exposes them as its usage. Each unit SHALL be counted before the work it covers;
+a counter equal to its setting admits, and the count that would make it
 `setting + 1` SHALL stop the operation with `limit-reached{limit, value:
 setting + 1, setting}` and no partial value, leaving the rejected unit
 unvisited. When one action would cross several limits, the first in table

@@ -103,7 +103,7 @@ reverse.
   TL/observation owner bytes in hexadecimal, native issued identity or typed
   original call failure, and every integer as a decimal string; strict readers rebuild the expected record from
   independent inputs and compare bytes.
-- Bridge limits are seven caller counters charged before work; owner work stays
+- Bridge limits are seven caller counters counted before work; owner work stays
   under the owners' limits, with byte ceilings lowered to `max_bytes`.
 
 ## Component Dependencies

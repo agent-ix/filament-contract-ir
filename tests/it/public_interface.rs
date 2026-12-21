@@ -1037,6 +1037,32 @@ fn exported_items() -> BTreeMap<String, BTreeSet<String>> {
     items
 }
 
+#[trace("TC-058", "FR-019-AC-5")]
+#[test]
+fn model_exports_the_exact_stop_types_carried_by_both_readers() {
+    use filament_contract_model::{
+        CheckedPackageV2ReadResult, ContractPackageReadResult, Needed, PhysicalStop, Stop,
+    };
+
+    let requested: filament_exact::Needed = Needed::AtLeast(256);
+    let capacity: filament_exact::PhysicalStop = PhysicalStop::Capacity { requested };
+    let stop: filament_exact::Stop = Stop::Physical(capacity);
+    let v1 = ContractPackageReadResult::Stopped(stop.clone());
+    let v2 = CheckedPackageV2ReadResult::Stopped(stop);
+    assert!(matches!(
+        v1,
+        ContractPackageReadResult::Stopped(Stop::Physical(PhysicalStop::Capacity {
+            requested: Needed::AtLeast(256)
+        }))
+    ));
+    assert!(matches!(
+        v2,
+        CheckedPackageV2ReadResult::Stopped(Stop::Physical(PhysicalStop::Capacity {
+            requested: Needed::AtLeast(256)
+        }))
+    ));
+}
+
 #[trace("TC-058", "FR-019-AC-5", "FR-052-AC-1")]
 #[test]
 fn tc_058_model_root_exports_exactly_the_documented_public_items() {
@@ -1644,12 +1670,10 @@ fn tc_058_fault_injection_adds_only_its_named_export() {
 fn tc_058_test_support_exports_are_independent_of_fault_injection() {
     let fixture_export = "#[cfg(feature = \"test-support\")]\npub use checked_package::{\n    CheckedApplicationOperationFixture, CheckedApplicationOperationFixtureError,\n};";
     assert!(MODEL_ROOT.contains(fixture_export));
-    // The budget observer exists only under `test-support`, at both the root
-    // re-export and the module that defines it.
-    let observer_root = "#[cfg(feature = \"test-support\")]\npub use checked_package::{\n    with_native_allocation_class, with_native_budget_observer, NativeBudgetEvent,\n    NativeBudgetResource,\n};";
-    assert!(MODEL_ROOT.contains(observer_root));
-    let observer_module = "#[cfg(feature = \"test-support\")]\nmod native_budget_observer;\n#[cfg(feature = \"test-support\")]\npub use native_budget_observer::{";
-    assert!(CHECKED_PACKAGE_V2.contains(observer_module));
+    // No budget observer is exported at the root or declared by the reader.
+    assert!(!MODEL_ROOT.contains("with_native_budget_observer"));
+    assert!(!MODEL_ROOT.contains("NativeBudgetEvent"));
+    assert!(!CHECKED_PACKAGE_V2.contains("native_budget_observer"));
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let parsed = parse_model_source(MODEL_ROOT, "feature module declaration");
     let fixture = parsed

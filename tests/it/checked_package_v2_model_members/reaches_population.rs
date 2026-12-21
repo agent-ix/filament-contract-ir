@@ -862,7 +862,7 @@ fn tc_048_the_dependency_join_lists_exactly_the_named_population() {
     ));
 }
 
-/// The least `work` limit that admits the package and its first unpaid site.
+/// The least `work` limit that admits the package and its first unreserved site.
 fn least_admitting_work(scenario: &Scenario) -> (u64, String) {
     let bytes = indexed_bytes(&scenario.package);
     let read_at = |work| {

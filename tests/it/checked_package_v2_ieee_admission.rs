@@ -108,7 +108,7 @@ fn tc_048_ieee_bits_literal_requires_its_own_declared_family() {
             )))
         );
         assert_eq!(
-            serde_json::to_value(refusal.locus).expect("locus"),
+            serde_json::to_value(refusal.locus()).expect("locus"),
             adverse["semantic_graph"]["nodes"][position]["node_id"]
         );
     }
@@ -194,7 +194,7 @@ fn assert_literal_type_refusal(package: &Value, position: usize, suffix: &str) {
         )))
     );
     assert_eq!(
-        serde_json::to_value(refusal.locus).expect("locus"),
+        serde_json::to_value(refusal.locus()).expect("locus"),
         package["semantic_graph"]["nodes"][position]["node_id"]
     );
 }
@@ -270,7 +270,7 @@ fn tc_048_ieee_literal_width_refuses_before_an_accepting_operand_family() {
             )))
         );
         assert_eq!(
-            serde_json::to_value(refusal.locus).expect("locus"),
+            serde_json::to_value(refusal.locus()).expect("locus"),
             adverse["semantic_graph"]["nodes"][position]["node_id"]
         );
     }
@@ -400,7 +400,7 @@ fn tc_048_cross_width_ieee_result_is_the_type_argument_of_the_catalogued_family(
                 )))
             );
             assert_eq!(
-                serde_json::to_value(refusal.locus).expect("locus"),
+                serde_json::to_value(refusal.locus()).expect("locus"),
                 adverse["semantic_graph"]["nodes"][position]["node_id"]
             );
         }
@@ -427,7 +427,7 @@ fn tc_048_cross_width_ieee_result_is_the_type_argument_of_the_catalogued_family(
             )))
         );
         assert_eq!(
-            serde_json::to_value(refusal.locus).expect("locus"),
+            serde_json::to_value(refusal.locus()).expect("locus"),
             same_width["semantic_graph"]["nodes"][position]["node_id"]
         );
     }
@@ -452,7 +452,7 @@ fn assert_member_result_refusal(
         )))
     );
     assert_eq!(
-        serde_json::to_value(refusal.locus).expect("locus"),
+        serde_json::to_value(refusal.locus()).expect("locus"),
         package["semantic_graph"]["nodes"][position]["node_id"]
     );
 }
