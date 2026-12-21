@@ -1710,7 +1710,19 @@ fn original_enclosing_allocator_observes_only_its_original_read() {
 fn an_abstraction_relation_read_holds_and_releases_its_lease() {
     use crate::checked_package_v2_abstraction_relation as relation;
     initialize_operation_catalog().expect("catalog gate");
-    let package = relation::relations(&[relation::rich()]);
+    let mut package = relation::relations(&[relation::rich()]);
+    let relation_node = package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("semantic graph nodes")
+        .iter_mut()
+        .find(|node| node["semantic_form"] == "abstraction_relation")
+        .expect("abstraction relation node");
+    let body = relation_node["body"]
+        .as_object_mut()
+        .expect("relation body");
+    if body.get("relationships").is_some_and(Value::is_null) {
+        body.remove("relationships");
+    }
     let evidence = crate::support::checked_package::evidence_with_document(
         &package,
         relation::IDENTITY,
