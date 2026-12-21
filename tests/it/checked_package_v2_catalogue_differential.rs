@@ -1664,6 +1664,10 @@ fn tc_048_every_catalogue_entry_retains_its_constructible_admission() {
                 crate::checked_package_v2_protocol_body::step_read::step_identity_equality_control(
                     identity,
                 );
+            let mut package = package;
+            crate::checked_package_v2_operand_families::author_state_clause_population_records(
+                &mut package,
+            );
             let result = read_with_clause_population_rows(&package);
             assert!(
                 matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
@@ -1673,6 +1677,10 @@ fn tc_048_every_catalogue_entry_retains_its_constructible_admission() {
         } else if identity == "filament.op.step_identity.project" {
             let package =
                 crate::checked_package_v2_protocol_body::step_read::step_identity_project_control();
+            let mut package = package;
+            crate::checked_package_v2_operand_families::author_state_clause_population_records(
+                &mut package,
+            );
             let result = read_with_clause_population_rows(&package);
             assert!(
                 matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
