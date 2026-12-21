@@ -469,7 +469,6 @@ pub(super) fn validate_owner_schema(
             budget,
         )?;
     }
-    read_charge::end_stage(budget);
     Ok(())
 }
 
