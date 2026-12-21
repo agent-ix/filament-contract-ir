@@ -99,12 +99,11 @@ pub(super) fn validate(
 
 #[cfg(test)]
 mod tests {
-    use super::super::native_join_budget::NativeJoinBudget;
     use super::super::test_support::id;
     use super::*;
     use crate::checked_package::shared::CheckedPackageRefusal;
     use ix_trace_rs::trace;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     use super::super::{
         ClaimForm, CompositeTypeForm, CorrespondenceForm, ExpressionForm, ExtensionForm,
@@ -131,10 +130,7 @@ mod tests {
         (raw, kind)
     }
 
-    fn run(
-        graph: &[(RawSemanticNodeV2, CheckedNodeKind)],
-        work: u64,
-    ) -> (Result<(), ValidationFailure>, NativeJoinBudget) {
+    fn run(graph: &[(RawSemanticNodeV2, CheckedNodeKind)]) -> Result<(), ValidationFailure> {
         let nodes: Vec<RawSemanticNodeV2> = graph.iter().map(|(node, _)| node.clone()).collect();
         let kinds: Vec<CheckedNodeKind> = graph.iter().map(|(_, kind)| *kind).collect();
         let index: GraphIndex<'_> = nodes
@@ -142,9 +138,15 @@ mod tests {
             .enumerate()
             .map(|(position, node)| (&node.node_id, position))
             .collect();
-        let mut budget = NativeJoinBudget::new(work, u64::MAX);
-        let result = validate(&nodes, &kinds, &index, &mut ReadContext::over(&mut budget));
-        (result, budget)
+        let bounds = crate::exact_fixture::bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        validate(
+            &nodes,
+            &kinds,
+            &index,
+            &mut ReadContext::bounded(&bounds, &storage),
+        )
     }
 
     fn refusal(result: Result<(), ValidationFailure>) -> CheckedPackageRefusal {
@@ -166,10 +168,10 @@ mod tests {
         CheckedNodeKind::ScalarType(ScalarTypeForm::ALL[0])
     }
 
-    /// The tags of the stage are charged one unit and one per dependency.
+    /// The stage accepts well formed semantic and dependency edges.
     #[trace("TC-048", "FR-038-AC-582")]
     #[test]
-    fn a_node_of_the_stage_is_charged_one_plus_its_dependencies() {
+    fn a_node_of_the_stage_with_dependencies_is_admitted() {
         let graph = [
             node('a', integer(), 'a', &[]),
             node(
@@ -191,19 +193,14 @@ mod tests {
                 &['a', 'b', 'c'],
             ),
         ];
-        let (result, budget) = run(&graph, u64::MAX);
+        let result = run(&graph);
         assert!(result.is_ok(), "{result:?}");
-        assert_eq!(budget.visits(), 1 + 2 + 3 + 4);
-        // Exactly that work is enough; one unit less is denied.
-        assert!(run(&graph, 10).0.is_ok());
-        assert!(run(&graph, 9).0.is_err());
     }
 
-    /// A node outside the stage is neither read nor charged, whatever its
-    /// edges name.
+    /// A node outside the stage is not refused by this edge join, whatever its edges name.
     #[trace("TC-048", "FR-038-AC-582")]
     #[test]
-    fn a_node_outside_the_stage_is_neither_read_nor_charged() {
+    fn a_node_outside_the_stage_is_not_refused_for_its_edges() {
         let kinds = [
             CheckedNodeKind::State(StateForm::ALL[0]),
             CheckedNodeKind::Temporal(TemporalForm::ALL[0]),
@@ -218,9 +215,8 @@ mod tests {
         for kind in kinds {
             // `z` names no node, in both edges.
             let graph = [node('a', kind, 'z', &['z'])];
-            let (result, budget) = run(&graph, u64::MAX);
+            let result = run(&graph);
             assert!(result.is_ok(), "{kind:?}: {result:?}");
-            assert_eq!(budget.visits(), 0, "{kind:?}");
         }
     }
 
@@ -239,7 +235,7 @@ mod tests {
             CheckedNodeKind::Model(ModelForm::ALL[0]),
         ];
         for kind in kinds {
-            let refused = refusal(run(&[node('a', kind, 'z', &[])], u64::MAX).0);
+            let refused = refusal(run(&[node('a', kind, 'z', &[])]));
             assert_eq!(
                 refused.code,
                 CheckedPackageRefusalCode::InvalidSemanticGraph,
@@ -247,7 +243,7 @@ mod tests {
             );
             assert_eq!(refused.cause, None, "{kind:?}");
             assert_eq!(at(&refused), "/semantic_graph/nodes/0/semantic_type");
-            let refused = refusal(run(&[node('a', kind, 'a', &['z'])], u64::MAX).0);
+            let refused = refusal(run(&[node('a', kind, 'a', &['z'])]));
             assert_eq!(
                 refused.code,
                 CheckedPackageRefusalCode::InvalidSemanticGraph,
@@ -265,13 +261,13 @@ mod tests {
         // Both of node 0's edges dangle: the semantic type is first.
         let both = [node('a', integer(), 'y', &['a', 'z'])];
         assert_eq!(
-            at(&refusal(run(&both, u64::MAX).0)),
+            at(&refusal(run(&both))),
             "/semantic_graph/nodes/0/semantic_type"
         );
         // A present first dependency is skipped, the second dangles.
         let second = [node('a', integer(), 'a', &['a', 'z', 'y'])];
         assert_eq!(
-            at(&refusal(run(&second, u64::MAX).0)),
+            at(&refusal(run(&second))),
             "/semantic_graph/nodes/0/dependencies/1"
         );
         // A dangling edge of node 0 outranks one of node 1.
@@ -280,17 +276,13 @@ mod tests {
             node('b', integer(), 'y', &[]),
         ];
         assert_eq!(
-            at(&refusal(run(&graph, u64::MAX).0)),
+            at(&refusal(run(&graph))),
             "/semantic_graph/nodes/0/dependencies/0"
         );
-        // The refusal of the first dangling edge is charged only the work up
-        // to it: node 0 only.
-        let (_, budget) = run(&graph, u64::MAX);
-        assert_eq!(budget.visits(), 2);
     }
 
     /// A dimension, unit or dimension equivalence leaves its dependencies to
-    /// the nominal join: they are neither read nor charged, but its
+    /// the nominal join: they are not validated here, but its
     /// `semantic_type` is read.
     #[trace("TC-048", "FR-038-AC-582")]
     #[test]
@@ -301,14 +293,13 @@ mod tests {
             ScalarTypeForm::DimensionEquivalence,
         ] {
             let kind = CheckedNodeKind::ScalarType(form);
-            let (result, budget) = run(&[node('a', kind, 'a', &['z', 'y'])], u64::MAX);
+            let result = run(&[node('a', kind, 'a', &['z', 'y'])]);
             assert!(result.is_ok(), "{form:?}: {result:?}");
-            assert_eq!(budget.visits(), 1, "{form:?}");
-            let refused = refusal(run(&[node('a', kind, 'z', &[])], u64::MAX).0);
+            let refused = refusal(run(&[node('a', kind, 'z', &[])]));
             assert_eq!(at(&refused), "/semantic_graph/nodes/0/semantic_type");
         }
         // An ordinary scalar does not share the exemption.
-        let refused = refusal(run(&[node('a', integer(), 'a', &['z'])], u64::MAX).0);
+        let refused = refusal(run(&[node('a', integer(), 'a', &['z'])]));
         assert_eq!(at(&refused), "/semantic_graph/nodes/0/dependencies/0");
     }
 }

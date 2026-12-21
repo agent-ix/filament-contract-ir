@@ -1,7 +1,7 @@
 //! Bounded exact nonnegative arithmetic and structural validation visits.
 
-use super::stage_storage::{Position, Site};
 use super::ReadContext;
+use super::stage_storage::{Position, Site};
 use crate::checked_package::common::ValidationFailure;
 use filament_exact::Integer;
 use ix_trace_rs::implements;
@@ -109,30 +109,27 @@ mod tests {
 
     #[trace("TC-472", "FR-038-AC-516", "FR-038-AC-508")]
     #[test]
-    fn bounded_multilimb_reduction_releases_live_storage_and_keeps_stage_visits() {
+    fn bounded_multilimb_reduction_releases_live_storage() {
         let numerator = "340282366920938463463374607431768211457";
         let denominator = "340282366920938463463374607431768211459";
         let bounds = crate::exact_fixture::bounds();
         let owner = StorageBudget::new(StorageClass::Workspace, 1 << 20);
-        let mut budget = super::super::NativeJoinBudget::new(0, 0).with_execution(&bounds, &owner);
         assert_eq!(
             coprime(
                 numerator,
                 denominator,
-                &mut ReadContext::over(&mut budget),
+                &mut ReadContext::bounded(&bounds, &owner),
                 at()
             ),
             Ok(true)
         );
-        assert_eq!(budget.visits(), 0);
         assert_eq!(owner.live(), 0);
         let denied = StorageBudget::new(StorageClass::Workspace, 0);
-        let mut budget = super::super::NativeJoinBudget::new(0, 0).with_execution(&bounds, &denied);
         assert!(matches!(
             coprime(
                 numerator,
                 denominator,
-                &mut ReadContext::over(&mut budget),
+                &mut ReadContext::bounded(&bounds, &denied),
                 at()
             ),
             Err(ValidationFailure::Stopped(Stop::Physical(
@@ -140,7 +137,6 @@ mod tests {
             )))
         ));
         assert_eq!(denied.live(), 0);
-        assert_eq!(budget.visits(), 0);
     }
 
     #[trace("FR-038-AC-516", "FR-038-AC-668")]
@@ -151,9 +147,8 @@ mod tests {
         limits.integer_bits = 8;
         let bounds = Bounds::new(limits, fixture.cancel().clone());
         let owner = StorageBudget::new(StorageClass::Workspace, 1 << 20);
-        let mut budget = super::super::NativeJoinBudget::new(0, 0).with_execution(&bounds, &owner);
         assert!(matches!(
-            coprime("256", "1", &mut ReadContext::over(&mut budget), at()),
+            coprime("256", "1", &mut ReadContext::bounded(&bounds, &owner), at()),
             Err(ValidationFailure::Stopped(Stop::ValueLimit {
                 limit: LimitKind::IntegerBits,
                 bound: 8,
@@ -166,7 +161,7 @@ mod tests {
             compare_rationals(
                 ("1", "2"),
                 ("2", "3"),
-                &mut ReadContext::over(&mut budget),
+                &mut ReadContext::bounded(&bounds, &owner),
                 at()
             ),
             Err(ValidationFailure::Stopped(Stop::Cancelled {
@@ -187,7 +182,9 @@ mod tests {
     }
 
     fn check(numerator: &str, denominator: &str) -> bool {
-        let mut cx = ReadContext::new(u64::MAX);
+        let bounds = crate::exact_fixture::bounds();
+        let owner = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+        let mut cx = ReadContext::bounded(&bounds, &owner);
         coprime(numerator, denominator, &mut cx, at()).expect("unbounded work")
     }
 
@@ -210,7 +207,9 @@ mod tests {
     }
 
     fn compare(left: (&str, &str), right: (&str, &str)) -> Ordering {
-        let mut cx = ReadContext::new(u64::MAX);
+        let bounds = crate::exact_fixture::bounds();
+        let owner = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+        let mut cx = ReadContext::bounded(&bounds, &owner);
         compare_rationals(left, right, &mut cx, at()).expect("unbounded work")
     }
 
@@ -233,19 +232,5 @@ mod tests {
             compare(("4294967296", "1"), ("18446744073709551616", "4294967296")),
             Ordering::Equal
         );
-    }
-
-    /// Exact comparison does not spend the stage's discrete visit allowance.
-    #[trace("TC-048", "FR-038-AC-3")]
-    #[test]
-    fn tc_048_comparison_uses_bounds_without_a_stage_visit_charge() {
-        let left = ("18446744073709551617", "3");
-        let right = ("18446744073709551616", "3");
-        let mut cx = ReadContext::new(0);
-        assert_eq!(
-            compare_rationals(left, right, &mut cx, at()),
-            Ok(Ordering::Greater)
-        );
-        assert_eq!(cx.consumed(), 0);
     }
 }
