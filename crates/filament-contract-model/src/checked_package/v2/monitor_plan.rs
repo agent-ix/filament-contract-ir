@@ -11,8 +11,8 @@ use super::stage_storage::{self, Path, Refusal, Site as StorageSite};
 use super::{
     CheckedNodeId, CheckedNodeKind, CheckedOccurrence, CheckedOccurrenceRole, CheckedPackageV2,
     CheckedRational, CheckedSemanticNodeV2, CheckedTerm, ClockConfiguration, CompositeTypeForm,
-    FunctionForm, LiteralKind, NativeJoinBudget, ReadContext, ScalarTypeForm, TemporalForm,
-    TemporalProfile, ValueForm,
+    FunctionForm, LiteralKind, ReadContext, ScalarTypeForm, TemporalForm, TemporalProfile,
+    ValueForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -897,8 +897,11 @@ fn outcome<Body>(
             return Some(false);
         }
         let instance_fields = graph.fields::<3>(*instance)?;
-        let [("subject", subject), ("subformula", subformula), ("origin", origin)] =
-            instance_fields.as_slice()
+        let [
+            ("subject", subject),
+            ("subformula", subformula),
+            ("origin", origin),
+        ] = instance_fields.as_slice()
         else {
             return Some(false);
         };
@@ -988,7 +991,11 @@ fn activation_type<Body>(
             return Some(false);
         }
         let fields = graph.fields::<3>(*record)?;
-        let [("subformula", subformula), ("origin", origin), ("status", _)] = fields.as_slice()
+        let [
+            ("subformula", subformula),
+            ("origin", origin),
+            ("status", _),
+        ] = fields.as_slice()
         else {
             return Some(false);
         };
@@ -1367,7 +1374,7 @@ pub(super) fn validate_dependencies<Body>(
 
 #[cfg(test)]
 mod admission_storage_tests {
-    use super::super::{test_support::node_id, CheckedJson};
+    use super::super::{CheckedJson, test_support::node_id};
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;
@@ -1398,7 +1405,8 @@ mod admission_storage_tests {
             .collect::<GraphIndex<'_>>();
         let keys = [Arc::new(nodes[0].node_id.clone())];
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = Bounds::unbounded();
+            let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
                 result = Some(validate(
@@ -1408,13 +1416,13 @@ mod admission_storage_tests {
                     &index,
                     &keys,
                     &[],
-                    &mut ReadContext::over(&mut budget),
+                    &mut ReadContext::bounded(&bounds, &storage),
                 ));
             });
             (
                 result.expect("the monitor validator ran"),
                 measured.bytes_total,
-                budget,
+                storage,
             )
         };
         let check = |result| {
@@ -1431,9 +1439,8 @@ mod admission_storage_tests {
         };
         let (result, _, budget) = run(u64::MAX);
         check(result);
-        let storage = budget.storage().clone();
+        assert_eq!(budget.live(), 0, "every lease is released with the read");
         drop(budget);
-        assert_eq!(storage.live(), 0, "every lease is released with the read");
         let (denied, allocated, budget) = run(0);
         assert!(matches!(
             denied,
@@ -1442,7 +1449,7 @@ mod admission_storage_tests {
             )))
         ));
         assert_eq!(allocated, 0, "a denied request allocates nothing");
-        assert_eq!(budget.storage().live(), 0);
+        assert_eq!(budget.live(), 0);
     }
 
     #[trace("TC-472", "FR-038-AC-504")]
@@ -1481,7 +1488,8 @@ mod admission_storage_tests {
                 .map(|(p, n)| (&n.node_id, p))
                 .collect::<GraphIndex<'_>>();
             let keys: Vec<_> = nodes.iter().map(|n| Arc::new(n.node_id.clone())).collect();
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = Bounds::unbounded();
+            let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
                 result = Some(validate_dependencies(
@@ -1490,20 +1498,19 @@ mod admission_storage_tests {
                     &references,
                     &index,
                     &keys,
-                    &mut ReadContext::over(&mut budget),
+                    &mut ReadContext::bounded(&bounds, &storage),
                 ));
             });
             (
                 result.expect("the dependency join ran"),
                 measured.bytes_total,
-                budget,
+                storage,
             )
         };
         let (result, _, budget) = run(&nodes, u64::MAX);
         assert!(result.is_ok());
-        let storage = budget.storage().clone();
+        assert_eq!(budget.live(), 0, "every lease is released with the read");
         drop(budget);
-        assert_eq!(storage.live(), 0, "every lease is released with the read");
         let (short, allocated, budget) = run(&nodes, 0);
         assert!(matches!(
             short,
@@ -1515,7 +1522,7 @@ mod admission_storage_tests {
             allocated, 0,
             "a denied request cannot allocate an unleased pointer"
         );
-        assert_eq!(budget.storage().live(), 0);
+        assert_eq!(budget.live(), 0);
         for duplicate in [false, true] {
             let mut changed = nodes.clone();
             if duplicate {

@@ -38,11 +38,11 @@
 //! Implements: FR-038 "Implementation guarantee and component composition bodies".
 
 use super::abstraction::{
-    ascending, closed, conflict, defect_failure, entries, failure, identifier, is_object_type,
-    model_refusal, node_key, path, text, Defect, Parse, Site,
+    Defect, Parse, Site, ascending, closed, conflict, defect_failure, entries, failure, identifier,
+    is_object_type, model_refusal, node_key, path, text,
 };
 use super::dependency_references::SuppliedDependencies;
-use super::frame::{join, StepGraph};
+use super::frame::{StepGraph, join};
 use super::guarantee_terms::{granularity_spelling, kind_spelling};
 use super::model_members::{Budget, MemberKind, ModelOwners, ModelRefusal, Resolved};
 use super::native_join_budget::PackageReadStage;
@@ -1435,9 +1435,10 @@ fn check_composition_members<Body: super::model_members::EmptyAggregateBody>(
 
 #[cfg(test)]
 mod document_storage_tests {
-    use super::super::{test_support::node_id, CheckedJson, NativeJoinBudget};
+    use super::super::{CheckedJson, test_support::node_id};
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
+    use filament_exact::{Bounds, StorageBudget, StorageClass};
     use ix_trace_rs::trace;
     use serde_json::json;
 
@@ -1467,7 +1468,8 @@ mod document_storage_tests {
             let owners = ModelOwners::default();
             let dependencies = SuppliedDependencies::default();
             // The index of the source map is built by the caller, on its own budget.
-            let mut index_budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+            let bounds = Bounds::unbounded();
+            let index_storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
             let entries = super::super::declaration_region::SourceEntries::build(
                 &source_map,
                 true,
@@ -1477,14 +1479,14 @@ mod document_storage_tests {
                     "name_sources",
                     stage_storage::Path::root(),
                 ),
-                &mut ReadContext::over(&mut index_budget),
+                &mut ReadContext::bounded(&bounds, &index_storage),
             )
             .unwrap();
             let run = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+                let storage = StorageBudget::new(StorageClass::Workspace, limit);
                 let mut result = None;
                 let measured = allocation_counter::measure(|| {
-                    let mut cx = ReadContext::over(&mut budget);
+                    let mut cx = ReadContext::bounded(&bounds, &storage);
                     cx.attach_bodies(&handles, &rows);
                     let generic = |_: &mut ReadContext| Ok(());
                     result = Some(validate(
@@ -1502,7 +1504,7 @@ mod document_storage_tests {
                         &mut cx,
                     ));
                 });
-                (result.unwrap(), measured.bytes_total, budget)
+                (result.unwrap(), measured.bytes_total, storage)
             };
             let (result, _, budget) = run(u64::MAX);
             if guarantee {
@@ -1520,17 +1522,15 @@ mod document_storage_tests {
             } else {
                 result.unwrap();
             }
-            drop(budget);
+            assert_eq!(budget.live(), 0);
             let needed =
                 smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
             assert!(needed > 0);
             assert_eq!(run(needed).0.is_ok(), !guarantee);
             let (short, _, budget) = run(needed - 1);
             assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
-            let storage = budget.storage().clone();
             drop(short);
-            drop(budget);
-            assert_eq!(storage.live(), 0);
+            assert_eq!(budget.live(), 0);
         }
     }
 
@@ -1564,7 +1564,8 @@ mod document_storage_tests {
             let rows = vec![vec![]; count];
             let owners = ModelOwners::default();
             let dependencies = SuppliedDependencies::default();
-            let mut index_budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+            let bounds = Bounds::unbounded();
+            let index_storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
             let entries = super::super::declaration_region::SourceEntries::build(
                 &source_map,
                 true,
@@ -1574,11 +1575,11 @@ mod document_storage_tests {
                     "name_sources",
                     stage_storage::Path::root(),
                 ),
-                &mut ReadContext::over(&mut index_budget),
+                &mut ReadContext::bounded(&bounds, &index_storage),
             )
             .unwrap();
-            let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-            let mut cx = ReadContext::over(&mut budget);
+            let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             cx.attach_bodies(&handles, &rows);
             let calls = std::cell::Cell::new(0_u32);
             let generic = |_: &mut ReadContext| {

@@ -45,14 +45,14 @@
 //! this package's source and is joined by kind alone.
 
 use super::flat_wire::scan_members;
-use super::frame::{join, StepGraph};
+use super::frame::{StepGraph, join};
 use super::graph_storage::GraphIndex;
 use super::identity::is_identifier;
 use super::model_members::{
     Budget, MemberKind, MemberType, ModelOwners, ModelRefusal, Owner, Resolved,
 };
 use super::native_join_budget::PackageReadStage;
-use super::native_join_storage::{copy_node, Leased};
+use super::native_join_storage::{Leased, copy_node};
 use super::rust_spelling::{is_rust_field, is_rust_identifier, is_rust_path, is_rust_receiver};
 use super::stage_storage::{self, Path, Refusal, Site as ChargeSite};
 use super::state::resolve_operation;
@@ -62,7 +62,7 @@ use super::{
     ModelForm, ReadContext, RelationForm, ScalarTypeForm,
 };
 use crate::checked_package::common::{
-    validate_term, Ids, ReferenceVisitor, TermGrammar, Trail, ValidationFailure,
+    Ids, ReferenceVisitor, TermGrammar, Trail, ValidationFailure, validate_term,
 };
 use crate::checked_package::shared::CheckedOperandEntry;
 use crate::checked_package::shared::{
@@ -1260,8 +1260,10 @@ fn matches_scalar_type(expected: &CheckedNodeId, actual: CheckedNodeKind) -> boo
     let CheckedNodeKind::ScalarType(actual) = actual else {
         return false;
     };
-    let [CheckedNodePathSegment::Name(family), CheckedNodePathSegment::Name(form)] =
-        expected.path.as_slice()
+    let [
+        CheckedNodePathSegment::Name(family),
+        CheckedNodePathSegment::Name(form),
+    ] = expected.path.as_slice()
     else {
         return false;
     };
@@ -2036,9 +2038,10 @@ fn check_keys(
 
 #[cfg(test)]
 mod document_storage_tests {
-    use super::super::{test_support::node_id, CheckedJson, CheckedNodeOwner, NativeJoinBudget};
+    use super::super::{CheckedJson, CheckedNodeOwner, test_support::node_id};
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
+    use filament_exact::{Bounds, StorageBudget, StorageClass};
     use ix_trace_rs::trace;
     use serde_json::json;
 
@@ -2073,7 +2076,7 @@ mod document_storage_tests {
     #[test]
     fn value_view_members_resolve_enum_union_and_tuple_members_by_kind() {
         use super::super::model_members::tests::{document, read};
-        use super::super::model_members::{declaration_id, DeclarationForm};
+        use super::super::model_members::{DeclarationForm, declaration_id};
 
         const PAIR: &str = "ix://acme/orders/Pair";
         const STATUS: &str = "ix://acme/orders/Status";
@@ -2133,8 +2136,9 @@ mod document_storage_tests {
         };
         let status_id = declaration_id("acme/orders", DeclarationForm::VariantType, STATUS);
         let result_id = declaration_id("acme/orders", DeclarationForm::VariantType, RESULT);
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let mut cx = ReadContext::over(&mut budget);
+        let bounds = Bounds::unbounded();
+        let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+        let mut cx = ReadContext::bounded(&bounds, &storage);
 
         assert_eq!(
             selected_variant_member_type(status_owner, &status_id, "Ready", &mut cx)
@@ -2203,8 +2207,9 @@ mod document_storage_tests {
             "populations": [],
             "frames": []
         }));
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let mut cx = ReadContext::over(&mut budget);
+        let bounds = Bounds::unbounded();
+        let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+        let mut cx = ReadContext::bounded(&bounds, &storage);
         let context = Parse::new(&mut cx, &[], 0, &node.node_id);
         let body = match read_body(TermNode::of(&node.body), &Path::root(), &context) {
             Ok(body) => body,
@@ -2307,8 +2312,9 @@ mod document_storage_tests {
             },
             members: Vec::new(),
         };
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let mut cx = ReadContext::over(&mut budget);
+        let bounds = Bounds::unbounded();
+        let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+        let mut cx = ReadContext::bounded(&bounds, &storage);
         let resolved = resolved_value_view_type_id(&view, &structural_keys, &mut cx)
             .expect("graph operands resolve")
             .expect("all graph indices are present");
@@ -2452,8 +2458,9 @@ mod document_storage_tests {
             },
         };
         let run = |view: &ValueView| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-            let mut cx = ReadContext::over(&mut budget);
+            let bounds = Bounds::unbounded();
+            let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             cx.at_node(4, "correspondence");
             let path = Path::root().key("view");
             let at = Trail::Base(path.steps());
@@ -2543,10 +2550,11 @@ mod document_storage_tests {
             let rows = [vec![crate::CheckedOperandEntry::Node(42)]];
             let owners = ModelOwners::default();
             let run = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+                let bounds = Bounds::unbounded();
+                let storage = StorageBudget::new(StorageClass::Workspace, limit);
                 let mut result = None;
                 let measured = allocation_counter::measure(|| {
-                    let mut cx = ReadContext::over(&mut budget);
+                    let mut cx = ReadContext::bounded(&bounds, &storage);
                     cx.attach_bodies(&handles, &rows);
                     result = Some(validate_abstraction(
                         &nodes,
@@ -2557,7 +2565,7 @@ mod document_storage_tests {
                         &mut cx,
                     ));
                 });
-                (result.unwrap(), measured.bytes_total, budget)
+                (result.unwrap(), measured.bytes_total, storage)
             };
             let (result, _, budget) = run(u64::MAX);
             if target {
@@ -2579,18 +2587,15 @@ mod document_storage_tests {
             assert_eq!(run(needed).0.is_ok(), !target);
             let (short, _, budget) = run(needed - 1);
             assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
-            let storage = budget.storage().clone();
             drop(short);
-            drop(budget);
-            assert_eq!(storage.live(), 0);
+            assert_eq!(budget.live(), 0);
         }
     }
 
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
-    fn abstraction_model_resolution_drift_keeps_diagnostic_holder_and_one_short_locus() {
-        use super::super::model_members::tests::{document, object_type, read, WIDGET};
-        use super::super::native_join_budget::NativeJoinLocusSource;
+    fn abstraction_model_resolution_drift_keeps_diagnostic_and_one_short_storage_stop() {
+        use super::super::model_members::tests::{WIDGET, document, object_type, read};
         let models = [read(&document(vec![object_type(WIDGET, &[], vec![])])).unwrap()];
         let mut declaring = node(json!({"term":"aggregate","members":[]}));
         declaring.node_tag = "model".into();
@@ -2640,28 +2645,16 @@ mod document_storage_tests {
             .key("body")
             .key("objects")
             .index(0);
-        let mut probe = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        {
-            let mut cx = ReadContext::over(&mut probe);
-            cx.at_node(7, "correspondence");
-            assert!(owners
-                .resolve_member(&nodes[0], MemberKind::Field, "absent", &mut cx)
-                .unwrap()
-                .is_err());
-        }
-        assert_eq!(
-            probe.active_locus().unwrap().source,
-            NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 0)
-        );
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = Bounds::unbounded();
+            let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 cx.at_node(7, "correspondence");
                 result = Some(check_object(&entry, &at, &graph, &mut cx));
             });
-            (result.unwrap(), measured.bytes_total, budget)
+            (result.unwrap(), measured.bytes_total, storage)
         };
         let (result, _, budget) = run(u64::MAX);
         let Err(ValidationFailure::Refused(refusal)) = result else {
@@ -2679,13 +2672,7 @@ mod document_storage_tests {
         assert!(matches!(run(needed).0, Err(ValidationFailure::Refused(_))));
         let (short, _, short_budget) = run(needed - 1);
         assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
-        assert_eq!(
-            short_budget.denial_locus().unwrap().source,
-            NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 7)
-        );
-        let storage = short_budget.storage().clone();
         drop(short);
-        drop(short_budget);
-        assert_eq!(storage.live(), 0);
+        assert_eq!(short_budget.live(), 0);
     }
 }
