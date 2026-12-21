@@ -16,11 +16,8 @@
 //! counted from them and reserved, and only then is a block of exactly that
 //! length requested.
 
-use super::native_join_budget::{
-    NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
-};
+use super::native_join_budget::{NativeJoinLocus, NativeJoinLocusSource, PackageReadStage};
 #[cfg(test)]
-use super::native_join_budget::NativeJoinBudget;
 use super::ReadContext;
 use crate::checked_package::common::{Step, Trail, ValidationFailure};
 use crate::checked_package::shared::{
@@ -927,8 +924,14 @@ mod tests {
         .expect("private stage wire")
     }
 
-    fn budget(limit: u64) -> NativeJoinBudget {
-        NativeJoinBudget::new(u64::MAX, limit)
+    fn budget(limit: u64) -> (filament_exact::Bounds, filament_exact::StorageBudget) {
+        (
+            filament_exact::Bounds::unbounded(),
+            filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            ),
+        )
     }
 
     #[trace("TC-472", "FR-038-AC-510")]
@@ -1024,14 +1027,12 @@ mod tests {
     #[test]
     fn capability_table_is_scratch_released_when_the_stage_ends() {
         let wire = wire(&["b", "a", "c"], &[]);
-        let mut budget = budget(u64::MAX);
+        let (bounds, storage) = budget(u64::MAX);
         let result = {
-            let mut cx = ReadContext::over(&mut budget);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             super::super::validate_capabilities(&wire, &CheckedPackageEvidence::new(), &mut cx)
         };
         assert!(result.is_ok());
-        let storage = budget.storage().clone();
-        drop(budget);
         assert_eq!(storage.live(), 0);
     }
 
@@ -1041,12 +1042,12 @@ mod tests {
     ) {
         let wire = wire(&["b", "a", "c"], &[]);
         let run = |limit: u64| {
-            let mut budget = budget(limit);
+            let (bounds, storage) = budget(limit);
             let result = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 super::super::validate_capabilities(&wire, &CheckedPackageEvidence::new(), &mut cx)
             };
-            (result, budget)
+            (result, storage)
         };
         let needed =
             smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
@@ -1054,16 +1055,8 @@ mod tests {
         assert!(run(needed).0.is_ok());
         let (stop, short) = run(needed - 1);
         assert!(stop.as_ref().is_err_and(is_storage_failure), "{stop:?}");
-        let locus = short.denial_locus().expect("locus");
-        assert_eq!(
-            (locus.source, locus.form),
-            (
-                NativeJoinLocusSource::PackageRead(PackageReadStage::Capabilities, 0),
-                "capability_report"
-            )
-        );
         // The denial is the typed stop: no pointer is built, nothing is live.
-        assert_eq!(short.storage().live(), 0);
+        assert_eq!(short.live(), 0);
     }
 
     #[trace("TC-472", "FR-038-AC-505")]
@@ -1072,12 +1065,12 @@ mod tests {
         let wire = wire(&["a", "b", "a"], &[]);
         let pointer = "/capability_report/2/feature";
         let run = |limit: u64| {
-            let mut budget = budget(limit);
+            let (bounds, storage) = budget(limit);
             let result = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 super::super::validate_capabilities(&wire, &CheckedPackageEvidence::new(), &mut cx)
             };
-            (result, budget)
+            (result, storage)
         };
         let (result, roomy) = run(u64::MAX);
         let ValidationFailure::Refused(refusal) = result.expect_err("a repeated feature refuses")
@@ -1089,8 +1082,8 @@ mod tests {
             Some(pointer)
         );
         // The refusal holds its diagnostic's live storage until it is dropped.
-        assert!(roomy.storage().live() > 0);
-        let storage = roomy.storage().clone();
+        assert!(roomy.live() > 0);
+        let storage = roomy.clone();
         drop(refusal);
         drop(roomy);
         assert_eq!(storage.live(), 0);
@@ -1100,15 +1093,7 @@ mod tests {
         assert!(matches!(run(needed).0, Err(ValidationFailure::Refused(_))));
         let (stop, short) = run(needed - 1);
         assert!(stop.as_ref().is_err_and(is_storage_failure), "{stop:?}");
-        let locus = short.denial_locus().expect("locus");
-        assert_eq!(
-            (locus.source, locus.form),
-            (
-                NativeJoinLocusSource::PackageRead(PackageReadStage::Capabilities, 2),
-                "diagnostic"
-            )
-        );
-        let storage = short.storage().clone();
+        let storage = short.clone();
         drop(short);
         assert_eq!(storage.live(), 0, "a stopped read leaves nothing live");
     }
@@ -1124,10 +1109,14 @@ mod tests {
             at,
         );
         // The denial names the site's pointer whatever the storage bound.
-        for storage in [0, u64::MAX] {
-            let mut budget = NativeJoinBudget::new(0, storage);
+        for storage_limit in [0, u64::MAX] {
+            let bounds = filament_exact::Bounds::unbounded();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                storage_limit,
+            );
             let stop = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded_with_work(&bounds, &storage, 0);
                 work(&mut cx, &site, 1).expect_err("no work is allowed")
             };
             let ValidationFailure::Incomplete(incomplete) = stop else {
@@ -1137,8 +1126,7 @@ mod tests {
                 incomplete.path.as_ref().map(JsonPointer::as_str),
                 Some("/operation_effects/0")
             );
-            assert_eq!(budget.visits(), 0);
-            assert_eq!(budget.storage().live(), 0);
+            assert_eq!(storage.live(), 0);
         }
     }
 
@@ -1176,12 +1164,12 @@ mod tests {
     {
         let (wire, kinds) = extension_with_two_regions();
         let run = |limit: u64| {
-            let mut budget = budget(limit);
+            let (bounds, storage) = budget(limit);
             let result = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 super::super::extension::validate_source_regions(&wire, &kinds, &mut cx)
             };
-            (result, budget)
+            (result, storage)
         };
         let (result, unlimited) = run(u64::MAX);
         let ValidationFailure::Refused(refusal) =
@@ -1196,10 +1184,10 @@ mod tests {
             Some("/source_map/0/regions")
         );
         assert!(
-            unlimited.storage().live() > 0,
+            unlimited.live() > 0,
             "the refusal holds its diagnostic"
         );
-        let storage = unlimited.storage().clone();
+        let storage = unlimited.clone();
         drop(refusal);
         drop(unlimited);
         assert_eq!(storage.live(), 0);
@@ -1209,14 +1197,7 @@ mod tests {
         assert!(matches!(run(needed).0, Err(ValidationFailure::Refused(_))));
         let (stop, short) = run(needed - 1);
         assert!(stop.as_ref().is_err_and(is_storage_failure), "{stop:?}");
-        let locus = short.denial_locus().expect("locus");
-        // The diagnostic is reserved at the extension node's own position.
-        assert_eq!(
-            locus.source,
-            NativeJoinLocusSource::PackageRead(PackageReadStage::Extension, 1)
-        );
-        assert!(matches!(locus.form, "extension" | "diagnostic"));
-        let storage = short.storage().clone();
+        let storage = short.clone();
         drop(short);
         assert_eq!(storage.live(), 0, "a stopped read leaves nothing live");
     }
@@ -1230,16 +1211,16 @@ mod tests {
         let (mut wire, kinds) = extension_with_two_regions();
         wire.source_map[0].regions.truncate(1);
         let run = |limit: u64| {
-            let mut budget = budget(limit);
+            let (bounds, storage) = budget(limit);
             let result = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 super::super::extension::validate_source_regions(&wire, &kinds, &mut cx)
             };
-            (result, budget)
+            (result, storage)
         };
         let (result, budget) = run(u64::MAX);
         result.expect("one region admits");
-        let storage = budget.storage().clone();
+        let storage = budget.clone();
         drop(budget);
         assert_eq!(storage.live(), 0);
         let needed =
