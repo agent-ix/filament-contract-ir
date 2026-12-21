@@ -2,13 +2,14 @@
 //! Bounded borrowed nominal reads for FR-354. Identity payloads originate in
 //! the FSL stage; a caller-created row alone grants no producer authority.
 
-use super::super::native_join_storage::{check_text_bytes, LeasedVec};
+use super::super::native_join_storage::{LeasedVec, check_text_bytes};
 use super::super::{
     CheckedDeclaration, CheckedNodeId, CheckedNodeOwner, CheckedNodePathSegment, CheckedPackageV2,
     CheckedSemanticNodeV2, CheckedTerm,
 };
 use super::{CheckedRational, DimensionTerm, NominalBodyKind};
 use filament_exact::{Bounds, NodeKey, Stop, StorageBudget, UnitId};
+use ix_trace_rs::implements;
 
 /// A producer-issued identity with its closed nominal form.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -301,16 +302,24 @@ fn declaration<'a>(
 impl CheckedPackageV2 {
     /// Read a complete selected unit conversion closure under kernel bounds
     /// and the caller's live storage owner, without a work counter.
-    pub fn read_unit_definition_bounded<'a>(
+    #[implements(
+        "FR-354-AC-5",
+        "FR-354-AC-7",
+        "FR-360-AC-1",
+        "FR-360-AC-2",
+        "FR-360-AC-3",
+        "FR-360-AC-4"
+    )]
+    pub fn read_unit_definition<'a>(
         &'a self,
         requested: &'a [CheckedNodeId],
-        rows: &'a [NominalDeclarationRow<'a>],
+        declarations: &'a [NominalDeclarationRow<'a>],
         bounds: &Bounds,
         storage: &StorageBudget,
     ) -> Result<UnitDefinitionRead<'a>, NominalReadBoundedError<'a>> {
         bounds.poll().map_err(NominalReadBoundedError::Stopped)?;
         let mut budget = Budget::bounded(bounds, storage);
-        self.read_unit_definition_inner(requested, rows, None, &mut budget)
+        self.read_unit_definition_inner(requested, declarations, None, &mut budget)
             .map_err(bounded_nominal_error)
     }
 
@@ -600,7 +609,7 @@ mod bounded_nominal_read_tests {
         let bounds = crate::exact_fixture::bounds();
         let requested = [node.clone()];
         let missing = package
-            .read_unit_definition_bounded(&requested, &[], &bounds, &storage)
+            .read_unit_definition(&requested, &[], &bounds, &storage)
             .expect_err("requested unit requires a declaration row");
         assert!(matches!(
             missing,
@@ -641,7 +650,7 @@ mod bounded_nominal_read_tests {
             .cancel()
             .cancel(filament_exact::CancelCause::Requested);
         assert!(matches!(
-            package.read_unit_definition_bounded(&[], &[], &stopped_bounds, &storage),
+            package.read_unit_definition(&[], &[], &stopped_bounds, &storage),
             Err(NominalReadBoundedError::Stopped(Stop::Cancelled { .. }))
         ));
         assert!(matches!(

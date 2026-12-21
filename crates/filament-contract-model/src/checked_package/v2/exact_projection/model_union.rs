@@ -20,6 +20,7 @@ use filament_exact::{
     Bounds, Needed, NodeKey, OriginalDeclarationKey, PhysicalStop, QuantityCarrier, Stop,
     StorageBudget, StorageLease, UnionMember, UnitId, ValueType,
 };
+use ix_trace_rs::implements;
 
 type Res<T> = Result<T, ExactTypeProjectionError>;
 
@@ -833,24 +834,12 @@ impl SelectedExactIdentities {
         self.join_model_unions_framed(package, tuple_rows, union_rows, extent, first, budget)
     }
 
-    /// Join selected model-tuple and model-union rows under the caller's shared budget.
-    pub fn with_model_union_rows(
-        &self,
-        package: &CheckedPackageV2,
-        tuple_rows: &[SelectedTupleDeclarationRow],
-        union_rows: &[SelectedModelUnionRow],
-        scope: ModelUnionScope<'_>,
-        budget: &mut super::super::NativeJoinBudget,
-    ) -> Result<Self, ExactTypeProjectionError> {
-        let mut projection = super::ProjectionBudget::over_native(budget);
-        self.with_model_union_rows_inner(package, tuple_rows, union_rows, scope, &mut projection)
-    }
-
     /// Join selected tuple and union rows under kernel value and storage bounds.
     ///
     /// A validation refusal and a kernel stop remain distinct outcomes. The
     /// input witness is unchanged on either outcome.
-    pub fn with_model_union_rows_bounded(
+    #[implements("FR-358-AC-17", "FR-358-AC-18")]
+    pub fn with_model_union_rows(
         &self,
         package: &CheckedPackageV2,
         tuple_rows: &[SelectedTupleDeclarationRow],
@@ -2046,7 +2035,7 @@ mod tests {
             .cancel()
             .cancel(filament_exact::CancelCause::Requested);
         assert!(matches!(
-            witness.with_model_union_rows_bounded(
+            witness.with_model_union_rows(
                 &package,
                 &[],
                 &[],
@@ -2061,7 +2050,7 @@ mod tests {
             ))
         ));
         assert!(matches!(
-            witness.with_model_union_rows_bounded(
+            witness.with_model_union_rows(
                 &package,
                 &[],
                 &[],

@@ -488,7 +488,7 @@ fn join_with(
         Some(request) => ModelUnionScope::Reached(request),
         None => ModelUnionScope::Full,
     };
-    prepared.identities.with_model_union_rows_bounded(
+    prepared.identities.with_model_union_rows(
         &prepared.admitted,
         &prepared.tuples,
         &prepared.unions,

@@ -8862,7 +8862,7 @@ fn a_model_union_in_a_record_field_an_object_field_and_a_tuple_position_projects
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let witness = union_witness_before_union_rows(&package, &rows, &bounds, &storage)
-        .with_model_union_rows_bounded(
+        .with_model_union_rows(
             &package,
             &rows.tuples,
             &rows.unions,
@@ -8969,7 +8969,7 @@ fn a_witness_missing_only_the_union_row_is_refused_at_the_union_completeness_sta
     assert_eq!(without_union.model_union_rows().count(), 0);
     // The same stage with the union row joined is complete.
     let complete = without_union
-        .with_model_union_rows_bounded(
+        .with_model_union_rows(
             &package,
             &rows.tuples,
             &rows.unions,
@@ -9297,7 +9297,7 @@ fn every_strict_admitted_non_scalar_payload_form_joins_and_each_wrong_witness_is
                 ));
             }
             let result = union_witness_before_union_rows(&package, &rows, &bounds, &storage)
-                .with_model_union_rows_bounded(
+                .with_model_union_rows(
                     &package,
                     &rows.tuples,
                     &rows.unions,
