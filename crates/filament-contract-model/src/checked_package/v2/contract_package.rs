@@ -3591,10 +3591,8 @@ impl ContractPackageWireV1 {
             .iter()
             .map(|node| node.body.clone())
             .collect::<Vec<_>>();
-        let body_table = super::graph_storage::BodyTable::new(
-            &body_handles,
-            &self.semantic_graph.operand_rows,
-        );
+        let body_rows = vec![Vec::<super::CheckedOperandEntry>::new(); body_handles.len()];
+        let body_table = super::graph_storage::BodyTable::new(&body_handles, &body_rows);
         super::structural::validate_structural_nodes(
             &self.semantic_graph.nodes,
             &kinds,
