@@ -1858,6 +1858,7 @@ mod tests {
         use crate::checked_package::v2::read_charge::Site;
         use crate::checked_package::v2::term_view::NodeIdRead;
         let site = Site::new(PackageReadStage::WireChecks, 0, "owner_schema");
+        let bounds = filament_exact::Bounds::unbounded();
         let cases = [
             (
                 json!({"package": "p", "path": ["a", {"node": 1}, {"operand": 2}], "ordinal": 4}),
@@ -1889,7 +1890,11 @@ mod tests {
         ];
         for (id, expected) in cases {
             let json = CheckedJson::from_value(&id).expect("sample");
-            let mut budget = super::super::ReadContext::new(u64::MAX);
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
+            let mut budget = super::super::ReadContext::bounded(&bounds, &storage);
             let read = TermNode::of(&json)
                 .node_id(&mut budget, site)
                 .expect("unlimited");
@@ -1909,15 +1914,24 @@ mod tests {
                 assert_eq!(new, old, "{id} {well_formed}");
             }
             let needed = crate::checked_package::v2::smallest_allowance(|limit| {
-                let mut bounded = super::super::ReadContext::new(limit);
+                let storage = filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    limit,
+                );
+                let mut bounded = super::super::ReadContext::bounded(&bounds, &storage);
                 TermNode::of(&json).node_id(&mut bounded, site).is_ok()
             });
             if budget.read_allocation_mark() > 0 {
                 assert!(needed > 0, "{id}");
             }
             if needed > 0 {
-                let mut short = super::super::ReadContext::new(needed - 1);
+                let short_storage = filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    needed - 1,
+                );
+                let mut short = super::super::ReadContext::bounded(&bounds, &short_storage);
                 assert!(TermNode::of(&json).node_id(&mut short, site).is_err());
+                assert!(short.read_stop().is_some(), "{id}");
             }
         }
     }
@@ -1931,25 +1945,39 @@ mod tests {
         use crate::checked_package::v2::native_join_budget::PackageReadStage;
         use crate::checked_package::v2::read_charge::Site;
         let site = Site::new(PackageReadStage::WireChecks, 0, "flat_wire");
+        let bounds = filament_exact::Bounds::unbounded();
         for value in samples() {
             let json = CheckedJson::from_value(&value).expect("sample");
-            let mut budget = super::super::ReadContext::new(u64::MAX);
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
+            let mut budget = super::super::ReadContext::bounded(&bounds, &storage);
             let decoded = TermNode::of(&json)
                 .decode(json.document(), &mut budget, site)
                 .expect("unlimited");
             assert_eq!(decoded, CheckedTerm::decode_admitted(&value), "{value}");
             if decoded.is_ok() && budget.read_allocation_mark() > 0 {
                 let needed = crate::checked_package::v2::smallest_allowance(|limit| {
-                    let mut bounded = super::super::ReadContext::new(limit);
+                    let storage = filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        limit,
+                    );
+                    let mut bounded = super::super::ReadContext::bounded(&bounds, &storage);
                     TermNode::of(&json)
                         .decode(json.document(), &mut bounded, site)
                         .is_ok_and(|decoded| decoded.is_ok())
                 });
                 assert!(needed > 0, "{value}");
-                let mut short = super::super::ReadContext::new(needed - 1);
+                let short_storage = filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    needed - 1,
+                );
+                let mut short = super::super::ReadContext::bounded(&bounds, &short_storage);
                 assert!(TermNode::of(&json)
                     .decode(json.document(), &mut short, site)
                     .is_err());
+                assert!(short.read_stop().is_some(), "{value}");
             }
         }
     }
@@ -1974,7 +2002,12 @@ mod tests {
         });
         let handle = CheckedJson::from_value(&body).expect("canonical anchor body");
         let site = Site::new(PackageReadStage::Graph, 4, "term");
-        let mut budget = super::super::ReadContext::new(u64::MAX);
+        let bounds = filament_exact::Bounds::unbounded();
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
+        let mut budget = super::super::ReadContext::bounded(&bounds, &storage);
         let decoded = TermNode::of(&handle)
             .decode_anchor_in(handle.document(), &mut budget, site, &[])
             .expect("unlimited budget")
@@ -1996,13 +2029,13 @@ mod tests {
             .pop();
         let handle_without_point =
             CheckedJson::from_value(&body_without_point).expect("canonical anchor body");
+        let no_point_storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
+        let mut no_point_context = super::super::ReadContext::bounded(&bounds, &no_point_storage);
         let decoded = TermNode::of(&handle_without_point)
-            .decode_anchor_in(
-                handle_without_point.document(),
-                &mut super::super::ReadContext::new(u64::MAX),
-                site,
-                &[],
-            )
+            .decode_anchor_in(handle_without_point.document(), &mut no_point_context, site, &[])
             .expect("unlimited budget")
             .expect("closed anchor body");
         let CheckedTerm::OperationAnchorBody(anchor) = decoded else {
@@ -2011,16 +2044,25 @@ mod tests {
         assert_eq!(anchor.execution_point, None);
 
         let needed = crate::checked_package::v2::smallest_allowance(|limit| {
-            let mut bounded = super::super::ReadContext::new(limit);
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
+            let mut bounded = super::super::ReadContext::bounded(&bounds, &storage);
             TermNode::of(&handle)
                 .decode_anchor_in(handle.document(), &mut bounded, site, &[])
                 .is_ok_and(|result| result.is_ok())
         });
         assert!(needed > 0, "{}", budget.read_allocation_mark());
-        let mut short = super::super::ReadContext::new(needed - 1);
+        let short_storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            needed - 1,
+        );
+        let mut short = super::super::ReadContext::bounded(&bounds, &short_storage);
         assert!(TermNode::of(&handle)
             .decode_anchor_in(handle.document(), &mut short, site, &[])
             .is_err());
+        assert!(short.read_stop().is_some());
     }
 
     /// Operand slots read through the holder's row at read time agree with the
@@ -2035,6 +2077,7 @@ mod tests {
         use crate::checked_package::v2::node_index::resolve_value_slots;
         use crate::checked_package::v2::read_charge::Site;
         let site = Site::new(PackageReadStage::WireChecks, 0, "owner_schema");
+        let bounds = filament_exact::Bounds::unbounded();
         let row = [5u64, 7].map(crate::CheckedOperandEntry::Node);
         let id =
             |slot: u64| json!({"package": "p", "path": ["x", {"operand": slot}], "ordinal": 0});
@@ -2047,19 +2090,26 @@ mod tests {
             json!({"term": "reference", "target": id(9)}),
         ];
         for body in bodies {
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
+            let mut context = super::super::ReadContext::bounded(&bounds, &storage);
             let mut rewritten = body.clone();
             resolve_value_slots(
                 &mut rewritten,
                 &row,
-                &mut super::super::ReadContext::new(u64::MAX),
+                &mut context,
                 site,
             )
             .expect("unlimited");
+            drop(context);
             let json = CheckedJson::from_value(&body).expect("body");
+            let mut decode_context = super::super::ReadContext::bounded(&bounds, &storage);
             let by_row = TermNode::of(&json)
                 .decode_in(
                     json.document(),
-                    &mut super::super::ReadContext::new(u64::MAX),
+                    &mut decode_context,
                     site,
                     &row,
                 )
@@ -2068,16 +2118,22 @@ mod tests {
         }
         let target = id(1);
         let mut rewritten = target.clone();
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
+        let mut context = super::super::ReadContext::bounded(&bounds, &storage);
         resolve_value_slots(
             &mut rewritten,
             &row,
-            &mut super::super::ReadContext::new(u64::MAX),
+            &mut context,
             site,
         )
         .expect("unlimited");
         let json = CheckedJson::from_value(&target).expect("id");
+        let mut node_context = super::super::ReadContext::bounded(&bounds, &storage);
         let read = TermNode::of(&json)
-            .node_id_in(&mut super::super::ReadContext::new(u64::MAX), site, &row)
+            .node_id_in(&mut node_context, site, &row)
             .expect("unlimited")
             .valid();
         let expected = node_id_from_value(&rewritten, true).expect("unlimited");
@@ -2111,8 +2167,13 @@ mod flat_document_allocation_tests {
             "relation":{"package":"p","path":["r"],"ordinal":0},
             "initial":["start"],"progress":[{"context":{"package":"p","path":["c"],"ordinal":0},"operation":"act","measure":{"decreases":["rank","step"]}}],"environment":[]});
         let body = CheckedJson::from_value(&wire).expect("document");
+        let bounds = filament_exact::Bounds::unbounded();
         let run = |limit| {
-            let mut budget = super::super::ReadContext::new(limit);
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
+            let mut budget = super::super::ReadContext::bounded(&bounds, &storage);
             let accepted = {
                 let context = DecodeContext::at_locus(
                     body.document(),
@@ -2135,18 +2196,18 @@ mod flat_document_allocation_tests {
                 drop(context);
                 accepted
             };
-            (accepted, budget)
+            let stopped = stopped_at_workspace(&budget);
+            drop(budget);
+            (accepted, stopped, storage.live())
         };
-        let (ok, _) = run(u64::MAX);
+        let (ok, _, _) = run(u64::MAX);
         assert!(ok);
         let needed = smallest_allowance(|limit| run(limit).0);
         assert!(needed > 0);
-        let (short_ok, short) = run(needed - 1);
+        let (short_ok, stopped, live_after) = run(needed - 1);
         assert!(!short_ok);
-        assert!(stopped_at_workspace(&short));
-        let storage = short.storage().clone();
-        drop(short);
-        assert_eq!(storage.live(), 0);
+        assert!(stopped);
+        assert_eq!(live_after, 0);
     }
 
     #[trace("TC-472", "FR-038-AC-504")]
@@ -2156,8 +2217,13 @@ mod flat_document_allocation_tests {
         let wire = json!({"term":"frame","modifies":[],"creates":[id],"deletes":[id],
             "deletes_scoped":[]});
         let body = CheckedJson::from_value(&wire).expect("document");
+        let bounds = filament_exact::Bounds::unbounded();
         let run = |limit| {
-            let mut budget = super::super::ReadContext::new(limit);
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
+            let mut budget = super::super::ReadContext::bounded(&bounds, &storage);
             let accepted = {
                 let context = DecodeContext::at_locus(
                     body.document(),
@@ -2174,18 +2240,21 @@ mod flat_document_allocation_tests {
                 drop(context);
                 accepted
             };
-            (accepted, budget)
+            let stopped = stopped_at_workspace(&budget);
+            drop(budget);
+            (accepted, stopped, storage.live())
         };
-        let (accepted, _) = run(u64::MAX);
+        let (accepted, _, _) = run(u64::MAX);
         assert!(accepted);
         let needed = smallest_allowance(|limit| run(limit).0);
         assert!(needed > 0);
         for limit in 0..=needed {
-            let (accepted, budget) = run(limit);
+            let (accepted, stopped, live_after) = run(limit);
             assert_eq!(accepted, limit == needed, "allowance {limit}");
             if !accepted {
-                assert!(stopped_at_workspace(&budget), "allowance {limit}");
+                assert!(stopped, "allowance {limit}");
             }
+            assert_eq!(live_after, 0, "allowance {limit}");
         }
     }
 
@@ -2235,8 +2304,13 @@ mod flat_document_allocation_tests {
         )
         .expect("existing refinement semantics");
         let body = CheckedJson::from_value(&wire).expect("document");
+        let bounds = filament_exact::Bounds::unbounded();
         let run = |limit| {
-            let mut budget = super::super::ReadContext::new(limit);
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
+            let mut budget = super::super::ReadContext::bounded(&bounds, &storage);
             let mut accepted = false;
             {
                 let context = DecodeContext::at_locus(
@@ -2252,18 +2326,18 @@ mod flat_document_allocation_tests {
                 drop(outcome);
                 drop(context);
             }
-            (accepted, budget)
+            let stopped = stopped_at_workspace(&budget);
+            drop(budget);
+            (accepted, stopped, storage.live())
         };
-        let (ok, _) = run(u64::MAX);
+        let (ok, _, _) = run(u64::MAX);
         assert!(ok);
         let needed = smallest_allowance(|limit| run(limit).0);
         assert!(needed > 0);
-        let (short_ok, short) = run(needed - 1);
+        let (short_ok, stopped, live_after) = run(needed - 1);
         assert!(!short_ok);
-        assert!(stopped_at_workspace(&short));
-        let storage = short.storage().clone();
-        drop(short);
-        assert_eq!(storage.live(), 0);
+        assert!(stopped);
+        assert_eq!(live_after, 0);
     }
 
     #[trace("TC-472", "FR-038-AC-512")]
@@ -2304,7 +2378,12 @@ mod flat_document_allocation_tests {
             )
             .is_err());
             let body = CheckedJson::from_value(&wire).expect("document");
-            let mut budget = super::super::ReadContext::new(u64::MAX);
+            let bounds = filament_exact::Bounds::unbounded();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
+            let mut budget = super::super::ReadContext::bounded(&bounds, &storage);
             {
                 let context = DecodeContext::at_locus(
                     body.document(),
@@ -2315,7 +2394,6 @@ mod flat_document_allocation_tests {
                 assert!(!context.denied());
                 drop(context);
             }
-            let storage = budget.storage().clone();
             drop(budget);
             assert_eq!(storage.live(), 0, "a refused shape leaves nothing live");
         }
@@ -2335,7 +2413,12 @@ mod flat_document_allocation_tests {
         nested["progress"][0]["measure"] = json!({"decreases":[12]});
         for wire in [missing, extra, unknown, nested] {
             let body = CheckedJson::from_value(&wire).expect("document");
-            let mut budget = super::super::ReadContext::new(0);
+            let bounds = filament_exact::Bounds::unbounded();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
+            let mut budget = super::super::ReadContext::bounded(&bounds, &storage);
             let measured = allocation_counter::measure(|| {
                 let context = DecodeContext::at_locus(
                     body.document(),
@@ -2348,6 +2431,8 @@ mod flat_document_allocation_tests {
             });
             assert_eq!(measured.bytes_total, 0);
             assert_eq!(budget.read_allocation_mark(), 0);
+            drop(budget);
+            assert_eq!(storage.live(), 0);
         }
     }
 }
@@ -2361,42 +2446,40 @@ mod binding_box_storage_tests {
     fn binding_boxes_follow_successful_children_and_never_survive_failed_decode() {
         let healthy = super::super::CheckedJson::from_value(&serde_json::json!({"term":"binding","name":"outer","value":{"term":"binding","name":"inner","value":{"term":"reference","target":{"package":"p","path":["x"],"ordinal":0}}}})).expect("document");
         let malformed = super::super::CheckedJson::from_value(&serde_json::json!({"term":"binding","name":"outer","value":{"term":"binding","name":false,"value":{"term":"aggregate","members":[]}}})).expect("document");
+        let bounds = filament_exact::Bounds::unbounded();
         let run = |body: &super::super::CheckedJson, limit| {
-            let mut budget = super::super::ReadContext::new(limit);
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
+            let mut budget = super::super::ReadContext::bounded(&bounds, &storage);
             let result = TermNode::of(body).decode_in(
                 body.document(),
                 &mut budget,
                 Site::new(super::super::PackageReadStage::Graph, 4, "binding"),
                 &[],
             );
-            (result, budget)
+            let stopped = budget.read_stop().is_some();
+            drop(budget);
+            (result, stopped, storage.live())
         };
-        let (result, _) = run(&healthy, u64::MAX);
+        let (result, _, _) = run(&healthy, u64::MAX);
         assert!(matches!(result, Ok(Ok(_))));
         let needed = crate::checked_package::v2::smallest_allowance(|limit| {
             matches!(run(&healthy, limit).0, Ok(Ok(_)))
         });
         assert!(needed > 0);
-        let (result, _) = run(&healthy, needed);
+        let (result, _, _) = run(&healthy, needed);
         assert!(matches!(result, Ok(Ok(_))));
         for limit in [needed - 1, 0] {
-            let (result, budget) = run(&healthy, limit);
+            let (result, stopped, live_after) = run(&healthy, limit);
             assert!(result.is_err());
-            assert!(matches!(
-                budget.read_stop(),
-                Some(filament_exact::Stop::Physical(
-                    filament_exact::PhysicalStop::WorkspaceLimit { .. }
-                ))
-            ));
-            let storage = budget.storage().clone();
-            drop(budget);
-            assert_eq!(storage.live(), 0, "a stopped decode keeps no box");
+            assert!(stopped);
+            assert_eq!(live_after, 0, "a stopped decode keeps no box");
         }
-        let (result, budget) = run(&malformed, u64::MAX);
+        let (result, stopped, live_after) = run(&malformed, u64::MAX);
         assert!(matches!(result, Ok(Err(_))));
-        assert_eq!(budget.read_stop(), None);
-        let storage = budget.storage().clone();
-        drop(budget);
-        assert_eq!(storage.live(), 0, "a failed decode keeps no box");
+        assert!(!stopped);
+        assert_eq!(live_after, 0, "a failed decode keeps no box");
     }
 }

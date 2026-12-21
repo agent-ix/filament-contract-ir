@@ -91,7 +91,7 @@ enum OriginalExtent {
     },
 }
 
-fn native_result<T>(
+fn streamed_result<T>(
     input: &str,
 ) -> Result<serde_json::Value, Box<crate::checked_package::shared::CheckedPackageRefusal>>
 where
@@ -106,9 +106,16 @@ where
     let wrapped = format!("{{\"value\":{input}}}");
     let document =
         std::sync::Arc::new(filament_canonical::read(wrapped.as_bytes(), u64::MAX).expect("JSON"));
-    let mut budget = super::super::NativeJoinBudget::unlimited();
-    match crate::checked_package::common::decode_closed_document::<Field<T>>(&document, &mut budget)
-    {
+    let bounds = filament_exact::Bounds::unbounded();
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
+    let mut context = super::super::ReadContext::bounded(&bounds, &storage);
+    match crate::checked_package::common::decode_closed_document::<Field<T>>(
+        &document,
+        &mut context,
+    ) {
         Ok(value) => Ok(serde_json::to_value(value.value).expect("typed wire")),
         Err(crate::checked_package::common::ValidationFailure::Refused(refusal)) => Err(refusal),
         Err(other) => panic!("unexpected decode outcome: {other:?}"),
@@ -134,8 +141,8 @@ fn streamed_domain_variants_preserve_original_validation_order_and_locus() {
         r#"{"ordinal":false,"type":"population"}"#,
     ] {
         assert_eq!(
-            native_result::<super::DomainKey>(input),
-            native_result::<OriginalDomain>(input),
+            streamed_result::<super::DomainKey>(input),
+            streamed_result::<OriginalDomain>(input),
             "{input}"
         );
     }

@@ -3,7 +3,7 @@
 
 //! Each requirement-validation request is admitted before allocation.
 
-use super::super::{CheckedJson, ClaimForm, NativeJoinBudget};
+use super::super::{CheckedJson, ClaimForm, ReadContext};
 use super::*;
 use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
 use ix_trace_rs::trace;
@@ -56,20 +56,24 @@ fn requirement_frame_uniqueness_uses_a_reserved_index_and_keeps_the_first_duplic
         holds: true,
     };
     let frames = [frame.clone(), frame];
+    let bounds = filament_exact::Bounds::unbounded();
     for repeated in [false, true] {
         let frames = &frames[..if repeated { 2 } else { 1 }];
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                limit,
+            );
             let outcome = validate_frames(
                 Some(frames),
                 &guard_nodes,
                 &kinds,
                 &guard_index,
-                &mut ReadContext::over(&mut budget),
+                &mut ReadContext::bounded(&bounds, &storage),
             );
-            (outcome, budget)
+            (outcome, storage)
         };
-        let (outcome, budget) = run(u64::MAX);
+        let (outcome, storage) = run(u64::MAX);
         if repeated {
             let Err(ValidationFailure::Refused(refusal)) = outcome else {
                 panic!("duplicate must refuse")
@@ -82,18 +86,14 @@ fn requirement_frame_uniqueness_uses_a_reserved_index_and_keeps_the_first_duplic
         } else {
             assert!(outcome.is_ok());
         }
-        let storage = budget.storage().clone();
-        drop(budget);
         assert_eq!(storage.live(), 0, "repeated {repeated}");
         let needed =
             smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0, "the index reserves live storage");
         assert_eq!(run(needed).0.is_ok(), !repeated);
-        let (short, budget) = run(needed - 1);
+        let (short, storage) = run(needed - 1);
         assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
-        let storage = budget.storage().clone();
         drop(short);
-        drop(budget);
         assert_eq!(storage.live(), 0);
     }
 }
@@ -155,6 +155,7 @@ fn requirement_record_inspection_borrows_ids_lists_and_numeric_path_segments() {
 #[trace("FR-358-AC-12", "FR-358-AC-13")]
 #[test]
 fn requirement_validation_indexes_are_reserved_before_the_first_invalid_record() {
+    let bounds = filament_exact::Bounds::unbounded();
     for form in [ClaimForm::ValueValidity, ClaimForm::OperationContract] {
         let id = CheckedNodeId {
             package: "p".into(),
@@ -178,7 +179,11 @@ fn requirement_validation_indexes_are_reserved_before_the_first_invalid_record()
         }];
         let index = [(&id, 0)].into_iter().collect();
         let evidence = super::super::CheckedPackageEvidence::new();
-        let mut budget = NativeJoinBudget::unlimited();
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
+        let mut context = ReadContext::bounded(&bounds, &storage);
         let outcome = validate(
             None,
             None,
@@ -190,19 +195,22 @@ fn requirement_validation_indexes_are_reserved_before_the_first_invalid_record()
             &[],
             &[],
             &evidence,
-            &mut ReadContext::over(&mut budget),
+            &mut context,
         );
         assert!(matches!(outcome, Err(ValidationFailure::Refused(_))));
         assert!(
-            budget.storage().live() > 0,
+            storage.live() > 0,
             "{form:?} the refusal diagnostic holds live storage"
         );
-        let storage = budget.storage().clone();
         drop(outcome);
-        drop(budget);
+        drop(context);
         assert_eq!(storage.live(), 0, "{form:?}");
 
-        let mut zero = NativeJoinBudget::new(u64::MAX, 0);
+        let zero_storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            0,
+        );
+        let mut zero = ReadContext::bounded(&bounds, &zero_storage);
         let result = validate(
             None,
             None,
@@ -214,7 +222,7 @@ fn requirement_validation_indexes_are_reserved_before_the_first_invalid_record()
             &[],
             &[],
             &evidence,
-            &mut ReadContext::over(&mut zero),
+            &mut zero,
         );
         assert!(
             matches!(
@@ -225,7 +233,7 @@ fn requirement_validation_indexes_are_reserved_before_the_first_invalid_record()
             ),
             "the record index must stop before invalid-record diagnostics: {result:?}"
         );
-        assert_eq!(zero.storage().live(), 0);
+        assert_eq!(zero_storage.live(), 0);
     }
 }
 
@@ -385,7 +393,12 @@ fn operation_contract_population_admits_process_and_rejects_other_member_kinds()
 
     let run = |form| {
         let (nodes, kinds, terms, operand_rows, evidence) = fixture(form);
-        let mut cx = ReadContext::new(u64::MAX);
+        let bounds = filament_exact::Bounds::unbounded();
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
+        let mut cx = ReadContext::bounded(&bounds, &storage);
         let index = GraphIndex::build(nodes.iter().map(|node| &node.node_id), &mut cx)
             .expect("fixture graph index");
         let result = validate_operation_contract_node(
