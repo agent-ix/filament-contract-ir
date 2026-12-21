@@ -8404,7 +8404,6 @@ pub(crate) fn add_state_clause_operation_contract_record_for_occurrence(
         })
         .expect("settled requested claim occurrence")
         .clone();
-    eprintln!("claim source lookup: old={claim_id} new={claim_source_id} occurrence={claim_occurrence} candidates={:?}", package["source_map"].as_array().expect("source map").iter().filter(|entry| entry["role"] == claim_occurrence["role"] && entry["ordinal"] == claim_occurrence["ordinal"]).collect::<Vec<_>>());
     let record_reference = document_held_record_id(&package, record_position);
     let raw_record_id = package["semantic_graph"]["nodes"][record_position]["node_id"].clone();
     for entry in package["source_map"].as_array_mut().expect("source map") {
@@ -8412,18 +8411,26 @@ pub(crate) fn add_state_clause_operation_contract_record_for_occurrence(
             entry["node_id"] = record_reference.clone();
         }
     }
-    let claim_source = package["source_map"]
+    let source_entries = package["source_map"]
         .as_array()
-        .expect("source map")
+        .expect("source map");
+    let claim_source = source_entries
         .iter()
         .position(|entry| {
             (entry["node_id"] == claim_source_id || entry["node_id"] == claim_id)
                 && entry["role"] == claim_occurrence["role"]
                 && entry["ordinal"] == claim_occurrence["ordinal"]
         })
+        .or_else(|| {
+            source_entries.iter().position(|entry| {
+                (entry["node_id"] == claim_source_id || entry["node_id"] == claim_id)
+                    && entry["role"] == claim_occurrence["role"]
+            })
+        })
         .expect("claim source entry");
     let claim_regions = package["source_map"][claim_source]["regions"].clone();
     package["source_map"][claim_source]["node_id"] = claim_source_id;
+    package["source_map"][claim_source]["ordinal"] = claim_occurrence["ordinal"].clone();
     let record_source = package["source_map"]
         .as_array_mut()
         .expect("source map")

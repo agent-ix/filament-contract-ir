@@ -2492,7 +2492,8 @@ pub(crate) fn state_operand_fixture() -> (Value, usize) {
 #[trace("TC-056", "FR-040-AC-7", "FR-040-AC-28")]
 #[test]
 fn tc_056_operation_anchors_admit_their_three_bindings_and_joins() {
-    let package = StatePackage::new();
+    let mut package = StatePackage::new();
+    add_local_state_operation_contract_records(&mut package.value);
     admits(&package.value);
     let anchor = package.at("state", "operation_anchor");
     let frame = package.at("state", "frame");
@@ -2535,9 +2536,10 @@ fn tc_056_operation_anchors_admit_their_three_bindings_and_joins() {
         ),
     ];
     for (case, body) in shapes {
-        let value = StatePackage::new()
+        let mut value = StatePackage::new()
             .edit(anchor, |node| node["body"] = body)
             .value;
+        add_local_state_operation_contract_records(&mut value);
         expect(
             case,
             &value,
@@ -2549,9 +2551,10 @@ fn tc_056_operation_anchors_admit_their_three_bindings_and_joins() {
     }
     let clause = package.clause("invariant");
     let clause_body = nodes(&package.value)[clause]["body"].clone();
-    let value = StatePackage::new()
+    let mut value = StatePackage::new()
         .edit(anchor, |node| node["body"] = clause_body)
         .value;
+    add_local_state_operation_contract_records(&mut value);
     expect(
         "a root state-clause application",
         &value,
@@ -6080,6 +6083,23 @@ fn tc_462_multiple_claims_of_one_node_share_the_admitted_point() {
         .push(second_source);
     add_clause_operation_contract_record_for_occurrence(&mut source.value, position, 0);
     let position = source.clause("invariant");
+    let claim_id = source.value["semantic_graph"]["nodes"][position]["node_id"].clone();
+    let mut second_source = source.value["source_map"]
+        .as_array()
+        .expect("source map")
+        .iter()
+        .find(|entry| {
+            entry["node_id"] == claim_id
+                && entry["role"] == "claim"
+                && entry["ordinal"] == 0
+        })
+        .expect("first claim source entry after first record")
+        .clone();
+    second_source["ordinal"] = json!(1);
+    source.value["source_map"]
+        .as_array_mut()
+        .expect("source map")
+        .push(second_source);
     add_clause_operation_contract_record_for_occurrence(&mut source.value, position, 1);
     refresh_claim_names(&mut source.value);
     let clause_position = source.clause("invariant");
@@ -6400,91 +6420,59 @@ fn refresh_relation_operation_contract_records(package: &mut Value) {
             }
         }
     }
-}
 
-fn refresh_relation_operation_contract_records(package: &mut Value) {
-    let graph_nodes = nodes(package);
-    let replacements = graph_nodes
-        .iter()
-        .filter(|node| node["semantic_form"] == "operation_contract")
-        .map(|node| {
-            let member = |name: &str| {
-                node["body"]["members"]
-                    .as_array()
-                    .expect("operation-contract members")
-                    .iter()
-                    .find(|entry| entry["name"] == name)
-                    .expect("operation-contract member")["value"]
-                    .clone()
-            };
-            let claim = member("claim")["target"].clone();
-            let occurrence = member("occurrence");
-            let occurrence_members = occurrence["members"]
-                .as_array()
-                .expect("operation-contract occurrence members");
-            let role = occurrence_members
+    let updates = package["requirement_items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item["kind"] == "operation-contract")
+        .enumerate()
+        .map(|(expected, item)| {
+            let record = item["record"].clone();
+            let graph_nodes = nodes(package);
+            let position = graph_nodes
                 .iter()
-                .find(|entry| entry["name"] == "role")
-                .expect("occurrence role")["value"]["value"]
-                .clone();
-            let ordinal = occurrence_members
-                .iter()
-                .find(|entry| entry["name"] == "ordinal")
-                .expect("occurrence ordinal")["value"]["value"]
+                .enumerate()
+                .find(|(position, node)| {
+                    node["semantic_form"] == "operation_contract"
+                        && held_operation_contract_record_id(package, *position) == record
+                })
+                .map(|(position, _)| position)
+                .expect("operation-contract record node");
+            let old = graph_nodes[position]["occurrences"][0]["ordinal"]
                 .as_u64()
-                .expect("ordinal value");
-            let result_bound = member("result_bound")["target"].clone();
-            let claim_position = graph_nodes
-                .iter()
-                .position(|candidate| candidate["node_id"] == claim)
-                .expect("operation-contract claim position");
-            let bound_position = graph_nodes
-                .iter()
-                .position(|candidate| candidate["node_id"] == result_bound)
-                .expect("operation-contract bound position");
-            let path = json!([
-                "claim", "operation_contract", {"node": claim_position}, role,
-                ordinal.to_string(), "bound", {"node": bound_position}, "invariant", "true",
-                "operation", "none", "objects", "0", "populations", "0", "extent", "bounded"
-            ]);
-            let expected = structural_id(
-                package["name"].as_str().expect("package name"),
-                path.as_array().expect("identity path").clone(),
-                0,
-            );
-            (node["node_id"].clone(), expected, claim, role, ordinal)
+                .expect("generated operation-contract ordinal");
+            (
+                record,
+                old,
+                u64::try_from(expected).expect("operation-contract ordinal fits u64"),
+            )
         })
         .collect::<Vec<_>>();
-
-    for (old, expected, claim, role, ordinal) in replacements {
-        if old != expected {
-            reassign_node_id(package, &old, &expected);
-        }
-        let claim_regions = package["source_map"]
-            .as_array()
-            .expect("source map")
+    for (record, old, expected) in updates {
+        let graph_nodes = nodes(package);
+        let position = graph_nodes
             .iter()
-            .find(|entry| {
-                entry["node_id"] == claim && entry["role"] == role && entry["ordinal"] == ordinal
+            .enumerate()
+            .find(|(position, node)| {
+                node["semantic_form"] == "operation_contract"
+                    && held_operation_contract_record_id(package, *position) == record
             })
-            .map(|entry| entry["regions"].clone());
-        for item in package["requirement_items"]
+            .map(|(position, _)| position)
+            .expect("operation-contract record node");
+        package["semantic_graph"]["nodes"][position]["occurrences"][0]["ordinal"] =
+            json!(expected);
+        for entry in package["source_map"]
             .as_array_mut()
-            .into_iter()
-            .flatten()
-            .filter(|item| item["claim"]["node"] == claim)
+            .expect("source map")
+            .iter_mut()
+            .filter(|entry| {
+                entry["node_id"] == record
+                    && entry["role"] == "generated"
+                    && entry["ordinal"] == old
+            })
         {
-            item["record"] = expected.clone();
-        }
-        if let Some(regions) = claim_regions {
-            for entry in package["source_map"]
-                .as_array_mut()
-                .expect("source map")
-                .iter_mut()
-                .filter(|entry| entry["node_id"] == expected && entry["role"] == "generated")
-            {
-                entry["regions"] = regions.clone();
-            }
+            entry["ordinal"] = json!(expected);
         }
     }
 }
@@ -6964,7 +6952,6 @@ fn step_relation_identity_tracks_effective_premises() {
             base["semantic_graph"]["nodes"][relation]["body"],
             candidate["semantic_graph"]["nodes"][at]["body"]
         );
-        eprintln!("contracts after identity edit: {:#?}", nodes(candidate).iter().enumerate().filter(|(_, node)| node["semantic_form"] == "operation_contract").map(|(position, node)| (position, &node["node_id"], &node["occurrences"], &node["dependencies"])).collect::<Vec<_>>());
         admits(candidate);
     };
     let mut precondition = base.clone();
@@ -6999,10 +6986,22 @@ fn step_relation_identity_tracks_effective_premises() {
     let mut next = invariant;
     next["node_id"] = node_id(&"f3".repeat(32));
     next["body"]["arguments"][2]["target"] = node_id(&family_key("a4a4"));
+    let added_clause_id = next["node_id"].clone();
     added["semantic_graph"]["nodes"]
         .as_array_mut()
         .expect("nodes")
         .push(next);
+    add_empty_clause_population_bounds(&mut added, &added_clause_id);
+    settle_step_relation(&mut added);
+    let added_clause_position = nodes(&added)
+        .iter()
+        .position(|node| {
+            node["semantic_form"] == "state_clause"
+                && node["body"]["operation"]["member"]["clause"] == "invariant"
+                && node["body"]["arguments"][2]["target"] == node_id(&family_key("a4a4"))
+        })
+        .expect("added local invariant");
+    add_clause_operation_contract_record(&mut added, added_clause_position);
     settle_step_relation(&mut added);
     let mut ids = nodes(&added)
         .iter()
