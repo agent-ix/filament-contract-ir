@@ -25,6 +25,7 @@ use super::{
     ApplicationOperator, LawRole, OperationConstraintKind, OperationMemberKind, OperationModeKind,
 };
 use serde::Deserialize;
+use filament_exact::StorageLease;
 use std::sync::Arc;
 
 #[cfg(test)]
@@ -250,7 +251,7 @@ impl<'de> Deserialize<'de> for OperationConstraint {
 
 /// Reads a fresh production catalog, owned by the caller.
 pub(super) fn production_catalog() -> Result<CatalogRef, CatalogReadError> {
-    read_catalog(CATALOG_BYTES).map(|catalog| CatalogRef(Arc::new(catalog)))
+    read_catalog(CATALOG_BYTES).map(|catalog| CatalogRef::new(catalog, None))
 }
 
 /// Reads a fresh production catalog through the read's caller budget.
@@ -260,13 +261,21 @@ pub(super) fn read_catalog_budgeted(
     super::operation_catalog_index::read_catalog_budgeted(CATALOG_BYTES, budget)
 }
 
+/// Reads the production catalog directly under kernel bounds and live storage.
+pub(super) fn read_catalog_bounded(
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<CatalogRef, super::operation_catalog_index::CatalogBoundedStop> {
+    super::operation_catalog_index::read_catalog_bounded(CATALOG_BYTES, bounds, storage)
+}
+
 /// Owns a catalog supplied by a test that injects an unavailable catalog.
 #[cfg(test)]
 pub(super) fn available(
     read: &'static Result<OperationCatalog, CatalogReadError>,
 ) -> Result<CatalogRef, CatalogReadError> {
     read.as_ref()
-        .map(|catalog| CatalogRef(Arc::new(catalog.clone())))
+        .map(|catalog| CatalogRef::new(catalog.clone(), None))
         .map_err(Clone::clone)
 }
 
@@ -281,13 +290,27 @@ pub fn initialize_operation_catalog() -> Result<(), CatalogReadError> {
 
 /// The owned catalog an admitted package was read against. Packages compare
 /// equal by content, not by catalog allocation.
+pub(super) struct CatalogAllocation {
+    pub(super) catalog: OperationCatalog,
+    _storage: Option<StorageLease>,
+}
+
 #[derive(Clone)]
-pub(super) struct CatalogRef(pub(super) Arc<OperationCatalog>);
+pub(super) struct CatalogRef(pub(super) Arc<CatalogAllocation>);
+
+impl CatalogRef {
+    pub(super) fn new(catalog: OperationCatalog, storage: Option<StorageLease>) -> Self {
+        Self(Arc::new(CatalogAllocation {
+            catalog,
+            _storage: storage,
+        }))
+    }
+}
 
 impl std::ops::Deref for CatalogRef {
     type Target = OperationCatalog;
     fn deref(&self) -> &OperationCatalog {
-        &self.0
+        &self.0.catalog
     }
 }
 

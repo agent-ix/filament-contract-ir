@@ -1232,16 +1232,29 @@ fn selected_model_enum_rows(
     )
 }
 
-/// Visits the strict join of these rows needs, measured on an unlimited budget.
-fn enum_join_visits(
+fn enum_join(
     package: &filament_contract_model::CheckedPackageV2,
     declarations: Vec<SelectedModelEnumDeclarationRow>,
     members: Vec<SelectedModelEnumMemberRow>,
-) -> u64 {
-    let mut budget = filament_contract_model::NativeJoinBudget::unlimited();
-    SelectedModelEnums::from_stage_rows(package, declarations, members, &mut budget)
-        .expect("rows join");
-    budget.visits()
+) -> SelectedModelEnums<'_> {
+    let bounds = filament_exact::Bounds::unbounded();
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
+    SelectedModelEnums::from_stage_rows_bounded(package, declarations, members, &bounds, &storage)
+        .expect("rows join")
+}
+
+fn enum_refusal(
+    error: filament_contract_model::SelectedModelEnumBoundedError,
+) -> filament_contract_model::SelectedModelEnumError {
+    match error {
+        filament_contract_model::SelectedModelEnumBoundedError::Refused(error) => error,
+        filament_contract_model::SelectedModelEnumBoundedError::Stopped(stop) => {
+            panic!("expected enum refusal, stopped: {stop:?}")
+        }
+    }
 }
 
 #[test]
@@ -1252,70 +1265,54 @@ fn model_enum_stage_rows_join_selected_declaration_and_exact_members() {
     };
     let (declaration, gold) = selected_model_enum_rows(TIER, "Gold");
     let (_, two) = selected_model_enum_rows(TIER, "2x");
-    let needed = enum_join_visits(
-        &package,
-        vec![declaration.clone()],
-        vec![gold.clone(), two.clone()],
+    let joined = enum_join(&package, vec![declaration.clone()], vec![gold.clone(), two.clone()]);
+    let bounds = filament_exact::Bounds::unbounded();
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
     );
-    let joined = SelectedModelEnums::from_stage_rows(
-        &package,
-        [declaration.clone()],
-        [gold.clone(), two.clone()],
-        &mut filament_contract_model::NativeJoinBudget::new(needed, u64::MAX),
-    )
-    .expect("selected model enum rows join admission");
     assert_eq!(
         joined
-            .read_declaration(
+            .read_declaration_bounded(
                 &package,
                 &declaration.structural_node,
-                &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX)
+                &bounds,
+                &storage,
             )
             .expect("declaration row"),
         &declaration
     );
     assert_eq!(
         joined
-            .read_member(
+            .read_member_bounded(
                 &package,
                 &gold.structural_node,
-                &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX)
+                &bounds,
+                &storage,
             )
             .expect("member row"),
         &gold
     );
     assert_eq!(
         joined
-            .read_member(
+            .read_member_bounded(
                 &package,
                 &two.structural_node,
-                &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX)
+                &bounds,
+                &storage,
             )
             .expect("second member row"),
         &two
     );
-    assert_eq!(
-        joined
-            .read_member(
-                &package,
-                &declaration.structural_node,
-                &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX)
-            )
-            .expect_err("declaration is not an enum member")
-            .code,
-        SelectedModelEnumErrorCode::UnavailableWitness
-    );
-    assert_eq!(
-        SelectedModelEnums::from_stage_rows(
+    let refusal = joined
+        .read_member_bounded(
             &package,
-            [declaration],
-            [gold, two],
-            &mut filament_contract_model::NativeJoinBudget::new(needed - 1, u64::MAX)
+            &declaration.structural_node,
+            &bounds,
+            &storage,
         )
-        .expect_err("one visit short of both members")
-        .code,
-        SelectedModelEnumErrorCode::WorkLimit
-    );
+        .expect_err("declaration is not an enum member");
+    assert_eq!(enum_refusal(refusal).code, SelectedModelEnumErrorCode::UnavailableWitness);
 }
 
 #[trace("FR-357-AC-14")]
@@ -1326,14 +1323,12 @@ fn model_enum_shape_rows_preserve_producer_variants_and_refuse_mismatch() {
         panic!("selected enum fixture must admit");
     };
     let (declaration, member) = selected_model_enum_rows(TIER, "Gold");
-    let needed = enum_join_visits(&package, vec![declaration.clone()], vec![member.clone()]);
-    let joined = SelectedModelEnums::from_stage_rows(
-        &package,
-        [declaration.clone()],
-        [member.clone()],
-        &mut filament_contract_model::NativeJoinBudget::new(needed, u64::MAX),
-    )
-    .expect("identity rows join");
+    let joined = enum_join(&package, vec![declaration.clone()], vec![member.clone()]);
+    let bounds = filament_exact::Bounds::unbounded();
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
     let variant =
         filament_contract_model::exact_fixture::variant(declaration.node_key.clone(), "Gold")
             .expect("fixture variant");
@@ -1351,40 +1346,19 @@ fn model_enum_shape_rows_preserve_producer_variants_and_refuse_mismatch() {
             variant: variant.clone(),
         }],
     };
-    let mut measured = filament_contract_model::NativeJoinBudget::unlimited();
     joined
-        .read_shape(&package, &row, &mut measured)
+        .read_shape_bounded(&package, &row, &bounds, &storage)
         .expect("shape joins");
-    let used = measured.visits();
-    assert!(used > 0);
-    assert_eq!(
-        joined.read_shape(
-            &package,
-            &row,
-            &mut filament_contract_model::NativeJoinBudget::new(used, u64::MAX)
-        ),
-        Ok(())
-    );
     assert_eq!(row.shape.variants().next(), Some(&variant));
-    let denied = joined
-        .read_shape(
-            &package,
-            &row,
-            &mut filament_contract_model::NativeJoinBudget::new(used - 1, u64::MAX),
-        )
-        .unwrap_err();
-    assert_eq!(denied.code, SelectedModelEnumErrorCode::WorkLimit);
 
     let mut wrong = row.clone();
     wrong.cases[0].variant =
         filament_contract_model::exact_fixture::variant(enum_key("another"), "Gold").unwrap();
-    let refused = joined
-        .read_shape(
-            &package,
-            &wrong,
-            &mut filament_contract_model::NativeJoinBudget::new(used, u64::MAX),
-        )
-        .unwrap_err();
+    let refused = enum_refusal(
+        joined
+            .read_shape_bounded(&package, &wrong, &bounds, &storage)
+            .unwrap_err(),
+    );
     assert_eq!(refused.code, SelectedModelEnumErrorCode::MismatchedWitness);
     assert_eq!(refused.node.as_deref(), Some(&member.structural_node));
 }
@@ -1396,103 +1370,81 @@ fn model_enum_stage_rows_refuse_foreign_missing_duplicate_and_wrong_case() {
         panic!("selected enum fixture must admit");
     };
     let (declaration, member) = selected_model_enum_rows(TIER, "Gold");
-    let empty = SelectedModelEnums::from_stage_rows(
-        &package,
-        [],
-        [],
-        &mut filament_contract_model::NativeJoinBudget::new(0, u64::MAX),
-    )
-    .expect("empty index");
-    assert_eq!(
-        empty
-            .read_declaration(
-                &package,
-                &declaration.structural_node,
-                &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX)
-            )
-            .expect_err("missing declaration row")
-            .code,
-        SelectedModelEnumErrorCode::UnavailableWitness
+    let bounds = filament_exact::Bounds::unbounded();
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
     );
+    let empty = enum_join(&package, vec![], vec![]);
+    let missing = enum_refusal(
+        empty
+            .read_declaration_bounded(&package, &declaration.structural_node, &bounds, &storage)
+            .expect_err("missing declaration row"),
+    );
+    assert_eq!(missing.code, SelectedModelEnumErrorCode::UnavailableWitness);
     let mut wrong_identity = member.clone();
     wrong_identity.member_original_identity = "another/member".into();
-    assert_eq!(
-        SelectedModelEnums::from_stage_rows(
-            &package,
-            [declaration.clone()],
-            [wrong_identity],
-            &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
-        )
-        .expect_err("wrong original member identity")
-        .code,
-        SelectedModelEnumErrorCode::MismatchedWitness
-    );
+    assert_eq!(enum_refusal(SelectedModelEnums::from_stage_rows_bounded(
+        &package,
+        [declaration.clone()],
+        [wrong_identity],
+        &bounds,
+        &storage,
+    ).expect_err("wrong original member identity")).code, SelectedModelEnumErrorCode::MismatchedWitness);
     let mut wrong_case = member.clone();
     wrong_case.case = "Unknown".into();
     assert_eq!(
-        SelectedModelEnums::from_stage_rows(
+        enum_refusal(SelectedModelEnums::from_stage_rows_bounded(
             &package,
             [declaration.clone()],
             [wrong_case],
-            &mut filament_contract_model::NativeJoinBudget::unlimited()
+            &bounds,
+            &storage,
         )
-        .expect_err("case absent from selected model")
+        .expect_err("case absent from selected model"))
         .code,
         SelectedModelEnumErrorCode::MismatchedWitness
     );
     assert_eq!(
-        SelectedModelEnums::from_stage_rows(
+        enum_refusal(SelectedModelEnums::from_stage_rows_bounded(
             &package,
             [declaration.clone()],
             [member.clone(), member.clone()],
-            &mut filament_contract_model::NativeJoinBudget::unlimited(),
+            &bounds,
+            &storage,
         )
-        .expect_err("duplicate member row")
+        .expect_err("duplicate member row"))
         .code,
         SelectedModelEnumErrorCode::ConflictingWitness
     );
     let mut colliding_member = member.clone();
     colliding_member.member_key = declaration.node_key.clone();
     assert_eq!(
-        SelectedModelEnums::from_stage_rows(
+        enum_refusal(SelectedModelEnums::from_stage_rows_bounded(
             &package,
             [declaration.clone()],
             [colliding_member],
-            &mut filament_contract_model::NativeJoinBudget::unlimited(),
+            &bounds,
+            &storage,
         )
-        .expect_err("declaration and member cannot share one Exact key")
+        .expect_err("declaration and member cannot share one Exact key"))
         .code,
         SelectedModelEnumErrorCode::ConflictingWitness
     );
-    let needed = enum_join_visits(&package, vec![declaration.clone()], vec![member.clone()]);
-    let joined = SelectedModelEnums::from_stage_rows(
-        &package,
-        [declaration.clone()],
-        [member.clone()],
-        &mut filament_contract_model::NativeJoinBudget::new(needed, u64::MAX),
-    )
-    .expect("valid rows");
+    let joined = enum_join(&package, vec![declaration.clone()], vec![member.clone()]);
     assert_eq!(
-        joined
-            .read_member(
-                &package.clone(),
-                &member.structural_node,
-                &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX)
-            )
-            .expect_err("another package instance")
+        enum_refusal(
+            joined
+                .read_member_bounded(
+                    &package.clone(),
+                    &member.structural_node,
+                    &bounds,
+                    &storage,
+                )
+                .expect_err("another package instance")
+        )
             .code,
         SelectedModelEnumErrorCode::ForeignPackage
-    );
-    assert_eq!(
-        SelectedModelEnums::from_stage_rows(
-            &package,
-            [declaration],
-            [member],
-            &mut filament_contract_model::NativeJoinBudget::new(needed - 1, u64::MAX)
-        )
-        .expect_err("one visit short")
-        .code,
-        SelectedModelEnumErrorCode::WorkLimit
     );
 }
 
@@ -1833,7 +1785,12 @@ fn held_model_enum_equality(operation: &str) -> HeldModelEnumEquality {
 /// equality facts are local: the held node, not the node id's package name, decides locality.
 #[test]
 fn held_model_enum_equality_facts_are_local_for_eq_and_ne() {
-    use filament_contract_model::{CheckedOccurrence, CheckedOccurrenceRole, NativeJoinBudget};
+    use filament_contract_model::{CheckedOccurrence, CheckedOccurrenceRole};
+    let bounds = filament_exact::Bounds::unbounded();
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
 
     let occurrence = CheckedOccurrence {
         role: CheckedOccurrenceRole::Expression,
@@ -1846,13 +1803,14 @@ fn held_model_enum_equality_facts_are_local_for_eq_and_ne() {
         let case = held_model_enum_equality(operation);
         let admitted = case
             .package
-            .admitted_equality(
+            .admitted_equality_bounded(
                 &case.application.application,
                 &occurrence,
                 std::slice::from_ref(&case.application),
                 &case.facts,
                 &[],
-                &mut NativeJoinBudget::new(u64::MAX, u64::MAX),
+                &bounds,
+                &storage,
             )
             .unwrap_or_else(|error| panic!("{operation}: held model enum must admit: {error:?}"));
         assert_eq!(
@@ -1893,8 +1851,14 @@ fn held_model_enum_equality_facts_are_local_for_eq_and_ne() {
 #[test]
 fn unheld_or_wrong_owner_model_enum_fact_refuses_with_node() {
     use filament_contract_model::{
-        AdmittedEqualityReadErrorCode, CheckedOccurrence, CheckedOccurrenceRole, NativeJoinBudget,
+        AdmittedEqualityBoundedReadError, AdmittedEqualityReadErrorCode, CheckedOccurrence,
+        CheckedOccurrenceRole,
     };
+    let bounds = filament_exact::Bounds::unbounded();
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
 
     let occurrence = CheckedOccurrence {
         role: CheckedOccurrenceRole::Expression,
@@ -1902,16 +1866,23 @@ fn unheld_or_wrong_owner_model_enum_fact_refuses_with_node() {
     };
     let case = held_model_enum_equality("filament.op.enum.eq");
     let read = |facts: &[filament_contract_model::SelectedEqualityFactRow]| {
-        case.package
-            .admitted_equality(
+        let error = case.package
+            .admitted_equality_bounded(
                 &case.application.application,
                 &occurrence,
                 std::slice::from_ref(&case.application),
                 facts,
                 &[],
-                &mut NativeJoinBudget::new(u64::MAX, u64::MAX),
+                &bounds,
+                &storage,
             )
-            .expect_err("changed fact refuses")
+            .expect_err("changed fact refuses");
+        match error {
+            AdmittedEqualityBoundedReadError::Refused(error) => error,
+            AdmittedEqualityBoundedReadError::Stopped(stop) => {
+                panic!("changed fact should refuse, stopped: {stop:?}")
+            }
+        }
     };
 
     // The last member row names a node this package does not hold; the earlier held-model
@@ -4828,23 +4799,42 @@ fn a_storage_denied_relationship_destination_read_stops_with_a_typed_outcome() {
         diagnostics: 1 << 24,
         work: 1 << 50,
     };
-    let mut measured = filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX);
-    let admitted = CheckedPackageV2::read_with_budget(&bytes, limits, &evidence, &mut measured);
+    let bounds = filament_exact::Bounds::unbounded();
+    let measured = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
+    let admitted = filament_contract_model::read_checked_package_bounded(
+        &bytes,
+        limits,
+        &evidence,
+        &bounds,
+        &measured,
+    );
     assert!(matches!(
         admitted,
-        filament_contract_model::CheckedPackageV2BudgetedReadResult::Admitted(_)
+        filament_contract_model::CheckedPackageDispatchResult::AdmittedV2(_)
     ));
-    let held = measured.storage().live();
+    let held = measured.live();
     assert!(held > 0, "the admitted package holds live storage");
     drop(admitted);
-    assert_eq!(measured.storage().live(), 0);
+    assert_eq!(measured.live(), 0);
     for bound in [0, held / 2, held - 1] {
-        let mut budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, bound);
-        let result = CheckedPackageV2::read_with_budget(&bytes, limits, &evidence, &mut budget);
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            bound,
+        );
+        let result = filament_contract_model::read_checked_package_bounded(
+            &bytes,
+            limits,
+            &evidence,
+            &bounds,
+            &storage,
+        );
         assert!(
             matches!(
                 &result,
-                filament_contract_model::CheckedPackageV2BudgetedReadResult::Stopped(
+                filament_contract_model::CheckedPackageDispatchResult::Stopped(
                     filament_exact::Stop::Physical(
                         filament_exact::PhysicalStop::WorkspaceLimit { bound: limit, .. }
                     )
@@ -4854,7 +4844,7 @@ fn a_storage_denied_relationship_destination_read_stops_with_a_typed_outcome() {
         );
         drop(result);
         assert_eq!(
-            budget.storage().live(),
+            storage.live(),
             0,
             "bound {bound} leaves nothing live"
         );

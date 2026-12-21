@@ -324,31 +324,6 @@ impl EnumVisits<'_> {
 }
 
 impl<'a> SelectedModelEnums<'a> {
-    /// Join producer rows to an admitted package under the caller's visit limit.
-    ///
-    /// A failure returns no index. Empty input is valid and later reads refuse
-    /// missing witnesses. Each row and selected member lookup is a visit.
-    pub fn from_stage_rows(
-        package: &'a CheckedPackageV2,
-        declarations: impl IntoIterator<Item = SelectedModelEnumDeclarationRow>,
-        members: impl IntoIterator<Item = SelectedModelEnumMemberRow>,
-        budget: &mut NativeJoinBudget,
-    ) -> Result<Self, SelectedModelEnumError> {
-        budget.begin();
-        let mut cx = EnumVisits {
-            bounds: budget.bounds().clone(),
-            storage: budget.storage().clone(),
-            native: Some(budget),
-        };
-        Self::from_stage_rows_inner(
-            package,
-            declarations.into_iter().map(storage::RowClaim::Owned),
-            members.into_iter().map(storage::RowClaim::Owned),
-            &mut cx,
-        )
-        .map_err(|error| cx.public_error(error))
-    }
-
     /// Join producer rows to an admitted package under kernel bounds and the
     /// caller's live storage owner, without a work counter.
     pub fn from_stage_rows_bounded(
@@ -494,23 +469,6 @@ impl<'a> SelectedModelEnums<'a> {
         })
     }
 
-    /// Return the validated declaration row for this admitted package instance.
-    pub fn read_declaration(
-        &self,
-        package: &CheckedPackageV2,
-        node: &CheckedNodeId,
-        budget: &mut NativeJoinBudget,
-    ) -> Result<&SelectedModelEnumDeclarationRow, SelectedModelEnumError> {
-        budget.begin();
-        let mut cx = EnumVisits {
-            bounds: budget.bounds().clone(),
-            storage: budget.storage().clone(),
-            native: Some(budget),
-        };
-        self.read_declaration_inner(package, node, &mut cx)
-            .map_err(|error| cx.public_error(error))
-    }
-
     /// Return the validated declaration row under kernel bounds and the
     /// caller's live storage owner, without a work counter.
     pub fn read_declaration_bounded(
@@ -540,23 +498,6 @@ impl<'a> SelectedModelEnums<'a> {
             .ok_or_else(|| cx.refusal(SelectedModelEnumErrorCode::UnavailableWitness, node))
     }
 
-    /// Return the validated member row for this admitted package instance.
-    pub fn read_member(
-        &self,
-        package: &CheckedPackageV2,
-        node: &CheckedNodeId,
-        budget: &mut NativeJoinBudget,
-    ) -> Result<&SelectedModelEnumMemberRow, SelectedModelEnumError> {
-        budget.begin();
-        let mut cx = EnumVisits {
-            bounds: budget.bounds().clone(),
-            storage: budget.storage().clone(),
-            native: Some(budget),
-        };
-        self.read_member_inner(package, node, &mut cx)
-            .map_err(|error| cx.public_error(error))
-    }
-
     /// Return the validated member row under kernel bounds and the caller's
     /// live storage owner, without a work counter.
     pub fn read_member_bounded(
@@ -584,23 +525,6 @@ impl<'a> SelectedModelEnums<'a> {
         self.members
             .get(node)
             .ok_or_else(|| cx.refusal(SelectedModelEnumErrorCode::UnavailableWitness, node))
-    }
-
-    /// Join one FSL-issued shape to the already admitted declaration and case identities.
-    pub fn read_shape(
-        &self,
-        package: &CheckedPackageV2,
-        row: &SelectedModelEnumShapeRow,
-        budget: &mut NativeJoinBudget,
-    ) -> Result<(), SelectedModelEnumError> {
-        budget.begin();
-        let mut cx = EnumVisits {
-            bounds: budget.bounds().clone(),
-            storage: budget.storage().clone(),
-            native: Some(budget),
-        };
-        self.read_shape_inner(package, row, &mut cx)
-            .map_err(|error| cx.public_error(error))
     }
 
     /// Join one shape under kernel bounds and the caller's live storage

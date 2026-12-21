@@ -412,6 +412,27 @@ impl CheckedPackageV2 {
         )
     }
 
+    pub(crate) fn read_unit_definition_runtime_bounded<'a>(
+        &'a self,
+        requested: &'a [CheckedNodeId],
+        rows: &'a [NominalDeclarationRow<'a>],
+        positions: &[usize],
+        dimension_positions: &mut LeasedVec<usize>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<UnitDefinitionRead<'a>, NominalReadBoundedError<'a>> {
+        bounds.poll().map_err(NominalReadBoundedError::Stopped)?;
+        let mut budget = Budget::bounded(bounds, storage);
+        self.read_unit_definition_inner(
+            requested,
+            rows,
+            Some(positions),
+            Some(dimension_positions),
+            &mut budget,
+        )
+        .map_err(bounded_nominal_error)
+    }
+
     fn read_unit_definition_inner<'a>(
         &'a self,
         requested: &'a [CheckedNodeId],

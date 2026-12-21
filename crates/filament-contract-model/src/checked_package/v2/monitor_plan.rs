@@ -239,8 +239,6 @@ pub enum CheckedMonitorClockReadErrorCode {
     UnknownOccurrence,
     /// The admitted claim has no clock binding.
     MissingClock,
-    /// The next inspection exceeds the join stage's visit limit.
-    WorkLimit,
     /// The original cancellation, value or physical stop, including the
     /// storage owner's refusal.
     Stopped,

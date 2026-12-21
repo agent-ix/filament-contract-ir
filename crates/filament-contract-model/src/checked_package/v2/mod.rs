@@ -1927,6 +1927,14 @@ pub(super) struct ReadContext<'b> {
 enum ContextSource<'b> {
     Own(Box<NativeJoinBudget>),
     Budget(&'b mut NativeJoinBudget),
+    Bounded {
+        work_limit: u64,
+        consumed: u64,
+        attempted: u64,
+        allocations: Vec<filament_exact::StorageLease>,
+        retained: Option<filament_exact::StorageLease>,
+        stop: Option<filament_exact::Stop>,
+    },
 }
 
 impl ContextSource<'_> {
@@ -1934,6 +1942,7 @@ impl ContextSource<'_> {
         match self {
             Self::Own(budget) => budget,
             Self::Budget(budget) => budget,
+            Self::Bounded { .. } => panic!("bounded read contexts have no NativeJoinBudget"),
         }
     }
 
@@ -1941,29 +1950,84 @@ impl ContextSource<'_> {
         match self {
             Self::Own(budget) => budget,
             Self::Budget(budget) => budget,
+            Self::Bounded { .. } => panic!("bounded read contexts have no NativeJoinBudget"),
         }
     }
 }
 
 impl read_charge::ReadStorage for ReadContext<'_> {
     fn known_name(&self, text: &str) -> Option<std::sync::Arc<str>> {
-        self.source.budget().known_name(text)
+        match &self.source {
+            ContextSource::Own(budget) => budget.known_name(text),
+            ContextSource::Budget(budget) => budget.known_name(text),
+            ContextSource::Bounded { .. } => None,
+        }
     }
 
     fn reserve(&mut self, bytes: u128, site: read_charge::Site) -> Result<(), read_charge::Denied> {
-        self.source.budget_mut().reserve(bytes, site)
+        let _ = site;
+        let bytes = u64::try_from(bytes).map_err(|_| read_charge::Denied)?;
+        match &mut self.source {
+            ContextSource::Own(budget) => budget.reserve(bytes as u128, site),
+            ContextSource::Budget(budget) => budget.reserve(bytes as u128, site),
+            ContextSource::Bounded { allocations, stop, .. } => {
+                match self.execution.storage.reserve(bytes) {
+                    Ok(lease) => {
+                        allocations.push(lease);
+                        Ok(())
+                    }
+                    Err(reason) => {
+                        *stop = Some(reason);
+                        Err(read_charge::Denied)
+                    }
+                }
+            }
+        }
     }
 
     fn release(&mut self, bytes: u64) {
-        self.source.budget_mut().release_read_allocation(bytes);
+        match &mut self.source {
+            ContextSource::Own(budget) => budget.release_read_allocation(bytes),
+            ContextSource::Budget(budget) => budget.release_read_allocation(bytes),
+            ContextSource::Bounded { allocations, .. } => {
+                let mut remaining = bytes;
+                while remaining > 0 {
+                    let Some(index) = allocations.iter().rposition(|lease| lease.bytes() > 0)
+                    else {
+                        break;
+                    };
+                    let lease = &mut allocations[index];
+                    let released = remaining.min(lease.bytes());
+                    let new_size = lease.bytes() - released;
+                    let _ = lease.resize(new_size);
+                    remaining -= released;
+                    if new_size == 0 {
+                        allocations.remove(index);
+                    }
+                }
+            }
+        }
     }
 
     fn held(&self) -> u64 {
-        self.source.budget().read_allocation_mark()
+        match &self.source {
+            ContextSource::Own(budget) => budget.read_allocation_mark(),
+            ContextSource::Budget(budget) => budget.read_allocation_mark(),
+            ContextSource::Bounded { allocations, .. } => {
+                allocations.iter().map(filament_exact::StorageLease::bytes).sum()
+            }
+        }
     }
 
     fn take(&mut self, bytes: u64) -> Option<filament_exact::StorageLease> {
-        Some(self.source.budget_mut().take_read_allocation(bytes))
+        match &mut self.source {
+            ContextSource::Own(budget) => Some(budget.take_read_allocation(bytes)),
+            ContextSource::Budget(budget) => Some(budget.take_read_allocation(bytes)),
+            ContextSource::Bounded { allocations, .. } => allocations
+                .iter()
+                .position(|lease| lease.bytes() == bytes)
+                .map(|index| allocations.remove(index)),
+        }
     }
 
     #[implements("FR-038-AC-508", "FR-358-AC-11")]

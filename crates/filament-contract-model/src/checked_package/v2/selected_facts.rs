@@ -3,7 +3,7 @@
 
 //! Bounded reads of explicitly selected model and equality facts (FR-357-AC-5..8).
 
-use super::equality_projection::{EqualityRows, LeasedEqualityDecision};
+use super::equality_projection::LeasedEqualityDecision;
 use super::exact_projection::{
     project_record_field_type, project_record_field_type_bounded_core, ProjectionBudget,
 };
@@ -222,6 +222,16 @@ struct FactWalk<'b> {
     native: Option<&'b mut NativeJoinBudget>,
     bounds: Bounds,
     owner: StorageBudget,
+}
+
+enum ExactReadFailure {
+    Budget(ExactTypeProjectionError),
+    Bounded(super::ExactTypeProjectionBoundedError),
+}
+
+enum EqualityReadFailure {
+    Budget(AdmittedEqualityReadError),
+    Bounded(super::AdmittedEqualityBoundedReadError),
 }
 
 impl FactWalk<'_> {
@@ -527,14 +537,14 @@ impl CheckedPackageV2 {
             cx.charge(&id.record)?;
             let (join_row, field_storage) =
                 copy_field_row(row, &owner).map_err(SelectedFactsError::stopped)?;
-            let identities = if let Some(native) = cx.native.as_deref_mut() {
+            let identities_result = if let Some(native) = cx.native.as_deref_mut() {
                 SelectedExactIdentities::admit_stage_rows(
                     self,
                     declaration_rows.into_iter().flatten(),
                     [(join_row, Some(field_storage))],
                     native,
                 )
-                .map_err(|error| exact_error(error, &cx, &id.record))?
+                .map_err(ExactReadFailure::Budget)
             } else {
                 let declaration_refs = declaration_rows
                     .iter()
@@ -548,20 +558,20 @@ impl CheckedPackageV2 {
                     &cx.bounds,
                     &owner,
                 )
-                .map_err(|error| exact_bounded_error(error, &cx, &id.record))?
+                .map_err(ExactReadFailure::Bounded)
+            };
+            let identities = match identities_result {
+                Ok(identities) => identities,
+                Err(ExactReadFailure::Budget(error)) => {
+                    return Err(exact_error(error, &cx, &id.record));
+                }
+                Err(ExactReadFailure::Bounded(error)) => {
+                    return Err(exact_bounded_error(error, &cx, &id.record));
+                }
             };
             cx.charge(&id.record)?;
-            let value_type = if let Some(native) = cx.native.as_deref_mut() {
+            let value_type_result = if let Some(native) = cx.native.as_deref_mut() {
                 project_record_field_type(self, &identities, member_type, &id.record, native)
-                    .map_err(|exact| {
-                        let code = exact.code;
-                        let mut error = exact_error(exact, &cx, &id.record);
-                        if error.stop.is_none() {
-                            error = cx.field_error(error, &id.original_identity);
-                            error.exact_code = Some(code);
-                        }
-                        error
-                    })?
             } else {
                 let mut budget = ProjectionBudget::new(&cx.bounds, &owner);
                 project_record_field_type_bounded_core(
@@ -571,15 +581,26 @@ impl CheckedPackageV2 {
                     &id.record,
                     &mut budget,
                 )
-                .map_err(|exact| {
+            };
+            let value_type = match value_type_result {
+                Ok(value_type) => value_type,
+                Err(exact) => {
                     let code = exact.code;
-                    let mut error = exact_error(exact, &cx, &id.record);
+                    let mut error = if cx.native.is_some() {
+                        exact_error(exact, &cx, &id.record)
+                    } else {
+                        exact_bounded_error(
+                            super::ExactTypeProjectionBoundedError::Refused(exact),
+                            &cx,
+                            &id.record,
+                        )
+                    };
                     if error.stop.is_none() {
                         error = cx.field_error(error, &id.original_identity);
                         error.exact_code = Some(code);
                     }
-                    error
-                })?
+                    return Err(error);
+                }
             };
             cx.text(&id.record, field.name)?;
             cx.charge(&id.record)?;
@@ -649,16 +670,16 @@ impl CheckedPackageV2 {
                     units.push(row).map_err(SelectedFactsError::stopped)?;
                 }
             }
-            let decision = if let Some(native) = cx.native.as_deref_mut() {
-                self.admitted_equality_in(
+            let decision_result = if let Some(native) = cx.native.as_deref_mut() {
+                self.admitted_equality(
                     &id.application,
                     &id.occurrence,
-                    EqualityRows::All(std::slice::from_ref(application_row)),
-                    EqualityRows::Selected(&facts),
-                    EqualityRows::Selected(&units),
+                    std::slice::from_ref(application_row),
+                    &facts,
+                    &units,
                     native,
                 )
-                .map_err(|error| equality_error(error, &id.application, &id.occurrence, &cx))?
+                .map_err(EqualityReadFailure::Budget)
             } else {
                 self.admitted_equality_bounded(
                     &id.application,
@@ -669,7 +690,21 @@ impl CheckedPackageV2 {
                     &cx.bounds,
                     &owner,
                 )
-                .map_err(|error| equality_bounded_error(error, &id.application, &id.occurrence, &cx))?
+                .map_err(EqualityReadFailure::Bounded)
+            };
+            let decision = match decision_result {
+                Ok(decision) => decision,
+                Err(EqualityReadFailure::Budget(error)) => {
+                    return Err(equality_error(error, &id.application, &id.occurrence, &cx));
+                }
+                Err(EqualityReadFailure::Bounded(error)) => {
+                    return Err(equality_bounded_error(
+                        error,
+                        &id.application,
+                        &id.occurrence,
+                        &cx,
+                    ));
+                }
             };
             let (application, lease) =
                 copy_node(&id.application, &owner).map_err(SelectedFactsError::stopped)?;
@@ -758,9 +793,9 @@ impl CheckedPackageV2 {
         cx.charge(id)?;
         let (owned, storage) =
             copy_declaration_row(row, &cx.owner).map_err(SelectedFactsError::stopped)?;
-        if let Some(native) = cx.native.as_deref_mut() {
+        let admitted = if let Some(native) = cx.native.as_deref_mut() {
             SelectedExactIdentities::admit_stage_rows(self, [(owned, Some(storage))], [], native)
-                .map_err(|error| exact_error(error, cx, id))?;
+                .map_err(ExactReadFailure::Budget)
         } else {
             SelectedExactIdentities::from_stage_rows_bounded(
                 self,
@@ -769,7 +804,14 @@ impl CheckedPackageV2 {
                 &cx.bounds,
                 &cx.owner,
             )
-            .map_err(|error| exact_bounded_error(error, cx, id))?;
+            .map_err(ExactReadFailure::Bounded)
+        };
+        match admitted {
+            Ok(_) => {}
+            Err(ExactReadFailure::Budget(error)) => return Err(exact_error(error, cx, id)),
+            Err(ExactReadFailure::Bounded(error)) => {
+                return Err(exact_bounded_error(error, cx, id));
+            }
         }
         joined
             .insert(insert_at, (id, row))
