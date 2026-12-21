@@ -144,10 +144,8 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
         let row = source_enum_row(&package, ordered);
         let id = row.declaration.structural_node.clone();
         let bounds = filament_exact::Bounds::unbounded();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let selected = SelectedExactIdentities::empty()
             .with_source_enum_rows_bounded(&package, [row.clone()], &bounds, &storage)
             .expect("complete source enum join");
@@ -353,10 +351,8 @@ fn source_enum_runtime_type_projection_requires_authenticated_row() {
     let row = source_enum_row(&package, false);
     let enum_id = row.declaration.structural_node.clone();
     let bounds = filament_exact::Bounds::unbounded();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let identities = SelectedExactIdentities::empty()
         .with_source_enum_rows_bounded(&package, [row], &bounds, &storage)
         .expect("complete source enum identity row");
@@ -367,33 +363,27 @@ fn source_enum_runtime_type_projection_requires_authenticated_row() {
     let live = storage.live();
     assert!(live > 0, "the retained view holds live storage");
 
-    let exact = package
-        .clone()
-        .project_selected_type_declarations_bounded(&identities, &[], &[], &bounds, &storage);
+    let exact = package.clone().project_selected_type_declarations_bounded(
+        &identities,
+        &[],
+        &[],
+        &bounds,
+        &storage,
+    );
     assert_eq!(exact, Ok(view));
     drop(exact);
     assert_eq!(storage.live(), 0, "dropping the view releases it");
 
-    let short_storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        live - 1,
-    );
+    let short_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, live - 1);
     let error = package
         .clone()
-        .project_selected_type_declarations_bounded(
-            &identities,
-            &[],
-            &[],
-            &bounds,
-            &short_storage,
-        )
+        .project_selected_type_declarations_bounded(&identities, &[], &[], &bounds, &short_storage)
         .expect_err("the retained allocation is too large");
     assert!(matches!(
         error,
         filament_contract_model::SelectedTypeDeclarationsBoundedError::Stopped(
-            filament_exact::Stop::Physical(
-            filament_exact::PhysicalStop::WorkspaceLimit { .. }
-            )
+            filament_exact::Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. })
         )
     ));
     assert_eq!(short_storage.live(), 0);
@@ -442,10 +432,8 @@ fn source_enum_member_from_another_selected_source_refuses() {
     let row = source_enum_row(&package, false);
     let member_id = row.members[0].structural_node.clone();
     let bounds = filament_exact::Bounds::unbounded();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let refusal = SelectedExactIdentities::empty()
         .with_source_enum_rows_bounded(&package, [row], &bounds, &storage)
         .unwrap_err();
@@ -594,10 +582,7 @@ fn equality_source_unit_row_joins_before_missing_dimension_key() {
             std::slice::from_ref(&fact_row),
             &[],
             &filament_exact::Bounds::unbounded(),
-            &filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                u64::MAX,
-            ),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect_err("source UnitId is required");
     assert_eq!(
@@ -618,10 +603,7 @@ fn equality_source_unit_row_joins_before_missing_dimension_key() {
             std::slice::from_ref(&fact_row),
             std::slice::from_ref(&unit_row),
             &filament_exact::Bounds::unbounded(),
-            &filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                u64::MAX,
-            ),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect_err("dimension key is unavailable");
     assert_eq!(
@@ -682,16 +664,17 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
     let rows = [root_row.clone(), converted_row.clone()];
     let identities = SelectedExactIdentities::empty();
     let bounds = filament_exact::Bounds::unbounded();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let view = package
         .project_selected_type_declarations_bounded(&identities, &[], &rows, &bounds, &storage)
         .unwrap();
     assert_eq!(view.units().len(), 2);
     let live = storage.live();
-    assert!(live > 0, "the retained selected declarations own live storage");
+    assert!(
+        live > 0,
+        "the retained selected declarations own live storage"
+    );
 
     assert_eq!(view.dimensions().len(), 1);
     let converted_view = view
@@ -709,15 +692,17 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
         converted_view.dimension_node
     );
     assert_eq!(
-        package
-            .clone()
-            .project_selected_type_declarations_bounded(&identities, &[], &rows, &bounds, &storage),
+        package.clone().project_selected_type_declarations_bounded(
+            &identities,
+            &[],
+            &rows,
+            &bounds,
+            &storage
+        ),
         Ok(view.clone())
     );
-    let short_storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        live - 1,
-    );
+    let short_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, live - 1);
     assert!(matches!(
         package.project_selected_type_declarations_bounded(
             &identities,
@@ -726,11 +711,11 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
             &bounds,
             &short_storage,
         ),
-        Err(filament_contract_model::SelectedTypeDeclarationsBoundedError::Stopped(
-            filament_exact::Stop::Physical(
-                filament_exact::PhysicalStop::WorkspaceLimit { .. }
+        Err(
+            filament_contract_model::SelectedTypeDeclarationsBoundedError::Stopped(
+                filament_exact::Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. })
             )
-        ))
+        )
     ));
     assert_eq!(short_storage.live(), 0);
     assert!(matches!(
@@ -829,10 +814,8 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
     let mut short_text = *filament_contract_model::exact_fixture::bounds().limits();
     short_text.text_input_bytes = 1024;
     let short_text = filament_exact::Bounds::new(short_text, filament_exact::Cancel::new());
-    let text_storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let text_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let long_key = package
         .project_selected_type_declarations_bounded(
             &identities,
@@ -946,10 +929,8 @@ fn unit_read_borrows_root_target_exact_scale_offset_and_stage_identity() {
     ];
     let requested = [root.node_id.clone(), converted.node_id.clone()];
     let bounds = filament_exact::Bounds::unbounded();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let view = package
         .read_unit_definition_bounded(&requested, &rows, &bounds, &storage)
         .unwrap();
@@ -961,16 +942,12 @@ fn unit_read_borrows_root_target_exact_scale_offset_and_stage_identity() {
             .unwrap(),
         view
     );
-    let short_storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        live - 1,
-    );
+    let short_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, live - 1);
     assert!(matches!(
         package.read_unit_definition_bounded(&requested, &rows, &bounds, &short_storage),
         Err(filament_contract_model::NominalReadBoundedError::Stopped(
-            filament_exact::Stop::Physical(
-                filament_exact::PhysicalStop::WorkspaceLimit { .. }
-            )
+            filament_exact::Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. })
         ))
     ));
     assert_eq!(short_storage.live(), 0);
@@ -1015,10 +992,8 @@ fn unit_read_refuses_missing_foreign_and_competing_selected_rows() {
     let converted_row = row(converted, NominalIdentity::Unit(&identities[1]));
     let requested = [root.node_id.clone(), converted.node_id.clone()];
     let bounds = filament_exact::Bounds::unbounded();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     assert!(matches!(
         package.read_unit_definition_bounded(&requested, &[], &bounds, &storage),
         Err(filament_contract_model::NominalReadBoundedError::Refused(error))
@@ -1137,10 +1112,8 @@ fn enum_read_refuses_missing_duplicate_and_foreign_member_joins() {
     let keys = [key("ACTIVE"), key("DONE")];
     let rows = member_rows(&package, declaration, &keys);
     let bounds = filament_exact::Bounds::unbounded();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     assert!(matches!(
         package.read_enum_index_bounded(&selected, &rows[..1], &bounds, &storage),
         Err(filament_contract_model::NominalReadBoundedError::Refused(error))
@@ -1212,10 +1185,8 @@ fn names_do_not_substitute_for_selected_node_or_member_identity() {
     // The row has the selected name and case, but the canonical member node
     // still belongs to the other admitted enum.
     let bounds = filament_exact::Bounds::unbounded();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     assert!(matches!(
         package.read_enum_index_bounded(&selected, &foreign, &bounds, &storage),
         Err(filament_contract_model::NominalReadBoundedError::Refused(error))
@@ -1282,10 +1253,8 @@ fn derived_dimension_dependencies_are_returned_as_borrowed_canonical_terms() {
     let requested = [square.node_id.clone()];
     let rows = [row(square, NominalIdentity::Unit(&identity))];
     let bounds = filament_exact::Bounds::unbounded();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let view = package
         .read_unit_definition_bounded(&requested, &rows, &bounds, &storage)
         .unwrap();

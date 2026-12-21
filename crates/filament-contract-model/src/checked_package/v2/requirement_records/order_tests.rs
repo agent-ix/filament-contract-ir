@@ -3,7 +3,10 @@
 
 //! Work and order of the requirement-record structural-key orderings.
 
-use super::{key_order, named_record_order, row_key_order, sort_by_structural_key, GraphIndex, ReadContext, RowKey};
+use super::{
+    key_order, named_record_order, row_key_order, sort_by_structural_key, GraphIndex, ReadContext,
+    RowKey,
+};
 use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment as Segment};
 use ix_trace_rs::trace;
 use std::cmp::Ordering;
@@ -167,10 +170,8 @@ fn random_key(
 fn ranked_record_order_equals_the_structural_id_order_on_random_graphs() {
     let mut random = Random(0x1588_0000_2026_1122);
     let bounds = crate::checked_package::v2::test_unbounded_bounds();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let (mut ranked_graphs, mut unranked_graphs) = (0, 0);
     for case in 0..400 {
         let unlisted = case % 4 == 3;
@@ -316,10 +317,8 @@ fn record_sort_on_an_unranked_graph_stops_typed_wherever_the_budget_runs_out() {
     }
     let wire: Vec<CheckedNodeId> = (0..keys.len()).map(wire_id).collect();
     let bounds = crate::checked_package::v2::test_unbounded_bounds();
-    let own_storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let own_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut own = ReadContext::bounded(&bounds, &own_storage);
     let index = GraphIndex::build(wire.iter(), &mut own)
         .and_then(|index| index.with_ranks(&keys, &mut own))
@@ -328,10 +327,8 @@ fn record_sort_on_an_unranked_graph_stops_typed_wherever_the_budget_runs_out() {
     let input = scrambled(&(0..keys.len()).collect::<Vec<_>>());
 
     let sort = |limit: u64| {
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            limit,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
         let mut records = input.clone();
         let result = sort_by_structural_key(
             &mut records,

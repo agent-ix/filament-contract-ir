@@ -23,7 +23,7 @@ use filament_contract_model::{
     CompleteLoweringRecordV2,
 };
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use CheckedPackageRefusalCode as Code;
 
@@ -698,11 +698,9 @@ fn tc_048_no_read_limit_and_no_limit_kind_names_a_depth() {
         diagnostics,
         work,
     } = CheckedPackageReadLimits::bounded();
-    assert!(
-        [bytes, nodes, edges, occurrences, diagnostics, work]
-            .iter()
-            .all(|limit| *limit > 0)
-    );
+    assert!([bytes, nodes, edges, occurrences, diagnostics, work]
+        .iter()
+        .all(|limit| *limit > 0));
     for kind in [
         CheckedPackageLimit::Bytes,
         CheckedPackageLimit::Nodes,

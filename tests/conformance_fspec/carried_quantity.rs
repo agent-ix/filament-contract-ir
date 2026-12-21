@@ -11,8 +11,8 @@ use crate::fixture_support::{
 use filament_contract_model::{
     BoundedDomainForm, CheckedNodeId, CheckedNodeKind, CheckedNodeTag, CheckedPackageReadLimits,
     CheckedPackageV2, CheckedPackageV2ReadResult, CheckedTerm, CompleteLoweringProfileV2,
-    CompleteLoweringRecordV2, CompositeTypeForm, ExactTypeProjectionErrorCode, LiteralKind,
-    ExactTypeProjectionBoundedError, ScalarTypeForm, SelectedExactIdentities,
+    CompleteLoweringRecordV2, CompositeTypeForm, ExactTypeProjectionBoundedError,
+    ExactTypeProjectionErrorCode, LiteralKind, ScalarTypeForm, SelectedExactIdentities,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};

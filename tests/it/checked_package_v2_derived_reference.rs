@@ -13,7 +13,7 @@ use filament_contract_model::{
     SelectedExactIdentities,
 };
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 fn reference_package(tag: &str, form: &str) -> (Value, Value, usize) {
     let mut package = v2_all_families();

@@ -298,12 +298,8 @@ fn exact_bounded_error(
     fallback: &CheckedNodeId,
 ) -> SelectedFactsError {
     match error {
-        super::ExactTypeProjectionBoundedError::Stopped(stop) => {
-            SelectedFactsError::stopped(stop)
-        }
-        super::ExactTypeProjectionBoundedError::Refused(error) => {
-            exact_error(error, cx, fallback)
-        }
+        super::ExactTypeProjectionBoundedError::Stopped(stop) => SelectedFactsError::stopped(stop),
+        super::ExactTypeProjectionBoundedError::Refused(error) => exact_error(error, cx, fallback),
     }
 }
 
@@ -346,9 +342,7 @@ fn equality_bounded_error(
     cx: &FactWalk,
 ) -> SelectedFactsError {
     match error {
-        super::AdmittedEqualityBoundedReadError::Stopped(stop) => {
-            SelectedFactsError::stopped(stop)
-        }
+        super::AdmittedEqualityBoundedReadError::Stopped(stop) => SelectedFactsError::stopped(stop),
         super::AdmittedEqualityBoundedReadError::Refused(error) => {
             equality_error(error, fallback, occurrence, cx)
         }
@@ -709,14 +703,8 @@ impl CheckedPackageV2 {
         let (owned, storage) =
             copy_declaration_row(row, &cx.owner).map_err(SelectedFactsError::stopped)?;
         let _storage = storage;
-        SelectedExactIdentities::from_stage_rows_bounded(
-            self,
-            [owned],
-            [],
-            &cx.bounds,
-            &cx.owner,
-        )
-        .map_err(|error| exact_bounded_error(error, cx, id))?;
+        SelectedExactIdentities::from_stage_rows_bounded(self, [owned], [], &cx.bounds, &cx.owner)
+            .map_err(|error| exact_bounded_error(error, cx, id))?;
         joined
             .insert(insert_at, (id, row))
             .map_err(SelectedFactsError::stopped)?;
@@ -738,36 +726,58 @@ mod bounded_tests {
         let package = fixture_package();
         let ids = [serde_json::from_value(serde_json::json!({
             "package": package.name(), "path": ["unselected"], "ordinal": 0
-        })).unwrap()];
+        }))
+        .unwrap()];
         let bounds = crate::exact_fixture::bounds();
         let storage = crate::exact_fixture::storage();
-        let refusal = package.project_selected_facts_bounded(
-            SelectedFactIds { declarations: &ids, fields: &[], equalities: &[] },
-            SelectedFactRows {
-                declarations: &[], fields: &[], source_units: &[],
-                equality_applications: &[], equality_facts: &[],
-            },
-            &bounds,
-            &storage,
-        )
+        let refusal = package
+            .project_selected_facts_bounded(
+                SelectedFactIds {
+                    declarations: &ids,
+                    fields: &[],
+                    equalities: &[],
+                },
+                SelectedFactRows {
+                    declarations: &[],
+                    fields: &[],
+                    source_units: &[],
+                    equality_applications: &[],
+                    equality_facts: &[],
+                },
+                &bounds,
+                &storage,
+            )
             .expect_err("unknown selected node must remain a validation refusal");
         assert_eq!(refusal.code, SelectedFactsErrorCode::UnknownNode);
         assert!(refusal.stop.is_none());
 
         let bounds = crate::exact_fixture::bounds();
         bounds.cancel().cancel(CancelCause::Requested);
-        let stopped = package.project_selected_facts_bounded(
-            SelectedFactIds { declarations: &ids, fields: &[], equalities: &[] },
-            SelectedFactRows {
-                declarations: &[], fields: &[], source_units: &[],
-                equality_applications: &[], equality_facts: &[],
-            },
-            &bounds,
-            &storage,
-        )
+        let stopped = package
+            .project_selected_facts_bounded(
+                SelectedFactIds {
+                    declarations: &ids,
+                    fields: &[],
+                    equalities: &[],
+                },
+                SelectedFactRows {
+                    declarations: &[],
+                    fields: &[],
+                    source_units: &[],
+                    equality_applications: &[],
+                    equality_facts: &[],
+                },
+                &bounds,
+                &storage,
+            )
             .expect_err("pre-cancelled execution must stop");
         assert_eq!(stopped.code, SelectedFactsErrorCode::Stopped);
-        assert!(matches!(stopped.stop, Some(Stop::Cancelled { cause: CancelCause::Requested })));
+        assert!(matches!(
+            stopped.stop,
+            Some(Stop::Cancelled {
+                cause: CancelCause::Requested
+            })
+        ));
     }
 }
 

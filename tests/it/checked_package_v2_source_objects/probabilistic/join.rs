@@ -810,7 +810,8 @@ fn the_pointer_of_a_refusal_owns_storage_until_its_last_clone_drops() {
     let exact = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, held);
     let error = joined(&broken, poke_rows(), &bounds, &exact).expect_err("refused");
     assert_eq!(error.code, RowError::InvalidValue);
-    let short = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, held - 1);
+    let short =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, held - 1);
     let error = joined(&broken, poke_rows(), &bounds, &short).expect_err("stopped");
     assert_eq!(error.code, RowError::Stopped);
     assert!(matches!(
@@ -870,8 +871,7 @@ fn the_join_resumes_a_budget_that_an_earlier_operation_denied() {
     ));
     drop((error, adapter));
     assert_eq!(storage.live(), 0);
-    joined(&package(), poke_rows(), &bounds, &storage)
-        .expect("the restored room admits the join");
+    joined(&package(), poke_rows(), &bounds, &storage).expect("the restored room admits the join");
     assert_eq!(storage.live(), 0);
 }
 
@@ -1320,8 +1320,8 @@ fn support_values_are_checked_against_the_entry_type_node() {
         let package = with_support(vec![lit("decimal", &decimal_scalar, value)]);
         let bounds = filament_contract_model::exact_fixture::bounds();
         let storage = filament_contract_model::exact_fixture::storage();
-        let error = joined(&package, entry_rows(&decimal_node), &bounds, &storage)
-            .expect_err("refused");
+        let error =
+            joined(&package, entry_rows(&decimal_node), &bounds, &storage).expect_err("refused");
         assert_eq!(error.code, RowError::InvalidValue);
         assert!(storage.live() >= locus_of(&error).len() as u64);
         drop(error);

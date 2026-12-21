@@ -12,7 +12,7 @@ use filament_contract_model::{
     CheckedPackageV2ReadResult, TemporalForm,
 };
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 fn read(wire: &Value) -> CheckedPackageV2ReadResult {
     crate::read_and_account(

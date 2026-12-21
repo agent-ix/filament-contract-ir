@@ -630,6 +630,7 @@ mod monitor_plan_fixtures;
 
 #[cfg(test)]
 pub(super) mod tests {
+    use super::super::selected_type_closure::SelectedMonitorTypeClosure;
     use super::*;
     use crate::checked_package::v2::{
         CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult,
@@ -639,10 +640,8 @@ pub(super) mod tests {
     };
     use crate::{
         SelectedModelEnumErrorCode, SelectedModelUnionPayload, SelectedMonitorClosureRows,
-        SelectedMonitorTypeClosureBoundedError,
-        SelectedMonitorTypeClosureErrorCode,
+        SelectedMonitorTypeClosureBoundedError, SelectedMonitorTypeClosureErrorCode,
     };
-    use super::super::selected_type_closure::SelectedMonitorTypeClosure;
     use filament_exact::{
         CollectionKind, CollectionType, MemberOwner, NodeKey, PathSegment, Presence, UnitId,
         ValueType,
@@ -1453,19 +1452,15 @@ pub(super) mod tests {
             assert_eq!(closure.tick_unit_dimension(), &dimension, "model={model}");
             let types = closure.model_types();
             if model {
-                assert!(
-                    types
-                        .model_units()
-                        .iter()
-                        .any(|unit| unit.structural_node == tick)
-                );
+                assert!(types
+                    .model_units()
+                    .iter()
+                    .any(|unit| unit.structural_node == tick));
             } else {
-                assert!(
-                    types
-                        .units()
-                        .iter()
-                        .any(|unit| unit.structural_node == tick)
-                );
+                assert!(types
+                    .units()
+                    .iter()
+                    .any(|unit| unit.structural_node == tick));
             }
             assert!(
                 types
@@ -2343,10 +2338,8 @@ pub(super) mod tests {
                     Some(CheckedNodeKind::CompositeType(super::super::CompositeTypeForm::Map)),
                     None,
                 ) => {
-                    let [
-                        CheckedTerm::Binding { value: key, .. },
-                        CheckedTerm::Binding { value, .. },
-                    ] = members.as_slice()
+                    let [CheckedTerm::Binding { value: key, .. }, CheckedTerm::Binding { value, .. }] =
+                        members.as_slice()
                     else {
                         panic!("map operands");
                     };
@@ -3541,12 +3534,10 @@ pub(super) mod tests {
         fixture_support::rebuild_complete_source_map(&mut emitted);
         fixture_support::refresh_identity(&mut emitted);
         let extra = admit_wire(&emitted, &document);
-        assert!(
-            extra
-                .models
-                .selected_declaration_entry(&selected_node(&extra, original))
-                .is_some()
-        );
+        assert!(extra
+            .models
+            .selected_declaration_entry(&selected_node(&extra, original))
+            .is_some());
         let (declarations, fields, units) = producer_rows(&baseline);
         let read = |package: &CheckedPackageV2| {
             package
@@ -3784,12 +3775,10 @@ pub(super) mod tests {
                     &crate::exact_fixture::storage(),
                 )
                 .expect("unreached malformed map does not refuse");
-            assert!(
-                !closure
-                    .identities()
-                    .source_collection_rows()
-                    .any(|row| row.structural_node == rows.collections[0].structural_node)
-            );
+            assert!(!closure
+                .identities()
+                .source_collection_rows()
+                .any(|row| row.structural_node == rows.collections[0].structural_node));
             let mut rows = Rows::new(&package);
             let key = rows.reached_map().key_node.clone();
             let unary = rows

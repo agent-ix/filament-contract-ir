@@ -1528,9 +1528,9 @@ mod chain_walk_tests {
 #[cfg(test)]
 mod rank_tests {
     use crate::checked_package::common::storage_probe::smallest_unstopped;
+    use crate::checked_package::common::ValidationFailure;
     use crate::checked_package::shared::node_order_tests::corpus;
     use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment as Segment};
-    use crate::checked_package::common::ValidationFailure;
     use crate::checked_package::v2::ReadContext;
     use filament_exact::{Bounds, StorageBudget, StorageClass};
     use ix_trace_rs::trace;
@@ -1824,10 +1824,10 @@ mod denial_pointer_tests {
 
 #[cfg(test)]
 mod comparison_bound_tests {
+    use super::super::stage_storage::Path;
     use super::*;
     use filament_exact::{Bounds, StorageBudget, StorageClass};
     use ix_trace_rs::trace;
-    use super::super::stage_storage::Path;
 
     fn id(name: &str) -> CheckedNodeId {
         CheckedNodeId {

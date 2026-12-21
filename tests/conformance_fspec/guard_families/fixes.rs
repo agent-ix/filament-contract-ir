@@ -152,7 +152,7 @@ fn review_inherited_selectors_own_their_exact_collection_depth() {
 #[test]
 fn scoped_path_storage_denial_is_a_workspace_stop_under_a_lease() {
     use crate::fspec_read_proof::{
-        ReadViewScope, assert_bounds_below_stop, assert_lease_properties,
+        assert_bounds_below_stop, assert_lease_properties, ReadViewScope,
     };
     let (wire, document) = authored("nested-each");
     filament_contract_model::initialize_operation_catalog().unwrap();

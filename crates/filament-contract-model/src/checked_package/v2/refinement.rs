@@ -43,10 +43,8 @@ mod unit_record_binder_tests {
 
     fn unbounded_context() -> ReadContext<'static> {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         ReadContext::bounded(&bounds, &storage)
     }
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
@@ -193,17 +191,10 @@ mod unit_record_binder_tests {
             0,
             "the signature's copies are released with its owner"
         );
-        let storage = smallest_unstopped(|limit| {
-            run(limit)
-                .0
-                .as_ref()
-                .is_err_and(is_storage_failure)
-        });
+        let storage =
+            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(storage > 0, "the signature copies reserve live storage");
-        assert!(
-            run(storage).0.is_ok(),
-            "the sufficient bounds succeed"
-        );
+        assert!(run(storage).0.is_ok(), "the sufficient bounds succeed");
         let (result, held) = run(storage - 1);
         assert!(
             result.as_ref().is_err_and(is_storage_failure),
@@ -5127,10 +5118,8 @@ mod tests {
 
     fn unbounded_context() -> super::super::ReadContext<'static> {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         super::super::ReadContext::bounded(&bounds, &storage)
     }
 
@@ -5154,10 +5143,8 @@ mod tests {
         let document = super::super::CheckedJson::from_value(&wire).expect("document");
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit| {
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let outcome = {
                 let mut context = super::super::ReadContext::bounded(&bounds, &storage);
                 let cx = super::super::read_charge::WalkBudget::new(&mut context);
@@ -5267,10 +5254,8 @@ mod tests {
         .expect("closed refinement");
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit: u64| {
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let found = local_dependencies(
                 &body,
                 &mut super::super::ReadContext::bounded(&bounds, &storage),

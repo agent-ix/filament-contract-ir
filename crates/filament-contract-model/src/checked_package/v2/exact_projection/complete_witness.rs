@@ -8,11 +8,11 @@ use super::super::{
     CheckedTerm, CompositeTypeForm, ScalarTypeForm,
 };
 use super::{
-    ExactTypeProjectionError, ExactTypeProjectionErrorCode, SelectedExactIdentities,
-    SelectedExactIdentity, SelectedSourceUnitRow, SelectedTupleDeclarationRow,
-    ProjectionBudget, charge_native_text_pair, charge_source_union_text, check_native_text,
-    exact_collection_kind, selected_declaration_error, selected_declaration_error_budgeted,
-    poll_projection_step, witness_error, witness_error_with_budget,
+    charge_native_text_pair, charge_source_union_text, check_native_text, exact_collection_kind,
+    poll_projection_step, selected_declaration_error, selected_declaration_error_budgeted,
+    witness_error, witness_error_with_budget, ExactTypeProjectionError,
+    ExactTypeProjectionErrorCode, ProjectionBudget, SelectedExactIdentities, SelectedExactIdentity,
+    SelectedSourceUnitRow, SelectedTupleDeclarationRow,
 };
 use filament_exact::{NodeKey, UnitId};
 
@@ -1267,14 +1267,9 @@ impl SelectedExactIdentities {
         let mut copy = self.clone();
         copy.binding = None;
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
-        let mut edited = copy
-            .model_unions
-            .edit_bounded(&bounds, &storage)
-            .unwrap();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let mut edited = copy.model_unions.edit_bounded(&bounds, &storage).unwrap();
         edited.insert_bounded(row, &bounds, &storage).unwrap();
         copy.model_unions = edited.publish_bounded(&bounds, &storage).unwrap();
         copy
@@ -1378,7 +1373,9 @@ mod tests {
                 drop(error);
                 assert_eq!(storage.live(), live_before);
                 assert!(matches!(
-                    witness.with_admitted_type_rows_bounded(&stale, &[], &[], &bounds, &storage).unwrap_err(),
+                    witness
+                        .with_admitted_type_rows_bounded(&stale, &[], &[], &bounds, &storage)
+                        .unwrap_err(),
                     super::super::ExactTypeProjectionBoundedError::Refused(
                         ExactTypeProjectionError {
                             code: ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
@@ -1463,7 +1460,9 @@ mod tests {
         let mut wrong = row.clone();
         wrong.form = SelectedExactDeclarationForm::DeclaredUnit;
         let mut rows = storage::LeasedVec::with_capacity(&storage, 1).unwrap();
-        let lease = storage.reserve(storage::declaration_owned_bytes(&wrong)).unwrap();
+        let lease = storage
+            .reserve(storage::declaration_owned_bytes(&wrong))
+            .unwrap();
         rows.push(wrong).unwrap();
         rows.retain_payload(lease);
         wrong_form.declarations = super::super::DeclarationRows(
@@ -1483,7 +1482,9 @@ mod tests {
         foreign.structural_node.package = "unselected".into();
         let at = foreign.structural_node.clone();
         let mut rows = storage::LeasedVec::with_capacity(&storage, 1).unwrap();
-        let lease = storage.reserve(storage::declaration_owned_bytes(&foreign)).unwrap();
+        let lease = storage
+            .reserve(storage::declaration_owned_bytes(&foreign))
+            .unwrap();
         rows.push(foreign).unwrap();
         rows.retain_payload(lease);
         two_defects.declarations = super::super::DeclarationRows(

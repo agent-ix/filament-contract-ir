@@ -103,10 +103,7 @@ pub(super) fn detach_payloads(
     if roots.is_empty() {
         return Ok(());
     }
-    struct Reserving<'b, 'ctx, 'site>(
-        &'b mut ReadContext<'ctx>,
-        &'site read_charge::Site,
-    );
+    struct Reserving<'b, 'ctx, 'site>(&'b mut ReadContext<'ctx>, &'site read_charge::Site);
     impl Reservation for Reserving<'_, '_, '_> {
         fn reserve(&mut self, bytes: usize) -> Result<(), filament_canonical::ReservationDenied> {
             if read_charge::ReadStorage::reserve(
@@ -812,10 +809,8 @@ mod tests {
 
         let run = |limit: u64| {
             let bounds = crate::checked_package::v2::test_unbounded_bounds();
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let mut budget = ReadContext::bounded(&bounds, &storage);
             let mut copies = handles.clone();
             let outcome = detach(&mut copies, &mut budget);
@@ -934,10 +929,8 @@ mod tests {
         assert_eq!(value.as_u64(), Some(9_007_199_254_740_993));
         let source = Arc::clone(value.document());
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         detach_payloads(
             &source,
             &mut ReadContext::bounded(&bounds, &storage),

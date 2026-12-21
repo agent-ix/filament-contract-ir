@@ -29,10 +29,8 @@ fn run(document: &Value, allowance: u64) -> Outcome {
         .insert_domain_package_document("acme/orders", bytes)
         .expect("first domain evidence insertion succeeds");
     let bounds = crate::checked_package::v2::test_unbounded_bounds();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        allowance,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, allowance);
     let unit_refs = UnitRefs::default();
     let mut admitted = false;
     let mut storage_stopped = false;
@@ -229,10 +227,8 @@ fn run_population_fault(document: &Value, allowance: u64) -> PopulationFaultOutc
     let roots = [("acme/orders", 4)];
     let unit_refs = UnitRefs::default();
     let bounds = crate::checked_package::v2::test_unbounded_bounds();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        allowance,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, allowance);
     let failure = crate::checked_package::v2::validate_domain_packages(
         &roots,
         "checked",
@@ -398,10 +394,8 @@ fn storage_denial_stops_at_each_name_owned_budget() {
         (Place::NodeOwner, 13, 27, PackageReadStage::Lock),
     ] {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            0,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
         let result = {
             let mut cx = ReadContext::bounded(&bounds, &storage);
             let mut read = Budget {

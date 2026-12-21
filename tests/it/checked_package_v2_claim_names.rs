@@ -6,7 +6,7 @@
 
 use crate::checked_package_v2_claim_terminal::claim_node;
 use crate::checked_package_v2_frame_entries::{
-    StatePackage, read as read_state, step_relation_evidence, step_relation_package,
+    read as read_state, step_relation_evidence, step_relation_package, StatePackage,
 };
 use crate::checked_package_v2_refinement::{
     indexed_package, machine_package, row_empty_refinement,
@@ -15,13 +15,13 @@ use crate::support::checked_package::{
     canonical, evidence_for, refresh_identity, settle, v2_nominal,
 };
 use filament_contract_model::{
-    CheckedNodeId, CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits,
-    CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code,
-    CheckedPackageSourceCorrespondenceRef, CheckedPackageV2, CheckedPackageV2ReadResult,
-    CheckedTerm, ClaimNameRow, encode_checked_package_v2,
+    encode_checked_package_v2, CheckedNodeId, CheckedPackageEvidence, CheckedPackageLimit,
+    CheckedPackageReadLimits, CheckedPackageRefusalCause as Cause,
+    CheckedPackageRefusalCode as Code, CheckedPackageSourceCorrespondenceRef, CheckedPackageV2,
+    CheckedPackageV2ReadResult, CheckedTerm, ClaimNameRow,
 };
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 fn rows(package: &Value) -> &Vec<Value> {
     package["claim_names"].as_array().expect("claim_names rows")

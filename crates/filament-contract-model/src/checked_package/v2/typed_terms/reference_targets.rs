@@ -215,38 +215,34 @@ where
                 .checked_mul(2)
                 .and_then(|twice| twice.checked_add(1))
                 .ok_or_else(|| {
-                    CheckedReferenceTraversalError::Budget(
-                        <B::Error as From<Stop>>::from(Stop::Physical(PhysicalStop::Capacity {
+                    CheckedReferenceTraversalError::Budget(<B::Error as From<Stop>>::from(
+                        Stop::Physical(PhysicalStop::Capacity {
                             requested: Needed::Unrepresentable,
-                        })),
-                    )
+                        }),
+                    ))
                 })?;
             let bytes = target.checked_mul(size_of::<Pending<'a>>()).ok_or(
-                CheckedReferenceTraversalError::Budget(
-                    <B::Error as From<Stop>>::from(Stop::Physical(PhysicalStop::Capacity {
+                CheckedReferenceTraversalError::Budget(<B::Error as From<Stop>>::from(
+                    Stop::Physical(PhysicalStop::Capacity {
                         requested: Needed::Unrepresentable,
-                    })),
-                ),
+                    }),
+                )),
             )?;
             self.budget
                 .bounds()
                 .poll()
-                .map_err(|stop| {
-                    CheckedReferenceTraversalError::Budget(B::Error::from(stop))
-                })?;
+                .map_err(|stop| CheckedReferenceTraversalError::Budget(B::Error::from(stop)))?;
             let incoming = self
                 .budget
                 .storage()
                 .reserve(bytes as u64)
-                .map_err(|stop| {
-                    CheckedReferenceTraversalError::Budget(B::Error::from(stop))
-                })?;
+                .map_err(|stop| CheckedReferenceTraversalError::Budget(B::Error::from(stop)))?;
             stack.try_reserve_exact(target - stack.len()).map_err(|_| {
-                CheckedReferenceTraversalError::Budget(
-                    <B::Error as From<Stop>>::from(Stop::Physical(PhysicalStop::Allocation {
+                CheckedReferenceTraversalError::Budget(<B::Error as From<Stop>>::from(
+                    Stop::Physical(PhysicalStop::Allocation {
                         requested_bytes: bytes,
-                    })),
-                )
+                    }),
+                ))
             })?;
             self.stack_storage = incoming;
         }
@@ -292,14 +288,18 @@ impl<'a, E: From<Stop>, C: FnMut(SelectedTermVisit<'a>) -> Result<(), E>> Cost<'
                 .capacity()
                 .checked_mul(2)
                 .map(|size| size.max(4))
-                .ok_or_else(|| E::from(Stop::Physical(PhysicalStop::Capacity {
-                    requested: Needed::Unrepresentable,
-                })))?;
+                .ok_or_else(|| {
+                    E::from(Stop::Physical(PhysicalStop::Capacity {
+                        requested: Needed::Unrepresentable,
+                    }))
+                })?;
             let bytes = target
                 .checked_mul(size_of::<Pending<'a>>())
-                .ok_or_else(|| E::from(Stop::Physical(PhysicalStop::Capacity {
-                    requested: Needed::Unrepresentable,
-                })))?;
+                .ok_or_else(|| {
+                    E::from(Stop::Physical(PhysicalStop::Capacity {
+                        requested: Needed::Unrepresentable,
+                    }))
+                })?;
             let incoming = self.owner.reserve(bytes as u64).map_err(E::from)?;
             stack.try_reserve_exact(target - stack.len()).map_err(|_| {
                 E::from(Stop::Physical(PhysicalStop::Allocation {
@@ -353,9 +353,8 @@ impl CheckedTerm {
         storage: &StorageBudget,
         mut visitor: impl FnMut(&'a CheckedNodeId) -> Result<(), Stop>,
     ) -> Result<(), CheckedReferenceTraversalError<Stop>> {
-        let mut budget = super::super::traversal_budget::CheckedNativeTraversalBudget::new(
-            bounds, storage,
-        );
+        let mut budget =
+            super::super::traversal_budget::CheckedNativeTraversalBudget::new(bounds, storage);
         self.visit_reference_targets_core(&mut budget, |target, _| visitor(target))
     }
 
@@ -637,10 +636,8 @@ mod tests {
         let term = CheckedTerm::aggregate(vec![CheckedTerm::reference(id), nested]);
         let run = |limit| {
             let bounds = crate::exact_fixture::bounds();
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let mut calls = 0;
             let result = {
                 let mut cx = ReadContext::bounded(&bounds, &storage);

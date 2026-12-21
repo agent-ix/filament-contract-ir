@@ -355,7 +355,12 @@ pub(super) fn reconcile_clause_population_rows(package: &mut Value) {
                 .flatten()
                 .filter(|occurrence| occurrence["role"] == "claim")
                 .map(move |occurrence| {
-                    (node["node_id"].clone(), occurrence.clone(), census, temporal)
+                    (
+                        node["node_id"].clone(),
+                        occurrence.clone(),
+                        census,
+                        temporal,
+                    )
                 })
         })
         .collect();
@@ -377,14 +382,11 @@ pub(super) fn reconcile_clause_population_rows(package: &mut Value) {
             continue;
         };
         for row in rows.iter_mut() {
-            if clauses
-                .iter()
-                .any(|(clause, occurrence, census, _)| {
-                    *clause == row["clause"]
-                        && occurrence == &row["occurrence"]
-                        && (payload == "bounds" || *census)
-                })
-            {
+            if clauses.iter().any(|(clause, occurrence, census, _)| {
+                *clause == row["clause"]
+                    && occurrence == &row["occurrence"]
+                    && (payload == "bounds" || *census)
+            }) {
                 continue;
             }
             if let Some(current) = temporal(&row["occurrence"]) {
@@ -397,9 +399,9 @@ pub(super) fn reconcile_clause_population_rows(package: &mut Value) {
             .filter(|(_, _, census, _)| payload == "bounds" || *census)
             .collect::<Vec<_>>();
         for (clause, occurrence, _, _) in expected {
-            let present = rows.iter().any(|row| {
-                row["clause"] == *clause && row["occurrence"] == *occurrence
-            });
+            let present = rows
+                .iter()
+                .any(|row| row["clause"] == *clause && row["occurrence"] == *occurrence);
             if !present {
                 rows.push(json!({
                     "clause": clause,
@@ -442,9 +444,9 @@ pub(super) fn author_state_clause_population_records(package: &mut Value) {
                 )
                 && !existing.iter().any(|row| {
                     row["claim"]["node"] == node["node_id"]
-                        && node["occurrences"]
-                            .as_array()
-                            .is_some_and(|occurrences| occurrences.contains(&row["claim"]["occurrence"]))
+                        && node["occurrences"].as_array().is_some_and(|occurrences| {
+                            occurrences.contains(&row["claim"]["occurrence"])
+                        })
                 })
         })
         .map(|(_, node)| node["node_id"].clone())
@@ -460,10 +462,11 @@ pub(super) fn author_state_clause_population_records(package: &mut Value) {
             .iter()
             .position(|node| node["node_id"] == clause)
             .expect("current state clause position");
-        let (updated, _) = crate::checked_package_v2_protocol_body::add_state_clause_operation_contract_record(
-            std::mem::take(package),
-            position,
-        );
+        let (updated, _) =
+            crate::checked_package_v2_protocol_body::add_state_clause_operation_contract_record(
+                std::mem::take(package),
+                position,
+            );
         authored.extend(
             updated["requirement_items"]
                 .as_array()

@@ -271,10 +271,8 @@ mod tests {
         ];
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let build = |limit| {
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let table = validate_source_map_entries(
                 nodes
                     .iter()
@@ -288,10 +286,7 @@ mod tests {
         };
         let (table, measured) = build(u64::MAX);
         let table = table.expect("the original occurrence relation is valid");
-        assert!(
-            measured.live() > 0,
-            "the table holds live storage"
-        );
+        assert!(measured.live() > 0, "the table holds live storage");
         let needed =
             smallest_unstopped(|limit| build(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);

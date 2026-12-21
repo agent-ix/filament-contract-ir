@@ -234,7 +234,9 @@ impl Reservation for CatalogReservation<'_> {
         match self.storage.reserve(bytes as u64) {
             Ok(incoming) => {
                 if let Some(lease) = &mut self.lease {
-                    lease.merge(incoming).expect("catalog uses one storage owner");
+                    lease
+                        .merge(incoming)
+                        .expect("catalog uses one storage owner");
                 } else {
                     self.lease = Some(incoming);
                 }
@@ -361,7 +363,9 @@ impl<'d> CatalogDecoder<'_, 'd> {
             .reserve(bytes as u64)
             .map_err(CatalogDecodeError::Stopped)?;
         if let Some(retained) = &mut self.retained {
-            retained.merge(incoming).expect("catalog uses one storage owner");
+            retained
+                .merge(incoming)
+                .expect("catalog uses one storage owner");
         } else {
             self.retained = Some(incoming);
         }
@@ -776,10 +780,7 @@ pub(super) fn read_catalog_bounded(
             _ => unreachable!("direct catalog reserve has no denial or shape error"),
         })?;
     let catalog_storage = decoder.retained.take();
-    let catalog = super::operation_catalog::CatalogRef::new(
-        index_catalog(wire),
-        catalog_storage,
-    );
+    let catalog = super::operation_catalog::CatalogRef::new(index_catalog(wire), catalog_storage);
     drop((document, document_storage));
     Ok(catalog)
 }
@@ -929,9 +930,12 @@ mod tests {
             (result, storage)
         }
         let stopped = |limit| {
-            matches!(measure(limit).0, Err(CatalogBoundedStop::Stopped(
-                Stop::Physical(PhysicalStop::WorkspaceLimit { .. })
-            )))
+            matches!(
+                measure(limit).0,
+                Err(CatalogBoundedStop::Stopped(Stop::Physical(
+                    PhysicalStop::WorkspaceLimit { .. }
+                )))
+            )
         };
         let (result, unlimited) = measure(u64::MAX);
         assert!(result.is_ok(), "the published catalog is valid");
@@ -947,9 +951,12 @@ mod tests {
         assert!(result.is_ok(), "the smallest sufficient bound admits");
         let (result, short) = measure(needed - 1);
         assert!(
-            matches!(&result, Err(CatalogBoundedStop::Stopped(
-                Stop::Physical(PhysicalStop::WorkspaceLimit { .. })
-            ))),
+            matches!(
+                &result,
+                Err(CatalogBoundedStop::Stopped(Stop::Physical(
+                    PhysicalStop::WorkspaceLimit { .. }
+                )))
+            ),
             "one below the catalog's need stops with the storage bound"
         );
         drop(result);
@@ -1066,9 +1073,12 @@ mod tests {
             drop(outcome);
             assert_eq!(unlimited.live(), 0);
             let needed = smallest_unstopped(|limit| {
-                matches!(measure(limit).0, Err(CatalogBoundedStop::Stopped(
-                    Stop::Physical(PhysicalStop::WorkspaceLimit { .. })
-                )))
+                matches!(
+                    measure(limit).0,
+                    Err(CatalogBoundedStop::Stopped(Stop::Physical(
+                        PhysicalStop::WorkspaceLimit { .. }
+                    )))
+                )
             });
             assert!(needed > 0, "the diagnostic reserves storage");
             let (outcome, exact) = measure(needed);
@@ -1080,9 +1090,12 @@ mod tests {
             assert_eq!(exact.live(), 0);
             let (outcome, short) = measure(needed - 1);
             assert!(
-                matches!(&outcome, Err(CatalogBoundedStop::Stopped(
-                    Stop::Physical(PhysicalStop::WorkspaceLimit { .. })
-                ))),
+                matches!(
+                    &outcome,
+                    Err(CatalogBoundedStop::Stopped(Stop::Physical(
+                        PhysicalStop::WorkspaceLimit { .. }
+                    )))
+                ),
                 "one byte below returns the storage stop"
             );
             drop(outcome);

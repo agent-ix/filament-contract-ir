@@ -384,13 +384,14 @@ impl<'de> Deserialize<'de> for OperationWire {
             },
             filament_exact::Cancel::new(),
         );
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
-        Self::from_record(operation.record(), &mut ReadContext::bounded(&bounds, &storage))
-            .map_err(|_| serde::de::Error::custom("operation record could not be copied"))?
-            .ok_or_else(|| serde::de::Error::custom("missing operation identity"))
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        Self::from_record(
+            operation.record(),
+            &mut ReadContext::bounded(&bounds, &storage),
+        )
+        .map_err(|_| serde::de::Error::custom("operation record could not be copied"))?
+        .ok_or_else(|| serde::de::Error::custom("missing operation identity"))
     }
 }
 
@@ -8927,18 +8928,14 @@ mod tests {
         SuppliedDependencies, TemporalForm, ValidationFailure,
     };
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
-    use crate::checked_package::shared::{
-        CheckedArtifactRef, CheckedSelection, JsonPointer,
-    };
+    use crate::checked_package::shared::{CheckedArtifactRef, CheckedSelection, JsonPointer};
     use ix_trace_rs::trace;
     use serde_json::{json, Value};
 
     fn unbounded_context() -> ReadContext<'static> {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         ReadContext::bounded(&bounds, &storage)
     }
 
@@ -8993,10 +8990,8 @@ mod tests {
         };
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit| {
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let outcome = {
                 let mut cx = ReadContext::bounded(&bounds, &storage);
                 application.refuse_read(
@@ -9810,8 +9805,7 @@ mod tests {
             assert_eq!(fast.get(id, &index), index.get(id).copied());
         }
         let flat_index: GraphIndex<'_> = [(&named, 0), (&indexed, 1)].into_iter().collect();
-        let flat =
-            FlatWireIndex::new(&flat_index, &mut unbounded_context()).expect("flat index");
+        let flat = FlatWireIndex::new(&flat_index, &mut unbounded_context()).expect("flat index");
         assert_eq!(flat.get(&nested, &flat_index), None);
     }
 
@@ -9824,10 +9818,8 @@ mod tests {
         let index: GraphIndex<'_> = ids.iter().enumerate().map(|(at, id)| (id, at)).collect();
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit| {
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let result = FlatWireIndex::new(&index, &mut ReadContext::bounded(&bounds, &storage));
             (result, storage)
         };
@@ -9845,11 +9837,7 @@ mod tests {
         assert!(run(needed).0.is_ok());
         let (denied, storage) = run(needed - 1);
         assert!(denied.as_ref().is_err_and(is_storage_failure));
-        assert_eq!(
-            storage.live(),
-            0,
-            "a denied table is never reserved"
-        );
+        assert_eq!(storage.live(), 0, "a denied table is never reserved");
     }
 
     #[trace("TC-048", "FR-038-AC-117")]
@@ -10219,12 +10207,8 @@ mod tests {
             ));
         }
         graph.extend(profiled_text());
-        let (result, locus) = leaves_defect(
-            "filament.op.structural.eq",
-            json!([]),
-            graph,
-            ['a', 'b'],
-        );
+        let (result, locus) =
+            leaves_defect("filament.op.structural.eq", json!([]), graph, ['a', 'b']);
         assert_eq!(result, leaves_missing(locus));
     }
 
@@ -10505,10 +10489,9 @@ mod tests {
             |_| Ok(()),
         )
         .expect("owners");
-        let members =
-            super::selected_union_members(&type_id, &owners, &mut unbounded_context())
-                .expect("bounded member resolution")
-                .expect("payload union");
+        let members = super::selected_union_members(&type_id, &owners, &mut unbounded_context())
+            .expect("bounded member resolution")
+            .expect("payload union");
         assert_eq!(members.len(), 3);
         for (member, name, member_type) in [
             (&members[0], "A64", MemberType::Float64),
@@ -12268,10 +12251,8 @@ mod tests {
         let root = node_id('r');
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit| {
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let at = pointer("/semantic_graph/nodes/0/body/operation/leaves");
             let operation_at = pointer("/semantic_graph/nodes/0/body/operation");
             let result = {
@@ -12366,7 +12347,11 @@ mod tests {
             graph,
             ['a', 'b'],
         );
-        assert_eq!(admitted, Ok(None), "all 300 leaves reach placement and admit");
+        assert_eq!(
+            admitted,
+            Ok(None),
+            "all 300 leaves reach placement and admit"
+        );
     }
 
     /// Private Graph controls only: these mismatched raw/retained headers are
@@ -13956,12 +13941,7 @@ mod tests {
             let mut graph = types;
             graph.push(parameter_of('a', root));
             graph.push(parameter_of('b', root));
-            leaves_defect(
-                "filament.op.structural.eq",
-                json!([]),
-                graph,
-                ['a', 'b'],
-            )
+            leaves_defect("filament.op.structural.eq", json!([]), graph, ['a', 'b'])
         };
         let (result, locus) = run('T', vec![collection_type_node('T', "option", 'T')]);
         assert_eq!(result, leaves_ineligible(locus), "Option of itself");
@@ -14295,7 +14275,7 @@ mod tests {
                 0,
                 &graph,
                 &ModelOwners::default(),
-            &mut unbounded_context(),
+                &mut unbounded_context(),
             )
         };
 
@@ -14398,7 +14378,7 @@ mod tests {
                 0,
                 &graph,
                 &ModelOwners::default(),
-            &mut unbounded_context(),
+                &mut unbounded_context(),
             )
         };
 

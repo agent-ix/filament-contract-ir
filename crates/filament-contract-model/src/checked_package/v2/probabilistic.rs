@@ -107,11 +107,7 @@ pub(super) fn check_wire(
             let mut refusal =
                 Refusal::new(CheckedPackageRefusalCode::InvalidPackage, failed.trail());
             refusal.cause = Some(CheckedPackageRefusalCause::InvalidValue);
-            Err(stage_storage::refuse(
-                budget,
-                &failed.site(),
-                refusal,
-            ))
+            Err(stage_storage::refuse(budget, &failed.site(), refusal))
         }
     }
 }
@@ -407,12 +403,7 @@ fn weight(budget: &mut ReadContext<'_>, bound: Bound<'_>, positive: bool) -> Res
     if negative || (zero && positive) {
         return Err(invalid(at.key("value")));
     }
-    if !coprime(
-        numerator,
-        denominator,
-        budget,
-        at.site(),
-    )? {
+    if !coprime(numerator, denominator, budget, at.site())? {
         return Err(invalid(at.key("value")));
     }
     Ok(())
@@ -434,8 +425,8 @@ fn quantity(bound: Bound<'_>) -> Result<(), Fail> {
 mod tests {
     use super::super::flat_wire::check;
     use super::super::{
-        CheckedNodeKind, CheckedNodeTag, JsonPointer, ProbabilisticForm, ReadContext,
-        RawCheckedPackageWireV2,
+        CheckedNodeKind, CheckedNodeTag, JsonPointer, ProbabilisticForm, RawCheckedPackageWireV2,
+        ReadContext,
     };
     use crate::checked_package::common::ValidationFailure;
     use crate::checked_package::shared::{CheckedPackageRefusalCause, CheckedPackageRefusalCode};
@@ -565,10 +556,8 @@ mod tests {
             .map(|node| node.body.clone())
             .collect::<Vec<_>>();
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut context = ReadContext::bounded(&bounds, &storage);
         check(&wire, &bodies, &mut context).map(|_| wire)
     }
@@ -1048,5 +1037,4 @@ mod tests {
             "/semantic_graph/nodes/0/body/members/3/value/members/0/value",
         );
     }
-
 }

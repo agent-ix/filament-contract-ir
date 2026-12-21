@@ -97,11 +97,7 @@ pub(in crate::checked_package) fn references_refused_node(
     while let Some(term) = pending.pop() {
         if let Some(TermView::Reference { target }) = term.view() {
             // The target ID's storage is reserved before it is allocated.
-            let site = super::read_charge::Site::new(
-                super::PackageReadStage::Graph,
-                0,
-                "details",
-            );
+            let site = super::read_charge::Site::new(super::PackageReadStage::Graph, 0, "details");
             let id = target
                 .node_id(cx, site)
                 .map_err(|_| super::budgeted_read::denial(cx))?;
@@ -3429,10 +3425,8 @@ mod tests {
 
     fn unbounded_context() -> ReadContext<'static> {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         ReadContext::bounded(&bounds, &storage)
     }
 
@@ -3491,10 +3485,8 @@ mod tests {
             Step::Key("body"),
         ];
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut visited = 0;
         let result = validate_term(
             TermNode::of(&body),
@@ -3639,10 +3631,8 @@ mod tests {
         let json = CheckedJson::from_serializable(&value).expect("document");
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit: u64| {
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let walked = {
                 let mut cx = ReadContext::bounded(&bounds, &storage);
                 references_refused_node(TermNode::of(&json), |_| false, &mut cx)
@@ -3852,10 +3842,8 @@ mod tests {
         };
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit| {
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let result = placement_defect(
                 0,
                 &graph,

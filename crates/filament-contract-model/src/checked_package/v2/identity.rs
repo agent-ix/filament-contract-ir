@@ -17,7 +17,7 @@ use super::{
     RelationForm, ScalarTypeForm, StateForm, TemporalForm, ValueForm,
 };
 use super::{CheckedPackageLockV2, RawCheckedPackageWireV2};
-use crate::checked_package::common::{ValidationFailure, node_pointer};
+use crate::checked_package::common::{node_pointer, ValidationFailure};
 use crate::checked_package::shared::CheckedOperandEntry;
 use crate::checked_package::shared::{
     CheckedNodeId, CheckedNodePathSegment, CheckedPackageRefusal, CheckedPackageRefusalCause,
@@ -1556,10 +1556,7 @@ enum BodyInput<'a> {
 
 impl<'a> BodyInput<'a> {
     /// The body of graph node `position` of the graph being validated.
-    fn of_graph(
-        position: usize,
-        body_table: &super::graph_storage::BodyTable<'a>,
-    ) -> Self {
+    fn of_graph(position: usize, body_table: &super::graph_storage::BodyTable<'a>) -> Self {
         Self::Document(body_table.body(position))
     }
 
@@ -3574,8 +3571,8 @@ fn validate_unit_path(
 
 #[cfg(test)]
 mod tests {
-    use super::super::RawSemanticNodeV2 as CheckedSemanticNodeV2;
     use super::super::checked_json::CheckedJson;
+    use super::super::RawSemanticNodeV2 as CheckedSemanticNodeV2;
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use filament_exact::{Bounds, StorageBudget, StorageClass};
@@ -3698,7 +3695,10 @@ mod tests {
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let bodies =
                 super::super::graph_storage::OwnedBodies::of(nodes).expect("canonical bodies");
-            let handles = nodes.iter().map(|node| node.body.clone()).collect::<Vec<_>>();
+            let handles = nodes
+                .iter()
+                .map(|node| node.body.clone())
+                .collect::<Vec<_>>();
             let rows = vec![Vec::new(); handles.len()];
             let body_table = super::super::graph_storage::BodyTable::new(&handles, &rows);
             let mut cx = ReadContext::bounded(&bounds, &storage);
@@ -3819,7 +3819,10 @@ mod tests {
         )
         .expect("model node table");
         let bodies = super::super::graph_storage::OwnedBodies::of(nodes).expect("canonical bodies");
-        let handles = nodes.iter().map(|node| node.body.clone()).collect::<Vec<_>>();
+        let handles = nodes
+            .iter()
+            .map(|node| node.body.clone())
+            .collect::<Vec<_>>();
         let rows = vec![Vec::new(); handles.len()];
         let body_table = super::super::graph_storage::BodyTable::new(&handles, &rows);
         let mut cx = ReadContext::bounded(&bounds, &storage);
@@ -3997,11 +4000,9 @@ mod tests {
         let term = super::super::CheckedTerm::NominalBody(Box::new(parsed));
         let encoded = filament_canonical::to_vec(&term, filament_canonical::Limits::new(1 << 22))
             .expect("indexed encoding");
-        assert!(
-            encoded
-                .windows(b"\"node\":0".len())
-                .any(|part| part == b"\"node\":0")
-        );
+        assert!(encoded
+            .windows(b"\"node\":0".len())
+            .any(|part| part == b"\"node\":0"));
 
         // The old inline operand spelling is not a V2 node ID. The NI-13
         // conformance control covers 100,001 valid graph-local indexed keys

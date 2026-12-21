@@ -220,9 +220,12 @@ mod bounded_tests {
             .use_locations_bounded(&root, &bounds, &storage)
             .err()
             .expect("pre-cancelled execution must stop");
-        assert!(matches!(stopped, CheckedUseLocationReadError::Stopped(Stop::Cancelled {
-            cause: CancelCause::Requested
-        })));
+        assert!(matches!(
+            stopped,
+            CheckedUseLocationReadError::Stopped(Stop::Cancelled {
+                cause: CancelCause::Requested
+            })
+        ));
     }
 }
 

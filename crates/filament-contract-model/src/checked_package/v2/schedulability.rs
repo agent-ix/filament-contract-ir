@@ -1551,10 +1551,8 @@ mod tests {
 
     fn unbounded_context() -> ReadContext<'static> {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         ReadContext::bounded(&bounds, &storage)
     }
 
@@ -1604,10 +1602,8 @@ mod tests {
                 .collect();
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit: u64| {
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let joined = {
                 let mut cx = ReadContext::bounded(&bounds, &storage);
                 validate_carrier(
@@ -1724,10 +1720,8 @@ mod tests {
         let index = std::iter::empty::<(&CheckedNodeId, usize)>().collect::<GraphIndex<'_>>();
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit: u64| {
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let outcome = {
                 let mut cx = ReadContext::bounded(&bounds, &storage);
                 validate_bodies::<CheckedTerm>(
@@ -1794,10 +1788,8 @@ mod tests {
             ids.iter().cloned().map(std::sync::Arc::new).collect();
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit: u64| {
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let order = {
                 let mut cx = ReadContext::bounded(&bounds, &storage);
                 cx.at_node(0, "claim_order");
@@ -1857,10 +1849,8 @@ mod tests {
         });
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit: u64| {
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let mut outcome = Some(Vec::with_capacity(terms.len()));
             let mut stopped = false;
             let mut priorities = ScratchVec::default();
@@ -1924,10 +1914,8 @@ mod tests {
         }
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit| {
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let result = {
                 let mut cx = ReadContext::bounded(&bounds, &storage);
                 cx.at_node(7, "claim");
@@ -1947,10 +1935,8 @@ mod tests {
         assert_eq!(storage.live(), 0);
         let (zero, _) = run(0);
         assert!(zero.as_ref().is_err_and(is_storage_failure), "{zero:?}");
-        let exact_storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let exact_storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut cx = ReadContext::bounded(&bounds, &exact_storage);
         let at = Site::new(PackageReadStage::Graph, 0, "claim", Path::root());
         assert!(!rational_parts_are_canonical(
@@ -1997,10 +1983,8 @@ mod tests {
         let expected = format!("/body{}/members/0/value", "/members/0".repeat(40));
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit| {
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let result = {
                 let mut cx = ReadContext::bounded(&bounds, &storage);
                 cx.at_node(7, "claim");

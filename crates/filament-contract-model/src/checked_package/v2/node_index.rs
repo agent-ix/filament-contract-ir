@@ -158,7 +158,9 @@ fn malformed_at<S: super::read_charge::ReadStorage + ?Sized>(
     let bytes = (std::mem::size_of::<CheckedPackageRefusal>() as u128)
         .saturating_add(std::mem::size_of::<CheckedPackageRefusalLocation>() as u128)
         .saturating_add(length as u128);
-    if super::read_charge::ReadStorage::reserve(budget, bytes, site(index).form("diagnostic")).is_err() {
+    if super::read_charge::ReadStorage::reserve(budget, bytes, site(index).form("diagnostic"))
+        .is_err()
+    {
         return super::read_charge::ReadStorage::denial(budget);
     }
     let mut pointer = String::with_capacity(length);
@@ -1701,13 +1703,9 @@ mod tests {
         let other = chain(3000, 2);
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
-        let ranks = structural_ranks(
-            &[&first, &second, &other],
-            &bounds,
-            &storage,
-        )
-        .unwrap()
-        .expect("every operand is a listed key");
+        let ranks = structural_ranks(&[&first, &second, &other], &bounds, &storage)
+            .unwrap()
+            .expect("every operand is a listed key");
         for (a, b) in first.iter().zip(&second) {
             assert!(!Arc::ptr_eq(a, b));
             assert_eq!(ranks.rank_index(a), ranks.rank_index(b));
@@ -1851,11 +1849,9 @@ mod tests {
         assert!(structural_ranks(&lists, &bounds, &storage)
             .unwrap()
             .is_none());
-        assert!(
-            structural_ranks(&[&keys], &bounds, &storage)
-                .unwrap()
-                .is_some()
-        );
+        assert!(structural_ranks(&[&keys], &bounds, &storage)
+            .unwrap()
+            .is_some());
         // The listed check is by value: an unlisted operand equal to a listed
         // key is ranked with it, where the old order, which found operands by
         // address, gave no order. The ranks are still `CheckedNodeId` order.

@@ -3300,10 +3300,8 @@ mod tests {
             .map(|(position, id)| (id, position))
             .collect();
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut cx = ReadContext::bounded(&bounds, &storage);
         let at = Path::root();
         let site = Site::new(PackageReadStage::Graph, 0, "requirement_items", at);
@@ -3410,10 +3408,8 @@ mod tests {
             .map(|(position, id)| (id, position))
             .collect();
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut visits = vec![0_usize; 3];
         {
             let mut cx = ReadContext::bounded(&bounds, &storage);

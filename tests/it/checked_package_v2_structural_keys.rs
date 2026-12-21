@@ -16,22 +16,20 @@ use filament_contract_model::{
     CheckedPackageV2ReadResult, CheckedTerm, ContractBodyRefusalV1, ContractFeatureRecordV1,
 };
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 fn local_package() -> Value {
     let mut package = v2_all_families();
     let node = package["semantic_graph"]["nodes"][0].clone();
     let id = node["node_id"].clone();
     package["semantic_graph"]["nodes"] = json!([node]);
-    package["source_map"] = json!(
-        package["source_map"]
-            .as_array()
-            .expect("source map")
-            .iter()
-            .filter(|entry| entry["node_id"] == id)
-            .cloned()
-            .collect::<Vec<_>>()
-    );
+    package["source_map"] = json!(package["source_map"]
+        .as_array()
+        .expect("source map")
+        .iter()
+        .filter(|entry| entry["node_id"] == id)
+        .cloned()
+        .collect::<Vec<_>>());
     crate::support::checked_package::refresh_temporal_bindings(&mut package);
     crate::support::checked_package::rebuild_use_locations(&mut package);
     package
@@ -155,24 +153,22 @@ fn all_ten_shapes() -> (Value, Vec<(&'static str, usize)>) {
         .map(|node| node["node_id"].clone())
         .collect::<Vec<_>>();
     package["semantic_graph"]["nodes"] = json!(selected);
-    package["source_map"] = json!(
-        package["source_map"]
-            .as_array()
-            .expect("source map")
-            .iter()
-            .filter(|entry| selected_ids.contains(&entry["node_id"]))
-            .cloned()
-            .collect::<Vec<_>>()
-    );
+    package["source_map"] = json!(package["source_map"]
+        .as_array()
+        .expect("source map")
+        .iter()
+        .filter(|entry| selected_ids.contains(&entry["node_id"]))
+        .cloned()
+        .collect::<Vec<_>>());
     let boolean = package["semantic_graph"]["nodes"][index_of(&package, "scalar_type", "boolean")]
         ["node_id"]
         .clone();
     let integer = package["semantic_graph"]["nodes"][index_of(&package, "scalar_type", "integer")]
         ["node_id"]
         .clone();
-    let object =
-        package["semantic_graph"]["nodes"][index_of(&package, "model", "object_type")]["node_id"]
-            .clone();
+    let object = package["semantic_graph"]["nodes"][index_of(&package, "model", "object_type")]
+        ["node_id"]
+        .clone();
     let mut positions = vec![
         ("boolean", index_of(&package, "scalar_type", "boolean")),
         ("integer", index_of(&package, "scalar_type", "integer")),
@@ -1002,8 +998,8 @@ fn derived_shape_refusal_precedes_declaration_state_temporal_abstraction_and_ope
 
     let mut unknown_temporal = v2_all_families();
     let clause = index_of(&unknown_temporal, "temporal", "temporal_clause");
-    unknown_temporal["semantic_graph"]["nodes"][clause]["body"]["operation"]["laws"][0]["definition"]
-        ["identity"] = json!("filament.fixture.temporal-profile/v1");
+    unknown_temporal["semantic_graph"]["nodes"][clause]["body"]["operation"]["laws"][0]
+        ["definition"]["identity"] = json!("filament.fixture.temporal-profile/v1");
     settle(&mut unknown_temporal);
     let CheckedPackageV2ReadResult::Refused(temporal_refusal) = read(&unknown_temporal) else {
         panic!("unknown temporal profile must refuse");
@@ -1217,9 +1213,9 @@ fn owner_free_self_option_group_obeys_closed_shape_checks() {
 #[test]
 fn lone_labelled_scalar_range_and_reference_keep_closed_shapes() {
     let (base, _) = all_ten_shapes();
-    let boolean_id =
-        base["semantic_graph"]["nodes"][index_of(&base, "scalar_type", "boolean")]["node_id"]
-            .clone();
+    let boolean_id = base["semantic_graph"]["nodes"][index_of(&base, "scalar_type", "boolean")]
+        ["node_id"]
+        .clone();
     for (tag, form) in [
         ("scalar_type", "boolean"),
         ("scalar_type", "integer"),
@@ -1242,8 +1238,8 @@ fn lone_labelled_scalar_range_and_reference_keep_closed_shapes() {
                     json!([{"term":"reference","target":boolean_id}]);
             }
             "integer_range" => {
-                malformed["semantic_graph"]["nodes"][position]["body"]["members"][0]["value"]["value"] =
-                    json!("01");
+                malformed["semantic_graph"]["nodes"][position]["body"]["members"][0]["value"]
+                    ["value"] = json!("01");
             }
             "reference" => {
                 malformed["semantic_graph"]["nodes"][position]["body"]["members"][0]["target"] =

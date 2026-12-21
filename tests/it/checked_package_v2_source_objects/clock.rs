@@ -983,8 +983,7 @@ fn with_parameter_clauses(parameter: &str, written: &[&str]) -> Value {
     let last = dependencies.len() - 1;
     dependencies.insert(last, id_of(&reset_path));
     // The operation's declared effect is the frame it anchors.
-    package["operation_effects"][0]["effect"]["modifies"] =
-        json!(written
+    package["operation_effects"][0]["effect"]["modifies"] = json!(written
         .iter()
         .map(|name| json!({"declaration": o, "kind": "field", "name": name, "scope": "receiver"}))
         .collect::<Vec<_>>());

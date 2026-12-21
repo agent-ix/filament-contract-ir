@@ -12,10 +12,10 @@
 //! with fixture-authored structural identities; nothing of FSpec is copied in.
 
 use crate::support::checked_package::{
-    COMPLETE_VALUE_FEATURE, ExpectedRefusal, FIXTURE_PACKAGE, canonical, evidence_for,
-    evidence_with_document, fixture_source, index_fixture_node_ids, node_id as fixture_node_id,
-    nominal_fixture_members, nominal_package, pointer, rebuild_source_map, refresh_identity,
-    refusal_bytes, refusal_cause, select_model, settle, source_owner, structural_fixture_id,
+    canonical, evidence_for, evidence_with_document, fixture_source, index_fixture_node_ids,
+    node_id as fixture_node_id, nominal_fixture_members, nominal_package, pointer,
+    rebuild_source_map, refresh_identity, refusal_bytes, refusal_cause, select_model, settle,
+    source_owner, structural_fixture_id, ExpectedRefusal, COMPLETE_VALUE_FEATURE, FIXTURE_PACKAGE,
 };
 use filament_contract_model::{
     CheckedCollectionKind, CheckedDispatchBoundedReadError, CheckedDispatchView, CheckedMemberType,
@@ -28,7 +28,7 @@ use filament_contract_model::{
 };
 use filament_exact::{NodeKey, PathSegment};
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::sync::LazyLock;
 
 mod inherited_dispatch;
@@ -456,12 +456,10 @@ fn checked_dispatch_sidecar_retains_empty_and_bounded_candidate_sets() {
     assert!(admitted.checked_term_data().is_some());
     let call = admitted.document_held_id(CALL).expect("graph node").clone();
     let occurrence = admitted.resolved_graph().nodes[CALL].occurrences[0].clone();
-    assert!(
-        bounded_dispatch(&admitted, &call, &occurrence)
-            .unwrap()
-            .candidates()
-            .is_empty()
-    );
+    assert!(bounded_dispatch(&admitted, &call, &occurrence)
+        .unwrap()
+        .candidates()
+        .is_empty());
     let cancelled = filament_exact::Bounds::unbounded();
     cancelled
         .cancel()
@@ -588,8 +586,8 @@ fn checked_dispatch_sidecar_retains_empty_and_bounded_candidate_sets() {
     let non_boolean_body = wrong_precondition_type["checked_term_data"]["dispatch_tables"][0]
         ["candidates"][1]["operation_body"]
         .clone();
-    wrong_precondition_type["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["effective_precondition"] =
-        non_boolean_body;
+    wrong_precondition_type["checked_term_data"]["dispatch_tables"][0]["candidates"][0]
+        ["effective_precondition"] = non_boolean_body;
     let refusal = refused(&wrong_precondition_type, &evidence);
     assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
     assert_eq!(
@@ -674,21 +672,21 @@ fn checked_dispatch_sidecar_refuses_wrong_witness_and_duplicate_key() {
     );
     package["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["selected_operation"] =
         json!({"declaring":declaring, "operation":"total"});
-    package["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["selection_key"]["original"]
-        ["node"] = json!(CUSTOMER);
+    package["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["selection_key"]
+        ["original"]["node"] = json!(CUSTOMER);
     let refusal = refused(&package, &evidence);
     assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
     assert_eq!(
         refusal.loci[0].path.as_ref().map(ToString::to_string),
         Some("/checked_term_data/dispatch_tables/0/candidates/0/selection_key".to_owned())
     );
-    package["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["selection_key"]["original"]
-        ["node"] = json!(PRIORITY_ORDER);
+    package["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["selection_key"]
+        ["original"]["node"] = json!(PRIORITY_ORDER);
     let CheckedPackageV2ReadResult::Admitted(_) = read(&package, &evidence) else {
         panic!("valid subtype candidate with the exact witness must admit");
     };
-    package["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["selection_key"]["original"]
-        ["node"] = json!(ORDER);
+    package["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["selection_key"]
+        ["original"]["node"] = json!(ORDER);
     package["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["operation_body"] =
         call.clone();
     let refusal = refused(&package, &evidence);
@@ -810,8 +808,8 @@ fn checked_dispatch_candidate_cannot_borrow_another_rows_selected_operation() {
         panic!("each dispatch row with its own candidate witness must admit");
     };
 
-    package["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["selected_operation"]["operation"] =
-        json!("subtotal");
+    package["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["selected_operation"]
+        ["operation"] = json!("subtotal");
     let refusal = refused(&package, &evidence);
     assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
     assert_eq!(
@@ -951,12 +949,10 @@ fn selected_native_parameters_and_results_keep_their_type_nodes() {
         );
         for position in [5, CALL, admitted.resolved_graph().nodes.len() - 1] {
             let node = &admitted.resolved_graph().nodes[position];
-            assert!(
-                admitted
-                    .source_map()
-                    .iter()
-                    .any(|entry| { entry.node_id == node.node_id && !entry.regions.is_empty() })
-            );
+            assert!(admitted
+                .source_map()
+                .iter()
+                .any(|entry| { entry.node_id == node.node_id && !entry.regions.is_empty() }));
         }
     }
 }
@@ -1893,14 +1889,12 @@ fn unheld_or_wrong_owner_model_enum_fact_refuses_with_node() {
             "ordinal": 0}),
     )
     .expect("unheld id");
-    assert!(
-        !case
-            .package
-            .resolved_graph()
-            .nodes
-            .iter()
-            .any(|node| node.node_id == unheld)
-    );
+    assert!(!case
+        .package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .any(|node| node.node_id == unheld));
     let mut foreign = case.facts.clone();
     foreign.last_mut().expect("member row").structural_node = unheld.clone();
     let refusal = read(&foreign);

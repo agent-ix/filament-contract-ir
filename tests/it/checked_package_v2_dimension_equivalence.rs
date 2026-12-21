@@ -9,13 +9,13 @@ use crate::support::checked_package::{
     read_with_dependencies, refresh_identity, v2_all_families,
 };
 use filament_contract_model::{
-    CheckedDimensionOperand, CheckedNodeId, CheckedNodeKind, CheckedPackageReadLimits,
-    CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code,
-    CheckedPackageSourceCorrespondenceRef, CheckedPackageV2, CheckedPackageV2ReadResult,
-    CheckedRational, CheckedTerm, ScalarTypeForm, encode_checked_package_v2,
+    encode_checked_package_v2, CheckedDimensionOperand, CheckedNodeId, CheckedNodeKind,
+    CheckedPackageReadLimits, CheckedPackageRefusalCause as Cause,
+    CheckedPackageRefusalCode as Code, CheckedPackageSourceCorrespondenceRef, CheckedPackageV2,
+    CheckedPackageV2ReadResult, CheckedRational, CheckedTerm, ScalarTypeForm,
 };
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 fn dimension(name: &str, source: &Value) -> Value {
     let id = json!({"package":"test/families","path":["Measure",name],"ordinal":0});
@@ -252,8 +252,8 @@ fn package_operand_requires_direct_selection_and_declared_node() {
     );
 
     let mut wrong_package = wire;
-    wrong_package["semantic_graph"]["nodes"][3]["body"]["dimension_node_ids"][0]["node"]["package"] =
-        json!("another/package");
+    wrong_package["semantic_graph"]["nodes"][3]["body"]["dimension_node_ids"][0]["node"]
+        ["package"] = json!("another/package");
     let CheckedPackageV2ReadResult::Refused(refusal) =
         read_with_dependencies(&wrong_package, &[(name.as_str(), &dependency)])
     else {
@@ -524,18 +524,16 @@ fn inconsistent_three_edge_ratio_cycle_refuses_at_closing_edge() {
         node["occurrences"][0]["ordinal"] = json!(ordinal);
     }
     wire["semantic_graph"]["nodes"] = json!(nodes);
-    wire["source_map"] = json!(
-        nodes
-            .iter()
-            .enumerate()
-            .map(|(index, node)| json!({
-                "node_id":node["node_id"],
-                "role":node["occurrences"][0]["role"],
-                "ordinal":node["occurrences"][0]["ordinal"],
-                "regions":[{"source":source,"start":index,"end":index+1}]
-            }))
-            .collect::<Vec<_>>()
-    );
+    wire["source_map"] = json!(nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| json!({
+            "node_id":node["node_id"],
+            "role":node["occurrences"][0]["role"],
+            "ordinal":node["occurrences"][0]["ordinal"],
+            "regions":[{"source":source,"start":index,"end":index+1}]
+        }))
+        .collect::<Vec<_>>());
     index_fixture_node_ids(&mut wire);
     refresh_identity(&mut wire);
 
@@ -577,18 +575,16 @@ fn cycle_package(edges: &[Edge]) -> Value {
         .collect::<Vec<_>>();
     nodes.extend(dimensions);
     wire["semantic_graph"]["nodes"] = json!(nodes);
-    wire["source_map"] = json!(
-        nodes
-            .iter()
-            .enumerate()
-            .map(|(index, node)| json!({
-                "node_id":node["node_id"],
-                "role":node["occurrences"][0]["role"],
-                "ordinal":node["occurrences"][0]["ordinal"],
-                "regions":[{"source":source,"start":index,"end":index+1}]
-            }))
-            .collect::<Vec<_>>()
-    );
+    wire["source_map"] = json!(nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| json!({
+            "node_id":node["node_id"],
+            "role":node["occurrences"][0]["role"],
+            "ordinal":node["occurrences"][0]["ordinal"],
+            "regions":[{"source":source,"start":index,"end":index+1}]
+        }))
+        .collect::<Vec<_>>());
     index_fixture_node_ids(&mut wire);
     refresh_identity(&mut wire);
     wire
@@ -846,10 +842,8 @@ fn package_equivalence_view_resolves_in_selected_dependency() {
     };
     let (operands, ratio) = equivalence_view(&admitted, 3).expect("equivalence view");
     assert_eq!((&*ratio.numerator, &*ratio.denominator), ("1", "1"));
-    let [
-        CheckedDimensionOperand::Package(foreign),
-        CheckedDimensionOperand::Local(local),
-    ] = operands
+    let [CheckedDimensionOperand::Package(foreign), CheckedDimensionOperand::Local(local)] =
+        operands
     else {
         panic!("authored order is package then local: {operands:?}");
     };

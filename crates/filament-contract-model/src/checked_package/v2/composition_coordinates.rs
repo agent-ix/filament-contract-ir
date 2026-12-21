@@ -313,9 +313,7 @@ mod tests {
         );
         // The same entries without the overlapping one admit.
         let plain = descending(None);
-        run(&plain, MEMBERS, u64::MAX)
-            .0
-            .expect("no overlap");
+        run(&plain, MEMBERS, u64::MAX).0.expect("no overlap");
     }
 
     fn member(ordinal: u64, start: u64, end: u64) -> Value {

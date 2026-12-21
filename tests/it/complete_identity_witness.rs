@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Complete native witness checks through the public default-feature API.
 
-use crate::checked_package_v2_owners::{CompleteWitnessFixture, complete_witness_fixture};
+use crate::checked_package_v2_owners::{complete_witness_fixture, CompleteWitnessFixture};
 use filament_contract_model::{
     ExactTypeProjectionBoundedError, ExactTypeProjectionError,
     ExactTypeProjectionErrorCode as Code, SelectedExactIdentities, SelectedSourceCollectionRow,
@@ -682,17 +682,15 @@ fn complete_identity_witness_precharges_long_source_owner_comparison() {
     assert!(row.source_authority.len() > 4096);
     let empty = SelectedExactIdentities::empty();
     // At the caller's ordinary bounds the long owner comparison is admitted.
-    assert!(
-        empty
-            .with_admitted_type_rows_bounded(
-                &fixture.package,
-                &[],
-                std::slice::from_ref(row),
-                &ample_bounds(),
-                &ample_storage(),
-            )
-            .is_ok()
-    );
+    assert!(empty
+        .with_admitted_type_rows_bounded(
+            &fixture.package,
+            &[],
+            std::slice::from_ref(row),
+            &ample_bounds(),
+            &ample_storage(),
+        )
+        .is_ok());
     // A text bound below the owner text stops before the comparison.
     let mut limits = *filament_contract_model::exact_fixture::bounds().limits();
     limits.text_input_bytes = 4096;

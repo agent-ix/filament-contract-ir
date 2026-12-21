@@ -13,7 +13,7 @@ use filament_contract_model::{
     CompositeTypeForm, ExactTypeProjectionErrorCode, SelectedExactIdentities,
 };
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 pub(crate) fn map_package() -> (Value, usize) {
     keyed_map_package("text", "integer")
@@ -360,8 +360,8 @@ fn changing_either_operand_changes_the_admitted_map_identity() {
             json!({"node": 0});
         let changed = package["semantic_graph"]["nodes"][position]["node_id"].clone();
         package["semantic_graph"]["nodes"][position]["semantic_type"] = changed.clone();
-        package["semantic_graph"]["nodes"][position]["body"]["members"][operand]["value"]["target"] =
-            boolean.clone();
+        package["semantic_graph"]["nodes"][position]["body"]["members"][operand]["value"]
+            ["target"] = boolean.clone();
         let other = package["semantic_graph"]["nodes"][position - 1 - operand]["node_id"].clone();
         package["semantic_graph"]["nodes"][position]["dependencies"] = json!([boolean, other]);
         settle(&mut package);
@@ -1171,8 +1171,8 @@ fn unsupported_nested_compound_quantities_keep_unsupported_exact_refusal() {
     let mut fresh = old.clone();
     *fresh["path"].as_array_mut().unwrap().last_mut().unwrap() = json!(exponent);
     reassign_node_id(&mut wire, &old, &fresh);
-    wire["semantic_graph"]["nodes"][compound_position]["body"]["members"][0]["members"][1]["value"]
-        ["value"] = json!(exponent);
+    wire["semantic_graph"]["nodes"][compound_position]["body"]["members"][0]["members"][1]
+        ["value"]["value"] = json!(exponent);
     let text = wire["semantic_graph"]["nodes"]
         .as_array()
         .unwrap()
@@ -1352,9 +1352,9 @@ fn map_value_package(operands: &[(bool, bool)]) -> (Value, usize) {
 
 fn encode_map_value_package(package: &Value) -> Result<Vec<u8>, filament_canonical::Error> {
     use filament_contract_model::{
-        CheckedCapability, CheckedDiagnosticsV2, CheckedPackageLockV2, CheckedPackageSidecarsRef,
-        CheckedPackageSourceCorrespondenceRef, CheckedSemanticGraphV2, CheckedSourceMapEntry,
-        encode_checked_package_v2,
+        encode_checked_package_v2, CheckedCapability, CheckedDiagnosticsV2, CheckedPackageLockV2,
+        CheckedPackageSidecarsRef, CheckedPackageSourceCorrespondenceRef, CheckedSemanticGraphV2,
+        CheckedSourceMapEntry,
     };
     let wire = crate::support::checked_package::wire_form(package);
     let lock: CheckedPackageLockV2 = serde_json::from_value(wire["lock"].clone()).expect("lock");

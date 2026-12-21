@@ -4894,27 +4894,18 @@ mod tests {
                 .as_str()
                 .expect("published selected package reference"),
         );
-        assert!(
-            nodes
-                .iter()
-                .any(|(_, _, form)| *form == TimedModelForm::Place)
-        );
-        assert!(
-            nodes
-                .iter()
-                .any(|(_, _, form)| *form == TimedModelForm::Guard)
-        );
+        assert!(nodes
+            .iter()
+            .any(|(_, _, form)| *form == TimedModelForm::Place));
+        assert!(nodes
+            .iter()
+            .any(|(_, _, form)| *form == TimedModelForm::Guard));
         for (position, node, form) in &nodes {
             let run = |limit| {
                 let bounds = crate::checked_package::v2::test_unbounded_bounds();
                 let storage = StorageBudget::new(StorageClass::Workspace, limit);
                 let mut cx = ReadContext::bounded(&bounds, &storage);
-                let result = check_wire(
-                    node,
-                    *form,
-                    *position,
-                    &mut cx,
-                );
+                let result = check_wire(node, *form, *position, &mut cx);
                 let held = storage.live();
                 (result, storage, held)
             };
@@ -5062,17 +5053,17 @@ mod tests {
                 &wire.semantic_graph.operand_rows,
             );
             let result = validate_models(
-                    nodes,
-                    &kinds,
-                    &terms,
-                    &index,
-                    &structural_keys,
-                    &wire.source_map,
-                    &owners,
-                    &models,
-                    &body_table,
-                    &mut cx,
-                );
+                nodes,
+                &kinds,
+                &terms,
+                &index,
+                &structural_keys,
+                &wire.source_map,
+                &owners,
+                &models,
+                &body_table,
+                &mut cx,
+            );
             let held = storage.live();
             (result, storage, held)
         };
@@ -5273,12 +5264,7 @@ mod tests {
             let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let mut cx = ReadContext::bounded(&bounds, &storage);
-            let outcome = check_wire(
-                &node,
-                form,
-                position,
-                &mut cx,
-            );
+            let outcome = check_wire(&node, form, position, &mut cx);
             let held = storage.live();
             (outcome, storage, held)
         };

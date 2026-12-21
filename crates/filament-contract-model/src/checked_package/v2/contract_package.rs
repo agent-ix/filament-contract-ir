@@ -615,10 +615,8 @@ fn decode_admitted_body(
         },
         filament_exact::Cancel::new(),
     );
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut budget = super::ReadContext::bounded(&bounds, &storage);
     let site = super::read_charge::Site::new(super::PackageReadStage::Graph, 0, "body");
     super::TermNode::of(body)
@@ -1820,10 +1818,8 @@ impl ContractPackageWireV1 {
             },
             filament_exact::Cancel::new(),
         );
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut context = super::ReadContext::bounded(&bounds, &storage);
         let projected_keys = super::node_index::rebuild_graph_keys(
             &package.wire.semantic_graph.nodes,

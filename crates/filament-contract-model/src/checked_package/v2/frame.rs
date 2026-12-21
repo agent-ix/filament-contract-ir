@@ -883,10 +883,8 @@ mod document_storage_tests {
 
     fn unbounded_context() -> ReadContext<'static> {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         ReadContext::bounded(&bounds, &storage)
     }
 
@@ -901,10 +899,8 @@ mod document_storage_tests {
         let body = document();
         let run = |limit| {
             let bounds = crate::checked_package::v2::test_unbounded_bounds();
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let result = {
                 let mut cx = ReadContext::bounded(&bounds, &storage);
                 cx.at_node(7, "state");
@@ -931,10 +927,7 @@ mod document_storage_tests {
             term,
             frame.into_checked_term(&mut unbounded_context()).unwrap()
         );
-        assert!(
-            budget.live() > 0,
-            "the retained frame holds live storage"
-        );
+        assert!(budget.live() > 0, "the retained frame holds live storage");
         let storage = budget.clone();
         drop(budget);
         assert_eq!(storage.live(), 0);
@@ -964,10 +957,8 @@ mod document_storage_tests {
         .unwrap();
         let run = |limit| {
             let bounds = crate::checked_package::v2::test_unbounded_bounds();
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let result = {
                 let mut cx = ReadContext::bounded(&bounds, &storage);
                 cx.at_node(7, "state");
@@ -1089,10 +1080,8 @@ mod document_storage_tests {
             .map(|(position, body)| (&nodes[*position].node_id, *position, body.clone()))
             .collect();
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            limit,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
         let result = {
             let mut cx = ReadContext::bounded(&bounds, &storage);
             cx.at_node(7, "relation");

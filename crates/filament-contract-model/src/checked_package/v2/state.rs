@@ -549,7 +549,9 @@ fn validate_placement(
                 Step::Index(position),
                 Step::Key("body"),
             ];
-            let (body, _) = body_table.body(position).expect("graph bodies are attached");
+            let (body, _) = body_table
+                .body(position)
+                .expect("graph bodies are attached");
             let cx = std::cell::RefCell::new(&mut *cx);
             let release = |bytes| cx.borrow_mut().release(bytes);
             let scratch = WalkScratch::new(&release);
@@ -1475,10 +1477,8 @@ mod placement_budget_tests {
         };
         let run = |limit| {
             let bounds = crate::checked_package::v2::test_unbounded_bounds();
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let outcome = {
                 let mut cx = ReadContext::bounded(&bounds, &storage);
                 cx.at_node(3, "value");
@@ -1547,10 +1547,8 @@ mod frame_work_storage_tests {
     #[test]
     fn frame_work_denials_preserve_amount_and_path() {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         for (position, amount) in [(0, 1), (23, 1), (23, 7), (1000, 43)] {
             let path = Path::root()
                 .key("semantic_graph")

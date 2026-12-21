@@ -4,7 +4,7 @@
 //! FR-354: join FSL's model-owned enum identities to admitted selected cases.
 
 use super::model_members::DeclarationForm;
-use super::native_join_budget::{NativeReadDenied, read_visit};
+use super::native_join_budget::{read_visit, NativeReadDenied};
 use super::native_join_storage as storage;
 use super::{
     CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2, CheckedTerm, LiteralKind,

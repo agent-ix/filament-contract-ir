@@ -6,10 +6,10 @@
 //! byte length.
 
 use super::checked_json::{CheckedJson, PayloadVisit};
-use super::ReadContext;
 use super::read_charge;
 #[cfg(test)]
 use super::BodyTerm;
+use super::ReadContext;
 use super::{
     ApplicationOperator, LawRole, LiteralKind, OperationConstraintKind, OperationMemberKind,
     OperationModeKind, StateClauseKind, StepIdentityField, StepIdentityKind,
@@ -2787,10 +2787,8 @@ fn map_operation_ids(
 
     if let Some(member) = operation.record.member.clone() {
         let bounds = crate::checked_package::common::permissive_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut budget = super::ReadContext::bounded(&bounds, &storage);
         let context = super::document_de::DecodeContext::new(member.document(), &mut budget);
         operation

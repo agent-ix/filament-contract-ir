@@ -7,13 +7,13 @@ use crate::checked_package_v2_dependency_selections::dependency_selection_inputs
 use crate::checked_package_v2_whole_read_accounting::fspec_inputs;
 use crate::support::checked_package::protocol_ports::role_port_fixture;
 use crate::support::checked_package::{
-    COMPLETE_VALUE_FEATURE, admitted_dependency, admitted_protocol_families, application_node_key,
-    canonical, evidence_for, evidence_with_document, family_key, family_model_document,
-    fixture_source, model_owner, node_id, owned_structural_node, protocol_named_node,
-    protocol_role_node, read_with_dependencies, reassign_node_id, rebuild_source_map,
-    refresh_identity, refresh_identity_projection, refusal, refusal_at_id, rename_node,
-    resolved_fixture_id, select_model, selected_interface_model_node, settle, source_owner,
-    structural_fixture_id, structural_id, structural_key, v2_all_families, wire_form,
+    admitted_dependency, admitted_protocol_families, application_node_key, canonical, evidence_for,
+    evidence_with_document, family_key, family_model_document, fixture_source, model_owner,
+    node_id, owned_structural_node, protocol_named_node, protocol_role_node,
+    read_with_dependencies, reassign_node_id, rebuild_source_map, refresh_identity,
+    refresh_identity_projection, refusal, refusal_at_id, rename_node, resolved_fixture_id,
+    select_model, selected_interface_model_node, settle, source_owner, structural_fixture_id,
+    structural_id, structural_key, v2_all_families, wire_form, COMPLETE_VALUE_FEATURE,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedNodePathSegment, CheckedPackageEvidence, CheckedPackageLimit,
@@ -23,7 +23,7 @@ use filament_contract_model::{
     CheckedTerm,
 };
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 fn read(package: &Value) -> CheckedPackageV2ReadResult {
     crate::read_and_account(
@@ -187,9 +187,9 @@ fn protocol_finish_reads_over_at_its_stage() {
     let mut package = v2_all_families();
     let clause = clause_position(&package);
     let finish = protocol_position(&package, "obligation");
-    let over =
-        package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]["target"]
-            .clone();
+    let over = package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]
+        ["target"]
+        .clone();
     package["semantic_graph"]["nodes"][finish]["body"]["arguments"][1]["value"] =
         json!({"term": "reference", "target": over});
     settle(&mut package);
@@ -206,9 +206,9 @@ fn protocol_check_refuses_over_before_scope() {
     let mut package = v2_all_families();
     let clause = clause_position(&package);
     let root = protocol_position(&package, "control");
-    let over =
-        package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]["target"]
-            .clone();
+    let over = package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]
+        ["target"]
+        .clone();
     package["semantic_graph"]["nodes"][root]["body"]["operation"]["member"]["operator"] =
         json!("check");
     package["semantic_graph"]["nodes"][root]["body"]["arguments"] = json!([
@@ -238,9 +238,9 @@ fn protocol_check_refuses_finish_binder_before_finish() {
     let mut package = v2_all_families();
     let root = protocol_position(&package, "control");
     let finish = protocol_position(&package, "obligation");
-    let binder =
-        package["semantic_graph"]["nodes"][finish]["body"]["arguments"][0]["value"]["target"]
-            .clone();
+    let binder = package["semantic_graph"]["nodes"][finish]["body"]["arguments"][0]["value"]
+        ["target"]
+        .clone();
     package["semantic_graph"]["nodes"][root]["body"]["operation"]["member"]["operator"] =
         json!("check");
     package["semantic_graph"]["nodes"][root]["body"]["arguments"] = json!([
@@ -265,9 +265,9 @@ fn await_event_binder_is_readable_on_then_but_not_timeout() {
     let event = children[0];
     let then = children[1];
     let timeout = children[2];
-    let binder =
-        package["semantic_graph"]["nodes"][event]["body"]["arguments"][2]["value"]["target"]
-            .clone();
+    let binder = package["semantic_graph"]["nodes"][event]["body"]["arguments"][2]["value"]
+        ["target"]
+        .clone();
     let check_body = json!([
         {"term": "binding", "name": "condition", "value": {"term": "reference", "target": binder}}
     ]);
@@ -304,9 +304,9 @@ fn await_event_binder_is_readable_on_then_but_not_timeout() {
 #[test]
 fn sequence_successor_and_finish_read_predecessor_binders() {
     let (mut package, effect, _) = package_with_admitted_effect();
-    let attempt_binder =
-        package["semantic_graph"]["nodes"][effect - 1]["body"]["arguments"][4]["value"]["target"]
-            .clone();
+    let attempt_binder = package["semantic_graph"]["nodes"][effect - 1]["body"]["arguments"][4]
+        ["value"]["target"]
+        .clone();
     let effect_binder = package["semantic_graph"]["nodes"][effect]["body"]["arguments"][1]["value"]
         ["target"]
         .clone();
@@ -326,9 +326,9 @@ pub(super) fn decision_fact_fixture() -> (Value, usize, usize, usize) {
     let (mut package, effect, _) = package_with_admitted_effect();
     let root = protocol_position(&package, "control");
     let attempt = effect - 1;
-    let old_binder =
-        package["semantic_graph"]["nodes"][attempt]["body"]["arguments"][4]["value"]["target"]
-            .clone();
+    let old_binder = package["semantic_graph"]["nodes"][attempt]["body"]["arguments"][4]["value"]
+        ["target"]
+        .clone();
     let record_body = json!({"term": "aggregate", "members": [
         {"term": "binding", "name": "ok", "value": {"term": "reference",
             "target": node_id(&family_key("aaaa"))}}
@@ -367,9 +367,9 @@ pub(super) fn decision_fact_fixture() -> (Value, usize, usize, usize) {
     let effect_binder = package["semantic_graph"]["nodes"][effect]["body"]["arguments"][1]["value"]
         ["target"]
         .clone();
-    let role =
-        package["semantic_graph"]["nodes"][attempt]["body"]["arguments"][0]["value"]["target"]
-            .clone();
+    let role = package["semantic_graph"]["nodes"][attempt]["body"]["arguments"][0]["value"]
+        ["target"]
+        .clone();
     let existing = package["semantic_graph"]["nodes"]
         .as_array()
         .expect("nodes")
@@ -699,13 +699,13 @@ fn decision_guards_report_model_state_before_out_of_scope_finish() {
     for operator in ["choice", "repeat"] {
         let (mut package, _) = protocol_holder_case(operator);
         let clause = clause_position(&package);
-        let over =
-            package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]["target"]
-                .clone();
+        let over = package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]
+            ["target"]
+            .clone();
         let finish = protocol_position(&package, "obligation");
-        let binder =
-            package["semantic_graph"]["nodes"][finish]["body"]["arguments"][0]["value"]["target"]
-                .clone();
+        let binder = package["semantic_graph"]["nodes"][finish]["body"]["arguments"][0]["value"]
+            ["target"]
+            .clone();
         let both = decision_conjunction(&mut package, &over, &binder);
         decision_slot_read(&mut package, operator, "guard", &both);
         let CheckedPackageV2ReadResult::Refused(refusal) = read(&package) else {
@@ -918,9 +918,9 @@ fn record_capture_fixture() -> (Value, Value, Value) {
 
 fn activation_with_sent_field_fixture() -> (Value, usize, Value, Value) {
     let (mut package, decision, field, got, sent) = receive_fact_fixture();
-    let record =
-        package["semantic_graph"]["nodes"][node_position_for_key(&package, &sent)]["semantic_type"]
-            .clone();
+    let record = package["semantic_graph"]["nodes"][node_position_for_key(&package, &sent)]
+        ["semantic_type"]
+        .clone();
     let opened = clause_parameter(&mut package, "opened", "1");
     let opened_position = node_position_for_key(&package, &opened);
     package["semantic_graph"]["nodes"][opened_position]["semantic_type"] = record.clone();
@@ -1007,9 +1007,9 @@ fn decision_package_for_operator_at(package: &Value, decision: usize, operator: 
             ["operator"] = json!("fence");
         decision_package["semantic_graph"]["nodes"][body_position]["body"]["arguments"] = json!([{"term": "binding", "name": "ordering", "value": {"term": "literal",
                     "type": node_id(&family_key("a1a1")), "value_kind": "text", "value": "seq_cst"}}]);
-        let role =
-            decision_package["semantic_graph"]["nodes"][decision]["body"]["arguments"][0]["value"]
-                .clone();
+        let role = decision_package["semantic_graph"]["nodes"][decision]["body"]["arguments"][0]
+            ["value"]
+            .clone();
         let decision_body = &mut decision_package["semantic_graph"]["nodes"][decision]["body"];
         decision_body["operation"]["member"]["operator"] = json!("repeat");
         decision_body["arguments"] = json!([
@@ -1063,7 +1063,8 @@ fn activation_record_field_is_ineligible_in_each_decision_slot() {
             assert_protocol_refusal_at(&refusal, &case, node_position_for_key(&case, &field_key));
             let decision = holder_position(&case);
             let expected_owner = checked_node_id(
-                &case["semantic_graph"]["nodes"][decision]["body"]["arguments"][0]["value"]["target"],
+                &case["semantic_graph"]["nodes"][decision]["body"]["arguments"][0]["value"]
+                    ["target"],
             );
             let expected_field = checked_node_id(&field_key);
             let expected_binder = checked_node_id(&trigger);
@@ -1370,10 +1371,10 @@ fn decision_fact_other_role_and_composite_entry_do_not_grant_observation() {
         .expect("nodes")
         .push(other);
     let clause = clause_position(&other_role);
-    let roles =
-        other_role["semantic_graph"]["nodes"][clause]["body"]["arguments"][3]["value"]["members"]
-            .as_array_mut()
-            .expect("roles");
+    let roles = other_role["semantic_graph"]["nodes"][clause]["body"]["arguments"][3]["value"]
+        ["members"]
+        .as_array_mut()
+        .expect("roles");
     roles.push(json!({"term": "reference", "target": other_target}));
     roles.sort_by(|left, right| {
         checked_node_id(&left["target"]).cmp(&checked_node_id(&right["target"]))
@@ -1434,9 +1435,9 @@ fn decision_fact_other_role_and_composite_entry_do_not_grant_observation() {
 #[test]
 fn nested_projection_exposes_its_unlisted_inner_fact() {
     let (mut package, decision, field, _) = decision_fact_fixture();
-    let record =
-        package["semantic_graph"]["nodes"][field]["body"]["operation"]["member"]["declaration"]
-            .clone();
+    let record = package["semantic_graph"]["nodes"][field]["body"]["operation"]["member"]
+        ["declaration"]
+        .clone();
     let binder =
         package["semantic_graph"]["nodes"][field]["body"]["arguments"][0]["target"].clone();
     let mut outer_record = package["semantic_graph"]["nodes"]
@@ -1497,8 +1498,8 @@ fn nested_projection_exposes_its_unlisted_inner_fact() {
         .clone();
     package["semantic_graph"]["nodes"][decision]["body"]["arguments"][1]["value"]["members"] =
         json!([]);
-    package["semantic_graph"]["nodes"][decision]["body"]["arguments"][2]["value"]["members"][0]["members"]
-        [1]["value"] = json!({"term": "reference", "target": outer});
+    package["semantic_graph"]["nodes"][decision]["body"]["arguments"][2]["value"]["members"][0]
+        ["members"][1]["value"] = json!({"term": "reference", "target": outer});
     settle(&mut package);
     let CheckedPackageV2ReadResult::Refused(refusal) = read(&package) else {
         panic!("nested unlisted fact must refuse");
@@ -1516,9 +1517,9 @@ fn repeat_decision_uses_visible_facts_after_binder_scope() {
     let (package, decision, field, _) = decision_fact_fixture();
     let mut out_of_scope = package.clone();
     let finish = protocol_position(&out_of_scope, "obligation");
-    let finish_binder =
-        out_of_scope["semantic_graph"]["nodes"][finish]["body"]["arguments"][0]["value"]["target"]
-            .clone();
+    let finish_binder = out_of_scope["semantic_graph"]["nodes"][finish]["body"]["arguments"][0]
+        ["value"]["target"]
+        .clone();
     out_of_scope["semantic_graph"]["nodes"][field]["body"]["arguments"][0]["target"] =
         finish_binder;
     settle(&mut out_of_scope);
@@ -1532,10 +1533,10 @@ fn repeat_decision_uses_visible_facts_after_binder_scope() {
         if stage.as_ref() == "run" && read.as_ref() == "stage"));
 
     let mut repeated = package;
-    let cases =
-        repeated["semantic_graph"]["nodes"][decision]["body"]["arguments"][2]["value"]["members"]
-            .as_array()
-            .expect("cases");
+    let cases = repeated["semantic_graph"]["nodes"][decision]["body"]["arguments"][2]["value"]
+        ["members"]
+        .as_array()
+        .expect("cases");
     let body = cases[0]["members"][2]["value"].clone();
     let exhausted = cases[1]["members"][2]["value"].clone();
     let body_position = repeated["semantic_graph"]["nodes"]
@@ -1582,9 +1583,9 @@ fn repeat_decision_uses_visible_facts_after_binder_scope() {
 #[test]
 fn event_fact_is_visible_to_its_role() {
     let (mut package, _, field, event_binder_position) = decision_fact_fixture();
-    let record =
-        package["semantic_graph"]["nodes"][field]["body"]["operation"]["member"]["declaration"]
-            .clone();
+    let record = package["semantic_graph"]["nodes"][field]["body"]["operation"]["member"]
+        ["declaration"]
+        .clone();
     let old_binder = package["semantic_graph"]["nodes"][event_binder_position]["node_id"].clone();
     package["semantic_graph"]["nodes"][event_binder_position]["semantic_type"] = record.clone();
     let binder_key = "fixture/protocol-body/structural_key/1544".to_owned();
@@ -1639,9 +1640,9 @@ fn event_fact_is_visible_to_its_role() {
 #[test]
 fn commit_record_is_ineligible_at_a_decision() {
     let (mut package, _, field, commit_binder_position) = decision_fact_fixture();
-    let record =
-        package["semantic_graph"]["nodes"][field]["body"]["operation"]["member"]["declaration"]
-            .clone();
+    let record = package["semantic_graph"]["nodes"][field]["body"]["operation"]["member"]
+        ["declaration"]
+        .clone();
     let old_binder = package["semantic_graph"]["nodes"][commit_binder_position]["node_id"].clone();
     package["semantic_graph"]["nodes"][commit_binder_position]["semantic_type"] = record.clone();
     let binder_key = "fixture/protocol-body/structural_key/1607".to_owned();
@@ -1694,13 +1695,13 @@ fn commit_record_is_ineligible_at_a_decision() {
 
 fn receive_fact_fixture() -> (Value, usize, usize, Value, Value) {
     let (mut package, decision, field, receive_binder_position) = decision_fact_fixture();
-    let record =
-        package["semantic_graph"]["nodes"][field]["body"]["operation"]["member"]["declaration"]
-            .clone();
+    let record = package["semantic_graph"]["nodes"][field]["body"]["operation"]["member"]
+        ["declaration"]
+        .clone();
     let old_binder = package["semantic_graph"]["nodes"][receive_binder_position]["node_id"].clone();
     package["semantic_graph"]["nodes"][receive_binder_position]["semantic_type"] = record.clone();
-    package["semantic_graph"]["nodes"][receive_binder_position]["body"]["members"][0]["value"]["value"] =
-        json!("got");
+    package["semantic_graph"]["nodes"][receive_binder_position]["body"]["members"][0]["value"]
+        ["value"] = json!("got");
     let binder_key = "fixture/protocol-body/structural_key/1670".to_owned();
     rename_node(
         &mut package,
@@ -1818,10 +1819,10 @@ fn receive_fact_is_visible_to_its_channels_to_role() {
         .expect("nodes")
         .push(other);
     let clause = clause_position(&other_role);
-    let roles =
-        other_role["semantic_graph"]["nodes"][clause]["body"]["arguments"][3]["value"]["members"]
-            .as_array_mut()
-            .expect("roles");
+    let roles = other_role["semantic_graph"]["nodes"][clause]["body"]["arguments"][3]["value"]
+        ["members"]
+        .as_array_mut()
+        .expect("roles");
     roles.push(json!({"term": "reference", "target": other_target}));
     roles.sort_by(|left, right| {
         checked_node_id(&left["target"]).cmp(&checked_node_id(&right["target"]))
@@ -1915,8 +1916,8 @@ fn all_join_exposes_branch_binder_and_any_join_does_not() {
     ));
 
     let holder = holder_position(&package);
-    package["semantic_graph"]["nodes"][holder]["body"]["arguments"][2]["value"]["members"][0]["value"]
-        ["value"] = json!("any");
+    package["semantic_graph"]["nodes"][holder]["body"]["arguments"][2]["value"]["members"][0]
+        ["value"]["value"] = json!("any");
     package["semantic_graph"]["nodes"][finish]["body"]["arguments"][0]["value"]["target"] =
         original_finish_binder;
     settle(&mut package);
@@ -1938,9 +1939,9 @@ fn compensation_capture_stages_and_trigger_guard_scope() {
         ["target"]
         .clone();
     let clause = clause_position(&package);
-    let over =
-        package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]["target"]
-            .clone();
+    let over = package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]
+        ["target"]
+        .clone();
     package["semantic_graph"]["nodes"][compensation]["body"]["arguments"][5]["value"]["members"]
         [0]["members"][1]["value"] = json!({"term": "reference", "target": forward});
     package["semantic_graph"]["nodes"][compensation]["body"]["arguments"][7]["value"]["members"]
@@ -2131,9 +2132,9 @@ fn protocol_capture_admits_population_query_in_the_protocol_state() {
 
     let mut owned = package.clone();
     let owned_clause = clause_position(&owned);
-    let over =
-        owned["semantic_graph"]["nodes"][owned_clause]["body"]["arguments"][0]["value"]["target"]
-            .clone();
+    let over = owned["semantic_graph"]["nodes"][owned_clause]["body"]["arguments"][0]["value"]
+        ["target"]
+        .clone();
     let object = owned["semantic_graph"]["nodes"]
         .as_array()
         .expect("nodes")
@@ -2248,9 +2249,9 @@ fn protocol_capture_reads_population_when_owned_by_another_selected_model() {
 
     let (size, population_document) = protocol_population_query(&mut package);
     let clause = clause_position(&package);
-    let over =
-        package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]["target"]
-            .clone();
+    let over = package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]
+        ["target"]
+        .clone();
     let reference_body = json!({"term": "aggregate", "members": [
         {"term": "reference", "target": other_object}
     ]});
@@ -2509,8 +2510,8 @@ fn protocol_population_query_is_barred_from_activation_choice_and_check_guards()
             }
             "check" => {
                 let check = check_children.as_ref().expect("await children")[1];
-                package["semantic_graph"]["nodes"][check]["body"]["operation"]["member"]["operator"] =
-                    json!("check");
+                package["semantic_graph"]["nodes"][check]["body"]["operation"]["member"]
+                    ["operator"] = json!("check");
                 package["semantic_graph"]["nodes"][check]["body"]["arguments"] = json!([{
                     "term": "binding", "name": "condition", "value": {"term": "reference", "target": predicate}
                 }]);
@@ -2585,8 +2586,8 @@ fn protocol_reference_capture_stops_binder_closure_at_the_carrier() {
         ["arguments"][0]["value"]["target"]
         .clone();
     let clause = clause_position(&direct_finish_binder);
-    direct_finish_binder["semantic_graph"]["nodes"][clause]["body"]["arguments"][2]["value"]["members"]
-        [0]["members"][1]["value"] = json!({
+    direct_finish_binder["semantic_graph"]["nodes"][clause]["body"]["arguments"][2]["value"]
+        ["members"][0]["members"][1]["value"] = json!({
         "term": "reference", "target": finish_binder
     });
     settle(&mut direct_finish_binder);
@@ -2641,8 +2642,8 @@ fn protocol_reference_capture_stops_binder_closure_at_the_carrier() {
     let referenced = protocol_position(&terminal, "obligation");
     let target = terminal["semantic_graph"]["nodes"][referenced]["node_id"].clone();
     let carrier = append_protocol_reference_carrier(&mut terminal, &target);
-    terminal["semantic_graph"]["nodes"][terminal_node]["body"]["arguments"][1]["value"]["members"] =
-        json!([{"term": "reference", "target": carrier}]);
+    terminal["semantic_graph"]["nodes"][terminal_node]["body"]["arguments"][1]["value"]
+        ["members"] = json!([{"term": "reference", "target": carrier}]);
     settle(&mut terminal);
     assert!(
         matches!(read(&terminal), CheckedPackageV2ReadResult::Admitted(_)),
@@ -2739,9 +2740,9 @@ fn append_protocol_reference_carrier(package: &mut Value, target: &Value) -> Val
 fn terminal_condition_package() -> (Value, usize, usize) {
     let mut package = v2_all_families();
     let clause = clause_position(&package);
-    let over =
-        package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]["target"]
-            .clone();
+    let over = package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]
+        ["target"]
+        .clone();
     let finish = protocol_position(&package, "obligation");
     let mut body = package["semantic_graph"]["nodes"][finish]["body"].clone();
     body["operation"]["member"]["operator"] = json!("terminal");
@@ -2870,8 +2871,8 @@ fn terminal_each_refuses_capture_and_activation_binder_but_origin_reads_capture(
 
     let trigger = activate_each(&mut package, clause, 3);
     let each_capture = relevel_parameter(&mut package, &capture, 2);
-    package["semantic_graph"]["nodes"][clause]["body"]["arguments"][2]["value"]["members"][0]["members"]
-        [0]["value"]["target"] = each_capture.clone();
+    package["semantic_graph"]["nodes"][clause]["body"]["arguments"][2]["value"]["members"][0]
+        ["members"][0]["value"]["target"] = each_capture.clone();
     for (name, target) in [("capture", each_capture), ("activation binder", trigger)] {
         package["semantic_graph"]["nodes"][terminal]["body"]["arguments"][1]["value"]["members"]
             [0] = json!({"term": "reference", "target": target});
@@ -2909,9 +2910,9 @@ fn terminal_each_refuses_capture_and_activation_binder_but_origin_reads_capture(
 fn role_lifetime_reads_c0_and_refuses_a_finish_binder() {
     let (mut package, role) = package_with_replicated_role();
     let clause = clause_position(&package);
-    let over =
-        package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]["target"]
-            .clone();
+    let over = package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]
+        ["target"]
+        .clone();
     let finish = protocol_position(&package, "obligation");
     let finish_binder = package["semantic_graph"]["nodes"][finish]["body"]["arguments"][0]["value"]
         ["target"]
@@ -2931,8 +2932,8 @@ fn role_lifetime_reads_c0_and_refuses_a_finish_binder() {
         CheckedPackageV2ReadResult::Admitted(_)
     ));
 
-    package["semantic_graph"]["nodes"][role]["body"]["arguments"][1]["value"]["members"][4]["value"]
-        ["target"] = finish_binder;
+    package["semantic_graph"]["nodes"][role]["body"]["arguments"][1]["value"]["members"][4]
+        ["value"]["target"] = finish_binder;
     settle(&mut package);
     let CheckedPackageV2ReadResult::Refused(refusal) = read(&package) else {
         panic!("role lifetime must not read finish binder");
@@ -2970,8 +2971,8 @@ fn fifo_key_reads_message_binder_and_refuses_a_finish_binder() {
         CheckedPackageV2ReadResult::Admitted(_)
     ));
 
-    package["semantic_graph"]["nodes"][channel]["body"]["arguments"][3]["value"]["members"][2]["value"]
-        ["target"] = finish_binder;
+    package["semantic_graph"]["nodes"][channel]["body"]["arguments"][3]["value"]["members"][2]
+        ["value"]["target"] = finish_binder;
     settle(&mut package);
     let CheckedPackageV2ReadResult::Refused(refusal) = read(&package) else {
         panic!("FIFO key must not read finish binder");
@@ -3027,9 +3028,9 @@ fn repeat_body_binder_is_readable_there_but_does_not_escape_to_finish() {
 fn compensation_retry_and_recovery_read_captures_but_bar_over() {
     let (mut package, _, compensation) = package_with_admitted_compensation();
     let clause = clause_position(&package);
-    let over =
-        package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]["target"]
-            .clone();
+    let over = package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]
+        ["target"]
+        .clone();
     let registration = package["semantic_graph"]["nodes"][compensation]["body"]["arguments"][5]
         ["value"]["members"][0]["members"][0]["value"]["target"]
         .clone();
@@ -3099,9 +3100,9 @@ fn clause_position(package: &Value) -> usize {
 pub(super) fn admitted_object_owned_protocol_families() -> Value {
     let mut package = v2_all_families();
     let clause = clause_position(&package);
-    let over =
-        package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]["target"]
-            .clone();
+    let over = package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]
+        ["target"]
+        .clone();
     let over_position = node_position_for_key(&package, &over);
     let object = package["semantic_graph"]["nodes"]
         .as_array()
@@ -3544,11 +3545,8 @@ fn fspec_object_owned_clause_admits_on_its_owner_operand_path() {
     let resolved = admitted
         .resolve_node_held(clause, &node.resolved_node().node_id)
         .expect("the clause path resolves");
-    let [
-        CheckedNodePathSegment::Name(module),
-        CheckedNodePathSegment::Name(declaration),
-        CheckedNodePathSegment::Node(operand),
-    ] = resolved.path.as_slice()
+    let [CheckedNodePathSegment::Name(module), CheckedNodePathSegment::Name(declaration), CheckedNodePathSegment::Node(operand)] =
+        resolved.path.as_slice()
     else {
         panic!("the declaration path and one owner operand: {resolved:?}");
     };
@@ -3667,9 +3665,9 @@ fn ownerless_protocol_clause_over_a_bounded_integer_is_admitted() {
 
     let mut package = admitted_protocol_families();
     let clause = clause_position(&package);
-    let over =
-        package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]["target"]
-            .clone();
+    let over = package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]
+        ["target"]
+        .clone();
     let bounded = package["semantic_graph"]["nodes"]
         .as_array()
         .expect("nodes")
@@ -3762,9 +3760,9 @@ fn ownerless_protocol_clause_over_a_bounded_integer_is_admitted() {
     {
         let mut package = admitted_protocol_families();
         let clause = clause_position(&package);
-        let over =
-            package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]["target"]
-                .clone();
+        let over = package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]
+            ["target"]
+            .clone();
         let over_position = package["semantic_graph"]["nodes"]
             .as_array()
             .expect("nodes")
@@ -3871,9 +3869,9 @@ fn ownerless_protocol_clause_over_a_bounded_integer_is_admitted() {
     {
         let mut package = admitted_protocol_families();
         let clause = clause_position(&package);
-        let over =
-            package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]["target"]
-                .clone();
+        let over = package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]
+            ["target"]
+            .clone();
         let over_position = node_position_for_key(&package, &over);
         let bounded = protocol_bounded_domain(&mut package, form);
         package["semantic_graph"]["nodes"][over_position]["semantic_type"] = bounded;
@@ -3924,9 +3922,9 @@ fn protocol_owner_requirement_follows_indirect_object_over_types() {
     for (ordinal, form) in ["reference", "option", "sequence"].into_iter().enumerate() {
         let mut package = admitted_protocol_families();
         let clause = clause_position(&package);
-        let over =
-            package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]["target"]
-                .clone();
+        let over = package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]
+            ["target"]
+            .clone();
         let over_position = package["semantic_graph"]["nodes"]
             .as_array()
             .expect("nodes")
@@ -4064,9 +4062,9 @@ fn ownerless_protocol_clause_over_a_model_record_is_admitted() {
     );
     let mut package = admitted_protocol_families();
     let clause = clause_position(&package);
-    let over =
-        package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]["target"]
-            .clone();
+    let over = package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]
+        ["target"]
+        .clone();
     let over_position = node_position_for_key(&package, &over);
     let mut record = selected_interface_model_node();
     record["semantic_form"] = json!("record_value_type");
@@ -4670,9 +4668,9 @@ fn relevel_parameter(package: &mut Value, target: &Value, level: usize) -> Value
 
 fn relevel_finish_binder(package: &mut Value, level: usize) {
     let finish = protocol_position(package, "obligation");
-    let target =
-        package["semantic_graph"]["nodes"][finish]["body"]["arguments"][0]["value"]["target"]
-            .clone();
+    let target = package["semantic_graph"]["nodes"][finish]["body"]["arguments"][0]["value"]
+        ["target"]
+        .clone();
     let replacement = relevel_parameter(package, &target, level);
     package["semantic_graph"]["nodes"][finish]["body"]["arguments"][0]["value"]["target"] =
         replacement;
@@ -4901,13 +4899,13 @@ fn activation_relation_orders_rows_across_local_protocol_clauses() {
 fn clause_references_check_dependencies_before_target_forms() {
     let mut package = v2_all_families();
     let clause = clause_position(&package);
-    let root =
-        package["semantic_graph"]["nodes"][clause]["body"]["arguments"][11]["value"]["target"]
-            .clone();
+    let root = package["semantic_graph"]["nodes"][clause]["body"]["arguments"][11]["value"]
+        ["target"]
+        .clone();
     package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]["target"] = root;
-    let wrong_relationship =
-        package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]["target"]
-            .clone();
+    let wrong_relationship = package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]
+        ["value"]["target"]
+        .clone();
     package["semantic_graph"]["nodes"][clause]["body"]["arguments"][4]["value"]["members"] =
         json!([{"term": "reference", "target": wrong_relationship}]);
     settle(&mut package);
@@ -4929,9 +4927,9 @@ fn clause_references_check_dependencies_before_target_forms() {
 fn clause_relationship_wrong_export_has_distinct_cause() {
     let mut package = v2_all_families();
     let clause = clause_position(&package);
-    let over =
-        package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]["target"]
-            .clone();
+    let over = package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]
+        ["target"]
+        .clone();
     package["semantic_graph"]["nodes"][clause]["body"]["arguments"][4]["value"]["members"] =
         json!([{"term": "reference", "target": over}]);
     settle(&mut package);
@@ -4973,8 +4971,8 @@ fn clause_each_trigger_admits_and_checks_parameter_level() {
         json!("2");
     let wrong_key = "fixture/protocol-body/structural_key/3193".to_owned();
     package["semantic_graph"]["nodes"][trigger_position]["node_id"] = node_id(&wrong_key);
-    package["semantic_graph"]["nodes"][clause]["body"]["arguments"][1]["value"]["members"][1]["value"]
-        ["target"] = node_id(&wrong_key);
+    package["semantic_graph"]["nodes"][clause]["body"]["arguments"][1]["value"]["members"][1]
+        ["value"]["target"] = node_id(&wrong_key);
     settle(&mut package);
     let key = package["semantic_graph"]["nodes"][trigger_position]["node_id"].clone();
     assert_eq!(
@@ -5059,11 +5057,11 @@ fn clause_capture_checks_binder_form_and_ordered_level() {
         read(&package),
         CheckedPackageV2ReadResult::Admitted(_)
     ));
-    let root =
-        package["semantic_graph"]["nodes"][clause]["body"]["arguments"][11]["value"]["target"]
-            .clone();
-    package["semantic_graph"]["nodes"][clause]["body"]["arguments"][2]["value"]["members"][0]["members"]
-        [0]["value"]["target"] = root;
+    let root = package["semantic_graph"]["nodes"][clause]["body"]["arguments"][11]["value"]
+        ["target"]
+        .clone();
+    package["semantic_graph"]["nodes"][clause]["body"]["arguments"][2]["value"]["members"][0]
+        ["members"][0]["value"]["target"] = root;
     settle(&mut package);
     let key = package["semantic_graph"]["nodes"][clause]["node_id"].clone();
     assert_eq!(
@@ -5312,12 +5310,10 @@ fn listed_protocol_body_target_missing_from_graph_reaches_body_join() {
     package["semantic_graph"]["nodes"][role]["body"]["arguments"][0]["value"]["target"] =
         missing.clone();
     settle(&mut package);
-    assert!(
-        package["semantic_graph"]["nodes"][role]["dependencies"]
-            .as_array()
-            .expect("dependencies")
-            .contains(&missing)
-    );
+    assert!(package["semantic_graph"]["nodes"][role]["dependencies"]
+        .as_array()
+        .expect("dependencies")
+        .contains(&missing));
     let key = package["semantic_graph"]["nodes"][role]["node_id"].clone();
     assert_eq!(
         read(&package),
@@ -5340,15 +5336,13 @@ fn listed_clause_targets_missing_from_graph_reach_their_body_joins() {
         ("A8a requirement", v2_all_families(), 7),
     ] {
         let clause = clause_position(&package);
-        package["semantic_graph"]["nodes"][clause]["body"]["arguments"][ordinal]["value"]["members"] =
-            json!([{"term": "reference", "target": missing}]);
+        package["semantic_graph"]["nodes"][clause]["body"]["arguments"][ordinal]["value"]
+            ["members"] = json!([{"term": "reference", "target": missing}]);
         settle(&mut package);
-        assert!(
-            package["semantic_graph"]["nodes"][clause]["dependencies"]
-                .as_array()
-                .expect("dependencies")
-                .contains(&missing)
-        );
+        assert!(package["semantic_graph"]["nodes"][clause]["dependencies"]
+            .as_array()
+            .expect("dependencies")
+            .contains(&missing));
         let key = package["semantic_graph"]["nodes"][clause]["node_id"].clone();
         assert_eq!(
             read(&package),
@@ -5374,12 +5368,10 @@ fn listed_clause_targets_missing_from_graph_reach_their_body_joins() {
             "term": "reference", "target": missing}},
     ]);
     settle(&mut package);
-    assert!(
-        package["semantic_graph"]["nodes"][clause]["dependencies"]
-            .as_array()
-            .expect("dependencies")
-            .contains(&missing)
-    );
+    assert!(package["semantic_graph"]["nodes"][clause]["dependencies"]
+        .as_array()
+        .expect("dependencies")
+        .contains(&missing));
     let key = package["semantic_graph"]["nodes"][clause]["node_id"].clone();
     assert_eq!(
         read(&package),
@@ -5427,8 +5419,8 @@ fn protocol_clause_requires_the_selected_profile_law_in_the_public_reader() {
 fn malformed_protocol_enum_names_the_schema_node() {
     let mut package = v2_all_families();
     let position = clause_position(&package);
-    package["semantic_graph"]["nodes"][position]["body"]["arguments"][1]["value"]["members"][0]["value"]
-        ["value"] = json!("unknown-activation");
+    package["semantic_graph"]["nodes"][position]["body"]["arguments"][1]["value"]["members"][0]
+        ["value"]["value"] = json!("unknown-activation");
     assert_eq!(
         read(&package),
         refusal(
@@ -6138,8 +6130,8 @@ fn choice_labels_precede_guard_type_and_parallel_join_is_checked() {
 fn control_choice_guard_and_parallel_join_labels_refuse_at_the_member() {
     let (mut package, _) = protocol_holder_case("choice");
     let holder = holder_position(&package);
-    let guard = &mut package["semantic_graph"]["nodes"][holder]["body"]["arguments"][2]["value"]["members"]
-        [0]["members"][1]["value"];
+    let guard = &mut package["semantic_graph"]["nodes"][holder]["body"]["arguments"][2]["value"]
+        ["members"][0]["members"][1]["value"];
     guard["value_kind"] = json!("text");
     guard["value"] = json!("false");
     settle(&mut package);
@@ -6152,8 +6144,8 @@ fn control_choice_guard_and_parallel_join_labels_refuse_at_the_member() {
 
     let (mut package, _) = protocol_holder_case("parallel");
     let holder = holder_position(&package);
-    package["semantic_graph"]["nodes"][holder]["body"]["arguments"][3]["value"]["members"][1]["value"] =
-        json!("Absent");
+    package["semantic_graph"]["nodes"][holder]["body"]["arguments"][3]["value"]["members"][1]
+        ["value"] = json!("Absent");
     settle(&mut package);
     holder_refusal(
         &package,
@@ -6231,8 +6223,8 @@ fn sequence_admits_ordered_controls_and_refuses_role_child() {
         .expect("role")["node_id"]
         .clone();
     let holder = holder_position(&package);
-    package["semantic_graph"]["nodes"][holder]["body"]["arguments"][0]["value"]["members"][0]["target"] =
-        role;
+    package["semantic_graph"]["nodes"][holder]["body"]["arguments"][0]["value"]["members"][0]
+        ["target"] = role;
     settle(&mut package);
     holder_refusal(
         &package,
@@ -6369,7 +6361,8 @@ fn parallel_memory_and_outstanding_reject_unknown_spelling_at_wire_boundary() {
     for (argument, value) in [(0, "weak"), (4, "pause")] {
         let (mut package, _) = protocol_holder_case("parallel");
         let holder = holder_position(&package);
-        package["semantic_graph"]["nodes"][holder]["body"]["arguments"][argument]["value"]["members"] = json!([{
+        package["semantic_graph"]["nodes"][holder]["body"]["arguments"][argument]["value"]
+            ["members"] = json!([{
             "term": "literal", "type": node_id(&family_key("a1a1")),
             "value_kind": "text", "value": value
         }]);
@@ -6489,8 +6482,8 @@ fn repeat_admits_proof_and_zero_maximum_and_refuses_both_unpaired_directions() {
     ));
 
     let mut zero = with_proof.clone();
-    zero["semantic_graph"]["nodes"][holder]["body"]["arguments"][2]["value"]["members"][0]["value"] =
-        json!("0");
+    zero["semantic_graph"]["nodes"][holder]["body"]["arguments"][2]["value"]["members"][0]
+        ["value"] = json!("0");
     settle(&mut zero);
     let zero_result = read(&zero);
     assert!(
@@ -6499,10 +6492,10 @@ fn repeat_admits_proof_and_zero_maximum_and_refuses_both_unpaired_directions() {
     );
 
     let mut unbounded_proof = with_proof.clone();
-    unbounded_proof["semantic_graph"]["nodes"][holder]["body"]["arguments"][2]["value"]["members"] =
-        json!([]);
-    unbounded_proof["semantic_graph"]["nodes"][holder]["body"]["arguments"][6]["value"]["members"] =
-        json!([]);
+    unbounded_proof["semantic_graph"]["nodes"][holder]["body"]["arguments"][2]["value"]
+        ["members"] = json!([]);
+    unbounded_proof["semantic_graph"]["nodes"][holder]["body"]["arguments"][6]["value"]
+        ["members"] = json!([]);
     unbounded_proof["semantic_graph"]["nodes"]
         .as_array_mut()
         .expect("nodes")
@@ -6515,8 +6508,8 @@ fn repeat_admits_proof_and_zero_maximum_and_refuses_both_unpaired_directions() {
 
     for missing in [2, 6] {
         let mut unpaired = with_proof.clone();
-        unpaired["semantic_graph"]["nodes"][holder]["body"]["arguments"][missing]["value"]["members"] =
-            json!([]);
+        unpaired["semantic_graph"]["nodes"][holder]["body"]["arguments"][missing]["value"]
+            ["members"] = json!([]);
         settle(&mut unpaired);
         assert_eq!(
             read(&unpaired),
@@ -6530,8 +6523,8 @@ fn repeat_admits_proof_and_zero_maximum_and_refuses_both_unpaired_directions() {
 
     let mut proof_only = with_proof;
     for absent in [2, 6] {
-        proof_only["semantic_graph"]["nodes"][holder]["body"]["arguments"][absent]["value"]["members"] =
-            json!([]);
+        proof_only["semantic_graph"]["nodes"][holder]["body"]["arguments"][absent]["value"]
+            ["members"] = json!([]);
     }
     proof_only["semantic_graph"]["nodes"]
         .as_array_mut()
@@ -6597,8 +6590,8 @@ fn repeat_admits_post_test_and_refuses_an_unknown_test_mode() {
 
     let mut zero_maximum = post_test.clone();
     let post_holder = holder_position(&zero_maximum);
-    zero_maximum["semantic_graph"]["nodes"][post_holder]["body"]["arguments"][2]["value"]["members"]
-        [0]["value"] = json!("0");
+    zero_maximum["semantic_graph"]["nodes"][post_holder]["body"]["arguments"][2]["value"]
+        ["members"][0]["value"] = json!("0");
     settle(&mut zero_maximum);
     assert!(
         matches!(
@@ -6614,13 +6607,13 @@ fn repeat_admits_post_test_and_refuses_an_unknown_test_mode() {
         let (mut bounded_post, children) = protocol_holder_case("repeat");
         let holder = holder_position(&bounded_post);
         if let Some(maximum) = maximum {
-            bounded_post["semantic_graph"]["nodes"][holder]["body"]["arguments"][2]["value"]["members"]
-                [0]["value"] = json!(maximum);
+            bounded_post["semantic_graph"]["nodes"][holder]["body"]["arguments"][2]["value"]
+                ["members"][0]["value"] = json!(maximum);
         } else {
-            bounded_post["semantic_graph"]["nodes"][holder]["body"]["arguments"][6]["value"]["members"] =
-                json!([]);
-            bounded_post["semantic_graph"]["nodes"][holder]["body"]["arguments"][2]["value"]["members"] =
-                json!([]);
+            bounded_post["semantic_graph"]["nodes"][holder]["body"]["arguments"][6]["value"]
+                ["members"] = json!([]);
+            bounded_post["semantic_graph"]["nodes"][holder]["body"]["arguments"][2]["value"]
+                ["members"] = json!([]);
             bounded_post["semantic_graph"]["nodes"]
                 .as_array_mut()
                 .expect("nodes")
@@ -6709,11 +6702,11 @@ fn repeat_back_edge_slots_admit_only_every_path_binders() {
         let got = clause_parameter(&mut package, "got", "1");
         let got = retarget_parameter_to_object_reference(&mut package, &got);
 
-        let role =
-            package["semantic_graph"]["nodes"][holder]["body"]["arguments"][0]["value"]["target"]
-                .clone();
-        package["semantic_graph"]["nodes"][children[0]]["body"]["operation"]["member"]["operator"] =
-            json!("event");
+        let role = package["semantic_graph"]["nodes"][holder]["body"]["arguments"][0]["value"]
+            ["target"]
+            .clone();
+        package["semantic_graph"]["nodes"][children[0]]["body"]["operation"]["member"]
+            ["operator"] = json!("event");
         package["semantic_graph"]["nodes"][children[0]]["body"]["arguments"] = json!([
             {"term": "binding", "name": "role", "value": {"term": "reference", "target": role}},
             {"term": "binding", "name": "compensation", "value": {"term": "aggregate", "members": []}},
@@ -6755,9 +6748,9 @@ fn repeat_back_edge_slots_admit_only_every_path_binders() {
     let holder = holder_position(&package);
     let got = clause_parameter(&mut package, "got", "1");
     let got = retarget_parameter_to_object_reference(&mut package, &got);
-    let role =
-        package["semantic_graph"]["nodes"][holder]["body"]["arguments"][0]["value"]["target"]
-            .clone();
+    let role = package["semantic_graph"]["nodes"][holder]["body"]["arguments"][0]["value"]
+        ["target"]
+        .clone();
     let event_id = package["semantic_graph"]["nodes"][children[0]]["node_id"].clone();
     package["semantic_graph"]["nodes"][children[0]]["body"]["operation"]["member"]["operator"] =
         json!("event");
@@ -6929,8 +6922,8 @@ fn await_checks_anchor_form_and_event_eligibility() {
     let binder = wrong_event["semantic_graph"]["nodes"][children[0]]["body"]["arguments"][2]
         ["value"]["target"]
         .clone();
-    wrong_event["semantic_graph"]["nodes"][children[0]]["body"]["operation"]["member"]["operator"] =
-        json!("send");
+    wrong_event["semantic_graph"]["nodes"][children[0]]["body"]["operation"]["member"]
+        ["operator"] = json!("send");
     wrong_event["semantic_graph"]["nodes"][children[0]]["body"]["arguments"] = json!([
         {"term": "binding", "name": "channel", "value": {"term": "reference", "target": channel}},
         {"term": "binding", "name": "binder", "value": {"term": "reference", "target": binder}},
@@ -6965,8 +6958,8 @@ fn await_checks_anchor_form_and_event_eligibility() {
 fn await_inverted_interval_refuses_with_written_bounds() {
     let (mut package, _) = protocol_holder_case("await");
     let holder = holder_position(&package);
-    package["semantic_graph"]["nodes"][holder]["body"]["arguments"][2]["value"]["members"][0]["value"]
-        ["value"] = json!("2");
+    package["semantic_graph"]["nodes"][holder]["body"]["arguments"][2]["value"]["members"][0]
+        ["value"]["value"] = json!("2");
     settle(&mut package);
     holder_refusal(
         &package,
@@ -7072,10 +7065,10 @@ fn await_admits_compensation_anchor_form() {
     let clause = clause_position(&package);
     package["semantic_graph"]["nodes"][clause]["body"]["arguments"][8]["value"]["members"] =
         json!([{"term": "reference", "target": target}]);
-    package["semantic_graph"]["nodes"][holder]["body"]["arguments"][0]["value"]["members"][0]["value"]
-        ["value"] = json!("compensation");
-    package["semantic_graph"]["nodes"][holder]["body"]["arguments"][0]["value"]["members"][1]["value"]
-        ["target"] = target;
+    package["semantic_graph"]["nodes"][holder]["body"]["arguments"][0]["value"]["members"][0]
+        ["value"]["value"] = json!("compensation");
+    package["semantic_graph"]["nodes"][holder]["body"]["arguments"][0]["value"]["members"][1]
+        ["value"]["target"] = target;
     let root = protocol_position(&package, "control");
     package["semantic_graph"]["nodes"][root]["body"]["arguments"][0]["value"]["members"]
         .as_array_mut()
@@ -7113,7 +7106,8 @@ fn compensation_template(package: &mut Value, declaration: &[&str]) -> Value {
     let role =
         package["semantic_graph"]["nodes"][protocol_position(package, "role")]["node_id"].clone();
     let root = protocol_position(package, "control");
-    let nested_await = package["semantic_graph"]["nodes"][root]["body"]["operation"]["member"]["operator"]
+    let nested_await = package["semantic_graph"]["nodes"][root]["body"]["operation"]["member"]
+        ["operator"]
         == "sequence";
     let attempt_binder = clause_parameter(package, "attempt", "1");
     let effect_binder = clause_parameter(package, "effect", "2");
@@ -7361,8 +7355,8 @@ fn compensation_template(package: &mut Value, declaration: &[&str]) -> Value {
 fn repeat_maximum_and_await_interval_reject_negative_bounds_at_wire() {
     let (mut repeated, _) = protocol_holder_case("repeat");
     let holder = holder_position(&repeated);
-    repeated["semantic_graph"]["nodes"][holder]["body"]["arguments"][2]["value"]["members"][0]["value"] =
-        json!("-1");
+    repeated["semantic_graph"]["nodes"][holder]["body"]["arguments"][2]["value"]["members"][0]
+        ["value"] = json!("-1");
     assert_eq!(
         read(&repeated),
         refusal_at_id(
@@ -7375,8 +7369,8 @@ fn repeat_maximum_and_await_interval_reject_negative_bounds_at_wire() {
 
     let (mut awaited, _) = protocol_holder_case("await");
     let holder = holder_position(&awaited);
-    awaited["semantic_graph"]["nodes"][holder]["body"]["arguments"][2]["value"]["members"][1]["value"]
-        ["value"] = json!("-1");
+    awaited["semantic_graph"]["nodes"][holder]["body"]["arguments"][2]["value"]["members"][1]
+        ["value"]["value"] = json!("-1");
     assert_eq!(
         read(&awaited),
         refusal_at_id(
@@ -7510,12 +7504,11 @@ fn reordered_role_declaration_sources_preserve_set_backed_identities() {
     let mut role_keys = [first_key.clone(), second_key.clone()];
     role_keys.sort_by_key(checked_node_id);
     let clause = clause_position(&package);
-    package["semantic_graph"]["nodes"][clause]["body"]["arguments"][3]["value"]["members"] = json!(
-        role_keys
+    package["semantic_graph"]["nodes"][clause]["body"]["arguments"][3]["value"]["members"] =
+        json!(role_keys
             .iter()
             .map(|key| json!({"term": "reference", "target": key}))
-            .collect::<Vec<_>>()
-    );
+            .collect::<Vec<_>>());
     settle(&mut package);
     let first_key = package["semantic_graph"]["nodes"][first]["node_id"].clone();
     let second_key = package["semantic_graph"]["nodes"][second]["node_id"].clone();
@@ -7704,11 +7697,9 @@ fn queue_requires_no_declaration_and_generated_occurrences() {
 #[test]
 fn admitted_queue_has_only_generated_occurrences_and_no_declaration() {
     let (package, position) = package_with_member_queue();
-    assert!(
-        package["semantic_graph"]["nodes"][position]
-            .get("declaration")
-            .is_none()
-    );
+    assert!(package["semantic_graph"]["nodes"][position]
+        .get("declaration")
+        .is_none());
     assert_eq!(
         package["semantic_graph"]["nodes"][position]["occurrences"],
         json!([{"role": "generated", "ordinal": 0}])
@@ -8618,8 +8609,8 @@ fn attempt_admits_operation_contract_and_rejects_wrong_contract_kind_and_anchor(
         })
         .expect("invariant")["node_id"]
         .clone();
-    wrong_kind["semantic_graph"]["nodes"][root]["body"]["arguments"][3]["value"]["members"][0]["target"] =
-        invariant;
+    wrong_kind["semantic_graph"]["nodes"][root]["body"]["arguments"][3]["value"]["members"][0]
+        ["target"] = invariant;
     settle(&mut wrong_kind);
     let key = wrong_kind["semantic_graph"]["nodes"][root]["node_id"].clone();
     assert_eq!(
@@ -9415,8 +9406,8 @@ fn event_admits_its_clause_template_and_refuses_a_foreign_template() {
         .as_array_mut()
         .expect("nodes")
         .push(foreign);
-    package["semantic_graph"]["nodes"][root]["body"]["arguments"][1]["value"]["members"][0]["target"] =
-        foreign_key;
+    package["semantic_graph"]["nodes"][root]["body"]["arguments"][1]["value"]["members"][0]
+        ["target"] = foreign_key;
     settle(&mut package);
     let key = package["semantic_graph"]["nodes"][root]["node_id"].clone();
     assert_eq!(
@@ -9456,11 +9447,11 @@ fn compensation_admits_local_bindings_and_rejects_wrong_target_forms() {
     ] {
         let mut wrong = package.clone();
         if ordinal == 0 {
-            wrong["semantic_graph"]["nodes"][compensation]["body"]["arguments"][0]["value"]["target"] =
-                role.clone();
+            wrong["semantic_graph"]["nodes"][compensation]["body"]["arguments"][0]["value"]
+                ["target"] = role.clone();
         } else {
-            wrong["semantic_graph"]["nodes"][compensation]["body"]["arguments"][11]["value"]["members"] =
-                json!([{"term": "reference", "target": role}]);
+            wrong["semantic_graph"]["nodes"][compensation]["body"]["arguments"][11]["value"]
+                ["members"] = json!([{"term": "reference", "target": role}]);
         }
         settle(&mut wrong);
         let key = wrong["semantic_graph"]["nodes"][compensation]["node_id"].clone();
@@ -9564,8 +9555,8 @@ fn compensation_nonempty_captures_admit_and_check_record_binders() {
         package["semantic_graph"]["nodes"][protocol_position(&package, "role")]["node_id"].clone();
     for ordinal in [5, 7] {
         let mut wrong_target = package.clone();
-        wrong_target["semantic_graph"]["nodes"][compensation]["body"]["arguments"][ordinal]["value"]
-            ["members"][0]["members"][0]["value"]["target"] = role.clone();
+        wrong_target["semantic_graph"]["nodes"][compensation]["body"]["arguments"][ordinal]
+            ["value"]["members"][0]["members"][0]["value"]["target"] = role.clone();
         settle(&mut wrong_target);
         let key = wrong_target["semantic_graph"]["nodes"][compensation]["node_id"].clone();
         assert_eq!(
@@ -9620,8 +9611,8 @@ fn compensation_rejects_zero_attempts_inverted_window_and_non_boolean_guard() {
     ];
     for (ordinal, member, value, code, cause) in cases {
         let mut wrong = package.clone();
-        wrong["semantic_graph"]["nodes"][compensation]["body"]["arguments"][ordinal]["value"]["members"]
-            [member]["value"]["value"] = json!(value);
+        wrong["semantic_graph"]["nodes"][compensation]["body"]["arguments"][ordinal]["value"]
+            ["members"][member]["value"]["value"] = json!(value);
         settle(&mut wrong);
         let path = if ordinal == 9 {
             format!("/semantic_graph/nodes/{compensation}/body/arguments/9/value/members/0/value")
@@ -9740,20 +9731,20 @@ fn compensation_text_and_integer_literals_require_their_scalar_types() {
 #[test]
 fn compensation_requires_forward_and_retry_binder_types() {
     let (package, _, compensation) = package_with_admitted_compensation();
-    let forward_binder =
-        package["semantic_graph"]["nodes"][compensation]["body"]["arguments"][1]["value"]["target"]
-            .clone();
+    let forward_binder = package["semantic_graph"]["nodes"][compensation]["body"]["arguments"][1]
+        ["value"]["target"]
+        .clone();
     let earlier_binder = package["semantic_graph"]["nodes"][compensation]["body"]["arguments"][10]
         ["value"]["members"][0]["value"]["target"]
         .clone();
     for (ordinal, replacement) in [(1, earlier_binder), (10, forward_binder)] {
         let mut wrong = package.clone();
         if ordinal == 1 {
-            wrong["semantic_graph"]["nodes"][compensation]["body"]["arguments"][1]["value"]["target"] =
-                replacement;
+            wrong["semantic_graph"]["nodes"][compensation]["body"]["arguments"][1]["value"]
+                ["target"] = replacement;
         } else {
-            wrong["semantic_graph"]["nodes"][compensation]["body"]["arguments"][10]["value"]["members"]
-                [0]["value"]["target"] = replacement;
+            wrong["semantic_graph"]["nodes"][compensation]["body"]["arguments"][10]["value"]
+                ["members"][0]["value"]["target"] = replacement;
         }
         settle(&mut wrong);
         let key = wrong["semantic_graph"]["nodes"][compensation]["node_id"].clone();
@@ -9861,17 +9852,17 @@ fn compensation_admits_present_commit_and_refuses_wrong_record_type() {
 #[test]
 fn compensation_refuses_a_commit_taken_before_its_forward_effect() {
     let (mut package, compensation, root) = package_with_present_commit();
-    let children =
-        package["semantic_graph"]["nodes"][root]["body"]["arguments"][0]["value"]["members"]
-            .as_array_mut()
-            .expect("sequence children");
+    let children = package["semantic_graph"]["nodes"][root]["body"]["arguments"][0]["value"]
+        ["members"]
+        .as_array_mut()
+        .expect("sequence children");
     let commit_reference = children.pop().expect("commit child");
     children.insert(1, commit_reference);
     settle(&mut package);
     let commit_target = &package["semantic_graph"]["nodes"][compensation]["body"]["arguments"][11]
         ["value"]["members"][0]["target"];
-    let effect_target = &package["semantic_graph"]["nodes"][compensation]["body"]["arguments"][0]["value"]
-        ["target"];
+    let effect_target = &package["semantic_graph"]["nodes"][compensation]["body"]["arguments"][0]
+        ["value"]["target"];
     let commit = package["semantic_graph"]["nodes"]
         .as_array()
         .expect("nodes")
@@ -9928,10 +9919,10 @@ fn compensation_refuses_a_commit_taken_before_its_forward_effect() {
 
 fn compensation_with_branch_before_effect(operator: &str, policy: &str) -> (Value, usize) {
     let (mut package, compensation, root) = package_with_present_commit();
-    let children =
-        package["semantic_graph"]["nodes"][root]["body"]["arguments"][0]["value"]["members"]
-            .as_array()
-            .expect("sequence children");
+    let children = package["semantic_graph"]["nodes"][root]["body"]["arguments"][0]["value"]
+        ["members"]
+        .as_array()
+        .expect("sequence children");
     let attempt = children[0].clone();
     let effect = children[1].clone();
     let event = children[2].clone();
@@ -10024,8 +10015,8 @@ fn compensation_with_branch_before_effect(operator: &str, policy: &str) -> (Valu
         .expect("event control");
     let commit_binder = clause_parameter(&mut package, "branch_commit", "2");
     let event_binder = clause_parameter(&mut package, "branch_event", "2");
-    package["semantic_graph"]["nodes"][commit_position]["body"]["arguments"][1]["value"]["target"] =
-        commit_binder;
+    package["semantic_graph"]["nodes"][commit_position]["body"]["arguments"][1]["value"]
+        ["target"] = commit_binder;
     package["semantic_graph"]["nodes"][event_position]["body"]["arguments"][2]["value"]["target"] =
         event_binder;
     relevel_finish_binder(&mut package, 3);
@@ -10074,8 +10065,8 @@ fn compensation_commit_in_every_branch_refuses_before_repeated_membership() {
         let commit = package["semantic_graph"]["nodes"][holder]["body"]["arguments"][branches]
             ["value"]["members"][0]["members"][body]["value"]
             .clone();
-        package["semantic_graph"]["nodes"][holder]["body"]["arguments"][branches]["value"]["members"]
-            [1]["members"][body]["value"] = commit;
+        package["semantic_graph"]["nodes"][holder]["body"]["arguments"][branches]["value"]
+            ["members"][1]["members"][body]["value"] = commit;
         settle(&mut package);
         let CheckedPackageV2ReadResult::Refused(refusal) = read(&package) else {
             panic!("{operator} with commit in every branch must refuse");
@@ -10131,10 +10122,10 @@ fn compensation_commit_in_repeat_body_does_not_dominate() {
 #[test]
 fn compensation_dominance_precedes_unattached_control_membership() {
     let (mut package, _, root) = package_with_present_commit();
-    let children =
-        package["semantic_graph"]["nodes"][root]["body"]["arguments"][0]["value"]["members"]
-            .as_array_mut()
-            .expect("sequence children");
+    let children = package["semantic_graph"]["nodes"][root]["body"]["arguments"][0]["value"]
+        ["members"]
+        .as_array_mut()
+        .expect("sequence children");
     let commit = children.pop().expect("commit child");
     children.insert(1, commit.clone());
     let nodes = package["semantic_graph"]["nodes"]
@@ -10171,10 +10162,10 @@ fn compensation_dominance_precedes_unattached_control_membership() {
 #[test]
 fn compensation_first_template_dominance_precedes_later_template_bounds() {
     let (mut package, compensation, root) = package_with_present_commit();
-    let children =
-        package["semantic_graph"]["nodes"][root]["body"]["arguments"][0]["value"]["members"]
-            .as_array_mut()
-            .expect("sequence children");
+    let children = package["semantic_graph"]["nodes"][root]["body"]["arguments"][0]["value"]
+        ["members"]
+        .as_array_mut()
+        .expect("sequence children");
     let commit = children.pop().expect("commit child");
     children.insert(1, commit);
     settle(&mut package);
@@ -10582,8 +10573,8 @@ fn receive_accepts_its_send_channel_and_refuses_another_channel() {
         [2]["value"]["target"]
         .clone();
     let receive_binder = relevel_parameter(&mut parallel, &receive_binder, 1);
-    parallel["semantic_graph"]["nodes"][receive_position]["body"]["arguments"][2]["value"]["target"] =
-        receive_binder;
+    parallel["semantic_graph"]["nodes"][receive_position]["body"]["arguments"][2]["value"]
+        ["target"] = receive_binder;
     settle(&mut parallel);
     assert!(
         matches!(read(&parallel), CheckedPackageV2ReadResult::Admitted(_)),
@@ -10607,8 +10598,8 @@ fn receive_accepts_its_send_channel_and_refuses_another_channel() {
         .as_array_mut()
         .expect("nodes")
         .push(text_binder);
-    wrong_binder["semantic_graph"]["nodes"][receive_position]["body"]["arguments"][2]["value"]["target"] =
-        node_id(&text_key);
+    wrong_binder["semantic_graph"]["nodes"][receive_position]["body"]["arguments"][2]["value"]
+        ["target"] = node_id(&text_key);
     settle(&mut wrong_binder);
     let wrong_id: filament_contract_model::CheckedNodeId = serde_json::from_value(
         wrong_binder["semantic_graph"]["nodes"][receive_position]["node_id"].clone(),
@@ -10640,16 +10631,16 @@ fn receive_accepts_its_send_channel_and_refuses_another_channel() {
         .expect("nodes")
         .push(other);
     let clause = clause_position(&package);
-    let channels =
-        package["semantic_graph"]["nodes"][clause]["body"]["arguments"][5]["value"]["members"]
-            .as_array_mut()
-            .expect("channels");
+    let channels = package["semantic_graph"]["nodes"][clause]["body"]["arguments"][5]["value"]
+        ["members"]
+        .as_array_mut()
+        .expect("channels");
     channels.push(json!({"term": "reference", "target": other_key}));
     channels.sort_by(|left, right| {
         checked_node_id(&left["target"]).cmp(&checked_node_id(&right["target"]))
     });
-    package["semantic_graph"]["nodes"][receive_position]["body"]["arguments"][0]["value"]["target"] =
-        other_key;
+    package["semantic_graph"]["nodes"][receive_position]["body"]["arguments"][0]["value"]
+        ["target"] = other_key;
     settle(&mut package);
     let receive_id: filament_contract_model::CheckedNodeId = serde_json::from_value(
         package["semantic_graph"]["nodes"][receive_position]["node_id"].clone(),
@@ -10701,8 +10692,8 @@ fn send_related_records_require_exact_shape_and_canonical_order() {
         .as_array_mut()
         .expect("related")
         .pop();
-    package["semantic_graph"]["nodes"][root]["body"]["arguments"][2]["value"]["members"][0]["members"]
-        [1]["name"] = json!("wrong");
+    package["semantic_graph"]["nodes"][root]["body"]["arguments"][2]["value"]["members"][0]
+        ["members"][1]["name"] = json!("wrong");
     assert_eq!(
         read(&package),
         refusal(
@@ -11060,8 +11051,8 @@ fn protocol_queue_admits_zero_and_positive_literal_capacity_and_round_trips() {
 #[test]
 fn protocol_queue_rejects_negative_literal_capacity() {
     let (mut package, queue) = package_with_member_queue();
-    package["semantic_graph"]["nodes"][queue]["body"]["arguments"][1]["value"]["members"][1]["value"]
-        ["value"] = json!("-1");
+    package["semantic_graph"]["nodes"][queue]["body"]["arguments"][1]["value"]["members"][1]
+        ["value"]["value"] = json!("-1");
     settle(&mut package);
     let key = package["semantic_graph"]["nodes"][queue]["node_id"].clone();
     assert_eq!(
@@ -11083,9 +11074,9 @@ fn protocol_queue_rejects_negative_literal_capacity() {
 fn protocol_channel_delivery_admits_canonical_count_interval() {
     let delivery = |spelling: &str| {
         let (mut package, queue) = package_with_member_queue();
-        let target =
-            package["semantic_graph"]["nodes"][queue]["body"]["arguments"][0]["value"]["target"]
-                .clone();
+        let target = package["semantic_graph"]["nodes"][queue]["body"]["arguments"][0]["value"]
+            ["target"]
+            .clone();
         let channel = package["semantic_graph"]["nodes"]
             .as_array()
             .expect("nodes")
@@ -11755,8 +11746,8 @@ fn protocol_channel_admits_fifo_carried_quantity_key() {
         compound_package["semantic_graph"]["nodes"][compound_binder_position]["semantic_type"] =
             compound_unit.clone();
         let channel = protocol_position(&compound_package, "channel");
-        compound_package["semantic_graph"]["nodes"][channel]["body"]["arguments"][2]["value"]["target"] =
-            compound_unit;
+        compound_package["semantic_graph"]["nodes"][channel]["body"]["arguments"][2]["value"]
+            ["target"] = compound_unit;
         compound_package["semantic_graph"]["nodes"][channel]["body"]["arguments"][3]["value"] = json!({"term": "aggregate", "members": [
             {"term": "binding", "name": "kind", "value": {
                 "term": "literal", "type": text, "value_kind": "text", "value": "fifo"
@@ -11808,8 +11799,8 @@ fn protocol_channel_admits_fifo_carried_quantity_key() {
     sequence_package["semantic_graph"]["nodes"][sequence_binder_position]["semantic_type"] =
         sequence_type.clone();
     let channel = protocol_position(&sequence_package, "channel");
-    sequence_package["semantic_graph"]["nodes"][channel]["body"]["arguments"][2]["value"]["target"] =
-        sequence_type;
+    sequence_package["semantic_graph"]["nodes"][channel]["body"]["arguments"][2]["value"]
+        ["target"] = sequence_type;
     sequence_package["semantic_graph"]["nodes"][channel]["body"]["arguments"][3]["value"] = json!({
         "term": "aggregate", "members": [
             {"term": "binding", "name": "kind", "value": {
@@ -13266,12 +13257,11 @@ fn protocol_clause_admits_two_whole_model_roles_across_over_types() {
         let clause = clause_position(&package);
         package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"] =
             json!({"term": "reference", "target": node_id(&over_key)});
-        package["semantic_graph"]["nodes"][clause]["body"]["arguments"][3]["value"]["members"] = json!(
-            role_keys
+        package["semantic_graph"]["nodes"][clause]["body"]["arguments"][3]["value"]["members"] =
+            json!(role_keys
                 .iter()
                 .map(|key| json!({"term": "reference", "target": key}))
-                .collect::<Vec<_>>()
-        );
+                .collect::<Vec<_>>());
         settle(&mut package);
 
         assert_ne!(first_key, second_key);
@@ -13443,8 +13433,8 @@ fn protocol_replicated_role_admits_positive_max_and_reference_binder() {
 #[test]
 fn protocol_replicated_role_rejects_wrong_binder_type_after_positive_max() {
     let (mut package, role) = package_with_replicated_role();
-    package["semantic_graph"]["nodes"][role]["body"]["arguments"][1]["value"]["members"][2]["value"]
-        ["target"] = node_id(&family_key("p-close"));
+    package["semantic_graph"]["nodes"][role]["body"]["arguments"][1]["value"]["members"][2]
+        ["value"]["target"] = node_id(&family_key("p-close"));
     settle(&mut package);
     let key = package["semantic_graph"]["nodes"][role]["node_id"].clone();
     assert_eq!(
@@ -13543,7 +13533,8 @@ fn protocol_queue_rejects_foreign_clause_channel() {
     let second_queue_key =
         package["semantic_graph"]["nodes"][second_queue_position]["node_id"].clone();
     let original_queue_key = package["semantic_graph"]["nodes"][queue]["node_id"].clone();
-    package["semantic_graph"]["nodes"][original_clause]["body"]["arguments"][6]["value"]["members"] = json!([
+    package["semantic_graph"]["nodes"][original_clause]["body"]["arguments"][6]["value"]
+        ["members"] = json!([
         {"term": "reference", "target": original_queue_key},
         {"term": "reference", "target": second_queue_key}
     ]);
@@ -13598,7 +13589,8 @@ fn protocol_membership_refuses_unlisted_role_and_repeated_control_holder() {
     let (mut repeated_listing, listed_role) = package_with_member_role();
     let clause = clause_position(&repeated_listing);
     let role_target = repeated_listing["semantic_graph"]["nodes"][listed_role]["node_id"].clone();
-    repeated_listing["semantic_graph"]["nodes"][clause]["body"]["arguments"][3]["value"]["members"] = json!([
+    repeated_listing["semantic_graph"]["nodes"][clause]["body"]["arguments"][3]["value"]
+        ["members"] = json!([
         {"term": "reference", "target": role_target},
         {"term": "reference", "target": role_target}
     ]);
@@ -13729,8 +13721,8 @@ fn await_anchor_reference_does_not_hold_an_unattached_control() {
         .expect("nodes")
         .push(orphan);
     let holder = holder_position(&package);
-    package["semantic_graph"]["nodes"][holder]["body"]["arguments"][0]["value"]["members"][1]["value"]
-        ["target"] = orphan_target;
+    package["semantic_graph"]["nodes"][holder]["body"]["arguments"][0]["value"]["members"][1]
+        ["value"]["target"] = orphan_target;
     settle(&mut package);
     let key = package["semantic_graph"]["nodes"][orphan_position]["node_id"].clone();
     assert_eq!(
@@ -13978,8 +13970,8 @@ fn nested_repeat_guard_and_maximum_determine_outer_progress() {
     zero["semantic_graph"]["nodes"][nested]["body"]["arguments"][6]["value"]["members"] =
         json!([{"term": "reference", "target": exhausted}]);
     let mut positive = zero.clone();
-    positive["semantic_graph"]["nodes"][nested]["body"]["arguments"][2]["value"]["members"][0]["value"] =
-        json!("1");
+    positive["semantic_graph"]["nodes"][nested]["body"]["arguments"][2]["value"]["members"][0]
+        ["value"] = json!("1");
     settle(&mut positive);
     assert!(
         matches!(read(&positive), CheckedPackageV2ReadResult::Admitted(_)),
@@ -14066,12 +14058,11 @@ fn nested_repeat_exhausted_step_cannot_supply_outer_progress() {
 fn set_nested_guard(package: &mut Value, nested: usize, guard: &Value, visible: &[Value]) {
     let mut visible = visible.to_vec();
     visible.sort_by_key(checked_node_id);
-    package["semantic_graph"]["nodes"][nested]["body"]["arguments"][1]["value"]["members"] = json!(
-        visible
+    package["semantic_graph"]["nodes"][nested]["body"]["arguments"][1]["value"]["members"] =
+        json!(visible
             .into_iter()
             .map(|target| json!({"term": "reference", "target": target}))
-            .collect::<Vec<_>>()
-    );
+            .collect::<Vec<_>>());
     package["semantic_graph"]["nodes"][nested]["body"]["arguments"][4]["value"] =
         json!({"term": "reference", "target": guard});
     settle(package);
@@ -14453,8 +14444,8 @@ fn nested_repeat_causal_cycle_precedes_valuation_and_progress() {
     // Reverse progress visits this node after the single false valuation.
     let denied = nested_charges[nested_charges.len() - 2];
     let event = package["semantic_graph"]["nodes"][children[0]]["node_id"].clone();
-    package["semantic_graph"]["nodes"][holder]["body"]["arguments"][0]["value"]["members"][1]["value"]
-        ["target"] = event;
+    package["semantic_graph"]["nodes"][holder]["body"]["arguments"][0]["value"]["members"][1]
+        ["value"]["target"] = event;
     settle(&mut package);
     let CheckedPackageV2ReadResult::Refused(refusal) = read_at_work(&package, denied) else {
         panic!(
@@ -14783,8 +14774,8 @@ fn await_anchored_to_its_own_event_refuses_causal_cycle() {
     let (mut package, children) = protocol_holder_case("await");
     let holder = holder_position(&package);
     let event = package["semantic_graph"]["nodes"][children[0]]["node_id"].clone();
-    package["semantic_graph"]["nodes"][holder]["body"]["arguments"][0]["value"]["members"][1]["value"]
-        ["target"] = event;
+    package["semantic_graph"]["nodes"][holder]["body"]["arguments"][0]["value"]["members"][1]
+        ["value"]["target"] = event;
     settle(&mut package);
     let CheckedPackageV2ReadResult::Refused(refusal) = read(&package) else {
         panic!("await after its own event must refuse");
@@ -15078,8 +15069,8 @@ fn external_temporal_compensation_fairness_refuses_orphan_and_invalid_targets() 
                     json!({"term": "aggregate", "members": []});
             }
             "unlisted" => {
-                package["semantic_graph"]["nodes"][clause]["body"]["arguments"][8]["value"]["members"] =
-                    json!([]);
+                package["semantic_graph"]["nodes"][clause]["body"]["arguments"][8]["value"]
+                    ["members"] = json!([]);
             }
             "foreign" => {
                 package["semantic_graph"]["nodes"][fair]["body"]["operation"]["member"]["target"]
@@ -15326,9 +15317,9 @@ fn add_minimal_main_protocol(package: &mut Value) -> usize {
 fn add_minimal_protocol_named(package: &mut Value, name: &str) -> usize {
     let original = clause_position(package);
     let old_finish = protocol_position(package, "obligation");
-    let old_binder =
-        package["semantic_graph"]["nodes"][old_finish]["body"]["arguments"][0]["value"]["target"]
-            .clone();
+    let old_binder = package["semantic_graph"]["nodes"][old_finish]["body"]["arguments"][0]
+        ["value"]["target"]
+        .clone();
     let mut binder = package["semantic_graph"]["nodes"]
         .as_array()
         .unwrap()
@@ -15644,11 +15635,8 @@ fn recovery_case_arm_binder_is_local_to_its_arm_body() {
     let Some(CheckedTerm::Application { arguments, .. }) = admitted.term(&case_id) else {
         panic!("admitted case body");
     };
-    let [
-        _,
-        CheckedTerm::Binding { value: circle, .. },
-        CheckedTerm::Binding { value: empty, .. },
-    ] = arguments.as_slice()
+    let [_, CheckedTerm::Binding { value: circle, .. }, CheckedTerm::Binding { value: empty, .. }] =
+        arguments.as_slice()
     else {
         panic!("admitted case arms");
     };
@@ -15658,12 +15646,9 @@ fn recovery_case_arm_binder_is_local_to_its_arm_body() {
     else {
         panic!("Circle arm");
     };
-    let [
-        CheckedTerm::Aggregate {
-            members: binders, ..
-        },
-        CheckedTerm::Reference { target: body },
-    ] = circle.as_slice()
+    let [CheckedTerm::Aggregate {
+        members: binders, ..
+    }, CheckedTerm::Reference { target: body }] = circle.as_slice()
     else {
         panic!("Circle binder and body");
     };
@@ -15832,9 +15817,9 @@ fn recovery_case_local_cannot_launder_a_known_stage_binder_or_barred_state() {
     let former_predicate = package["semantic_graph"]["nodes"][compensation]["body"]["arguments"]
         [12]["value"]["members"][1]["value"]["target"]
         .clone();
-    let known =
-        package["semantic_graph"]["nodes"][compensation]["body"]["arguments"][1]["value"]["target"]
-            .clone();
+    let known = package["semantic_graph"]["nodes"][compensation]["body"]["arguments"][1]["value"]
+        ["target"]
+        .clone();
     let at = node_position_for_key(&package, &known);
     assert_eq!(
         package["semantic_graph"]["nodes"][at]["semantic_type"],
@@ -15904,9 +15889,9 @@ fn recovery_case_local_cannot_launder_a_known_stage_binder_or_barred_state() {
         if name.as_ref() == "forward" && stage.as_ref() == "recovery" && read.as_ref() == "stage"));
 
     let clause = clause_position(&package);
-    let over =
-        package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]["target"]
-            .clone();
+    let over = package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]
+        ["target"]
+        .clone();
     let at = node_position_for_key(&package, &case);
     package["semantic_graph"]["nodes"][at]["body"]["arguments"][2]["value"]["members"][1] =
         json!({"term":"reference","target":over});
@@ -16121,8 +16106,8 @@ fn local_scope_is_nested_and_does_not_leak_through_a_shared_node() {
 #[test]
 fn same_name_let_cannot_launder_a_forward_protocol_capture() {
     let (mut package, _, compensation) = package_with_admitted_compensation();
-    let capture = &package["semantic_graph"]["nodes"][compensation]["body"]["arguments"][5]["value"]
-        ["members"][0];
+    let capture = &package["semantic_graph"]["nodes"][compensation]["body"]["arguments"][5]
+        ["value"]["members"][0];
     let binder = capture["members"][0]["value"]["target"].clone();
     let initializer = capture["members"][1]["value"].clone();
     let at = node_position_for_key(&package, &binder);
@@ -16154,9 +16139,9 @@ fn same_name_let_cannot_launder_a_forward_protocol_capture() {
 fn unused_local_binding_does_not_hide_barred_initializer_model_state() {
     let (mut package, _, compensation) = package_with_admitted_compensation();
     let clause = clause_position(&package);
-    let over =
-        package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]["target"]
-            .clone();
+    let over = package["semantic_graph"]["nodes"][clause]["body"]["arguments"][0]["value"]
+        ["target"]
+        .clone();
     let boolean = node_id(&family_key("aaaa"));
     let shadow = clause_parameter(&mut package, "over", "9");
     let expression = slot_application(
@@ -16627,9 +16612,9 @@ fn recommend_control_admits_with_the_attempt_checks_and_without_ordering() {
 #[test]
 fn recommend_contracts_and_related_refuse_a_noncanonical_set() {
     let (package, root) = package_with_admitted_recommend();
-    let contract =
-        package["semantic_graph"]["nodes"][root]["body"]["arguments"][2]["value"]["members"][0]
-            .clone();
+    let contract = package["semantic_graph"]["nodes"][root]["body"]["arguments"][2]["value"]
+        ["members"][0]
+        .clone();
     let mut contracts = package.clone();
     contracts["semantic_graph"]["nodes"][root]["body"]["arguments"][2]["value"]["members"] =
         json!([contract.clone(), contract]);
@@ -16874,10 +16859,8 @@ fn reference_sets_operand_keys_admit_despite_wire_slot_order() {
         let CheckedTerm::Aggregate { members, .. } = value.as_ref() else {
             panic!("visible set")
         };
-        let [
-            CheckedTerm::Reference { target: first },
-            CheckedTerm::Reference { target: second },
-        ] = members.as_slice()
+        let [CheckedTerm::Reference { target: first }, CheckedTerm::Reference { target: second }] =
+            members.as_slice()
         else {
             panic!("two visible references")
         };
@@ -16943,10 +16926,10 @@ fn reference_sets_fairness_prepass_preserves_temporal_precedence() {
     let (package, fair, _) = admitted_protocol_fairness_case("parallel_branch");
     let clause = clause_position(&package);
     let mut wrong = package;
-    let requirements =
-        wrong["semantic_graph"]["nodes"][clause]["body"]["arguments"][7]["value"]["members"]
-            .as_array_mut()
-            .expect("requirements");
+    let requirements = wrong["semantic_graph"]["nodes"][clause]["body"]["arguments"][7]["value"]
+        ["members"]
+        .as_array_mut()
+        .expect("requirements");
     requirements.push(requirements[0].clone());
     settle(&mut wrong);
     let key = wrong["semantic_graph"]["nodes"][clause]["node_id"].clone();
@@ -17138,9 +17121,9 @@ fn control_observe_only_marks_itself_and_the_controls_below() {
 /// returns the package, the send, the `from` role and the `to` role.
 fn package_with_two_role_send() -> (Value, usize, usize, usize) {
     let (package, send, channel) = package_with_send();
-    let from_key =
-        package["semantic_graph"]["nodes"][channel]["body"]["arguments"][0]["value"]["target"]
-            .clone();
+    let from_key = package["semantic_graph"]["nodes"][channel]["body"]["arguments"][0]["value"]
+        ["target"]
+        .clone();
     let from = (0..package["semantic_graph"]["nodes"].as_array().unwrap().len())
         .find(|&position| package["semantic_graph"]["nodes"][position]["node_id"] == from_key)
         .expect("the from role");
@@ -17379,8 +17362,8 @@ fn role_observe_only_refuses_commit_event_for_send_and_compensate() {
             .push(second.clone());
         template["semantic_graph"]["nodes"][clause]["body"]["arguments"][3]["value"]["members"] =
             json!(pair.map(|key| json!({"term": "reference", "target": key})));
-        template["semantic_graph"]["nodes"][compensation]["body"]["arguments"][2]["value"]["target"] =
-            second_key.clone();
+        template["semantic_graph"]["nodes"][compensation]["body"]["arguments"][2]["value"]
+            ["target"] = second_key.clone();
         settle(&mut template);
         if matches!(read(&template), CheckedPackageV2ReadResult::Admitted(_)) {
             admitted_order = Some(template);

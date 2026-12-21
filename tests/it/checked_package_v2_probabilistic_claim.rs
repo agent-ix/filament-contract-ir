@@ -13,14 +13,14 @@ use crate::support::checked_package::{
     canonical, evidence_with_document, family_model_document, refresh_identity, v2_all_families,
 };
 use filament_contract_model::{
-    BoundDirection, CheckedPackageReadLimits, CheckedPackageRefusal, CheckedPackageRefusalCause,
-    CheckedPackageRefusalCode, CheckedPackageSidecarsRef, CheckedPackageSourceCorrespondenceRef,
-    CheckedPackageV2, CheckedPackageV2ReadResult, ProbabilisticActivation, ProbabilisticClaimForm,
-    ProbabilisticEvent, ProbabilisticExact, ProbabilisticMeasure, ProbabilisticReachTarget,
-    ProbabilisticScheduler, ProbabilisticWeighting, encode_checked_package_v2,
+    encode_checked_package_v2, BoundDirection, CheckedPackageReadLimits, CheckedPackageRefusal,
+    CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageSidecarsRef,
+    CheckedPackageSourceCorrespondenceRef, CheckedPackageV2, CheckedPackageV2ReadResult,
+    ProbabilisticActivation, ProbabilisticClaimForm, ProbabilisticEvent, ProbabilisticExact,
+    ProbabilisticMeasure, ProbabilisticReachTarget, ProbabilisticScheduler, ProbabilisticWeighting,
 };
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 const PACKAGE: &str = "test/families";
 const DEPOSIT: &str = "ix://test/families/Account/deposit";
@@ -704,11 +704,9 @@ fn the_public_read_gives_each_admitted_claim() {
     let confidence = p95.confidence.as_ref().expect("confidence");
     assert_eq!(&*confidence.indifference.denominator, "100");
     // A package with no claim has the empty read.
-    assert!(
-        admitted(&v2_all_families_with_sidecar())
-            .probabilistic_claims()
-            .is_empty()
-    );
+    assert!(admitted(&v2_all_families_with_sidecar())
+        .probabilistic_claims()
+        .is_empty());
 }
 
 fn v2_all_families_with_sidecar() -> Value {
@@ -1446,12 +1444,10 @@ fn typed_literals_untimed_time_forms_and_path_rewrites() {
     rows.sort_by_key(Value::to_string);
     refresh_identity(&mut value);
     let package = admitted(&value);
-    assert!(
-        package
-            .probabilistic_claims()
-            .iter()
-            .any(|claim| format!("{:?}", claim.node.path).contains('6'))
-    );
+    assert!(package
+        .probabilistic_claims()
+        .iter()
+        .any(|claim| format!("{:?}", claim.node.path).contains('6')));
 }
 
 // ---- forms the first tests did not reach (QSL-2554 round 1) ----

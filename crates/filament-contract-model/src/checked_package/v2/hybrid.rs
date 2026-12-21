@@ -2312,7 +2312,10 @@ mod budget_tests {
     }
 
     /// Nothing the stopped read reserved stays live once it is dropped.
-    fn assert_released(result: Result<(), ValidationFailure>, storage: filament_exact::StorageBudget) {
+    fn assert_released(
+        result: Result<(), ValidationFailure>,
+        storage: filament_exact::StorageBudget,
+    ) {
         drop(result);
         assert_eq!(storage.live(), 0);
     }
@@ -2444,10 +2447,8 @@ mod budget_tests {
         expected.sort_unstable();
         let mut rows: Vec<_> = keys.iter().rev().collect();
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut sort = IdSort::new(65);
         {
             let mut cx = ReadContext::bounded(&bounds, &storage);
@@ -2465,19 +2466,13 @@ mod budget_tests {
             drop(sort);
         });
         assert_eq!(measured.bytes_total, 0, "including reusable scratch drop");
-        assert_eq!(
-            storage.live(),
-            required,
-            "sorting reserves nothing more"
-        );
+        assert_eq!(storage.live(), required, "sorting reserves nothing more");
         assert_eq!(rows, expected);
         for limit in [0, required - 1] {
             let mut rows: Vec<_> = keys.iter().rev().collect();
             let before = rows.clone();
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let result = {
                 let mut cx = ReadContext::bounded(&bounds, &storage);
                 cx.at_node(0, "hybrid");
@@ -2489,10 +2484,8 @@ mod budget_tests {
         }
         let flat = [id(2), id(0), id(1)];
         let mut rows: Vec<_> = flat.iter().collect();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            0,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
         let measured = allocation_counter::measure(|| {
             sort_ids(
                 &mut rows,
@@ -2585,10 +2578,8 @@ mod budget_tests {
         let f = deep_fixture(64);
         let run = |limit| {
             let bounds = crate::checked_package::v2::test_unbounded_bounds();
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let result = (|| {
                 let mut cx = ReadContext::bounded(&bounds, &storage);
                 cx.at_node(0, "hybrid");

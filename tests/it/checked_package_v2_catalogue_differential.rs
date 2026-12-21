@@ -9,13 +9,13 @@ use crate::support::checked_package::{
     structural_fixture_id, v2_all_families,
 };
 use filament_contract_model::{
-    CheckedArtifactRef, CheckedPackageEvidence, CheckedPackageReadLimits,
-    CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
-    CheckedPackageV2ReadResult, CheckedTerm, DefinitionCatalog, OperationModeKind,
-    read_checked_package, read_checked_package_structural,
+    read_checked_package, read_checked_package_structural, CheckedArtifactRef,
+    CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageRefusalCause,
+    CheckedPackageRefusalCode, CheckedPackageV2, CheckedPackageV2ReadResult, CheckedTerm,
+    DefinitionCatalog, OperationModeKind,
 };
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn node(package: &mut Value, key: &str, tag: &str, form: &str, ty: &str, body: Value) {
@@ -668,15 +668,14 @@ fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
     let catalog_bounds = filament_contract_model::exact_fixture::bounds();
     let catalog_storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28);
-    let paired_catalog_result =
-        filament_contract_model::read_checked_package_with_catalog_bounded(
-            &paired_bytes,
-            limits,
-            &paired_evidence,
-            &catalog,
-            &catalog_bounds,
-            &catalog_storage,
-        );
+    let paired_catalog_result = filament_contract_model::read_checked_package_with_catalog_bounded(
+        &paired_bytes,
+        limits,
+        &paired_evidence,
+        &catalog,
+        &catalog_bounds,
+        &catalog_storage,
+    );
     assert!(
         matches!(
             &paired_catalog_result,
@@ -835,15 +834,14 @@ fn tc_3217_structural_reader_retains_paired_opaque_law_definition() {
     let wrong_role_bounds = filament_contract_model::exact_fixture::bounds();
     let wrong_role_storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28);
-    let wrong_role_result =
-        filament_contract_model::read_checked_package_with_catalog_bounded(
-            &wrong_role_bytes,
-            limits,
-            &wrong_role_evidence,
-            &catalog,
-            &wrong_role_bounds,
-            &wrong_role_storage,
-        );
+    let wrong_role_result = filament_contract_model::read_checked_package_with_catalog_bounded(
+        &wrong_role_bytes,
+        limits,
+        &wrong_role_evidence,
+        &catalog,
+        &wrong_role_bounds,
+        &wrong_role_storage,
+    );
     assert!(
         matches!(
             &wrong_role_result,
@@ -1480,12 +1478,10 @@ fn tc_048_public_operation_views_follow_admitted_values() {
         Some(&declaration)
     );
     assert_eq!(operation.mode().expect("admitted views"), None);
-    assert!(
-        operation
-            .law_definitions()
-            .expect("admitted views")
-            .is_empty()
-    );
+    assert!(operation
+        .law_definitions()
+        .expect("admitted views")
+        .is_empty());
 
     for (identity, kind, value, laws) in [
         (
@@ -1568,19 +1564,15 @@ fn tc_048_public_operation_views_follow_admitted_values() {
         })
         .expect("position application");
     assert_eq!(operation.projection_field().expect("admitted views"), None);
-    assert!(
-        operation
-            .member_declaration()
-            .expect("admitted views")
-            .is_some()
-    );
+    assert!(operation
+        .member_declaration()
+        .expect("admitted views")
+        .is_some());
     assert_eq!(operation.mode().expect("admitted views"), None);
-    assert!(
-        operation
-            .law_definitions()
-            .expect("admitted views")
-            .is_empty()
-    );
+    assert!(operation
+        .law_definitions()
+        .expect("admitted views")
+        .is_empty());
 
     let wire = admitted_fixture("filament.op.quantity.convert").expect("quantity fixture");
     let admitted = match read(&wire) {
@@ -1645,12 +1637,10 @@ fn tc_048_public_operation_views_follow_admitted_values() {
     );
     assert_eq!(operation.projection_field().expect("admitted views"), None);
     assert_eq!(operation.mode().expect("admitted views"), None);
-    assert!(
-        operation
-            .law_definitions()
-            .expect("admitted views")
-            .is_empty()
-    );
+    assert!(operation
+        .law_definitions()
+        .expect("admitted views")
+        .is_empty());
 }
 
 #[trace(
@@ -2005,9 +1995,9 @@ fn collection_seq_requires_bounded_inputs_matching_binder_and_sequence() {
     );
 
     let mut unused_index = base.clone();
-    let original_index =
-        base["semantic_graph"]["nodes"][application]["body"]["arguments"][2]["value"]["target"]
-            .clone();
+    let original_index = base["semantic_graph"]["nodes"][application]["body"]["arguments"][2]
+        ["value"]["target"]
+        .clone();
     let range_type = base["semantic_graph"]["nodes"]
         .as_array()
         .expect("nodes")
@@ -2041,8 +2031,8 @@ fn collection_seq_requires_bounded_inputs_matching_binder_and_sequence() {
         .expect("function dependencies");
     dependencies.push(outer_x.clone());
     dependencies.sort_by_key(structural_fixture_id);
-    unused_index["semantic_graph"]["nodes"][application]["body"]["arguments"][2]["value"]["target"] =
-        outer_x;
+    unused_index["semantic_graph"]["nodes"][application]["body"]["arguments"][2]["value"]
+        ["target"] = outer_x;
     settle(&mut unused_index);
     assert!(
         matches!(read(&unused_index), CheckedPackageV2ReadResult::Admitted(_)),
@@ -2079,10 +2069,10 @@ fn collection_seq_requires_bounded_inputs_matching_binder_and_sequence() {
         .expect("sequence type");
     boolean_element["semantic_graph"]["nodes"][sequence_position]["body"]["members"][0]["target"] =
         boolean_type.clone();
-    boolean_element["semantic_graph"]["nodes"][application]["body"]["operation"]["member"]["declaration"] =
-        boolean_type.clone();
-    boolean_element["semantic_graph"]["nodes"][application]["body"]["arguments"][2]["value"]["target"] =
-        outer_boolean;
+    boolean_element["semantic_graph"]["nodes"][application]["body"]["operation"]["member"]
+        ["declaration"] = boolean_type.clone();
+    boolean_element["semantic_graph"]["nodes"][application]["body"]["arguments"][2]["value"]
+        ["target"] = outer_boolean;
     boolean_element["semantic_graph"]["nodes"][application]["body"]["result_type"] =
         sequence_type.clone();
     boolean_element["semantic_graph"]["nodes"][application]["semantic_type"] =
@@ -2096,9 +2086,9 @@ fn collection_seq_requires_bounded_inputs_matching_binder_and_sequence() {
     );
 
     let mut unbounded_input = base.clone();
-    let lower_literal =
-        unbounded_input["semantic_graph"]["nodes"][application]["body"]["arguments"][0]["target"]
-            .clone();
+    let lower_literal = unbounded_input["semantic_graph"]["nodes"][application]["body"]
+        ["arguments"][0]["target"]
+        .clone();
     let lower_position = unbounded_input["semantic_graph"]["nodes"]
         .as_array()
         .expect("nodes")

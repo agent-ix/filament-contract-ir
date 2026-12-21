@@ -56,13 +56,13 @@ impl<'a> CheckedMonitorPlanRef<'a> {
     ) -> Result<SelectedGraphWalk, BoundedRuntimeWalkError> {
         let mut pending: storage::LeasedVec<&'a CheckedNodeId> =
             storage::LeasedVec::with_capacity(storage_budget, 0)
-            .map_err(BoundedRuntimeWalkError::Stopped)?;
+                .map_err(BoundedRuntimeWalkError::Stopped)?;
         let mut seen_nodes: storage::LeasedVec<&'a CheckedNodeId> =
             storage::LeasedVec::with_capacity(storage_budget, 0)
-            .map_err(BoundedRuntimeWalkError::Stopped)?;
+                .map_err(BoundedRuntimeWalkError::Stopped)?;
         let mut seen_edges: storage::LeasedVec<(&'a CheckedNodeId, EdgeRole, &'a CheckedNodeId)> =
             storage::LeasedVec::with_capacity(storage_budget, 0)
-            .map_err(BoundedRuntimeWalkError::Stopped)?;
+                .map_err(BoundedRuntimeWalkError::Stopped)?;
         let mut nodes = storage::LeasedVec::with_capacity(storage_budget, 0)
             .map_err(BoundedRuntimeWalkError::Stopped)?;
         let poll = || bounds.poll().map_err(BoundedRuntimeWalkError::Stopped);
@@ -124,22 +124,21 @@ impl<'a> CheckedMonitorPlanRef<'a> {
                 .map_err(BoundedRuntimeWalkError::Stopped)?;
             nodes.retain_payload(lease);
             let canonical: &'a CheckedNodeId = &node.node_id;
-            let mut follow =
-                |role: EdgeRole,
-                 target: &'a CheckedNodeId|
-                 -> Result<(), BoundedRuntimeWalkError> {
-                    poll()?;
-                    let edge = (canonical, role, target);
-                    if seen_edges.binary_search(&edge).is_ok() {
-                        return Ok(());
-                    }
-                    seen_edges
-                        .insert_unique(edge)
-                        .map_err(BoundedRuntimeWalkError::Stopped)?;
-                    pending
-                        .push(target)
-                        .map_err(BoundedRuntimeWalkError::Stopped)
-                };
+            let mut follow = |role: EdgeRole,
+                              target: &'a CheckedNodeId|
+             -> Result<(), BoundedRuntimeWalkError> {
+                poll()?;
+                let edge = (canonical, role, target);
+                if seen_edges.binary_search(&edge).is_ok() {
+                    return Ok(());
+                }
+                seen_edges
+                    .insert_unique(edge)
+                    .map_err(BoundedRuntimeWalkError::Stopped)?;
+                pending
+                    .push(target)
+                    .map_err(BoundedRuntimeWalkError::Stopped)
+            };
             for dependency in &node.dependencies {
                 follow(EdgeRole::Dependency, dependency)?;
             }

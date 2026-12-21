@@ -858,8 +858,8 @@ fn a_message_identity_equality_is_admitted_and_ordering_and_field_applications_r
 fn a_bare_identity_equality_decision_reads_at_its_identity_type_node() {
     use filament_contract_model::{
         AdmittedEqualityReadErrorCode, CheckedOccurrence, CheckedOccurrenceRole,
-        EqualityFactWitness, EqualityOperandTypeRole,
-        SelectedEqualityApplicationRow, SelectedEqualityFactRow,
+        EqualityFactWitness, EqualityOperandTypeRole, SelectedEqualityApplicationRow,
+        SelectedEqualityFactRow,
     };
     use filament_exact::{PathSegment, ValueType};
 
@@ -956,10 +956,7 @@ fn a_bare_identity_equality_decision_reads_at_its_identity_type_node() {
             facts,
             &[],
             &filament_exact::Bounds::unbounded(),
-            &filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                u64::MAX,
-            ),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
     };
     let admitted_decision = read(&facts(&kind)).expect("a bare identity witness is admitted");

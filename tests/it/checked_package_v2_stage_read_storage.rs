@@ -9,8 +9,8 @@
 //! to the package adds to the lease.
 
 use crate::fspec_read_proof::{
-    Execution, LeaseReport, ReadViewScope, assert_bounds_below_stop, assert_lease_properties,
-    is_workspace_stop,
+    assert_bounds_below_stop, assert_lease_properties, is_workspace_stop, Execution, LeaseReport,
+    ReadViewScope,
 };
 use crate::support::checked_package::{
     canonical, domain_package_document, evidence_for, index_fixture_node_ids, node_id,
@@ -23,7 +23,7 @@ use filament_contract_model::{
 };
 use filament_exact::{Needed, PhysicalStop, Stop};
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 /// A read stopped at a storage bound: where, and the live bytes it needed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

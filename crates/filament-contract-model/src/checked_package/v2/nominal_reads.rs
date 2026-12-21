@@ -2,7 +2,7 @@
 //! Bounded borrowed nominal reads for FR-354. Identity payloads originate in
 //! the FSL stage; a caller-created row alone grants no producer authority.
 
-use super::super::native_join_storage::{LeasedVec, check_text_bytes};
+use super::super::native_join_storage::{check_text_bytes, LeasedVec};
 use super::super::{
     CheckedDeclaration, CheckedNodeId, CheckedNodeOwner, CheckedNodePathSegment, CheckedPackageV2,
     CheckedSemanticNodeV2, CheckedTerm,
@@ -133,13 +133,8 @@ impl Budget<'_> {
             stop: None,
         }
     }
-    fn poll<'a>(
-        &mut self,
-        node: &'a CheckedNodeId,
-    ) -> Result<(), NominalReadError<'a>> {
-        self.bounds
-            .poll()
-            .map_err(|stop| self.stopped(node, stop))
+    fn poll<'a>(&mut self, node: &'a CheckedNodeId) -> Result<(), NominalReadError<'a>> {
+        self.bounds.poll().map_err(|stop| self.stopped(node, stop))
     }
     fn text<'a>(
         &mut self,
@@ -329,13 +324,8 @@ impl CheckedPackageV2 {
     ) -> Result<UnitDefinitionRead<'a>, NominalReadBoundedError<'a>> {
         bounds.poll().map_err(NominalReadBoundedError::Stopped)?;
         let mut budget = Budget::bounded(bounds, storage);
-        self.read_unit_definition_inner(
-            requested,
-            rows,
-            Some(dimension_positions),
-            &mut budget,
-        )
-        .map_err(bounded_nominal_error)
+        self.read_unit_definition_inner(requested, rows, Some(dimension_positions), &mut budget)
+            .map_err(bounded_nominal_error)
     }
 
     fn read_unit_definition_inner<'a>(

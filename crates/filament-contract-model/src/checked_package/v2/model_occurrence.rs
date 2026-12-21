@@ -202,16 +202,16 @@ mod tests {
         kinds: &[CheckedNodeKind],
         entries: &[CheckedSourceMapEntry],
         work: u64,
-    ) -> (Result<(), ValidationFailure>, u64, filament_exact::StorageBudget) {
+    ) -> (
+        Result<(), ValidationFailure>,
+        u64,
+        filament_exact::StorageBudget,
+    ) {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
-        let index_storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let index_storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let index = GraphIndex::build_bounded(
             nodes.iter().map(|node| &node.node_id),
             &bounds,
@@ -315,10 +315,8 @@ mod tests {
         assert_eq!(storage.live(), 0, "the tables are scratch");
         let needed = smallest_unstopped(|limit| {
             let bounds = crate::checked_package::v2::test_unbounded_bounds();
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let index_storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 u64::MAX,

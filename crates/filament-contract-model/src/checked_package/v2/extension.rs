@@ -681,10 +681,7 @@ mod tests {
             self.run_with_owners(&owners)
         }
 
-        fn run_with_owners(
-            &self,
-            owners: &ModelOwners<'_>,
-        ) -> Result<(), ValidationFailure> {
+        fn run_with_owners(&self, owners: &ModelOwners<'_>) -> Result<(), ValidationFailure> {
             let mut index: Vec<(&CheckedNodeId, usize)> = self
                 .wire
                 .semantic_graph
@@ -727,10 +724,8 @@ mod tests {
                 .collect();
             index.sort_unstable_by_key(|(left, _)| *left);
             let bounds = crate::checked_package::v2::test_unbounded_bounds();
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let result = validate(
                 &self.wire,
                 &self.kinds,
@@ -802,10 +797,7 @@ mod tests {
                     && refusal.extension_detail.as_ref().is_some_and(|detail|
                         detail.actual_type.as_deref() == Some("Text"))
         ));
-        assert!(
-            budget.live() > 0,
-            "the diagnostic holds live storage"
-        );
+        assert!(budget.live() > 0, "the diagnostic holds live storage");
         let storage = budget.clone();
         drop(result);
         drop(budget);
@@ -848,10 +840,8 @@ mod tests {
             .collect();
         let run = |limit| {
             let bounds = crate::checked_package::v2::test_unbounded_bounds();
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let result = validate(
                 &join.wire,
                 &join.kinds,

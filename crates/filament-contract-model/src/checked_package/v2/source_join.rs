@@ -104,12 +104,7 @@ impl ExactParse for Parser<'_> {
         if denominator <= Integer::one() {
             return Ok(None);
         }
-        let reduced = Rational::from_parts(
-            &numerator,
-            &denominator,
-            self.bounds,
-            self.storage,
-        )?;
+        let reduced = Rational::from_parts(&numerator, &denominator, self.bounds, self.storage)?;
         Ok(
             (reduced.numerator() == &numerator && reduced.denominator() == &denominator)
                 .then_some((numerator, denominator)),
@@ -181,13 +176,13 @@ impl<'p> Join<'p, '_> {
 
     /// One discrete inspection of text admitted under the caller's bounds.
     fn charge_text(&mut self, position: usize, length: usize, at: At) -> Result<(), Failure> {
-        super::native_join_storage::check_text_bytes(self.bounds, length).map_err(
-            |stop| Failure {
+        super::native_join_storage::check_text_bytes(self.bounds, length).map_err(|stop| {
+            Failure {
                 code: SelectedSourceObjectErrorCode::Stopped,
                 locus: None,
                 stop: Some(stop),
-            },
-        )?;
+            }
+        })?;
         self.charge(position, at)
     }
 
@@ -866,7 +861,12 @@ mod bounded_tests {
             .join_probabilistic_bounded(&[], &stopped_bounds, &storage)
             .expect_err("pre-cancelled execution must stop before an empty join");
         assert_eq!(stopped.code, SelectedSourceObjectErrorCode::Stopped);
-        assert!(matches!(stopped.stop, Some(Stop::Cancelled { cause: CancelCause::Requested })));
+        assert!(matches!(
+            stopped.stop,
+            Some(Stop::Cancelled {
+                cause: CancelCause::Requested
+            })
+        ));
 
         selected
             .join_probabilistic_bounded(

@@ -17,8 +17,7 @@ use super::{
 use filament_contract_model::{
     CheckedNodeId, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageRefusal,
     CheckedPackageV2, CheckedPackageV2BudgetedReadResult, CheckedProtocolRefusalDetail,
-    ProtocolCorrelationProvenance, ProtocolCorrelationReadError,
-    UnavailableCorrelationProvenance,
+    ProtocolCorrelationProvenance, ProtocolCorrelationReadError, UnavailableCorrelationProvenance,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -150,10 +149,7 @@ fn dependency(vectors: &Value, member: Option<&Value>) -> Arc<CheckedPackageV2> 
 }
 
 /// Reads `package`, supplying the `PC-DEP` dependency when it selects one.
-fn read_case(
-    vectors: &Value,
-    package: &Value,
-) -> CheckedPackageV2BudgetedReadResult {
+fn read_case(vectors: &Value, package: &Value) -> CheckedPackageV2BudgetedReadResult {
     read_case_over(vectors, package, None)
 }
 
@@ -321,8 +317,7 @@ fn correlation_dependency_is_read_from_its_own_member() {
     evidence
         .insert_dependency_package("acme/flow", Arc::new(own))
         .expect("dependency evidence");
-    let CheckedPackageV2BudgetedReadResult::Refused(refusal) =
-        read_with_evidence(&root, &evidence)
+    let CheckedPackageV2BudgetedReadResult::Refused(refusal) = read_with_evidence(&root, &evidence)
     else {
         panic!("a root member naming a dependency control refuses");
     };

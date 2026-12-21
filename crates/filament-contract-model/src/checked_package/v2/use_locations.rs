@@ -11,8 +11,8 @@ use super::use_location_walk::{
     Walk,
 };
 use super::{
-    CheckedNodeKind, CheckedOccurrenceRole, CheckedPackageRefusalCode as Code,
-    CheckedPackageRefusalCause, CheckedPackageWireV2, CheckedTerm, ClaimForm, StateForm,
+    CheckedNodeKind, CheckedOccurrenceRole, CheckedPackageRefusalCause,
+    CheckedPackageRefusalCode as Code, CheckedPackageWireV2, CheckedTerm, ClaimForm, StateForm,
     TemporalForm,
 };
 use crate::checked_package::common::ValidationFailure;
@@ -101,7 +101,11 @@ impl<'a> Admission<'a> {
         owner: &'a filament_exact::StorageBudget,
     ) -> Result<Self, ValidationFailure> {
         let storage = owner.reserve(0).map_err(ValidationFailure::Stopped)?;
-        Ok(Self { bounds, owner, storage })
+        Ok(Self {
+            bounds,
+            owner,
+            storage,
+        })
     }
 
     fn refuse(&self, refusal: Refusal<'static>) -> ValidationFailure {
@@ -140,17 +144,13 @@ impl Charge for Admission<'_> {
     #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     fn visit(&mut self, at: Locus, visits: u64) -> Result<(), Self::Error> {
         let _ = (at, visits);
-        self.bounds
-            .poll()
-            .map_err(ValidationFailure::Stopped)
+        self.bounds.poll().map_err(ValidationFailure::Stopped)
     }
     #[implements("FR-038-AC-659")]
     #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     fn storage(&mut self, at: Locus, bytes: usize) -> Result<(), Self::Error> {
         let _ = at;
-        self.bounds
-            .poll()
-            .map_err(ValidationFailure::Stopped)?;
+        self.bounds.poll().map_err(ValidationFailure::Stopped)?;
         self.storage
             .resize(self.storage.bytes().saturating_add(bytes as u64))
             .map_err(ValidationFailure::Stopped)
@@ -846,9 +846,7 @@ pub(super) fn validate<Body>(
             && graph.local(&row.root.declaration, Locus::Row(row_index), &mut cost)?;
         let owner = match owner {
             Some(owner) if valid_owner => owner,
-            _ => {
-                return Err(cost.invalid(at.key("root").key("declaration")))
-            }
+            _ => return Err(cost.invalid(at.key("root").key("declaration"))),
         };
         let (selected, any_owner) = find_named(&named, owner, row.root.occurrence, &mut cost)?;
         if graph.nodes[owner].kind == CheckedNodeKind::Temporal(TemporalForm::TemporalClause)
@@ -1084,9 +1082,7 @@ pub(super) fn validate<Body>(
             std::mem::size_of::<Option<(usize, usize)>>(),
         );
     let mut lease = cost.storage;
-    lease
-        .resize(kept)
-        .map_err(ValidationFailure::Stopped)?;
+    lease.resize(kept).map_err(ValidationFailure::Stopped)?;
     Ok(Retained {
         roots,
         intervals,
@@ -1303,7 +1299,10 @@ mod count_tests {
             expected_ordinals(&rows, &resolved, &mut short).unwrap_err(),
             &ORIGINAL
         ));
-        assert_eq!(short.reserved, reserved, "a failed setup admits no more storage");
+        assert_eq!(
+            short.reserved, reserved,
+            "a failed setup admits no more storage"
+        );
     }
 
     #[trace("FR-038-AC-657", "FR-038-AC-659", "FR-038-AC-663")]

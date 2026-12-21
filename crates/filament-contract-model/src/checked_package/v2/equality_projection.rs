@@ -662,7 +662,6 @@ impl EqualityBudget {
     fn storage(&self) -> &StorageBudget {
         &self.storage
     }
-
 }
 
 fn charge_work(
@@ -2845,15 +2844,7 @@ mod tests {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let refusal = package
-            .admitted_equality_bounded(
-                &application,
-                &occurrence,
-                &[],
-                &[],
-                &[],
-                &bounds,
-                &storage,
-            )
+            .admitted_equality_bounded(&application, &occurrence, &[], &[], &[], &bounds, &storage)
             .expect_err("an unknown application is a validation refusal");
         assert!(matches!(
             refusal,

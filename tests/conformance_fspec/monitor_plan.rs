@@ -8,8 +8,7 @@ use super::*;
 use filament_contract_model::CheckedMonitorPlanRef;
 use filament_contract_model::{
     CheckedMonitorClock, CheckedMonitorClockBoundedReadError, CheckedMonitorClockReadError,
-    CheckedMonitorClockReadErrorCode, CheckedOccurrence, CheckedOccurrenceRole,
-    ClockConfiguration,
+    CheckedMonitorClockReadErrorCode, CheckedOccurrence, CheckedOccurrenceRole, ClockConfiguration,
 };
 use filament_exact::{PhysicalStop, Stop};
 use std::collections::BTreeSet;
@@ -40,7 +39,8 @@ fn clock_with_storage(
 ) -> Result<filament_contract_model::CheckedMonitorClockRead<'_>, CheckedMonitorClockBoundedReadError>
 {
     let bounds = filament_contract_model::exact_fixture::bounds();
-    let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, bound);
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, bound);
     plan.clock_for_claim_bounded(clause, occurrence, &bounds, &storage)
 }
 
@@ -177,10 +177,7 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
     assert!(matches!(read1.clock(), CheckedMonitorClock::Configured(
         ClockConfiguration::EventPosition { sequence_authority }
     ) if sequence_authority.as_ref() == "second-events"));
-    assert_eq!(
-        read_clock(plan, &selected, &second).unwrap(),
-        read1
-    );
+    assert_eq!(read_clock(plan, &selected, &second).unwrap(), read1);
     // A successful clock read holds no storage: a zero storage bound reads the same.
     assert_eq!(
         clock_with_storage(plan, &selected, &second, 0).unwrap(),
@@ -212,16 +209,19 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
     let stopped = clock_with_storage(plan, foreign, &first, 0).unwrap_err();
     assert!(matches!(
         stopped,
-        CheckedMonitorClockBoundedReadError::Stopped(
-            Stop::Physical(PhysicalStop::WorkspaceLimit { .. })
-        )
+        CheckedMonitorClockBoundedReadError::Stopped(Stop::Physical(
+            PhysicalStop::WorkspaceLimit { .. }
+        ))
     ));
     let declaration = CheckedOccurrence {
         role: CheckedOccurrenceRole::Declaration,
         ordinal: 0,
     };
     let wrong_role = read_clock(plan, &selected, &declaration).unwrap_err();
-    assert_eq!(refusal(&wrong_role).code, CheckedMonitorClockReadErrorCode::WrongRole);
+    assert_eq!(
+        refusal(&wrong_role).code,
+        CheckedMonitorClockReadErrorCode::WrongRole
+    );
     assert_eq!(refusal(&wrong_role).at.as_deref(), Some(&selected));
     assert_eq!(refusal(&wrong_role).occurrence, Some(declaration));
     let missing = CheckedOccurrence {
@@ -262,7 +262,10 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
         refusal(&no_clock).code,
         CheckedMonitorClockReadErrorCode::MissingClock
     );
-    assert_eq!(refusal(&no_clock).at.as_deref(), Some(no_clock_plan.clause()));
+    assert_eq!(
+        refusal(&no_clock).at.as_deref(),
+        Some(no_clock_plan.clause())
+    );
     assert_eq!(refusal(&no_clock).occurrence.as_ref(), Some(&second));
 
     let mut extended = wire.clone();
@@ -358,7 +361,9 @@ fn monitor_plan_reads_timed_model_source_and_exact_unit() {
         }
     );
     assert_eq!(
-        read_clock(plan, plan.clause(), &occurrence).unwrap().clock(),
+        read_clock(plan, plan.clause(), &occurrence)
+            .unwrap()
+            .clock(),
         clock.clock()
     );
 }

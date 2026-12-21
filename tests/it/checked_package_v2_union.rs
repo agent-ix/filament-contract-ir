@@ -10,9 +10,9 @@
 //! (they are read by `make conformance-fspec`, FR-038-AC-107).
 
 use crate::support::checked_package::{
-    BOOLEAN_KEY, INTEGER_KEY, canonical, evidence_for, family_key, fixture_source, node_id,
-    nominal_package, owned_structural_node, reassign_node_id, rebuild_source_map, refresh_identity,
-    settle, source_owner, typed_node_id, v2_all_families,
+    canonical, evidence_for, family_key, fixture_source, node_id, nominal_package,
+    owned_structural_node, reassign_node_id, rebuild_source_map, refresh_identity, settle,
+    source_owner, typed_node_id, v2_all_families, BOOLEAN_KEY, INTEGER_KEY,
 };
 use filament_contract_model::{
     CheckedNodeTag, CheckedPackageReadLimits, CheckedPackageRefusalCause as Cause,
@@ -24,7 +24,7 @@ use filament_contract_model::{
 };
 use filament_exact::{PathSegment, Presence, ValueType};
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 fn ample_bounds() -> filament_exact::Bounds {
@@ -1498,18 +1498,17 @@ fn with_details(mut package: Value, term: Value) -> Value {
 #[test]
 fn tc_048_a_details_reference_to_a_union_node_admits_and_to_a_case_node_refuses() {
     let package = shape_package();
-    let union_key =
-        package["semantic_graph"]["nodes"][position_of(&package, "shape")]["node_id"]["path"][0]
-            .as_str()
-            .expect("union key")
-            .to_owned();
+    let union_key = package["semantic_graph"]["nodes"][position_of(&package, "shape")]["node_id"]
+        ["path"][0]
+        .as_str()
+        .expect("union key")
+        .to_owned();
     admitted(
         "a union reference",
         &with_details(package.clone(), reference_to_key(&union_key)),
     );
-    let union_value_key =
-        package["semantic_graph"]["nodes"][position_of(&package, "shape_rect")]["node_id"]["path"]
-            [0]
+    let union_value_key = package["semantic_graph"]["nodes"][position_of(&package, "shape_rect")]
+        ["node_id"]["path"][0]
         .as_str()
         .expect("union value key")
         .to_owned();
@@ -1633,9 +1632,8 @@ fn tc_048_an_admitted_case_node_lowers_as_data() {
         CheckedNodeTag::Expression,
     );
     // The union value is data too.
-    let union_value_key =
-        package["semantic_graph"]["nodes"][position_of(&package, "shape_rect")]["node_id"]["path"]
-            [0]
+    let union_value_key = package["semantic_graph"]["nodes"][position_of(&package, "shape_rect")]
+        ["node_id"]["path"][0]
         .as_str()
         .expect("union value key")
         .to_owned();

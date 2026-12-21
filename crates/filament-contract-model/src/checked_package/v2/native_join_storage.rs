@@ -554,7 +554,9 @@ impl<T: IdentityRow> IdentityRowEdit<T> {
         _storage: &StorageBudget,
     ) -> Result<(), Stop> {
         bounds.poll()?;
-        let position = self.0.binary_search_by(|prior| prior.node().cmp(row.node()));
+        let position = self
+            .0
+            .binary_search_by(|prior| prior.node().cmp(row.node()));
         match position {
             Ok(index) => self.0.replace(index, row),
             Err(index) => self.0.insert(index, row)?,
@@ -1457,9 +1459,7 @@ mod map_copy_tests {
                 inspection.count_total, 0,
                 "cold storage inspection must not materialize integer caches"
             );
-            let copied = interval
-                .checked_copy(&bounds, &owner)
-                .unwrap();
+            let copied = interval.checked_copy(&bounds, &owner).unwrap();
             assert!(owner.live() >= u64::try_from(payload).unwrap());
             assert_eq!(&copied, interval);
             drop(copied);

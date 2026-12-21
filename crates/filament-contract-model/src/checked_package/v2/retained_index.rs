@@ -179,11 +179,11 @@ impl PositionIndex {
             })
         })?)?;
         let mut positions = Vec::new();
-        positions
-            .try_reserve_exact(count)
-            .map_err(|_| Stop::Physical(PhysicalStop::Allocation {
+        positions.try_reserve_exact(count).map_err(|_| {
+            Stop::Physical(PhysicalStop::Allocation {
                 requested_bytes: bytes,
-            }))?;
+            })
+        })?;
         positions.extend(0..count);
         let mut stop = None;
         positions.sort_unstable_by(|left, right| {

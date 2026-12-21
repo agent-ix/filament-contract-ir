@@ -1255,10 +1255,8 @@ mod tests {
     #[test]
     fn a_position_past_the_remembered_steps_still_pushes_and_pops() {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut cx = ReadContext::bounded(&bounds, &storage);
         let mut path = super::Path {
             base: BasePath::root(),
@@ -1284,10 +1282,8 @@ mod tests {
         let document =
             filament_canonical::read(br#"{"b":2,"a":9}"#, u64::MAX).expect("source document");
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut cx = ReadContext::bounded(&bounds, &storage);
         let failure = compare(
             TermNode::from_ref(document.root()),
@@ -1309,10 +1305,8 @@ mod tests {
         let document =
             filament_canonical::read(br#"{"a":1,"b":2,"c":3}"#, u64::MAX).expect("source document");
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut cx = ReadContext::bounded(&bounds, &storage);
         let failure = compare(
             TermNode::from_ref(document.root()),
@@ -1341,10 +1335,8 @@ mod tests {
             disposition: CheckedCapabilityDisposition::Available,
         }];
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut cx = ReadContext::bounded(&bounds, &storage);
         compare(
             TermNode::from_ref(document.root()),
@@ -1368,10 +1360,8 @@ mod tests {
         let typed = BTreeMap::from([("é/~", 7_u64), ("12", 9)]);
         let run = |source: &filament_canonical::Document, limit| {
             let bounds = crate::checked_package::v2::test_unbounded_bounds();
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
                 result = Some(compare(
@@ -1430,10 +1420,8 @@ mod tests {
         )
         .unwrap();
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let failure = compare(
             TermNode::from_ref(document.root()),
             &Reversed {

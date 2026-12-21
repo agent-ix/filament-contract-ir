@@ -984,19 +984,11 @@ mod tests {
     impl Charge for BoundedComparison<'_> {
         type Error = filament_exact::Stop;
 
-        fn visit(
-            &mut self,
-            _: CheckedUseLocationLocus,
-            _: u64,
-        ) -> Result<(), Self::Error> {
+        fn visit(&mut self, _: CheckedUseLocationLocus, _: u64) -> Result<(), Self::Error> {
             self.bounds.poll()
         }
 
-        fn storage(
-            &mut self,
-            _: CheckedUseLocationLocus,
-            bytes: usize,
-        ) -> Result<(), Self::Error> {
+        fn storage(&mut self, _: CheckedUseLocationLocus, bytes: usize) -> Result<(), Self::Error> {
             self.bounds.poll()?;
             self.lease
                 .resize(self.lease.bytes().saturating_add(bytes as u64))
@@ -1139,10 +1131,10 @@ mod tests {
             measured.reserved() > 0,
             "a nested comparison reserves its stack"
         );
-        assert!(measured.events.iter().all(|(_, event)| matches!(
-            event,
-            ComparisonEvent::Reserve(_)
-        )));
+        assert!(measured
+            .events
+            .iter()
+            .all(|(_, event)| matches!(event, ComparisonEvent::Reserve(_))));
 
         // An event refused at any position returns the caller's own error
         // after exactly the events that preceded it.
@@ -1160,13 +1152,22 @@ mod tests {
         assert_eq!(cmp_ids(&left, &right, at, &mut beyond), Ok(Ordering::Equal));
         assert_eq!(beyond.events, measured.events);
 
-        use filament_exact::{Bounds, CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass, StorageLease};
+        use filament_exact::{
+            Bounds, CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass, StorageLease,
+        };
         let needed = measured.reserved() as u64;
         let bounds = crate::exact_fixture::bounds();
         let exact_storage = StorageBudget::new(StorageClass::Workspace, needed);
         let mut exact_charge = BoundedComparison::new(&bounds, &exact_storage);
-        assert_eq!(cmp_ids(&left, &right, at, &mut exact_charge), Ok(Ordering::Equal));
-        assert_eq!(exact_storage.live(), needed, "comparison scratch stays leased");
+        assert_eq!(
+            cmp_ids(&left, &right, at, &mut exact_charge),
+            Ok(Ordering::Equal)
+        );
+        assert_eq!(
+            exact_storage.live(),
+            needed,
+            "comparison scratch stays leased"
+        );
         drop(exact_charge);
         assert_eq!(exact_storage.live(), 0);
 
@@ -1307,16 +1308,11 @@ mod tests {
             target: ids[0].clone(),
         };
         let bounds = crate::exact_fixture::bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            1 << 30,
-        );
-        let index = super::super::graph_storage::GraphIndex::build_bounded(
-            ids.iter(),
-            &bounds,
-            &storage,
-        )
-        .unwrap();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30);
+        let index =
+            super::super::graph_storage::GraphIndex::build_bounded(ids.iter(), &bounds, &storage)
+                .unwrap();
         let mut cost = BoundedComparison::new(&bounds, &storage);
         let graph = Graph::new(
             "local",
@@ -1391,16 +1387,11 @@ mod tests {
             TemporalForm::Formula,
         ];
         let bounds = crate::exact_fixture::bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            1 << 30,
-        );
-        let index = super::super::graph_storage::GraphIndex::build_bounded(
-            ids.iter(),
-            &bounds,
-            &storage,
-        )
-        .unwrap();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30);
+        let index =
+            super::super::graph_storage::GraphIndex::build_bounded(ids.iter(), &bounds, &storage)
+                .unwrap();
         let mut cost = BoundedComparison::new(&bounds, &storage);
         let graph = Graph::new(
             "local",
@@ -1433,10 +1424,8 @@ mod tests {
     fn tc495_a_hundred_thousand_deltas_retain_one_current_path() {
         use super::super::{CheckedKeyOrdinal, CheckedUseLocation};
         let bounds = crate::exact_fixture::bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            1 << 30,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30);
         let mut cost = BoundedComparison::new(&bounds, &storage);
         let empty = CheckedUseLocation {
             up: 0,

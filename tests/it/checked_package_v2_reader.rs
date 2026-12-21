@@ -5,21 +5,22 @@
 //! refusals, resource limits, structural package values, and nominal bodies.
 
 use crate::support::checked_package::{
-    self, COMPLETE_VALUE_FEATURE, ExpectedRefusal, all_families_read_work, canonical,
-    domain_package_document, evidence_for, evidence_with_document, family_key, incomplete, node_id,
-    pointer as support_pointer, positive_operation_identities, refresh_identity, refusal,
-    refusal_bytes, refusal_cause, select_model, unknown_version, v2_all_families, v2_nominal,
+    self, all_families_read_work, canonical, domain_package_document, evidence_for,
+    evidence_with_document, family_key, incomplete, node_id, pointer as support_pointer,
+    positive_operation_identities, refresh_identity, refusal, refusal_bytes, refusal_cause,
+    select_model, unknown_version, v2_all_families, v2_nominal, ExpectedRefusal,
+    COMPLETE_VALUE_FEATURE,
 };
 use filament_contract_model::{
-    CheckedNodeKind, CheckedNodeTag, CheckedOccurrenceRole, CheckedPackageDispatchResult,
-    CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
-    CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
-    CheckedPackageV2ReadResult, CheckedSelectionRole, ExpressionForm, SelectedExactIdentities,
-    read_checked_package,
+    read_checked_package, CheckedNodeKind, CheckedNodeTag, CheckedOccurrenceRole,
+    CheckedPackageDispatchResult, CheckedPackageEvidence, CheckedPackageLimit,
+    CheckedPackageReadLimits, CheckedPackageRefusal, CheckedPackageRefusalCause,
+    CheckedPackageRefusalCode, CheckedPackageV2, CheckedPackageV2ReadResult, CheckedSelectionRole,
+    ExpressionForm, SelectedExactIdentities,
 };
 use filament_exact::ValueType;
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 type Mutation = Box<dyn Fn(&mut Value)>;
 
@@ -1735,13 +1736,11 @@ fn tc_048_model_export_is_not_a_v2_model_form() {
         // Both forms already have valid witnesses in the shared fixture;
         // changing the namespace into `process` would duplicate its key.
         if matches!(form, "object_type" | "process") {
-            assert!(
-                base["semantic_graph"]["nodes"]
-                    .as_array()
-                    .expect("nodes")
-                    .iter()
-                    .any(|node| node["node_tag"] == "model" && node["semantic_form"] == form)
-            );
+            assert!(base["semantic_graph"]["nodes"]
+                .as_array()
+                .expect("nodes")
+                .iter()
+                .any(|node| node["node_tag"] == "model" && node["semantic_form"] == form));
             admitted(&base);
             continue;
         }

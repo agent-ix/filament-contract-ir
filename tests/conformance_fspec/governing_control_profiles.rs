@@ -33,7 +33,7 @@ fn read_authored(path: &Path, document: &Path) -> CheckedPackageV2ReadResult {
 #[trace("FSpec-FR-322-AC-675", "FR-038-AC-511")]
 fn governing_control_authored_reads_obey_storage_bounds() {
     use filament_contract_model::{
-        CheckedPackageV2BudgetedReadResult as Budgeted, CheckedPackageV2,
+        CheckedPackageV2, CheckedPackageV2BudgetedReadResult as Budgeted,
     };
     use filament_exact::{PhysicalStop, Stop};
     let (root, manifest) = vectors();
@@ -53,10 +53,8 @@ fn governing_control_authored_reads_obey_storage_bounds() {
             &root.join(manifest["document"].as_str().unwrap()),
         );
         let bounds = filament_contract_model::exact_fixture::bounds();
-        let ample = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            1 << 28,
-        );
+        let ample =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28);
         let result = CheckedPackageV2::read_with_budget_bounded(
             &bytes,
             CheckedPackageReadLimits::bounded(),
@@ -70,10 +68,8 @@ fn governing_control_authored_reads_obey_storage_bounds() {
         );
         let live = ample.live();
         assert!(live > 0, "{id}: live={live}");
-        let exact_storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            live,
-        );
+        let exact_storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, live);
         let exact_result = CheckedPackageV2::read_with_budget_bounded(
             &bytes,
             CheckedPackageReadLimits::bounded(),
@@ -98,10 +94,8 @@ fn governing_control_authored_reads_obey_storage_bounds() {
             }
             _ => panic!("{id}: exact allowance changed the original outcome"),
         }
-        let short_storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            live - 1,
-        );
+        let short_storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, live - 1);
         let stopped = CheckedPackageV2::read_with_budget_bounded(
             &bytes,
             CheckedPackageReadLimits::bounded(),

@@ -188,11 +188,7 @@ pub(super) fn check(
     let cx = WalkBudget::new(budget);
     let mut kinds = {
         let mut budget = cx.budget();
-        read_charge::with_capacity_on(
-            &mut **budget,
-            flat_site(0),
-            wire.semantic_graph.nodes.len(),
-        )?
+        read_charge::with_capacity_on(&mut **budget, flat_site(0), wire.semantic_graph.nodes.len())?
     };
     for (position, node) in wire.semantic_graph.nodes.iter().enumerate() {
         let kind = super::node_kind_or_fault(node).map_err(|(code, member)| {
@@ -1168,8 +1164,12 @@ mod tests {
             .iter()
             .map(|node| node.body.clone())
             .collect::<Vec<_>>();
-        let failure = check(&wire, &bodies, &mut crate::checked_package::v2::ReadContext::new(u64::MAX))
-            .expect_err("damaged wire refuses");
+        let failure = check(
+            &wire,
+            &bodies,
+            &mut crate::checked_package::v2::ReadContext::new(u64::MAX),
+        )
+        .expect_err("damaged wire refuses");
         let crate::checked_package::common::ValidationFailure::Refused(refusal) = failure else {
             panic!("a refusal, not an incomplete result");
         };
@@ -1244,7 +1244,11 @@ mod tests {
             .iter()
             .map(|node| node.body.clone())
             .collect::<Vec<_>>();
-        let checked = check(&wire, &bodies, &mut crate::checked_package::v2::ReadContext::new(u64::MAX));
+        let checked = check(
+            &wire,
+            &bodies,
+            &mut crate::checked_package::v2::ReadContext::new(u64::MAX),
+        );
         assert!(checked.is_ok(), "{checked:?}");
     }
 

@@ -11,8 +11,8 @@ use std::{
 use crate::support::{cargo_graph::production_graph, production_scope};
 use filament_contract_model::{CheckedNodeId, CheckedNodePathSegment, DiagnosticCode, Std001Code};
 use ix_trace_rs::{implements, trace};
-use serde_json::{Value, json};
-use syn::{Token, parse::Parser, punctuated::Punctuated};
+use serde_json::{json, Value};
+use syn::{parse::Parser, punctuated::Punctuated, Token};
 
 const MODEL_ROOT: &str = include_str!("../../crates/filament-contract-model/src/lib.rs");
 const CHECKED_PACKAGE_V2: &str =
@@ -256,12 +256,11 @@ fn public_schema_names() -> Vec<Vec<String>> {
     paths
         .into_iter()
         .map(|path| {
-            let mut names = vec![
-                path.file_name()
-                    .expect("schema path has a filename")
-                    .to_string_lossy()
-                    .into_owned(),
-            ];
+            let mut names = vec![path
+                .file_name()
+                .expect("schema path has a filename")
+                .to_string_lossy()
+                .into_owned()];
             let schema: Value =
                 serde_json::from_slice(&fs::read(path).expect("schema must be readable"))
                     .expect("public schema must be JSON");
@@ -1078,16 +1077,12 @@ fn tc_058_model_root_exports_exactly_the_documented_public_items() {
             )),
         "model root must expose items only through named exports"
     );
-    assert!(
-        MODEL_ROOT
-            .lines()
-            .any(|line| line == "pub mod source_obligation;")
-    );
-    assert!(
-        MODEL_ROOT
-            .lines()
-            .any(|line| line == "pub mod selected_population;")
-    );
+    assert!(MODEL_ROOT
+        .lines()
+        .any(|line| line == "pub mod source_obligation;"));
+    assert!(MODEL_ROOT
+        .lines()
+        .any(|line| line == "pub mod selected_population;"));
     for predicate in ["not(test)", "unix"] {
         let redirected = parse_model_source(
             &format!("#[cfg_attr({predicate}, path = \"hidden.rs\")] pub mod source_obligation;"),
@@ -1402,15 +1397,13 @@ fn tc_456_public_schema_and_model_names_are_portable() {
 
     let mut benign = Vec::new();
     collect_schema_names(&json!({"properties": {"jsonpointer": {}}}), &mut benign);
-    assert!(
-        inventory_violations(
-            &benign
-                .into_iter()
-                .map(|name| PublicName::item("schema", name))
-                .collect::<Vec<_>>(),
-        )
-        .is_empty()
-    );
+    assert!(inventory_violations(
+        &benign
+            .into_iter()
+            .map(|name| PublicName::item("schema", name))
+            .collect::<Vec<_>>(),
+    )
+    .is_empty());
 
     for schema in [
         json!({"title": "RuntimeHandle"}),
@@ -1480,18 +1473,16 @@ fn tc_456_name_matcher_covers_case_boundaries_and_near_misses() {
             "missed {name}"
         );
     }
-    assert!(
-        portable_name_violations([
-            "profile_path",
-            "profilePath",
-            "repos_path",
-            "reposPath",
-            "profile_system",
-            "profileSystem",
-            "jsonpointer"
-        ])
-        .is_empty()
-    );
+    assert!(portable_name_violations([
+        "profile_path",
+        "profilePath",
+        "repos_path",
+        "reposPath",
+        "profile_system",
+        "profileSystem",
+        "jsonpointer"
+    ])
+    .is_empty());
     assert_eq!(name_words("filePath"), ["file", "path"]);
 }
 
@@ -1504,11 +1495,9 @@ fn tc_456_gated_reexport_checks_inline_enum_variants() {
         "gated re-export control",
     );
     let names = source_items(&source);
-    assert!(
-        names
-            .iter()
-            .any(|name| name.owner == "Point" && name.name == "SolverRuntimeBuffer")
-    );
+    assert!(names
+        .iter()
+        .any(|name| name.owner == "Point" && name.name == "SolverRuntimeBuffer"));
     assert!(!inventory_violations(&names).is_empty());
 }
 
@@ -1520,11 +1509,9 @@ fn tc_456_reexported_private_type_impl_is_inventoried() {
         "re-exported impl control",
     );
     let names = source_items(&source);
-    assert!(
-        names
-            .iter()
-            .any(|name| name.owner == "Point" && name.name == "solver_probe")
-    );
+    assert!(names
+        .iter()
+        .any(|name| name.owner == "Point" && name.name == "solver_probe"));
     assert!(!inventory_violations(&names).is_empty());
 }
 
@@ -1618,11 +1605,9 @@ fn tc_456_constant_values_and_trait_functions_reach_the_inventory() {
         ),
     ] {
         let names = source_items(&parse_model_source(source, "member control"));
-        assert!(
-            names
-                .iter()
-                .any(|item| item.owner == owner && item.name == name)
-        );
+        assert!(names
+            .iter()
+            .any(|item| item.owner == owner && item.name == name));
         assert!(
             !inventory_violations(&names).is_empty(),
             "member escaped: {source}"
@@ -1711,12 +1696,10 @@ fn tc_058_test_support_exports_are_independent_of_fault_injection() {
         && attr.parse_args::<syn::Meta>().is_ok_and(|meta| matches!(meta,
             syn::Meta::NameValue(value) if value.path.is_ident("feature")
                 && matches!(&value.value, syn::Expr::Lit(value) if matches!(&value.lit, syn::Lit::Str(name) if name.value() == "test-support"))))));
-    assert!(
-        production_scope::project(&parsed)
-            .items
-            .iter()
-            .all(|item| !matches!(item, syn::Item::Mod(module) if module.ident == "test_support"))
-    );
+    assert!(production_scope::project(&parsed)
+        .items
+        .iter()
+        .all(|item| !matches!(item, syn::Item::Mod(module) if module.ident == "test_support")));
     let implementation = root
         .join("crates/filament-contract-model/tests/support/use_locations.rs")
         .canonicalize()
@@ -1747,11 +1730,9 @@ fn tc_058_test_support_exports_are_independent_of_fault_injection() {
             .expect("declared fixture source"),
         implementation
     );
-    assert!(
-        production_scope::source_roots(&root)
-            .iter()
-            .all(|source| !implementation.starts_with(source))
-    );
+    assert!(production_scope::source_roots(&root)
+        .iter()
+        .all(|source| !implementation.starts_with(source)));
     let authored = parse_model_source(
         &fs::read_to_string(&implementation).expect("fixture source"),
         "feature-only API",

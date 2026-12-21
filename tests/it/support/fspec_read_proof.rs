@@ -16,7 +16,7 @@
 #[path = "read_equivalence.rs"]
 pub(crate) mod equivalence;
 pub(crate) use equivalence::{
-    ReadViewScope, assert_admitted_views_equal, assert_budgeted_results_equal,
+    assert_admitted_views_equal, assert_budgeted_results_equal, ReadViewScope,
 };
 use filament_contract_model::{
     CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
@@ -237,7 +237,7 @@ pub(crate) fn read_and_account(
 #[cfg(test)]
 mod tests {
     use super::{
-        Budgeted, Execution, Plain, ReadViewScope, assert_lease_properties, read_and_account,
+        assert_lease_properties, read_and_account, Budgeted, Execution, Plain, ReadViewScope,
     };
     use filament_contract_model::{
         CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageRefusalCode,

@@ -13,8 +13,8 @@ use filament_contract_model::{
     encode_checked_package_v2_with_path_condition_frames, CheckedPackageReadLimits,
     CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageSidecarsRef,
     CheckedPackageSourceCorrespondenceRef, CheckedPackageV2, CheckedPackageV2BudgetedReadResult,
-    CheckedPackageV2ReadResult, JsonPointer, RequirementItemRow,
-    RequirementRecord, ValueValidityRecord,
+    CheckedPackageV2ReadResult, JsonPointer, RequirementItemRow, RequirementRecord,
+    ValueValidityRecord,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -29,11 +29,9 @@ fn read(value: &Value) -> CheckedPackageV2ReadResult {
     )
 }
 
-fn read_large_with_storage_bound(mut package: Value) -> (
-    CheckedPackageV2BudgetedReadResult,
-    u64,
-    std::time::Duration,
-) {
+fn read_large_with_storage_bound(
+    mut package: Value,
+) -> (CheckedPackageV2BudgetedReadResult, u64, std::time::Duration) {
     index_fixture_node_ids(&mut package);
     let evidence = evidence_for(&package);
     let nodes = u64::try_from(
@@ -53,18 +51,11 @@ fn read_large_with_storage_bound(mut package: Value) -> (
         work: u64::MAX,
     };
     let bounds = filament_contract_model::exact_fixture::bounds();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let started = std::time::Instant::now();
-    let result = CheckedPackageV2::read_with_budget_bounded(
-        &bytes,
-        limits,
-        &evidence,
-        &bounds,
-        &storage,
-    );
+    let result =
+        CheckedPackageV2::read_with_budget_bounded(&bytes, limits, &evidence, &bounds, &storage);
     (result, storage.live(), started.elapsed())
 }
 

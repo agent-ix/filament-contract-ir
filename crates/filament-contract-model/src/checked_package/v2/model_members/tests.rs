@@ -788,10 +788,8 @@ fn inherited_operation_binders_use_named_receiver_and_retained_result() {
     assert_eq!(recommend, signature[..2].to_vec());
     let run = |limit| {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            limit,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
         let mut result = None;
         let mut charged = 0;
         let measured = allocation_counter::measure(|| {
@@ -1990,19 +1988,21 @@ fn runtime_member_helpers_precharge_each_owned_layer_and_unit_handle() {
         mut read: impl FnMut(
             &filament_exact::Bounds,
             &filament_exact::StorageBudget,
-        ) -> Result<Option<super::super::native_join_storage::Leased<MemberType>>, filament_exact::Stop>,
+        ) -> Result<
+            Option<super::super::native_join_storage::Leased<MemberType>>,
+            filament_exact::Stop,
+        >,
     ) {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let ample = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let ample =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let result = read(&bounds, &ample).unwrap();
         assert_eq!(result.as_deref(), Some(&expected));
         let live = ample.live();
         drop(result);
         assert_eq!(ample.live(), 0);
-        let exact = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, live);
+        let exact =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, live);
         assert_eq!(read(&bounds, &exact).unwrap().as_deref(), Some(&expected));
         for storage in 0..live {
             let short = filament_exact::StorageBudget::new(
@@ -2045,7 +2045,8 @@ fn runtime_member_helpers_precharge_each_owned_layer_and_unit_handle() {
         json!({"identity":"ix://acme/orders/MaybeClockRef", "kind":"option", "inner":"ix://acme/orders/ClockRef"}),
     ]), &unit_refs).unwrap();
     let bounds = crate::checked_package::v2::test_unbounded_bounds();
-    let no_key_storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
+    let no_key_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
     let mut no_key_cost = BoundedMemberTypeCost::new(&bounds, &no_key_storage).unwrap();
     model
         .duration_unit_node(&mut no_key_cost)
@@ -2167,10 +2168,8 @@ fn runtime_and_ordinary_slots_share_all_multiplicity_decisions() {
         let slot = &model.object_types[WIDGET].fields[0].slot;
         assert_eq!(model.slot_type(slot), expected);
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         assert_eq!(
             model
                 .slot_type_runtime_bounded(slot, &bounds, &storage)
@@ -2232,10 +2231,8 @@ fn runtime_duration_lookup_preserves_exact_owner_and_global_selection() {
         let model = read_with_unit_refs(&source, &unit_refs_of(refs)).unwrap();
         assert_eq!(model.own_seconds_declared, owns_seconds);
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         assert_eq!(
             model
                 .element_type_runtime_bounded(&duration, &bounds, &storage)
@@ -2274,10 +2271,8 @@ fn selected_member_type_parsers_reserve_every_owned_byte() {
         };
         let run = |limit| {
             let bounds = crate::checked_package::v2::test_unbounded_bounds();
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let mut result = None;
             let mut charged = 0;
             let measured = allocation_counter::measure(|| {
@@ -2344,10 +2339,8 @@ fn selected_type_bounds_allocate_only_reserved_storage() {
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     let run = |limit| {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            limit,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
         let mut result = None;
         let measured = allocation_counter::measure(|| {
             let mut cx = ReadContext::bounded(&bounds, &storage);
@@ -2409,10 +2402,8 @@ fn selected_clock_rendering_and_duration_lookup_reserve_owned_storage() {
     for (case, expected) in expected.into_iter().enumerate() {
         let run = |limit| {
             let bounds = crate::checked_package::v2::test_unbounded_bounds();
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let mut outcome = None;
             let mut charged = 0;
             let measured = allocation_counter::measure(|| {
@@ -2956,10 +2947,8 @@ fn a_decimal_policy_on_a_field_parameter_or_result_derives_its_member_type() {
     let act = operation("/act");
     let runtime = |slot: &TypedSlot| {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let element = model
             .slot_type_runtime_bounded(slot, &bounds, &storage)
             .expect("no limit");

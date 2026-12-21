@@ -35,10 +35,8 @@ use std::sync::Arc;
 #[cfg(test)]
 fn test_context(storage_bound: u64) -> super::ReadContext<'static> {
     let bounds = crate::checked_package::v2::test_unbounded_bounds();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        storage_bound,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, storage_bound);
     super::ReadContext::bounded(&bounds, &storage)
 }
 
@@ -1169,12 +1167,7 @@ mod schema_policy_tests {
     ) {
         let run = |limit| {
             let mut budget = test_context(limit);
-            let failure = classify_wire_fault(
-                document,
-                code,
-                steps,
-                &mut budget,
-            );
+            let failure = classify_wire_fault(document, code, steps, &mut budget);
             (failure, budget)
         };
         let (failure, budget) = run(u64::MAX);
@@ -1328,12 +1321,7 @@ mod schema_policy_tests {
             let expected = format!("/semantic_graph/nodes/0/{member}");
             verify(&document, UnknownMember, &steps, MalformedWire, &expected);
             let mut budget = test_context(0);
-            let stopped = classify_wire_fault(
-                &document,
-                UnknownMember,
-                &steps,
-                &mut budget,
-            );
+            let stopped = classify_wire_fault(&document, UnknownMember, &steps, &mut budget);
             assert!(workspace_limited(&stopped), "{stopped:?}");
         }
         for member in ["digest_domain", "revision"] {

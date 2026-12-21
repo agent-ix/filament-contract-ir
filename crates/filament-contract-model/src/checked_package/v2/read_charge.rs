@@ -210,7 +210,8 @@ pub(super) fn with_capacity_on<T, S: ReadStorage + ?Sized>(
     count: usize,
 ) -> Result<ScratchVec<T>, ValidationFailure> {
     let bytes = allocation_size::<T>(count)?;
-    sink.reserve(bytes as u128, site).map_err(|_| sink.denial())?;
+    sink.reserve(bytes as u128, site)
+        .map_err(|_| sink.denial())?;
     let lease = sink.take(bytes as u64).ok_or_else(|| sink.denial())?;
     let mut items = Vec::new();
     if items.try_reserve_exact(count).is_err() {
@@ -267,7 +268,8 @@ pub(super) fn reserve_on<T, S: ReadStorage + ?Sized>(
     }
     let target = needed.max(capacity.saturating_mul(2)).max(MINIMUM_CAPACITY);
     let bytes = allocation_size::<T>(target)?;
-    sink.reserve(bytes as u128, site).map_err(|_| sink.denial())?;
+    sink.reserve(bytes as u128, site)
+        .map_err(|_| sink.denial())?;
     let grown = sink.take(bytes as u64).ok_or_else(|| sink.denial())?;
     if items.try_reserve_exact(target - items.len()).is_err() {
         return Err(allocation_failed(bytes));
@@ -394,7 +396,6 @@ pub(super) fn arc_block_bytes<T>() -> usize {
     let align = std::mem::align_of::<T>().max(std::mem::align_of::<usize>());
     (2 * std::mem::size_of::<usize>() + std::mem::size_of::<T>()).next_multiple_of(align)
 }
-
 
 /// The caller's budget, shared by the parts of one bounded walk: the walker's
 /// own stacks and the code that walks (a cursor's steps), each charged before
@@ -579,10 +580,8 @@ pub(super) fn walk<W: filament_walk::Walk + ?Sized>(
 #[cfg(test)]
 pub(super) fn with_unmetered_walk<R>(walk: impl FnOnce(&mut WalkReservation<'_>) -> R) -> R {
     let bounds = crate::checked_package::v2::test_unbounded_bounds();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut budget = super::ReadContext::bounded(&bounds, &storage);
     let cx = WalkBudget::new(&mut budget);
     let site = Site::new(PackageReadStage::Graph, 0, "walk");
@@ -694,12 +693,13 @@ mod scratch_lease_tests {
     fn least_bound(nodes: usize) -> u64 {
         let passes = |bound: u64| {
             let bounds = crate::checked_package::v2::test_unbounded_bounds();
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                bound,
-            );
-            per_node_temporaries(&mut super::super::ReadContext::bounded(&bounds, &storage), nodes)
-                .is_ok()
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, bound);
+            per_node_temporaries(
+                &mut super::super::ReadContext::bounded(&bounds, &storage),
+                nodes,
+            )
+            .is_ok()
         };
         let (mut low, mut high) = (0_u64, 1 << 24);
         assert!(passes(high));
@@ -724,10 +724,8 @@ mod scratch_lease_tests {
         assert_eq!(least_bound(64), one);
 
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            one,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, one);
         per_node_temporaries(
             &mut super::super::ReadContext::bounded(&bounds, &storage),
             64,
@@ -735,10 +733,8 @@ mod scratch_lease_tests {
         .expect("the peak bound admits every node");
         assert_eq!(storage.live(), 0, "every temporary released its lease");
 
-        let short_storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            one - 1,
-        );
+        let short_storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, one - 1);
         let failure = per_node_temporaries(
             &mut super::super::ReadContext::bounded(&bounds, &short_storage),
             64,
@@ -757,10 +753,8 @@ mod scratch_lease_tests {
     #[test]
     fn a_grown_list_holds_only_its_current_block() {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut cx = super::super::ReadContext::bounded(&bounds, &storage);
         let mut list = with_capacity_on::<u64, _>(&mut cx, site(), 0).unwrap();
         for item in 0..1000 {
@@ -779,10 +773,8 @@ mod scratch_lease_tests {
     #[test]
     fn a_kept_list_stays_live_with_the_read_retained_storage() {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut cx = super::super::ReadContext::bounded(&bounds, &storage);
         let mut retained = Vec::new();
         for node in 0..64 {
@@ -821,10 +813,8 @@ mod scratch_lease_tests {
         };
         let check = |bound: u64, nodes: usize| {
             let bounds = crate::checked_package::v2::test_unbounded_bounds();
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                bound,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, bound);
             let mut cx = super::super::ReadContext::bounded(&bounds, &storage);
             let passed = (0..nodes).all(|_| {
                 super::super::node_id_is_valid(&id, &mut cx, site()).is_ok_and(|valid| valid)

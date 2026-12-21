@@ -5,8 +5,7 @@
 use super::*;
 use filament_contract_model::{
     CheckedMemberTypeView, CheckedModelFieldReadError, CheckedNativeTraversalBudget,
-    CheckedNodeComparisonError, CheckedTraversalBudget, NativeJoinLocus,
-    NativeJoinLocusSource,
+    CheckedNodeComparisonError, CheckedTraversalBudget, NativeJoinLocus, NativeJoinLocusSource,
 };
 use filament_exact::{
     Bounds, Cancel, CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass,

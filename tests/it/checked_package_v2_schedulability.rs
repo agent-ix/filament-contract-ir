@@ -5,13 +5,13 @@
 
 use crate::support::checked_package as fixtures;
 use filament_contract_model::{
-    CheckedLiteralRead, CheckedLiteralValue, CheckedNodeId, CheckedPackageReadLimits,
-    CheckedPackageSidecarsRef, CheckedPackageSourceCorrespondenceRef, CheckedPackageV2,
-    CheckedPackageV2ReadResult, CheckedSchedulabilityClaimRow, CheckedSchedulabilityKind,
-    CheckedSchedulingPolicy, CheckedTaskArrival, CheckedTaskCriticality, encode_checked_package_v2,
+    encode_checked_package_v2, CheckedLiteralRead, CheckedLiteralValue, CheckedNodeId,
+    CheckedPackageReadLimits, CheckedPackageSidecarsRef, CheckedPackageSourceCorrespondenceRef,
+    CheckedPackageV2, CheckedPackageV2ReadResult, CheckedSchedulabilityClaimRow,
+    CheckedSchedulabilityKind, CheckedSchedulingPolicy, CheckedTaskArrival, CheckedTaskCriticality,
 };
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 fn aggregate(members: Vec<Value>) -> Value {
     json!({"term":"aggregate", "members":members})
@@ -815,24 +815,22 @@ fn authenticated_views_preserve_exact_premises_and_shared_occurrences() {
                 2,
             );
         } else {
-            assert!(
-                task.wcet_hi(
+            assert!(task
+                .wcet_hi(
                     &filament_contract_model::exact_fixture::bounds(),
                     &filament_contract_model::exact_fixture::storage()
                 )
                 .unwrap()
-                .is_none()
-            );
+                .is_none());
         }
         if policy == "edf" {
-            assert!(
-                task.priority(
+            assert!(task
+                .priority(
                     &filament_contract_model::exact_fixture::bounds(),
                     &filament_contract_model::exact_fixture::storage()
                 )
                 .unwrap()
-                .is_none()
-            );
+                .is_none());
         } else {
             assert_eq!(
                 task.priority(
@@ -859,15 +857,13 @@ fn authenticated_views_preserve_exact_premises_and_shared_occurrences() {
                 2,
             );
         } else {
-            assert!(
-                first
-                    .response_bound(
-                        &filament_contract_model::exact_fixture::bounds(),
-                        &filament_contract_model::exact_fixture::storage()
-                    )
-                    .unwrap()
-                    .is_none()
-            );
+            assert!(first
+                .response_bound(
+                    &filament_contract_model::exact_fixture::bounds(),
+                    &filament_contract_model::exact_fixture::storage()
+                )
+                .unwrap()
+                .is_none());
         }
         let bytes = encode(&read);
         let encoded: Value = serde_json::from_slice(&bytes).unwrap();
@@ -1335,8 +1331,8 @@ fn malformed_exact_task_literals_refuse_at_payload_before_interpretation() {
     ] {
         let mut wire = package("fixed-priority", false, false, 1);
         let n = wire["semantic_graph"]["nodes"].as_array().unwrap().len() - 1;
-        wire["semantic_graph"]["nodes"][n]["body"]["members"][4]["value"]["members"][0]["members"]
-            [member]["value"]["value"] = json!(spelling);
+        wire["semantic_graph"]["nodes"][n]["body"]["members"][4]["value"]["members"][0]
+            ["members"][member]["value"]["value"] = json!(spelling);
         fixtures::refresh_identity(&mut wire);
         refuses(
             &wire,
@@ -1353,8 +1349,8 @@ fn malformed_exact_task_literals_refuse_at_payload_before_interpretation() {
         .unwrap()
         .len()
         - 1;
-    negative["semantic_graph"]["nodes"][n]["body"]["members"][4]["value"]["members"][0]["members"]
-        [2]["value"]["value"] = json!("-1/2");
+    negative["semantic_graph"]["nodes"][n]["body"]["members"][4]["value"]["members"][0]
+        ["members"][2]["value"]["value"] = json!("-1/2");
     fixtures::refresh_identity(&mut negative);
     refuses(
         &negative,

@@ -4,9 +4,8 @@
 use filament_contract_model::{
     compare_checked_node_ids, read_checked_node_id_with_budget, CheckedNodeComparisonError,
     CheckedNodeId, CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2,
-    CheckedPackageV2ReadResult, CheckedTraversalBudget, ExactTypeProjectionErrorCode,
-    ExactTypeProjectionBoundedError, NativeJoinLocus, NativeJoinLocusSource,
-    SelectedExactIdentities,
+    CheckedPackageV2ReadResult, CheckedTraversalBudget, ExactTypeProjectionBoundedError,
+    ExactTypeProjectionErrorCode, NativeJoinLocus, NativeJoinLocusSource, SelectedExactIdentities,
 };
 use filament_exact::{Bounds, CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass};
 use ix_trace_rs::trace;
@@ -42,14 +41,9 @@ fn complete_witness_public_bounded_consumer_preserves_stops_and_storage() {
     let package = admitted();
     let bounds = filament_contract_model::exact_fixture::bounds();
     let storage = StorageBudget::new(StorageClass::Workspace, 1 << 20);
-    let stage = SelectedExactIdentities::from_stage_rows_bounded(
-        &package,
-        [],
-        [],
-        &bounds,
-        &storage,
-    )
-    .unwrap();
+    let stage =
+        SelectedExactIdentities::from_stage_rows_bounded(&package, [], [], &bounds, &storage)
+            .unwrap();
     let selected = stage
         .with_admitted_type_rows_bounded(&package, &[], &[], &bounds, &storage)
         .unwrap()
@@ -87,14 +81,9 @@ fn complete_witness_public_bounded_consumer_preserves_stops_and_storage() {
     );
 
     bounds.cancel().cancel(CancelCause::Deadline);
-    let cancelled = SelectedExactIdentities::from_stage_rows_bounded(
-        &package,
-        [],
-        [],
-        &bounds,
-        &storage,
-    )
-        .expect_err("a cancelled caller stops the join");
+    let cancelled =
+        SelectedExactIdentities::from_stage_rows_bounded(&package, [], [], &bounds, &storage)
+            .expect_err("a cancelled caller stops the join");
     assert!(matches!(
         &cancelled,
         ExactTypeProjectionBoundedError::Stopped(Stop::Cancelled {

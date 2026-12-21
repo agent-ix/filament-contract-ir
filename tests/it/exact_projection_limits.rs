@@ -15,7 +15,7 @@ use filament_contract_model::{
 };
 use filament_exact::{Integer, MemberOwner, PathSegment, Presence, ValueType};
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use crate::support::fspec_text_inputs;
 

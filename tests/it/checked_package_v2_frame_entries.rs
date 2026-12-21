@@ -10,29 +10,29 @@
 //! vocabulary.
 
 use crate::support::checked_package::{
-    BOOLEAN_KEY, INTEGER_KEY, canonical, evidence_for, evidence_with_document, family_key,
-    family_model_document, fixture_source, index_fixture_node_ids, node_id as fixture_node_id,
-    reassign_node_id, rebuild_complete_source_map, rebuild_source_map,
-    recompute_declaration_regions, refresh_claim_names, refresh_identity, resolve_operands,
-    select_model, settle, sha256_hex, source_owner, structural_id, structural_key, typed_node_id,
-    v2_all_families,
+    canonical, evidence_for, evidence_with_document, family_key, family_model_document,
+    fixture_source, index_fixture_node_ids, node_id as fixture_node_id, reassign_node_id,
+    rebuild_complete_source_map, rebuild_source_map, recompute_declaration_regions,
+    refresh_claim_names, refresh_identity, resolve_operands, select_model, settle, sha256_hex,
+    source_owner, structural_id, structural_key, typed_node_id, v2_all_families, BOOLEAN_KEY,
+    INTEGER_KEY,
 };
 use filament_canonical::Limits;
 use filament_contract_model::{
-    CheckedApplicationOperation, CheckedCallableIdentity, CheckedCallableReadErrorCode,
-    CheckedComparisonPath, CheckedComparisonRefusal, CheckedExecutionPointRefusal,
-    CheckedFieldReadForm, CheckedMemberType, CheckedNodeId, CheckedNodeTag, CheckedOccurrence,
-    CheckedOccurrenceRole, CheckedOperationAnchorBody, CheckedOperationMember,
-    CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
+    encode_checked_package_v2_with_requirement_items, CheckedApplicationOperation,
+    CheckedCallableIdentity, CheckedCallableReadErrorCode, CheckedComparisonPath,
+    CheckedComparisonRefusal, CheckedExecutionPointRefusal, CheckedFieldReadForm,
+    CheckedMemberType, CheckedNodeId, CheckedNodeTag, CheckedOccurrence, CheckedOccurrenceRole,
+    CheckedOperationAnchorBody, CheckedOperationMember, CheckedPackageEvidence,
+    CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
     CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageSourceCorrespondenceRef,
     CheckedPackageV2, CheckedPackageV2ReadResult, CheckedStepRelationCapability, CheckedTerm,
     CompleteLoweringProfileV2, CompleteLoweringRecordV2, ExecutionPoint, ExecutionPointName,
     ModelForm, SelectedOperationIdentity, SelectedOperationMemberErrorCode,
     SelectedOperationMemberRow, SelectedOperationMembers, StateClauseKind,
-    encode_checked_package_v2_with_requirement_items,
 };
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::sync::LazyLock;
 
 use CheckedPackageRefusalCause as Cause;
@@ -1464,8 +1464,8 @@ fn pointed_state_package(anchor_point: Option<Value>, clause_point: Option<Value
             .push(binding("execution_point", point));
     }
     if let Some(point) = clause_point {
-        package.value["semantic_graph"]["nodes"][clause]["body"]["operation"]["member"]["execution_point"] =
-            point;
+        package.value["semantic_graph"]["nodes"][clause]["body"]["operation"]["member"]
+            ["execution_point"] = point;
     }
     settle_state_clause_fixture(&mut package.value);
     add_local_state_operation_contract_records(&mut package.value);
@@ -1493,8 +1493,8 @@ fn with_postcondition(mut package: StatePackage, point: Option<Value>) -> StateP
 fn pointed_invariant(point: Value) -> StatePackage {
     let mut package = StatePackage::new();
     let clause = package.clause("invariant");
-    package.value["semantic_graph"]["nodes"][clause]["body"]["operation"]["member"]["execution_point"] =
-        point;
+    package.value["semantic_graph"]["nodes"][clause]["body"]["operation"]["member"]
+        ["execution_point"] = point;
     settle_state_clause_fixture(&mut package.value);
     add_local_state_operation_contract_records(&mut package.value);
     package
@@ -1899,8 +1899,8 @@ fn tc_056_model_clause_points_retain_name_and_structural_identity() {
     ] {
         let mut package = StatePackage::new();
         let clause = package.clause("invariant");
-        package.value["semantic_graph"]["nodes"][clause]["body"]["operation"]["member"]["execution_point"] =
-            malformed;
+        package.value["semantic_graph"]["nodes"][clause]["body"]["operation"]["member"]
+            ["execution_point"] = malformed;
         settle_state_clause_fixture(&mut package.value);
         expect(
             "malformed clause point",
@@ -2385,8 +2385,8 @@ fn tc_056_execution_point_shape_and_agreement_refuse_at_their_stage() {
         Some(json!({"kind": "pre", "operation": "deposit"})),
     );
     let clause = stale_clause.clause("precondition");
-    stale_clause.value["semantic_graph"]["nodes"][clause]["body"]["operation"]["member"]["execution_point"]
-        ["kind"] = json!("post");
+    stale_clause.value["semantic_graph"]["nodes"][clause]["body"]["operation"]["member"]
+        ["execution_point"]["kind"] = json!("post");
     settle_state_clause_fixture(&mut stale_clause.value);
     expect(
         "changed clause point is judged by anchor agreement",
@@ -2963,8 +2963,8 @@ fn imported_clause_package(positions: &[u64]) -> StatePackage {
     }
     let post = package.clause("postcondition");
     let post_id = nodes(&package.value)[post]["node_id"].clone();
-    package.value["semantic_graph"]["nodes"][post]["body"]["operation"]["member"]["imported_operation"] =
-        json!({"position": 0});
+    package.value["semantic_graph"]["nodes"][post]["body"]["operation"]["member"]
+        ["imported_operation"] = json!({"position": 0});
     for field in ["clause_population_bounds", "clause_population_domains"] {
         package.value["checked_term_data"][field]
             .as_array_mut()
@@ -3346,13 +3346,11 @@ fn imported_operation_clauses_have_direct_roots_without_requestable_claim_names(
     let pre_id =
         serde_json::from_value::<CheckedNodeId>(nodes(&fixture.value)[pre]["node_id"].clone())
             .expect("pre id");
-    assert!(
-        admitted
-            .claim_names()
-            .expect("ordinary names remain")
-            .iter()
-            .all(|row| row.declaration != pre_id)
-    );
+    assert!(admitted
+        .claim_names()
+        .expect("ordinary names remain")
+        .iter()
+        .all(|row| row.declaration != pre_id));
     let bounds = filament_exact::Bounds::unbounded();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
@@ -3367,12 +3365,10 @@ fn imported_operation_clauses_have_direct_roots_without_requestable_claim_names(
             &storage,
         )
         .expect("direct imported root is eligible without a name row");
-    assert!(
-        cursor
-            .next_location()
-            .expect("empty literal body walk")
-            .is_none()
-    );
+    assert!(cursor
+        .next_location()
+        .expect("empty literal body walk")
+        .is_none());
     let mut only = fixture.value.clone();
     let invariant = nodes(&only)
         .iter()
@@ -3414,13 +3410,11 @@ fn imported_operation_clauses_have_direct_roots_without_requestable_claim_names(
         CheckedPackageV2ReadResult::Refused(refusal) => {
             assert_eq!(refusal.code, Code::InvalidPackage);
             assert_eq!(refusal.cause, Some(Cause::InvalidValue));
-            assert!(
-                refusal.loci[0]
-                    .path
-                    .as_ref()
-                    .is_some_and(|path| path.as_str().starts_with("/claim_names/")
-                        && path.as_str().ends_with("/declaration"))
-            );
+            assert!(refusal.loci[0]
+                .path
+                .as_ref()
+                .is_some_and(|path| path.as_str().starts_with("/claim_names/")
+                    && path.as_str().ends_with("/declaration")));
         }
         other => panic!("an imported clause cannot become requestable via a forged row: {other:?}"),
     }
@@ -3622,14 +3616,12 @@ fn imported_operation_clauses_round_trip_real_state_condition_visits() {
                     (refusal.code, refusal.cause),
                     (Code::InvalidPackage, Some(Cause::InvalidValue))
                 );
-                assert!(
-                    refusal.loci[0]
-                        .path
-                        .as_ref()
-                        .unwrap()
-                        .as_str()
-                        .starts_with("/checked_term_data/use_locations")
-                );
+                assert!(refusal.loci[0]
+                    .path
+                    .as_ref()
+                    .unwrap()
+                    .as_str()
+                    .starts_with("/checked_term_data/use_locations"));
             }
             other => panic!("missing or misbound required imported application refuses: {other:?}"),
         }
@@ -3714,8 +3706,8 @@ fn imported_operation_clauses_refuse_missing_position_operation_and_wrong_kind()
         json!(null),
     ] {
         let mut fixture = base.value.clone();
-        fixture["semantic_graph"]["nodes"][pre]["body"]["operation"]["member"]["imported_operation"] =
-            membership.clone();
+        fixture["semantic_graph"]["nodes"][pre]["body"]["operation"]["member"]
+            ["imported_operation"] = membership.clone();
         match imported_read(&fixture) {
             CheckedPackageV2ReadResult::Refused(refusal) => {
                 assert_eq!(
@@ -3738,8 +3730,8 @@ fn imported_operation_clauses_refuse_missing_position_operation_and_wrong_kind()
         }
     }
     let mut above_bound = base.value.clone();
-    above_bound["semantic_graph"]["nodes"][pre]["body"]["operation"]["member"]["imported_operation"] =
-        json!({"position":1e30});
+    above_bound["semantic_graph"]["nodes"][pre]["body"]["operation"]["member"]
+        ["imported_operation"] = json!({"position":1e30});
     match imported_read(&above_bound) {
         CheckedPackageV2ReadResult::Refused(refusal) => {
             assert_eq!(
@@ -3845,14 +3837,12 @@ fn imported_operation_clauses_authenticate_own_clause_declarations_before_langua
                             (Code::MissingDeclaration, Some(Cause::MissingName))
                         }
                     );
-                    assert!(
-                        refusal
-                            .document_pointer
-                            .as_ref()
-                            .unwrap()
-                            .as_str()
-                            .ends_with(&format!("/{member}/0"))
-                    );
+                    assert!(refusal
+                        .document_pointer
+                        .as_ref()
+                        .unwrap()
+                        .as_str()
+                        .ends_with(&format!("/{member}/0")));
                 }
                 other => {
                     panic!("unresolved own {member} id or wrong-shaped entry refuses: {other:?}")
@@ -3881,14 +3871,12 @@ fn imported_operation_clauses_authenticate_own_clause_declarations_before_langua
                     (refusal.code, refusal.cause),
                     (Code::MissingDeclaration, Some(Cause::MissingName))
                 );
-                assert!(
-                    refusal
-                        .document_pointer
-                        .as_ref()
-                        .unwrap()
-                        .as_str()
-                        .ends_with(&format!("/{member}/0"))
-                );
+                assert!(refusal
+                    .document_pointer
+                    .as_ref()
+                    .unwrap()
+                    .as_str()
+                    .ends_with(&format!("/{member}/0")));
             }
             other => panic!("ancestor-only {member} clause is not an own declaration: {other:?}"),
         }
@@ -4102,20 +4090,18 @@ fn tc_048_collection_seq_uses_state_clause_parameter_scope() {
         .expect("invariant clause");
     let condition = invariant["body"]["arguments"][2]["target"].clone();
     assert!(dependency_reaches(&admitted, &condition, &sequence_id));
-    assert!(
-        !nodes(&admitted)
-            .iter()
-            .filter(|node| node["node_tag"] == "function")
-            .any(|function| {
-                function["dependencies"]
-                    .as_array()
-                    .is_some_and(|dependencies| {
-                        dependencies.iter().any(|dependency| {
-                            dependency_reaches(&admitted, dependency, &sequence_id)
-                        })
-                    })
-            })
-    );
+    assert!(!nodes(&admitted)
+        .iter()
+        .filter(|node| node["node_tag"] == "function")
+        .any(|function| {
+            function["dependencies"]
+                .as_array()
+                .is_some_and(|dependencies| {
+                    dependencies
+                        .iter()
+                        .any(|dependency| dependency_reaches(&admitted, dependency, &sequence_id))
+                })
+        }));
     let result = read(&admitted);
     assert!(
         matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
@@ -6037,8 +6023,8 @@ fn tc_462_public_accessor_refuses_in_closed_precedence_order() {
 fn tc_462_multiple_claims_of_one_node_share_the_admitted_point() {
     let mut source = StatePackage::new();
     let position = source.clause("invariant");
-    source.value["semantic_graph"]["nodes"][position]["body"]["operation"]["member"]["execution_point"] =
-        json!({"kind": "handler", "name": "tick"});
+    source.value["semantic_graph"]["nodes"][position]["body"]["operation"]["member"]
+        ["execution_point"] = json!({"kind": "handler", "name": "tick"});
     source.value["semantic_graph"]["nodes"][position]["occurrences"]
         .as_array_mut()
         .expect("clause occurrences")
@@ -7113,11 +7099,10 @@ fn step_relation_identity_tracks_effective_premises() {
         .collect::<Vec<_>>();
     ids.sort_by(id_order);
     let added = rekey_step_relation(added, |node| {
-        node["body"]["members"][2]["value"]["members"][0]["value"]["members"] = json!(
-            ids.into_iter()
-                .map(|id| json!({"term": "reference", "target": id}))
-                .collect::<Vec<_>>()
-        );
+        node["body"]["members"][2]["value"]["members"][0]["value"]["members"] = json!(ids
+            .into_iter()
+            .map(|id| json!({"term": "reference", "target": id}))
+            .collect::<Vec<_>>());
     });
     changed(&added);
 }
@@ -7228,8 +7213,8 @@ fn step_relation_reader_refuses_layout_alias_targets_and_premises() {
         None,
     );
     let unknown = rekey_step_relation(base.clone(), |node| {
-        node["body"]["members"][1]["value"]["members"][0]["value"]["members"][0]["value"]["value"] =
-            json!("W");
+        node["body"]["members"][1]["value"]["members"][0]["value"]["members"][0]["value"]
+            ["value"] = json!("W");
     });
     expect(
         "unknown alias",
@@ -7245,8 +7230,8 @@ fn step_relation_reader_refuses_layout_alias_targets_and_premises() {
         .expect("object")["node_id"]
         .clone();
     let wrong_operation = rekey_step_relation(base.clone(), |node| {
-        node["body"]["members"][1]["value"]["members"][0]["value"]["members"][1]["value"]["target"] =
-            object;
+        node["body"]["members"][1]["value"]["members"][0]["value"]["members"][1]["value"]
+            ["target"] = object;
     });
     expect(
         "wrong operation",
@@ -7260,8 +7245,8 @@ fn step_relation_reader_refuses_layout_alias_targets_and_premises() {
         None,
     );
     let no_precondition = rekey_step_relation(base.clone(), |node| {
-        node["body"]["members"][1]["value"]["members"][0]["value"]["members"][3]["value"]["members"] =
-            json!([]);
+        node["body"]["members"][1]["value"]["members"][0]["value"]["members"][3]["value"]
+            ["members"] = json!([]);
     });
     expect(
         "missing precondition",
@@ -7342,14 +7327,13 @@ fn step_relation_reader_refuses_layout_alias_targets_and_premises() {
         &format!("{}/3/value/target", prefix(&nonboolean)),
         None,
     );
-    let first: Vec<Value> =
-        base["semantic_graph"]["nodes"][pos]["body"]["members"][1]["value"]["members"][0]["value"]
-            ["members"][2]["value"]["members"]
-            .as_array()
-            .expect("first binders")
-            .iter()
-            .map(|binder| binder["target"].clone())
-            .collect();
+    let first: Vec<Value> = base["semantic_graph"]["nodes"][pos]["body"]["members"][1]["value"]
+        ["members"][0]["value"]["members"][2]["value"]["members"]
+        .as_array()
+        .expect("first binders")
+        .iter()
+        .map(|binder| binder["target"].clone())
+        .collect();
     let reused = rekey_step_relation(base.clone(), |node| {
         for (binder, target) in node["body"]["members"][1]["value"]["members"][1]["value"]
             ["members"][2]["value"]["members"]
@@ -7373,11 +7357,11 @@ fn step_relation_reader_refuses_layout_alias_targets_and_premises() {
         None,
     );
     let mut stale = base;
-    stale["semantic_graph"]["nodes"][pos]["body"]["members"][1]["value"]["members"][1]["value"]["members"]
-        [2]["value"]["members"][0]["target"] =
-        stale["semantic_graph"]["nodes"][pos]["body"]["members"][1]["value"]["members"][0]["value"]
-            ["members"][2]["value"]["members"][0]["target"]
-            .clone();
+    stale["semantic_graph"]["nodes"][pos]["body"]["members"][1]["value"]["members"][1]["value"]
+        ["members"][2]["value"]["members"][0]["target"] = stale["semantic_graph"]["nodes"][pos]
+        ["body"]["members"][1]["value"]["members"][0]["value"]["members"][2]["value"]["members"][0]
+        ["target"]
+        .clone();
     refresh_identity(&mut stale);
     assert_eq!(
         refused(&stale).code,
@@ -7731,8 +7715,8 @@ fn model_operation_callable_joins_selected_body_and_frame() {
         .iter()
         .position(|node| node["body"]["operation"]["member"]["clause"] == "precondition")
         .expect("precondition clause");
-    fixture.value["semantic_graph"]["nodes"][precondition]["body"]["operation"]["member"]["execution_point"] =
-        pre_point;
+    fixture.value["semantic_graph"]["nodes"][precondition]["body"]["operation"]["member"]
+        ["execution_point"] = pre_point;
     let mut second_anchor = nodes(&fixture.value)[first_anchor].clone();
     second_anchor["node_id"] = node_id(&"d9".repeat(32));
     second_anchor["body"]["members"][3]["value"]["kind"] = json!("post");
@@ -7744,8 +7728,8 @@ fn model_operation_callable_joins_selected_body_and_frame() {
         .iter()
         .position(|node| node["body"]["operation"]["member"]["clause"] == "postcondition")
         .expect("postcondition clause");
-    fixture.value["semantic_graph"]["nodes"][postcondition]["body"]["operation"]["member"]["execution_point"] =
-        json!({"kind": "post", "operation": "scaled"});
+    fixture.value["semantic_graph"]["nodes"][postcondition]["body"]["operation"]["member"]
+        ["execution_point"] = json!({"kind": "post", "operation": "scaled"});
     let second_id = node_id(&"d9".repeat(32));
     let original_id = nodes(&fixture.value)[first_anchor]["node_id"].clone();
     fixture.value["semantic_graph"]["nodes"][postcondition]["body"]["arguments"][1]["target"] =
@@ -7943,8 +7927,8 @@ fn step_relation_reads_and_refusals_hold_only_leased_storage() {
         "the relation admits"
     );
     let mut refused = package.clone();
-    let alias = &mut refused["semantic_graph"]["nodes"][relation]["body"]["members"][1]["value"]["members"]
-        [0]["value"]["members"][0]["value"];
+    let alias = &mut refused["semantic_graph"]["nodes"][relation]["body"]["members"][1]["value"]
+        ["members"][0]["value"]["members"][0]["value"];
     alias["value_kind"] = json!("boolean");
     alias["value"] = json!(true);
     settle_step_relation(&mut refused);
@@ -8368,8 +8352,8 @@ fn step_relation_declaration_order_has_one_stated_position_among_the_body_checks
         .expect("anchor")["node_id"]
         .clone();
     let wrong_operation = |node: &mut Value| {
-        node["body"]["members"][1]["value"]["members"][1]["value"]["members"][1]["value"]["target"] =
-            object.clone();
+        node["body"]["members"][1]["value"]["members"][1]["value"]["members"][1]["value"]
+            ["target"] = object.clone();
     };
     let at = |package: &Value| position(package, "claim", "step_relation");
     let prefix = |package: &Value| format!("/semantic_graph/nodes/{}/body/members", at(package));

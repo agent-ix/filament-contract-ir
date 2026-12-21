@@ -8,9 +8,9 @@ use crate::support::checked_package::{
     canonical, evidence_for, index_fixture_node_ids, v2_all_families, v2_nominal,
 };
 use filament_contract_model::{
-    CheckedPackageDispatchResult, CheckedPackageEvidence, CheckedPackageReadLimits,
-    CheckedPackageRefusalCode, CheckedPackageV2, CheckedPackageV2ReadResult,
-    initialize_operation_catalog, read_checked_package_bounded,
+    initialize_operation_catalog, read_checked_package_bounded, CheckedPackageDispatchResult,
+    CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageRefusalCode, CheckedPackageV2,
+    CheckedPackageV2ReadResult,
 };
 use ix_trace_rs::trace;
 use serde_json::Value;
@@ -79,7 +79,7 @@ fn bounded_reader_preserves_the_first_refusal_with_two_header_faults() {
 #[trace("TC-472", "FR-038-AC-512")]
 #[test]
 fn core_outcome_comparison_does_not_lower_but_explicit_view_proof_visits_every_node() {
-    use crate::fspec_read_proof::equivalence::{OracleVisits, ReadViewScope, take_oracle_visits};
+    use crate::fspec_read_proof::equivalence::{take_oracle_visits, OracleVisits, ReadViewScope};
     let input = input(&v2_nominal());
     let left = plain(&input);
     initialize_operation_catalog().expect("catalogue reads");

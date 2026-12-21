@@ -12,7 +12,7 @@ use super::{
     PackageReadStage, ValidationFailure,
 };
 use crate::checked_package::common::{
-    JSON_NESTING_LIMIT, Step, Trail, exceeds, refuse_bytes_exceeded,
+    exceeds, refuse_bytes_exceeded, Step, Trail, JSON_NESTING_LIMIT,
 };
 use crate::checked_package::shared::{
     CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
@@ -160,22 +160,22 @@ impl CheckedPackageV2 {
                 budgeted_outcome(refuse_bytes_exceeded(limits.bytes, bytes.len()), budget);
             return Self::finish_storage(outcome, budget);
         }
-        let catalog = match super::operation_catalog::read_catalog_bounded(
-            budget.bounds(),
-            budget.storage(),
-        ) {
-            Ok(catalog) => catalog,
-            Err(super::operation_catalog_index::CatalogBoundedStop::Unavailable {
-                error, ..
-            }) => {
-                budget.begin_read_storage();
-                return CheckedPackageV2BudgetedReadResult::CatalogUnavailable(error);
-            }
-            Err(super::operation_catalog_index::CatalogBoundedStop::Stopped(stop)) => {
-                let outcome = budgeted_outcome(ValidationFailure::Stopped(stop), budget);
-                return Self::finish_storage(outcome, budget);
-            }
-        };
+        let catalog =
+            match super::operation_catalog::read_catalog_bounded(budget.bounds(), budget.storage())
+            {
+                Ok(catalog) => catalog,
+                Err(super::operation_catalog_index::CatalogBoundedStop::Unavailable {
+                    error,
+                    ..
+                }) => {
+                    budget.begin_read_storage();
+                    return CheckedPackageV2BudgetedReadResult::CatalogUnavailable(error);
+                }
+                Err(super::operation_catalog_index::CatalogBoundedStop::Stopped(stop)) => {
+                    let outcome = budgeted_outcome(ValidationFailure::Stopped(stop), budget);
+                    return Self::finish_storage(outcome, budget);
+                }
+            };
         let outcome = Self::admit_with_catalog(AdmitWithCatalogArgs {
             catalog,
             bytes,
@@ -466,7 +466,11 @@ pub(in crate::checked_package) fn denial(budget: &super::ReadContext<'_>) -> Val
     )
 }
 
-pub(super) fn at_stage(budget: &mut super::ReadContext<'_>, stage: PackageReadStage, form: &'static str) {
+pub(super) fn at_stage(
+    budget: &mut super::ReadContext<'_>,
+    stage: PackageReadStage,
+    form: &'static str,
+) {
     budget.set_active_locus(Some(NativeJoinLocus {
         source: NativeJoinLocusSource::PackageRead(stage, 0),
         form,
@@ -634,19 +638,17 @@ fn envelope_failure(
 ) -> ValidationFailure {
     match error {
         ReadError::Limit(_) => refuse_bytes_exceeded(limits.bytes, length),
-        ReadError::DuplicateName { pointer, .. } => {
-            super::stage_storage::refuse_held_pointer(
-                budget,
-                &super::stage_storage::Site::new(
-                    PackageReadStage::Envelope,
-                    0,
-                    "package_bytes",
-                    super::stage_storage::Path::root(),
-                ),
-                CheckedPackageRefusalCode::DuplicateMember,
-                pointer,
-            )
-        }
+        ReadError::DuplicateName { pointer, .. } => super::stage_storage::refuse_held_pointer(
+            budget,
+            &super::stage_storage::Site::new(
+                PackageReadStage::Envelope,
+                0,
+                "package_bytes",
+                super::stage_storage::Path::root(),
+            ),
+            CheckedPackageRefusalCode::DuplicateMember,
+            pointer,
+        ),
         ReadError::ReservationDenied { .. } => denial(budget),
         // The allocator refused a block the budget had admitted: a property
         // of the host, never of the package or of the budget.

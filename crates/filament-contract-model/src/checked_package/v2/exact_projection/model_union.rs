@@ -14,8 +14,7 @@ use super::super::native_join_storage as storage;
 use super::super::{CheckedNodeId, CheckedPackageV2, NativeJoinLocusSource};
 use super::{
     ExactTypeProjectionBoundedError, ExactTypeProjectionError, ExactTypeProjectionErrorCode,
-    ProjectionBudget, SelectedExactIdentities, SelectedExactIdentity,
-    SelectedTupleDeclarationRow,
+    ProjectionBudget, SelectedExactIdentities, SelectedExactIdentity, SelectedTupleDeclarationRow,
 };
 use filament_exact::{
     Bounds, Needed, NodeKey, OriginalDeclarationKey, PhysicalStop, QuantityCarrier, Stop,
@@ -196,11 +195,7 @@ fn preflight_value_type(
     }
 }
 
-fn preflight_unit(
-    unit: &UnitId,
-    budget: &mut ProjectionBudget<'_>,
-    at: &CheckedNodeId,
-) -> Res<()> {
+fn preflight_unit(unit: &UnitId, budget: &mut ProjectionBudget<'_>, at: &CheckedNodeId) -> Res<()> {
     if let UnitId::Compound(terms) = unit {
         for _ in terms.iter() {
             budget.charge(at, at, "native_unit_footprint", 1)?;
@@ -250,11 +245,9 @@ impl NodeAlloc for PayloadNodeAlloc<'_, '_> {
         self.request(capacity.saturating_mul(std::mem::size_of::<T>()), form)?;
         let mut result = Vec::new();
         result.try_reserve_exact(capacity).map_err(|_| {
-            ProjectionBudget::stopped(
-                Stop::Physical(PhysicalStop::Allocation {
-                    requested_bytes: capacity.saturating_mul(std::mem::size_of::<T>()),
-                }),
-            )
+            ProjectionBudget::stopped(Stop::Physical(PhysicalStop::Allocation {
+                requested_bytes: capacity.saturating_mul(std::mem::size_of::<T>()),
+            }))
         })?;
         Ok(result)
     }
@@ -266,11 +259,9 @@ impl NodeAlloc for PayloadNodeAlloc<'_, '_> {
             let bytes = target
                 .checked_mul(std::mem::size_of::<T>())
                 .ok_or_else(|| {
-                    ProjectionBudget::stopped(
-                        Stop::Physical(PhysicalStop::Capacity {
-                            requested: Needed::Unrepresentable,
-                        }),
-                    )
+                    ProjectionBudget::stopped(Stop::Physical(PhysicalStop::Capacity {
+                        requested: Needed::Unrepresentable,
+                    }))
                 })?;
             let incoming = self
                 .budget
@@ -278,11 +269,9 @@ impl NodeAlloc for PayloadNodeAlloc<'_, '_> {
                 .reserve(bytes as u64)
                 .map_err(ProjectionBudget::stopped)?;
             list.try_reserve_exact(target - list.len()).map_err(|_| {
-                ProjectionBudget::stopped(
-                    Stop::Physical(PhysicalStop::Allocation {
-                        requested_bytes: bytes,
-                    }),
-                )
+                ProjectionBudget::stopped(Stop::Physical(PhysicalStop::Allocation {
+                    requested_bytes: bytes,
+                }))
             })?;
             self.scratch = incoming;
         }
@@ -292,8 +281,8 @@ impl NodeAlloc for PayloadNodeAlloc<'_, '_> {
 
     fn clone_id(&mut self, id: &CheckedNodeId, form: &'static str) -> Res<CheckedNodeId> {
         self.budget.charge(self.at, self.at, form, 1)?;
-        let (id, lease) = storage::copy_node(id, &self.budget.storage)
-            .map_err(ProjectionBudget::stopped)?;
+        let (id, lease) =
+            storage::copy_node(id, &self.budget.storage).map_err(ProjectionBudget::stopped)?;
         self.retained
             .merge(lease)
             .expect("derived node uses one owner");
@@ -316,11 +305,7 @@ impl AsRef<CheckedNodeId> for PayloadNode<'_> {
     }
 }
 
-fn at_locus(
-    budget: &mut ProjectionBudget<'_>,
-    source: NativeJoinLocusSource,
-    form: &'static str,
-) {
+fn at_locus(budget: &mut ProjectionBudget<'_>, source: NativeJoinLocusSource, form: &'static str) {
     budget.set_active_locus(Some(super::super::NativeJoinLocus { source, form }));
 }
 
@@ -440,7 +425,11 @@ impl SelectedExactIdentities {
                 "/admission_binding",
             ));
         };
-        if self.binding.as_ref().is_some_and(|claimed| claimed != binding) {
+        if self
+            .binding
+            .as_ref()
+            .is_some_and(|claimed| claimed != binding)
+        {
             return Err(fail(
                 budget,
                 ExactTypeProjectionErrorCode::ForeignNode,
@@ -513,9 +502,7 @@ impl SelectedExactIdentities {
         visited
             .insert_unique(target)
             .map_err(ProjectionBudget::stopped)?;
-        pending
-            .push(target)
-            .map_err(ProjectionBudget::stopped)?;
+        pending.push(target).map_err(ProjectionBudget::stopped)?;
         Ok(())
     }
 
@@ -892,7 +879,13 @@ impl SelectedExactIdentities {
             .first()
             .or_else(|| tuple_rows.first().map(|row| &row.structural_node))
             .or_else(|| union_rows.first().map(|row| &row.structural_node))
-            .or_else(|| package.resolved_graph().nodes.first().map(|node| &node.node_id));
+            .or_else(|| {
+                package
+                    .resolved_graph()
+                    .nodes
+                    .first()
+                    .map(|node| &node.node_id)
+            });
         let Some(first) = first else {
             return Ok(self.clone());
         };
@@ -929,7 +922,11 @@ impl SelectedExactIdentities {
         first: &CheckedNodeId,
         budget: &mut ProjectionBudget<'_>,
     ) -> Res<Self> {
-        at_locus(budget, NativeJoinLocusSource::Package, "model_union_binding");
+        at_locus(
+            budget,
+            NativeJoinLocusSource::Package,
+            "model_union_binding",
+        );
         self.check_model_union_binding(package, budget, first)?;
 
         // Preflight: the handle index of every retained and supplied witness.
@@ -1022,7 +1019,9 @@ impl SelectedExactIdentities {
     ) -> Res<()> {
         let mut seen = storage::LeasedVec::<&CheckedNodeId>::with_capacity(budget.storage(), 0)
             .map_err(ProjectionBudget::stopped)?;
-        let mut edited = self.admitted_tuples.edit_bounded(budget.bounds(), budget.storage())
+        let mut edited = self
+            .admitted_tuples
+            .edit_bounded(budget.bounds(), budget.storage())
             .map_err(ProjectionBudget::stopped)?;
         for (k, row) in tuple_rows.iter().enumerate() {
             let id = &row.structural_node;
@@ -1081,8 +1080,7 @@ impl SelectedExactIdentities {
                     &at("/structural_node"),
                 ));
             }
-            seen.insert_unique(id)
-                .map_err(ProjectionBudget::stopped)?;
+            seen.insert_unique(id).map_err(ProjectionBudget::stopped)?;
             let mut exempt = None;
             if let Some(prior) = self.admitted_tuples.get(id) {
                 budget.charge(id, id, "model_tuple_existing", 1)?;
@@ -1146,7 +1144,9 @@ impl SelectedExactIdentities {
         first: &CheckedNodeId,
         budget: &mut ProjectionBudget<'_>,
     ) -> Res<()> {
-        let mut edited = self.model_unions.edit_bounded(budget.bounds(), budget.storage())
+        let mut edited = self
+            .model_unions
+            .edit_bounded(budget.bounds(), budget.storage())
             .map_err(ProjectionBudget::stopped)?;
         for (k, row) in union_rows.iter().enumerate() {
             let id = &row.structural_node;
@@ -1193,8 +1193,7 @@ impl SelectedExactIdentities {
                     &format!("/model_unions/{k}/structural_node"),
                 ));
             }
-            seen.insert_unique(id)
-                .map_err(ProjectionBudget::stopped)?;
+            seen.insert_unique(id).map_err(ProjectionBudget::stopped)?;
             let handles = |budget: &mut ProjectionBudget<'_>| -> Res<()> {
                 let me = (Channel::Union, k);
                 for (key, tail) in [
@@ -1467,11 +1466,7 @@ impl SelectedExactIdentities {
             let member = match &document_case.payload {
                 None => None,
                 Some(type_ref) => model
-                    .element_type_runtime_bounded(
-                        type_ref,
-                        budget.bounds(),
-                        budget.storage(),
-                    )
+                    .element_type_runtime_bounded(type_ref, budget.bounds(), budget.storage())
                     .map_err(|stop| Self::runtime_denied(budget, stop))?,
             };
             let is_clock = matches!(member.as_deref(), Some(MemberType::Clock));
@@ -1621,12 +1616,7 @@ impl SelectedExactIdentities {
     ) -> Res<ValueType> {
         let _ = locus;
         super::project_wrapped_record_field_type_bounded_core(
-            package,
-            self,
-            node,
-            node,
-            member,
-            budget,
+            package, self, node, node, member, budget,
         )
     }
 
@@ -1855,7 +1845,10 @@ mod tests {
         assert_eq!(error.code, ExactTypeProjectionErrorCode::Stopped);
         assert!(matches!(
             error.stop,
-            Some(Stop::Physical(PhysicalStop::WorkspaceLimit { bound: 0, .. }))
+            Some(Stop::Physical(PhysicalStop::WorkspaceLimit {
+                bound: 0,
+                ..
+            }))
         ));
         drop(error);
         assert_eq!(storage.live(), 0, "a denied allocation leaves nothing live");

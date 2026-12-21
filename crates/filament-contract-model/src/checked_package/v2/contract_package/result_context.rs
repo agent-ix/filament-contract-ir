@@ -407,10 +407,8 @@ fn direct_narrow_of(term: &CheckedTerm, expression: &CheckedNodeId) -> bool {
         },
         filament_exact::Cancel::new(),
     );
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let Ok(Some(operation)) = super::super::operations::OperationWire::from_record(
         operation.record(),
         &mut super::super::ReadContext::bounded(&bounds, &storage),

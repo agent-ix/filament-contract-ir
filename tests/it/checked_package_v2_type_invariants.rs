@@ -4,9 +4,7 @@
 //! Public reader controls using the producer-compatible model and body builders.
 
 use super::*;
-use filament_contract_model::{
-    CheckedPackageV2BudgetedReadResult, CheckedReferenceTraversalError,
-};
+use filament_contract_model::{CheckedPackageV2BudgetedReadResult, CheckedReferenceTraversalError};
 use filament_exact::{CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass};
 
 fn selected() -> Value {
@@ -195,10 +193,7 @@ fn original_inherited_invariant_is_lent_without_source_or_a_second_graph() {
         .type_invariant_forms_bounded(&bounds, &storage)
         .unwrap()
         .unwrap();
-    assert!(
-        storage.live() > held,
-        "each read holds its own rows"
-    );
+    assert!(storage.live() > held, "each read holds its own rows");
     assert!(std::ptr::eq(first[0].row, second[0].row));
     assert!(std::ptr::eq(first[0].body, second[0].body));
     assert_eq!(
@@ -214,11 +209,7 @@ fn original_inherited_invariant_is_lent_without_source_or_a_second_graph() {
     ));
     drop(first);
     drop(second);
-    assert_eq!(
-        storage.live(),
-        before,
-        "dropping the rows releases them"
-    );
+    assert_eq!(storage.live(), before, "dropping the rows releases them");
 }
 
 #[trace("FR-379-AC-1", "FR-379-AC-6")]

@@ -14,21 +14,22 @@
 //! test. No FSL value is used: the node shapes are FSpec's.
 
 use crate::checked_package_v2_temporal::{
-    INFINITE, LEFT_NODE, ORDER_NODE, ORDERS, SUB_NODE, clause, model_key, node_id, node_with_key,
-    orders_document, push, read, select_profile, with_model,
+    clause, model_key, node_id, node_with_key, orders_document, push, read, select_profile,
+    with_model, INFINITE, LEFT_NODE, ORDERS, ORDER_NODE, SUB_NODE,
 };
 use crate::support::checked_package::{
     canonical, evidence_with_document, fixture_source, index_fixture_node_ids, reassign_node_id,
     settle, source_owner, v2_all_families, wire_form,
 };
 use filament_contract_model::{
-    CheckedDependencyOperand, CheckedNodeId, CheckedNodeKind, CheckedNodePathSegment,
-    CheckedOperandEntry, CheckedPackageReadLimits, CheckedPackageRefusalCause as Cause,
-    CheckedPackageRefusalCode as Code, CheckedPackageSourceCorrespondenceRef, CheckedPackageV2,
-    CheckedPackageV2ReadResult, CheckedTerm, CorrespondenceForm, encode_checked_package_v2,
+    encode_checked_package_v2, CheckedDependencyOperand, CheckedNodeId, CheckedNodeKind,
+    CheckedNodePathSegment, CheckedOperandEntry, CheckedPackageReadLimits,
+    CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code,
+    CheckedPackageSourceCorrespondenceRef, CheckedPackageV2, CheckedPackageV2ReadResult,
+    CheckedTerm, CorrespondenceForm,
 };
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 const GUARANTEE: &str = "guarantee/G";
 /// The declared name of the composition node (`compose Sys`): its structural
@@ -573,7 +574,8 @@ fn a_composition_profile_is_joined_to_exactly_one_lock_selection() {
         filament_canonical::to_vec(typed_term, filament_canonical::Limits::new(u64::MAX))
             .expect("typed term encoding");
     assert_eq!(
-        serde_json::from_slice::<Value>(&encoded_term).expect("encoded term")["composition_profile"],
+        serde_json::from_slice::<Value>(&encoded_term).expect("encoded term")
+            ["composition_profile"],
         profile
     );
 
@@ -592,7 +594,8 @@ fn a_composition_profile_is_joined_to_exactly_one_lock_selection() {
         filament_canonical::to_vec(typed_term, filament_canonical::Limits::new(u64::MAX))
             .expect("typed term encoding");
     assert_eq!(
-        serde_json::from_slice::<Value>(&encoded_term).expect("encoded term")["composition_profile"],
+        serde_json::from_slice::<Value>(&encoded_term).expect("encoded term")
+            ["composition_profile"],
         Value::Null
     );
     assert!(matches!(
@@ -2764,7 +2767,7 @@ fn hosted() -> (Value, filament_contract_model::CheckedPackageEvidence) {
 
 mod source_map_check_lease {
     use super::*;
-    use crate::fspec_read_proof::{ReadViewScope, assert_lease_properties};
+    use crate::fspec_read_proof::{assert_lease_properties, ReadViewScope};
 
     /// The package admits; its read holds a lease until the package drops, a
     /// bound below the lease is a workspace stop, and cancellation or a visit

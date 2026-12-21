@@ -11,8 +11,8 @@
 
 use super::checked_json::{CheckedJson, CHECKED_JSON_TOKEN, ROOT_BODY_TOKEN};
 use super::native_join_budget::{NativeJoinLocus, NativeJoinLocusSource};
-use super::PackageReadStage;
 use super::read_charge::ReadStorage;
+use super::PackageReadStage;
 use crate::checked_package::shared::CheckedNodeId;
 use crate::checked_package::shared::CheckedOperandEntry;
 use crate::checked_package::shared::JsonPointer;
@@ -364,10 +364,7 @@ impl<'d, 'ctx> DecodeContext<'d, 'ctx> {
     }
 
     /// The deserializer for the document value `node`.
-    pub(in crate::checked_package) fn value_at(
-        &self,
-        node: NodeRef<'d>,
-    ) -> ValueDe<'_, 'd, 'ctx> {
+    pub(in crate::checked_package) fn value_at(&self, node: NodeRef<'d>) -> ValueDe<'_, 'd, 'ctx> {
         ValueDe {
             node,
             context: self,
@@ -495,7 +492,9 @@ impl<'d, 'ctx> DecodeContext<'d, 'ctx> {
         classify(code, &steps[..length], &mut budget)
     }
 
-    pub(in crate::checked_package) fn denial(&self) -> crate::checked_package::common::ValidationFailure {
+    pub(in crate::checked_package) fn denial(
+        &self,
+    ) -> crate::checked_package::common::ValidationFailure {
         super::decode_denial(&self.budget.borrow())
     }
 
@@ -1725,7 +1724,10 @@ mod nested_box_storage_tests {
         };
         let stopped = |limit| {
             let (result, budget) = run(&healthy, limit);
-            result.is_err() && budget.read_stop().is_some_and(|stop| is_workspace_stop(&stop))
+            result.is_err()
+                && budget
+                    .read_stop()
+                    .is_some_and(|stop| is_workspace_stop(&stop))
         };
         let outer = (std::mem::size_of::<Payload>() + std::mem::size_of::<Leaf>() + 3) as u64;
         assert_ne!(std::mem::size_of::<Payload>(), std::mem::size_of::<Leaf>());
@@ -1747,13 +1749,17 @@ mod nested_box_storage_tests {
         drop(budget);
         let (result, budget) = run(&healthy, needed - 1);
         assert!(result.is_err());
-        assert!(budget.read_stop().is_some_and(|stop| is_workspace_stop(&stop)));
+        assert!(budget
+            .read_stop()
+            .is_some_and(|stop| is_workspace_stop(&stop)));
         let storage = budget.storage().clone();
         drop(budget);
         assert_eq!(storage.live(), 0);
         let (result, budget) = run(&healthy, 0);
         assert!(result.is_err());
-        assert!(budget.read_stop().is_some_and(|stop| is_workspace_stop(&stop)));
+        assert!(budget
+            .read_stop()
+            .is_some_and(|stop| is_workspace_stop(&stop)));
         assert_eq!(budget.storage().live(), 0);
         // A malformed child fails before any box is reserved.
         let (result, budget) = run(&malformed, u64::MAX);
@@ -1797,8 +1803,9 @@ mod nested_box_storage_tests {
         let locus =
             super::super::read_charge::Site::new(PackageReadStage::Graph, 0, "term").locus();
         let site = super::super::read_charge::Site::new(PackageReadStage::Graph, 0, "name_table");
-        let names = super::super::name_table::NameTable::build_bounded(&document, &mut budget, site)
-            .expect("the table builds");
+        let names =
+            super::super::name_table::NameTable::build_bounded(&document, &mut budget, site)
+                .expect("the table builds");
         let own = names.find("own").expect("the package name is held");
         let step = names.find("a").expect("the path name is held");
         budget.set_names(names);

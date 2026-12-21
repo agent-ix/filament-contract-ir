@@ -714,7 +714,10 @@ fn tc_048_exact_authored_decimal_bounds_and_paths_are_stable() {
     }
     let occurrence = occurrence(0);
     let ne_id = typed_node_id(&ne);
-    assert_eq!(package.read_operands(&ne_id, &occurrence), Ok(inequality.clone()));
+    assert_eq!(
+        package.read_operands(&ne_id, &occurrence),
+        Ok(inequality.clone())
+    );
     let mut reversed = f.wire();
     reversed["semantic_graph"]["nodes"]
         .as_array_mut()

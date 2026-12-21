@@ -119,10 +119,8 @@ mod storage_tests {
             .key("body");
         let run = |body: &CheckedJson, limit| {
             let bounds = crate::checked_package::v2::test_unbounded_bounds();
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let mut cx = ReadContext::bounded(&bounds, &storage);
             let mut result = None;
             let allocated = allocation_counter::measure(|| {

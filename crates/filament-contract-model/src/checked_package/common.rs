@@ -885,10 +885,8 @@ pub(super) fn with_unmetered_ids_row<R>(
     body: impl FnOnce(Ids<'_, '_>) -> R,
 ) -> R {
     let bounds = permissive_bounds();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut budget = super::v2::ReadContext::bounded(&bounds, &storage);
     let site = Site::new(super::v2::PackageReadStage::Graph, 0, "reference");
     body(Ids {

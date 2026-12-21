@@ -7,12 +7,12 @@ use crate::support::checked_package::{
     canonical, evidence_for, least_storage_bound, v2_all_families,
 };
 use filament_contract_model::{
-    CheckedPackageDispatchResult as Read, CheckedPackageEvidence, CheckedPackageReadLimits,
-    CheckedPackageRefusalCode as Code, CheckedPackageV2, read_checked_package_bounded,
+    read_checked_package_bounded, CheckedPackageDispatchResult as Read, CheckedPackageEvidence,
+    CheckedPackageReadLimits, CheckedPackageRefusalCode as Code, CheckedPackageV2,
 };
 use filament_exact::{Needed, PhysicalStop, StorageBudget, StorageClass};
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 fn read(bytes: &[u8], evidence: &CheckedPackageEvidence, storage: &StorageBudget) -> Read {
     read_checked_package_bounded(

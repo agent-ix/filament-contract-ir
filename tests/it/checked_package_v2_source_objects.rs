@@ -10,21 +10,22 @@ use crate::support::checked_package::{
 };
 use filament_canonical::Limits;
 use filament_contract_model::{
+    encode_checked_package_v2, CheckedNodeId, CheckedNodeOwner, CheckedOperationEffectOrigin,
+    CheckedPackageReadLimits, CheckedPackageRefusal, CheckedPackageRefusalCause as Cause,
+    CheckedPackageRefusalCode as Code, CheckedPackageSidecarsRef,
+    CheckedPackageSourceCorrespondenceRef, CheckedPackageV2, CheckedPackageV2ReadResult,
+    SelectedSourceObjectErrorCode as RowError, SelectedSourceObjectMember,
+    SelectedSourceObjectOperation, SelectedSourceObjectRow, SelectedSourceObjects,
+    SelectedSourcePopulation,
+};
+use filament_contract_model::{
     CheckedCallableIdentity, CheckedCallableReadErrorCode, CheckedSourceOperationReadErrorCode,
     ModelForm, SelectedOperationIdentity, SelectedOperationMemberErrorCode as OperationError,
     SelectedOperationMemberRow, SelectedOperationMembers, SelectedSourceOperationRow,
     SelectedSourceOperations,
 };
-use filament_contract_model::{
-    CheckedNodeId, CheckedNodeOwner, CheckedOperationEffectOrigin, CheckedPackageReadLimits,
-    CheckedPackageRefusal, CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code,
-    CheckedPackageSidecarsRef, CheckedPackageSourceCorrespondenceRef, CheckedPackageV2,
-    CheckedPackageV2ReadResult, SelectedSourceObjectErrorCode as RowError,
-    SelectedSourceObjectMember, SelectedSourceObjectOperation, SelectedSourceObjectRow,
-    SelectedSourceObjects, SelectedSourcePopulation, encode_checked_package_v2,
-};
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 pub(crate) mod clock;
 pub(crate) mod parameters;
@@ -377,12 +378,10 @@ fn with_effects(mut package: Value, rows: Value) -> Value {
 fn a_package_without_a_source_object_reads_and_re_encodes_stably() {
     let package = v2_all_families();
     let admitted_package = admitted(&package);
-    assert!(
-        !admitted_package
-            .graph()
-            .nodes()
-            .any(|node| is_source_node(node.resolved_node()))
-    );
+    assert!(!admitted_package
+        .graph()
+        .nodes()
+        .any(|node| is_source_node(node.resolved_node())));
     let evidence = evidence_of(&indexed(&package));
     let name = package["name"].as_str().expect("name").to_owned();
     let encode = |package: &CheckedPackageV2| {
@@ -445,11 +444,9 @@ fn source_object_with_one_field_and_one_operation_admits_as_a_source_node() {
 fn source_type_is_never_joined_to_a_selected_model() {
     // A lock selecting no domain document admits the source type.
     let alone = source_package();
-    assert!(
-        nodes(&alone)
-            .iter()
-            .all(|node| node["semantic_form"] != "model_root")
-    );
+    assert!(nodes(&alone)
+        .iter()
+        .all(|node| node["semantic_form"] != "model_root"));
     admitted(&alone);
 
     // A same-name pair keeps two distinct nodes with distinct owners.
@@ -850,11 +847,9 @@ fn source_and_model_rows_with_equal_documents_coexist_and_repeats_refuse() {
         .map(|row| (row.document().to_owned(), row.provenance().origin))
         .collect();
     assert_eq!(documents.len(), 3);
-    assert!(
-        documents
-            .iter()
-            .all(|(document, _)| document == "test/families")
-    );
+    assert!(documents
+        .iter()
+        .all(|(document, _)| document == "test/families"));
     assert_eq!(
         documents
             .iter()
@@ -1604,14 +1599,12 @@ fn the_three_clause_function_forms_admit_together_and_each_segment_is_an_identif
     settle(&mut bad);
     let refusal = refused(&bad);
     assert_eq!(refusal.code, Code::InvalidSemanticGraph);
-    assert!(
-        refusal.loci[0]
-            .path
-            .as_ref()
-            .expect("path")
-            .as_str()
-            .ends_with(&format!("/{at}/declaration/qualified_name/3"))
-    );
+    assert!(refusal.loci[0]
+        .path
+        .as_ref()
+        .expect("path")
+        .as_str()
+        .ends_with(&format!("/{at}/declaration/qualified_name/3")));
 }
 
 /// Trace: FR-366-AC-3.
@@ -1742,7 +1735,8 @@ fn source_candidate_selection_keys_refuse_unless_they_name_a_source_type_of_the_
         let mut package = dispatch_package();
         add_source_record(&mut package);
         edit(
-            &mut package["checked_term_data"]["dispatch_tables"][0]["candidates"][0]["selection_key"],
+            &mut package["checked_term_data"]["dispatch_tables"][0]["candidates"][0]
+                ["selection_key"],
         );
         settle(&mut package);
         expect(
@@ -1814,8 +1808,8 @@ fn the_source_object_read_refuses_a_candidate_outside_the_context_family() {
     // A clause function is declared under the candidate's type or a supertype.
     let with_body = |candidate: usize, body: &str| {
         let mut package = dispatch_package();
-        package["checked_term_data"]["dispatch_tables"][0]["candidates"][candidate]["operation_body"] =
-            node_id(body);
+        package["checked_term_data"]["dispatch_tables"][0]["candidates"][candidate]
+            ["operation_body"] = node_id(body);
         settle(&mut package);
         admitted(&package)
     };
@@ -2141,14 +2135,12 @@ fn a_field_read_resolves_to_the_type_of_its_binding_inherited_fields_included() 
             Some(Cause::OperatorIneligible),
             "{declaring}"
         );
-        assert!(
-            refusal.loci[0]
-                .path
-                .as_ref()
-                .expect("path")
-                .as_str()
-                .ends_with("/body/result_type")
-        );
+        assert!(refusal.loci[0]
+            .path
+            .as_ref()
+            .expect("path")
+            .as_str()
+            .ends_with("/body/result_type"));
     }
 }
 
@@ -2985,10 +2977,9 @@ fn source_operation_bodies_admit_and_join_each_candidate_to_its_own_row() {
     let package = admitted(&bodies_package());
     let rows = package.operation_body_rows().expect("carrier");
     assert_eq!(rows.len(), 3);
-    assert!(
-        rows.iter()
-            .all(|row| row.document.as_ref() == source_identity())
-    );
+    assert!(rows
+        .iter()
+        .all(|row| row.document.as_ref() == source_identity()));
     let own = |declaring: &str, operation: &str| {
         package
             .operation_body(&source_identity(), &id(declaring), operation)

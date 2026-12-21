@@ -16,7 +16,7 @@ mod fspec_option_inputs;
 #[path = "support/fspec_protocol_location_inputs.rs"]
 mod fspec_protocol_location_inputs;
 use crate::fspec_read_proof::{
-    Execution, ReadViewScope, assert_bounds_below_stop, assert_lease_properties, is_workspace_stop,
+    assert_bounds_below_stop, assert_lease_properties, is_workspace_stop, Execution, ReadViewScope,
 };
 use crate::support::fspec_text_inputs;
 #[path = "support/fspec_tuple_inputs.rs"]
@@ -27,11 +27,11 @@ use crate::support::checked_package::{
 };
 use filament_contract_model::CheckedPackageV2BudgetedReadResult as Budgeted;
 use filament_contract_model::{
-    CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageRefusalCode as Code,
-    CheckedPackageV2, CheckedPackageV2ReadResult, initialize_operation_catalog,
+    initialize_operation_catalog, CheckedPackageEvidence, CheckedPackageReadLimits,
+    CheckedPackageRefusalCode as Code, CheckedPackageV2, CheckedPackageV2ReadResult,
 };
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 /// What a registered input's plain read must return.

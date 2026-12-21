@@ -24,8 +24,8 @@
 use super::{
     ApplicationOperator, LawRole, OperationConstraintKind, OperationMemberKind, OperationModeKind,
 };
-use serde::Deserialize;
 use filament_exact::StorageLease;
+use serde::Deserialize;
 use std::sync::Arc;
 
 #[cfg(test)]

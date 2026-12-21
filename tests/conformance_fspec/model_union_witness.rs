@@ -413,18 +413,22 @@ fn prepare_case(
         .flatten()
         .map(declaration_row)
         .collect();
-    let mut identities =
-        SelectedExactIdentities::from_stage_rows_bounded(&admitted, declarations, [], &bounds, &storage).map_err(
-            |error| {
-                let ExactTypeProjectionBoundedError::Refused(error) = error else {
-                    panic!("declaration staging stopped: {error:?}");
-                };
-                (
-                    error.code.as_str().into(),
-                    error.form.as_deref().map(str::to_owned),
-                )
-            },
-        )?;
+    let mut identities = SelectedExactIdentities::from_stage_rows_bounded(
+        &admitted,
+        declarations,
+        [],
+        &bounds,
+        &storage,
+    )
+    .map_err(|error| {
+        let ExactTypeProjectionBoundedError::Refused(error) = error else {
+            panic!("declaration staging stopped: {error:?}");
+        };
+        (
+            error.code.as_str().into(),
+            error.form.as_deref().map(str::to_owned),
+        )
+    })?;
     // The production source joins carry the typed fixture-C source rows.
     let source_unions: Vec<_> = case.sidecar["source_unions"]
         .as_array()
@@ -722,8 +726,8 @@ fn assert_rows_are_leased(prepared: &Prepared, what: &str) {
     use filament_exact::{PhysicalStop, Stop, StorageBudget, StorageClass};
     let bounds = filament_contract_model::exact_fixture::bounds();
     let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
-    let joined = join_with(prepared, &bounds, &storage)
-        .unwrap_or_else(|error| panic!("{what}: {error:?}"));
+    let joined =
+        join_with(prepared, &bounds, &storage).unwrap_or_else(|error| panic!("{what}: {error:?}"));
     let live = storage.live();
     assert!(live > 0, "{what}: the retained rows hold a lease");
     drop(joined);
@@ -734,9 +738,9 @@ fn assert_rows_are_leased(prepared: &Prepared, what: &str) {
     assert!(
         matches!(
             error,
-            ExactTypeProjectionBoundedError::Stopped(
-                Stop::Physical(PhysicalStop::WorkspaceLimit { .. })
-            )
+            ExactTypeProjectionBoundedError::Stopped(Stop::Physical(
+                PhysicalStop::WorkspaceLimit { .. }
+            ))
         ),
         "{what}: {error:?}"
     );
@@ -1146,7 +1150,10 @@ fn stacked_defects_are_refused_at_the_earliest_failing_stage() {
             locus.to_owned()
         };
         assert_eq!(
-            (refused(&error).code.as_str(), refused(&error).form.as_deref()),
+            (
+                refused(&error).code.as_str(),
+                refused(&error).form.as_deref()
+            ),
             (code, Some(locus.as_str())),
             "{early} before {late}"
         );
@@ -1170,7 +1177,10 @@ fn a_row_naming_another_packages_node_refuses_foreign_node() {
     let prepared = prepare_case(&vectors, "foreign", case, None).expect("prepares");
     let error = join(&prepared).expect_err("a foreign node refuses");
     assert_eq!(
-        (refused(&error).code.as_str(), refused(&error).form.as_deref()),
+        (
+            refused(&error).code.as_str(),
+            refused(&error).form.as_deref()
+        ),
         ("foreign_node", Some("/model_unions/1/structural_node"))
     );
 }
@@ -1299,7 +1309,10 @@ fn quantity_object_and_composite_payloads_join_with_their_witnesses() {
         *original_type = wrong.into();
         let error = join(&tampered).expect_err("a wrong witness refuses");
         assert_eq!(
-            (refused(&error).code.as_str(), refused(&error).form.as_deref()),
+            (
+                refused(&error).code.as_str(),
+                refused(&error).form.as_deref()
+            ),
             (
                 "mismatched_identity_witness",
                 Some(format!("/model_unions/1/cases/{index}/payload/original_type").as_str())
@@ -1373,7 +1386,10 @@ fn an_enum_family_payload_joins_with_its_enum_shape_witness() {
     let (wrong, _, _) = build(true, Some(ValueType::Boolean));
     let error = join(&wrong).expect_err("a wrong enum witness refuses");
     assert_eq!(
-        (refused(&error).code.as_str(), refused(&error).form.as_deref()),
+        (
+            refused(&error).code.as_str(),
+            refused(&error).form.as_deref()
+        ),
         (
             "mismatched_identity_witness",
             Some(format!("/model_unions/1/cases/{flag}/payload/original_type").as_str())
@@ -1381,7 +1397,9 @@ fn an_enum_family_payload_joins_with_its_enum_shape_witness() {
     );
     // Without the enum rows the shape is not available.
     let (bare, _, _) = build(false, None);
-    let error = join(&bare)
-        .expect_err("the enum shape is unavailable without its rows");
-    assert_eq!(refused(&error).code.as_str(), "unavailable_identity_witness");
+    let error = join(&bare).expect_err("the enum shape is unavailable without its rows");
+    assert_eq!(
+        refused(&error).code.as_str(),
+        "unavailable_identity_witness"
+    );
 }

@@ -168,30 +168,23 @@ fn fixture_with_documents(
 fn genuine_tier_projects_the_authenticated_installed_producer_shape() {
     let (package, row, declarations, members) = fixture();
     let bounds = crate::checked_package::v2::test_unbounded_bounds();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let project = |bounds: &filament_exact::Bounds, storage: &filament_exact::StorageBudget| {
-        let identities = SelectedExactIdentities::from_stage_rows_bounded(
-            &package,
-            [],
-            [],
-            bounds,
-            storage,
-        )
-            .expect("identity selection binds to this admission")
-            .with_admitted_model_enum_rows_bounded(
-                &package,
-                crate::SelectedModelEnumRows {
-                    declarations: &declarations,
-                    members: &members,
-                    shapes: std::slice::from_ref(&row),
-                },
-                bounds,
-                storage,
-            )
-            .expect("install the checked producer shape");
+        let identities =
+            SelectedExactIdentities::from_stage_rows_bounded(&package, [], [], bounds, storage)
+                .expect("identity selection binds to this admission")
+                .with_admitted_model_enum_rows_bounded(
+                    &package,
+                    crate::SelectedModelEnumRows {
+                        declarations: &declarations,
+                        members: &members,
+                        shapes: std::slice::from_ref(&row),
+                    },
+                    bounds,
+                    storage,
+                )
+                .expect("install the checked producer shape");
         package.project_exact_type_bounded(&row.structural_node, &identities, bounds, storage)
     };
     let projected = project(&bounds, &storage).expect("genuine Tier direct projection");
@@ -428,10 +421,8 @@ fn model_enum_runtime_full_view_matches_direct_field_and_literal_types_under_bou
             .expect("selected enum literal projects");
         (types, literal)
     };
-    let ample_storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let ample_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let (types, literal) = read(&package, &ample_storage);
     assert_eq!(types.enums(), std::slice::from_ref(&shape));
     assert_eq!(literal.value_type(), &ValueType::Enum(shape.shape.clone()));
@@ -455,10 +446,8 @@ fn model_enum_runtime_full_view_matches_direct_field_and_literal_types_under_bou
         }
     }
     assert_eq!(ample_storage.live(), 0);
-    let repeated_storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let repeated_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     assert_eq!(read(&package, &repeated_storage), (types, literal));
     assert_eq!(repeated_storage.live(), 0);
 }
@@ -509,40 +498,34 @@ fn model_enum_runtime_rejects_missing_conflicting_foreign_and_incomplete_witness
         ),
     ] {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let identities = runtime_identities(&package, &bounds, &storage);
-        let error = projection_refusal(identities
-            .with_admitted_model_enum_rows_bounded(
-                &package,
-                SelectedModelEnumRows {
-                    declarations: &declarations,
-                    members: &members,
-                    shapes: &rows,
-                },
-                &bounds,
-                &storage,
-            )
-            .expect_err("incomplete or foreign evidence cannot expose any table"));
+        let error = projection_refusal(
+            identities
+                .with_admitted_model_enum_rows_bounded(
+                    &package,
+                    SelectedModelEnumRows {
+                        declarations: &declarations,
+                        members: &members,
+                        shapes: &rows,
+                    },
+                    &bounds,
+                    &storage,
+                )
+                .expect_err("incomplete or foreign evidence cannot expose any table"),
+        );
         assert_eq!(error.code, expected);
     }
     let bounds = crate::checked_package::v2::test_unbounded_bounds();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let identities = runtime_identities(&package, &bounds, &storage);
-    let error = declarations_refusal(package
-        .project_selected_type_declarations_bounded(
-            &identities,
-            &[],
-            &[],
-            &bounds,
-            &storage,
-        )
-        .expect_err("a selected enum cannot be silently omitted from a full view"));
+    let error = declarations_refusal(
+        package
+            .project_selected_type_declarations_bounded(&identities, &[], &[], &bounds, &storage)
+            .expect_err("a selected enum cannot be silently omitted from a full view"),
+    );
     assert_eq!(
         error.code,
         ExactTypeProjectionErrorCode::UnavailableIdentityWitness
@@ -560,18 +543,20 @@ fn model_enum_runtime_rejects_missing_conflicting_foreign_and_incomplete_witness
             ExactTypeProjectionErrorCode::UnavailableIdentityWitness,
         ),
     ] {
-        let error = projection_refusal(runtime_identities(&package, &bounds, &storage)
-            .with_admitted_model_enum_rows_bounded(
-                &package,
-                SelectedModelEnumRows {
-                    declarations: declaration_rows,
-                    members: member_rows,
-                    shapes: std::slice::from_ref(&shape),
-                },
-                &bounds,
-                &storage,
-            )
-            .unwrap_err());
+        let error = projection_refusal(
+            runtime_identities(&package, &bounds, &storage)
+                .with_admitted_model_enum_rows_bounded(
+                    &package,
+                    SelectedModelEnumRows {
+                        declarations: declaration_rows,
+                        members: member_rows,
+                        shapes: std::slice::from_ref(&shape),
+                    },
+                    &bounds,
+                    &storage,
+                )
+                .unwrap_err(),
+        );
         assert_eq!(error.code, expected);
     }
     let rows = SelectedModelEnumRows {
@@ -591,17 +576,19 @@ fn model_enum_runtime_rejects_missing_conflicting_foreign_and_incomplete_witness
     );
     let mut changed_shape = shape.clone();
     changed_shape.shape = crate::exact_fixture::enum_shape(true, shape.shape.variants().cloned());
-    let error = projection_refusal(joined
-        .with_admitted_model_enum_rows_bounded(
-            &package,
-            SelectedModelEnumRows {
-                shapes: std::slice::from_ref(&changed_shape),
-                ..rows
-            },
-            &bounds,
-            &storage,
-        )
-        .unwrap_err());
+    let error = projection_refusal(
+        joined
+            .with_admitted_model_enum_rows_bounded(
+                &package,
+                SelectedModelEnumRows {
+                    shapes: std::slice::from_ref(&changed_shape),
+                    ..rows
+                },
+                &bounds,
+                &storage,
+            )
+            .unwrap_err(),
+    );
     assert_eq!(
         error.code,
         ExactTypeProjectionErrorCode::ConflictingIdentityWitness
@@ -675,10 +662,8 @@ fn model_enum_runtime_requires_unused_enum_and_keeps_same_case_declarations_dist
             }
         });
     let bounds = crate::checked_package::v2::test_unbounded_bounds();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let error = join_runtime_rows(
         &package,
         &declarations,
@@ -687,7 +672,7 @@ fn model_enum_runtime_requires_unused_enum_and_keeps_same_case_declarations_dist
         &bounds,
         &storage,
     )
-        .unwrap_err();
+    .unwrap_err();
     assert_eq!(
         error.code,
         ExactTypeProjectionErrorCode::UnavailableIdentityWitness
@@ -747,10 +732,22 @@ fn model_enum_runtime_requires_unused_enum_and_keeps_same_case_declarations_dist
         ["Gold", "Standard"]
     );
     assert!(other_shape.shape.is_ordered());
-    let identities = join_runtime_rows(&package, &declarations, &members, &shapes, &bounds, &storage)
-        .unwrap();
+    let identities = join_runtime_rows(
+        &package,
+        &declarations,
+        &members,
+        &shapes,
+        &bounds,
+        &storage,
+    )
+    .unwrap();
     let first = package
-        .project_exact_type_bounded(&shape.cases[0].structural_node, &identities, &bounds, &storage)
+        .project_exact_type_bounded(
+            &shape.cases[0].structural_node,
+            &identities,
+            &bounds,
+            &storage,
+        )
         .unwrap();
     let second = package
         .project_exact_type_bounded(
@@ -807,10 +804,8 @@ fn model_enum_runtime_payload_variant_refuses_without_becoming_an_enum() {
             .push(node);
     });
     let bounds = crate::checked_package::v2::test_unbounded_bounds();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let identities = join_runtime_rows(
         &package,
         &declarations,
@@ -819,10 +814,12 @@ fn model_enum_runtime_payload_variant_refuses_without_becoming_an_enum() {
         &bounds,
         &storage,
     )
-        .unwrap();
-    let refusal = declarations_refusal(package
-        .project_selected_type_declarations_bounded(&identities, &[], &[], &bounds, &storage)
-        .unwrap_err());
+    .unwrap();
+    let refusal = declarations_refusal(
+        package
+            .project_selected_type_declarations_bounded(&identities, &[], &[], &bounds, &storage)
+            .unwrap_err(),
+    );
     // FR-830 supersedes the old unsupported gap: a payload union is witnessed by
     // its own model-union row, never by an enum row, so the absent row is the
     // named missing-witness refusal at the same locus.
@@ -853,7 +850,7 @@ fn model_enum_runtime_payload_variant_refuses_without_becoming_an_enum() {
         &bounds,
         &storage,
     )
-        .unwrap_err();
+    .unwrap_err();
     assert_eq!(
         error.code,
         ExactTypeProjectionErrorCode::MismatchedIdentityWitness
@@ -867,10 +864,8 @@ fn model_enum_runtime_authenticates_case_order_against_selected_declaration() {
     for ordered in [false, true] {
         let (package, mut row, declarations, members) = runtime_fixture();
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         row.shape = crate::exact_fixture::enum_shape(
             ordered,
             row.cases.iter().map(|case| case.variant.clone()),
@@ -885,15 +880,13 @@ fn model_enum_runtime_authenticates_case_order_against_selected_declaration() {
                 &storage,
             )
         };
-        join(&row)
-            .expect("Gold precedes Standard in both canonical and authored order");
+        join(&row).expect("Gold precedes Standard in both canonical and authored order");
         row.cases.reverse();
         row.shape = crate::exact_fixture::enum_shape(
             ordered,
             row.cases.iter().map(|case| case.variant.clone()),
         );
-        let error = join(&row)
-            .expect_err("permuting both channels cannot change admitted ranks");
+        let error = join(&row).expect_err("permuting both channels cannot change admitted ranks");
         assert_eq!(
             error.code,
             ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
@@ -911,10 +904,8 @@ fn model_enum_runtime_authenticates_case_order_against_selected_declaration() {
         tier["variants"].as_array_mut().unwrap().reverse();
     });
     let bounds = crate::checked_package::v2::test_unbounded_bounds();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let join = |row: &SelectedModelEnumShapeRow| {
         join_runtime_rows(
             &package,
@@ -925,8 +916,7 @@ fn model_enum_runtime_authenticates_case_order_against_selected_declaration() {
             &storage,
         )
     };
-    join(&row)
-        .expect("unordered cases keep UTF-8 order even when authored in reverse");
+    join(&row).expect("unordered cases keep UTF-8 order even when authored in reverse");
     row.shape =
         crate::exact_fixture::enum_shape(true, row.cases.iter().map(|case| case.variant.clone()));
     assert_eq!(
@@ -936,8 +926,8 @@ fn model_enum_runtime_authenticates_case_order_against_selected_declaration() {
     row.cases.reverse();
     row.shape =
         crate::exact_fixture::enum_shape(true, row.cases.iter().map(|case| case.variant.clone()));
-    let identities = join(&row)
-        .expect("ordered cases preserve the selected document's authored positions");
+    let identities =
+        join(&row).expect("ordered cases preserve the selected document's authored positions");
     let projected = package
         .project_exact_type_bounded(&row.structural_node, &identities, &bounds, &storage)
         .unwrap();
@@ -955,10 +945,8 @@ fn model_enum_runtime_authenticates_case_order_against_selected_declaration() {
 fn model_enum_runtime_field_copies_reserve_and_release_live_storage() {
     let (package, row, declarations, members) = runtime_fixture();
     let bounds = crate::checked_package::v2::test_unbounded_bounds();
-    let setup_storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let setup_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let identities = join_runtime_rows(
         &package,
         &declarations,
@@ -969,10 +957,8 @@ fn model_enum_runtime_field_copies_reserve_and_release_live_storage() {
     )
     .unwrap();
     let read = |limit| {
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            limit,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
         let mut budget = super::ProjectionBudget::new(&bounds, &storage);
         let result = (0..3)
             .map(|_| {
@@ -999,7 +985,10 @@ fn model_enum_runtime_field_copies_reserve_and_release_live_storage() {
     );
     assert_eq!(live, 0);
     let needed = crate::checked_package::v2::smallest_allowance(|limit| {
-        read(limit).0.as_ref().is_err_and(|error| error.stop.is_some())
+        read(limit)
+            .0
+            .as_ref()
+            .is_err_and(|error| error.stop.is_some())
     });
     assert!(needed > 0, "enum field copy reserves live variant storage");
     assert_eq!(read(needed).0.unwrap(), values);

@@ -60,10 +60,8 @@ fn requirement_frame_uniqueness_uses_a_reserved_index_and_keeps_the_first_duplic
     for repeated in [false, true] {
         let frames = &frames[..if repeated { 2 } else { 1 }];
         let run = |limit: u64| {
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let outcome = validate_frames(
                 Some(frames),
                 &guard_nodes,
@@ -179,10 +177,8 @@ fn requirement_validation_indexes_are_reserved_before_the_first_invalid_record()
         }];
         let index = [(&id, 0)].into_iter().collect();
         let evidence = super::super::CheckedPackageEvidence::new();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut context = ReadContext::bounded(&bounds, &storage);
         let outcome = validate(
             None,
@@ -206,10 +202,8 @@ fn requirement_validation_indexes_are_reserved_before_the_first_invalid_record()
         drop(context);
         assert_eq!(storage.live(), 0, "{form:?}");
 
-        let zero_storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            0,
-        );
+        let zero_storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
         let mut zero = ReadContext::bounded(&bounds, &zero_storage);
         let result = validate(
             None,
@@ -394,10 +388,8 @@ fn operation_contract_population_admits_process_and_rejects_other_member_kinds()
     let run = |form| {
         let (nodes, kinds, terms, operand_rows, evidence) = fixture(form);
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut cx = ReadContext::bounded(&bounds, &storage);
         let index = GraphIndex::build(nodes.iter().map(|node| &node.node_id), &mut cx)
             .expect("fixture graph index");

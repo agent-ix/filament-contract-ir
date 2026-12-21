@@ -47,8 +47,8 @@ use super::model_fields::{
     DeclarationIndex, DeclaredNode, FieldTables, RecordBinderTypes, Selected,
 };
 use super::{
-    CheckedNodeOwner, CheckedNodeTag, CheckedSemanticNodeV2, CheckedTerm,
-    NativeJoinLocus, NativeJoinLocusSource, PackageReadStage, ReadContext, ValidationFailure,
+    CheckedNodeOwner, CheckedNodeTag, CheckedSemanticNodeV2, CheckedTerm, NativeJoinLocus,
+    NativeJoinLocusSource, PackageReadStage, ReadContext, ValidationFailure,
 };
 use crate::checked_package::evidence::CheckedPackageEvidence;
 use crate::checked_package::shared::{
@@ -1714,14 +1714,17 @@ impl MemberTypeTraversalCost for UnboundedMemberTypeCost {
     fn grow<T>(&mut self, list: &mut Vec<T>, capacity: usize) -> Result<(), Self::Error> {
         use filament_exact::{Needed, PhysicalStop, Stop};
         let bytes = std::alloc::Layout::array::<T>(capacity)
-            .map_err(|_| Stop::Physical(PhysicalStop::Capacity {
-                requested: Needed::Unrepresentable,
-            }))?
+            .map_err(|_| {
+                Stop::Physical(PhysicalStop::Capacity {
+                    requested: Needed::Unrepresentable,
+                })
+            })?
             .size();
-        list.try_reserve_exact(capacity - list.len())
-            .map_err(|_| Stop::Physical(PhysicalStop::Allocation {
+        list.try_reserve_exact(capacity - list.len()).map_err(|_| {
+            Stop::Physical(PhysicalStop::Allocation {
                 requested_bytes: bytes,
-            }))
+            })
+        })
     }
 }
 
@@ -3784,10 +3787,8 @@ impl<'m> ModelOwners<'m> {
         mut charge: impl FnMut(usize) -> Result<(), ValidationFailure>,
     ) -> Result<Self, ValidationFailure> {
         let bounds = crate::exact_fixture::bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut cx = ReadContext::bounded(&bounds, &storage);
         let mut budget = Budget::node(&mut cx, 0);
         Self::build(models, nodes, &mut budget, |_, root| charge(root))
@@ -4018,10 +4019,8 @@ impl<'m> ModelOwners<'m> {
     /// read-storage budget.
     pub(super) fn index(&self) -> DeclarationIndex {
         let bounds = crate::exact_fixture::bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut cx = ReadContext::bounded(&bounds, &storage);
         let mut budget = Budget::node(&mut cx, 0);
         self.index_charged(&mut budget)
@@ -4898,10 +4897,8 @@ fn semantic_ir_value_type_charged(
 #[cfg(test)]
 fn semantic_ir_value_type(value: View<'_>, unit_refs: &UnitRefs) -> Option<ValueBounds> {
     let bounds = crate::exact_fixture::bounds();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut cx = ReadContext::bounded(&bounds, &storage);
     let mut budget = Budget::node(&mut cx, 0);
     semantic_ir_value_type_charged(value, unit_refs, &mut budget).expect("unmetered fixture")

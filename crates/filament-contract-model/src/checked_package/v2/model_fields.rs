@@ -22,8 +22,8 @@ use super::model_members::{
     arc_bytes, arc_str_bytes, check_declaration_node, checked_member_type_bytes, field_decl_bytes,
     member_name, relationship_decl_bytes, units, Budget, CollectionKind, DeclarationForm,
     DomainModel, FieldBearingTypeDecl, FieldDecl, MemberType, MemberTypeTraversalCost,
-    ModelOperationClass, NativeTypeRef, Owner, RelationshipDecl, UnboundedMemberTypeCost,
-    SelectedTypeRef, SelectedVariantCase, SortedMap, SortedSet,
+    ModelOperationClass, NativeTypeRef, Owner, RelationshipDecl, SelectedTypeRef,
+    SelectedVariantCase, SortedMap, SortedSet, UnboundedMemberTypeCost,
 };
 use super::native_join_storage::{DiagnosticText, Leased, LeasedVec};
 use super::traversal_budget::{self, CheckedTraversalBudget};

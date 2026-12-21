@@ -1138,10 +1138,8 @@ mod tests {
 
     pub(super) fn unbounded_context() -> ReadContext<'static> {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         ReadContext::bounded(&bounds, &storage)
     }
 
@@ -1227,10 +1225,8 @@ mod tests {
         let table = BodyTable::new(&handles, &rows);
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit: u64| {
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let outcome = {
                 let mut cx = ReadContext::bounded(&bounds, &storage);
                 profile_law(0, &table, &mut cx)
@@ -1310,10 +1306,8 @@ mod tests {
         let kinds = [CheckedNodeKind::Protocol(ProtocolForm::Compensation)];
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let run = |limit| {
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            );
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let mut cx = ReadContext::bounded(&bounds, &storage);
             validate(
                 Some(&rows),
@@ -1751,10 +1745,10 @@ mod timed_clock_tests {
 
 #[cfg(test)]
 mod governing_control_tests {
-    use super::tests::{body_table, unbounded_context};
     use super::super::graph_storage::BodyTable;
     use super::super::{smallest_allowance, workspace_limited};
     use super::super::{ApplicationOperator, CheckedArtifactRef, CheckedTerm};
+    use super::tests::{body_table, unbounded_context};
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;
@@ -2000,8 +1994,7 @@ mod governing_control_tests {
             for named in [&a, &b, &infinite] {
                 let term = body(named.clone());
                 let got =
-                    control_profile(7, Some(&term), &lock, &id, &mut unbounded_context())
-                        .unwrap();
+                    control_profile(7, Some(&term), &lock, &id, &mut unbounded_context()).unwrap();
                 assert_eq!(
                     got,
                     if named == &infinite {

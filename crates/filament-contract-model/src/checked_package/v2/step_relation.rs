@@ -125,10 +125,8 @@ impl CheckedSemanticNodeV2 {
             return None;
         }
         let bounds = crate::checked_package::common::permissive_bounds();
-        let storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            u64::MAX,
-        );
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut unmetered = ReadContext::bounded(&bounds, &storage);
         let parsed = view(&self.body, node_path(0).key("body"), &mut unmetered).ok()?;
         let entries = parsed.ok()?.declaration?;
@@ -445,10 +443,8 @@ fn view<'a>(
 /// path and holds no budget.
 fn parse(term: &CheckedTerm, at: Path<'static>) -> Option<CheckedStepRelationBody> {
     let bounds = crate::checked_package::common::permissive_bounds();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut unmetered = ReadContext::bounded(&bounds, &storage);
     let Ok(parsed) = view(term, at, &mut unmetered) else {
         return None;

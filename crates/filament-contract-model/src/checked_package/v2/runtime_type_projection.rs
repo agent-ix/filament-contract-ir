@@ -13,9 +13,9 @@ use super::{
     CheckedFrameModification, CheckedNodeId, CheckedNodeKind, CheckedNodeOwner,
     CheckedNodePathSegment, CheckedOperationEffect, CheckedOperationEffectProvenance,
     CheckedPackageV2, CheckedRational, CheckedScopedDeletion, DimensionTerm,
-    ExactTypeProjectionError, ExactTypeProjectionErrorCode, NativeJoinLocus,
-    NativeJoinLocusSource, ScalarTypeForm, SelectedExactIdentities, SelectedExactIdentity,
-    SelectedRecordView, SelectedSourceUnitRow, SelectedTupleDeclarationRow,
+    ExactTypeProjectionError, ExactTypeProjectionErrorCode, NativeJoinLocus, NativeJoinLocusSource,
+    ScalarTypeForm, SelectedExactIdentities, SelectedExactIdentity, SelectedRecordView,
+    SelectedSourceUnitRow, SelectedTupleDeclarationRow,
 };
 use filament_exact::{
     EffectiveId, Integer, NodeKey, PathSegmentView, Presence, Stop, StorageBox, StorageLease,
@@ -448,7 +448,6 @@ impl SelectedTypeDeclarationsError {
             }
         }
     }
-
 }
 
 struct ProjectionBudget<'borrow, 'bounds> {
@@ -782,7 +781,9 @@ impl ProjectionBudget<'_, '_> {
 
     fn exact_read<T>(
         &mut self,
-        read: impl FnOnce(&mut super::exact_projection::ProjectionBudget<'_>) -> Result<T, ExactTypeProjectionError>,
+        read: impl FnOnce(
+            &mut super::exact_projection::ProjectionBudget<'_>,
+        ) -> Result<T, ExactTypeProjectionError>,
     ) -> Result<T, ExactTypeProjectionError> {
         let previous_locus = self.budget.active_locus();
         let result = read(self.budget);
@@ -1844,31 +1845,29 @@ impl CheckedPackageV2 {
                     ctx.budget.bounds(),
                     ctx.budget.storage(),
                 )
-                .map_err(|error| {
-                    match error {
-                        super::NominalReadBoundedError::Stopped(stop) => ctx.stop(stop),
-                        super::NominalReadBoundedError::Refused(error) => {
-                            let code = match error.code {
-                                NominalReadCode::MissingNode => {
-                                    ExactTypeProjectionErrorCode::UnknownNode
-                                }
-                                NominalReadCode::MissingWitness => {
-                                    ExactTypeProjectionErrorCode::UnavailableIdentityWitness
-                                }
-                                NominalReadCode::ForeignWitness => {
-                                    ExactTypeProjectionErrorCode::MismatchedIdentityWitness
-                                }
-                                NominalReadCode::ConflictingWitness => {
-                                    ExactTypeProjectionErrorCode::ConflictingIdentityWitness
-                                }
-                                NominalReadCode::UnsupportedForm
-                                | NominalReadCode::UnresolvedConversion => {
-                                    ExactTypeProjectionErrorCode::UnsupportedExactType
-                                }
-                                NominalReadCode::Stopped => ExactTypeProjectionErrorCode::Stopped,
-                            };
-                            ctx.error(code, error.node, "selected_source_unit")
-                        }
+                .map_err(|error| match error {
+                    super::NominalReadBoundedError::Stopped(stop) => ctx.stop(stop),
+                    super::NominalReadBoundedError::Refused(error) => {
+                        let code = match error.code {
+                            NominalReadCode::MissingNode => {
+                                ExactTypeProjectionErrorCode::UnknownNode
+                            }
+                            NominalReadCode::MissingWitness => {
+                                ExactTypeProjectionErrorCode::UnavailableIdentityWitness
+                            }
+                            NominalReadCode::ForeignWitness => {
+                                ExactTypeProjectionErrorCode::MismatchedIdentityWitness
+                            }
+                            NominalReadCode::ConflictingWitness => {
+                                ExactTypeProjectionErrorCode::ConflictingIdentityWitness
+                            }
+                            NominalReadCode::UnsupportedForm
+                            | NominalReadCode::UnresolvedConversion => {
+                                ExactTypeProjectionErrorCode::UnsupportedExactType
+                            }
+                            NominalReadCode::Stopped => ExactTypeProjectionErrorCode::Stopped,
+                        };
+                        ctx.error(code, error.node, "selected_source_unit")
                     }
                 })?;
             ctx.package_locus("runtime_unit_results");

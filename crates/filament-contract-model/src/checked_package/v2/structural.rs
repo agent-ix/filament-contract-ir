@@ -1972,16 +1972,17 @@ fn typed_compound_unit_term<'t>(
         Some((position, node, CheckedNodeKind::ScalarType(ScalarTypeForm::Unit))) => {
             match node.owner.as_ref() {
                 Some(super::CheckedNodeOwner::Source { .. }) => {
-                    super::identity::nominal_body_if_closed(position, body_table, cx)?
-                        .is_some_and(|body| {
-                        matches!(
-                            body.kind(),
-                            super::identity::NominalBodyKind::Unit {
-                                target_unit_node_id: None,
-                                ..
-                            }
-                        )
-                    })
+                    super::identity::nominal_body_if_closed(position, body_table, cx)?.is_some_and(
+                        |body| {
+                            matches!(
+                                body.kind(),
+                                super::identity::NominalBodyKind::Unit {
+                                    target_unit_node_id: None,
+                                    ..
+                                }
+                            )
+                        },
+                    )
                 }
                 Some(super::CheckedNodeOwner::Model {
                     identity,
@@ -2370,10 +2371,7 @@ fn map_value_path_matches(
     }
     let compare = |left: &CheckedNodeId, right: &CheckedNodeId, cx: &mut ReadContext| {
         left.cmp_bounded(right, &mut |event| match event {
-            NodeComparisonEvent::Step => cx
-                .bounds()
-                .poll()
-                .map_err(ValidationFailure::Stopped),
+            NodeComparisonEvent::Step => cx.bounds().poll().map_err(ValidationFailure::Stopped),
             NodeComparisonEvent::Reserve(bytes) => cx.reserve(bytes),
         })
     };
@@ -2506,8 +2504,7 @@ pub(super) fn application_dependencies_at(
     cx: &mut ReadContext,
 ) -> Result<Option<ScratchVec<CheckedNodeId>>, ValidationFailure> {
     let mut binders = ScratchVec::default();
-    let Some(mut join) =
-        application_dependencies_split_at(position, body_table, cx, &mut binders)?
+    let Some(mut join) = application_dependencies_split_at(position, body_table, cx, &mut binders)?
     else {
         return Ok(None);
     };
@@ -3079,7 +3076,10 @@ mod tests {
                         index: &GraphIndex<'_>,
                         keys: &[std::sync::Arc<CheckedNodeId>]| {
             let mut cx = context(u64::MAX);
-            let handles = nodes.iter().map(|node| node.body.clone()).collect::<Vec<_>>();
+            let handles = nodes
+                .iter()
+                .map(|node| node.body.clone())
+                .collect::<Vec<_>>();
             let rows = vec![Vec::new(); handles.len()];
             let body_table = super::super::graph_storage::BodyTable::new(&handles, &rows);
             validate_structural_nodes_with_keys(

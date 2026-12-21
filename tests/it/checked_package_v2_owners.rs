@@ -18,7 +18,7 @@ use filament_contract_model::{
 };
 use filament_exact::{PathSegment, Presence, ValueType};
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 fn bounded_tuple_rows(
     package: &CheckedPackageV2,
@@ -312,12 +312,10 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
         .expect("record")
         .node_id()
         .into_owned();
-    assert!(
-        package
-            .graph()
-            .nodes()
-            .any(|node| node.semantic_form().as_ref() == "enum")
-    );
+    assert!(package
+        .graph()
+        .nodes()
+        .any(|node| node.semantic_form().as_ref() == "enum"));
     let source = &package.lock().sources[0];
     let key = filament_contract_model::exact_fixture::node_key(
         "fsl-record-stage",
@@ -1362,12 +1360,10 @@ fn tc_229_fspec_published_population_binding_fixture_admits() {
             application["body"]["arguments"][0]["target"],
             *population_id
         );
-        assert!(
-            application["dependencies"]
-                .as_array()
-                .unwrap()
-                .contains(population_id)
-        );
+        assert!(application["dependencies"]
+            .as_array()
+            .unwrap()
+            .contains(population_id));
     }
 
     let mut missing = CheckedPackageEvidence::new();

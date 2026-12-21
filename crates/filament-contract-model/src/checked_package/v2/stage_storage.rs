@@ -926,10 +926,7 @@ mod tests {
     fn budget(limit: u64) -> (filament_exact::Bounds, filament_exact::StorageBudget) {
         (
             crate::exact_fixture::bounds(),
-            filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                limit,
-            ),
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit),
         )
     }
 
@@ -1180,10 +1177,7 @@ mod tests {
             refusal.loci[0].path.as_ref().map(JsonPointer::as_str),
             Some("/source_map/0/regions")
         );
-        assert!(
-            unlimited.live() > 0,
-            "the refusal holds its diagnostic"
-        );
+        assert!(unlimited.live() > 0, "the refusal holds its diagnostic");
         let storage = unlimited.clone();
         drop(refusal);
         drop(unlimited);

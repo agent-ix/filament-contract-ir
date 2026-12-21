@@ -34,10 +34,8 @@ fn retain_graph_indices(package: &mut CheckedPackageV2) {
     package.node_index = super::super::retained_node_index(&package.wire).into();
     let nodes = &package.wire.semantic_graph.nodes;
     let bounds = crate::checked_package::v2::test_unbounded_bounds();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     package.structural_keys = super::super::retained_vector(
         super::super::node_index::rebuild_keys(
             nodes.len(),

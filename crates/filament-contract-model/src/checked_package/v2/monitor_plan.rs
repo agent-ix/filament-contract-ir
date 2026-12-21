@@ -608,8 +608,7 @@ mod bounded_clock_tests {
             ordinal: 0,
         };
         let refusal_bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let refusal_storage =
-            StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let refusal_storage = StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let refusal_clock = BoundedClockBudget {
             occurrence: &occurrence,
             bounds: &refusal_bounds,
@@ -982,11 +981,8 @@ fn outcome<Body>(
             return Some(false);
         }
         let instance_fields = graph.fields::<3>(*instance)?;
-        let [
-            ("subject", subject),
-            ("subformula", subformula),
-            ("origin", origin),
-        ] = instance_fields.as_slice()
+        let [("subject", subject), ("subformula", subformula), ("origin", origin)] =
+            instance_fields.as_slice()
         else {
             return Some(false);
         };
@@ -1076,11 +1072,7 @@ fn activation_type<Body>(
             return Some(false);
         }
         let fields = graph.fields::<3>(*record)?;
-        let [
-            ("subformula", subformula),
-            ("origin", origin),
-            ("status", _),
-        ] = fields.as_slice()
+        let [("subformula", subformula), ("origin", origin), ("status", _)] = fields.as_slice()
         else {
             return Some(false);
         };
@@ -1459,7 +1451,7 @@ pub(super) fn validate_dependencies<Body>(
 
 #[cfg(test)]
 mod admission_storage_tests {
-    use super::super::{CheckedJson, test_support::node_id};
+    use super::super::{test_support::node_id, CheckedJson};
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;
