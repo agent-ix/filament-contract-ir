@@ -688,6 +688,15 @@ fn step(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn unbounded_context() -> ReadContext<'static> {
+        let bounds = filament_exact::Bounds::unbounded();
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
+        ReadContext::bounded(&bounds, &storage)
+    }
     use crate::checked_package::shared::{CheckedOccurrence, CheckedPackageRefusalCause};
     use ix_trace_rs::trace;
 
@@ -790,7 +799,7 @@ mod tests {
             &terms,
             &wire.source_map,
             &rows,
-            &mut ReadContext::new(u64::MAX),
+            &mut unbounded_context(),
         )
         .unwrap();
         assert!(
@@ -808,7 +817,7 @@ mod tests {
                 &terms,
                 &wire.source_map,
                 &duplicate,
-                &mut ReadContext::new(u64::MAX),
+                &mut unbounded_context(),
             )
         else {
             panic!("duplicate ordinals across functions must refuse");
@@ -827,7 +836,7 @@ mod tests {
             &terms,
             &wire.source_map,
             &gap_rows,
-            &mut ReadContext::new(u64::MAX),
+            &mut unbounded_context(),
         )
         .unwrap();
         assert!(gap, "ordinal 2 witnesses a missing ordinal 1");
@@ -879,7 +888,7 @@ mod tests {
             &terms,
             &wire.source_map,
             &rows,
-            &mut ReadContext::new(u64::MAX),
+            &mut unbounded_context(),
         )
         .unwrap();
         assert!(!gap, "assigned ordinals are consecutive from zero");
@@ -953,7 +962,7 @@ mod tests {
             terms: &terms,
             index: &index,
         }
-        .walk(function, 0, &mut ReadContext::new(u64::MAX))
+        .walk(function, 0, &mut unbounded_context())
         .unwrap()
         .counts
         .into_iter()
@@ -1087,11 +1096,11 @@ mod tests {
         );
         let app_value = serde_json::to_value(&app).unwrap();
         let rows = [body_row(&app_value, "caller", 0)];
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = unbounded_context();
         validate(&wire, &kinds, &terms, &rows, &mut cx)
             .expect("the option payload application has its captured row");
 
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = unbounded_context();
         let Err(ValidationFailure::Refused(refusal)) =
             validate(&wire, &kinds, &terms, &[], &mut cx)
         else {

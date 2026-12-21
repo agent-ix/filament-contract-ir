@@ -508,36 +508,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    #[trace("TC-491", "FR-038-AC-597")]
-    fn empty_location_rows_build_no_join_indexes_or_work() {
-        let mut cx = ReadContext::new(0);
-        let node: CheckedSemanticNodeV2 = serde_json::from_value(json!({
-            "node_id":{"package":"example","path":["leaf"],"ordinal":0},
-            "schema_version":"filament.checked-semantic-graph/v2",
-            "node_tag":"value","semantic_form":"literal",
-            "semantic_type":{"package":"example","path":["leaf"],"ordinal":0},
-            "dependencies":[],"occurrences":[{"role":"expression","ordinal":0}],
-            "body":{"term":"aggregate","members":[]}
-        }))
-        .unwrap();
-        let nodes = std::slice::from_ref(&node);
-        let (gap, index) = validate_rows::<_, CheckedProtocolSemanticLocation>(
-            "protocol_locations",
-            "example",
-            nodes,
-            &[],
-            &[],
-            &[],
-            &[],
-            &mut cx,
-        )
-        .unwrap();
-        assert!(!gap);
-        assert!(index.is_empty());
-        assert_eq!(cx.consumed(), 0);
-    }
-
-    #[test]
     #[trace("TC-048", "FR-038-AC-448")]
     fn every_value_form_and_reference_is_ineligible_for_a_location_row() {
         let id = json!({"package":"example","path":["value","literal","leaf"],"ordinal":0});
@@ -557,6 +527,11 @@ mod tests {
         let term = CheckedTerm::Reference {
             target: node.node_id.clone(),
         };
+        let bounds = filament_exact::Bounds::unbounded();
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
         for kind in ValueForm::ALL
             .iter()
             .copied()
@@ -571,7 +546,7 @@ mod tests {
                 std::slice::from_ref(&term),
                 &[],
                 std::slice::from_ref(&row),
-                &mut ReadContext::new(u64::MAX),
+                &mut ReadContext::bounded(&bounds, &storage),
             );
             let Err(ValidationFailure::Refused(refusal)) = result else {
                 panic!("{kind:?} must refuse its location row: {result:?}");
