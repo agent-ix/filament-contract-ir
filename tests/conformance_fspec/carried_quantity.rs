@@ -15,7 +15,7 @@ use filament_contract_model::{
     ExactTypeProjectionErrorCode, LiteralKind, ScalarTypeForm, SelectedExactIdentities,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn vectors() -> Value {
@@ -573,7 +573,6 @@ fn published_bounded_quantity_shape_and_bounds_policy() {
                 required_source_selections: Vec::new(),
                 supported_tags: CheckedNodeTag::ALL.iter().copied().collect(),
                 require_bounds: true,
-                work_limit: 100_000,
             };
             let graph_ids = model
                 .resolved_graph()
@@ -870,11 +869,13 @@ fn bounded_quantity_add_requires_an_ordinary_unit_result() {
         .iter()
         .find(|form| form["id"] == "BQ-08")
         .expect("BQ-08");
-    assert!(case["operations"]
-        .as_array()
-        .expect("BQ operations")
-        .iter()
-        .any(|operation| operation == "filament.op.quantity.add"));
+    assert!(
+        case["operations"]
+            .as_array()
+            .expect("BQ operations")
+            .iter()
+            .any(|operation| operation == "filament.op.quantity.add")
+    );
     let mut package = Package::new();
     let all = &vectors()["nodes"];
     for name in ["rational", "text", "integer"] {
@@ -1029,9 +1030,16 @@ fn published_carried_quantity_positions_lower_without_covering_a_bare_unit() {
         required_source_selections: Vec::new(),
         supported_tags: CheckedNodeTag::ALL.iter().copied().collect(),
         require_bounds: true,
-        work_limit: 100_000,
     };
-    let records = admitted.lower(&request_ids, &profile).records;
+    let records = admitted
+        .lower(
+            &request_ids,
+            &profile,
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering")
+        .records;
     assert_eq!(records.len(), requests.len());
     for (index, (request, carried, carrier, form)) in [
         (

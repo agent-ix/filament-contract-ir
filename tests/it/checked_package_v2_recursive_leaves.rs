@@ -12,9 +12,9 @@
 //! cycle's members share one `recursion_group`.
 
 use crate::support::checked_package::{
-    canonical, evidence_for, fixture_source, node_id, nominal_package, owned_structural_node,
-    pointer, reassign_node_ids, refusal, refusal_at, settle, source_owner, ExpectedRefusal,
-    BOOLEAN_KEY, INTEGER_KEY,
+    BOOLEAN_KEY, ExpectedRefusal, INTEGER_KEY, canonical, evidence_for, fixture_source, node_id,
+    nominal_package, owned_structural_node, pointer, reassign_node_ids, refusal, refusal_at,
+    settle, source_owner,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedNodePathSegment, CheckedNodeTag, CheckedPackageLimit,
@@ -23,7 +23,7 @@ use filament_contract_model::{
     ContractPackageReadResult, ContractPackageWireV1, ContractRootViewV1, LoweringProfileRef,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 type Typed = (String, Value);
@@ -1254,9 +1254,15 @@ fn recursive_group_round_trips_with_original_node_keys() {
         required_source_selections: Vec::new(),
         supported_tags: CheckedNodeTag::ALL.iter().copied().collect(),
         require_bounds: false,
-        work_limit: u64::MAX,
     };
-    let result = admitted.lower(std::slice::from_ref(&root), &profile);
+    let result = admitted
+        .lower(
+            std::slice::from_ref(&root),
+            &profile,
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let bytes = result.package.canonical_bytes().expect("complete package");
     let outcome = ContractPackageWireV1::read(
         bytes,
@@ -1302,7 +1308,14 @@ fn recursive_group_round_trips_with_original_node_keys() {
         .map(|node| node.node_id.clone())
         .collect::<Vec<_>>();
     assert_eq!(emitted_group, source_group);
-    let again = admitted.lower(std::slice::from_ref(&root), &profile);
+    let again = admitted
+        .lower(
+            std::slice::from_ref(&root),
+            &profile,
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     assert_eq!(again.package.canonical_bytes(), Some(bytes));
 }
 
@@ -1332,9 +1345,15 @@ fn reached_view_visits_an_admitted_recursion_group_once() {
         required_source_selections: Vec::new(),
         supported_tags: CheckedNodeTag::ALL.iter().copied().collect(),
         require_bounds: false,
-        work_limit: u64::MAX,
     };
-    let result = admitted.lower(std::slice::from_ref(&root), &profile);
+    let result = admitted
+        .lower(
+            std::slice::from_ref(&root),
+            &profile,
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let ContractRootViewV1::Lowered(view) = result
         .package
         .wire()

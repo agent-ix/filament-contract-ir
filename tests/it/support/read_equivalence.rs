@@ -119,7 +119,6 @@ pub(crate) fn assert_admitted_views_equal(
         required_source_selections: Vec::new(),
         supported_tags: CheckedNodeTag::ALL.iter().copied().collect(),
         require_bounds: false,
-        work_limit: u64::MAX,
     };
     assert!(
         !left.resolved_graph().nodes.is_empty(),
@@ -164,8 +163,28 @@ pub(crate) fn assert_admitted_views_equal(
             visits.set(value);
         });
         let request = std::slice::from_ref(id);
-        let expected = left.lower(request, &profile);
-        let actual = right.lower(request, &profile);
+        let expected = left
+            .lower(
+                request,
+                &profile,
+                &filament_exact::Bounds::unbounded(),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    u64::MAX,
+                ),
+            )
+            .expect("unbounded test lowering");
+        let actual = right
+            .lower(
+                request,
+                &profile,
+                &filament_exact::Bounds::unbounded(),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    u64::MAX,
+                ),
+            )
+            .expect("unbounded test lowering");
         assert_eq!(
             expected.records.len(),
             1,

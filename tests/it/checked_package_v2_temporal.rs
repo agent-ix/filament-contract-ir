@@ -23,7 +23,7 @@ use filament_contract_model::{
     CheckedPackageV2ReadResult, CompleteLoweringProfileV2, CompleteLoweringRecordV2,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 // ---------------------------------------------------------------------------
@@ -518,7 +518,6 @@ fn profile_supporting(tags: &[CheckedNodeTag]) -> CompleteLoweringProfileV2 {
         required_source_selections: Vec::new(),
         supported_tags: tags.iter().copied().collect(),
         require_bounds: false,
-        work_limit: u64::MAX,
     }
 }
 
@@ -592,7 +591,14 @@ fn tc_048_every_temporal_identity_admits_at_its_node_and_lowers_as_data() {
         CheckedNodeTag::Value,
         CheckedNodeTag::Temporal,
     ]);
-    let lowered = reader.lower(std::slice::from_ref(&clause_key), &temporal_only);
+    let lowered = reader
+        .lower(
+            std::slice::from_ref(&clause_key),
+            &temporal_only,
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     assert!(
         matches!(lowered.records[0], CompleteLoweringRecordV2::Lowered { .. }),
         "{:?}",
@@ -600,7 +606,14 @@ fn tc_048_every_temporal_identity_admits_at_its_node_and_lowers_as_data() {
     );
     let mut without = temporal_only.clone();
     without.supported_tags.remove(&CheckedNodeTag::Temporal);
-    let refused = reader.lower(std::slice::from_ref(&clause_key), &without);
+    let refused = reader
+        .lower(
+            std::slice::from_ref(&clause_key),
+            &without,
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     assert!(
         matches!(
             refused.records[0],
@@ -657,8 +670,8 @@ fn tc_048_temporal_members_keep_their_closed_shape_for_population() {
     ] {
         admitted(label, &package);
         let mut with_population = package.clone();
-        with_population["semantic_graph"]["nodes"][position]["body"]["operation"]["member"]
-            ["population"] = node_id(&"a".repeat(64));
+        with_population["semantic_graph"]["nodes"][position]["body"]["operation"]["member"]["population"] =
+            node_id(&"a".repeat(64));
         settle(&mut with_population);
         let mut with_stray = package;
         with_stray["semantic_graph"]["nodes"][position]["body"]["operation"]["member"]["stray"] =
@@ -2078,8 +2091,8 @@ fn tc_048_wrong_declaring_nodes_cannot_name_a_fairness_operation() {
         CheckedPackageV2ReadResult::Admitted(_)
     ));
 
-    package["semantic_graph"]["nodes"][fair]["body"]["operation"]["member"]["target"]
-        ["declaration"] = node_id(&interface_key);
+    package["semantic_graph"]["nodes"][fair]["body"]["operation"]["member"]["target"]["declaration"] =
+        node_id(&interface_key);
     settle(&mut package);
     let CheckedPackageV2ReadResult::Refused(refusal) =
         read_with_model(&package, &document, CheckedPackageReadLimits::bounded())
@@ -2394,8 +2407,8 @@ fn tc_048_each_of_the_five_fr_250_profiles_admits_as_the_clause_profile() {
 pub(super) fn clause_law(identity: &str, lock_row: Option<(&str, &str)>) -> (Value, usize) {
     let mut package = v2_all_families();
     let clause_at = clause(&package);
-    package["semantic_graph"]["nodes"][clause_at]["body"]["operation"]["laws"][0]["definition"]
-        ["identity"] = json!(identity);
+    package["semantic_graph"]["nodes"][clause_at]["body"]["operation"]["laws"][0]["definition"]["identity"] =
+        json!(identity);
     if let Some((role, definition)) = lock_row {
         package["lock"]["profile_selections"]
             .as_array_mut()
@@ -2526,8 +2539,8 @@ fn tc_048_an_unknown_profile_is_checked_first_and_is_not_read_as_bounded() {
     let root = find_identity(&package, &temporal_identity("eventually"));
     package["semantic_graph"]["nodes"][root]["body"]["operation"]["member"] = unbounded();
     let clause_at = clause(&package);
-    package["semantic_graph"]["nodes"][clause_at]["body"]["operation"]["laws"][0]["definition"]
-        ["identity"] = json!("filament.fixture.temporal-profile/v1");
+    package["semantic_graph"]["nodes"][clause_at]["body"]["operation"]["laws"][0]["definition"]["identity"] =
+        json!("filament.fixture.temporal-profile/v1");
     package["semantic_graph"]["nodes"][clause_at]["body"]["arguments"][0] = refer(&aaaa());
     settle(&mut package);
     expect(
@@ -2548,8 +2561,8 @@ fn tc_048_unknown_profile_precedes_temporal_binding_profile_join() {
     let mut package = v2_all_families();
     let mut binding = package["temporal_bindings"][0].clone();
     let clause_at = clause(&package);
-    package["semantic_graph"]["nodes"][clause_at]["body"]["operation"]["laws"][0]["definition"]
-        ["identity"] = json!("filament.fixture.temporal-profile/v1");
+    package["semantic_graph"]["nodes"][clause_at]["body"]["operation"]["laws"][0]["definition"]["identity"] =
+        json!("filament.fixture.temporal-profile/v1");
     settle(&mut package);
 
     let current_clause = clause(&package);
@@ -2638,11 +2651,11 @@ fn tc_048_the_lower_key_clause_is_read_first_whatever_its_defect() {
             let added = second_clause(&mut package, "other", closed("0", "3"), own_is_unknown);
             let own = clause(&package);
             if own_is_unknown {
-                package["semantic_graph"]["nodes"][own]["body"]["operation"]["laws"][0]
-                    ["definition"]["identity"] = json!("filament.fixture.temporal-profile/v1");
+                package["semantic_graph"]["nodes"][own]["body"]["operation"]["laws"][0]["definition"]
+                    ["identity"] = json!("filament.fixture.temporal-profile/v1");
             } else {
-                package["semantic_graph"]["nodes"][added]["body"]["operation"]["laws"][0]
-                    ["definition"]["identity"] = json!("filament.fixture.temporal-profile/v1");
+                package["semantic_graph"]["nodes"][added]["body"]["operation"]["laws"][0]["definition"]
+                    ["identity"] = json!("filament.fixture.temporal-profile/v1");
                 package["semantic_graph"]["nodes"][own]["body"]["arguments"][0] = refer(&aaaa());
             }
             if lower_is_own {
@@ -3567,11 +3580,13 @@ fn finite_clock_fixture() -> (Value, usize) {
 
 fn finite_clock_fixture_with(variables: &[&str]) -> (Value, usize) {
     let (mut package, at) = finite_hyper(|body| {
-        body["members"][3]["value"]["members"] = json!(variables
-            .iter()
-            .map(|variable| json!({"term": "aggregate", "members": [
+        body["members"][3]["value"]["members"] = json!(
+            variables
+                .iter()
+                .map(|variable| json!({"term": "aggregate", "members": [
                 named("variable", text(variable)), named("quantifier", text("forall"))]}))
-            .collect::<Vec<_>>());
+                .collect::<Vec<_>>()
+        );
     });
     select_profile(&mut package, BOUNDED);
     claim_occurrence(&mut package, at);
@@ -4488,9 +4503,11 @@ fn a_hyper_clauses_body_wrapper_has_no_temporal_name_row_and_its_node_is_named()
     let wrapper = nodes(&package)[clause(&package)]["node_id"].clone();
     let hyper_id = nodes(&package)[hyper]["node_id"].clone();
     // The wrapper carries a claim occurrence and no name row.
-    assert!(!package["temporal_clause_names"]
-        .as_array()
-        .is_some_and(|rows| rows.iter().any(|row| row["declaration"] == wrapper)));
+    assert!(
+        !package["temporal_clause_names"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["declaration"] == wrapper))
+    );
     let named: Vec<_> = package["claim_names"]
         .as_array()
         .expect("claim rows")
@@ -5054,10 +5071,12 @@ fn tc_346_a_finite_domain_hyperproperty_has_no_subjects_alias_or_fairness_and_a_
         .iter()
         .find(|node| node["semantic_form"] == "hyperproperty")
         .expect("hyperproperty node");
-    assert!(claim["dependencies"]
-        .as_array()
-        .expect("dependency list")
-        .contains(&domain["node_id"]));
+    assert!(
+        claim["dependencies"]
+            .as_array()
+            .expect("dependency list")
+            .contains(&domain["node_id"])
+    );
     assert!(admitted_package.graph().nodes().any(|node| {
         node.node_id
             == serde_json::from_value(domain["node_id"].clone()).expect("finite trace node ID")
@@ -5473,9 +5492,11 @@ fn tc_486_a_body_wrapper_over_its_first_subjects_model_root_reads_and_writes() {
     let rows = admitted.temporal_bindings().expect("rows");
     assert_eq!(rows.len(), 2, "one row per quantified trace");
     assert!(rows.iter().all(|row| row.declaration == hyper_id));
-    assert!(admitted.temporal_clause_names().is_none_or(|names| names
-        .iter()
-        .all(|row| row.declaration != typed_node_id_of(&package, wrapper))));
+    assert!(admitted.temporal_clause_names().is_none_or(|names| {
+        names
+            .iter()
+            .all(|row| row.declaration != typed_node_id_of(&package, wrapper))
+    }));
     let encoded = filament_contract_model::encode_checked_package_v2(
         admitted.name(),
         admitted.lock(),
@@ -6457,11 +6478,13 @@ fn a_hyper_claim_names_row_carries_its_locked_source_unit() {
     );
     admitted("a hyper row with its unit", &package);
     // The temporal_bindings rows carry none.
-    assert!(package["temporal_bindings"]
-        .as_array()
-        .expect("rows")
-        .iter()
-        .all(|row| row.get("source_unit").is_none()));
+    assert!(
+        package["temporal_bindings"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .all(|row| row.get("source_unit").is_none())
+    );
 
     // Missing.
     let mut missing = package.clone();
@@ -6683,8 +6706,8 @@ fn hyper_wrapper_duration_resolves_only_in_its_claim_source_unit() {
     admitted("source Time/s/ms and own duration bounds", &package);
     let bound_path = at_node(formula, "/body/arguments/0/members/3/value");
     let mut wrong = package.clone();
-    wrong["semantic_graph"]["nodes"][formula]["body"]["arguments"][0]["members"][3]["value"]
-        ["type"] = hyper_source_unit_id("s", 0);
+    wrong["semantic_graph"]["nodes"][formula]["body"]["arguments"][0]["members"][3]["value"]["type"] =
+        hyper_source_unit_id("s", 0);
     expect(
         "wrong unit in same source",
         &wrong,
@@ -7136,14 +7159,16 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
         count += 1;
     }
     assert!(count >= 2);
-    assert!(!read
-        .checked_term_data()
-        .unwrap()
-        .use_locations
-        .as_ref()
-        .unwrap()
-        .iter()
-        .any(|row| row.root.declaration == wrapper_id));
+    assert!(
+        !read
+            .checked_term_data()
+            .unwrap()
+            .use_locations
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|row| row.root.declaration == wrapper_id)
+    );
     let wrapper_root = CheckedUseLocationRoot {
         declaration: wrapper_id,
         occurrence: 0,
@@ -7196,13 +7221,13 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
         let (mut aggregate, formula) = aggregate_package(POSITIONS, terms);
         if kind == "fraction" {
             let rational = push_member_scalar(&mut aggregate, "rational");
-            let threshold = aggregate["semantic_graph"]["nodes"][formula]["body"]["arguments"][0]
-                ["members"]
-                .as_array_mut()
-                .unwrap()
-                .iter_mut()
-                .find(|member| member["name"] == "threshold")
-                .unwrap();
+            let threshold =
+                aggregate["semantic_graph"]["nodes"][formula]["body"]["arguments"][0]["members"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|member| member["name"] == "threshold")
+                    .unwrap();
             threshold["value"]["type"] = node_id(&rational);
             settle(&mut aggregate);
         }
@@ -7281,10 +7306,10 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
                 .iter()
                 .position(|node| node["node_id"] == application)
                 .unwrap();
-            let members = aggregate["semantic_graph"]["nodes"][formula]["body"]["arguments"][0]
-                ["members"]
-                .as_array_mut()
-                .unwrap();
+            let members =
+                aggregate["semantic_graph"]["nodes"][formula]["body"]["arguments"][0]["members"]
+                    .as_array_mut()
+                    .unwrap();
             members
                 .iter_mut()
                 .find(|member| member["name"] == name)

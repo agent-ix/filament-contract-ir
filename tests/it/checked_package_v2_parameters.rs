@@ -11,9 +11,9 @@
 //! assigned its own structural path.
 
 use crate::support::checked_package::{
-    canonical, evidence_for, fixture_source, index_fixture_node_ids, node_id,
+    ExpectedRefusal, canonical, evidence_for, fixture_source, index_fixture_node_ids, node_id,
     nominal_fixture_members, nominal_package, rebuild_source_map, refusal, refusal_at_id,
-    source_owner, ExpectedRefusal,
+    source_owner,
 };
 use filament_contract_model::{
     CheckedCallableIdentity, CheckedCallableReadErrorCode, CheckedNodeId, CheckedNodeKind,
@@ -23,7 +23,7 @@ use filament_contract_model::{
     CompleteLoweringRecordV2, SelectedOperationMembers, ValueForm,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::LazyLock;
 
 type Mutation = Box<dyn Fn(&mut Value)>;
@@ -408,9 +408,15 @@ fn tc_048_a_function_with_parameters_reads_and_lowers() {
         required_source_selections: Vec::new(),
         supported_tags: CheckedNodeTag::ALL.iter().copied().collect(),
         require_bounds: false,
-        work_limit: 10_000,
     };
-    let lowered = admitted.lower(&every_node, &profile);
+    let lowered = admitted
+        .lower(
+            &every_node,
+            &profile,
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     for record in &lowered.records {
         assert!(
             matches!(record, CompleteLoweringRecordV2::Lowered { .. }),
@@ -418,14 +424,17 @@ fn tc_048_a_function_with_parameters_reads_and_lowers() {
         );
     }
     for (request, record) in every_node.iter().zip(&lowered.records) {
-        let single = admitted.lower(std::slice::from_ref(request), &profile);
-        assert_eq!(record, &single.records[0]);
-    }
-    let mut stopped = profile;
-    stopped.work_limit = 4;
-    let batch_stopped = admitted.lower(&every_node, &stopped);
-    for (request, record) in every_node.iter().zip(&batch_stopped.records) {
-        let single = admitted.lower(std::slice::from_ref(request), &stopped);
+        let single = admitted
+            .lower(
+                std::slice::from_ref(request),
+                &profile,
+                &filament_exact::Bounds::unbounded(),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    u64::MAX,
+                ),
+            )
+            .expect("unbounded test lowering");
         assert_eq!(record, &single.records[0]);
     }
 }

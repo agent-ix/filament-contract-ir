@@ -188,8 +188,54 @@ fn profile() -> CompleteLoweringProfileV2 {
         required_source_selections: Vec::new(),
         supported_tags: BTreeSet::from([CheckedNodeTag::ScalarType]),
         require_bounds: false,
-        work_limit: u64::MAX,
     }
+}
+
+#[trace("FR-035-AC-1")]
+#[test]
+fn lowering_returns_caller_cancellation_and_storage_stops() {
+    use filament_exact::{
+        Bounds, Cancel, CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass, ValueLimits,
+    };
+
+    let package = package(u64::MAX);
+    let request = requested()[0].clone();
+    let cancel = Cancel::new();
+    cancel.cancel(CancelCause::Requested);
+    let bounds = Bounds::new(
+        ValueLimits {
+            integer_bits: u64::MAX,
+            decimal_digits: u64::MAX,
+            scale_expansion: u64::MAX,
+            text_input_bytes: u64::MAX,
+            text_scalars: u64::MAX,
+            normalized_scalars: u64::MAX,
+            unit_edges: u64::MAX,
+            value_occurrences: u64::MAX,
+        },
+        cancel,
+    );
+    assert!(matches!(
+        package.lower(
+            std::slice::from_ref(&request),
+            &profile(),
+            &bounds,
+            &StorageBudget::new(StorageClass::Workspace, u64::MAX),
+        ),
+        Err(Stop::Cancelled {
+            cause: CancelCause::Requested
+        })
+    ));
+
+    assert!(matches!(
+        package.lower(
+            std::slice::from_ref(&request),
+            &profile(),
+            &Bounds::unbounded(),
+            &StorageBudget::new(StorageClass::Workspace, 0),
+        ),
+        Err(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
+    ));
 }
 
 fn shared_closure_package(roots: usize, shared: usize) -> (CheckedPackageV2, Vec<CheckedNodeId>) {
@@ -257,7 +303,17 @@ fn shared_closure_body_walks_scale_with_nodes_not_requests() {
             let (package, requests) = shared_closure_package(roots, shared);
             let admission_walks = BODY_WALKS.with(std::cell::Cell::get);
             let start = std::time::Instant::now();
-            let lowered = package.lower(&requests, &profile());
+            let lowered = package
+                .lower(
+                    &requests,
+                    &profile(),
+                    &filament_exact::Bounds::unbounded(),
+                    &filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        u64::MAX,
+                    ),
+                )
+                .expect("unbounded test lowering");
             let lower_elapsed_ns = start.elapsed().as_nanos();
             assert_eq!(lowered.records.len(), roots);
             let walks = BODY_WALKS.with(std::cell::Cell::get);
@@ -273,14 +329,17 @@ fn shared_closure_body_walks_scale_with_nodes_not_requests() {
                 })
             );
             for (request, batch_record) in requests.iter().zip(&lowered.records) {
-                let single = package.lower(std::slice::from_ref(request), &profile());
-                assert_eq!(batch_record, &single.records[0]);
-            }
-            let mut stopped = profile();
-            stopped.work_limit = 4;
-            let batch_stopped = package.lower(&requests, &stopped);
-            for (request, batch_record) in requests.iter().zip(&batch_stopped.records) {
-                let single = package.lower(std::slice::from_ref(request), &stopped);
+                let single = package
+                    .lower(
+                        std::slice::from_ref(request),
+                        &profile(),
+                        &filament_exact::Bounds::unbounded(),
+                        &filament_exact::StorageBudget::new(
+                            filament_exact::StorageClass::Workspace,
+                            u64::MAX,
+                        ),
+                    )
+                    .expect("unbounded test lowering");
                 assert_eq!(batch_record, &single.records[0]);
             }
             measured.push((roots, shared, walks));
@@ -301,7 +360,17 @@ fn one_request_compares_ids_by_its_closure_not_by_graph_size() {
         let (package, requests) = shared_closure_package(roots, 8);
         let request = std::slice::from_ref(&requests[0]);
         crate::checked_package::shared::checked_node_comparisons::reset();
-        let lowered = package.lower(request, &profile());
+        let lowered = package
+            .lower(
+                request,
+                &profile(),
+                &filament_exact::Bounds::unbounded(),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    u64::MAX,
+                ),
+            )
+            .expect("unbounded test lowering");
         let count = crate::checked_package::shared::checked_node_comparisons::count();
         let [CompleteLoweringRecordV2::Lowered { node }] = &lowered.records[..] else {
             panic!("the leaf lowers: {:?}", lowered.records);
@@ -328,7 +397,14 @@ fn one_request_compares_ids_by_its_closure_not_by_graph_size() {
 fn independently_lowered_records_revalidate_no_body_and_equal_single_requests() {
     let (package, requests) = shared_closure_package(4, 8);
     BODY_WALKS.with(|walks| walks.set(0));
-    let records = package.lower_independent_records(&requests, &profile());
+    let records = package
+        .lower_independent_records(
+            &requests,
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     assert_eq!(records.len(), requests.len());
     assert_eq!(
         BODY_WALKS.with(std::cell::Cell::get),
@@ -336,7 +412,17 @@ fn independently_lowered_records_revalidate_no_body_and_equal_single_requests() 
         "admission retained body facts"
     );
     for (request, record) in requests.iter().zip(records) {
-        let single = package.lower(std::slice::from_ref(request), &profile());
+        let single = package
+            .lower(
+                std::slice::from_ref(request),
+                &profile(),
+                &filament_exact::Bounds::unbounded(),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    u64::MAX,
+                ),
+            )
+            .expect("unbounded test lowering");
         assert_eq!(record, single.records[0]);
     }
 }
@@ -352,7 +438,16 @@ fn independently_lowered_records_do_not_inherit_a_union_package_byte_failure() {
         .iter()
         .map(|request| {
             unlimited
-                .lower(std::slice::from_ref(request), &profile())
+                .lower(
+                    std::slice::from_ref(request),
+                    &profile(),
+                    &filament_exact::Bounds::unbounded(),
+                    &filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        u64::MAX,
+                    ),
+                )
+                .expect("unbounded test lowering")
                 .package
                 .canonical_bytes()
                 .expect("one-item package bytes")
@@ -361,7 +456,13 @@ fn independently_lowered_records_do_not_inherit_a_union_package_byte_failure() {
         .max()
         .expect("requested items");
     let union_len = unlimited
-        .lower(&requests, &profile())
+        .lower(
+            &requests,
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering")
         .package
         .canonical_bytes()
         .expect("union package bytes")
@@ -369,7 +470,14 @@ fn independently_lowered_records_do_not_inherit_a_union_package_byte_failure() {
     assert!(union_len > single_max);
 
     let limited = package(single_max);
-    let grouped = limited.lower(&requests, &profile());
+    let grouped = limited
+        .lower(
+            &requests,
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     assert!(grouped.records.iter().all(|record| matches!(
         record,
         CompleteLoweringRecordV2::Failed {
@@ -381,18 +489,36 @@ fn independently_lowered_records_do_not_inherit_a_union_package_byte_failure() {
         .iter()
         .map(|request| {
             limited
-                .lower(std::slice::from_ref(request), &profile())
+                .lower(
+                    std::slice::from_ref(request),
+                    &profile(),
+                    &filament_exact::Bounds::unbounded(),
+                    &filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        u64::MAX,
+                    ),
+                )
+                .expect("unbounded test lowering")
                 .records
                 .into_iter()
                 .next()
                 .expect("one record")
         })
         .collect::<Vec<_>>();
-    let actual = limited.lower_independent_records(&requests, &profile());
+    let actual = limited
+        .lower_independent_records(
+            &requests,
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     assert_eq!(actual, expected);
-    assert!(actual
-        .iter()
-        .any(|record| matches!(record, CompleteLoweringRecordV2::Lowered { .. })));
+    assert!(
+        actual
+            .iter()
+            .any(|record| matches!(record, CompleteLoweringRecordV2::Lowered { .. }))
+    );
 }
 
 /// Tracing: FR-038-AC-308
@@ -425,17 +551,27 @@ fn grouped_recursive_shared_closure_keeps_independent_records() {
         .map(|(position, node)| (&node.node_id, position))
         .collect();
     package.lowering_facts = super::super::retained_vector(package.scan_lowering_facts(&index));
-    let batch = package.lower(&requests, &profile());
+    let batch = package
+        .lower(
+            &requests,
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     assert_eq!(batch.records.len(), 3);
     for (request, record) in requests.iter().zip(&batch.records) {
-        let single = package.lower(std::slice::from_ref(request), &profile());
-        assert_eq!(record, &single.records[0]);
-    }
-    let mut stopped = profile();
-    stopped.work_limit = 4;
-    let batch_stopped = package.lower(&requests, &stopped);
-    for (request, record) in requests.iter().zip(&batch_stopped.records) {
-        let single = package.lower(std::slice::from_ref(request), &stopped);
+        let single = package
+            .lower(
+                std::slice::from_ref(request),
+                &profile(),
+                &filament_exact::Bounds::unbounded(),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    u64::MAX,
+                ),
+            )
+            .expect("unbounded test lowering");
         assert_eq!(record, &single.records[0]);
     }
 }
@@ -452,7 +588,14 @@ fn a_request_does_not_inherit_the_nodes_that_reach_it() {
         "ordinal": 0,
     }))
     .expect("shared node");
-    let lowered = package.lower(std::slice::from_ref(&shared), &profile());
+    let lowered = package
+        .lower(
+            std::slice::from_ref(&shared),
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let [CompleteLoweringRecordV2::Lowered { node }] = &lowered.records[..] else {
         panic!("the shared node lowers: {:?}", lowered.records);
     };
@@ -463,7 +606,17 @@ fn a_request_does_not_inherit_the_nodes_that_reach_it() {
         );
     }
     for leaf in &leaves {
-        let lowered = package.lower(std::slice::from_ref(leaf), &profile());
+        let lowered = package
+            .lower(
+                std::slice::from_ref(leaf),
+                &profile(),
+                &filament_exact::Bounds::unbounded(),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    u64::MAX,
+                ),
+            )
+            .expect("unbounded test lowering");
         let [CompleteLoweringRecordV2::Lowered { node }] = &lowered.records[..] else {
             panic!("the leaf lowers: {:?}", lowered.records);
         };
@@ -499,7 +652,14 @@ fn lowered_ids(records: &[CompleteLoweringRecordV2]) -> Vec<&CheckedNodeId> {
 fn tc_047_equivalent_graph_construction_orders_have_one_package_value() {
     let source = package(u64::MAX);
     let selected = profile();
-    let result = source.lower(&requested(), &selected);
+    let result = source
+        .lower(
+            &requested(),
+            &selected,
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let source_maps = super::NodeSourceMaps::new(&source);
     let encode = |nodes: &[CompleteContractNodeV2]| {
         super::super::contract_package::ContractPackageWireV1::from_lowering(
@@ -531,18 +691,39 @@ fn tc_047_equivalent_graph_construction_orders_have_one_package_value() {
 #[trace("TC-048", "FR-038-AC-95")]
 #[test]
 fn tc_048_a_package_over_the_ceiling_fails_every_record_and_returns_no_package() {
-    let whole = package(u64::MAX).lower(&requested(), &profile());
+    let whole = package(u64::MAX)
+        .lower(
+            &requested(),
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     assert_eq!(lowered_ids(&whole.records).len(), 3);
     assert_eq!(whole.package.lowered().len(), 3);
     assert_eq!(whole.package.dependencies().len(), 1, "z reaches a");
     let length = whole.package.canonical_bytes().expect("bytes").len() as u64;
 
     // The retained limit equal to the package length lowers it.
-    let at = package(length).lower(&requested(), &profile());
+    let at = package(length)
+        .lower(
+            &requested(),
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     assert_eq!(at, whole);
 
     // One byte under: every record `failed` for `bytes`, and no package.
-    let under = package(length - 1).lower(&requested(), &profile());
+    let under = package(length - 1)
+        .lower(
+            &requested(),
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     assert_eq!(under.records.len(), 3);
     // The encoder reports the first failed byte charge.
     for (record, request) in under.records.iter().zip(requested()) {
@@ -586,7 +767,14 @@ fn tc_048_a_node_over_the_ceiling_fails_alone_and_leaves_its_siblings_unchanged(
         .len() as u64;
     // `x`'s complete typed node (it is self-typed, so its closure is empty).
     let packaged = package(u64::MAX);
-    let reference = packaged.lower(std::slice::from_ref(&x), &profile());
+    let reference = packaged
+        .lower(
+            std::slice::from_ref(&x),
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let node = match &reference.records[0] {
         CompleteLoweringRecordV2::Lowered { node } => node.as_ref(),
         other => panic!("unlimited reference lowering: {other:?}"),
@@ -638,22 +826,4 @@ fn tc_048_a_node_over_the_ceiling_fails_alone_and_leaves_its_siblings_unchanged(
         result.package.canonical_bytes(),
         without.package.canonical_bytes()
     );
-}
-
-/// A work-budget failure still names the `work` limit.
-#[trace("TC-048", "FR-038-AC-95")]
-#[test]
-fn tc_048_a_work_failure_still_names_the_work_limit() {
-    let mut tight = profile();
-    tight.work_limit = 0;
-    let result = package(u64::MAX).lower(&requested()[..1], &tight);
-    assert!(matches!(
-        &result.records[..],
-        [CompleteLoweringRecordV2::Failed {
-            limit_kind: CheckedPackageLimit::Work,
-            limit: 0,
-            consumed: 1,
-            ..
-        }]
-    ));
 }

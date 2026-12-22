@@ -13,7 +13,7 @@ use filament_contract_model::{
     CheckedPackageV2ReadResult, CompleteLoweringProfileV2, CompleteLoweringRecordV2,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 /// Every family in the all-families fixture, in graph order.
@@ -44,6 +44,18 @@ fn key(prefix: &str) -> String {
     checked_package::family_key(prefix)
 }
 
+fn profile() -> CompleteLoweringProfileV2 {
+    CompleteLoweringProfileV2 {
+        reference: filament_contract_model::LoweringProfileRef {
+            authority: "filament".into(),
+            identity: "complete-v1".into(),
+        },
+        required_source_selections: Vec::new(),
+        supported_tags: FAMILIES.iter().map(|(_, tag)| *tag).collect(),
+        require_bounds: false,
+    }
+}
+
 fn id(prefix: &str) -> CheckedNodeId {
     typed_node_id(&key(prefix))
 }
@@ -64,19 +76,6 @@ fn admit(value: &Value) -> CheckedPackageV2 {
     }
 }
 
-fn profile(work_limit: u64) -> CompleteLoweringProfileV2 {
-    CompleteLoweringProfileV2 {
-        reference: filament_contract_model::LoweringProfileRef {
-            authority: "filament".into(),
-            identity: "complete-v1".into(),
-        },
-        required_source_selections: Vec::new(),
-        supported_tags: FAMILIES.iter().map(|(_, tag)| *tag).collect(),
-        require_bounds: false,
-        work_limit,
-    }
-}
-
 fn lowered(record: &CompleteLoweringRecordV2) -> &filament_contract_model::CompleteContractNodeV2 {
     match record {
         CompleteLoweringRecordV2::Lowered { node } => node,
@@ -93,7 +92,14 @@ fn tc_050_every_family_lowers_with_its_exact_closure_and_identity() {
         .iter()
         .map(|(prefix, _)| id(prefix))
         .collect::<Vec<_>>();
-    let result = package.lower(&requested, &profile(u64::MAX));
+    let result = package
+        .lower(
+            &requested,
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     assert_eq!(result.package.source_package_name(), package.name());
     assert_eq!(result.records.len(), FAMILIES.len());
     for (position, ((prefix, tag), record)) in FAMILIES.iter().zip(&result.records).enumerate() {
@@ -196,7 +202,14 @@ fn tc_050_every_family_lowers_with_its_exact_closure_and_identity() {
         .iter()
         .map(|node| serde_json::from_value(node["node_id"].clone()).expect("node id"))
         .collect::<Vec<_>>();
-    let result = nominal.lower(&keys, &profile(u64::MAX));
+    let result = nominal
+        .lower(
+            &keys,
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let [member, declaration, unit, dimension] = [0, 1, 2, 3].map(|i| lowered(&result.records[i]));
     assert_eq!(member.dependencies, vec![keys[1].clone()]);
     assert_eq!(member.semantic_type, keys[1]);
@@ -219,7 +232,14 @@ fn tc_050_non_lowered_records_are_terminal_and_independent() {
     let missing = typed_node_id(&"0123456789abcdef".repeat(4));
 
     // invalid_input for a key outside the admitted graph.
-    let result = package.lower(&[missing.clone(), id("aaaa")], &profile(u64::MAX));
+    let result = package
+        .lower(
+            &[missing.clone(), id("aaaa")],
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     assert_eq!(
         result.records[0],
         CompleteLoweringRecordV2::InvalidInput { node_id: missing }
@@ -227,9 +247,16 @@ fn tc_050_non_lowered_records_are_terminal_and_independent() {
     assert_eq!(lowered(&result.records[1]).node.node_id, id("aaaa"));
 
     // unsupported names the first unsupported reachable key.
-    let mut narrow = profile(u64::MAX);
+    let mut narrow = profile();
     narrow.supported_tags.remove(&CheckedNodeTag::Value);
-    let result = package.lower(&[id("7070"), id("aaaa"), id("dddd")], &narrow);
+    let result = package
+        .lower(
+            &[id("7070"), id("aaaa"), id("dddd")],
+            &narrow,
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     assert_eq!(
         result.records[0],
         CompleteLoweringRecordV2::Unsupported {
@@ -247,74 +274,6 @@ fn tc_050_non_lowered_records_are_terminal_and_independent() {
             node_tag: CheckedNodeTag::Value,
         }
     );
-
-    // failed at exactly one over the request's own work; siblings unaffected.
-    // One for the request, then per visited node one plus its body terms plus
-    // its successor edges: eeee (1 + 1 reference term + 4 edges: its own
-    // semantic_type `aaaa`, its two wire `dependencies` `aaaa`/`dddd`, and its
-    // `reference` body's own target `dddd`), aaaa (1 + 1 aggregate term + 1
-    // edge: its own semantic_type, self),
-    // dddd (1 + 1 literal term + 2 edges: semantic_type `aaaa` and its
-    // literal type annotation) makes 1 + 6 + 3 + 4 = 14.
-    let exact = package.lower(&[id("eeee")], &profile(14));
-    let mut expected_dependencies = vec![id("aaaa"), id("dddd")];
-    expected_dependencies.sort();
-    assert_eq!(
-        lowered(&exact.records[0]).dependencies,
-        expected_dependencies
-    );
-    let result = package.lower(&[id("eeee"), id("aaaa"), id("eeee")], &profile(13));
-    assert_eq!(
-        result.records[0],
-        CompleteLoweringRecordV2::Failed {
-            node_id: id("eeee"),
-            limit_kind: CheckedPackageLimit::Work,
-            limit: 13,
-            consumed: 14,
-        }
-    );
-    assert_eq!(
-        result.records[1],
-        package.lower(&[id("aaaa")], &profile(13)).records[0]
-    );
-    assert_eq!(lowered(&result.records[1]).node.node_id, id("aaaa"));
-    assert_eq!(result.records[2], result.records[0]);
-    // aaaa costs 1 + (1 + 1 aggregate term + 1 edge: its own semantic_type,
-    // self) = 4: the node charge fails at a limit of 1 and the term-and-edge
-    // charge fails at a limit of 3.
-    assert_eq!(
-        lowered(&package.lower(&[id("aaaa")], &profile(4)).records[0])
-            .node
-            .node_id,
-        id("aaaa")
-    );
-    assert_eq!(
-        package.lower(&[id("aaaa")], &profile(3)).records[0],
-        CompleteLoweringRecordV2::Failed {
-            node_id: id("aaaa"),
-            limit_kind: CheckedPackageLimit::Work,
-            limit: 3,
-            consumed: 4,
-        }
-    );
-    assert_eq!(
-        package.lower(&[id("aaaa")], &profile(1)).records[0],
-        CompleteLoweringRecordV2::Failed {
-            node_id: id("aaaa"),
-            limit_kind: CheckedPackageLimit::Work,
-            limit: 1,
-            consumed: 2,
-        }
-    );
-    assert_eq!(
-        package.lower(&[id("aaaa")], &profile(0)).records[0],
-        CompleteLoweringRecordV2::Failed {
-            node_id: id("aaaa"),
-            limit_kind: CheckedPackageLimit::Work,
-            limit: 0,
-            consumed: 1,
-        }
-    );
 }
 
 #[trace("TC-050", "FR-038-AC-6")]
@@ -322,7 +281,7 @@ fn tc_050_non_lowered_records_are_terminal_and_independent() {
 fn tc_050_unbounded_types_require_a_reachable_bounding_domain() {
     let value = integer_typed();
     let package = admit(&value);
-    let mut bounded = profile(u64::MAX);
+    let mut bounded = profile();
     bounded.require_bounds = true;
 
     let value_key: CheckedNodeId = value["semantic_graph"]["nodes"]
@@ -354,7 +313,14 @@ fn tc_050_unbounded_types_require_a_reachable_bounding_domain() {
     assert!(lowered(&result.records[2]).bounds.is_empty());
 
     // Without the bound requirement the same request lowers.
-    let unbounded = package.lower(&[integer_typed_namespace_id()], &profile(u64::MAX));
+    let unbounded = package
+        .lower(
+            &[integer_typed_namespace_id()],
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     assert!(unbounded.records[0] != result.records[0]);
     assert!(lowered(&unbounded.records[0]).bounds.is_empty());
 }
@@ -441,7 +407,17 @@ fn tc_052_record_vocabulary_is_seven_and_defensive_kinds_are_unreachable() {
         let package = admit(&value);
         let keys = graph_keys(&value);
         assert!(!keys.is_empty(), "fixture has no nodes to lower");
-        let result = package.lower(&keys, &profile(u64::MAX));
+        let result = package
+            .lower(
+                &keys,
+                &profile(),
+                &filament_exact::Bounds::unbounded(),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    u64::MAX,
+                ),
+            )
+            .expect("unbounded test lowering");
         assert_eq!(result.records.len(), keys.len());
         for record in &result.records {
             let kind = record_kind(record);
@@ -464,38 +440,72 @@ fn tc_052_record_vocabulary_is_seven_and_defensive_kinds_are_unreachable() {
     // each distinct, so "seven declared" is not seven spellings of one state.
     let value = v2_all_families();
     let package = admit(&value);
-    let mut narrow = profile(u64::MAX);
+    let mut narrow = profile();
     narrow.supported_tags.remove(&CheckedNodeTag::Value);
-    let mut bounded = profile(u64::MAX);
+    let mut bounded = profile();
     bounded.require_bounds = true;
     let integer_package = admit(&integer_typed());
     let observed = [
-        record_kind(&package.lower(&[id("aaaa")], &profile(u64::MAX)).records[0]),
-        record_kind(&package.lower(&[id("dddd")], &narrow).records[0]),
+        record_kind(
+            &package
+                .lower(
+                    &[id("aaaa")],
+                    &profile(),
+                    &filament_exact::Bounds::unbounded(),
+                    &filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        u64::MAX,
+                    ),
+                )
+                .expect("unbounded test lowering")
+                .records[0],
+        ),
+        record_kind(
+            &package
+                .lower(
+                    &[id("dddd")],
+                    &narrow,
+                    &filament_exact::Bounds::unbounded(),
+                    &filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        u64::MAX,
+                    ),
+                )
+                .expect("unbounded test lowering")
+                .records[0],
+        ),
         record_kind(
             &integer_package
-                .lower(&[integer_typed_namespace_id()], &bounded)
+                .lower(
+                    &[integer_typed_namespace_id()],
+                    &bounded,
+                    &filament_exact::Bounds::unbounded(),
+                    &filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        u64::MAX,
+                    ),
+                )
+                .expect("unbounded test lowering")
                 .records[0],
         ),
         record_kind(
             &package
                 .lower(
                     &[typed_node_id(&"0123456789abcdef".repeat(4))],
-                    &profile(u64::MAX),
+                    &profile(),
+                    &filament_exact::Bounds::unbounded(),
+                    &filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        u64::MAX,
+                    ),
                 )
+                .expect("unbounded test lowering")
                 .records[0],
         ),
-        record_kind(&package.lower(&[id("aaaa")], &profile(0)).records[0]),
     ];
     assert_eq!(
         observed,
-        [
-            "lowered",
-            "unsupported",
-            "requires_bound",
-            "invalid_input",
-            "failed"
-        ]
+        ["lowered", "unsupported", "requires_bound", "invalid_input"]
     );
 }
 
@@ -513,12 +523,21 @@ fn tc_052_lowering_outcome_selection_is_a_total_order() {
     // outright. The composite's closure is {composite, scalar}; both are
     // unbounded, and with scalar_type out of profile the scalar is also
     // unsupported.
-    let mut both = profile(u64::MAX);
+    let mut both = profile();
     both.require_bounds = true;
     both.supported_tags.remove(&CheckedNodeTag::ScalarType);
     assert_eq!(
         package
-            .lower(std::slice::from_ref(composite), &both)
+            .lower(
+                std::slice::from_ref(composite),
+                &both,
+                &filament_exact::Bounds::unbounded(),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    u64::MAX
+                )
+            )
+            .expect("unbounded test lowering")
             .records[0],
         CompleteLoweringRecordV2::Unsupported {
             node_id: composite.clone(),
@@ -527,24 +546,20 @@ fn tc_052_lowering_outcome_selection_is_a_total_order() {
         }
     );
 
-    // FR-038-AC-8: the per-request visit is charged before the key is
-    // looked up, so a zero work limit returns failed for an *absent* key
-    // rather than invalid_input. With any budget the same key is invalid_input.
+    // An absent key remains an invalid input under any caller bounds.
     let missing = typed_node_id(&"0123456789abcdef".repeat(4));
     assert_eq!(
         package
-            .lower(std::slice::from_ref(&missing), &profile(0))
-            .records[0],
-        CompleteLoweringRecordV2::Failed {
-            node_id: missing.clone(),
-            limit_kind: CheckedPackageLimit::Work,
-            limit: 0,
-            consumed: 1,
-        }
-    );
-    assert_eq!(
-        package
-            .lower(std::slice::from_ref(&missing), &profile(1))
+            .lower(
+                std::slice::from_ref(&missing),
+                &profile(),
+                &filament_exact::Bounds::unbounded(),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    u64::MAX
+                )
+            )
+            .expect("unbounded test lowering")
             .records[0],
         CompleteLoweringRecordV2::InvalidInput { node_id: missing }
     );
@@ -553,7 +568,7 @@ fn tc_052_lowering_outcome_selection_is_a_total_order() {
     // closure, not the first node the traversal reached. The value node is
     // the requested node and therefore the first visited; the scalar is the
     // lesser key. Both are out of profile, and the record names the scalar.
-    let mut two_unsupported = profile(u64::MAX);
+    let mut two_unsupported = profile();
     two_unsupported
         .supported_tags
         .remove(&CheckedNodeTag::Value);
@@ -563,7 +578,16 @@ fn tc_052_lowering_outcome_selection_is_a_total_order() {
     assert!(scalar < value);
     assert_eq!(
         package
-            .lower(std::slice::from_ref(value), &two_unsupported)
+            .lower(
+                std::slice::from_ref(value),
+                &two_unsupported,
+                &filament_exact::Bounds::unbounded(),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    u64::MAX
+                )
+            )
+            .expect("unbounded test lowering")
             .records[0],
         CompleteLoweringRecordV2::Unsupported {
             node_id: value.clone(),
@@ -575,11 +599,20 @@ fn tc_052_lowering_outcome_selection_is_a_total_order() {
     // The same tie-break governs requires_bound: the composite is visited
     // first and the scalar is the lesser key, and both are unbounded.
     assert!(scalar < composite);
-    let mut bounded = profile(u64::MAX);
+    let mut bounded = profile();
     bounded.require_bounds = true;
     assert_eq!(
         package
-            .lower(std::slice::from_ref(composite), &bounded)
+            .lower(
+                std::slice::from_ref(composite),
+                &bounded,
+                &filament_exact::Bounds::unbounded(),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    u64::MAX
+                )
+            )
+            .expect("unbounded test lowering")
             .records[0],
         CompleteLoweringRecordV2::RequiresBound {
             node_id: composite.clone(),
@@ -731,7 +764,7 @@ fn tc_052_unbounded_scalar_and_collection_forms_are_the_declared_ones() {
     let composite_unbounded = ["sequence", "set", "bag", "ordered_set"];
     let composite_bounded = ["option", "record", "tuple", "alias", "reference"];
 
-    let mut bounded_profile = profile(u64::MAX);
+    let mut bounded_profile = profile();
     bounded_profile.require_bounds = true;
 
     // enum, dimension and unit are the three remaining declared scalar forms.
@@ -742,7 +775,13 @@ fn tc_052_unbounded_scalar_and_collection_forms_are_the_declared_ones() {
     let nominal_package = admit(&nominal);
     let nominal_keys = graph_keys(&nominal);
     for record in &nominal_package
-        .lower(&nominal_keys, &bounded_profile)
+        .lower(
+            &nominal_keys,
+            &bounded_profile,
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering")
         .records
     {
         assert_eq!(
@@ -781,7 +820,16 @@ fn tc_052_unbounded_scalar_and_collection_forms_are_the_declared_ones() {
         let forms = forms_package(scalar_form, composite_form);
         let package = admit(&forms.value);
         let record = package
-            .lower(std::slice::from_ref(&forms.composite), &bounded_profile)
+            .lower(
+                std::slice::from_ref(&forms.composite),
+                &bounded_profile,
+                &filament_exact::Bounds::unbounded(),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    u64::MAX,
+                ),
+            )
+            .expect("unbounded test lowering")
             .records[0]
             .clone();
         let expect_unbounded = !matches!(unbounded, Unbounded::Neither);
@@ -818,11 +866,20 @@ fn tc_052_map_is_the_eleventh_unbounded_form() {
         serde_json::from_value(value["semantic_graph"]["nodes"][position]["node_id"].clone())
             .expect("map id");
     let package = admit(&value);
-    let mut bounded_profile = profile(u64::MAX);
+    let mut bounded_profile = profile();
     bounded_profile.require_bounds = true;
     assert_eq!(
         package
-            .lower(std::slice::from_ref(&map), &bounded_profile)
+            .lower(
+                std::slice::from_ref(&map),
+                &bounded_profile,
+                &filament_exact::Bounds::unbounded(),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    u64::MAX
+                )
+            )
+            .expect("unbounded test lowering")
             .records[0],
         CompleteLoweringRecordV2::RequiresBound {
             node_id: map.clone(),
@@ -832,7 +889,16 @@ fn tc_052_map_is_the_eleventh_unbounded_form() {
     assert_eq!(
         record_kind(
             &package
-                .lower(std::slice::from_ref(&map), &profile(u64::MAX))
+                .lower(
+                    std::slice::from_ref(&map),
+                    &profile(),
+                    &filament_exact::Bounds::unbounded(),
+                    &filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        u64::MAX
+                    )
+                )
+                .expect("unbounded test lowering")
                 .records[0]
         ),
         "lowered"
@@ -845,7 +911,7 @@ fn tc_052_float_rounding_domain_bounds_a_float() {
     // FR-038-AC-8: a float is unbounded unless a float_rounding domain typed
     // at it is in the closure. Requested alone the float requires a bound;
     // requested through its domain it lowers; the default profile never asks.
-    let mut bounded_profile = profile(u64::MAX);
+    let mut bounded_profile = profile();
     bounded_profile.require_bounds = true;
     for float in ["float32", "float64"] {
         let mut forms = forms_package(float, "record");
@@ -876,7 +942,16 @@ fn tc_052_float_rounding_domain_bounds_a_float() {
         let domain = typed_node_id(&domain_key);
 
         let alone = package
-            .lower(std::slice::from_ref(&forms.scalar), &bounded_profile)
+            .lower(
+                std::slice::from_ref(&forms.scalar),
+                &bounded_profile,
+                &filament_exact::Bounds::unbounded(),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    u64::MAX,
+                ),
+            )
+            .expect("unbounded test lowering")
             .records[0]
             .clone();
         assert_eq!(
@@ -888,7 +963,16 @@ fn tc_052_float_rounding_domain_bounds_a_float() {
             "{float} alone is unbounded"
         );
         let bounded = package
-            .lower(std::slice::from_ref(&domain), &bounded_profile)
+            .lower(
+                std::slice::from_ref(&domain),
+                &bounded_profile,
+                &filament_exact::Bounds::unbounded(),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    u64::MAX,
+                ),
+            )
+            .expect("unbounded test lowering")
             .records[0]
             .clone();
         assert_eq!(
@@ -897,7 +981,16 @@ fn tc_052_float_rounding_domain_bounds_a_float() {
             "{float} bounded by float_rounding lowers"
         );
         let default = package
-            .lower(std::slice::from_ref(&forms.scalar), &profile(u64::MAX))
+            .lower(
+                std::slice::from_ref(&forms.scalar),
+                &profile(),
+                &filament_exact::Bounds::unbounded(),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    u64::MAX,
+                ),
+            )
+            .expect("unbounded test lowering")
             .records[0]
             .clone();
         assert_eq!(
@@ -923,7 +1016,14 @@ fn tc_052_dependencies_contain_every_bound_and_claim_key() {
     refresh_identity(&mut value);
     let package = admit(&value);
     let keys = graph_keys(&value);
-    let result = package.lower(&keys, &profile(u64::MAX));
+    let result = package
+        .lower(
+            &keys,
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let mut saw_bound = false;
     let mut saw_claim = false;
     for record in &result.records {

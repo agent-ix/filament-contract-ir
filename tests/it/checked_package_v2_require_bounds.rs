@@ -6,8 +6,8 @@
 //! one on every literal, including the name literal of every parameter).
 
 use crate::support::checked_package::{
-    bounds_body, canonical, evidence_for, node_id, nominal_fixture_members, nominal_package,
-    over_body, settle, BOOLEAN_KEY, INTEGER_KEY,
+    BOOLEAN_KEY, INTEGER_KEY, bounds_body, canonical, evidence_for, node_id,
+    nominal_fixture_members, nominal_package, over_body, settle,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedNodeTag, CheckedPackageReadLimits, CheckedPackageRefusalCode,
@@ -15,7 +15,7 @@ use filament_contract_model::{
     CompleteLoweringRecordV2, LiteralKind,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ops::Deref;
 use std::sync::LazyLock;
@@ -256,7 +256,6 @@ fn bounded_profile() -> CompleteLoweringProfileV2 {
         required_source_selections: Vec::new(),
         supported_tags: CheckedNodeTag::ALL.iter().copied().collect(),
         require_bounds: true,
-        work_limit: 100_000,
     }
 }
 
@@ -290,7 +289,14 @@ fn bounded_x_plus_one() -> Fixture {
 }
 
 fn only_record(value: &Value, request: &CheckedNodeId) -> CompleteLoweringRecordV2 {
-    let result = admit(value).lower(std::slice::from_ref(request), &bounded_profile());
+    let result = admit(value)
+        .lower(
+            std::slice::from_ref(request),
+            &bounded_profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     result.records.into_iter().next().expect("one record")
 }
 
@@ -780,7 +786,13 @@ fn canonical_referenced_integer_exponent_lowers_and_parameters_still_require_bou
     };
     assert_eq!(result_type, &compound);
     match admitted
-        .lower(std::slice::from_ref(&square), &bounded_profile())
+        .lower(
+            std::slice::from_ref(&square),
+            &bounded_profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering")
         .records
         .remove(0)
     {
@@ -832,7 +844,14 @@ fn record_with(value: &Fixture, name: &str, require_bounds: bool) -> CompleteLow
         require_bounds,
         ..bounded_profile()
     };
-    let result = admit(value).lower(&[id_of(value, name)], &profile);
+    let result = admit(value)
+        .lower(
+            &[id_of(value, name)],
+            &profile,
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     result.records.into_iter().next().expect("one record")
 }
 
@@ -928,7 +947,14 @@ fn tc_050_a_unit_is_not_a_quantity_position_merely_by_being_reached() {
             .clone(),
     )
     .expect("application id");
-    let result = admit(&value).lower(&[application], &bounded_profile());
+    let result = admit(&value)
+        .lower(
+            &[application],
+            &bounded_profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     match &result.records[0] {
         CompleteLoweringRecordV2::Lowered { node } => {
             assert!(node.dependencies.contains(&id_of(&value, "metre")));

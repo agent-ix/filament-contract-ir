@@ -16,7 +16,7 @@ use filament_contract_model::{
     ContractPathGuardV1, ContractResultContextV1, ContractResultViewV1, LoweringProfileRef,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn body_at(term: &filament_contract_model::CheckedTerm, path: &str) -> Option<Value> {
     serde_json::to_value(term).ok()?.pointer(path).cloned()
@@ -82,10 +82,12 @@ fn guard_source() -> Value {
     reference_guard["body"]["target"] = node_id(&family_key("a4a4"));
     let mut reference_dependencies = [family_key("aaaa"), family_key("a4a4")];
     reference_dependencies.sort();
-    reference_guard["dependencies"] = json!(reference_dependencies
-        .iter()
-        .map(|key| node_id(key))
-        .collect::<Vec<_>>());
+    reference_guard["dependencies"] = json!(
+        reference_dependencies
+            .iter()
+            .map(|key| node_id(key))
+            .collect::<Vec<_>>()
+    );
     reference_guard["occurrences"] = json!([
         {"role": "expression", "ordinal": 0},
         {"role": "expression", "ordinal": 1},
@@ -217,12 +219,18 @@ fn profile() -> CompleteLoweringProfileV2 {
         required_source_selections: Vec::new(),
         supported_tags: CheckedNodeTag::ALL.iter().copied().collect(),
         require_bounds: false,
-        work_limit: u64::MAX,
     }
 }
 
 fn package(source: &CheckedPackageV2, roots: &[CheckedNodeId]) -> ContractPackageV1 {
-    let lowered = source.lower(roots, &profile());
+    let lowered = source
+        .lower(
+            roots,
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     match ContractPackageWireV1::read(
         lowered.package.canonical_bytes().expect("FR-330 bytes"),
         CheckedPackageReadLimits::bounded(),
@@ -322,10 +330,14 @@ fn tc_450_guard_context_preserves_order_polarity_identity_and_root_accounting() 
     unsupported_application_profile
         .supported_tags
         .remove(&CheckedNodeTag::Expression);
-    let unsupported_application_lowering = source.lower(
-        std::slice::from_ref(&app_id),
-        &unsupported_application_profile,
-    );
+    let unsupported_application_lowering = source
+        .lower(
+            std::slice::from_ref(&app_id),
+            &unsupported_application_profile,
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let unsupported_application = match ContractPackageWireV1::read(
         unsupported_application_lowering
             .package
@@ -482,14 +494,16 @@ fn tc_450_guard_context_preserves_order_polarity_identity_and_root_accounting() 
         .collect::<Vec<_>>();
     let repeated_view = lowered(&contextual, &app_id, &app_first, &repeated_guards);
     assert_eq!(repeated_view.guards.len(), repeated_guards.len());
-    assert!(repeated_view
-        .guards
-        .iter()
-        .zip(&repeated_guards)
-        .all(
-            |(actual, supplied)| actual.occurrence == supplied.occurrence
-                && actual.holds == supplied.holds
-        ));
+    assert!(
+        repeated_view
+            .guards
+            .iter()
+            .zip(&repeated_guards)
+            .all(
+                |(actual, supplied)| actual.occurrence == supplied.occurrence
+                    && actual.holds == supplied.holds
+            )
+    );
     let result_without_guards = match plain_result_roots
         .result_context(
             &source_key(&integer_expression.node_id),
@@ -582,7 +596,6 @@ fn tc_450_guard_context_charges_source_root_search_before_returning_a_prefix() {
         &app_id,
         &app_occurrence,
         &[path_guard(guard_occurrence, true)],
-        work_limit,
     );
     let Err(ContractGuardContextErrorV1::Guard(failure)) = guard_context else {
         panic!("source-root search exhaustion must return no guard prefix");
@@ -773,12 +786,14 @@ fn tc_450_unrepresented_guard_key_cannot_gain_authority_from_its_body_position()
     let app_occurrence = occurrence(&app, 0);
     let guard_occurrence = occurrence(&represented_parameter, 0);
     let application_only = package(&source, std::slice::from_ref(&app_id));
-    assert!(application_only
-        .wire()
-        .semantic_graph
-        .nodes
-        .iter()
-        .any(|node| node.node_id == guard_occurrence.node_id));
+    assert!(
+        application_only
+            .wire()
+            .semantic_graph
+            .nodes
+            .iter()
+            .any(|node| node.node_id == guard_occurrence.node_id)
+    );
     assert!(matches!(
         application_only.guard_context(
             &app_id,

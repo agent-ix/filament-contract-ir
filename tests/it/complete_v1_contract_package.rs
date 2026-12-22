@@ -7,16 +7,16 @@ use crate::support::checked_package::{
     self, canonical, evidence_for, refresh_identity, settle, typed_node_id, v2_all_families,
 };
 use filament_contract_model::{
-    CheckedNodeId, CheckedNodeKind, CheckedNodeTag, CheckedOperationViewError, CheckedPackageLimit,
-    CheckedPackageReadLimits, CheckedPackageRefusalCause as Cause,
-    CheckedPackageRefusalCode as Code, CheckedPackageV2, CheckedPackageV2ReadResult, CheckedTerm,
-    CompleteLoweringProfileV2, CompleteLoweringRecordV2, ContractDependencies,
-    ContractDispositionV1, ContractPackageReadResult, ContractPackageWireV1, ContractRootViewV1,
-    ContractSourceHandoffError, ContractSourceKeyV1, ContractUnsupportedSourceKindError,
-    TemporalForm, CONTRACT_PACKAGE_VERSION,
+    CONTRACT_PACKAGE_VERSION, CheckedNodeId, CheckedNodeKind, CheckedNodeTag,
+    CheckedOperationViewError, CheckedPackageLimit, CheckedPackageReadLimits,
+    CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code, CheckedPackageV2,
+    CheckedPackageV2ReadResult, CheckedTerm, CompleteLoweringProfileV2, CompleteLoweringRecordV2,
+    ContractDependencies, ContractDispositionV1, ContractPackageReadResult, ContractPackageWireV1,
+    ContractRootViewV1, ContractSourceHandoffError, ContractSourceKeyV1,
+    ContractUnsupportedSourceKindError, TemporalForm,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 fn id(prefix: &str) -> CheckedNodeId {
@@ -82,7 +82,6 @@ fn profile() -> CompleteLoweringProfileV2 {
         .into_iter()
         .collect(),
         require_bounds: true,
-        work_limit: u64::MAX,
     }
 }
 
@@ -94,7 +93,14 @@ fn lower(
     value: &Value,
     requested: &[CheckedNodeId],
 ) -> filament_contract_model::CompleteLoweringResultV2 {
-    admit(value).lower(requested, &profile())
+    admit(value)
+        .lower(
+            requested,
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering")
 }
 
 fn bytes(result: &filament_contract_model::CompleteLoweringResultV2) -> &[u8] {
@@ -134,7 +140,14 @@ fn v1_package_carries_function_check_mode_and_refuses_an_invalid_value() {
         .expect("operation node")
         .node_id
         .clone();
-    let lowered = source.lower(std::slice::from_ref(&key), &profile());
+    let lowered = source
+        .lower(
+            std::slice::from_ref(&key),
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let mut package: Value = serde_json::from_slice(bytes(&lowered)).expect("package JSON");
     let function = package["semantic_graph"]["nodes"]
         .as_array()
@@ -177,7 +190,14 @@ fn mixed_source_literal_keeps_its_type_and_empty_dependencies_through_v1() {
     assert!(literal.dependencies.is_empty());
     assert_eq!(literal.semantic_type, id("aaaa"));
 
-    let lowered = source.lower(&[id("dddd")], &profile());
+    let lowered = source
+        .lower(
+            &[id("dddd")],
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let ContractPackageReadResult::Admitted(read_back) = read(bytes(&lowered)) else {
         panic!("literal V1 output must admit");
     };
@@ -205,7 +225,14 @@ fn v1_operation_views_require_authenticated_source() {
         .expect("operation node")
         .node_id
         .clone();
-    let lowered = source.lower(std::slice::from_ref(&key), &profile());
+    let lowered = source
+        .lower(
+            std::slice::from_ref(&key),
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let producer = lowered.package.wire().expect("lowered wire");
     let source_term = source.term(&key).expect("admitted source term");
     let producer_term = producer.term(&key).expect("producer term");
@@ -290,7 +317,17 @@ fn v1_handoff_preserves_populated_mode_laws_and_member_declaration() {
             .expect("selected operation");
         let mut profile = profile();
         profile.require_bounds = false;
-        let lowered = source.lower(std::slice::from_ref(&key), &profile);
+        let lowered = source
+            .lower(
+                std::slice::from_ref(&key),
+                &profile,
+                &filament_exact::Bounds::unbounded(),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    u64::MAX,
+                ),
+            )
+            .expect("unbounded test lowering");
         let producer = lowered.package.wire().expect("lowered wire");
         let ContractPackageReadResult::Admitted(authenticated) =
             ContractPackageWireV1::read_with_source(
@@ -339,7 +376,14 @@ fn v1_handoff_keeps_operation_views_after_source_node_reordering() {
         .expect("source operation")
         .node_id
         .clone();
-    let lowered = source.lower(std::slice::from_ref(&key), &profile());
+    let lowered = source
+        .lower(
+            std::slice::from_ref(&key),
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let producer = lowered.package.wire().expect("lowered wire");
     let ContractPackageReadResult::Admitted(authenticated) =
         ContractPackageWireV1::read_with_source(
@@ -372,7 +416,14 @@ fn v1_source_handoff_is_atomic_and_preserves_plain_refusal_precedence() {
         .expect("operation node")
         .node_id
         .clone();
-    let lowered = source.lower(std::slice::from_ref(&key), &profile());
+    let lowered = source
+        .lower(
+            std::slice::from_ref(&key),
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let mut different_name = mixed_fixture();
     different_name["name"] = json!("test/different");
     refresh_identity(&mut different_name);
@@ -451,7 +502,14 @@ fn v1_source_handoff_is_atomic_and_preserves_plain_refusal_precedence() {
     assert!(original_operation.term(&changed_key).is_none());
     let mut no_bounds = profile();
     no_bounds.require_bounds = false;
-    let changed_lowered = changed_operation.lower(std::slice::from_ref(&changed_key), &no_bounds);
+    let changed_lowered = changed_operation
+        .lower(
+            std::slice::from_ref(&changed_key),
+            &no_bounds,
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let mut changed: Value =
         serde_json::from_slice(bytes(&changed_lowered)).expect("changed operation V1 wire");
     changed["package"]["source"]["name"] = json!(original_operation.name());
@@ -496,7 +554,14 @@ fn v1_source_handoff_is_atomic_and_preserves_plain_refusal_precedence() {
         changed_reference.term(&changed_key),
         "the same structural node key must not authenticate a changed body"
     );
-    let changed_lowered = changed_reference.lower(std::slice::from_ref(&changed_key), &profile());
+    let changed_lowered = changed_reference
+        .lower(
+            std::slice::from_ref(&changed_key),
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let mut changed: Value =
         serde_json::from_slice(bytes(&changed_lowered)).expect("changed reference V1 wire");
     changed["package"]["source"]["name"] = json!(original_reference.name());
@@ -522,7 +587,14 @@ fn v1_source_handoff_is_atomic_and_preserves_plain_refusal_precedence() {
 #[test]
 fn lowered_package_retains_typed_terms_by_admitted_node_key() {
     let source = admit(&mixed_fixture());
-    let output = source.lower(&request(), &profile());
+    let output = source
+        .lower(
+            &request(),
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let producer = output.package.wire().expect("complete package");
     let ContractPackageReadResult::Admitted(reader) = read(bytes(&output)) else {
         panic!("canonical package must admit");
@@ -550,10 +622,12 @@ fn lowered_package_retains_typed_terms_by_admitted_node_key() {
     }
     assert!(typed_terms > 0, "fixture must exercise typed terms");
     for unrepresented in [id("1010"), id("7070")] {
-        assert!(source
-            .graph()
-            .nodes()
-            .any(|node| *node.node_id == unrepresented));
+        assert!(
+            source
+                .graph()
+                .nodes()
+                .any(|node| *node.node_id == unrepresented)
+        );
         assert_eq!(producer.term(&unrepresented), None);
         assert_eq!(reader.term(&unrepresented), None);
         assert_eq!(producer.node(&unrepresented), None);
@@ -852,7 +926,14 @@ fn indexed_reached_closure_uses_a_typed_source_structural_key() {
     );
     assert!(ContractSourceKeyV1::from_v2_request(&source, &out_of_range).is_none());
 
-    let output = source.lower(std::slice::from_ref(&root), &profile());
+    let output = source
+        .lower(
+            std::slice::from_ref(&root),
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let producer = output.package.wire().expect("producer V1");
     let ContractPackageReadResult::Admitted(reader) = read(bytes(&output)) else {
         panic!("indexed V1 readback must admit");
@@ -990,7 +1071,14 @@ fn indexed_reached_closure_uses_a_typed_source_structural_key() {
 
     let mut unsupported = profile();
     unsupported.supported_tags.clear();
-    let refused = source.lower(std::slice::from_ref(&root), &unsupported);
+    let refused = source
+        .lower(
+            std::slice::from_ref(&root),
+            &unsupported,
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let ContractPackageReadResult::Admitted(refused_package) = read(bytes(&refused)) else {
         panic!("non-lowered indexed request must read back");
     };
@@ -1128,11 +1216,13 @@ fn reader_refuses_first_accounting_record_for_later_requested_items() {
     assert_eq!(changed["feature_accounting"][1]["disposition"], "lowered");
     let other_root = changed["source_map"]["requested_items"][1]["requested_item"].clone();
     let other_source_index = other_root["source_key"].as_u64().expect("source reference") as usize;
-    assert!(changed["semantic_graph"]["nodes"]
-        .as_array()
-        .expect("nodes")
-        .iter()
-        .any(|node| node["node_id"] == changed["source_keys"][other_source_index]));
+    assert!(
+        changed["semantic_graph"]["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .any(|node| node["node_id"] == changed["source_keys"][other_source_index])
+    );
     changed["feature_accounting"][0]["node_id"] = other_root;
     let ContractPackageReadResult::Refused(refusal) = read(&canonical(&changed)) else {
         panic!("first accounting record for another represented root must refuse");
@@ -1504,7 +1594,14 @@ fn reached_view_exposes_empty_subsets_and_absent_keys() {
         .expect("literal")
         .node_id
         .clone();
-    let result = admitted.lower(std::slice::from_ref(&root), &profile());
+    let result = admitted
+        .lower(
+            std::slice::from_ref(&root),
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let package = result.package.wire().expect("wire");
     let ContractRootViewV1::Lowered(view) =
         package.reached_closure(&source_key(&root)).expect("view")
@@ -1531,7 +1628,14 @@ fn reached_view_exposes_empty_subsets_and_absent_keys() {
 fn one_call_emits_one_six_member_package_with_total_accounting_and_source_map() {
     let input = mixed_fixture();
     let admitted = admit(&input);
-    let result = admitted.lower(&request(), &profile());
+    let result = admitted
+        .lower(
+            &request(),
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let package = result.package.wire().expect("wire").wire();
     assert_eq!(package.contract_version.as_ref(), CONTRACT_PACKAGE_VERSION);
     assert_eq!(package.package.source.name.as_ref(), admitted.name());
@@ -1584,7 +1688,14 @@ fn one_call_emits_one_six_member_package_with_total_accounting_and_source_map() 
 #[test]
 fn retained_typed_views_match_source_and_strict_reader_without_changing_wire() {
     let admitted = admit(&mixed_fixture());
-    let result = admitted.lower(&request(), &profile());
+    let result = admitted
+        .lower(
+            &request(),
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let producer = result.package.wire().expect("producer package");
     let ContractPackageReadResult::Admitted(reader) = read(bytes(&result)) else {
         panic!("emitted package must admit");
@@ -1637,12 +1748,14 @@ fn retained_typed_views_match_source_and_strict_reader_without_changing_wire() {
         producer.unsupported_tag_at(2),
         Some(CheckedNodeTag::Correspondence)
     );
-    assert!(!producer
-        .wire()
-        .semantic_graph
-        .nodes
-        .iter()
-        .any(|node| node.node_id == id("7070")));
+    assert!(
+        !producer
+            .wire()
+            .semantic_graph
+            .nodes
+            .iter()
+            .any(|node| node.node_id == id("7070"))
+    );
     assert!(matches!(
         producer.node_kind(&id("dddd")),
         Some(CheckedNodeKind::Value(_))
@@ -1689,7 +1802,14 @@ fn unsupported_source_kind_tracks_requested_root_across_mixed_accounting() {
         .supported_tags
         .remove(&CheckedNodeTag::Temporal);
     lowering_profile.require_bounds = false;
-    let result = source.lower(&requests, &lowering_profile);
+    let result = source
+        .lower(
+            &requests,
+            &lowering_profile,
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let without_sibling = source.lower(
         &[clause.clone(), fairness.clone(), formula.clone()],
         &lowering_profile,

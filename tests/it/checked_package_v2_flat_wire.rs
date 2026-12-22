@@ -23,7 +23,7 @@ use filament_contract_model::{
     CompleteLoweringRecordV2,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use CheckedPackageRefusalCode as Code;
 
@@ -637,9 +637,18 @@ fn tc_048_a_hundred_thousand_node_chain_is_admitted_and_lowered_on_a_small_stack
             required_source_selections: Vec::new(),
             supported_tags: CheckedNodeTag::ALL.iter().copied().collect(),
             require_bounds: false,
-            work_limit: u64::MAX / 2,
         };
-        let lowered = package.lower(std::slice::from_ref(&last), &profile);
+        let lowered = package
+            .lower(
+                std::slice::from_ref(&last),
+                &profile,
+                &filament_exact::Bounds::unbounded(),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    u64::MAX,
+                ),
+            )
+            .expect("unbounded test lowering");
         let [CompleteLoweringRecordV2::Lowered { node }] = lowered.records.as_slice() else {
             panic!("the last node lowers, got {:?}", lowered.records.len());
         };
@@ -696,9 +705,11 @@ fn tc_048_no_read_limit_and_no_limit_kind_names_a_depth() {
         occurrences,
         diagnostics,
     } = CheckedPackageReadLimits::bounded();
-    assert!([bytes, nodes, edges, occurrences, diagnostics]
-        .iter()
-        .all(|limit| *limit > 0));
+    assert!(
+        [bytes, nodes, edges, occurrences, diagnostics]
+            .iter()
+            .all(|limit| *limit > 0)
+    );
     for kind in [
         CheckedPackageLimit::Bytes,
         CheckedPackageLimit::Nodes,
