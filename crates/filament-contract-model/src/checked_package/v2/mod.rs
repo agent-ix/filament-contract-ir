@@ -1948,17 +1948,10 @@ pub(super) struct ReadContext<'b> {
 
 enum ContextSource {
     Bounded {
-        work: Option<WorkMeter>,
         allocations: Option<filament_exact::StorageLease>,
         names: Option<name_table::NameTable>,
         stop: Option<filament_exact::Stop>,
     },
-}
-
-struct WorkMeter {
-    limit: u64,
-    consumed: u64,
-    attempted: u64,
 }
 
 impl read_charge::ReadStorage for ReadContext<'_> {
@@ -2054,21 +2047,13 @@ impl read_charge::ReadStorage for ReadContext<'_> {
 
     fn denial(&self) -> ValidationFailure {
         match &self.source {
-            ContextSource::Bounded { work, stop, .. } => stop.clone().map_or_else(
-                || match work {
-                    Some(work) => ValidationFailure::incomplete(
-                        CheckedPackageLimit::Work,
-                        work.limit,
-                        work.consumed.saturating_add(work.attempted),
-                        None,
-                    ),
-                    None => ValidationFailure::Stopped(
-                        self.execution
-                            .bounds
-                            .poll()
-                            .expect_err("bounded denial must retain its kernel stop"),
-                    ),
-                },
+            ContextSource::Bounded { stop, .. } => stop.clone().map_or_else(
+                || ValidationFailure::Stopped(
+                    self.execution
+                        .bounds
+                        .poll()
+                        .expect_err("bounded denial must retain its kernel stop"),
+                ),
                 ValidationFailure::Stopped,
             ),
         }
@@ -2076,16 +2061,15 @@ impl read_charge::ReadStorage for ReadContext<'_> {
 }
 
 impl<'b> ReadContext<'b> {
-    /// A bounded context of its own: `limit` visits, the bounded reader's
-    /// value limits and live storage bound.
+    /// A bounded context of its own for value limits and live storage.
     #[cfg(test)]
-    pub(super) fn new(limit: u64) -> Self {
+    pub(super) fn new(_limit: u64) -> Self {
         let bounds =
             native_join_budget::JoinExecution::for_reader(CheckedPackageReadLimits::bounded())
                 .bounds;
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
-        Self::bounded_with_work(&bounds, &storage, limit)
+        Self::bounded(&bounds, &storage)
     }
 
     /// A direct bounded read context over the caller's kernel and storage owner.
@@ -2095,35 +2079,6 @@ impl<'b> ReadContext<'b> {
     ) -> Self {
         Self {
             source: ContextSource::Bounded {
-                work: None,
-                allocations: None,
-                names: None,
-                stop: None,
-            },
-            execution: native_join_budget::JoinExecution {
-                bounds: bounds.clone(),
-                storage: storage.clone(),
-            },
-            active_locus: None,
-            site: None,
-            bodies: None,
-        }
-    }
-
-    /// A direct bounded context with an explicit stage or test work meter.
-    #[cfg(test)]
-    pub(super) fn bounded_with_work(
-        bounds: &filament_exact::Bounds,
-        storage: &filament_exact::StorageBudget,
-        work_limit: u64,
-    ) -> Self {
-        Self {
-            source: ContextSource::Bounded {
-                work: Some(WorkMeter {
-                    limit: work_limit,
-                    consumed: 0,
-                    attempted: 0,
-                }),
                 allocations: None,
                 names: None,
                 stop: None,
@@ -2347,28 +2302,11 @@ impl<'b> ReadContext<'b> {
         Ok(())
     }
 
-    /// Visits admitted so far.
-    pub(super) fn consumed(&self) -> u64 {
-        match &self.source {
-            ContextSource::Bounded { work, .. } => work.as_ref().map_or(0, |work| work.consumed),
-        }
-    }
-
-    /// Visits admitted so far plus those of the denied step, if any.
-    pub(super) fn attempted(&self) -> u64 {
-        match &self.source {
-            ContextSource::Bounded { work, .. } => work
-                .as_ref()
-                .map_or(0, |work| work.consumed.saturating_add(work.attempted)),
-        }
-    }
-
-    /// Admits `work` visits for the value at `at`, which the visit limit's
-    /// `incomplete` names when it refuses.
+    /// Polls the caller's execution bound before the next validation step.
     #[implements("FR-355-AC-4")]
     pub(super) fn charge(
         &mut self,
-        work: u64,
+        _work: u64,
         at: impl FnOnce() -> JsonPointer,
     ) -> Result<(), ValidationFailure> {
         if let Err(stop) = self.execution.bounds.poll() {
@@ -2377,24 +2315,7 @@ impl<'b> ReadContext<'b> {
             }
             return Err(ValidationFailure::Stopped(stop));
         }
-        if let ContextSource::Bounded {
-            work: Some(meter), ..
-        } = &mut self.source
-        {
-            let next = meter.consumed.saturating_add(work);
-            if next > meter.limit {
-                meter.attempted = work;
-                #[cfg(test)]
-                work_probe::charge_denied();
-                return Err(ValidationFailure::incomplete(
-                    CheckedPackageLimit::Work,
-                    meter.limit,
-                    next,
-                    Some(at()),
-                ));
-            }
-            meter.consumed = next;
-        }
+        let _ = at;
         Ok(())
     }
 }
@@ -8730,7 +8651,7 @@ mod namespace_fault_storage_tests {
                 filament_exact::StorageClass::Workspace,
                 storage_limit,
             );
-            let mut cx = ReadContext::bounded_with_work(&bounds, &storage, u64::MAX);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             let body_table =
                 graph_storage::BodyTable::new(&bodies, &wire.semantic_graph.operand_rows);
             let failure = match validate_graph(
@@ -8824,7 +8745,7 @@ mod header_fault_storage_tests {
                 filament_exact::StorageClass::Workspace,
                 storage_limit,
             );
-            let mut cx = ReadContext::bounded_with_work(&bounds, &storage, 0);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             let result = check_package_header(&wire, &mut cx);
             (result, cx.consumed(), storage)
         };

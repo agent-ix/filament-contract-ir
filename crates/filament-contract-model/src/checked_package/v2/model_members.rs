@@ -8380,7 +8380,7 @@ mod model_work_position_tests {
             );
             let mut stop = None;
             let allocated = allocation_counter::measure(|| {
-                let mut cx = ReadContext::bounded_with_work(&bounds, &owner, work);
+                let mut cx = ReadContext::bounded(&bounds, &owner);
                 stop = Some(Budget::node(&mut cx, 4).charge_at_position(1, "model", path));
             });
             (stop.expect("charge"), allocated.bytes_total)

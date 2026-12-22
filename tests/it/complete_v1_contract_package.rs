@@ -1519,7 +1519,17 @@ fn reached_view_uses_all_three_edges_and_preserves_sources_and_wire() {
         .expect("root")
         .node_id
         .clone();
-    let result = admitted.lower(&[root.clone(), id("7070"), missing()], &profile());
+    let result = admitted
+        .lower(
+            &[root.clone(), id("7070"), missing()],
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            ),
+        )
+        .expect("unbounded test lowering");
     let package = result.package.wire().expect("wire");
     let before = package.wire().clone();
     let ContractRootViewV1::Lowered(view) =

@@ -1557,7 +1557,7 @@ mod frame_work_storage_tests {
                 .key("body");
             let expected_path = path.build();
             let run = |limit| {
-                let mut cx = ReadContext::bounded_with_work(&bounds, &storage, limit);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 cx.at_node(position, "state");
                 frame_work(&mut cx, position, amount)
             };

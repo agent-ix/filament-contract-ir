@@ -218,7 +218,7 @@ mod tests {
             &index_storage,
         )
         .expect("index");
-        let mut cx = ReadContext::bounded_with_work(&bounds, &storage, work);
+        let mut cx = ReadContext::bounded(&bounds, &storage);
         // The read runs the stage as a validation phase, which releases the
         // phase's tables when it succeeds.
         let result = cx.with_validation_scratch(|cx| validate(nodes, kinds, entries, &index, cx));

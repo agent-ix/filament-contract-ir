@@ -8679,7 +8679,7 @@ mod work_storage_tests {
             };
             let admitted_storage =
                 filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
-            let mut admitted = ReadContext::bounded_with_work(&bounds, &admitted_storage, 1);
+            let mut admitted = ReadContext::bounded(&bounds, &admitted_storage);
             assert_eq!(run(&mut admitted), Ok(()));
             // The stage-owned work ceiling names the pointer independently
             // of its storage ceiling.
@@ -8688,7 +8688,7 @@ mod work_storage_tests {
                     filament_exact::StorageClass::Workspace,
                     storage,
                 );
-                let mut denied = ReadContext::bounded_with_work(&bounds, &storage_budget, 0);
+                let mut denied = ReadContext::bounded(&bounds, &storage_budget);
                 let Err(ValidationFailure::Incomplete(incomplete)) = run(&mut denied) else {
                     panic!("stage work-limit denial")
                 };

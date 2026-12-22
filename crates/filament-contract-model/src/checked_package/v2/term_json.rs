@@ -701,7 +701,7 @@ mod tests {
                     filament_exact::StorageClass::Workspace,
                     u64::MAX,
                 );
-                let mut cx = ReadContext::bounded_with_work(&bounds, &storage, u64::MAX);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 let site = Site::new(
                     PackageReadStage::Diagnostics,
                     0,

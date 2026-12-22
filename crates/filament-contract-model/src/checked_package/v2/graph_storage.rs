@@ -1883,7 +1883,7 @@ mod comparison_bound_tests {
         let site = Site::new(PackageReadStage::CheckedTermData, 3, "actual-row");
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
-        let mut cx = ReadContext::bounded_with_work(&bounds, &storage, 1);
+        let mut cx = ReadContext::bounded(&bounds, &storage);
         ReadStorage::charge_work(&mut cx, 1, site, &mut || Path::root().build())
             .expect("the first work unit is admitted");
         let failure = ReadStorage::charge_work(&mut cx, 1, site, &mut || {
