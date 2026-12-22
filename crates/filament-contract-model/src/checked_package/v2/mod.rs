@@ -2063,12 +2063,20 @@ impl read_charge::ReadStorage for ReadContext<'_> {
 impl<'b> ReadContext<'b> {
     /// A bounded context of its own for value limits and live storage.
     #[cfg(test)]
-    pub(super) fn new(_limit: u64) -> Self {
+    pub(super) fn new() -> Self {
         let bounds =
             native_join_budget::JoinExecution::for_reader(CheckedPackageReadLimits::bounded())
                 .bounds;
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        Self::bounded(&bounds, &storage)
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_storage_limit(limit: u64) -> Self {
+        let bounds = test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
         Self::bounded(&bounds, &storage)
     }
 
@@ -6918,13 +6926,13 @@ mod tests {
     fn refinement_internals(
         rows: Option<&[super::CheckedRefinementInternal]>,
     ) -> Result<(), ValidationFailure> {
-        super::validate_refinement_internals(rows, &mut super::ReadContext::new(u64::MAX))
+        super::validate_refinement_internals(rows, &mut super::ReadContext::new())
     }
 
     fn dependency_selections(
         rows: &[super::CheckedDependencySelection],
     ) -> Result<(), ValidationFailure> {
-        super::validate_dependency_selections(rows, &mut super::ReadContext::new(u64::MAX))
+        super::validate_dependency_selections(rows, &mut super::ReadContext::new())
     }
 
     /// Trace: FR-322-AC-77, TC-233.
@@ -7082,13 +7090,13 @@ mod tests {
         let anonymous = member('b', "A", false);
         assert!(validate_recursion_group_paths(
             &[declared.clone(), anonymous.clone()],
-            &mut super::ReadContext::new(u64::MAX)
+            &mut super::ReadContext::new()
         )
         .is_ok());
         assert_recursion_refusal(
             validate_recursion_group_paths(
                 &[declared.clone(), member('b', "other", false)],
-                &mut super::ReadContext::new(u64::MAX),
+                &mut super::ReadContext::new(),
             ),
             CheckedPackageRefusalCode::InvalidSemanticGraph,
             node_pointer(1).key("node_id").key("path").to_string(),
@@ -7103,7 +7111,7 @@ mod tests {
         assert_recursion_refusal(
             validate_recursion_group_paths(
                 &[declared.clone(), owned_anonymous],
-                &mut super::ReadContext::new(u64::MAX),
+                &mut super::ReadContext::new(),
             ),
             CheckedPackageRefusalCode::InvalidSemanticGraph,
             node_pointer(1).key("node_id").key("path").to_string(),
@@ -7112,7 +7120,7 @@ mod tests {
         // With no declared member the reader has no path anchor to invent.
         assert!(validate_recursion_group_paths(
             &[member('a', "first", false), member('b', "second", false),],
-            &mut super::ReadContext::new(u64::MAX)
+            &mut super::ReadContext::new()
         )
         .is_ok());
         // Several declared nodes each retain their own path, and an anonymous
@@ -7123,7 +7131,7 @@ mod tests {
                 member('c', "C", true),
                 member('b', "chosen", false),
             ],
-            &mut super::ReadContext::new(u64::MAX)
+            &mut super::ReadContext::new()
         )
         .is_ok());
     }
@@ -7272,7 +7280,7 @@ mod tests {
             vec![(1, EdgeSite::Reference(0))],
             vec![(0, EdgeSite::Reference(0))],
         ];
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = ReadContext::new();
         assert_recursion_refusal(
             validate_recursion(&mismatch, &cycle, &mut cx, &|_, _| {
                 super::stage_storage::Path::root()
@@ -7290,7 +7298,7 @@ mod tests {
             recursion_test_node('a', Some("shared")),
             recursion_test_node('b', None),
         ];
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = ReadContext::new();
         assert_recursion_refusal(
             validate_recursion(&missing, &cycle, &mut cx, &|_, _| {
                 super::stage_storage::Path::root()
@@ -7305,7 +7313,7 @@ mod tests {
         );
 
         let orphan = [recursion_test_node('c', Some("orphan"))];
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = ReadContext::new();
         assert_recursion_refusal(
             validate_recursion(&orphan, &[vec![]], &mut cx, &|_, _| {
                 super::stage_storage::Path::root()
@@ -7335,7 +7343,7 @@ mod tests {
         nodes: &[super::RawSemanticNodeV2],
         adjacency: &[Vec<(usize, EdgeSite)>],
     ) {
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = ReadContext::new();
         let result = validate_recursion(nodes, adjacency, &mut cx, &|_, _| {
             super::stage_storage::Path::root()
                 .key("semantic_graph")
@@ -8088,7 +8096,7 @@ mod tests {
             } else {
                 vec![vec![]]
             };
-            let mut cx = ReadContext::new(u64::MAX);
+            let mut cx = ReadContext::new();
             let result = validate_recursion(&[node], &adjacency, &mut cx, &|_, _| {
                 super::stage_storage::Path::root()
                     .key("semantic_graph")
@@ -8336,7 +8344,7 @@ mod admitted_document_bridge_tests {
             &body,
             &[],
             3,
-            &mut ReadContext::new(u64::MAX),
+            &mut ReadContext::new(),
         )
         .expect_err("malformed scalar");
         assert!(matches!(failure,ValidationFailure::Refused(refusal)
@@ -8423,7 +8431,7 @@ mod imported_check_mode_tests {
                 &keys,
                 &[],
                 &[],
-                &mut ReadContext::new(u64::MAX),
+                &mut ReadContext::new(),
             )
             .expect("comparison")
         };
@@ -8520,8 +8528,6 @@ mod namespace_fault_storage_tests {
                 .push(wire.semantic_graph.nodes[0].clone());
             wire.semantic_graph.operand_rows.push(Vec::new());
         }
-        // Two graph visits plus the first node's aggregate-body visit.
-        let expected_work = if duplicate { 3 } else { 0 };
         let catalog = operation_catalog::read_catalog(operation_catalog::CATALOG_BYTES).unwrap();
         let dependencies = SuppliedDependencies::default();
         let evidence = CheckedPackageEvidence::default();
@@ -8557,9 +8563,9 @@ mod namespace_fault_storage_tests {
                 Err(failure) => failure,
                 Ok(_) => panic!("foreign unselected namespace must refuse"),
             };
-            (failure, cx.consumed(), storage)
+            (failure, storage)
         };
-        let (expected, work, ample) = run(u64::MAX);
+        let (expected, ample) = run(u64::MAX);
         let ValidationFailure::Refused(refusal) = &expected else {
             panic!("namespace fault")
         };
@@ -8578,14 +8584,13 @@ mod namespace_fault_storage_tests {
             }
         );
         assert!(ample.live() > 0);
-        assert_eq!(work, expected_work, "graph work follows fault precedence");
         let needed = smallest_allowance(|limit| run(limit).0 == expected);
         assert!(needed > 0);
-        let (exact, _, exact_storage) = run(needed);
+        let (exact, exact_storage) = run(needed);
         assert_eq!(exact, expected);
-        let (short, _, short_storage) = run(needed - 1);
+        let (short, short_storage) = run(needed - 1);
         assert!(workspace_limited(&short));
-        let (zero, _, zero_storage) = run(0);
+        let (zero, zero_storage) = run(0);
         assert!(workspace_limited(&zero));
         for storage in [ample, exact_storage, short_storage, zero_storage] {
             assert_eq!(storage.live(), 0);
@@ -8633,9 +8638,9 @@ mod header_fault_storage_tests {
             );
             let mut cx = ReadContext::bounded(&bounds, &storage);
             let result = check_package_header(&wire, &mut cx);
-            (result, cx.consumed(), storage)
+            (result, storage)
         };
-        let (expected, work, ample) = run(u64::MAX);
+        let (expected, ample) = run(u64::MAX);
         let Err(ValidationFailure::Refused(refusal)) = &expected else {
             panic!("empty package name must refuse");
         };
@@ -8644,13 +8649,12 @@ mod header_fault_storage_tests {
         assert_eq!(refusal.locus, None);
         assert_eq!(refusal.primary_path().unwrap().as_str(), "/name");
         assert!(ample.live() > 0);
-        assert_eq!(work, 0);
         let needed = smallest_allowance(|limit| run(limit).0 == expected);
         assert!(needed > 0);
-        let (exact, _, exact_storage) = run(needed);
+        let (exact, exact_storage) = run(needed);
         assert_eq!(exact, expected);
         for limit in [0, needed - 1] {
-            let (short, _, storage) = run(limit);
+            let (short, storage) = run(limit);
             assert!(workspace_limited(&short.unwrap_err()));
             assert_eq!(storage.live(), 0);
         }

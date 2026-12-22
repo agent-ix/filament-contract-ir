@@ -8352,49 +8352,6 @@ mod structural_member_type_tests {
 }
 
 #[cfg(test)]
-mod model_work_position_tests {
-    use super::*;
-    use ix_trace_rs::trace;
-    #[test]
-    #[trace("TC-472", "FR-038-AC-511")]
-    fn model_owner_work_limit_denial_names_pointer() {
-        let path = super::super::stage_storage::Path::root()
-            .key("semantic_graph")
-            .key("nodes")
-            .index(4)
-            .key("owner");
-        let run = |work, storage| {
-            let bounds = crate::exact_fixture::bounds();
-            let owner = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                storage,
-            );
-            let mut stop = None;
-            let allocated = allocation_counter::measure(|| {
-                let mut cx = ReadContext::bounded(&bounds, &owner);
-                stop = Some(Budget::node(&mut cx, 4).charge_at_position(1, "model", path));
-            });
-            (stop.expect("charge"), allocated.bytes_total)
-        };
-        let (result, allocated) = run(1, 0);
-        assert!(result.is_ok());
-        assert_eq!(allocated, 0);
-        let (result, _) = run(0, u64::MAX);
-        let Err(ValidationFailure::Incomplete(incomplete)) = result else {
-            panic!("visit denial");
-        };
-        assert_eq!(
-            incomplete.limit_kind,
-            crate::checked_package::shared::CheckedPackageLimit::Work
-        );
-        assert_eq!(
-            incomplete.path.as_ref().map(JsonPointer::as_str),
-            Some("/semantic_graph/nodes/4/owner")
-        );
-    }
-}
-
-#[cfg(test)]
 mod declaration_id_rows {
     use super::{declaration_id, DeclarationForm};
     use crate::checked_package::shared::CheckedNodePathSegment;

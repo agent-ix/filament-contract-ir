@@ -1167,7 +1167,7 @@ mod tests {
         let failure = check(
             &wire,
             &bodies,
-            &mut crate::checked_package::v2::ReadContext::new(u64::MAX),
+            &mut crate::checked_package::v2::ReadContext::new(),
         )
         .expect_err("damaged wire refuses");
         let crate::checked_package::common::ValidationFailure::Refused(refusal) = failure else {
@@ -1247,7 +1247,7 @@ mod tests {
         let checked = check(
             &wire,
             &bodies,
-            &mut crate::checked_package::v2::ReadContext::new(u64::MAX),
+            &mut crate::checked_package::v2::ReadContext::new(),
         );
         assert!(checked.is_ok(), "{checked:?}");
     }

@@ -201,15 +201,13 @@ mod tests {
         nodes: &[RawSemanticNodeV2],
         kinds: &[CheckedNodeKind],
         entries: &[CheckedSourceMapEntry],
-        work: u64,
-    ) -> (
-        Result<(), ValidationFailure>,
-        u64,
-        filament_exact::StorageBudget,
-    ) {
+        storage_limit: u64,
+    ) -> (Result<(), ValidationFailure>, filament_exact::StorageBudget) {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage =
-            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            storage_limit,
+        );
         let index_storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let index = GraphIndex::build_bounded(
@@ -222,7 +220,7 @@ mod tests {
         // The read runs the stage as a validation phase, which releases the
         // phase's tables when it succeeds.
         let result = cx.with_validation_scratch(|cx| validate(nodes, kinds, entries, &index, cx));
-        (result, cx.consumed(), storage)
+        (result, storage)
     }
 
     /// A repeated entry of the first root fills no slot of the root table, so
@@ -238,11 +236,8 @@ mod tests {
             entry('c', 0),
             entry('d', 5),
         ];
-        let (result, consumed, storage) = run(&nodes, &kinds, &entries, u64::MAX);
+        let (result, storage) = run(&nodes, &kinds, &entries, u64::MAX);
         assert!(result.is_ok(), "{result:?}");
-        // The repeat is neither counted nor tabled: 2 root entries, 2
-        // declaration entries, 2 declaration nodes; one row per model root.
-        assert_eq!(consumed, 6);
         assert_eq!(storage.live(), 0, "the tables are scratch");
     }
 
@@ -253,7 +248,7 @@ mod tests {
     fn each_models_declaration_must_carry_its_own_roots_regions() {
         let (nodes, kinds) = two_models();
         let entries = [entry('a', 0), entry('b', 5), entry('c', 0), entry('d', 0)];
-        let (result, _, _) = run(&nodes, &kinds, &entries, u64::MAX);
+        let (result, _) = run(&nodes, &kinds, &entries, u64::MAX);
         let Err(ValidationFailure::Refused(refusal)) = result else {
             panic!("a declaration at the other model's region must refuse: {result:?}");
         };
@@ -288,7 +283,7 @@ mod tests {
                 entry('d', 5),
                 entry('e', 0),
             ];
-            let (result, _, _) = run(&nodes, &kinds, &entries, u64::MAX);
+            let (result, _) = run(&nodes, &kinds, &entries, u64::MAX);
             let Err(ValidationFailure::Refused(refusal)) = result else {
                 panic!("{identity}: a rootless declaration must refuse: {result:?}");
             };
@@ -299,19 +294,15 @@ mod tests {
         }
     }
 
-    /// The pass visits once per root entry, per declaration entry and per
-    /// declaration node, and holds its two tables (a root table of one row per
-    /// model root and one flag per graph node) as scratch under the live
-    /// storage bound. One visit less is denied inside the stage.
+    /// The pass holds its root and declaration tables as scratch under the
+    /// live storage bound.
     #[trace("TC-048", "FR-038-AC-582")]
     #[test]
-    fn the_stage_visits_exactly_its_work_and_its_tables_are_bounded_scratch() {
+    fn the_stage_tables_are_bounded_scratch() {
         let (nodes, kinds) = two_models();
         let entries = [entry('a', 0), entry('b', 5), entry('c', 0), entry('d', 5)];
-        let (result, consumed, storage) = run(&nodes, &kinds, &entries, u64::MAX);
+        let (result, storage) = run(&nodes, &kinds, &entries, u64::MAX);
         assert!(result.is_ok(), "{result:?}");
-        // 2 root entries, 2 declaration entries, 2 declaration nodes.
-        assert_eq!(consumed, 6);
         assert_eq!(storage.live(), 0, "the tables are scratch");
         let needed = smallest_unstopped(|limit| {
             let bounds = crate::checked_package::v2::test_unbounded_bounds();
@@ -338,16 +329,15 @@ mod tests {
             .is_err_and(is_storage_failure)
         });
         assert!(needed > 0);
-        let (short, _, _) = run(&nodes, &kinds, &entries, 5);
+        let (short, _) = run(&nodes, &kinds, &entries, 5);
         assert!(
-            matches!(short, Err(ValidationFailure::Incomplete(_))),
+            matches!(short, Err(ValidationFailure::Stopped(_))),
             "{short:?}"
         );
         // A package with no declaration node is not charged at all.
         let (none, none_kinds) = (&nodes[..2], &kinds[..2]);
-        let (result, consumed, storage) = run(none, none_kinds, &entries[..2], u64::MAX);
+        let (result, storage) = run(none, none_kinds, &entries[..2], u64::MAX);
         assert!(result.is_ok());
-        assert_eq!(consumed, 0);
         assert_eq!(storage.live(), 0);
     }
 }

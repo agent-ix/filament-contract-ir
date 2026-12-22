@@ -531,7 +531,7 @@ mod tests {
             }
         }
 
-        fn check(&self, allowance: u64) -> (Result<(), ValidationFailure>, u64) {
+        fn check(&self) -> Result<(), ValidationFailure> {
             let index: GraphIndex<'_> = self
                 .nodes
                 .iter()
@@ -552,7 +552,7 @@ mod tests {
                 &self.keys,
                 &mut cx,
             );
-            (result, cx.consumed())
+            result
         }
     }
 
@@ -596,7 +596,7 @@ mod tests {
                 5 => Arc::make_mut(&mut fixture.keys[10]).path.swap(3, 4),
                 _ => fixture.terms[7] = Some(function(&[id("a"), id("a")], &id("True"))),
             }
-            let Err(ValidationFailure::Refused(refusal)) = fixture.check(u64::MAX).0 else {
+            let Err(ValidationFailure::Refused(refusal)) = fixture.check() else {
                 panic!("defect {defect} must refuse")
             };
             assert_eq!(
