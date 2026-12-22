@@ -18,13 +18,18 @@ fn expected_source(path: &str) -> IntakeDeclarationOrigin {
     }
 }
 
-fn selected(document: Value, work: u64) -> (Result<DomainModel, SelectionFailure>, u64) {
+fn selected(document: Value) -> Result<DomainModel, SelectionFailure> {
     let bytes = serde_json::to_vec(&document).expect("authored bytes");
     let mut evidence = CheckedPackageEvidence::new();
     evidence
         .insert_domain_package_document("acme/orders", bytes)
         .expect("first domain evidence insertion succeeds");
-    let mut cx = ReadContext::new(work);
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
+    let storage = filament_exact::StorageBudget::new(
+        filament_exact::StorageClass::Workspace,
+        u64::MAX,
+    );
+    let mut cx = ReadContext::bounded(&bounds, &storage);
     let result = admit_selection(
         "acme/orders",
         "checked",
@@ -35,11 +40,11 @@ fn selected(document: Value, work: u64) -> (Result<DomainModel, SelectionFailure
     .map(|(model, _)| model);
     // Both this input and intake's own parsed document are gone before assertions.
     filament_canonical::drop_value(document);
-    (result, cx.consumed())
+    result
 }
 
 fn refusal(document: Value) -> SelectionRefusal {
-    match selected(document, u64::MAX).0 {
+    match selected(document) {
         Err(SelectionFailure::Refused(refusal)) => *refusal,
         other => panic!("expected actual intake refusal, got {other:?}"),
     }
@@ -115,8 +120,7 @@ fn selected_artifact_ids_admit_hyphens_and_reject_other_punctuation() {
         "kind": {"module": "acme/orders", "name": "population"},
         "members": [OBJECT], "extent": "closed"
     }]);
-    let model = selected(input.clone(), u64::MAX)
-        .0
+    let model = selected(input.clone())
         .expect("hyphenated artifact ids admit");
     assert!(model.object_types.get(OBJECT).is_some());
     assert!(model.populations.contains(POPULATION));
@@ -174,9 +178,7 @@ fn selected_member_names_refuse_hyphens_and_other_non_member_names() {
                 param(&format!("{OWNER}/reset_all/created_at")),
             )],
         ),
-        u64::MAX,
     )
-    .0
     .expect("member names admit");
     assert!(model.object_types.get(OWNER).is_some());
 
@@ -307,9 +309,7 @@ fn selected_repeated_field_and_operation_identities_refuse_at_later_member() {
             ),
             object_type(OTHER, &[], vec![field(OTHER, "a", INTEGER)]),
         ]),
-        u64::MAX,
     )
-    .0
     .expect("distinct member identities admit");
     assert!(distinct.object_types.get(OWNER).is_some());
     assert!(distinct.object_types.get(OTHER).is_some());
@@ -446,9 +446,7 @@ fn selected_clause_state_transition_or_step_reusing_a_field_or_operation_name_re
             process("advance"),
             other.clone(),
         ]),
-        u64::MAX,
     )
-    .0
     .expect("distinct member names admit, and a name reused in another owner admits");
     assert!(admitted.object_types.get(MACHINE).is_some());
     assert!(admitted.object_types.get(PROCESS).is_some());
@@ -833,16 +831,13 @@ fn tc_048_intake_group_origin_requires_every_valid_equal_candidate() {
             .retain(|construct| construct["kind"]["name"] == json!("entity"));
         doc
     };
-    assert!(selected(missing_origins(1), u64::MAX)
-        .0
+    assert!(selected(missing_origins(1))
         .expect("genuine control admits")
         .object_types
         .contains_key(WIDGET));
     let two = missing_origins(2);
     let three = missing_origins(3);
-    let (two_result, two_work) = selected(two, u64::MAX);
-    let (three_result, three_work) = selected(three, u64::MAX);
-    for result in [two_result, three_result] {
+    for result in [selected(two), selected(three)] {
         let Err(SelectionFailure::Refused(retained)) = result else {
             panic!("duplicate refusal");
         };
@@ -850,10 +845,6 @@ fn tc_048_intake_group_origin_requires_every_valid_equal_candidate() {
         assert_eq!(retained.declaration_identity.as_deref(), Some(WIDGET));
         assert_eq!(retained.declaration_origin, None);
     }
-    assert!(
-        three_work > two_work,
-        "the additional missing-origin candidate is visited"
-    );
 
     let valid = source("same.md");
     let mut different_presence = valid.clone();
@@ -975,75 +966,18 @@ fn tc_048_intake_sequential_relationship_uses_later_actual_context() {
     assert_eq!(retained.declaration_origin, None);
 }
 
-fn assert_work_limit(result: Result<DomainModel, SelectionFailure>, limit: u64, consumed: u64) {
-    let Err(SelectionFailure::Limit(failure)) = result else {
-        panic!("expected work limit");
-    };
-    assert_retention_work_limit(failure, limit, consumed);
-}
-
-fn assert_retention_work_limit(failure: ValidationFailure, limit: u64, consumed: u64) {
-    let ValidationFailure::Incomplete(record) = failure else {
-        panic!("expected incomplete");
-    };
-    assert_eq!(
-        record.limit_kind,
-        crate::checked_package::shared::CheckedPackageLimit::Work
-    );
-    assert_eq!(record.limit, limit);
-    assert_eq!(record.consumed, consumed);
-    assert_eq!(
-        record.path.as_ref().map(ToString::to_string).as_deref(),
-        Some("/semantic_graph/nodes/3/owner")
-    );
-}
-
-#[trace("TC-048", "FR-038-AC-191", "FR-038-AC-192")]
+#[trace("TC-048", "FR-038-AC-191")]
 #[test]
-fn tc_048_intake_metadata_work_and_original_first_refusal_are_exact() {
-    // Independent expected visits for fixed authored records, separate from
-    // document parsing and semantic admission. Deleting any identity or origin
-    // visit changes equality. Text is held storage, not visits.
-    // Source: the record, origin, branch and five members.
-    // Generated: the record, origin, branch, three members and three inputs.
-    let source_origin = source("charge.md");
-    let generated_origin = json!({"generated":{"generatorIdentity":GADGET,
-        "generatorVersion":"1.2.3","inputIdentities":[WIDGET,GADGET,WIDGET]}});
-    for (origin, expected_origin_work) in [
-        (source_origin, 1 + 1 + 5),
-        (generated_origin, 1 + 1 + 3 + 3),
-    ] {
-        let node = json!({"identity":"ix://acme/orders/bad-id","origin":origin});
-        let expected = 1 + expected_origin_work;
-        let mut cx = ReadContext::new(expected);
-        let retained = SelectionRefusal::located(
-            ModelRefusal::malformed(),
-            Some(view_of(&node)),
-            &mut Budget::new(&mut cx, 3, BYTES),
-        )
-        .expect("exact independent budget");
-        assert_eq!(cx.consumed(), expected);
-        assert!(retained.declaration_origin.is_some());
-        let mut tight = ReadContext::new(expected - 1);
-        let Err(failure) = SelectionRefusal::located(
-            ModelRefusal::malformed(),
-            Some(view_of(&node)),
-            &mut Budget::new(&mut tight, 3, BYTES),
-        ) else {
-            panic!("unpayable original retention charge");
-        };
-        assert_retention_work_limit(failure, expected - 1, expected);
-    }
+fn tc_048_intake_refusal_retains_its_original_source() {
     let mut admitted_node = object_type(WIDGET, &[], vec![]);
     admitted_node["origin"] = source("valid.md");
     let admitted_document = document(vec![admitted_node]);
-    let (read, used) = selected(admitted_document.clone(), u64::MAX);
+    let read = selected(admitted_document.clone());
     assert!(read
         .expect("actual success")
         .object_types
         .contains_key(WIDGET));
-    assert!(selected(admitted_document.clone(), used).0.is_ok());
-    assert_work_limit(selected(admitted_document, used - 1).0, used - 1, used);
+    assert!(selected(admitted_document).is_ok());
     let mut good = field(WIDGET, "good", "ix://filament/native/Integer");
     good["origin"] = source("wrong.md");
     let mut first = field(WIDGET, "first", "ix://acme/orders/Missing");
@@ -1053,7 +987,7 @@ fn tc_048_intake_metadata_work_and_original_first_refusal_are_exact() {
     later["origin"] = source("meaning.md");
     let doc = document(vec![object_type(WIDGET, &[], vec![good, first, later])]);
     // Meaning precedes Reference even though the reference field occurs first.
-    let (result, used) = selected(doc.clone(), u64::MAX);
+    let result = selected(doc.clone());
     let Err(SelectionFailure::Refused(retained)) = result else {
         panic!("refusal");
     };
@@ -1062,25 +996,10 @@ fn tc_048_intake_metadata_work_and_original_first_refusal_are_exact() {
         retained.declaration_origin,
         Some(expected_source("meaning.md"))
     );
-    let Err(SelectionFailure::Refused(exact)) = selected(doc.clone(), used).0 else {
-        panic!("exact work must preserve refusal");
+    let Err(SelectionFailure::Refused(exact)) = selected(doc) else {
+        panic!("the input remains refused");
     };
     assert_eq!(exact, retained);
-    match selected(doc, used - 1).0 {
-        Err(SelectionFailure::Limit(ValidationFailure::Incomplete(failure))) => {
-            assert_eq!(
-                failure.limit_kind,
-                crate::checked_package::shared::CheckedPackageLimit::Work
-            );
-            assert_eq!(failure.limit, used - 1);
-            assert_eq!(failure.consumed, used);
-            assert_eq!(
-                failure.path.as_ref().map(ToString::to_string).as_deref(),
-                Some("/semantic_graph/nodes/3/owner")
-            );
-        }
-        other => panic!("expected first unpayable charge, got {other:?}"),
-    }
 }
 
 #[trace("TC-048", "FR-038-AC-175", "FR-038-AC-191")]
@@ -1116,7 +1035,7 @@ fn tc_048_intake_predeclaration_failures_have_no_invented_metadata() {
                 )
                 .expect("first domain evidence insertion succeeds");
         }
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = ReadContext::new();
         let Err(SelectionFailure::Refused(retained)) = admit_selection(
             identity,
             "checked",
@@ -1144,7 +1063,7 @@ fn tc_048_intake_predeclaration_failures_have_no_invented_metadata() {
         evidence
             .insert_domain_package_document("acme/orders", bytes.clone())
             .expect("first domain evidence insertion succeeds");
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = ReadContext::new();
         match admit_selection(
             "acme/orders",
             "checked",

@@ -181,7 +181,7 @@ fn unit_refs(package: &Value) -> UnitRefs {
 
 /// What reading one package yields: the model, or the located refusal.
 fn read_package(package: &Value) -> Result<DomainModel, Box<SelectionRefusal>> {
-    let mut cx = ReadContext::new(u64::MAX);
+    let mut cx = ReadContext::new();
     match read_semantic_ir(
         view_of(&selected(package)),
         "checked",
@@ -220,7 +220,7 @@ fn cause_word(cause: CheckedPackageRefusalCause) -> &'static str {
 /// The FR-322 row the published case describes for a field typed `M`.
 fn reads(model: &DomainModel) -> Value {
     let type_ref = SelectedTypeRef::Declared(MAP.into());
-    let mut cx = ReadContext::new(u64::MAX);
+    let mut cx = ReadContext::new();
     let rendered = model
         .clock_type_name_in(&type_ref, &mut Budget::new(&mut cx, 0, BYTES))
         .expect("no limit is reached")

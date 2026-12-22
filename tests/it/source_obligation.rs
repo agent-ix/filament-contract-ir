@@ -5,7 +5,7 @@
 
 use filament_contract_model::source_obligation::{
     build_source_obligation_census, SourceAssertionId, SourceAssertionProvenance,
-    SourceAuthoredCriterionId, SourceByteRegion, SourceContractAuthorId,
+    SourceAuthoredCriterionId, SourceContractAuthorId,
     SourceCorrespondenceAssertion, SourceCorrespondenceError, SourceCorrespondenceRejectionReason,
     SourceCriterionSourceBinding, SourceDeclarationHandle, SourceExpressionHandle,
     SourceInventoryCompleteness, SourceInventoryDisposition, SourceInventoryEnumerator,
@@ -14,8 +14,7 @@ use filament_contract_model::source_obligation::{
     SourceMissingMappingReason, SourceObligationInput, SourceObligationSite,
     SourcePendingObligationId, SourcePendingObligationKind, SourceProductionFunctionId,
     SourceProductionModuleId, SourceRequirementFormId, SourceRequirementOccurrenceId,
-    SourceSemanticOccurrenceId, SourceTypeExhaustion, SourceTypeExhaustionSite,
-    SourceTypeWorkDimension, SourceUnitHandle,
+    SourceSemanticOccurrenceId, SourceUnitHandle,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedNodePathSegment, CheckedOccurrence, CheckedOccurrenceRole,
@@ -243,20 +242,9 @@ fn native_fsl_identity_fields_and_stop_causes_remain_distinct() {
         8
     );
 
-    let exhaustion =
-        SourceInventoryIncompleteReason::TypeWorkExhausted(Box::new(SourceTypeExhaustion {
-            stage: None,
-            setting: None,
-            dimension: SourceTypeWorkDimension::Records,
-            limit: 4,
-            observed: None,
-            prior: Some(4),
-            requested: Some(1),
-            site: SourceTypeExhaustionSite {
-                native: Some(site()),
-                region: None,
-            },
-        }));
+    let exhaustion = SourceInventoryIncompleteReason::EarlyStop {
+        owner: SourceInventoryOwner::Fsl,
+    };
     let unfinished = SourceInventoryIncompleteReason::TypeAdmissionUnfinished {
         declaration: SourceDeclarationHandle(1),
     };
@@ -406,82 +394,6 @@ fn capability_labels_are_exact_pending_identities_distinct_from_type_kinds() {
 
 #[trace("FR-052-AC-30")]
 #[test]
-fn spine_and_composed_exhaustion_preserve_only_owner_measured_fields() {
-    let s1 = SourceTypeExhaustion {
-        stage: Some("S1".into()),
-        setting: Some("s1.nodes".into()),
-        dimension: SourceTypeWorkDimension::Expressions,
-        limit: 4,
-        observed: Some(5),
-        prior: None,
-        requested: None,
-        site: SourceTypeExhaustionSite {
-            native: None,
-            region: None,
-        },
-    };
-    let s3_region = SourceByteRegion {
-        authority: "source".into(),
-        identity: "unit-a".into(),
-        start: 10,
-        end: 20,
-    };
-    let s3 = SourceTypeExhaustion {
-        stage: Some("S3".into()),
-        setting: Some("s3.work_units".into()),
-        dimension: SourceTypeWorkDimension::Constraints,
-        limit: u64::MAX,
-        observed: Some(u128::from(u64::MAX) + 1),
-        prior: None,
-        requested: None,
-        site: SourceTypeExhaustionSite {
-            native: None,
-            region: Some(s3_region.clone()),
-        },
-    };
-    let mut another_source = s3.clone();
-    another_source
-        .site
-        .region
-        .as_mut()
-        .expect("S3 region")
-        .identity = "unit-b".into();
-    assert_ne!(
-        s3, another_source,
-        "source identity distinguishes equal byte offsets"
-    );
-    let composed = SourceTypeExhaustion {
-        stage: None,
-        setting: None,
-        dimension: SourceTypeWorkDimension::Records,
-        limit: 4,
-        observed: None,
-        prior: Some(4),
-        requested: Some(1),
-        site: SourceTypeExhaustionSite {
-            native: Some(site()),
-            region: None,
-        },
-    };
-    for expected in [s1, s3, composed] {
-        let mut enumerator = TestEnumerator::new(SourceInventoryOwner::Fsl, vec![]);
-        enumerator.stop = Some(SourceInventoryIncompleteReason::TypeWorkExhausted(
-            Box::new(expected.clone()),
-        ));
-        let outcome =
-            SourceInventoryOutcome::from_enumerator(enumerator).expect("FSL stop outcome");
-        assert_eq!(
-            outcome.completeness(),
-            &SourceInventoryCompleteness::Incomplete(
-                SourceInventoryIncompleteReason::TypeWorkExhausted(Box::new(expected))
-            )
-        );
-    }
-    assert_eq!(s3_region.authority.as_ref(), "source");
-    assert_eq!(s3_region.identity.as_ref(), "unit-a");
-    assert_eq!((s3_region.start, s3_region.end), (10, 20));
-}
-
 #[trace("FR-052-AC-4")]
 #[test]
 fn census_input_has_no_result_or_completeness_fields() {
@@ -624,20 +536,9 @@ fn terminal_boundary_distinguishes_empty_complete_partial_and_invalid_count() {
 #[trace("FR-052-AC-12", "FR-052-AC-13", "FR-052-AC-3")]
 #[test]
 fn terminal_boundary_preserves_typed_stops_and_rejects_mismatched_rows() {
-    let exhaustion =
-        SourceInventoryIncompleteReason::TypeWorkExhausted(Box::new(SourceTypeExhaustion {
-            stage: None,
-            setting: None,
-            dimension: SourceTypeWorkDimension::Records,
-            limit: 1,
-            observed: None,
-            prior: Some(1),
-            requested: Some(1),
-            site: SourceTypeExhaustionSite {
-                native: Some(site()),
-                region: None,
-            },
-        }));
+    let exhaustion = SourceInventoryIncompleteReason::EarlyStop {
+        owner: SourceInventoryOwner::Fsl,
+    };
     let fsl_row = SourceInventoryRow::new(
         source(),
         SourceInventoryIdentity::PendingObligation(pending(
@@ -1185,21 +1086,7 @@ fn every_owner_position_refuses_missing_and_typed_incomplete_outcomes() {
                 }),
             ],
             SourceInventoryOwner::Fsl => vec![
-                SourceInventoryIncompleteReason::TypeWorkExhausted(Box::new(
-                    SourceTypeExhaustion {
-                        stage: None,
-                        setting: None,
-                        dimension: SourceTypeWorkDimension::Records,
-                        limit: 4,
-                        observed: None,
-                        prior: Some(4),
-                        requested: Some(1),
-                        site: SourceTypeExhaustionSite {
-                            native: Some(site()),
-                            region: None,
-                        },
-                    },
-                )),
+                SourceInventoryIncompleteReason::EarlyStop { owner },
                 SourceInventoryIncompleteReason::TypeAdmissionUnfinished {
                     declaration: SourceDeclarationHandle(7),
                 },

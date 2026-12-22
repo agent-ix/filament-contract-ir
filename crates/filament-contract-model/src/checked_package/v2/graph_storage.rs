@@ -1878,31 +1878,6 @@ mod comparison_bound_tests {
     }
 
     #[test]
-    #[trace("FR-038-AC-508", "FR-358-AC-11")]
-    fn strict_graph_work_limit_reports_the_actual_refusal_pointer() {
-        let site = Site::new(PackageReadStage::CheckedTermData, 3, "actual-row");
-        let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
-        let mut cx = ReadContext::bounded_with_work(&bounds, &storage, 1);
-        ReadStorage::charge_work(&mut cx, 1, site, &mut || Path::root().build())
-            .expect("the first work unit is admitted");
-        let failure = ReadStorage::charge_work(&mut cx, 1, site, &mut || {
-            Path::root().key("actual").index(3).build()
-        })
-        .unwrap_err();
-        assert!(matches!(
-            failure,
-            ValidationFailure::Incomplete(
-                crate::checked_package::shared::CheckedPackageIncomplete {
-                    path: Some(ref path),
-                    limit_kind: crate::checked_package::shared::CheckedPackageLimit::Work,
-                    ..
-                }
-            ) if path.as_str() == "/actual/3"
-        ));
-    }
-
-    #[test]
     #[trace("FR-038-AC-508", "FR-038-AC-663", "FR-038-AC-664")]
     fn graph_index_orders_ascending_and_reversed_inputs_identically() {
         let ids: Vec<_> = (0..64)

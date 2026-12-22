@@ -285,20 +285,64 @@ fn fresh_fsl_four_points_survive_source_drop_at_the_public_accessor() {
     );
 
     for (name, source, code) in [
-        ("caller_point", "fn consume(p: &filament_contract_model::CheckedPackageV2, n: &filament_contract_model::CheckedNodeId, c: &filament_contract_model::CheckedOccurrence, supplied: filament_contract_model::ExecutionPoint) { let _ = p.clause_execution_point(n, (n,c), supplied); } fn main() {}\n", "E0061"),
-        ("caller_bindings", "fn consume(p: &filament_contract_model::CheckedPackageV2, n: &filament_contract_model::CheckedNodeId, supplied: &fsl_replay::spine::StateClauseExecutionPoints) { let _ = p.clause_execution_point(n, supplied); } fn main() {}\n", "E0308"),
+        (
+            "caller_point",
+            "fn consume(p: &filament_contract_model::CheckedPackageV2, n: &filament_contract_model::CheckedNodeId, c: &filament_contract_model::CheckedOccurrence, supplied: filament_contract_model::ExecutionPoint) { let _ = p.clause_execution_point(n, (n,c), supplied); } fn main() {}\n",
+            "E0061",
+        ),
+        (
+            "caller_bindings",
+            "fn consume(p: &filament_contract_model::CheckedPackageV2, n: &filament_contract_model::CheckedNodeId, supplied: &fsl_replay::spine::StateClauseExecutionPoints) { let _ = p.clause_execution_point(n, supplied); } fn main() {}\n",
+            "E0308",
+        ),
     ] {
         let consumer = helper.join(format!("src/bin/{name}.rs"));
         fs::write(&consumer, source).expect("external caller-input rejection control");
-        let refused = cargo(&helper, &target, &["check", "--offline", "--locked", "-j2", "--bin", name, "--message-format=json"]);
-        assert_eq!(refused.status.code(), Some(101), "{name} must not enter accessor");
+        let refused = cargo(
+            &helper,
+            &target,
+            &[
+                "check",
+                "--offline",
+                "--locked",
+                "-j2",
+                "--bin",
+                name,
+                "--message-format=json",
+            ],
+        );
+        assert_eq!(
+            refused.status.code(),
+            Some(101),
+            "{name} must not enter accessor"
+        );
         let messages = String::from_utf8(refused.stdout).expect("compiler JSON");
-        let errors = messages.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).filter(|message| message["reason"] == "compiler-message" && message["message"]["level"] == "error").collect::<Vec<_>>();
-        assert_eq!(errors.len(), 1, "only the intended {name} signature refusal: {errors:?}\n{}", String::from_utf8_lossy(&refused.stderr));
+        let errors = messages
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|message| {
+                message["reason"] == "compiler-message" && message["message"]["level"] == "error"
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            errors.len(),
+            1,
+            "only the intended {name} signature refusal: {errors:?}\n{}",
+            String::from_utf8_lossy(&refused.stderr)
+        );
         assert_eq!(errors[0]["target"]["name"], name);
-        assert_eq!(errors[0]["target"]["src_path"].as_str().map(Path::new), Some(consumer.as_path()));
+        assert_eq!(
+            errors[0]["target"]["src_path"].as_str().map(Path::new),
+            Some(consumer.as_path())
+        );
         assert_eq!(errors[0]["message"]["code"]["code"], code);
-        assert!(errors[0]["message"]["rendered"].as_str().expect("compiler diagnostic").contains("clause_execution_point"), "{name} must refuse at the admitted accessor");
+        assert!(
+            errors[0]["message"]["rendered"]
+                .as_str()
+                .expect("compiler diagnostic")
+                .contains("clause_execution_point"),
+            "{name} must refuse at the admitted accessor"
+        );
     }
 }
 
@@ -369,7 +413,23 @@ fn assert_accessor_reads_only_admitted_terms() {
             .into_iter()
             .collect()
     );
-    assert_eq!(calls.methods, ["clone", "cloned", "contains", "execution_point", "node", "node_kind", "ok_or_else", "term"].map(str::to_owned).into_iter().collect(), "the accessor obtains only admitted typed nodes/terms, never source bindings or a fallback producer path");
+    assert_eq!(
+        calls.methods,
+        [
+            "clone",
+            "cloned",
+            "contains",
+            "execution_point",
+            "node",
+            "node_kind",
+            "ok_or_else",
+            "term"
+        ]
+        .map(str::to_owned)
+        .into_iter()
+        .collect(),
+        "the accessor obtains only admitted typed nodes/terms, never source bindings or a fallback producer path"
+    );
 }
 
 #[trace("TC-048", "FR-038-AC-232")]
@@ -391,8 +451,10 @@ fn fresh_fsl_bounded_record_narrow_is_a_closed_composite_literal() {
         String::from_utf8_lossy(&result.stdout),
         String::from_utf8_lossy(&result.stderr)
     );
-    assert!(String::from_utf8_lossy(&result.stdout)
-        .contains("fresh bounded-record eq and ne preserve closed authentic operands"));
+    assert!(
+        String::from_utf8_lossy(&result.stdout)
+            .contains("fresh bounded-record eq and ne preserve closed authentic operands")
+    );
 }
 
 #[trace("TC-226", "FR-038-AC-130")]
@@ -414,19 +476,59 @@ fn fresh_fsl_all_ten_derived_shapes_match_selected_model_members() {
         String::from_utf8_lossy(&result.stdout),
         String::from_utf8_lossy(&result.stderr)
     );
-    assert!(String::from_utf8_lossy(&result.stdout)
-        .contains("correspondence passed for all ten derived shapes"));
+    assert!(
+        String::from_utf8_lossy(&result.stdout)
+            .contains("correspondence passed for all ten derived shapes")
+    );
     for (name, source, code) in [
-        ("member_node_key", "fn consume(member: &filament_contract_model::CheckedMemberType) { let _ = member.node_key(); } fn main() {}", "E0599"),
-        ("private_member_type", "use filament_contract_model::MemberType; fn main() {}", "E0432"),
+        (
+            "member_node_key",
+            "fn consume(member: &filament_contract_model::CheckedMemberType) { let _ = member.node_key(); } fn main() {}",
+            "E0599",
+        ),
+        (
+            "private_member_type",
+            "use filament_contract_model::MemberType; fn main() {}",
+            "E0432",
+        ),
     ] {
-        fs::write(helper.join(format!("src/bin/{name}.rs")), source).expect("negative public consumer");
-        let result = cargo(&helper, &target, &["check", "--offline", "--locked", "-j2", "--bin", name, "--message-format=json"]);
-        assert!(!result.status.success(), "{name}: private type-to-key surface must not be exported");
+        fs::write(helper.join(format!("src/bin/{name}.rs")), source)
+            .expect("negative public consumer");
+        let result = cargo(
+            &helper,
+            &target,
+            &[
+                "check",
+                "--offline",
+                "--locked",
+                "-j2",
+                "--bin",
+                name,
+                "--message-format=json",
+            ],
+        );
+        assert!(
+            !result.status.success(),
+            "{name}: private type-to-key surface must not be exported"
+        );
         let messages = String::from_utf8(result.stdout).expect("compiler JSON");
-        let errors = messages.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).filter(|message| message["reason"] == "compiler-message" && message["message"]["level"] == "error").collect::<Vec<_>>();
-        assert_eq!(errors.len(), 1, "{name}: {errors:?}\n{}", String::from_utf8_lossy(&result.stderr));
-        assert_eq!(errors[0]["message"]["code"]["code"], code, "{name}: intended public boundary");
+        let errors = messages
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|message| {
+                message["reason"] == "compiler-message" && message["message"]["level"] == "error"
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            errors.len(),
+            1,
+            "{name}: {errors:?}\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            errors[0]["message"]["code"]["code"], code,
+            "{name}: intended public boundary"
+        );
     }
 }
 
@@ -445,7 +547,9 @@ fn prepare_literal_emitter() -> (Scratch, PathBuf, PathBuf) {
     fs::create_dir(&scratch.0).expect("create emitter scratch");
     let helper = scratch.0.join("helper");
     fs::create_dir_all(helper.join("src/bin")).expect("create emitter source directory");
-    let mut manifest = String::from("[package]\nname = \"ir-literal-emitter\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n");
+    let mut manifest = String::from(
+        "[package]\nname = \"ir-literal-emitter\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n",
+    );
     for name in [
         "fsl-cst",
         "fsl-forms",
@@ -588,7 +692,6 @@ fn verify_literal_bodies(bytes: &[u8]) {
             required_source_selections: Vec::new(),
             supported_tags: CheckedNodeTag::ALL.iter().copied().collect(),
             require_bounds: true,
-            work_limit: 100_000,
         },
     );
     let [CompleteLoweringRecordV2::Lowered { node }] = result.records.as_slice() else {

@@ -5,8 +5,8 @@
 
 use super::fixture_support;
 use super::{
-    cause_word, code_word, fixtures_dir, proposal_dir_of, read_json, read_json_wire, read_package,
-    read_package_with_document_and_extensions_at_limit, DOMAIN_DOCUMENT,
+    DOMAIN_DOCUMENT, cause_word, code_word, fixtures_dir, proposal_dir_of, read_json,
+    read_json_wire, read_package, read_package_with_document_and_extensions_at_limit,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedNodeKind, CheckedNodePathSegment, CheckedNodeTag, CheckedOperandEntry,
@@ -15,7 +15,7 @@ use filament_contract_model::{
     ContractPackageReadResult, ContractPackageWireV1, ExpressionForm, LoweringProfileRef,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -552,7 +552,6 @@ fn contract_source_and_output_index_tables_permute_independently() {
         required_source_selections: Vec::new(),
         supported_tags: CheckedNodeTag::ALL.iter().copied().collect(),
         require_bounds: false,
-        work_limit: u64::MAX,
     };
     let lowered = source.lower(
         &[requests[0].clone(), requests[1].clone(), absent],
@@ -836,9 +835,15 @@ fn v1_indexed_frame_joins_use_resolved_node_keys() {
         required_source_selections: Vec::new(),
         supported_tags: CheckedNodeTag::ALL.iter().copied().collect(),
         require_bounds: false,
-        work_limit: u64::MAX,
     };
-    let lowered = source.lower(&requests, &profile);
+    let lowered = source
+        .lower(
+            &requests,
+            &profile,
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     assert!(
         lowered
             .records
@@ -958,9 +963,15 @@ fn v1_absent_indexed_request_retains_invalid_input_and_exact_key() {
         required_source_selections: Vec::new(),
         supported_tags: CheckedNodeTag::ALL.iter().copied().collect(),
         require_bounds: false,
-        work_limit: u64::MAX,
     };
-    let result = source.lower(std::slice::from_ref(&absent), &profile);
+    let result = source
+        .lower(
+            std::slice::from_ref(&absent),
+            &profile,
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let [CompleteLoweringRecordV2::InvalidInput { node_id }] = result.records.as_slice() else {
         panic!(
             "absent indexed request must remain InvalidInput: {:?}",
@@ -1131,7 +1142,6 @@ fn v1_indexed_unsupported_request_authenticates_its_source_kind() {
             .filter(|tag| *tag != CheckedNodeTag::Expression)
             .collect(),
         require_bounds: false,
-        work_limit: u64::MAX,
     };
     let result = source.lower(&[unsupported, supported], &profile);
     assert!(

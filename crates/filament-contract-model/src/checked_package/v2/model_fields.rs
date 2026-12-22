@@ -1513,7 +1513,7 @@ impl RetainedModels {
     /// The retained tables of `models` with nothing charged to a read-storage
     /// budget.
     pub(super) fn new(index: DeclarationIndex, models: Vec<DomainModel>) -> Self {
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = ReadContext::new();
         let mut budget = Budget::node(&mut cx, 0);
         Self::build(index, models, &mut budget)
             .unwrap_or_else(|_| unreachable!("an unmetered budget admits every request"))

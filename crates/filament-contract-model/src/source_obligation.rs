@@ -87,8 +87,6 @@ pub enum SourceInventoryIncompleteReason {
         /// Owner-native request cause retained by the adapter.
         cause: Box<str>,
     },
-    /// FSL's type work stopped at its first unaffordable charge.
-    TypeWorkExhausted(Box<SourceTypeExhaustion>),
     /// FSL reported unfinished type admission for a native declaration handle.
     ///
     /// Produced only by FSL's composed-lane inventory; the spine inventory
@@ -124,34 +122,13 @@ impl SourceInventoryIncompleteReason {
             | Self::ParseFailed { owner, .. }
             | Self::RequestFailed { owner, .. }
             | Self::Cancelled { owner, .. } => *owner,
-            Self::TypeWorkExhausted(_) | Self::TypeAdmissionUnfinished { .. } => {
+            Self::TypeAdmissionUnfinished { .. } => {
                 SourceInventoryOwner::Fsl
             }
             Self::ModuleUnavailable { .. } => SourceInventoryOwner::QuireCodeRs,
             Self::IrV2ReadLimit(_) => SourceInventoryOwner::IrV2,
         }
     }
-}
-
-/// FSL's native type-work capacity, without a dependency on FSL.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub enum SourceTypeWorkDimension {
-    /// Inspected or copied bytes.
-    Bytes,
-    /// Entered declarations.
-    Declarations,
-    /// Syntax visits and boundary probes.
-    Expressions,
-    /// Type constraints and lookups.
-    Constraints,
-    /// Dependency visits.
-    Edges,
-    /// Reserved normalization work.
-    Normalization,
-    /// Retained records.
-    Records,
-    /// Maximum inspected depth.
-    Depth,
 }
 
 /// FSL declaration handle projected into the selected binding namespace.
@@ -179,49 +156,6 @@ pub struct SourceObligationSite {
     pub start: usize,
     /// Exclusive end byte of the original source span.
     pub end: usize,
-}
-
-/// Source region of a FSL limit, including its source document identity.
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub struct SourceByteRegion {
-    /// Authority of the exact original source document.
-    pub authority: Box<str>,
-    /// Identity of that document under the authority.
-    pub identity: Box<str>,
-    /// Inclusive byte offset in that document.
-    pub start: u64,
-    /// Exclusive byte offset in that document.
-    pub end: u64,
-}
-
-/// Native site and source region retained independently when FSL reports them.
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub struct SourceTypeExhaustionSite {
-    /// Native handles and unit-relative span, when the owner reports them.
-    pub native: Option<SourceObligationSite>,
-    /// Exact source document and byte region, when available.
-    pub region: Option<SourceByteRegion>,
-}
-
-/// FSL's first unaffordable type-work charge, retaining only measured fields.
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub struct SourceTypeExhaustion {
-    /// Exact owner-native stage name, when reported.
-    pub stage: Option<Box<str>>,
-    /// Exact FR-255 setting name that raises the limit, when reported.
-    pub setting: Option<Box<str>>,
-    /// Exhausted capacity.
-    pub dimension: SourceTypeWorkDimension,
-    /// Effective capacity limit.
-    pub limit: u64,
-    /// Counter value that reached the limit, when reported.
-    pub observed: Option<u128>,
-    /// Successfully charged usage or prior depth, when reported.
-    pub prior: Option<u128>,
-    /// Denied increment or requested depth, when reported.
-    pub requested: Option<u128>,
-    /// Native site and source region where work stopped, when known.
-    pub site: SourceTypeExhaustionSite,
 }
 
 /// FSL checked requirement occurrence: structural node plus native role and ordinal.

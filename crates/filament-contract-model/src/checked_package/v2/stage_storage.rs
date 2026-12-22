@@ -1111,7 +1111,7 @@ mod tests {
                 storage_limit,
             );
             let stop = {
-                let mut cx = ReadContext::bounded_with_work(&bounds, &storage, 0);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 work(&mut cx, &site, 1).expect_err("no work is allowed")
             };
             let ValidationFailure::Incomplete(incomplete) = stop else {

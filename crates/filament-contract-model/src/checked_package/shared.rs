@@ -134,8 +134,6 @@ pub enum CheckedPackageLimit {
     Occurrences,
     /// Diagnostic budget.
     Diagnostics,
-    /// Validation-work budget.
-    Work,
 }
 
 /// Stable machine code for a refused I04 read.

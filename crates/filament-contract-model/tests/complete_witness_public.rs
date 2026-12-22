@@ -7,9 +7,25 @@ use filament_contract_model::{
     CheckedPackageV2ReadResult, CheckedTraversalBudget, ExactTypeProjectionBoundedError,
     ExactTypeProjectionErrorCode, NativeJoinLocus, NativeJoinLocusSource, SelectedExactIdentities,
 };
-use filament_exact::{Bounds, CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass};
+use filament_exact::{Bounds, Cancel, CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass, ValueLimits};
 use ix_trace_rs::trace;
 use serde_json::json;
+
+fn unbounded_bounds() -> Bounds {
+    Bounds::new(
+        ValueLimits {
+            integer_bits: u64::MAX,
+            decimal_digits: u64::MAX,
+            scale_expansion: u64::MAX,
+            text_input_bytes: u64::MAX,
+            text_scalars: u64::MAX,
+            normalized_scalars: u64::MAX,
+            unit_edges: u64::MAX,
+            value_occurrences: u64::MAX,
+        },
+        Cancel::new(),
+    )
+}
 
 fn admitted() -> CheckedPackageV2 {
     let id = json!({"package":"complete-native", "path":["scalar_type","boolean"], "ordinal":0});
@@ -39,7 +55,7 @@ fn admitted() -> CheckedPackageV2 {
 #[test]
 fn complete_witness_public_bounded_consumer_preserves_stops_and_storage() {
     let package = admitted();
-    let bounds = filament_contract_model::exact_fixture::bounds();
+    let bounds = unbounded_bounds();
     let storage = StorageBudget::new(StorageClass::Workspace, 1 << 20);
     let stage =
         SelectedExactIdentities::from_stage_rows_bounded(&package, [], [], &bounds, &storage)
@@ -112,7 +128,7 @@ struct Caller {
 impl Caller {
     fn new(bound: u64) -> Self {
         Self {
-            bounds: filament_contract_model::exact_fixture::bounds(),
+            bounds: unbounded_bounds(),
             storage: StorageBudget::new(StorageClass::Workspace, bound),
         }
     }

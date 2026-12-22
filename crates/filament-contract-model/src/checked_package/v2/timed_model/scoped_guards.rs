@@ -1371,7 +1371,7 @@ mod tests {
     #[trace("FSpec-FR-322-AC-568", "FSpec-FR-322-AC-569")]
     #[test]
     fn nested_scope_joins_only_its_fresh_selector_and_keeps_outer_reads() {
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = ReadContext::new();
         let at = Path::root();
         let binders = [selector("i"), selector("j")];
         assert_eq!(

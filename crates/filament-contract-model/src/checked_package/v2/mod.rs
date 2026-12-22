@@ -1948,17 +1948,10 @@ pub(super) struct ReadContext<'b> {
 
 enum ContextSource {
     Bounded {
-        work: Option<WorkMeter>,
         allocations: Option<filament_exact::StorageLease>,
         names: Option<name_table::NameTable>,
         stop: Option<filament_exact::Stop>,
     },
-}
-
-struct WorkMeter {
-    limit: u64,
-    consumed: u64,
-    attempted: u64,
 }
 
 impl read_charge::ReadStorage for ReadContext<'_> {
@@ -2054,21 +2047,13 @@ impl read_charge::ReadStorage for ReadContext<'_> {
 
     fn denial(&self) -> ValidationFailure {
         match &self.source {
-            ContextSource::Bounded { work, stop, .. } => stop.clone().map_or_else(
-                || match work {
-                    Some(work) => ValidationFailure::incomplete(
-                        CheckedPackageLimit::Work,
-                        work.limit,
-                        work.consumed.saturating_add(work.attempted),
-                        None,
-                    ),
-                    None => ValidationFailure::Stopped(
-                        self.execution
-                            .bounds
-                            .poll()
-                            .expect_err("bounded denial must retain its kernel stop"),
-                    ),
-                },
+            ContextSource::Bounded { stop, .. } => stop.clone().map_or_else(
+                || ValidationFailure::Stopped(
+                    self.execution
+                        .bounds
+                        .poll()
+                        .expect_err("bounded denial must retain its kernel stop"),
+                ),
                 ValidationFailure::Stopped,
             ),
         }
@@ -2076,16 +2061,23 @@ impl read_charge::ReadStorage for ReadContext<'_> {
 }
 
 impl<'b> ReadContext<'b> {
-    /// A bounded context of its own: `limit` visits, the bounded reader's
-    /// value limits and live storage bound.
+    /// A bounded context of its own for value limits and live storage.
     #[cfg(test)]
-    pub(super) fn new(limit: u64) -> Self {
+    pub(super) fn new() -> Self {
         let bounds =
             native_join_budget::JoinExecution::for_reader(CheckedPackageReadLimits::bounded())
                 .bounds;
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
-        Self::bounded_with_work(&bounds, &storage, limit)
+        Self::bounded(&bounds, &storage)
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_storage_limit(limit: u64) -> Self {
+        let bounds = test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
+        Self::bounded(&bounds, &storage)
     }
 
     /// A direct bounded read context over the caller's kernel and storage owner.
@@ -2095,35 +2087,6 @@ impl<'b> ReadContext<'b> {
     ) -> Self {
         Self {
             source: ContextSource::Bounded {
-                work: None,
-                allocations: None,
-                names: None,
-                stop: None,
-            },
-            execution: native_join_budget::JoinExecution {
-                bounds: bounds.clone(),
-                storage: storage.clone(),
-            },
-            active_locus: None,
-            site: None,
-            bodies: None,
-        }
-    }
-
-    /// A direct bounded context with an explicit stage or test work meter.
-    #[cfg(test)]
-    pub(super) fn bounded_with_work(
-        bounds: &filament_exact::Bounds,
-        storage: &filament_exact::StorageBudget,
-        work_limit: u64,
-    ) -> Self {
-        Self {
-            source: ContextSource::Bounded {
-                work: Some(WorkMeter {
-                    limit: work_limit,
-                    consumed: 0,
-                    attempted: 0,
-                }),
                 allocations: None,
                 names: None,
                 stop: None,
@@ -2177,13 +2140,7 @@ impl<'b> ReadContext<'b> {
         }
     }
 
-    pub(super) fn begin(&mut self) {
-        if let ContextSource::Bounded { work, .. } = &mut self.source {
-            if let Some(work) = work {
-                work.attempted = 0;
-            }
-        }
-    }
+    pub(super) fn begin(&mut self) {}
 
     pub(super) fn poll_read(&mut self) -> bool {
         match self.execution.bounds.poll() {
@@ -2347,28 +2304,11 @@ impl<'b> ReadContext<'b> {
         Ok(())
     }
 
-    /// Visits admitted so far.
-    pub(super) fn consumed(&self) -> u64 {
-        match &self.source {
-            ContextSource::Bounded { work, .. } => work.as_ref().map_or(0, |work| work.consumed),
-        }
-    }
-
-    /// Visits admitted so far plus those of the denied step, if any.
-    pub(super) fn attempted(&self) -> u64 {
-        match &self.source {
-            ContextSource::Bounded { work, .. } => work
-                .as_ref()
-                .map_or(0, |work| work.consumed.saturating_add(work.attempted)),
-        }
-    }
-
-    /// Admits `work` visits for the value at `at`, which the visit limit's
-    /// `incomplete` names when it refuses.
+    /// Polls the caller's execution bound before the next validation step.
     #[implements("FR-355-AC-4")]
     pub(super) fn charge(
         &mut self,
-        work: u64,
+        _work: u64,
         at: impl FnOnce() -> JsonPointer,
     ) -> Result<(), ValidationFailure> {
         if let Err(stop) = self.execution.bounds.poll() {
@@ -2377,64 +2317,8 @@ impl<'b> ReadContext<'b> {
             }
             return Err(ValidationFailure::Stopped(stop));
         }
-        if let ContextSource::Bounded {
-            work: Some(meter), ..
-        } = &mut self.source
-        {
-            let next = meter.consumed.saturating_add(work);
-            if next > meter.limit {
-                meter.attempted = work;
-                #[cfg(test)]
-                work_probe::charge_denied();
-                return Err(ValidationFailure::incomplete(
-                    CheckedPackageLimit::Work,
-                    meter.limit,
-                    next,
-                    Some(at()),
-                ));
-            }
-            meter.consumed = next;
-        }
+        let _ = at;
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod work_probe {
-    use std::cell::Cell;
-
-    thread_local! {
-        static DENIED: Cell<bool> = const { Cell::new(false) };
-        static VISITS_AFTER_DENIAL: Cell<u64> = const { Cell::new(0) };
-        static CONTINUE_AFTER_DENIAL: Cell<bool> = const { Cell::new(false) };
-    }
-
-    pub(super) fn reset() {
-        DENIED.with(|denied| denied.set(false));
-        VISITS_AFTER_DENIAL.with(|visits| visits.set(0));
-        CONTINUE_AFTER_DENIAL.with(|mutant| mutant.set(false));
-    }
-
-    pub(super) fn charge_denied() {
-        DENIED.with(|denied| denied.set(true));
-    }
-
-    pub(super) fn recursion_edge_visited() {
-        if DENIED.with(Cell::get) {
-            VISITS_AFTER_DENIAL.with(|visits| visits.set(visits.get().saturating_add(1)));
-        }
-    }
-
-    pub(super) fn visits_after_denial() -> u64 {
-        VISITS_AFTER_DENIAL.with(Cell::get)
-    }
-
-    pub(super) fn continue_after_denial(enabled: bool) {
-        CONTINUE_AFTER_DENIAL.with(|mutant| mutant.set(enabled));
-    }
-
-    pub(super) fn mutant_enabled() -> bool {
-        CONTINUE_AFTER_DENIAL.with(Cell::get)
     }
 }
 
@@ -6459,18 +6343,7 @@ fn validate_recursion<'p, Edges: AsRef<[(usize, EdgeSite)]>>(
                     ),
                     1,
                 );
-                #[cfg(test)]
-                if work_probe::mutant_enabled() {
-                    // Test-only mutation: continue the actual Tarjan walk
-                    // after a denied edge charge.
-                    let _ = charged;
-                } else {
-                    charged?;
-                }
-                #[cfg(not(test))]
                 charged?;
-                #[cfg(test)]
-                work_probe::recursion_edge_visited();
                 if let Some(frame) = calls.last_mut() {
                     frame.1 = edge.saturating_add(1);
                 }
@@ -7053,13 +6926,13 @@ mod tests {
     fn refinement_internals(
         rows: Option<&[super::CheckedRefinementInternal]>,
     ) -> Result<(), ValidationFailure> {
-        super::validate_refinement_internals(rows, &mut super::ReadContext::new(u64::MAX))
+        super::validate_refinement_internals(rows, &mut super::ReadContext::new())
     }
 
     fn dependency_selections(
         rows: &[super::CheckedDependencySelection],
     ) -> Result<(), ValidationFailure> {
-        super::validate_dependency_selections(rows, &mut super::ReadContext::new(u64::MAX))
+        super::validate_dependency_selections(rows, &mut super::ReadContext::new())
     }
 
     /// Trace: FR-322-AC-77, TC-233.
@@ -7217,13 +7090,13 @@ mod tests {
         let anonymous = member('b', "A", false);
         assert!(validate_recursion_group_paths(
             &[declared.clone(), anonymous.clone()],
-            &mut super::ReadContext::new(u64::MAX)
+            &mut super::ReadContext::new()
         )
         .is_ok());
         assert_recursion_refusal(
             validate_recursion_group_paths(
                 &[declared.clone(), member('b', "other", false)],
-                &mut super::ReadContext::new(u64::MAX),
+                &mut super::ReadContext::new(),
             ),
             CheckedPackageRefusalCode::InvalidSemanticGraph,
             node_pointer(1).key("node_id").key("path").to_string(),
@@ -7238,7 +7111,7 @@ mod tests {
         assert_recursion_refusal(
             validate_recursion_group_paths(
                 &[declared.clone(), owned_anonymous],
-                &mut super::ReadContext::new(u64::MAX),
+                &mut super::ReadContext::new(),
             ),
             CheckedPackageRefusalCode::InvalidSemanticGraph,
             node_pointer(1).key("node_id").key("path").to_string(),
@@ -7247,7 +7120,7 @@ mod tests {
         // With no declared member the reader has no path anchor to invent.
         assert!(validate_recursion_group_paths(
             &[member('a', "first", false), member('b', "second", false),],
-            &mut super::ReadContext::new(u64::MAX)
+            &mut super::ReadContext::new()
         )
         .is_ok());
         // Several declared nodes each retain their own path, and an anonymous
@@ -7258,7 +7131,7 @@ mod tests {
                 member('c', "C", true),
                 member('b', "chosen", false),
             ],
-            &mut super::ReadContext::new(u64::MAX)
+            &mut super::ReadContext::new()
         )
         .is_ok());
     }
@@ -7407,7 +7280,7 @@ mod tests {
             vec![(1, EdgeSite::Reference(0))],
             vec![(0, EdgeSite::Reference(0))],
         ];
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = ReadContext::new();
         assert_recursion_refusal(
             validate_recursion(&mismatch, &cycle, &mut cx, &|_, _| {
                 super::stage_storage::Path::root()
@@ -7425,7 +7298,7 @@ mod tests {
             recursion_test_node('a', Some("shared")),
             recursion_test_node('b', None),
         ];
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = ReadContext::new();
         assert_recursion_refusal(
             validate_recursion(&missing, &cycle, &mut cx, &|_, _| {
                 super::stage_storage::Path::root()
@@ -7440,7 +7313,7 @@ mod tests {
         );
 
         let orphan = [recursion_test_node('c', Some("orphan"))];
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = ReadContext::new();
         assert_recursion_refusal(
             validate_recursion(&orphan, &[vec![]], &mut cx, &|_, _| {
                 super::stage_storage::Path::root()
@@ -7470,7 +7343,7 @@ mod tests {
         nodes: &[super::RawSemanticNodeV2],
         adjacency: &[Vec<(usize, EdgeSite)>],
     ) {
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = ReadContext::new();
         let result = validate_recursion(nodes, adjacency, &mut cx, &|_, _| {
             super::stage_storage::Path::root()
                 .key("semantic_graph")
@@ -7680,64 +7553,6 @@ mod tests {
     fn strict_reader_refuses_body_walk_cycle_packages_without_admitting() {
         assert_strict_reader_cycle_refusal("record_value");
         assert_strict_reader_cycle_refusal("tuple_option");
-    }
-
-    #[trace("FR-038-AC-149", "TC-226")]
-    #[test]
-    fn tc_226_large_group_stops_before_visiting_a_denied_edge() {
-        const MEMBERS: usize = 100_000;
-        let mut nodes = vec![recursion_test_node('a', Some("shared")); MEMBERS];
-        for (position, node) in nodes.iter_mut().enumerate() {
-            node.node_id.path = vec![super::CheckedNodePathSegment::Name(
-                format!("member-{position}").into(),
-            )];
-        }
-        let adjacency = (0..MEMBERS)
-            .map(|position| vec![((position + 1) % MEMBERS, EdgeSite::Reference(0))])
-            .collect::<Vec<_>>();
-        let at = |vertex: usize, _: EdgeSite| {
-            super::stage_storage::Position::from(
-                super::stage_storage::Path::root()
-                    .key("semantic_graph")
-                    .key("nodes")
-                    .index(vertex)
-                    .key("body"),
-            )
-        };
-
-        super::work_probe::reset();
-        let mut exact = ReadContext::new(u64::MAX);
-        validate_recursion(&nodes, &adjacency, &mut exact, &at).expect("large cycle admits");
-        let minimum = exact.consumed();
-        assert_eq!(minimum, MEMBERS as u64);
-        assert_eq!(super::work_probe::visits_after_denial(), 0);
-
-        super::work_probe::reset();
-        let mut short = ReadContext::new(minimum - 1);
-        let Err(ValidationFailure::Incomplete(incomplete)) =
-            validate_recursion(&nodes, &adjacency, &mut short, &at)
-        else {
-            panic!("one unit less must stop at the first denied edge");
-        };
-        assert_eq!(incomplete.limit_kind, super::CheckedPackageLimit::Work);
-        assert_eq!(incomplete.limit, minimum - 1);
-        assert_eq!(incomplete.consumed, minimum);
-        assert_eq!(
-            incomplete.path,
-            Some(at(MEMBERS - 1, EdgeSite::Reference(0)).build())
-        );
-        assert_eq!(super::work_probe::visits_after_denial(), 0);
-
-        // Apply the continue-after-denial mutation to the actual Tarjan walk,
-        // then restore normal propagation. The observer must detect the
-        // unreserved edge visit that the production branch prevents.
-        super::work_probe::reset();
-        super::work_probe::continue_after_denial(true);
-        let mut mutant = ReadContext::new(minimum - 1);
-        validate_recursion(&nodes, &adjacency, &mut mutant, &at)
-            .expect("test mutation deliberately ignores the denied charge");
-        assert_eq!(super::work_probe::visits_after_denial(), 1);
-        super::work_probe::reset();
     }
 
     fn tc_451_private_owned_wire() -> super::CheckedPackageWireV2 {
@@ -8281,7 +8096,7 @@ mod tests {
             } else {
                 vec![vec![]]
             };
-            let mut cx = ReadContext::new(u64::MAX);
+            let mut cx = ReadContext::new();
             let result = validate_recursion(&[node], &adjacency, &mut cx, &|_, _| {
                 super::stage_storage::Path::root()
                     .key("semantic_graph")
@@ -8529,7 +8344,7 @@ mod admitted_document_bridge_tests {
             &body,
             &[],
             3,
-            &mut ReadContext::new(u64::MAX),
+            &mut ReadContext::new(),
         )
         .expect_err("malformed scalar");
         assert!(matches!(failure,ValidationFailure::Refused(refusal)
@@ -8616,7 +8431,7 @@ mod imported_check_mode_tests {
                 &keys,
                 &[],
                 &[],
-                &mut ReadContext::new(u64::MAX),
+                &mut ReadContext::new(),
             )
             .expect("comparison")
         };
@@ -8713,8 +8528,6 @@ mod namespace_fault_storage_tests {
                 .push(wire.semantic_graph.nodes[0].clone());
             wire.semantic_graph.operand_rows.push(Vec::new());
         }
-        // Two graph visits plus the first node's aggregate-body visit.
-        let expected_work = if duplicate { 3 } else { 0 };
         let catalog = operation_catalog::read_catalog(operation_catalog::CATALOG_BYTES).unwrap();
         let dependencies = SuppliedDependencies::default();
         let evidence = CheckedPackageEvidence::default();
@@ -8730,7 +8543,7 @@ mod namespace_fault_storage_tests {
                 filament_exact::StorageClass::Workspace,
                 storage_limit,
             );
-            let mut cx = ReadContext::bounded_with_work(&bounds, &storage, u64::MAX);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             let body_table =
                 graph_storage::BodyTable::new(&bodies, &wire.semantic_graph.operand_rows);
             let failure = match validate_graph(
@@ -8750,9 +8563,9 @@ mod namespace_fault_storage_tests {
                 Err(failure) => failure,
                 Ok(_) => panic!("foreign unselected namespace must refuse"),
             };
-            (failure, cx.consumed(), storage)
+            (failure, storage)
         };
-        let (expected, work, ample) = run(u64::MAX);
+        let (expected, ample) = run(u64::MAX);
         let ValidationFailure::Refused(refusal) = &expected else {
             panic!("namespace fault")
         };
@@ -8771,14 +8584,13 @@ mod namespace_fault_storage_tests {
             }
         );
         assert!(ample.live() > 0);
-        assert_eq!(work, expected_work, "graph work follows fault precedence");
         let needed = smallest_allowance(|limit| run(limit).0 == expected);
         assert!(needed > 0);
-        let (exact, _, exact_storage) = run(needed);
+        let (exact, exact_storage) = run(needed);
         assert_eq!(exact, expected);
-        let (short, _, short_storage) = run(needed - 1);
+        let (short, short_storage) = run(needed - 1);
         assert!(workspace_limited(&short));
-        let (zero, _, zero_storage) = run(0);
+        let (zero, zero_storage) = run(0);
         assert!(workspace_limited(&zero));
         for storage in [ample, exact_storage, short_storage, zero_storage] {
             assert_eq!(storage.live(), 0);
@@ -8824,11 +8636,11 @@ mod header_fault_storage_tests {
                 filament_exact::StorageClass::Workspace,
                 storage_limit,
             );
-            let mut cx = ReadContext::bounded_with_work(&bounds, &storage, 0);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             let result = check_package_header(&wire, &mut cx);
-            (result, cx.consumed(), storage)
+            (result, storage)
         };
-        let (expected, work, ample) = run(u64::MAX);
+        let (expected, ample) = run(u64::MAX);
         let Err(ValidationFailure::Refused(refusal)) = &expected else {
             panic!("empty package name must refuse");
         };
@@ -8837,13 +8649,12 @@ mod header_fault_storage_tests {
         assert_eq!(refusal.locus, None);
         assert_eq!(refusal.primary_path().unwrap().as_str(), "/name");
         assert!(ample.live() > 0);
-        assert_eq!(work, 0);
         let needed = smallest_allowance(|limit| run(limit).0 == expected);
         assert!(needed > 0);
-        let (exact, _, exact_storage) = run(needed);
+        let (exact, exact_storage) = run(needed);
         assert_eq!(exact, expected);
         for limit in [0, needed - 1] {
-            let (short, _, storage) = run(limit);
+            let (short, storage) = run(limit);
             assert!(workspace_limited(&short.unwrap_err()));
             assert_eq!(storage.live(), 0);
         }

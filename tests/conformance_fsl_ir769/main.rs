@@ -16,7 +16,7 @@ use filament_contract_model::{
     ContractSourceKeyV1, LoweringProfileRef,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
@@ -178,7 +178,6 @@ fn profile() -> CompleteLoweringProfileV2 {
         required_source_selections: Vec::new(),
         supported_tags: CheckedNodeTag::ALL.iter().copied().collect(),
         require_bounds: false,
-        work_limit: u64::MAX,
     }
 }
 
@@ -191,7 +190,14 @@ fn package_with_profile(
     roots: &[CheckedNodeId],
     profile: &CompleteLoweringProfileV2,
 ) -> ContractPackageV1 {
-    let lower = source.lower(roots, profile);
+    let lower = source
+        .lower(
+            roots,
+            profile,
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let bytes = lower
         .package
         .canonical_bytes()
@@ -480,17 +486,20 @@ fn tc_447_fresh_fsl_source_admits_exact_application_and_narrow_context() {
             == structural_members(&contextual, &view.reached),
         "the contextual narrow must not rewrite the add's structural closure, bodies or sources"
     );
-    assert!(view
-        .reached
-        .nodes
-        .iter()
-        .any(|entry| entry.node.node_tag.as_ref() == "bounded_domain"
-            && endpoints(&entry.node) == ("0".to_owned(), "9".to_owned())));
-    assert!(!view
-        .reached
-        .nodes
-        .iter()
-        .any(|entry| entry.node.node_id == narrow_root.root.node_id));
+    assert!(
+        view.reached
+            .nodes
+            .iter()
+            .any(|entry| entry.node.node_tag.as_ref() == "bounded_domain"
+                && endpoints(&entry.node) == ("0".to_owned(), "9".to_owned()))
+    );
+    assert!(
+        !view
+            .reached
+            .nodes
+            .iter()
+            .any(|entry| entry.node.node_id == narrow_root.root.node_id)
+    );
     assert_eq!(contextual.wire(), &before);
 }
 
@@ -541,12 +550,14 @@ fn tc_447_separated_fsl_siblings_keep_source_and_output_frames_distinct() {
             .expect("excluded view"),
         ContractRootViewV1::NonLowered(_)
     ));
-    assert!(!admitted
-        .wire()
-        .semantic_graph
-        .nodes
-        .iter()
-        .any(|node| node.node_tag.as_ref() == "function"));
+    assert!(
+        !admitted
+            .wire()
+            .semantic_graph
+            .nodes
+            .iter()
+            .any(|node| node.node_tag.as_ref() == "function")
+    );
 
     let pairs = [(&f0_add, &f0_narrow, "10"), (&f2_add, &f2_narrow, "12")];
     let mut selected = Vec::new();

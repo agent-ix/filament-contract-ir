@@ -8,7 +8,6 @@ use super::super::model_members::{
 };
 use super::super::CheckedSemanticNodeV2;
 use super::*;
-use crate::checked_package::shared::CheckedPackageLimit;
 use crate::checked_package::v2::{CheckedNodeKind, ScalarTypeForm};
 use filament_exact::{
     Bounds, CancelCause, MemberOwner, PathSegment, PhysicalStop, Stop, StorageBudget, StorageClass,
@@ -17,10 +16,10 @@ use ix_trace_rs::trace;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
-fn context(work_limit: u64) -> ReadContext<'static> {
+fn context() -> ReadContext<'static> {
     let bounds = crate::checked_package::v2::test_unbounded_bounds();
     let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
-    ReadContext::bounded_with_work(&bounds, &storage, work_limit)
+    ReadContext::bounded(&bounds, &storage)
 }
 
 fn selected_exact_identities(
@@ -598,7 +597,7 @@ fn exact_field_rows_require_selected_record_and_original_field() {
 
 /// [`read_semantic_ir`] without the field tables, which the lock stage builds.
 fn unbuilt(document: &Value) -> DomainModel {
-    let mut cx = context(u64::MAX);
+    let mut cx = context();
     match read_semantic_ir(
         view_of(document),
         "checked",
@@ -610,15 +609,14 @@ fn unbuilt(document: &Value) -> DomainModel {
     }
 }
 
-/// The work [`build_field_tables`] charges for `document` under no limit, and
-/// the model it built the tables of.
-fn built(document: &Value) -> (u64, DomainModel) {
+/// The model after its field tables have been built.
+fn built(document: &Value) -> DomainModel {
     let mut models = [unbuilt(document)];
     // The long chains hold more live storage than the bounded reader's bound.
-    let mut cx = context(u64::MAX);
+    let mut cx = context();
     build_field_tables(&mut models, &mut cx).expect("no limit is reached");
     let [model] = models;
-    (cx.consumed(), model)
+    model
 }
 
 /// `count` object types `C1 .. Cn`, each declaring one field `f<k>` and
@@ -741,7 +739,7 @@ fn tc_048_record_field_table_preserves_source_order() {
             ),
         ])
     };
-    let (_, model) = built(&types(&["b", "a"], &[&q, &p]));
+    let model = built(&types(&["b", "a"], &[&q, &p]));
     assert_eq!(
         ordered_identities(table_for(&model, "Leaf")),
         [
@@ -766,7 +764,7 @@ fn tc_048_record_field_table_preserves_source_order() {
         "the existing identity-sorted lookup remains intact"
     );
 
-    let (_, reversed) = built(&types(&["a", "b"], &[&p, &q]));
+    let reversed = built(&types(&["a", "b"], &[&p, &q]));
     assert_eq!(
         ordered_identities(table_for(&reversed, "Leaf")),
         [
@@ -818,7 +816,7 @@ fn tc_048_record_field_table_deduplicates_diamond_and_positions_redefinition() {
             vec![field(&bottom, "z", "ix://filament/native/Boolean")],
         ),
     ]);
-    let (_, model) = built(&document);
+    let model = built(&document);
     let table = table_for(&model, "Bottom");
     assert_eq!(
         ordered_identities(table),
@@ -838,7 +836,7 @@ fn tc_048_record_field_table_deduplicates_diamond_and_positions_redefinition() {
 
     let mut reverse = document.clone();
     reverse["types"][3]["supertypes"] = json!([right, left]);
-    let (_, reverse_model) = built(&reverse);
+    let reverse_model = built(&reverse);
     assert_eq!(
         ordered_identities(table_for(&reverse_model, "Bottom")),
         [
@@ -854,7 +852,7 @@ fn tc_048_record_field_table_deduplicates_diamond_and_positions_redefinition() {
     let child = format!("{ORDERS}Child");
     let mut replacement = field(&child, "a", "ix://filament/native/Integer");
     replacement["redefines"] = json!(format!("{base}/a"));
-    let (_, direct) = built(&record_document(vec![
+    let direct = built(&record_document(vec![
         record_type(
             "Base",
             &[],
@@ -911,7 +909,7 @@ fn tc_056_record_fields_keep_value_types_and_effective_names() {
         record_type("Profile", &[], vec![home, routes, parent]),
         record_type("SubProfile", &[&profile], vec![]),
     ]);
-    let (_, model) = built(&document);
+    let model = built(&document);
     let record_key = declaration_id(&model.identity, DeclarationForm::RecordValueType, &address);
     let profile_key = declaration_id(&model.identity, DeclarationForm::RecordValueType, &profile);
     assert_eq!(
@@ -955,10 +953,10 @@ fn tc_056_record_fields_keep_value_types_and_effective_names() {
 }
 
 /// Two record supertypes exposing the same field name stay ambiguous, and
-/// building their tables uses the selected row's exact work budget.
+/// building their tables preserves the ambiguity outcome.
 #[trace("TC-056", "FR-040-AC-15", "FR-040-AC-16")]
 #[test]
-fn tc_056_record_field_ambiguity_and_table_limit() {
+fn tc_056_record_field_ambiguity_is_retained() {
     let left = format!("{ORDERS}LeftRecord");
     let right = format!("{ORDERS}RightRecord");
     let document = record_document(vec![
@@ -974,24 +972,11 @@ fn tc_056_record_field_ambiguity_and_table_limit() {
         ),
         record_type("BothRecords", &[&left, &right], vec![]),
     ]);
-    let (exact, model) = built(&document);
+    let model = built(&document);
     assert!(matches!(
         table_for(&model, "BothRecords").select("same"),
         Selected::Ambiguous
     ));
-    let mut at_limit = [unbuilt(&document)];
-    assert!(build_field_tables(&mut at_limit, &mut context(exact)).is_ok());
-    let mut below = [unbuilt(&document)];
-    match build_field_tables(&mut below, &mut context(exact - 1)) {
-        Err(ValidationFailure::Incomplete(record)) => {
-            assert_eq!(record.limit_kind, CheckedPackageLimit::Work);
-            assert_eq!(
-                record.path.as_ref().map(|path| path.as_str()),
-                Some("/semantic_graph/nodes/0/owner")
-            );
-        }
-        other => panic!("expected selected row work limit: {other:?}"),
-    }
 }
 
 /// The table of each type, read for every field name, says what the
@@ -1001,7 +986,7 @@ fn tc_056_record_field_ambiguity_and_table_limit() {
 fn tc_227_tables_hold_the_fields_the_recorded_resolve_answers_expose() {
     let mut actual = Vec::new();
     for (label, types) in differential_documents() {
-        let (_, model) = built(&differential_document(&types));
+        let model = built(&differential_document(&types));
         let names: BTreeSet<&str> = types
             .iter()
             .flat_map(|(_, _, fields)| fields.iter().map(|(name, _)| *name))
@@ -1031,7 +1016,7 @@ fn tc_227_tables_hold_the_fields_the_recorded_resolve_answers_expose() {
 #[trace("TC-227", "FR-038-AC-144")]
 #[test]
 fn tc_227_a_redefiner_in_a_cycle_hides_itself_and_its_target() {
-    let (_, model) = built(&document_of("self_cycle_redefinition"));
+    let model = built(&document_of("self_cycle_redefinition"));
     let table = table_for(&model, "A");
     assert!(table.exposed.is_empty());
     assert_eq!(
@@ -1041,7 +1026,7 @@ fn tc_227_a_redefiner_in_a_cycle_hides_itself_and_its_target() {
             "ix://acme/orders/A/g".to_owned()
         ]
     );
-    let (_, model) = built(&document_of("redefining_chain"));
+    let model = built(&document_of("redefining_chain"));
     let table = table_for(&model, "C3");
     assert_eq!(
         exposed_identities(table),
@@ -1059,12 +1044,11 @@ fn tc_227_a_redefiner_in_a_cycle_hides_itself_and_its_target() {
 /// built once per type from its supertype's, with no ancestor walk.
 #[trace("TC-227", "FR-038-AC-144")]
 #[test]
-fn tc_227_a_chain_charges_the_sum_of_its_tables() {
-    for (count, charge) in [(4_usize, 13_u64), (8, 43)] {
+fn tc_227_a_chain_builds_one_table_per_type_without_ancestor_walks() {
+    for count in [4_usize, 8] {
         let walks = probe::ancestor_walks();
         let built_before = super::probe::components_built();
-        let (charged, model) = built(&chain_document(count));
-        assert_eq!(charged, charge, "a chain of {count}");
+        let model = built(&chain_document(count));
         assert_eq!(
             super::probe::components_built() - built_before,
             u64::try_from(count).expect("count"),
@@ -1074,46 +1058,15 @@ fn tc_227_a_chain_charges_the_sum_of_its_tables() {
         // The deepest type's table holds one entry per type of the chain.
         assert_eq!(table_for(&model, &format!("C{count}")).entries(), count);
     }
-    // The smallest limit that builds the tables is the charge, and one below
-    // it is `incomplete` at the selection's row.
-    let mut model = [unbuilt(&chain_document(4))];
-    assert!(build_field_tables(&mut model, &mut context(13)).is_ok());
-    let mut model = [unbuilt(&chain_document(4))];
-    match build_field_tables(&mut model, &mut context(12)) {
-        Err(ValidationFailure::Incomplete(record)) => {
-            assert_eq!(record.limit_kind, CheckedPackageLimit::Work);
-            assert_eq!(
-                record.path.map(|path| path.to_string()).as_deref(),
-                Some("/semantic_graph/nodes/0/owner")
-            );
-        }
-        other => panic!("expected an incomplete read, got {other:?}"),
-    }
-    // The arithmetic of the larger chains the owner decision names.
-    for (count, charge) in [(1000_u64, 501_499_u64), (1500, 1_127_249)] {
-        assert_eq!(count * (count + 1) / 2 + count - 1, charge);
-    }
 }
 
-/// A chain of 1000 and a chain of 1500 types are charged the sums the cost
-/// paragraph states, measured over the built tables.
+/// A cycle shares one table per component, including for a type outside the
+/// cycle that extends it.
 #[trace("TC-227", "FR-038-AC-144")]
 #[test]
-fn tc_227_the_long_chains_charge_what_the_cost_paragraph_states() {
-    assert_eq!(built(&chain_document(1000)).0, 501_499);
-    assert_eq!(built(&chain_document(1500)).0, 1_127_249);
-}
-
-/// A cycle is charged once per component: a type that extends itself with one
-/// field charges 2, two types that extend each other with one field each
-/// charge 4 and share one table holding both fields, and a type outside the
-/// cycle that extends it is charged the entries it copies.
-#[trace("TC-227", "FR-038-AC-144")]
-#[test]
-fn tc_227_a_cycle_is_charged_and_built_once_per_component() {
+fn tc_227_a_cycle_builds_once_per_component() {
     let before = super::probe::components_built();
-    let (charged, model) = built(&document_of("self_cycle"));
-    assert_eq!(charged, 2);
+    let model = built(&document_of("self_cycle"));
     assert_eq!(
         exposed_identities(table_for(&model, "A")),
         ["ix://acme/orders/A/f"]
@@ -1121,8 +1074,7 @@ fn tc_227_a_cycle_is_charged_and_built_once_per_component() {
     assert_eq!(super::probe::components_built() - before, 1);
 
     let before = super::probe::components_built();
-    let (charged, model) = built(&document_of("two_cycle"));
-    assert_eq!(charged, 4);
+    let model = built(&document_of("two_cycle"));
     assert_eq!(
         super::probe::components_built() - before,
         1,
@@ -1137,10 +1089,7 @@ fn tc_227_a_cycle_is_charged_and_built_once_per_component() {
         ["ix://acme/orders/A/a", "ix://acme/orders/B/b"]
     );
 
-    // `C extends A` declares `c`: one own field, one edge, and the one entry
-    // copied from the cycle's table, on top of the cycle's 2.
-    let (charged, model) = built(&document_of("extends_cycle"));
-    assert_eq!(charged, 2 + 3);
+    let model = built(&document_of("extends_cycle"));
     assert_eq!(
         exposed_identities(table_for(&model, "C")),
         ["ix://acme/orders/A/f", "ix://acme/orders/C/c"]
@@ -1178,14 +1127,13 @@ fn event_type(short: &str, supertypes: &[&str], fields: &[&str]) -> Value {
     declared
 }
 
-/// Event types that extend each other share one table, charged once, as object
-/// types in a cycle do; so does an event type that extends itself.
+/// Event types that extend each other share one table, as object types in a
+/// cycle do; so does an event type that extends itself.
 #[trace("TC-227", "FR-038-AC-144")]
 #[test]
-fn tc_227_an_event_supertype_cycle_is_charged_and_built_once() {
+fn tc_227_an_event_supertype_cycle_is_built_once() {
     let before = super::probe::components_built();
-    let (charged, model) = built(&event_document(vec![event_type("A", &["A"], &["f"])]));
-    assert_eq!(charged, 2);
+    let model = built(&event_document(vec![event_type("A", &["A"], &["f"])]));
     assert_eq!(
         exposed_identities(table_for(&model, "A")),
         ["ix://acme/orders/A/f"]
@@ -1193,11 +1141,10 @@ fn tc_227_an_event_supertype_cycle_is_charged_and_built_once() {
     assert_eq!(super::probe::components_built() - before, 1);
 
     let before = super::probe::components_built();
-    let (charged, model) = built(&event_document(vec![
+    let model = built(&event_document(vec![
         event_type("A", &["B"], &["a"]),
         event_type("B", &["A"], &["b"]),
     ]));
-    assert_eq!(charged, 4);
     assert_eq!(super::probe::components_built() - before, 1);
     assert!(
         std::ptr::eq(table_for(&model, "A"), table_for(&model, "B")),
@@ -1209,14 +1156,11 @@ fn tc_227_an_event_supertype_cycle_is_charged_and_built_once() {
     );
 }
 
-/// An ambiguous name is retained in the table, not refused, and is charged
-/// as any other table.
+/// An ambiguous name is retained in the table, not refused.
 #[trace("TC-227", "FR-038-AC-139", "FR-038-AC-144")]
 #[test]
-fn tc_227_an_ambiguous_table_is_retained_and_charged_like_any_other() {
-    let (charged, model) = built(&document_of("ambiguity"));
-    // T1 and T2: one field each; T3: one field, two edges, two copied entries.
-    assert_eq!(charged, 1 + 1 + (1 + 2 + 2));
+fn tc_227_an_ambiguous_table_is_retained() {
+    let model = built(&document_of("ambiguity"));
     assert_eq!(table_for(&model, "T3").ambiguous.as_deref(), Some("x"));
     assert_eq!(table_for(&model, "T1").ambiguous, None);
 }
@@ -1226,7 +1170,7 @@ fn tc_227_an_ambiguous_table_is_retained_and_charged_like_any_other() {
 #[trace("TC-227", "FR-038-AC-144")]
 #[test]
 fn tc_227_retained_exposed_names_are_sorted_and_unique() {
-    let (_, model) = built(&document_of("ambiguity"));
+    let model = built(&document_of("ambiguity"));
     let names = |short: &str| -> Vec<String> {
         table_for(&model, short)
             .names
@@ -1243,12 +1187,11 @@ fn tc_227_retained_exposed_names_are_sorted_and_unique() {
     }
 }
 
-/// A field resolution charges one unit per exposed or hidden entry of the
-/// table it selects from, without the ancestor walk; an operation keeps the
-/// walk.
+/// Field resolution uses retained tables without an ancestor walk; operation
+/// resolution still follows the owner chain.
 #[trace("TC-227", "FR-038-AC-144")]
 #[test]
-fn tc_227_a_field_read_charges_the_table_and_an_operation_keeps_the_walk() {
+fn tc_227_field_resolution_uses_tables_and_operation_resolution_walks_owners() {
     let mut chain = chain_document(4);
     // `total`, an operation of the root type.
     let root = format!("{ORDERS}C1");
@@ -1258,9 +1201,9 @@ fn tc_227_a_field_read_charges_the_table_and_an_operation_keeps_the_walk() {
         "returns": {"typeRef": "ix://filament/native/Integer", "multiplicity": multiplicity(1, Some(1))},
     }]);
     let model = read(&chain).expect("reads");
-    let charged = |node: &str, kind: MemberKind, name: &str| {
+    let resolve = |node: &str, kind: MemberKind, name: &str| {
         let walks = probe::ancestor_walks();
-        let mut cx = context(u64::MAX);
+        let mut cx = context();
         let resolved = model.resolve(
             &format!("{ORDERS}{node}"),
             kind,
@@ -1268,34 +1211,21 @@ fn tc_227_a_field_read_charges_the_table_and_an_operation_keeps_the_walk() {
             &mut Budget::new(&mut cx, 0, BYTES),
         );
         assert!(resolved.is_ok(), "{node}.{name} resolves");
-        (cx.consumed(), probe::ancestor_walks() - walks)
+        (resolved, probe::ancestor_walks() - walks)
     };
-    // The four entries of the deepest type's table, and no walk.
-    assert_eq!(charged("C4", MemberKind::Field, "f4"), (4, 0));
-    assert_eq!(charged("C4", MemberKind::Field, "f1"), (4, 0));
-    assert_eq!(charged("C1", MemberKind::Field, "f1"), (1, 0));
-    // Three ancestor edges, and each of the four owners' members: a field
-    // apiece and the root's operation.
-    assert_eq!(charged("C4", MemberKind::Operation, "total"), (3 + 5, 1));
-    // The first unit is refused under a limit of 3: `incomplete` at the row.
-    let mut cx = context(3);
-    let Err(ModelFailure::Limit(_)) = model.resolve(
-        &format!("{ORDERS}C4"),
-        MemberKind::Field,
-        "f4",
-        &mut Budget::new(&mut cx, 0, BYTES),
-    ) else {
-        panic!("a table of four entries is not charged 3");
-    };
+    assert!(resolve("C4", MemberKind::Field, "f4").0.is_ok());
+    assert!(resolve("C4", MemberKind::Field, "f1").0.is_ok());
+    assert!(resolve("C1", MemberKind::Field, "f1").0.is_ok());
+    let (operation, walks) = resolve("C4", MemberKind::Operation, "total");
+    assert!(operation.is_ok());
+    assert_eq!(walks, 1);
 }
 
-/// A frame entry that names a field and an abstraction relation's field entry
-/// resolve through `ModelOwners::resolve_member`, which charges the table of
-/// the owner's type: four units on the deepest type of a chain of four, one on
-/// the root, and no ancestor walk.
+/// A frame entry that names a field resolves through the retained owner table
+/// without an ancestor walk.
 #[trace("TC-227", "FR-038-AC-144")]
 #[test]
-fn tc_227_a_field_entry_resolves_through_the_table_and_charges_its_entries() {
+fn tc_227_a_field_entry_resolves_through_the_retained_table() {
     let models = [read(&chain_document(4)).expect("reads")];
     let declaring = |short: &str| -> CheckedSemanticNodeV2 {
         let identity = format!("{ORDERS}{short}");
@@ -1313,14 +1243,13 @@ fn tc_227_a_field_entry_resolves_through_the_table_and_charges_its_entries() {
         .map(declaring)
         .collect();
     let owners = ModelOwners::new(&models, &nodes, |_| Ok(())).expect("owner index");
-    for (short, name, charge) in [("C4", "f2", 4), ("C1", "f1", 1)] {
+    for (short, name) in [("C4", "f2"), ("C1", "f1")] {
         let walks = probe::ancestor_walks();
-        let mut cx = context(u64::MAX);
+        let mut cx = context();
         let resolved = owners
             .resolve_member(&declaring(short), MemberKind::Field, name, &mut cx)
-            .expect("no limit is reached");
+            .expect("field is in its retained owner table");
         assert!(resolved.is_ok(), "{short}.{name} resolves");
-        assert_eq!(cx.consumed(), charge, "{short}.{name}");
         assert_eq!(probe::ancestor_walks(), walks, "no walk for a field");
     }
 }
@@ -1830,7 +1759,7 @@ fn tc_227_the_component_search_needs_no_call_stack() {
     let found = std::thread::Builder::new()
         .stack_size(256 * 1024)
         .spawn(move || {
-            let mut cx = context(u64::MAX);
+            let mut cx = context();
             let mut budget = Budget::new(&mut cx, 0, BYTES);
             components(&model, &mut budget).map(|found| found.len())
         })
@@ -1983,7 +1912,7 @@ fn tc_472_field_tables_reserve_what_they_allocate() {
         ]),
     ] {
         let model = unbuilt(&document);
-        let mut cx = context(u64::MAX);
+        let mut cx = context();
         let mut derive = Budget::new(&mut cx, 0, BYTES);
         for declared in model
             .object_types
@@ -2249,7 +2178,7 @@ fn tc_472_operation_resolution_allocates_exactly_what_it_requests() {
         };
         Ok::<_, ValidationFailure>((names, family, conforms, found))
     };
-    let mut cx = context(u64::MAX);
+    let mut cx = context();
     let (names, family, conforms, found) = run(&mut cx).expect("no limit");
     assert_eq!(
         names.iter().map(AsRef::as_ref).collect::<Vec<_>>(),

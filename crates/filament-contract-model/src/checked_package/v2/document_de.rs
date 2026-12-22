@@ -1391,14 +1391,14 @@ pub(super) mod tests {
     fn the_decode_reserves_live_storage_for_wide_vectors_and_rows() {
         let bytes = wide_package();
         let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).expect("reads"));
-        let mut roomy = super::super::ReadContext::new(u64::MAX);
+        let mut roomy = super::super::ReadContext::new();
         assert!(decode(&document, &mut roomy).is_ok());
         let storage = roomy.storage().clone();
         drop(roomy);
         assert_eq!(storage.live(), 0);
 
         let run = |limit: u64| {
-            let mut budget = super::super::ReadContext::new(limit);
+            let mut budget = super::super::ReadContext::with_storage_limit(limit);
             decode(&document, &mut budget)
         };
         let needed = smallest_unstopped(|limit| run(limit).as_ref().is_err_and(is_storage_failure));
@@ -1442,7 +1442,7 @@ pub(super) mod tests {
             .expect("the package encodes");
         let document = Arc::new(filament_canonical::read(&bytes, u64::MAX).expect("reads"));
         let run = |limit| {
-            let mut budget = super::super::ReadContext::new(limit);
+            let mut budget = super::super::ReadContext::with_storage_limit(limit);
             let outcome = decode(&document, &mut budget);
             let storage = budget.storage().clone();
             drop(budget);
@@ -1592,7 +1592,7 @@ pub(super) mod tests {
             filament_canonical::read(source.as_bytes(), u64::MAX).expect("nested document"),
         );
         let run = |limit: u64| {
-            let mut budget = super::super::ReadContext::new(limit);
+            let mut budget = super::super::ReadContext::with_storage_limit(limit);
             let outcome = crate::checked_package::common::decode_closed_document::<Root>(
                 &document,
                 &mut budget,
@@ -1652,7 +1652,7 @@ pub(super) mod tests {
         ] {
             let document = Arc::new(filament_canonical::read(bytes, u64::MAX).unwrap());
             let run = |limit| {
-                let mut budget = super::super::ReadContext::new(limit);
+                let mut budget = super::super::ReadContext::with_storage_limit(limit);
                 let result = decode_closed_document::<Root>(&document, &mut budget);
                 (result, budget)
             };
@@ -1714,7 +1714,7 @@ mod nested_box_storage_tests {
         )
         .expect("document");
         let run = |body: &CheckedJson, limit| {
-            let mut budget = super::super::ReadContext::new(limit);
+            let mut budget = super::super::ReadContext::with_storage_limit(limit);
             let result = {
                 let context = DecodeContext::new(body.document(), &mut budget);
                 let result = Envelope::deserialize(context.value_at(body.node()));
@@ -1799,7 +1799,7 @@ mod nested_box_storage_tests {
             package: Arc::clone(&shared),
             node: 3,
         })];
-        let mut budget = super::super::ReadContext::new(u64::MAX);
+        let mut budget = super::super::ReadContext::new();
         let locus =
             super::super::read_charge::Site::new(PackageReadStage::Graph, 0, "term").locus();
         let site = super::super::read_charge::Site::new(PackageReadStage::Graph, 0, "name_table");
@@ -1857,7 +1857,7 @@ mod nested_box_storage_tests {
             package: Arc::clone(&shared),
             node: 3,
         })];
-        let mut budget = super::super::ReadContext::new(u64::MAX);
+        let mut budget = super::super::ReadContext::new();
         let locus =
             super::super::read_charge::Site::new(PackageReadStage::Graph, 0, "term").locus();
         let context = DecodeContext::at_locus(&document, &mut budget, locus).with_operand_row(&row);
@@ -1903,7 +1903,7 @@ mod nested_box_storage_tests {
             package: Arc::clone(&shared),
             node: 3,
         })];
-        let mut budget = super::super::ReadContext::new(u64::MAX);
+        let mut budget = super::super::ReadContext::new();
         let site = super::super::read_charge::Site::new(PackageReadStage::Graph, 0, "term");
         let document = json.document();
         let term = TermNode::from_ref(document.root())

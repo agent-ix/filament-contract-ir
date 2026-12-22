@@ -4594,10 +4594,10 @@ mod tests {
     use std::collections::BTreeSet;
     use std::path::Path as FilePath;
 
-    fn context(work_limit: u64) -> ReadContext<'static> {
+    fn context() -> ReadContext<'static> {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
-        ReadContext::bounded_with_work(&bounds, &storage, work_limit)
+        ReadContext::bounded(&bounds, &storage)
     }
 
     fn published_timed_nodes() -> Vec<(usize, CheckedSemanticNodeV2, TimedModelForm)> {
@@ -4747,7 +4747,7 @@ mod tests {
         assert_eq!(
             validate_point_anchor_placement(
                 &graph,
-                &mut context(100),
+                &mut context(),
                 4,
                 &clause_body,
                 Some(2),
@@ -4761,7 +4761,7 @@ mod tests {
         assert!(matches!(
             validate_point_anchor_placement(
                 &graph,
-                &mut context(100),
+                &mut context(),
                 4,
                 &clause_body,
                 Some(1),
@@ -4811,7 +4811,7 @@ mod tests {
             assert_eq!(
                 validate_point_anchor_placement(
                     &graph,
-                    &mut context(100),
+                    &mut context(),
                     position,
                     &body,
                     Some(expected_index),
@@ -5433,7 +5433,7 @@ mod tests {
                 {"identity":"ix://acme/rpc/dimension/Length","name":"Length","base":true,"terms":[]}
             ]
         });
-        let mut cx = context(u64::MAX);
+        let mut cx = context();
         let mut budget = Budget::new(&mut cx, 0, 1 << 20);
         let model = super::super::model_members::read_semantic_ir(
             super::super::model_members::view_of(&document),
@@ -5653,7 +5653,7 @@ mod tests {
                     }
                     _ => None,
                 },
-                &mut context(u64::MAX)
+                &mut context()
             )
             .unwrap()
             .as_deref(),
@@ -5675,7 +5675,7 @@ mod tests {
                     }
                     _ => None,
                 },
-                &mut context(u64::MAX)
+                &mut context()
             )
             .unwrap()
             .as_deref(),
