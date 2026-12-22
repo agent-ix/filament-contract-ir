@@ -138,16 +138,11 @@ impl<'b> ReadContext<'b> {
     pub(super) fn decode_body(
         &mut self,
         position: usize,
+        table: &BodyTable<'_>,
     ) -> Result<
         Result<super::CheckedTerm, super::typed_terms::TermConversionCause>,
         ValidationFailure,
     > {
-        let table = self.bodies.ok_or_else(|| {
-            ValidationFailure::refused(
-                super::CheckedPackageRefusalCode::InvalidSemanticGraph,
-                node_pointer(position).key("body"),
-            )
-        })?;
         let handle = table.handles.get(position).ok_or_else(|| {
             ValidationFailure::refused(
                 super::CheckedPackageRefusalCode::InvalidSemanticGraph,
