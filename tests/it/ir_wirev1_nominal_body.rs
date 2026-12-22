@@ -61,7 +61,7 @@ fn lowered_nominal_wire() -> Value {
         .lower(
             &requested,
             &profile(),
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");

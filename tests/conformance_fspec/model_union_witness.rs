@@ -685,7 +685,7 @@ fn published_reader_refusals_keep_their_codes_loci_and_nodes() {
                     (
                         refusal.code.as_str().to_owned(),
                         refusal.form.as_deref().unwrap_or_default().to_owned(),
-                        refusal.at.map(|node| (*node).clone()),
+                        refusal.at.as_deref().cloned(),
                     )
                 }
             },

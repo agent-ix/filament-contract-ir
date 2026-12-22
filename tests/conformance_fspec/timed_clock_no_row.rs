@@ -9,14 +9,14 @@ use filament_contract_model::{
 };
 use std::collections::BTreeSet;
 
-fn model_time(
-    package: &CheckedPackageV2,
-    clause: &filament_contract_model::CheckedNodeId,
+fn model_time<'a>(
+    package: &'a CheckedPackageV2,
+    clause: &'a filament_contract_model::CheckedNodeId,
 ) -> Result<
-    Option<filament_contract_model::CheckedModelTimeBoundedRead<'_>>,
-    CheckedModelTimeBoundedError<'_>,
+    Option<filament_contract_model::CheckedModelTimeBoundedRead<'a>>,
+    CheckedModelTimeBoundedError<'a>,
 > {
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     package.model_time_for_clause_bounded(clause, &bounds, &storage)
@@ -146,11 +146,11 @@ fn timed_clock_no_row_vectors_join_model_and_refuse_extra_row() {
         binding.unit(),
         &package.document_held_id(43).expect("graph node").clone()
     );
-    assert_eq!(
-        model_time(&package, &clause.node_id).unwrap(),
-        Some(binding)
-    );
-    let stopped = filament_exact::Bounds::unbounded();
+    let repeated = model_time(&package, &clause.node_id)
+        .expect("bounded repeat read")
+        .expect("model subject remains present");
+    assert_eq!(repeated, binding);
+    let stopped = filament_contract_model::exact_fixture::bounds();
     stopped
         .cancel()
         .cancel(filament_exact::CancelCause::Requested);
@@ -242,7 +242,7 @@ fn timed_clock_no_row_vectors_join_model_and_refuse_extra_row() {
             trace_package
                 .model_time_for_clause_bounded(
                     &trace_clause,
-                    &filament_exact::Bounds::unbounded(),
+                    &filament_contract_model::exact_fixture::bounds(),
                     &filament_exact::StorageBudget::new(
                         filament_exact::StorageClass::Workspace,
                         u64::MAX,

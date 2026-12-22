@@ -293,7 +293,7 @@ fn only_record(value: &Value, request: &CheckedNodeId) -> CompleteLoweringRecord
         .lower(
             std::slice::from_ref(request),
             &bounded_profile(),
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -789,7 +789,7 @@ fn canonical_referenced_integer_exponent_lowers_and_parameters_still_require_bou
         .lower(
             std::slice::from_ref(&square),
             &bounded_profile(),
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering")
@@ -848,7 +848,7 @@ fn record_with(value: &Fixture, name: &str, require_bounds: bool) -> CompleteLow
         .lower(
             &[id_of(value, name)],
             &profile,
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -951,7 +951,7 @@ fn tc_050_a_unit_is_not_a_quantity_position_merely_by_being_reached() {
         .lower(
             &[application],
             &bounded_profile(),
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");

@@ -47,7 +47,7 @@ fn bounded_dispatch<'a>(
     filament_contract_model::CheckedDispatchView<'a>,
     filament_contract_model::CheckedDispatchBoundedReadError,
 > {
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     package.dispatch_candidates_bounded(application, occurrence, &bounds, &storage)
@@ -1846,10 +1846,7 @@ fn an_anchor_reads_only_the_body_function_of_its_own_type() {
     settle(&mut package);
     let package = admitted(&package);
     let anchor = anchor_of(&package);
-    let bounds = filament_exact::Bounds::new(
-        filament_exact::Limits::default(),
-        filament_exact::Cancel::new(),
-    );
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let rows = SelectedSourceOperations::from_stage_rows_bounded(
@@ -1883,9 +1880,12 @@ fn an_anchor_reads_only_the_body_function_of_its_own_type() {
         &storage,
     )
     .expect("the valid row");
-    let error = only_sub
+    let error = match only_sub
         .source_operation_callable_bounded(&rows, &anchor_of(&only_sub), &bounds, &storage)
-        .expect_err("no Order body");
+    {
+        Err(error) => error,
+        Ok(_) => panic!("no Order body must refuse"),
+    };
     assert!(matches!(
         error,
         filament_contract_model::CheckedSourceOperationCallableBoundedError::Refused(error)
@@ -2445,19 +2445,17 @@ fn operation_code(
     package: &CheckedPackageV2,
     rows: Vec<SelectedSourceOperationRow>,
 ) -> OperationError {
-    let bounds = filament_exact::Bounds::new(
-        filament_exact::Limits::default(),
-        filament_exact::Cancel::new(),
-    );
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
-    match SelectedSourceOperations::from_stage_rows_bounded(package, rows, &bounds, &storage)
-        .expect_err("the rows must be refused")
-    {
+    match SelectedSourceOperations::from_stage_rows_bounded(package, rows, &bounds, &storage) {
+        Ok(_) => panic!("the rows must be refused"),
+        Err(error) => match error {
         filament_contract_model::SelectedSourceOperationBoundedError::Refused(error) => error.code,
         filament_contract_model::SelectedSourceOperationBoundedError::Stopped(stop) => {
             panic!("ample bounds stop unexpectedly: {stop:?}")
         }
+        },
     }
 }
 
@@ -2467,10 +2465,7 @@ fn operation_code(
 fn a_source_anchor_reads_its_joined_row_and_is_unavailable_without_one() {
     let package = admitted(&callable_package());
     let anchor = anchor_of(&package);
-    let bounds = filament_exact::Bounds::new(
-        filament_exact::Limits::default(),
-        filament_exact::Cancel::new(),
-    );
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let rows = SelectedSourceOperations::from_stage_rows_bounded(
@@ -2512,7 +2507,7 @@ fn a_source_anchor_reads_its_joined_row_and_is_unavailable_without_one() {
         .expect("empty");
     assert!(matches!(
         package.callable_table_bounded(&none, &bounds, &storage),
-        Err(filament_contract_model::CheckedCallableBoundedError::Refused(error))
+        Err(filament_contract_model::CheckedCallableTableBoundedError::Refused(error))
             if error.code == CheckedCallableReadErrorCode::UnavailableWitness
     ));
 }
@@ -2576,10 +2571,7 @@ fn source_operation_signature_census_does_not_require_a_body() {
         Some(filament_contract_model::OperationBody::NoBody)
     ));
     let quote_anchor = id("fixture/src/quote-anchor");
-    let bounds = filament_exact::Bounds::new(
-        filament_exact::Limits::default(),
-        filament_exact::Cancel::new(),
-    );
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let selected_operations = SelectedSourceOperations::from_stage_rows_bounded(
@@ -2663,10 +2655,7 @@ fn source_operation_signature_census_does_not_require_a_body() {
     assert_eq!(query.anchor(), &quote_anchor);
     assert!(query.parameters().is_empty());
 
-    let cancelled = filament_exact::Bounds::new(
-        filament_exact::Limits::default(),
-        filament_exact::Cancel::new(),
-    );
+    let cancelled = filament_contract_model::exact_fixture::bounds();
     cancelled
         .cancel()
         .cancel(filament_exact::CancelCause::Requested);
@@ -2698,7 +2687,7 @@ fn source_operation_signature_census_does_not_require_a_body() {
             &bounds,
             &storage,
         ),
-        Err(filament_contract_model::CheckedSourceOperationBoundedError::Refused(error))
+        Err(filament_contract_model::CheckedSourceOperationBoundedReadError::Refused(error))
             if error.code == CheckedSourceOperationReadErrorCode::UnavailableSignature
     ));
 }
@@ -2831,7 +2820,7 @@ fn source_and_model_rows_do_not_cross_and_model_rows_read_unchanged() {
     );
     // A model row for a source anchor.
     let source = admitted(&callable_package());
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     assert!(matches!(
@@ -2883,10 +2872,7 @@ fn a_row_needs_an_effects_row_only_when_the_carrier_is_present() {
     let mut named = callable_package();
     named["operation_effects"] = source_rows();
     let package = admitted(&named);
-    let bounds = filament_exact::Bounds::new(
-        filament_exact::Limits::default(),
-        filament_exact::Cancel::new(),
-    );
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     SelectedSourceOperations::from_stage_rows_bounded(

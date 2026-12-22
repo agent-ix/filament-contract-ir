@@ -111,10 +111,7 @@ fn published_option_field_types_match_canonical_domains() {
         .unwrap()
         .node_id
         .clone();
-    let bounds = filament_exact::Bounds::new(
-        filament_exact::Limits::default(),
-        filament_exact::Cancel::new(),
-    );
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut seen = BTreeSet::new();

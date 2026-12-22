@@ -61,10 +61,7 @@ fn bounded_location<'a>(
     &'a filament_contract_model::CheckedProtocolSemanticLocation,
     CheckedProtocolLocationBoundedError,
 > {
-    let bounds = filament_exact::Bounds::new(
-        filament_exact::Limits::default(),
-        filament_exact::Cancel::new(),
-    );
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     package.protocol_location_bounded(application, occurrence, term_ordinal, &bounds, &storage)
@@ -472,10 +469,7 @@ fn bounded_read_returns_complete_path_and_preserves_kernel_stop() {
         .node(position)
         .expect("graph position exists");
     assert!(bounded_location(&package, &node.node_id, &node.occurrences()[0], 1).is_ok());
-    let cancelled = filament_exact::Bounds::new(
-        filament_exact::Limits::default(),
-        filament_exact::Cancel::new(),
-    );
+    let cancelled = filament_contract_model::exact_fixture::bounds();
     cancelled
         .cancel()
         .cancel(filament_exact::CancelCause::Requested);

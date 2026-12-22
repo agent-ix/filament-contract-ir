@@ -595,7 +595,7 @@ fn tc_048_every_temporal_identity_admits_at_its_node_and_lowers_as_data() {
         .lower(
             std::slice::from_ref(&clause_key),
             &temporal_only,
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -610,7 +610,7 @@ fn tc_048_every_temporal_identity_admits_at_its_node_and_lowers_as_data() {
         .lower(
             std::slice::from_ref(&clause_key),
             &without,
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -7147,7 +7147,7 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
         occurrence: 0,
         slot: Slot::Formula,
     };
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let use_storage_1 =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut cursor = read
@@ -7393,6 +7393,7 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
 #[test]
 fn tc495_temporal_guard_capture_and_both_hyper_match_domains_have_exact_slots() {
     use filament_contract_model::{CheckedUseLocationRoot, CheckedUseLocationSlot as Slot};
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let (mut package, document, tick) = event_over_fixture();
     let trigger = add_event_trigger(&mut package, tick);
     let guard = crate::checked_package_v2_use_locations::boolean_expression(
@@ -7502,7 +7503,7 @@ fn tc495_temporal_guard_capture_and_both_hyper_match_domains_have_exact_slots() 
         for slot in
             std::iter::once(Slot::HyperMatch { index: 0 }).chain(finite.then_some(Slot::HyperBody))
         {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = filament_contract_model::exact_fixture::bounds();
             let use_storage_6 = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 u64::MAX,

@@ -227,7 +227,7 @@ fn package(source: &CheckedPackageV2, roots: &[CheckedNodeId]) -> ContractPackag
         .lower(
             roots,
             &profile(),
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -334,7 +334,7 @@ fn tc_450_guard_context_preserves_order_polarity_identity_and_root_accounting() 
         .lower(
             std::slice::from_ref(&app_id),
             &unsupported_application_profile,
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -639,7 +639,9 @@ fn tc_450_guard_context_refuses_first_bad_occurrence_without_a_prefix() {
     let unsupported_lowering = source.lower(
         &[app_id.clone(), typed_key(&unsupported_key)],
         &unsupported_profile,
-    );
+        &filament_contract_model::exact_fixture::bounds(),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+    ).expect("bounded lowering completes");
     let unsupported_package = match ContractPackageWireV1::read(
         unsupported_lowering
             .package

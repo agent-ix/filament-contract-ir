@@ -163,7 +163,7 @@ fn published_dependency_call_lowers_and_reads_back_with_selected_callee() {
         .lower(
             std::slice::from_ref(&request),
             &profile,
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");

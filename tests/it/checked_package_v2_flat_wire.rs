@@ -642,7 +642,7 @@ fn tc_048_a_hundred_thousand_node_chain_is_admitted_and_lowered_on_a_small_stack
             .lower(
                 std::slice::from_ref(&last),
                 &profile,
-                &filament_exact::Bounds::unbounded(),
+                &filament_contract_model::exact_fixture::bounds(),
                 &filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
                     u64::MAX,

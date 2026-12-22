@@ -330,7 +330,7 @@ fn reached_view_retains_selected_dependency_pair_at_package_boundary() {
         .lower(
             std::slice::from_ref(&root),
             &profile,
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");

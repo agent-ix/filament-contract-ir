@@ -126,7 +126,7 @@ fn tc495_explicit_formula_visits_keep_descending_occurrences_and_selected_region
     let value = repeated_formula();
     let package = admitted(&value);
     let root = formula_root(&value);
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut cursor = package
@@ -477,7 +477,7 @@ fn tc495_lending_cursor_leases_path_storage_and_stops_on_cancellation_or_storage
     let value = repeated_formula();
     let package = admitted(&value);
     let root = formula_root(&value);
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let run = |bound: u64| -> Result<(usize, bool), CheckedUseLocationReadError> {
         let owner =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, bound);
@@ -566,7 +566,7 @@ fn tc495_setup_nonbudget_failures_are_typed_and_independent_of_the_visit_limit()
             CheckedUseLocationReadError::Unavailable,
         ),
     ] {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = filament_contract_model::exact_fixture::bounds();
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         assert_eq!(
@@ -656,7 +656,7 @@ fn tc495_repeated_expression_edges_have_distinct_visits_and_per_occurrence_ordin
         .unwrap()
         .root
         .clone();
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut cursor = package
@@ -721,7 +721,7 @@ fn tc495_a_deep_expression_walk_is_iterative_and_keeps_only_its_current_path() {
             .clone(),
     )
     .unwrap();
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut cursor = package
@@ -799,7 +799,7 @@ fn tc495_two_claim_occurrences_keep_their_separate_selected_expression_facts() {
             occurrence,
             ..root.clone()
         };
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = filament_contract_model::exact_fixture::bounds();
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut cursor = package
@@ -850,7 +850,7 @@ fn tc495_interval_lends_original_pair_outside_identity() {
     let root: CheckedUseLocationRoot =
         serde_json::from_value(rows(&value)[i]["root"].clone()).unwrap();
     let package = admitted(&value);
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let pair = {
@@ -1037,7 +1037,7 @@ fn tc495_interval_cursor_leases_paths_and_stops_on_storage_limits() {
     let root: CheckedUseLocationRoot =
         serde_json::from_value(rows(&value)[i]["root"].clone()).unwrap();
     let package = admitted(&value);
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let owner =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 24);
     let pair = {
@@ -1128,7 +1128,7 @@ fn tc495_interval_repeated_reaches_retain_site_ordinals_and_distinct_sites_canno
     let mut got = Vec::new();
     for &i in &interval_rows {
         let root = serde_json::from_value(rows(&value)[i]["root"].clone()).unwrap();
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = filament_contract_model::exact_fixture::bounds();
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut cursor = package
@@ -1190,7 +1190,7 @@ fn tc495_interval_repeated_reaches_retain_site_ordinals_and_distinct_sites_canno
     );
     for (reach, &i) in interval_rows.iter().enumerate() {
         let root = serde_json::from_value(rows(&value)[i]["root"].clone()).unwrap();
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = filament_contract_model::exact_fixture::bounds();
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut cursor = distinct
@@ -1272,7 +1272,7 @@ fn tc495_interval_authored_pair_survives_normalized_unbounded_semantics() {
     let package = admitted(&value);
     let i = interval_row(&value);
     let root = serde_json::from_value(rows(&value)[i]["root"].clone()).unwrap();
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     assert!(package

@@ -583,8 +583,11 @@ fn published_bounded_quantity_shape_and_bounds_policy() {
             let request = resolved_fixture_id(&ids["bounded_parameter"], &graph_ids);
             let bare_request = resolved_fixture_id(&ids["bare_parameter"], &graph_ids);
             let compound_request = resolved_fixture_id(&ids["compound_parameter"], &graph_ids);
+            let bounds = filament_contract_model::exact_fixture::bounds();
+            let storage = filament_contract_model::exact_fixture::storage();
             let records = model
-                .lower(&[request, bare_request, compound_request], &profile)
+                .lower(&[request, bare_request, compound_request], &profile, &bounds, &storage)
+                .expect("bounded fixture lowering")
                 .records;
             assert!(
                 matches!(records[0], CompleteLoweringRecordV2::Lowered { .. }),
@@ -598,8 +601,8 @@ fn published_bounded_quantity_shape_and_bounds_policy() {
                 );
             };
             assert_eq!(
-                *unbounded_type,
-                resolved_fixture_id(&ids["unit_m"], &graph_ids)
+                unbounded_type,
+                &resolved_fixture_id(&ids["unit_m"], &graph_ids)
             );
             let CompleteLoweringRecordV2::RequiresBound { unbounded_type, .. } = &records[2] else {
                 panic!(
@@ -608,8 +611,8 @@ fn published_bounded_quantity_shape_and_bounds_policy() {
                 );
             };
             assert_eq!(
-                *unbounded_type,
-                resolved_fixture_id(&ids["compound_unit"], &graph_ids)
+                unbounded_type,
+                &resolved_fixture_id(&ids["compound_unit"], &graph_ids)
             );
         } else {
             let CheckedPackageV2ReadResult::Refused(refusal) = package.read() else {
@@ -1035,7 +1038,7 @@ fn published_carried_quantity_positions_lower_without_covering_a_bare_unit() {
         .lower(
             &request_ids,
             &profile,
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering")

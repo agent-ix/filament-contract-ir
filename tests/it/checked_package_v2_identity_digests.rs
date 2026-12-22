@@ -485,7 +485,7 @@ fn multi_request_lowering_preserves_independent_sibling_on_local_byte_failure() 
         .lower_independent_records(
             &requests,
             &profile,
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -504,7 +504,7 @@ fn multi_request_lowering_preserves_independent_sibling_on_local_byte_failure() 
         .lower(
             &requests,
             &profile,
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");

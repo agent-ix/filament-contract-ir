@@ -772,6 +772,7 @@ fn bounded_options_and_unwitnessed_maps_keep_cycles_and_bounded_depth() {
         let requested: CheckedNodeId=serde_json::from_value(node_id("generic_root")).unwrap();
         let bounds=filament_contract_model::exact_fixture::bounds();
         let storage=filament_contract_model::exact_fixture::storage();
+        let identities = SelectedExactIdentities::empty();
         let projection=package.project_exact_type_bounded(&requested,&identities,&bounds,&storage).unwrap();
         assert_eq!(projection.value_type(),&filament_contract_model::exact_fixture::option(child_type));
         assert_eq!(projection.type_node(),&requested);

@@ -564,7 +564,6 @@ fn candidate(
             )
             .expect("protocol adequacy"),
         ),
-        2,
     )
 }
 
@@ -847,7 +846,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
         vec![],
         None,
         None,
-        1,
     )
     .expect("baseline candidate");
     let baseline_record = mapped_record(&request, baseline.clone());
@@ -863,7 +861,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
         vec![],
         None,
         None,
-        1,
     )
     .expect("dependency mutation");
     assert_ne!(baseline_record, mapped_record(&request, changed_dependency));
@@ -879,7 +876,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
         vec![],
         None,
         None,
-        1,
     )
     .expect("region mutation");
     assert_ne!(baseline_record, mapped_record(&request, changed_region));
@@ -895,7 +891,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
         vec![],
         None,
         None,
-        1,
     )
     .expect("conditional mutation");
     assert_ne!(baseline_record, mapped_record(&request, conditional));
@@ -910,7 +905,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
         vec![],
         None,
         None,
-        1,
     )
     .expect("condition-code mutation");
     let conditional_original = MappingCandidate::new(
@@ -924,7 +918,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
         vec![],
         None,
         None,
-        1,
     )
     .expect("original condition code");
     assert_ne!(
@@ -943,7 +936,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
         vec![cause("unsupported")],
         None,
         None,
-        1,
     )
     .expect("original unrepresented cause");
     let unrepresented_other = MappingCandidate::new(
@@ -957,7 +949,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
         vec![cause("different-cause")],
         None,
         None,
-        1,
     )
     .expect("changed unrepresented cause");
     assert_ne!(
@@ -984,7 +975,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
             .expect("observation adequacy"),
         ),
         None,
-        1,
     )
     .expect("adequacy mutation");
     assert_ne!(baseline_record, mapped_record(&request, with_adequacy));
@@ -1008,7 +998,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
             )
             .expect("protocol adequacy"),
         ),
-        1,
     )
     .expect("protocol-adequacy mutation");
     assert_ne!(
@@ -1028,7 +1017,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
         vec![cause("unsupported")],
         None,
         None,
-        1,
     )
     .expect("incomplete-source candidate");
     let ready_unrepresented = MappingCandidate::new(
@@ -1042,7 +1030,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
         vec![cause("unsupported")],
         None,
         None,
-        1,
     )
     .expect("ready-source unrepresented candidate");
     assert_ne!(
@@ -1070,7 +1057,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
         vec![],
         None,
         None,
-        1,
     )
     .expect("SysML candidate");
     assert_ne!(
@@ -1090,7 +1076,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
         vec![],
         None,
         None,
-        1,
     )
     .expect("second source candidate");
     assert_ne!(
