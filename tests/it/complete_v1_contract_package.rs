@@ -269,7 +269,6 @@ fn v1_operation_views_require_authenticated_source() {
         Err(CheckedOperationViewError::NotAdmitted)
     );
 
-    let mut lower_work = 0;
     let authenticated = ContractPackageWireV1::read_with_source(
         bytes(&lowered),
         CheckedPackageReadLimits::bounded(),
@@ -1322,7 +1321,6 @@ fn reader_incomplete_reports_each_exhausted_limit_and_pointer() {
             CheckedPackageLimit::Nodes => limits.nodes = limit,
             CheckedPackageLimit::Edges => limits.edges = limit,
             CheckedPackageLimit::Occurrences => limits.occurrences = limit,
-            CheckedPackageLimit::Work => unreachable!("strict read has no work limit"),
             CheckedPackageLimit::Diagnostics => unreachable!(),
         }
         let ContractPackageReadResult::Incomplete(incomplete) = read_with_limits(wire, limits)
@@ -2304,59 +2302,12 @@ fn refused_request_appears_only_if_reached_by_a_lowered_root() {
     assert!(!represented.contains(&missing()));
 }
 
-fn failed_wire(limit: &str, consumed: &str) -> Value {
-    let output = lower(&mixed_fixture(), &request());
-    let mut wire: Value = serde_json::from_slice(bytes(&output)).expect("wire json");
-    let source_ref = wire["feature_accounting"][1]["node_id"].clone();
-    wire["feature_accounting"][1] = json!({
-        "node_id": source_ref, "disposition": "failed", "limit_kind": "work",
-        "limit": limit, "consumed": consumed,
-    });
-    wire["source_map"]["refusals"][0]["disposition"] = json!("failed");
-    wire
-}
-
-#[trace("TC-047", "FR-035-AC-11")]
-#[test]
-fn canonical_decimal_counters_keep_the_full_u64_range() {
-    use filament_contract_model::{CheckedPackageRefusalCause, CheckedPackageRefusalCode};
-    for counter in ["0", "18446744073709551615"] {
-        assert!(matches!(
-            read(&canonical(&failed_wire(counter, counter))),
-            ContractPackageReadResult::Admitted(_)
-        ));
-    }
-    for invalid in ["08", "+1", "-1", "", "١", "18446744073709551616"] {
-        let bytes = canonical(&failed_wire(invalid, "8"));
-        let ContractPackageReadResult::Refused(refusal) = read(&bytes) else {
-            panic!("counter {invalid} must refuse");
-        };
-        assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
-        assert_eq!(
-            refusal.cause,
-            Some(CheckedPackageRefusalCause::InvalidValue)
-        );
-        assert_eq!(
-            refusal.loci[0].path.clone().expect("pointer").as_str(),
-            "/feature_accounting/1/limit"
-        );
-    }
-    let mut wrong_kind = failed_wire("8", "8");
-    wrong_kind["feature_accounting"][1]["limit"] = json!(8);
-    let ContractPackageReadResult::Refused(refusal) = read(&canonical(&wrong_kind)) else {
-        panic!("number must refuse");
-    };
-    assert_eq!(
-        refusal.cause,
-        Some(CheckedPackageRefusalCause::WrongValueKind)
-    );
-}
-
 #[trace("TC-047", "FR-035-AC-17")]
 #[test]
 fn defensive_body_payloads_are_closed_and_omitted_pointers_stay_omitted() {
     use filament_contract_model::CheckedPackageRefusalCause;
-    let mut wire = failed_wire("0", "0");
+    let output = lower(&mixed_fixture(), &request());
+    let mut wire: Value = serde_json::from_slice(bytes(&output)).expect("wire json");
     let source_ref = wire["feature_accounting"][1]["node_id"].clone();
     wire["feature_accounting"][1] = json!({
         "node_id": source_ref, "disposition": "body_incomplete", "body_node_id": source_ref,
@@ -2376,10 +2327,18 @@ fn defensive_body_payloads_are_closed_and_omitted_pointers_stay_omitted() {
         Some(CheckedPackageRefusalCause::UnknownMember)
     );
     wire["feature_accounting"][1]["incomplete"]["limit_kind"] = json!("work");
-    assert!(matches!(
-        read(&canonical(&wire)),
-        ContractPackageReadResult::Admitted(_)
-    ));
+    let ContractPackageReadResult::Refused(refusal) = read(&canonical(&wire)) else {
+        panic!("removed work limit kind must refuse");
+    };
+    assert_eq!(refusal.cause, Some(CheckedPackageRefusalCause::InvalidValue));
+    let output = lower(&mixed_fixture(), &request());
+    let mut wire: Value = serde_json::from_slice(bytes(&output)).expect("wire json");
+    let source_ref = wire["feature_accounting"][1]["node_id"].clone();
+    wire["feature_accounting"][1] = json!({
+        "node_id": source_ref, "disposition": "body_incomplete", "body_node_id": source_ref,
+        "incomplete": {"limit_kind": "bytes", "limit": "8", "consumed": "8"},
+    });
+    wire["source_map"]["refusals"][0]["disposition"] = json!("body_incomplete");
     let mut unknown_kind = wire.clone();
     unknown_kind["feature_accounting"][1]["incomplete"]["limit_kind"] = json!("depth");
     let ContractPackageReadResult::Refused(refusal) = read(&canonical(&unknown_kind)) else {

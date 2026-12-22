@@ -409,7 +409,7 @@ pub use output_mapping::{
     MappingCancellation, MappingCancellationToken, MappingCandidate, MappingCause,
     MappingCondition, MappingDependencyKind, MappingDependencyRef, MappingDisposition,
     MappingExecutionControl, MappingLimits, MappingRecordSource, MappingRequestError,
-    MappingRequestErrorCode, MappingSourcePackageRef, MappingWorkBudget, ModelSourceSelection,
+    MappingRequestErrorCode, MappingSourcePackageRef, ModelSourceSelection,
     NativeSourceSelection, ObservationAdequacyRef, ObservationAdequacyState, OutputByteRegion,
     OutputCapability, OutputGeneratorIdentity, OutputMapper, OutputMappingProfile,
     OutputMappingRecord, OutputTargetFamily, ProtocolAdequacyRef, ProtocolAdequacyState,
