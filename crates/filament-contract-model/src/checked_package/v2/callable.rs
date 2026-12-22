@@ -1159,7 +1159,7 @@ mod tests {
         use filament_exact::{CancelCause, Stop, StorageBudget, StorageClass};
 
         let package = fixture(true);
-        let storage = StorageBudget::new(StorageClass::Workspace, 1 << 20);
+        let storage = StorageBudget::new(StorageClass::Workspace, 0);
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         assert!(matches!(
             package.model_time_for_clause_bounded(&node_id('4'), &bounds, &storage),
