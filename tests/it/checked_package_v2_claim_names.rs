@@ -1591,7 +1591,7 @@ fn tc495_state_condition_locations_join_each_exact_claim_occurrence() {
             occurrence: name.occurrence.ordinal,
             slot: Slot::StateCondition,
         };
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = filament_contract_model::exact_fixture::bounds();
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut cursor = read

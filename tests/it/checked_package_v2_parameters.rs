@@ -413,7 +413,7 @@ fn tc_048_a_function_with_parameters_reads_and_lowers() {
         .lower(
             &every_node,
             &profile,
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -428,7 +428,7 @@ fn tc_048_a_function_with_parameters_reads_and_lowers() {
             .lower(
                 std::slice::from_ref(request),
                 &profile,
-                &filament_exact::Bounds::unbounded(),
+                &filament_contract_model::exact_fixture::bounds(),
                 &filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
                     u64::MAX,
@@ -751,7 +751,7 @@ fn admitted_source_callable_returns_direct_parameter_and_literal_values() {
         };
         let function_id = id_of("qualified:both");
         let result_id = id_of(&result_key);
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = filament_contract_model::exact_fixture::bounds();
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let projected = package
@@ -776,7 +776,7 @@ fn admitted_source_callable_returns_direct_parameter_and_literal_values() {
             .source_callable_bounded(&function_id, &bounds, &storage)
             .unwrap();
         assert_eq!(exact.callable(), projected.callable());
-        let stopped = filament_exact::Bounds::unbounded();
+        let stopped = filament_contract_model::exact_fixture::bounds();
         stopped
             .cancel()
             .cancel(filament_exact::CancelCause::Requested);

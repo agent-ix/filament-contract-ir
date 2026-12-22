@@ -190,7 +190,7 @@ fn tc_935_required_source_rows_match_exactly_without_changing_provenance() {
             .lower(
                 &requests,
                 &with_requirements(&required),
-                &filament_exact::Bounds::unbounded(),
+                &filament_contract_model::exact_fixture::bounds(),
                 &filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
                     u64::MAX,
@@ -265,7 +265,7 @@ fn tc_935_required_source_rows_match_exactly_without_changing_provenance() {
                 .lower(
                     std::slice::from_ref(&missing),
                     &with_requirements(&required),
-                    &filament_exact::Bounds::unbounded(),
+                    &filament_contract_model::exact_fixture::bounds(),
                     &filament_exact::StorageBudget::new(
                         filament_exact::StorageClass::Workspace,
                         u64::MAX,
@@ -985,7 +985,7 @@ fn contract_closure_outcome(
         .lower(
             std::slice::from_ref(&request),
             &profile(),
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");

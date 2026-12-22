@@ -341,7 +341,7 @@ fn own_root_native_authored_shared_and_per_row_cases_keep_every_exact_fact() {
             .unwrap()
         );
         let collect = |root| {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = filament_contract_model::exact_fixture::bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 u64::MAX,
@@ -372,7 +372,7 @@ fn own_root_native_authored_shared_and_per_row_cases_keep_every_exact_fact() {
             );
         }
         for ordinal in 0..if shape == Shape::Shared { 3 } else { 2 } {
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = filament_contract_model::exact_fixture::bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 u64::MAX,
@@ -389,7 +389,7 @@ fn own_root_native_authored_shared_and_per_row_cases_keep_every_exact_fact() {
             "restart retains the original package"
         );
         let cloned = p.clone();
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = filament_contract_model::exact_fixture::bounds();
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         assert!(cloned
@@ -549,7 +549,7 @@ fn own_root_native_empty_roots_distinguish_unavailable_and_non_own_factory_reque
         .is_empty());
     let p = admit(&present);
     for id in [&f.a, &f.b] {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = filament_contract_model::exact_fixture::bounds();
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut cursor = p
@@ -557,7 +557,7 @@ fn own_root_native_empty_roots_distinguish_unavailable_and_non_own_factory_reque
             .unwrap();
         assert!(cursor.next_location().unwrap().is_none());
     }
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     assert_eq!(
@@ -571,7 +571,7 @@ fn own_root_native_empty_roots_distinguish_unavailable_and_non_own_factory_reque
         .remove("use_locations");
     let p = admit(&present);
     for id in [&f.a, &f.g] {
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = filament_contract_model::exact_fixture::bounds();
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let error = p
@@ -582,7 +582,7 @@ fn own_root_native_empty_roots_distinguish_unavailable_and_non_own_factory_reque
     }
     present.as_object_mut().unwrap().remove("checked_term_data");
     let p = admit(&present);
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     assert_eq!(
@@ -655,7 +655,7 @@ fn own_root_order_and_factory_ranges_survive_a_real_graph_permutation() {
             &serde_json::to_value(&row.declaration).unwrap(),
             row.occurrence.ordinal,
         );
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = filament_contract_model::exact_fixture::bounds();
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut cursor = changed

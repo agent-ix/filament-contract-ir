@@ -112,7 +112,7 @@ fn tc_044_reader_admits_and_lowers_every_public_node_family() {
         .lower(
             &requested,
             &profile(),
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");

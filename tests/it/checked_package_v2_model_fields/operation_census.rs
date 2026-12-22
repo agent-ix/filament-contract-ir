@@ -12,7 +12,7 @@ fn read_operations<'a>(
     package: &'a CheckedPackageV2,
     context: &CheckedNodeId,
 ) -> Result<CheckedModelOperationsBounded<'a>, CheckedOperationReadBoundedError> {
-    let bounds = Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
     package.model_operations_bounded(context, &bounds, &storage)
 }
@@ -510,7 +510,7 @@ fn context_refusals_and_bounded_stop_do_not_expose_partial_tables() {
         read_operations(&admitted, &id).unwrap().operations().len(),
         1
     );
-    let bounds = Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     bounds.cancel().cancel(CancelCause::Requested);
     let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
     assert!(matches!(

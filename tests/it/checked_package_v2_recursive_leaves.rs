@@ -1259,7 +1259,7 @@ fn recursive_group_round_trips_with_original_node_keys() {
         .lower(
             std::slice::from_ref(&root),
             &profile,
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -1312,7 +1312,7 @@ fn recursive_group_round_trips_with_original_node_keys() {
         .lower(
             std::slice::from_ref(&root),
             &profile,
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -1350,7 +1350,7 @@ fn reached_view_visits_an_admitted_recursion_group_once() {
         .lower(
             std::slice::from_ref(&root),
             &profile,
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");

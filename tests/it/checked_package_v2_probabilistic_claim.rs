@@ -2018,7 +2018,7 @@ fn tc495_probabilistic_formula_and_guard_roots_keep_the_claim_owner() {
     let at = claim_at(&value, "Extra");
     let owner: CheckedNodeId =
         serde_json::from_value(value["semantic_graph"]["nodes"][at]["node_id"].clone()).unwrap();
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let use_storage_1 =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut formula = read
@@ -2223,7 +2223,7 @@ fn longrun_selected_profiles_are_read_with_bounded_storage() {
     else {
         panic!("selected claims admit with sufficient storage");
     };
-    let expected = admitted(read_all(&value));
+    let expected = admitted(&value);
     assert_eq!(
         actual.probabilistic_claims(),
         expected.probabilistic_claims()

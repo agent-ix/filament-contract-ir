@@ -47,7 +47,7 @@ fn bounded_dispatch<'a>(
     application: &CheckedNodeId,
     occurrence: &CheckedOccurrence,
 ) -> Result<CheckedDispatchView<'a>, CheckedDispatchBoundedReadError> {
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     package.dispatch_candidates_bounded(application, occurrence, &bounds, &storage)
@@ -460,7 +460,7 @@ fn checked_dispatch_sidecar_retains_empty_and_bounded_candidate_sets() {
         .unwrap()
         .candidates()
         .is_empty());
-    let cancelled = filament_exact::Bounds::unbounded();
+    let cancelled = filament_contract_model::exact_fixture::bounds();
     cancelled
         .cancel()
         .cancel(filament_exact::CancelCause::Requested);
@@ -857,7 +857,7 @@ fn checked_term_sidecar_refuses_unowned_equality_and_admits_protocol_rows() {
     let application = serde_json::from_value(call).expect("application identity");
     let occurrence =
         serde_json::from_value(json!({"role":"type", "ordinal":0})).expect("occurrence");
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let row = checked
@@ -1253,7 +1253,7 @@ fn enum_join(
     declarations: Vec<SelectedModelEnumDeclarationRow>,
     members: Vec<SelectedModelEnumMemberRow>,
 ) -> SelectedModelEnums<'_> {
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     SelectedModelEnums::from_stage_rows_bounded(package, declarations, members, &bounds, &storage)
@@ -1284,7 +1284,7 @@ fn model_enum_stage_rows_join_selected_declaration_and_exact_members() {
         vec![declaration.clone()],
         vec![gold.clone(), two.clone()],
     );
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     assert_eq!(
@@ -1323,7 +1323,7 @@ fn model_enum_shape_rows_preserve_producer_variants_and_refuse_mismatch() {
     };
     let (declaration, member) = selected_model_enum_rows(TIER, "Gold");
     let joined = enum_join(&package, vec![declaration.clone()], vec![member.clone()]);
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let variant =
@@ -1367,7 +1367,7 @@ fn model_enum_stage_rows_refuse_foreign_missing_duplicate_and_wrong_case() {
         panic!("selected enum fixture must admit");
     };
     let (declaration, member) = selected_model_enum_rows(TIER, "Gold");
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let empty = enum_join(&package, vec![], vec![]);
@@ -1789,7 +1789,7 @@ fn held_model_enum_equality(operation: &str) -> HeldModelEnumEquality {
 #[test]
 fn held_model_enum_equality_facts_are_local_for_eq_and_ne() {
     use filament_contract_model::{CheckedOccurrence, CheckedOccurrenceRole};
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
 
@@ -1855,7 +1855,7 @@ fn unheld_or_wrong_owner_model_enum_fact_refuses_with_node() {
         AdmittedEqualityBoundedReadError, AdmittedEqualityReadErrorCode, CheckedOccurrence,
         CheckedOccurrenceRole,
     };
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
 
@@ -4641,7 +4641,7 @@ fn a_storage_denied_relationship_destination_read_stops_with_a_typed_outcome() {
         occurrences: 1 << 26,
         diagnostics: 1 << 24,
     };
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let measured =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let admitted = filament_contract_model::read_checked_package_bounded(

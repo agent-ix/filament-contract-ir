@@ -544,7 +544,7 @@ fn funded_field_bounds_return_cancellation_as_the_stop() {
     assert_eq!(storage.live(), 0);
 }
 
-fn caller_stop(error: CheckedModelFieldReadError<Stop>) -> Stop {
+fn caller_stop_for_stop(error: CheckedModelFieldReadError<Stop>) -> Stop {
     match error {
         CheckedModelFieldReadError::Budget(stop)
         | CheckedModelFieldReadError::Compare(CheckedNodeComparisonError::Budget(stop)) => stop,
@@ -577,7 +577,7 @@ fn funded_field_bounds_stop_on_a_small_storage_bound() {
                 at(),
             )
             .unwrap_err();
-        assert!(workspace_limit(&caller_stop(error), bound));
+        assert!(workspace_limit(&caller_stop_for_stop(error), bound));
         assert_eq!(storage.live(), 0);
     }
 }

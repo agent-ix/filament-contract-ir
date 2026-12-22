@@ -143,7 +143,7 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
         let package = fixture(ordered);
         let row = source_enum_row(&package, ordered);
         let id = row.declaration.structural_node.clone();
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = filament_contract_model::exact_fixture::bounds();
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let selected = SelectedExactIdentities::empty()
@@ -329,7 +329,7 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
             ),
             Err(filament_contract_model::ExactTypeProjectionBoundedError::Refused(error))
                 if error.code == ExactTypeProjectionErrorCode::ForeignNode
-                    && error.at.as_ref() == Some(&foreign_id)
+                    && error.at.as_deref() == Some(&foreign_id)
         ));
         assert!(matches!(
             SelectedExactIdentities::empty().with_source_enum_rows_bounded(
@@ -350,7 +350,7 @@ fn source_enum_runtime_type_projection_requires_authenticated_row() {
     let package = minimal_enum_fixture(false);
     let row = source_enum_row(&package, false);
     let enum_id = row.declaration.structural_node.clone();
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let identities = SelectedExactIdentities::empty()
@@ -431,7 +431,7 @@ fn source_enum_member_from_another_selected_source_refuses() {
     };
     let row = source_enum_row(&package, false);
     let member_id = row.members[0].structural_node.clone();
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let refusal = SelectedExactIdentities::empty()
@@ -581,10 +581,16 @@ fn equality_source_unit_row_joins_before_missing_dimension_key() {
             std::slice::from_ref(&app_row),
             std::slice::from_ref(&fact_row),
             &[],
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect_err("source UnitId is required");
+    let missing = match missing {
+        filament_contract_model::AdmittedEqualityBoundedReadError::Refused(error) => error,
+        filament_contract_model::AdmittedEqualityBoundedReadError::Stopped(stop) => {
+            panic!("ample bounds stopped unexpectedly: {stop:?}")
+        }
+    };
     assert_eq!(
         missing.code,
         AdmittedEqualityReadErrorCode::UnavailableEqualityWitness
@@ -602,10 +608,16 @@ fn equality_source_unit_row_joins_before_missing_dimension_key() {
             std::slice::from_ref(&app_row),
             std::slice::from_ref(&fact_row),
             std::slice::from_ref(&unit_row),
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect_err("dimension key is unavailable");
+    let missing = match missing {
+        filament_contract_model::AdmittedEqualityBoundedReadError::Refused(error) => error,
+        filament_contract_model::AdmittedEqualityBoundedReadError::Stopped(stop) => {
+            panic!("ample bounds stopped unexpectedly: {stop:?}")
+        }
+    };
     assert_eq!(
         missing.code,
         AdmittedEqualityReadErrorCode::UnavailableEqualityWitness
@@ -663,7 +675,7 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
     let converted_row = stage_row(converted, "Centimetre");
     let rows = [root_row.clone(), converted_row.clone()];
     let identities = SelectedExactIdentities::empty();
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let view = package
@@ -928,7 +940,7 @@ fn unit_read_borrows_root_target_exact_scale_offset_and_stage_identity() {
         row(converted, NominalIdentity::Unit(&identities[1])),
     ];
     let requested = [root.node_id.clone(), converted.node_id.clone()];
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let view = package
@@ -991,7 +1003,7 @@ fn unit_read_refuses_missing_foreign_and_competing_selected_rows() {
     let root_row = row(root, NominalIdentity::Unit(&identities[0]));
     let converted_row = row(converted, NominalIdentity::Unit(&identities[1]));
     let requested = [root.node_id.clone(), converted.node_id.clone()];
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     assert!(matches!(
@@ -1068,7 +1080,7 @@ fn enum_read_retains_authored_order_and_members_even_when_rows_are_reversed() {
             .read_enum_index_bounded(
                 &selected,
                 &rows,
-                &filament_exact::Bounds::unbounded(),
+                &filament_contract_model::exact_fixture::bounds(),
                 &filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
                     u64::MAX,
@@ -1090,7 +1102,7 @@ fn enum_read_retains_authored_order_and_members_even_when_rows_are_reversed() {
                 .read_enum_index_bounded(
                     &selected,
                     &rows,
-                    &filament_exact::Bounds::unbounded(),
+                    &filament_contract_model::exact_fixture::bounds(),
                     &filament_exact::StorageBudget::new(
                         filament_exact::StorageClass::Workspace,
                         u64::MAX,
@@ -1111,7 +1123,7 @@ fn enum_read_refuses_missing_duplicate_and_foreign_member_joins() {
     let selected = row(declaration, NominalIdentity::Enum(&declaration_key));
     let keys = [key("ACTIVE"), key("DONE")];
     let rows = member_rows(&package, declaration, &keys);
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     assert!(matches!(
@@ -1184,7 +1196,7 @@ fn names_do_not_substitute_for_selected_node_or_member_identity() {
     }
     // The row has the selected name and case, but the canonical member node
     // still belongs to the other admitted enum.
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     assert!(matches!(
@@ -1252,7 +1264,7 @@ fn derived_dimension_dependencies_are_returned_as_borrowed_canonical_terms() {
     let identity = UnitId::Declared(key("SquareMetre"));
     let requested = [square.node_id.clone()];
     let rows = [row(square, NominalIdentity::Unit(&identity))];
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let view = package

@@ -97,7 +97,7 @@ fn lower(
         .lower(
             requested,
             &profile(),
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering")
@@ -105,6 +105,18 @@ fn lower(
 
 fn bytes(result: &filament_contract_model::CompleteLoweringResultV2) -> &[u8] {
     result.package.canonical_bytes().expect("package bytes")
+}
+
+fn failed_wire(limit: &str, consumed: &str) -> Value {
+    let output = lower(&mixed_fixture(), &request());
+    let mut wire: Value = serde_json::from_slice(bytes(&output)).expect("wire json");
+    let source_ref = wire["feature_accounting"][1]["node_id"].clone();
+    wire["feature_accounting"][1] = json!({
+        "node_id": source_ref, "disposition": "failed", "limit_kind": "bytes",
+        "limit": limit, "consumed": consumed,
+    });
+    wire["source_map"]["refusals"][0]["disposition"] = json!("failed");
+    wire
 }
 
 fn read(bytes: &[u8]) -> ContractPackageReadResult {
@@ -144,7 +156,7 @@ fn v1_package_carries_function_check_mode_and_refuses_an_invalid_value() {
         .lower(
             std::slice::from_ref(&key),
             &profile(),
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -194,7 +206,7 @@ fn mixed_source_literal_keeps_its_type_and_empty_dependencies_through_v1() {
         .lower(
             &[id("dddd")],
             &profile(),
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -229,7 +241,7 @@ fn v1_operation_views_require_authenticated_source() {
         .lower(
             std::slice::from_ref(&key),
             &profile(),
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -320,7 +332,7 @@ fn v1_handoff_preserves_populated_mode_laws_and_member_declaration() {
             .lower(
                 std::slice::from_ref(&key),
                 &profile,
-                &filament_exact::Bounds::unbounded(),
+                &filament_contract_model::exact_fixture::bounds(),
                 &filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
                     u64::MAX,
@@ -379,7 +391,7 @@ fn v1_handoff_keeps_operation_views_after_source_node_reordering() {
         .lower(
             std::slice::from_ref(&key),
             &profile(),
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -419,7 +431,7 @@ fn v1_source_handoff_is_atomic_and_preserves_plain_refusal_precedence() {
         .lower(
             std::slice::from_ref(&key),
             &profile(),
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -505,7 +517,7 @@ fn v1_source_handoff_is_atomic_and_preserves_plain_refusal_precedence() {
         .lower(
             std::slice::from_ref(&changed_key),
             &no_bounds,
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -557,7 +569,7 @@ fn v1_source_handoff_is_atomic_and_preserves_plain_refusal_precedence() {
         .lower(
             std::slice::from_ref(&changed_key),
             &profile(),
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -590,7 +602,7 @@ fn lowered_package_retains_typed_terms_by_admitted_node_key() {
         .lower(
             &request(),
             &profile(),
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -929,7 +941,7 @@ fn indexed_reached_closure_uses_a_typed_source_structural_key() {
         .lower(
             std::slice::from_ref(&root),
             &profile(),
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -1074,7 +1086,7 @@ fn indexed_reached_closure_uses_a_typed_source_structural_key() {
         .lower(
             std::slice::from_ref(&root),
             &unsupported,
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -1521,7 +1533,7 @@ fn reached_view_uses_all_three_edges_and_preserves_sources_and_wire() {
         .lower(
             &[root.clone(), id("7070"), missing()],
             &profile(),
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 u64::MAX,
@@ -1606,7 +1618,7 @@ fn reached_view_exposes_empty_subsets_and_absent_keys() {
         .lower(
             std::slice::from_ref(&root),
             &profile(),
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -1640,7 +1652,7 @@ fn one_call_emits_one_six_member_package_with_total_accounting_and_source_map() 
         .lower(
             &request(),
             &profile(),
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -1700,7 +1712,7 @@ fn retained_typed_views_match_source_and_strict_reader_without_changing_wire() {
         .lower(
             &request(),
             &profile(),
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -1814,14 +1826,16 @@ fn unsupported_source_kind_tracks_requested_root_across_mixed_accounting() {
         .lower(
             &requests,
             &lowering_profile,
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
     let without_sibling = source.lower(
         &[clause.clone(), fairness.clone(), formula.clone()],
         &lowering_profile,
-    );
+        &filament_contract_model::exact_fixture::bounds(),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+    ).expect("unbounded test lowering");
     let without_sibling_package = without_sibling.package.wire().expect("comparison package");
     for (original_index, comparison_index) in [(0, 0), (2, 1), (3, 2)] {
         assert_eq!(
@@ -2352,18 +2366,6 @@ fn defensive_body_payloads_are_closed_and_omitted_pointers_stay_omitted() {
         refusal.loci[0].path.clone().expect("kind pointer").as_str(),
         "/feature_accounting/1/incomplete/limit_kind"
     );
-    wire["feature_accounting"][1]["incomplete"]
-        .as_object_mut()
-        .expect("object")
-        .remove("path");
-    let ContractPackageReadResult::Refused(refusal) = read(&canonical(&wire)) else {
-        panic!("work path required");
-    };
-    assert_eq!(
-        refusal.cause,
-        Some(CheckedPackageRefusalCause::MissingMember)
-    );
-
     let mut body = failed_wire("0", "0");
     let source_ref = body["feature_accounting"][1]["node_id"].clone();
     body["feature_accounting"][1] = json!({

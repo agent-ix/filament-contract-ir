@@ -317,11 +317,11 @@ fn complete_identity_witness_binding_precedes_content_and_missing_families() {
         "independently admitted contents and local selectors collide"
     );
     let subset = acquire(&fixture, Some(5));
-    let refusal =
+    let refused =
         rebind(&subset, &foreign.package).expect_err("foreign binding wins over missing record");
-    assert_eq!(refusal.code, Code::ForeignNode);
-    assert_eq!(refusal.form.as_deref(), Some("selected_identity"));
-    drop(refusal);
+    assert_eq!(refused.code, Code::ForeignNode);
+    assert_eq!(refused.form.as_deref(), Some("selected_identity"));
+    drop(refused);
     macro_rules! refuses_empty_join {
         ($method:ident) => {{
             let error = subset

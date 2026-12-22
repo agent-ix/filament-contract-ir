@@ -96,7 +96,7 @@ fn tc_050_every_family_lowers_with_its_exact_closure_and_identity() {
         .lower(
             &requested,
             &profile(),
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -206,7 +206,7 @@ fn tc_050_every_family_lowers_with_its_exact_closure_and_identity() {
         .lower(
             &keys,
             &profile(),
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -236,7 +236,7 @@ fn tc_050_non_lowered_records_are_terminal_and_independent() {
         .lower(
             &[missing.clone(), id("aaaa")],
             &profile(),
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -253,7 +253,7 @@ fn tc_050_non_lowered_records_are_terminal_and_independent() {
         .lower(
             &[id("7070"), id("aaaa"), id("dddd")],
             &narrow,
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -294,7 +294,9 @@ fn tc_050_unbounded_types_require_a_reachable_bounding_domain() {
     let result = package.lower(
         &[integer_typed_namespace_id(), value_key, id("cccc")],
         &bounded,
-    );
+        &filament_contract_model::exact_fixture::bounds(),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+    ).expect("bounded lowering completes");
     assert_eq!(
         result.records[0],
         CompleteLoweringRecordV2::RequiresBound {
@@ -317,7 +319,7 @@ fn tc_050_unbounded_types_require_a_reachable_bounding_domain() {
         .lower(
             &[integer_typed_namespace_id()],
             &profile(),
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -411,7 +413,7 @@ fn tc_052_record_vocabulary_is_seven_and_defensive_kinds_are_unreachable() {
             .lower(
                 &keys,
                 &profile(),
-                &filament_exact::Bounds::unbounded(),
+                &filament_contract_model::exact_fixture::bounds(),
                 &filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
                     u64::MAX,
@@ -451,7 +453,7 @@ fn tc_052_record_vocabulary_is_seven_and_defensive_kinds_are_unreachable() {
                 .lower(
                     &[id("aaaa")],
                     &profile(),
-                    &filament_exact::Bounds::unbounded(),
+                    &filament_contract_model::exact_fixture::bounds(),
                     &filament_exact::StorageBudget::new(
                         filament_exact::StorageClass::Workspace,
                         u64::MAX,
@@ -465,7 +467,7 @@ fn tc_052_record_vocabulary_is_seven_and_defensive_kinds_are_unreachable() {
                 .lower(
                     &[id("dddd")],
                     &narrow,
-                    &filament_exact::Bounds::unbounded(),
+                    &filament_contract_model::exact_fixture::bounds(),
                     &filament_exact::StorageBudget::new(
                         filament_exact::StorageClass::Workspace,
                         u64::MAX,
@@ -479,7 +481,7 @@ fn tc_052_record_vocabulary_is_seven_and_defensive_kinds_are_unreachable() {
                 .lower(
                     &[integer_typed_namespace_id()],
                     &bounded,
-                    &filament_exact::Bounds::unbounded(),
+                    &filament_contract_model::exact_fixture::bounds(),
                     &filament_exact::StorageBudget::new(
                         filament_exact::StorageClass::Workspace,
                         u64::MAX,
@@ -493,7 +495,7 @@ fn tc_052_record_vocabulary_is_seven_and_defensive_kinds_are_unreachable() {
                 .lower(
                     &[typed_node_id(&"0123456789abcdef".repeat(4))],
                     &profile(),
-                    &filament_exact::Bounds::unbounded(),
+                    &filament_contract_model::exact_fixture::bounds(),
                     &filament_exact::StorageBudget::new(
                         filament_exact::StorageClass::Workspace,
                         u64::MAX,
@@ -531,7 +533,7 @@ fn tc_052_lowering_outcome_selection_is_a_total_order() {
             .lower(
                 std::slice::from_ref(composite),
                 &both,
-                &filament_exact::Bounds::unbounded(),
+                &filament_contract_model::exact_fixture::bounds(),
                 &filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
                     u64::MAX
@@ -553,7 +555,7 @@ fn tc_052_lowering_outcome_selection_is_a_total_order() {
             .lower(
                 std::slice::from_ref(&missing),
                 &profile(),
-                &filament_exact::Bounds::unbounded(),
+                &filament_contract_model::exact_fixture::bounds(),
                 &filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
                     u64::MAX
@@ -581,7 +583,7 @@ fn tc_052_lowering_outcome_selection_is_a_total_order() {
             .lower(
                 std::slice::from_ref(value),
                 &two_unsupported,
-                &filament_exact::Bounds::unbounded(),
+                &filament_contract_model::exact_fixture::bounds(),
                 &filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
                     u64::MAX
@@ -606,7 +608,7 @@ fn tc_052_lowering_outcome_selection_is_a_total_order() {
             .lower(
                 std::slice::from_ref(composite),
                 &bounded,
-                &filament_exact::Bounds::unbounded(),
+                &filament_contract_model::exact_fixture::bounds(),
                 &filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
                     u64::MAX
@@ -778,7 +780,7 @@ fn tc_052_unbounded_scalar_and_collection_forms_are_the_declared_ones() {
         .lower(
             &nominal_keys,
             &bounded_profile,
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering")
@@ -823,7 +825,7 @@ fn tc_052_unbounded_scalar_and_collection_forms_are_the_declared_ones() {
             .lower(
                 std::slice::from_ref(&forms.composite),
                 &bounded_profile,
-                &filament_exact::Bounds::unbounded(),
+                &filament_contract_model::exact_fixture::bounds(),
                 &filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
                     u64::MAX,
@@ -873,7 +875,7 @@ fn tc_052_map_is_the_eleventh_unbounded_form() {
             .lower(
                 std::slice::from_ref(&map),
                 &bounded_profile,
-                &filament_exact::Bounds::unbounded(),
+                &filament_contract_model::exact_fixture::bounds(),
                 &filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
                     u64::MAX
@@ -892,7 +894,7 @@ fn tc_052_map_is_the_eleventh_unbounded_form() {
                 .lower(
                     std::slice::from_ref(&map),
                     &profile(),
-                    &filament_exact::Bounds::unbounded(),
+                    &filament_contract_model::exact_fixture::bounds(),
                     &filament_exact::StorageBudget::new(
                         filament_exact::StorageClass::Workspace,
                         u64::MAX
@@ -945,7 +947,7 @@ fn tc_052_float_rounding_domain_bounds_a_float() {
             .lower(
                 std::slice::from_ref(&forms.scalar),
                 &bounded_profile,
-                &filament_exact::Bounds::unbounded(),
+                &filament_contract_model::exact_fixture::bounds(),
                 &filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
                     u64::MAX,
@@ -966,7 +968,7 @@ fn tc_052_float_rounding_domain_bounds_a_float() {
             .lower(
                 std::slice::from_ref(&domain),
                 &bounded_profile,
-                &filament_exact::Bounds::unbounded(),
+                &filament_contract_model::exact_fixture::bounds(),
                 &filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
                     u64::MAX,
@@ -984,7 +986,7 @@ fn tc_052_float_rounding_domain_bounds_a_float() {
             .lower(
                 std::slice::from_ref(&forms.scalar),
                 &profile(),
-                &filament_exact::Bounds::unbounded(),
+                &filament_contract_model::exact_fixture::bounds(),
                 &filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
                     u64::MAX,
@@ -1020,7 +1022,7 @@ fn tc_052_dependencies_contain_every_bound_and_claim_key() {
         .lower(
             &keys,
             &profile(),
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");

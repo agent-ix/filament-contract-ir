@@ -556,7 +556,9 @@ fn contract_source_and_output_index_tables_permute_independently() {
     let lowered = source.lower(
         &[requests[0].clone(), requests[1].clone(), absent],
         &profile,
-    );
+        &filament_contract_model::exact_fixture::bounds(),
+        &filament_contract_model::exact_fixture::storage(),
+    ).expect("bounded fixture lowering");
     assert!(
         matches!(
             lowered.records.as_slice(),
@@ -840,7 +842,7 @@ fn v1_indexed_frame_joins_use_resolved_node_keys() {
         .lower(
             &requests,
             &profile,
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -968,7 +970,7 @@ fn v1_absent_indexed_request_retains_invalid_input_and_exact_key() {
         .lower(
             std::slice::from_ref(&absent),
             &profile,
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("unbounded test lowering");
@@ -1143,7 +1145,14 @@ fn v1_indexed_unsupported_request_authenticates_its_source_kind() {
             .collect(),
         require_bounds: false,
     };
-    let result = source.lower(&[unsupported, supported], &profile);
+    let result = source
+        .lower(
+            &[unsupported, supported],
+            &profile,
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_contract_model::exact_fixture::storage(),
+        )
+        .expect("bounded fixture lowering");
     assert!(
         matches!(
             result.records.as_slice(),

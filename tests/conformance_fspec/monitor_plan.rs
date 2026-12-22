@@ -20,23 +20,23 @@ fn admitted(wire: &Value) -> Box<CheckedPackageV2> {
     }
 }
 
-fn read_clock(
-    plan: CheckedMonitorPlanRef<'_>,
+fn read_clock<'a>(
+    plan: CheckedMonitorPlanRef<'a>,
     clause: &filament_contract_model::CheckedNodeId,
     occurrence: &CheckedOccurrence,
-) -> Result<filament_contract_model::CheckedMonitorClockRead<'_>, CheckedMonitorClockBoundedReadError>
+) -> Result<filament_contract_model::CheckedMonitorClockRead<'a>, CheckedMonitorClockBoundedReadError>
 {
     let bounds = filament_contract_model::exact_fixture::bounds();
     let storage = filament_contract_model::exact_fixture::storage();
     plan.clock_for_claim_bounded(clause, occurrence, &bounds, &storage)
 }
 
-fn clock_with_storage(
-    plan: CheckedMonitorPlanRef<'_>,
+fn clock_with_storage<'a>(
+    plan: CheckedMonitorPlanRef<'a>,
     clause: &filament_contract_model::CheckedNodeId,
     occurrence: &CheckedOccurrence,
     bound: u64,
-) -> Result<filament_contract_model::CheckedMonitorClockRead<'_>, CheckedMonitorClockBoundedReadError>
+) -> Result<filament_contract_model::CheckedMonitorClockRead<'a>, CheckedMonitorClockBoundedReadError>
 {
     let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
@@ -44,7 +44,7 @@ fn clock_with_storage(
     plan.clock_for_claim_bounded(clause, occurrence, &bounds, &storage)
 }
 
-fn refusal(error: &CheckedMonitorClockBoundedReadError) -> &CheckedMonitorClockReadError {
+fn clock_refusal(error: &CheckedMonitorClockBoundedReadError) -> &CheckedMonitorClockReadError {
     match error {
         CheckedMonitorClockBoundedReadError::Refused(error) => error,
         CheckedMonitorClockBoundedReadError::Stopped(stop) => {
@@ -201,11 +201,11 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
     let foreign = plan.state();
     let wrong_clause = read_clock(plan, foreign, &first).unwrap_err();
     assert_eq!(
-        refusal(&wrong_clause).code,
+        clock_refusal(&wrong_clause).code,
         CheckedMonitorClockReadErrorCode::WrongClause
     );
-    assert_eq!(refusal(&wrong_clause).at.as_deref(), Some(foreign));
-    assert_eq!(refusal(&wrong_clause).occurrence.as_ref(), Some(&first));
+    assert_eq!(clock_refusal(&wrong_clause).at.as_deref(), Some(foreign));
+    assert_eq!(clock_refusal(&wrong_clause).occurrence.as_ref(), Some(&first));
     let stopped = clock_with_storage(plan, foreign, &first, 0).unwrap_err();
     assert!(matches!(
         stopped,
@@ -219,22 +219,22 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
     };
     let wrong_role = read_clock(plan, &selected, &declaration).unwrap_err();
     assert_eq!(
-        refusal(&wrong_role).code,
+        clock_refusal(&wrong_role).code,
         CheckedMonitorClockReadErrorCode::WrongRole
     );
-    assert_eq!(refusal(&wrong_role).at.as_deref(), Some(&selected));
-    assert_eq!(refusal(&wrong_role).occurrence, Some(declaration));
+    assert_eq!(clock_refusal(&wrong_role).at.as_deref(), Some(&selected));
+    assert_eq!(clock_refusal(&wrong_role).occurrence, Some(declaration));
     let missing = CheckedOccurrence {
         role: CheckedOccurrenceRole::Claim,
         ordinal: 2,
     };
     let unknown = read_clock(plan, &selected, &missing).unwrap_err();
     assert_eq!(
-        refusal(&unknown).code,
+        clock_refusal(&unknown).code,
         CheckedMonitorClockReadErrorCode::UnknownOccurrence
     );
-    assert_eq!(refusal(&unknown).at.as_deref(), Some(&selected));
-    assert_eq!(refusal(&unknown).occurrence, Some(missing));
+    assert_eq!(clock_refusal(&unknown).at.as_deref(), Some(&selected));
+    assert_eq!(clock_refusal(&unknown).occurrence, Some(missing));
 
     fn use_infinite_trace(value: &mut Value) {
         match value {
@@ -259,14 +259,14 @@ fn monitor_plan_binds_selected_claim_occurrence_to_its_admitted_clock() {
     let no_clock_plan = no_clock_package.monitor_plans().next().unwrap();
     let no_clock = read_clock(no_clock_plan, no_clock_plan.clause(), &second).unwrap_err();
     assert_eq!(
-        refusal(&no_clock).code,
+        clock_refusal(&no_clock).code,
         CheckedMonitorClockReadErrorCode::MissingClock
     );
     assert_eq!(
-        refusal(&no_clock).at.as_deref(),
+        clock_refusal(&no_clock).at.as_deref(),
         Some(no_clock_plan.clause())
     );
-    assert_eq!(refusal(&no_clock).occurrence.as_ref(), Some(&second));
+    assert_eq!(clock_refusal(&no_clock).occurrence.as_ref(), Some(&second));
 
     let mut extended = wire.clone();
     append(

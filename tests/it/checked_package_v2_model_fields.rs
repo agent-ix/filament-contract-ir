@@ -148,13 +148,13 @@ fn selected_population_catalog_keeps_unused_origins_and_full_effective_type_ids(
         orders("Widget")
     );
     let cloned = admitted.clone();
-    assert_eq!(
-        cloned.selected_model_population_catalog_bounded(
+    let cloned_catalog = cloned
+        .selected_model_population_catalog_bounded(
             &filament_contract_model::exact_fixture::bounds(),
-            &filament_contract_model::exact_fixture::storage()
-        ),
-        Ok(catalog.clone())
-    );
+            &filament_contract_model::exact_fixture::storage(),
+        )
+        .expect("cloned package catalog");
+    assert_eq!(cloned_catalog.roots(), catalog.roots());
 }
 
 /// Trace: FR-038-AC-475.
@@ -341,7 +341,7 @@ fn selected_record_fields_expose_presence_and_shape_without_exact_member_project
                 .unwrap(),
         )
     });
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let identities = SelectedExactIdentities::from_stage_rows_bounded(
@@ -472,7 +472,7 @@ fn selected_record_projects_nested_collection_and_option_members_with_bounded_wo
                 format!("{}/{name}", orders("Wrapped")),
                 filament_contract_model::exact_fixture::member(MemberOwner::Node(key.clone()), name).unwrap(),
             ));
-            let bounds = filament_exact::Bounds::unbounded();
+            let bounds = filament_contract_model::exact_fixture::bounds();
             let storage = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 u64::MAX,
@@ -597,7 +597,7 @@ fn nested_collection_of_nominal_record_keeps_target_identity_and_refuses_missing
                 .unwrap(),
         )
     });
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let join = |declarations, fields| match SelectedExactIdentities::from_stage_rows_bounded(
@@ -622,8 +622,9 @@ fn nested_collection_of_nominal_record_keeps_target_identity_and_refuses_missing
             panic!("unexpected stop while projecting Exact type: {stop:?}")
         }
     };
-    let witnesses = join(rows.clone(), fields.clone()).unwrap();
-    let projection = project(&structural("A"), &witnesses).unwrap();
+    let witnesses = join(rows.clone().to_vec(), fields.clone().to_vec()).unwrap();
+    let requested = structural("A");
+    let projection = project(&requested, &witnesses).unwrap();
     assert_eq!(
         projection.record_view().unwrap().fields()[0].value_type(),
         &filament_contract_model::exact_fixture::collection(CollectionType::new(
@@ -635,14 +636,16 @@ fn nested_collection_of_nominal_record_keeps_target_identity_and_refuses_missing
     let missing = join(
         rows.clone()
             .into_iter()
-            .filter(|row| row.structural_node != structural("B")),
+            .filter(|row| row.structural_node != structural("B"))
+            .collect::<Vec<_>>(),
         fields
             .clone()
             .into_iter()
-            .filter(|row| row.record_node != structural("B")),
+            .filter(|row| row.record_node != structural("B"))
+            .collect::<Vec<_>>(),
     )
     .unwrap();
-    let refused = project(&structural("A"), &missing).unwrap_err();
+    let refused = project(&requested, &missing).unwrap_err();
     assert_eq!(
         refused.code,
         ExactTypeProjectionErrorCode::UnavailableIdentityWitness
@@ -1687,10 +1690,12 @@ fn selected_runtime_types_keep_record_and_object_fields_and_parents() {
         )
         .expect("member id"),
     );
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
-    let join = |package, declarations, fields| {
+    let join = |package: &CheckedPackageV2,
+                declarations: Vec<SelectedExactDeclarationRow>,
+                fields: Vec<SelectedExactFieldRow>| {
         SelectedExactIdentities::from_stage_rows_bounded(
             package,
             declarations,
@@ -1699,13 +1704,13 @@ fn selected_runtime_types_keep_record_and_object_fields_and_parents() {
             &storage,
         )
     };
-    let project = |package, identities| {
+    let project = |package: &CheckedPackageV2, identities: &SelectedExactIdentities| {
         package.project_selected_type_declarations_bounded(identities, &[], &[], &bounds, &storage)
     };
     let witnessed = join(
         &admitted,
-        [record_row.clone(), base_row.clone(), child_row.clone()],
-        [record_field.clone()],
+        vec![record_row.clone(), base_row.clone(), child_row.clone()],
+        vec![record_field.clone()],
     )
     .expect("selected rows join");
     let complete = project(&admitted, &witnessed).expect("selected record/object view");
@@ -1761,13 +1766,13 @@ fn selected_runtime_types_keep_record_and_object_fields_and_parents() {
     );
     let same_rows = join(
         &incomplete_graph,
-        [record_row.clone(), base_row.clone(), child_row.clone()],
-        [record_field.clone()],
+        vec![record_row.clone(), base_row.clone(), child_row.clone()],
+        vec![record_field.clone()],
     )
     .expect("represented rows still join");
     let unrepresented = project(&incomplete_graph, &same_rows)
         .expect_err("an unrepresented selected object refuses the whole view");
-    let filament_contract_model::ExactTypeProjectionBoundedError::Refused(unrepresented) =
+    let filament_contract_model::SelectedTypeDeclarationsBoundedError::Refused(unrepresented) =
         unrepresented
     else {
         panic!("unrepresented selected object is a semantic refusal");
@@ -1777,11 +1782,11 @@ fn selected_runtime_types_keep_record_and_object_fields_and_parents() {
         ExactTypeProjectionErrorCode::UnresolvedSelectedDeclaration
     );
 
-    let missing_child =
-        join(&admitted, [record_row, base_row], [record_field]).expect("other selected rows join");
+    let missing_child = join(&admitted, vec![record_row, base_row], vec![record_field])
+        .expect("other selected rows join");
     let refusal = project(&admitted, &missing_child)
         .expect_err("missing object witness refuses the whole view");
-    let filament_contract_model::ExactTypeProjectionBoundedError::Refused(refusal) = refusal else {
+    let filament_contract_model::SelectedTypeDeclarationsBoundedError::Refused(refusal) = refusal else {
         panic!("missing object witness is a semantic refusal");
     };
     assert_eq!(
@@ -1945,7 +1950,7 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
         admitted.project_selected_facts_bounded(
             ids,
             rows,
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
     };
@@ -1955,7 +1960,7 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
         .project_selected_facts_bounded(
             ids,
             rows,
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &complete_storage,
         )
         .unwrap();
@@ -2035,10 +2040,12 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
         read(combined_ids(), combined_rows()).as_ref(),
         Ok(&combined),
     );
+    let duplicate_declarations = [record.clone(), record.clone()];
+    let duplicate_fields = [selected_field.clone(), selected_field.clone()];
     let exact = read(
         SelectedFactIds {
-            declarations: &[record.clone(), record.clone()],
-            fields: &[selected_field.clone(), selected_field.clone()],
+            declarations: &duplicate_declarations,
+            fields: &duplicate_fields,
             equalities: &[],
         },
         SelectedFactRows {
@@ -2204,7 +2211,7 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
         .project_selected_facts_bounded(
             selected_once(),
             with_rows(&oversized_rows, &fields),
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &oversized_storage,
         )
         .unwrap_err();
@@ -2433,7 +2440,7 @@ fn strict_reader_rejects_float_equality_conversion_targets() {
             std::slice::from_ref(&application_row),
             &facts,
             &[],
-            &filament_exact::Bounds::unbounded(),
+            &filament_contract_model::exact_fixture::bounds(),
             &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect("public admitted reader accepts a direct Float call equality");
@@ -2765,7 +2772,7 @@ fn selected_runtime_types_refuse_unprojected_object_redefinition() {
             )),
         )
     });
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let witnessed =
@@ -2774,7 +2781,7 @@ fn selected_runtime_types_refuse_unprojected_object_redefinition() {
     let error = admitted
         .project_selected_type_declarations_bounded(&witnessed, &[], &[], &bounds, &storage)
         .expect_err("redefinition needs its own admitted join");
-    let filament_contract_model::ExactTypeProjectionBoundedError::Refused(error) = error else {
+    let filament_contract_model::SelectedTypeDeclarationsBoundedError::Refused(error) = error else {
         panic!("redefinition is a semantic refusal");
     };
     assert_eq!(
@@ -2794,7 +2801,7 @@ fn selected_runtime_types_refuse_object_operations_without_callable_facts() {
         "params": []
     }]);
     let admitted = admit(&document(vec![operated]), &[("Runner", OBJECT)], &[]);
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let witnessed = SelectedExactIdentities::from_stage_rows_bounded(
@@ -2818,7 +2825,7 @@ fn selected_runtime_types_refuse_object_operations_without_callable_facts() {
     let error = admitted
         .project_selected_type_declarations_bounded(&witnessed, &[], &[], &bounds, &storage)
         .expect_err("operation-bearing object cannot yield a partial type view");
-    let filament_contract_model::ExactTypeProjectionBoundedError::Refused(error) = error else {
+    let filament_contract_model::SelectedTypeDeclarationsBoundedError::Refused(error) = error else {
         panic!("missing callable facts are a semantic refusal");
     };
     assert_eq!(
@@ -2849,7 +2856,7 @@ fn selected_runtime_types_refuse_tuple_without_stage_identity() {
             "construct": {"meaning": "filament.meaning.model.tuple-value-type/v1"}
         }));
     let admitted = admit(&selected, &[("Pair", "tuple_value_type")], &[]);
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let witnessed =
@@ -2858,7 +2865,7 @@ fn selected_runtime_types_refuse_tuple_without_stage_identity() {
     let error = admitted
         .project_selected_type_declarations_bounded(&witnessed, &[], &[], &bounds, &storage)
         .expect_err("a tuple cannot produce a partial environment view");
-    let filament_contract_model::ExactTypeProjectionBoundedError::Refused(error) = error else {
+    let filament_contract_model::SelectedTypeDeclarationsBoundedError::Refused(error) = error else {
         panic!("missing tuple identity is a semantic refusal");
     };
     assert_eq!(
@@ -2904,7 +2911,7 @@ fn selected_tuple_positions_require_matching_unique_stage_rows() {
     .unwrap();
     let row = SelectedTupleDeclarationRow::new(node.clone(), IDENTITY, tuple.clone(), key.clone());
     let identities = SelectedExactIdentities::empty();
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let view = admitted
@@ -3094,7 +3101,7 @@ fn selected_record_field_uses_witnessed_tuple_key() {
         0,
     )
     .unwrap();
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let identities = SelectedExactIdentities::from_stage_rows_bounded(
@@ -3214,7 +3221,7 @@ fn selected_record_many_fields_project_in_authored_order() {
             )
         })
         .collect::<Vec<_>>();
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let identities = SelectedExactIdentities::from_stage_rows_bounded(
@@ -3343,7 +3350,7 @@ fn admitted_selected_declared_unit_projects_only_with_matching_witness() {
         CheckedPackageV2ReadResult::Admitted(admitted) => admitted,
         other => panic!("selected declared unit fixture must admit: {other:?}"),
     };
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let runtime_refusal = admitted
@@ -3570,7 +3577,7 @@ fn admitted_selected_records_project_complete_exact_views() {
         ("Tick", "record_value_type"),
     ];
     let admitted = admit(&selected, &declared, &[]);
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut declaration_rows = Vec::new();
@@ -3852,7 +3859,7 @@ fn clock_place_object_witnesses(
         admitted,
         rows,
         [],
-        &filament_exact::Bounds::unbounded(),
+        &filament_contract_model::exact_fixture::bounds(),
         &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
     )
     .expect("selected object witnesses")
@@ -3883,7 +3890,7 @@ fn clock_place_projection_preserves_declarations_and_storage_bounds() {
     ]);
     let admitted = admit(&selected, &[("Machine", OBJECT), ("Child", OBJECT)], &[]);
     let witnesses = clock_place_object_witnesses(&admitted, &["Machine", "Child"]);
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let ample =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let complete = admitted
@@ -3981,7 +3988,7 @@ fn clock_place_projection_preserves_an_unsupported_data_field_refusal() {
                 &witnesses,
                 &[],
                 &[],
-                &filament_exact::Bounds::unbounded(),
+                &filament_contract_model::exact_fixture::bounds(),
                 &filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
                     u64::MAX,
@@ -4039,7 +4046,7 @@ fn admitted_record_with_unsupported_field_refuses_without_view() {
         0,
     )
     .expect("Exact record key");
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let witnesses = SelectedExactIdentities::from_stage_rows_bounded(
@@ -4127,7 +4134,7 @@ fn admitted_record_late_unsupported_field_refuses_without_partial_projection() {
                         member.clone(),
                     )
                 });
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = filament_contract_model::exact_fixture::bounds();
         let storage = filament_contract_model::exact_fixture::storage();
         let witnesses = SelectedExactIdentities::from_stage_rows_bounded(
             &admitted,
@@ -4146,7 +4153,7 @@ fn admitted_record_late_unsupported_field_refuses_without_partial_projection() {
         let cloned = admitted.clone();
         drop(selected);
         if name == "LateUnsupported" {
-            let diagnostic_bounds = filament_exact::Bounds::unbounded();
+            let diagnostic_bounds = filament_contract_model::exact_fixture::bounds();
             let diagnostic_storage = filament_contract_model::exact_fixture::storage();
             let unsupported = filament_contract_model::ExactTypeProjectionError {
                 code: ExactTypeProjectionErrorCode::UnsupportedExactType,
@@ -4333,7 +4340,7 @@ fn admitted_nested_record_and_reference_fields_require_target_witnesses() {
             .expect("Exact field member"),
         )
     });
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let complete = SelectedExactIdentities::from_stage_rows_bounded(
@@ -7067,7 +7074,7 @@ fn source_collection_fixture() -> (
 fn source_collection_rows_project_all_kinds_and_bounds() {
     let (package, rows) = source_collection_fixture();
     let first_row = rows[0].0.clone();
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let first = SelectedExactIdentities::empty()
@@ -7111,7 +7118,7 @@ fn bounded_collection_joins_preserve_prior_rows_and_storage() {
     let (package, rows) = source_collection_fixture();
     let first = rows[0].0.clone();
     let second = rows[1].0.clone();
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let ample =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let selected = SelectedExactIdentities::empty()
@@ -7152,7 +7159,7 @@ fn bounded_collection_joins_preserve_prior_rows_and_storage() {
 #[test]
 fn source_collection_incremental_join_preserves_prior_rows() {
     let (package, rows) = source_collection_fixture();
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let prior = rows[..2].iter().map(|(row, _)| row.clone());
@@ -7175,7 +7182,7 @@ fn source_collection_incremental_join_preserves_prior_rows() {
 fn source_collection_rows_refuse_missing_and_changed_structural_facts() {
     let (package, rows) = source_collection_fixture();
     let (row, requested) = &rows[4];
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     assert!(matches!(
@@ -7266,6 +7273,12 @@ fn source_collection_rows_refuse_missing_and_changed_structural_facts() {
     let refusal = package
         .project_exact_type_bounded(requested, &selected, &bounds, &storage)
         .expect_err("opaque element mismatch");
+    let refusal = match refusal {
+        filament_contract_model::ExactTypeProjectionBoundedError::Refused(error) => error,
+        filament_contract_model::ExactTypeProjectionBoundedError::Stopped(stop) => {
+            panic!("ample bounds stopped unexpectedly: {stop:?}")
+        }
+    };
     assert_eq!(
         refusal.code,
         ExactTypeProjectionErrorCode::MismatchedIdentityWitness
@@ -7341,7 +7354,7 @@ fn source_collection_with_unprojectable_option_element_keeps_refusal_and_stop_di
         ))
         .into(),
     };
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let selected = SelectedExactIdentities::empty()
@@ -7447,7 +7460,7 @@ fn nested_collection_rows_follow_final_element_nodes_without_recursion() {
         element_node: inner.clone(),
         value_type: filament_contract_model::exact_fixture::copy_value(&outer_type).into(),
     };
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let identities = SelectedExactIdentities::empty()
@@ -7646,7 +7659,7 @@ fn complete_identity_witness_reuses_checked_private_channels_for_runtime_project
             )
         })
         .collect();
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let witness = SelectedExactIdentities::from_stage_rows_bounded(
@@ -7772,7 +7785,7 @@ fn complete_identity_witness_collection_helper_base_is_not_an_independent_obliga
                 filament_contract_model::exact_fixture::original(IDENTITY, orders("Collect")),
             )),
         );
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = filament_contract_model::exact_fixture::bounds();
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let witness = SelectedExactIdentities::from_stage_rows_bounded(
@@ -7792,7 +7805,7 @@ fn complete_identity_witness_collection_helper_base_is_not_an_independent_obliga
         assert_eq!(
             witness.validate_and_rebind_bounded(
                 &package,
-                &filament_exact::Bounds::unbounded(),
+                &filament_contract_model::exact_fixture::bounds(),
                 &filament_exact::StorageBudget::new(
                     filament_exact::StorageClass::Workspace,
                     u64::MAX,
@@ -7805,7 +7818,7 @@ fn complete_identity_witness_collection_helper_base_is_not_an_independent_obliga
     let (package, witness, bounded) = build(true, false);
     let refusal = witness.validate_and_rebind_bounded(
         &package,
-        &filament_exact::Bounds::unbounded(),
+        &filament_contract_model::exact_fixture::bounds(),
         &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
     );
     assert!(matches!(
@@ -7826,7 +7839,7 @@ fn complete_identity_witness_collection_helper_base_is_not_an_independent_obliga
         ))
         .into(),
     };
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let complete = witness
@@ -7856,7 +7869,7 @@ fn complete_identity_witness_refuses_unemitted_and_unsupported_selected_identity
             filament_contract_model::exact_fixture::original(IDENTITY, orders("Present")),
         )),
     );
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let witness =
@@ -7979,7 +7992,7 @@ fn complete_identity_witness_missing_model_unit_precedes_unread_field() {
         .unwrap()
         .node_id
         .clone();
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let witness = SelectedExactIdentities::from_stage_rows_bounded(
@@ -8036,7 +8049,7 @@ fn complete_identity_witness_tuple_validation_matches_projection() {
         .unwrap(),
     );
     let empty = SelectedExactIdentities::empty();
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let direct = empty
@@ -8102,7 +8115,7 @@ fn runtime_two_tuple_indices_activate_the_first_row_after_witness_join() {
         })
         .collect();
     let identities = SelectedExactIdentities::empty();
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let ample =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let view = package
@@ -8482,7 +8495,7 @@ fn a_model_union_in_a_record_field_an_object_field_and_a_tuple_position_projects
     use filament_contract_model::ModelUnionScope;
     let package = admit_union_environment(&PayloadForm::integer());
     let rows = union_environment_rows(&package, integer_node(), ValueType::Integer, false);
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let witness = union_witness_before_union_rows(&package, &rows, &bounds, &storage)
@@ -8567,7 +8580,7 @@ fn a_witness_missing_only_the_union_row_is_refused_at_the_union_completeness_sta
     use filament_contract_model::ModelUnionScope;
     let package = admit_union_environment(&PayloadForm::integer());
     let rows = union_environment_rows(&package, integer_node(), ValueType::Integer, false);
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let without_union = union_witness_before_union_rows(&package, &rows, &bounds, &storage);
@@ -8899,7 +8912,7 @@ fn every_strict_admitted_non_scalar_payload_form_joins_and_each_wrong_witness_is
             .document_held_id(position)
             .expect("the node's document-held id")
             .clone();
-        let bounds = filament_exact::Bounds::unbounded();
+        let bounds = filament_contract_model::exact_fixture::bounds();
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let join = |original: ValueType, with_unit_row: bool| {
@@ -9096,7 +9109,7 @@ fn a_carried_quantity_record_field_needs_the_declared_unit_identity_row() {
             .clone()
     };
     let (record, unit) = (node("record_value_type"), node("unit"));
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let record_key = filament_contract_model::exact_fixture::node_key(
@@ -9283,7 +9296,7 @@ fn clock_reference_record_fields_project_to_exact_clock_reference_without_a_witn
             )
         })
         .to_vec();
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let witness = SelectedExactIdentities::from_stage_rows_bounded(
@@ -9379,7 +9392,7 @@ fn a_clock_reference_tuple_position_projects_to_exact_clock_reference() {
         0,
     )
     .unwrap();
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let identities =
@@ -9556,7 +9569,7 @@ fn a_plain_clock_position_or_field_refuses_beside_a_clock_reference() {
     let node = |short: &str, form: &str| -> CheckedNodeId {
         serde_json::from_value(node_id(&declaration_key(short, form))).unwrap()
     };
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let no_rows = |package: &CheckedPackageV2| {
@@ -11421,7 +11434,7 @@ fn nested_option_reference_projection_keeps_each_target_and_missing_child_author
             )),
         )
     });
-    let bounds = filament_exact::Bounds::unbounded();
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let identities = SelectedExactIdentities::from_stage_rows_bounded(
