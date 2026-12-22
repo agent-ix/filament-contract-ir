@@ -380,8 +380,23 @@ fn selected_source_record_requires_complete_ordered_producer_rows() {
         .with_source_record_rows_bounded(&package, [dynamic.clone()], &bounds, &dynamic_storage)
         .expect("opaque dynamic Exact type remains a producer claim");
     assert_eq!(retained_dynamic.source_record_rows().next(), Some(&dynamic));
-    // The retained dynamic row holds its longer owned text as live storage.
-    assert!(dynamic_storage.live() >= base_storage.live() + 128);
+    assert!(std::sync::Arc::ptr_eq(
+        retained_dynamic
+            .source_record_rows()
+            .next()
+            .expect("retained dynamic row")
+            .members[1]
+            .value_type
+            .as_ref()
+            .expect("opaque Exact type"),
+        dynamic.members[1]
+            .value_type
+            .as_ref()
+            .expect("opaque Exact type")
+    ));
+    // ValueType is an opaque, shared producer claim. Its Arc payload remains
+    // caller-owned, so retaining the row leases only the IR-owned row data.
+    assert_eq!(dynamic_storage.live(), base_storage.live());
     drop((retained_base, retained_dynamic));
     assert_eq!(base_storage.live(), 0);
     assert_eq!(dynamic_storage.live(), 0);

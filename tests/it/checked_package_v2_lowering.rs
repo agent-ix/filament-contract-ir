@@ -738,6 +738,11 @@ fn forms_package(scalar_form: &str, composite_form: &str) -> Forms {
         nodes.as_array_mut().expect("nodes").push(selected);
     }
     value["semantic_graph"]["nodes"] = nodes;
+    // This synthetic graph replaces the temporal clause from the base
+    // all-families fixture, so its clause-population evidence no longer has
+    // a corresponding clause and must be cleared with the graph.
+    value["checked_term_data"]["clause_population_bounds"] = json!([]);
+    value["checked_term_data"]["clause_population_domains"] = json!([]);
     if composite_form == "reference" {
         // The selected Account is declared by the families model.
         checked_package::select_model(&mut value, "test/families");
