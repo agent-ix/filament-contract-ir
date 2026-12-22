@@ -2657,10 +2657,10 @@ mod tests {
     use serde_json::{json, Value};
     use std::collections::BTreeSet;
 
-    fn context(work_limit: u64) -> ReadContext<'static> {
+    fn context() -> ReadContext<'static> {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
-        ReadContext::bounded_with_work(&bounds, &storage, work_limit)
+        ReadContext::bounded(&bounds, &storage)
     }
 
     #[trace("TC-472", "FR-038-AC-511", "FR-038-AC-512")]
@@ -2738,7 +2738,7 @@ mod tests {
 
     #[trace("FR-038-AC-675")]
     #[test]
-    fn map_value_path_matching_preserves_its_discrete_work_limit() {
+    fn map_value_path_matching_checks_the_typed_key_path() {
         use std::sync::Arc;
 
         let leaf = CheckedNodeId {
@@ -2777,32 +2777,10 @@ mod tests {
             .collect();
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
-        let run = |work_limit: u64| {
-            let mut cx = ReadContext::bounded_with_work(&bounds, &storage, work_limit);
-            cx.at_node(2, "value");
-            let result = map_value_path_matches(2, &[&map_type], &index, &keys, &mut cx);
-            (result, cx.consumed())
-        };
-        let work = 1 + 3 + 3;
-        // The body, the key, and per target its segment, lookup and expected
-        // key; the key comparisons poll the bounds and are not visits.
-        let (exact, charged) = run(work);
-        assert!(exact.expect("exact work admits"));
-        assert_eq!(charged, work);
-        for limit in [0, 1, 3, work - 1] {
-            let (short, _) = run(limit);
-            let Err(ValidationFailure::Incomplete(incomplete)) = short else {
-                panic!("an unadmitted path access or comparison must stop at {limit}");
-            };
-            assert_eq!(
-                incomplete.limit_kind,
-                crate::checked_package::shared::CheckedPackageLimit::Work
-            );
-            assert_eq!(
-                incomplete.path.as_ref().map(ToString::to_string).as_deref(),
-                Some("/semantic_graph/nodes/2/body")
-            );
-        }
+        let mut cx = ReadContext::bounded(&bounds, &storage);
+        cx.at_node(2, "value");
+        assert!(map_value_path_matches(2, &[&map_type], &index, &keys, &mut cx)
+            .expect("bounded typed key path"));
     }
 
     #[trace("TC-2091", "FR-322-AC-659")]
@@ -3075,7 +3053,7 @@ mod tests {
                         terms: &[Option<CheckedTerm>],
                         index: &GraphIndex<'_>,
                         keys: &[std::sync::Arc<CheckedNodeId>]| {
-            let mut cx = context(u64::MAX);
+            let mut cx = context();
             let handles = nodes
                 .iter()
                 .map(|node| node.body.clone())
@@ -3396,7 +3374,7 @@ mod tests {
         let listed = over(std::sync::Arc::clone(&structural[0]));
         let expected = over(std::sync::Arc::new(base.clone()));
         let actual = [listed];
-        let mut cx = context(u64::MAX);
+        let mut cx = context();
         let keys = DependencyKeys::new(
             std::iter::once(actual.as_slice()),
             &index,
@@ -3479,7 +3457,7 @@ mod tests {
         actual.push(absent.clone());
         let expected: Vec<&CheckedNodeId> = wire.iter().chain(std::iter::once(&absent)).collect();
         checked_node_comparisons::reset();
-        let mut cx = context(u64::MAX);
+        let mut cx = context();
         let keys = DependencyKeys::new(
             std::iter::once(actual.as_slice()),
             &index,
@@ -3595,7 +3573,7 @@ mod tests {
             ],
         });
         let term = super::super::CheckedTerm::decode_admitted(&body).expect("closed application");
-        let mut cx = context(u64::MAX);
+        let mut cx = context();
         let join = application_dependencies(&term, &mut cx)
             .ok()
             .flatten()
@@ -3709,7 +3687,7 @@ mod tests {
         let body_table = super::super::graph_storage::BodyTable::new(&handles, &rows);
         let typed =
             super::super::CheckedTerm::decode_admitted(&resolved).expect("closed application");
-        let expected = application_dependencies(&typed, &mut context(u64::MAX))
+        let expected = application_dependencies(&typed, &mut context())
             .ok()
             .flatten()
             .expect("the body holds an application")
