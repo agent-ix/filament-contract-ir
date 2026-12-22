@@ -1912,15 +1912,6 @@ impl<'w, 'b> Budget<'w, 'b> {
         self
     }
 
-    pub(super) fn work(&self) -> u64 {
-        self.cx.consumed()
-    }
-
-    /// Visits admitted so far plus those of the denied step, if any.
-    pub(super) fn attempted(&self) -> u64 {
-        self.cx.attempted()
-    }
-
     /// Locates this budget's following charges at `index`.
     pub(super) fn set_index(&mut self, index: usize) {
         self.index = index;

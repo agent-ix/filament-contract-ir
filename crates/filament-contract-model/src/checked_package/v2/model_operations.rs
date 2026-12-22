@@ -171,19 +171,19 @@ impl CheckedPackageV2 {
         cx: &mut ReadContext<'_>,
     ) -> Result<CheckedModelOperationsBounded<'_>, CheckedOperationReadError> {
         use CheckedOperationReadErrorCode as Code;
-        let failure = |code, _work| CheckedOperationReadError {
+        let failure = |code| CheckedOperationReadError {
             code,
             context: context.clone(),
         };
         cx.charge(1, JsonPointer::root)
-            .map_err(|_| failure(Code::WrongContextKind, cx.attempted()))?;
+            .map_err(|_| failure(Code::WrongContextKind))?;
         let node = match self.node(context) {
             Some(node) => node,
             None => {
                 let mut selected_package = context.package.as_ref() == self.name();
                 for model in self.models.selected_models() {
                     cx.charge(1, JsonPointer::root)
-                        .map_err(|_| failure(Code::WrongContextKind, cx.attempted()))?;
+                        .map_err(|_| failure(Code::WrongContextKind))?;
                     selected_package |= model.identity.as_ref() == context.package.as_ref();
                 }
                 return Err(failure(
@@ -192,7 +192,6 @@ impl CheckedPackageV2 {
                     } else {
                         Code::ForeignContext
                     },
-                    cx.consumed(),
                 ));
             }
         };
@@ -200,12 +199,12 @@ impl CheckedPackageV2 {
             .models
             .owner_by_key(context)
             .filter(|owner| eligible(owner.form))
-            .ok_or_else(|| failure(Code::WrongContextKind, cx.consumed()))?;
+            .ok_or_else(|| failure(Code::WrongContextKind))?;
         let model = owner.package;
         let mut declarations = BTreeMap::new();
         for (key, declared) in self.models.selected_declarations() {
             cx.charge(1, JsonPointer::root)
-                .map_err(|_| failure(Code::WrongContextKind, cx.attempted()))?;
+                .map_err(|_| failure(Code::WrongContextKind))?;
             if declared.selection == owner.selection && eligible(declared.form) {
                 declarations
                     .entry(declared.node.as_ref())
@@ -218,7 +217,7 @@ impl CheckedPackageV2 {
         let names = if let Some(declared) = persistence {
             budget
                 .charge(super::model_members::units(declared.operations.len()))
-                .map_err(|_| failure(Code::WrongContextKind, budget.attempted()))?;
+                .map_err(|_| failure(Code::WrongContextKind))?;
             declared
                 .operations
                 .iter()
@@ -227,14 +226,14 @@ impl CheckedPackageV2 {
         } else {
             model
                 .operation_candidate_names(owner.node, &mut budget)
-                .map_err(|_| failure(Code::WrongContextKind, budget.attempted()))?
+                .map_err(|_| failure(Code::WrongContextKind))?
         };
         let mut operations = Vec::new();
         for name in names {
             let resolved = if let Some(declared) = persistence {
                 budget
                     .charge(super::model_members::units(declared.operations.len()))
-                    .map_err(|_| failure(Code::WrongContextKind, budget.attempted()))?;
+                    .map_err(|_| failure(Code::WrongContextKind))?;
                 declared
                     .operations
                     .iter()
@@ -252,12 +251,12 @@ impl CheckedPackageV2 {
                 Ok(Resolved::Field(_)) => continue,
                 Err(ModelFailure::Refused(reason)) => {
                     if reason.code == CheckedPackageRefusalCode::AmbiguousDeclaration {
-                        return Err(failure(Code::AmbiguousOperation, budget.work()));
+                        return Err(failure(Code::AmbiguousOperation));
                     }
                     continue;
                 }
                 Err(ModelFailure::Limit(_)) => {
-                    return Err(failure(Code::WrongContextKind, budget.attempted()));
+                    return Err(failure(Code::WrongContextKind));
                 }
             };
             let declaring_name = declaration
@@ -266,19 +265,19 @@ impl CheckedPackageV2 {
                 .map(|(owner, _)| owner);
             let declaring = match declaring_name.and_then(|name| declarations.get(name)) {
                 Some(Some(node)) => *node,
-                Some(None) => return Err(failure(Code::AmbiguousDeclaringNode, budget.work())),
-                None => return Err(failure(Code::MissingDeclaringNode, budget.work())),
+                Some(None) => return Err(failure(Code::AmbiguousDeclaringNode)),
+                None => return Err(failure(Code::MissingDeclaringNode)),
             };
             let mut parameters = Vec::new();
             for parameter in &declaration.parameters {
                 budget
                     .charge(1)
-                    .map_err(|_| failure(Code::WrongContextKind, budget.attempted()))?;
+                    .map_err(|_| failure(Code::WrongContextKind))?;
                 parameters.push(CheckedOperationParameter {
                     name: parameter
                         .name
                         .as_deref()
-                        .ok_or_else(|| failure(Code::UnavailableParameterName, budget.work()))?,
+                        .ok_or_else(|| failure(Code::UnavailableParameterName))?,
                     member_type: model
                         .slot_type(parameter)
                         .as_ref()
@@ -288,7 +287,7 @@ impl CheckedPackageV2 {
             let result = if let Some(result) = &declaration.result {
                 budget
                     .charge(1)
-                    .map_err(|_| failure(Code::WrongContextKind, budget.attempted()))?;
+                    .map_err(|_| failure(Code::WrongContextKind))?;
                 Some(
                     model
                         .slot_type(result)

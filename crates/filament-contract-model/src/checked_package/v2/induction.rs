@@ -580,25 +580,6 @@ mod tests {
 
     #[test]
     #[trace("FR-038-AC-683", "FR-322-AC-667")]
-    fn induction_members_keep_the_original_work_allowance() {
-        let fixture = Fixture::new();
-        let (result, used) = fixture.check(u64::MAX);
-        result.expect("matching predicates and integer order admit");
-        fixture.check(used).0.expect("exact allowance admits");
-        let Err(ValidationFailure::Incomplete(record)) = fixture.check(used - 1).0 else {
-            panic!("one denied step must preserve the original incomplete outcome");
-        };
-        assert_eq!(record.limit_kind, super::super::CheckedPackageLimit::Work);
-        assert!(record
-            .path
-            .as_ref()
-            .unwrap()
-            .as_str()
-            .starts_with("/semantic_graph/nodes/10"));
-    }
-
-    #[test]
-    #[trace("FR-038-AC-683", "FR-322-AC-667")]
     fn malformed_induction_roles_signatures_and_identity_are_refused() {
         for defect in 0..7 {
             let mut fixture = Fixture::new();

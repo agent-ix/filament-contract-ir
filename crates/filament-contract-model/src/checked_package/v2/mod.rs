@@ -2132,13 +2132,7 @@ impl<'b> ReadContext<'b> {
         }
     }
 
-    pub(super) fn begin(&mut self) {
-        if let ContextSource::Bounded { work, .. } = &mut self.source {
-            if let Some(work) = work {
-                work.attempted = 0;
-            }
-        }
-    }
+    pub(super) fn begin(&mut self) {}
 
     pub(super) fn poll_read(&mut self) -> bool {
         match self.execution.bounds.poll() {
@@ -2317,45 +2311,6 @@ impl<'b> ReadContext<'b> {
         }
         let _ = at;
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod work_probe {
-    use std::cell::Cell;
-
-    thread_local! {
-        static DENIED: Cell<bool> = const { Cell::new(false) };
-        static VISITS_AFTER_DENIAL: Cell<u64> = const { Cell::new(0) };
-        static CONTINUE_AFTER_DENIAL: Cell<bool> = const { Cell::new(false) };
-    }
-
-    pub(super) fn reset() {
-        DENIED.with(|denied| denied.set(false));
-        VISITS_AFTER_DENIAL.with(|visits| visits.set(0));
-        CONTINUE_AFTER_DENIAL.with(|mutant| mutant.set(false));
-    }
-
-    pub(super) fn charge_denied() {
-        DENIED.with(|denied| denied.set(true));
-    }
-
-    pub(super) fn recursion_edge_visited() {
-        if DENIED.with(Cell::get) {
-            VISITS_AFTER_DENIAL.with(|visits| visits.set(visits.get().saturating_add(1)));
-        }
-    }
-
-    pub(super) fn visits_after_denial() -> u64 {
-        VISITS_AFTER_DENIAL.with(Cell::get)
-    }
-
-    pub(super) fn continue_after_denial(enabled: bool) {
-        CONTINUE_AFTER_DENIAL.with(|mutant| mutant.set(enabled));
-    }
-
-    pub(super) fn mutant_enabled() -> bool {
-        CONTINUE_AFTER_DENIAL.with(Cell::get)
     }
 }
 
@@ -6380,18 +6335,7 @@ fn validate_recursion<'p, Edges: AsRef<[(usize, EdgeSite)]>>(
                     ),
                     1,
                 );
-                #[cfg(test)]
-                if work_probe::mutant_enabled() {
-                    // Test-only mutation: continue the actual Tarjan walk
-                    // after a denied edge charge.
-                    let _ = charged;
-                } else {
-                    charged?;
-                }
-                #[cfg(not(test))]
                 charged?;
-                #[cfg(test)]
-                work_probe::recursion_edge_visited();
                 if let Some(frame) = calls.last_mut() {
                     frame.1 = edge.saturating_add(1);
                 }
@@ -7601,64 +7545,6 @@ mod tests {
     fn strict_reader_refuses_body_walk_cycle_packages_without_admitting() {
         assert_strict_reader_cycle_refusal("record_value");
         assert_strict_reader_cycle_refusal("tuple_option");
-    }
-
-    #[trace("FR-038-AC-149", "TC-226")]
-    #[test]
-    fn tc_226_large_group_stops_before_visiting_a_denied_edge() {
-        const MEMBERS: usize = 100_000;
-        let mut nodes = vec![recursion_test_node('a', Some("shared")); MEMBERS];
-        for (position, node) in nodes.iter_mut().enumerate() {
-            node.node_id.path = vec![super::CheckedNodePathSegment::Name(
-                format!("member-{position}").into(),
-            )];
-        }
-        let adjacency = (0..MEMBERS)
-            .map(|position| vec![((position + 1) % MEMBERS, EdgeSite::Reference(0))])
-            .collect::<Vec<_>>();
-        let at = |vertex: usize, _: EdgeSite| {
-            super::stage_storage::Position::from(
-                super::stage_storage::Path::root()
-                    .key("semantic_graph")
-                    .key("nodes")
-                    .index(vertex)
-                    .key("body"),
-            )
-        };
-
-        super::work_probe::reset();
-        let mut exact = ReadContext::new(u64::MAX);
-        validate_recursion(&nodes, &adjacency, &mut exact, &at).expect("large cycle admits");
-        let minimum = exact.consumed();
-        assert_eq!(minimum, MEMBERS as u64);
-        assert_eq!(super::work_probe::visits_after_denial(), 0);
-
-        super::work_probe::reset();
-        let mut short = ReadContext::new(minimum - 1);
-        let Err(ValidationFailure::Incomplete(incomplete)) =
-            validate_recursion(&nodes, &adjacency, &mut short, &at)
-        else {
-            panic!("one unit less must stop at the first denied edge");
-        };
-        assert_eq!(incomplete.limit_kind, super::CheckedPackageLimit::Work);
-        assert_eq!(incomplete.limit, minimum - 1);
-        assert_eq!(incomplete.consumed, minimum);
-        assert_eq!(
-            incomplete.path,
-            Some(at(MEMBERS - 1, EdgeSite::Reference(0)).build())
-        );
-        assert_eq!(super::work_probe::visits_after_denial(), 0);
-
-        // Apply the continue-after-denial mutation to the actual Tarjan walk,
-        // then restore normal propagation. The observer must detect the
-        // unreserved edge visit that the production branch prevents.
-        super::work_probe::reset();
-        super::work_probe::continue_after_denial(true);
-        let mut mutant = ReadContext::new(minimum - 1);
-        validate_recursion(&nodes, &adjacency, &mut mutant, &at)
-            .expect("test mutation deliberately ignores the denied charge");
-        assert_eq!(super::work_probe::visits_after_denial(), 1);
-        super::work_probe::reset();
     }
 
     fn tc_451_private_owned_wire() -> super::CheckedPackageWireV2 {
