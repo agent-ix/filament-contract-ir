@@ -7,18 +7,18 @@
 //! stage is charged to the read's budget before it is made
 //! (FR-038 "Budget-charged strict read", stage `NodeIndex`).
 
-use super::CheckedNodeId;
-use super::TermNode;
 use super::native_join_budget::PackageReadStage;
 use super::read_charge::{self, Site};
 use super::stage_storage::ScratchVec;
+use super::CheckedNodeId;
+use super::TermNode;
 use super::{CheckedNodePathSegment, RawCheckedPackageWireV2, ValidationFailure};
 use crate::checked_package::common::Step;
 use crate::checked_package::evidence::CheckedPackageEvidence;
 use crate::checked_package::shared::CheckedOperandEntry;
 use crate::checked_package::shared::{
-    CheckedPackageRefusal, CheckedPackageRefusalCode, CheckedPackageRefusalLocation, JsonPointer,
-    push_index, push_key,
+    push_index, push_key, CheckedPackageRefusal, CheckedPackageRefusalCode,
+    CheckedPackageRefusalLocation, JsonPointer,
 };
 use filament_canonical::{Document, Items, Members, Node, NodeRef};
 use filament_exact::{Bounds, Needed, NodeRankTable, PhysicalStop, Stop, StorageBudget};
@@ -1834,11 +1834,9 @@ mod tests {
         let keys = chain(6, 0);
         let top = &keys[5..];
         assert!(StructuralOrder::build_unmetered(&[top]).is_none());
-        assert!(
-            structural_ranks(&[top], &bounds, &storage)
-                .unwrap()
-                .is_none()
-        );
+        assert!(structural_ranks(&[top], &bounds, &storage)
+            .unwrap()
+            .is_none());
         // Three listed handles of one key leave room for its one operand.
         let pair = chain(2, 0);
         let repeated = [
@@ -1848,16 +1846,12 @@ mod tests {
         ];
         let lists: [&[Arc<CheckedNodeId>]; 1] = [&repeated];
         assert!(StructuralOrder::build_unmetered(&lists).is_none());
-        assert!(
-            structural_ranks(&lists, &bounds, &storage)
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            structural_ranks(&[&keys], &bounds, &storage)
-                .unwrap()
-                .is_some()
-        );
+        assert!(structural_ranks(&lists, &bounds, &storage)
+            .unwrap()
+            .is_none());
+        assert!(structural_ranks(&[&keys], &bounds, &storage)
+            .unwrap()
+            .is_some());
         // The listed check is by value: an unlisted operand equal to a listed
         // key is ranked with it, where the old order, which found operands by
         // address, gave no order. The ranks are still `CheckedNodeId` order.
@@ -1885,7 +1879,7 @@ mod tests {
     #[test]
     fn located_faults_reserve_pointer_record_and_location_before_allocating() {
         use super::super::super::common::ValidationFailure;
-        use super::super::{ReadContext, smallest_allowance, workspace_limited};
+        use super::super::{smallest_allowance, workspace_limited, ReadContext};
         let document = pointer_document();
         let mut pending = vec![document.root()];
         while let Some(value) = pending.pop() {
@@ -1932,7 +1926,7 @@ mod tests {
     #[trace("TC-472", "FR-038-AC-496", "FR-038-AC-501")]
     #[test]
     fn located_fault_replays_preserve_storage_and_the_first_stop() {
-        use super::super::{ReadContext, workspace_limited};
+        use super::super::{workspace_limited, ReadContext};
         let document = pointer_document();
         let Node::Object(mut root) = document.root().node() else {
             panic!("object fixture")

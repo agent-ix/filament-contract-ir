@@ -6,8 +6,8 @@ use std::{
     error::Error,
     fmt,
     sync::{
-        Arc,
         atomic::{AtomicBool, Ordering},
+        Arc,
     },
 };
 
@@ -2633,6 +2633,7 @@ fn classify_unknown(package: &BoundPackage, identity: &ClauseRef) -> MappingRequ
 #[cfg(test)]
 mod tests {
     use super::{
+        material_refusal, package_material_bytes, record_material_bytes, request_material_bytes,
         GeneratedOutputPackageMaterial, MappingCondition, MappingDependencyKind,
         MappingDependencyRef, MappingDisposition, MappingLimits, MappingRecordMaterial,
         MappingRecordSource, MappingRequestErrorCode, MappingSourcePackageRef,
@@ -2640,8 +2641,7 @@ mod tests {
         ObservationAdequacyState, OutputByteRegion, OutputCapability, OutputGeneratorIdentity,
         OutputMappingProfile, OutputMappingRecord, ProtocolAdequacyRef, ProtocolAdequacyState,
         RequestMaterial, RequestResourceShape, RequestedMappingObligation, SemanticSourceSelection,
-        SourceFactState, material_refusal, package_material_bytes, record_material_bytes,
-        request_material_bytes,
+        SourceFactState,
     };
     use crate::{
         AnchorName, ClauseId, ClauseKind, ClauseRef, ExecutionPoint, PackageId, RequirementId,
@@ -2649,7 +2649,7 @@ mod tests {
         SourceLocation, SourceRevision, SourceSpan,
     };
     use ix_trace_rs::trace;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
     use std::cell::Cell;
 
     /// A FRETish profile; the integration tests use the OCL one.
@@ -3085,29 +3085,25 @@ mod tests {
         OutputMappingRecord {
             source: record_source(40),
             source_state: SourceFactState::Ready,
-            dependencies: vec![
-                MappingDependencyRef::new(
-                    MappingDependencyKind::Semantic,
-                    "agent-ix/owner",
-                    "boolean",
-                    "rev-owner",
-                )
-                .expect("dependency"),
-            ],
+            dependencies: vec![MappingDependencyRef::new(
+                MappingDependencyKind::Semantic,
+                "agent-ix/owner",
+                "boolean",
+                "rev-owner",
+            )
+            .expect("dependency")],
             target_profile: profile(),
             disposition: MappingDisposition::Conditional,
-            conditions: vec![
-                MappingCondition::new(
-                    "agent-ix/filament-specification",
-                    "filament.output.ocl24/v1",
-                    "1-draft.1",
-                    "bounded",
-                )
-                .expect("condition"),
-            ],
+            conditions: vec![MappingCondition::new(
+                "agent-ix/filament-specification",
+                "filament.output.ocl24/v1",
+                "1-draft.1",
+                "bounded",
+            )
+            .expect("condition")],
             causes: vec![],
             output_regions: vec![
-                OutputByteRegion::new(9_007_199_254_740_993, u64::MAX).expect("region"),
+                OutputByteRegion::new(9_007_199_254_740_993, u64::MAX).expect("region")
             ],
             observation_adequacy: Some(
                 ObservationAdequacyRef::new(

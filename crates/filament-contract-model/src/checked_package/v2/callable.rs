@@ -746,11 +746,11 @@ mod tests {
     use super::*;
     use crate::checked_package::v2::test_support::{id, node_id, private_wire};
     use crate::checked_package::v2::{
-        CheckedNodeTag, CheckedPackageWireV2, RetainedModels, SelectedOperationMembers,
-        retained_node_index, retained_source_index,
+        retained_node_index, retained_source_index, CheckedNodeTag, CheckedPackageWireV2,
+        RetainedModels, SelectedOperationMembers,
     };
     use ix_trace_rs::trace;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     fn fixture(with_anchor: bool) -> CheckedPackageV2 {
         let empty = || json!({"term": "aggregate", "members": []});
@@ -908,13 +908,11 @@ mod tests {
         let selected =
             SelectedOperationMembers::from_stage_rows_bounded(&package, [], &bounds, &storage)
                 .unwrap();
-        assert!(
-            package
-                .callable_table_bounded(&selected, &bounds, &storage)
-                .expect("declaration only")
-                .rows()
-                .is_empty()
-        );
+        assert!(package
+            .callable_table_bounded(&selected, &bounds, &storage)
+            .expect("declaration only")
+            .rows()
+            .is_empty());
         drop(selected);
         std::sync::Arc::make_mut(&mut package.wire)
             .semantic_graph
@@ -966,10 +964,12 @@ mod tests {
             .body = malformed(node_id('1'));
         assert!(matches!(
             package.source_callable_bounded(&node_id('4'), &bounds, &storage),
-            Err(CheckedCallableBoundedError::Refused(CheckedCallableReadError {
-                code: CheckedCallableReadErrorCode::MalformedBody,
-                ..
-            }))
+            Err(CheckedCallableBoundedError::Refused(
+                CheckedCallableReadError {
+                    code: CheckedCallableReadErrorCode::MalformedBody,
+                    ..
+                }
+            ))
         ));
 
         std::sync::Arc::make_mut(&mut package.wire)
@@ -986,10 +986,12 @@ mod tests {
             .owner = Some(foreign_owner.clone());
         assert!(matches!(
             package.source_callable_bounded(&node_id('4'), &bounds, &storage),
-            Err(CheckedCallableBoundedError::Refused(CheckedCallableReadError {
-                code: CheckedCallableReadErrorCode::MalformedBody,
-                ..
-            }))
+            Err(CheckedCallableBoundedError::Refused(
+                CheckedCallableReadError {
+                    code: CheckedCallableReadErrorCode::MalformedBody,
+                    ..
+                }
+            ))
         ));
 
         std::sync::Arc::make_mut(&mut package.wire)
@@ -1027,10 +1029,12 @@ mod tests {
         };
         assert!(matches!(
             package.source_callable_bounded(&node_id('4'), &bounds, &storage),
-            Err(CheckedCallableBoundedError::Refused(CheckedCallableReadError {
-                code: CheckedCallableReadErrorCode::MalformedBody,
-                ..
-            }))
+            Err(CheckedCallableBoundedError::Refused(
+                CheckedCallableReadError {
+                    code: CheckedCallableReadErrorCode::MalformedBody,
+                    ..
+                }
+            ))
         ));
 
         std::sync::Arc::make_mut(&mut package.wire)
@@ -1039,10 +1043,12 @@ mod tests {
             .body = malformed(node_id('2'));
         assert!(matches!(
             package.source_callable_bounded(&node_id('4'), &bounds, &storage),
-            Err(CheckedCallableBoundedError::Refused(CheckedCallableReadError {
-                code: CheckedCallableReadErrorCode::MalformedBody,
-                ..
-            }))
+            Err(CheckedCallableBoundedError::Refused(
+                CheckedCallableReadError {
+                    code: CheckedCallableReadErrorCode::MalformedBody,
+                    ..
+                }
+            ))
         ));
         std::sync::Arc::make_mut(&mut package.wire)
             .semantic_graph
@@ -1056,10 +1062,12 @@ mod tests {
                 &bounds,
                 &storage,
             ),
-            Err(CheckedCallableBoundedError::Refused(CheckedCallableReadError {
-                code: CheckedCallableReadErrorCode::MalformedBody,
-                ..
-            }))
+            Err(CheckedCallableBoundedError::Refused(
+                CheckedCallableReadError {
+                    code: CheckedCallableReadErrorCode::MalformedBody,
+                    ..
+                }
+            ))
         ));
     }
 
@@ -1101,10 +1109,12 @@ mod tests {
         ));
         assert!(matches!(
             package.source_callable_bounded(&node_id('9'), &bounds, &storage),
-            Err(CheckedCallableBoundedError::Refused(CheckedCallableReadError {
-                code: CheckedCallableReadErrorCode::UnknownNode,
-                ..
-            }))
+            Err(CheckedCallableBoundedError::Refused(
+                CheckedCallableReadError {
+                    code: CheckedCallableReadErrorCode::UnknownNode,
+                    ..
+                }
+            ))
         ));
     }
 

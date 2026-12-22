@@ -4,9 +4,9 @@ use std::{
 };
 
 use serde::{
-    Deserialize, Deserializer, Serialize, Serializer,
     de::{DeserializeOwned, Error as _},
     ser::{Error as _, SerializeStruct},
+    Deserialize, Deserializer, Serialize, Serializer,
 };
 
 const IDENTIFIER_RULE: &str =

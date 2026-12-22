@@ -8,11 +8,11 @@ use super::super::{
     CheckedTerm, CompositeTypeForm, ScalarTypeForm,
 };
 use super::{
-    ExactTypeProjectionError, ExactTypeProjectionErrorCode, ProjectionBudget,
-    SelectedExactIdentities, SelectedExactIdentity, SelectedSourceUnitRow,
-    SelectedTupleDeclarationRow, charge_native_text_pair, charge_source_union_text,
-    check_native_text, exact_collection_kind, poll_projection_step, selected_declaration_error,
-    selected_declaration_error_budgeted, witness_error, witness_error_with_budget,
+    charge_native_text_pair, charge_source_union_text, check_native_text, exact_collection_kind,
+    poll_projection_step, selected_declaration_error, selected_declaration_error_budgeted,
+    witness_error, witness_error_with_budget, ExactTypeProjectionError,
+    ExactTypeProjectionErrorCode, ProjectionBudget, SelectedExactIdentities, SelectedExactIdentity,
+    SelectedSourceUnitRow, SelectedTupleDeclarationRow,
 };
 use filament_exact::{NodeKey, UnitId};
 use ix_trace_rs::implements;

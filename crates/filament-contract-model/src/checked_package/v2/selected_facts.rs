@@ -4,10 +4,10 @@
 //! Bounded reads of explicitly selected model and equality facts (FR-357-AC-5..8).
 
 use super::equality_projection::LeasedEqualityDecision;
-use super::exact_projection::{ProjectionBudget, project_record_field_type_bounded_core};
+use super::exact_projection::{project_record_field_type_bounded_core, ProjectionBudget};
 use super::model_members::MemberType;
 use super::native_join_storage::{
-    LeasedVec, copy_declaration_row, copy_field_row, copy_node, copy_text,
+    copy_declaration_row, copy_field_row, copy_node, copy_text, LeasedVec,
 };
 use super::{
     AdmittedEqualityReadError, CheckedNodeId, CheckedNodeKind, CheckedOccurrence, CheckedPackageV2,

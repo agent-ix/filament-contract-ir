@@ -3,16 +3,16 @@
 
 //! Lexical receiver and local-binder reads of an invariant's original body.
 
-use super::super::ApplicationOperator;
 use super::super::graph_storage::GraphIndex;
 use super::super::operation_catalog::{FamilyClass, OperationCatalog};
 use super::super::stage_storage::{self, Path};
 use super::super::structural::typed_aggregate;
+use super::super::ApplicationOperator;
 use super::super::{
     CheckedNodeId, CheckedNodeKind, CheckedPackageWireV2, CheckedTerm, ReadContext, ValueForm,
 };
 use super::{
-    TypeInvariantFormRow, at, id_visits, malformed, parameter_binding, position, site, work,
+    at, id_visits, malformed, parameter_binding, position, site, work, TypeInvariantFormRow,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::v2::stage_storage::ScratchVec;
@@ -252,13 +252,11 @@ impl<'a, Body> Graph<'a, '_, Body> {
                 cost.push(pending, Pending::Term(body, arm_scope))?;
             } else if is_fold {
                 let Some(
-                    [
-                        CheckedTerm::Binding {
-                            name: element,
-                            value: body,
-                            ..
-                        },
-                    ],
+                    [CheckedTerm::Binding {
+                        name: element,
+                        value: body,
+                        ..
+                    }],
                 ) = typed_aggregate(value)
                 else {
                     return Err(cost.invalid());

@@ -7608,8 +7608,7 @@ fn selected_operation_member_rows_join_only_admitted_model_anchors() {
     wrong_form.declaring_form = ModelForm::StateMachine;
     assert_eq!(
         operation_member_code(
-            selected_operation_members(&admitted, [wrong_form])
-                .expect_err("wrong declaring form"),
+            selected_operation_members(&admitted, [wrong_form]).expect_err("wrong declaring form"),
         ),
         SelectedOperationMemberErrorCode::MismatchedWitness
     );
@@ -7618,8 +7617,7 @@ fn selected_operation_member_rows_join_only_admitted_model_anchors() {
         serde_json::from_value(node_id(&"ee".repeat(32))).expect("foreign anchor identity");
     assert_eq!(
         operation_member_code(
-            selected_operation_members(&admitted, [foreign_anchor])
-                .expect_err("foreign anchor"),
+            selected_operation_members(&admitted, [foreign_anchor]).expect_err("foreign anchor"),
         ),
         SelectedOperationMemberErrorCode::UnknownAnchor
     );
@@ -7675,9 +7673,11 @@ fn selected_operation_member_rows_join_only_admitted_model_anchors() {
             &stopped_bounds,
             &storage,
         ),
-        Err(filament_contract_model::SelectedOperationMemberBoundedError::Stopped(
-            filament_exact::Stop::Cancelled { .. }
-        ))
+        Err(
+            filament_contract_model::SelectedOperationMemberBoundedError::Stopped(
+                filament_exact::Stop::Cancelled { .. }
+            )
+        )
     ));
 
     let mut source = StatePackage::new();
@@ -7869,15 +7869,12 @@ fn model_operation_callable_joins_selected_body_and_frame() {
         .clone();
     let mut other_row = row.clone();
     other_row.anchor = other_anchor_id.clone();
-    let selected =
-        selected_operation_members(&admitted, [row.clone(), other_row.clone()])
-            .expect("selected operation witness");
-    let table = callable_table(&admitted, &selected)
-        .expect("joined callables");
+    let selected = selected_operation_members(&admitted, [row.clone(), other_row.clone()])
+        .expect("selected operation witness");
+    let table = callable_table(&admitted, &selected).expect("joined callables");
     let cloned = admitted.clone();
-    let cloned_selected =
-        selected_operation_members(&cloned, [row.clone(), other_row.clone()])
-            .expect("clone witness");
+    let cloned_selected = selected_operation_members(&cloned, [row.clone(), other_row.clone()])
+        .expect("clone witness");
     assert_eq!(
         callable_table(&admitted, &selected),
         callable_table(&cloned, &cloned_selected)
@@ -7890,9 +7887,11 @@ fn model_operation_callable_joins_selected_body_and_frame() {
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     assert!(matches!(
         admitted.callable_table_bounded(&selected, &stopped_bounds, &storage),
-        Err(filament_contract_model::CheckedCallableBoundedError::Stopped(
-            filament_exact::Stop::Cancelled { .. }
-        ))
+        Err(
+            filament_contract_model::CheckedCallableBoundedError::Stopped(
+                filament_exact::Stop::Cancelled { .. }
+            )
+        )
     ));
     let missing = selected_operation_members(&admitted, []).unwrap();
     assert_eq!(
@@ -7901,8 +7900,7 @@ fn model_operation_callable_joins_selected_body_and_frame() {
     );
     assert_eq!(
         callable_code(
-            callable_table(&admitted, &cloned_selected)
-                .expect_err("foreign package witness"),
+            callable_table(&admitted, &cloned_selected).expect_err("foreign package witness"),
         ),
         CheckedCallableReadErrorCode::ForeignSelectedJoin
     );
@@ -7941,10 +7939,11 @@ fn model_operation_callable_joins_selected_body_and_frame() {
         CheckedPackageV2ReadResult::Admitted(package) => package,
         other => panic!("empty frame fixture admission: {other:?}"),
     };
-    let empty_selected = selected_operation_members(&empty_admitted, [row.clone(), other_row.clone()])
-    .expect("empty frame witness");
-    let empty_table = callable_table(&empty_admitted, &empty_selected)
-        .expect("empty frame callable");
+    let empty_selected =
+        selected_operation_members(&empty_admitted, [row.clone(), other_row.clone()])
+            .expect("empty frame witness");
+    let empty_table =
+        callable_table(&empty_admitted, &empty_selected).expect("empty frame callable");
     let operation = empty_table.rows().iter().find(|row| {
         matches!(&row.identity, CheckedCallableIdentity::Operation { anchor, .. } if anchor == &anchor_id)
     }).expect("operation with empty frame");
@@ -7975,8 +7974,7 @@ fn model_operation_callable_joins_selected_body_and_frame() {
         other => panic!("bodyless clause fixture admission: {other:?}"),
     };
     let bodyless_selected =
-        selected_operation_members(&bodyless_admitted, [row, other_row])
-            .expect("bodyless witness");
+        selected_operation_members(&bodyless_admitted, [row, other_row]).expect("bodyless witness");
     assert_eq!(
         callable_table(&bodyless_admitted, &bodyless_selected)
             .expect_err("operation body is absent")

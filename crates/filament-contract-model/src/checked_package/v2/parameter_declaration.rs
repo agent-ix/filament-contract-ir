@@ -75,7 +75,7 @@ mod tests {
         CheckedNodeTag, CheckedPackageWireV2, CheckedTerm, RetainedModels,
     };
     use ix_trace_rs::trace;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     type Mutation = Box<dyn Fn(&mut Value)>;
 

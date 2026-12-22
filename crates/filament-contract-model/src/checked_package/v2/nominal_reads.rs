@@ -2,7 +2,7 @@
 //! Bounded borrowed nominal reads for FR-354. Identity payloads originate in
 //! the FSL stage; a caller-created row alone grants no producer authority.
 
-use super::super::native_join_storage::{LeasedVec, check_text_bytes};
+use super::super::native_join_storage::{check_text_bytes, LeasedVec};
 use super::super::{
     CheckedDeclaration, CheckedNodeId, CheckedNodeOwner, CheckedNodePathSegment, CheckedPackageV2,
     CheckedSemanticNodeV2, CheckedTerm,
@@ -310,7 +310,7 @@ impl CheckedPackageV2 {
         "FR-360-AC-3",
         "FR-360-AC-4"
     )]
-    pub fn read_unit_definition<'a>(
+    pub fn read_unit_definition_bounded<'a>(
         &'a self,
         requested: &'a [CheckedNodeId],
         declarations: &'a [NominalDeclarationRow<'a>],
@@ -609,7 +609,7 @@ mod bounded_nominal_read_tests {
         let bounds = crate::exact_fixture::bounds();
         let requested = [node.clone()];
         let missing = package
-            .read_unit_definition(&requested, &[], &bounds, &storage)
+            .read_unit_definition_bounded(&requested, &[], &bounds, &storage)
             .expect_err("requested unit requires a declaration row");
         assert!(matches!(
             missing,
@@ -650,7 +650,7 @@ mod bounded_nominal_read_tests {
             .cancel()
             .cancel(filament_exact::CancelCause::Requested);
         assert!(matches!(
-            package.read_unit_definition(&[], &[], &stopped_bounds, &storage),
+            package.read_unit_definition_bounded(&[], &[], &stopped_bounds, &storage),
             Err(NominalReadBoundedError::Stopped(Stop::Cancelled { .. }))
         ));
         assert!(matches!(

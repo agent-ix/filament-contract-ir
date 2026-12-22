@@ -2,13 +2,13 @@
 // Copyright (C) 2026 Agent-IX
 //! Original iterative term traversal with selected and reference-only policies.
 
-use super::super::CheckedNodeId;
 use super::super::identity::NominalBody;
 use super::super::refinement::{
     RefinementField, RefinementHistory, RefinementHistoryUpdate, RefinementObject, RefinementStep,
     RefinementStepArgument, RefinementStepTarget,
 };
 use super::super::traversal_budget::{self, CheckedTraversalBudget};
+use super::super::CheckedNodeId;
 use super::{
     CheckedFairnessTarget, CheckedOperationMember, CheckedTerm, SelectedTermEdge, SelectedTermVisit,
 };

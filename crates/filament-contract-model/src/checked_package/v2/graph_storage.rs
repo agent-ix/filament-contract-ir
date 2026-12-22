@@ -8,13 +8,13 @@
 //! Every request reserves live storage from the read's context, at
 //! `PackageRead(Graph, index)`, before it is made.
 
-use super::ReadContext;
 use super::checked_json::CheckedJson;
 use super::native_join_budget::{NativeJoinLocus, NativeJoinLocusSource, PackageReadStage};
 use super::read_charge::{self, Denied, ReadStorage, Site};
 use super::stage_storage::ScratchVec;
 use super::term_view::{NodeIdRead, TermNode};
-use crate::checked_package::common::{ValidationFailure, node_pointer};
+use super::ReadContext;
+use crate::checked_package::common::{node_pointer, ValidationFailure};
 use crate::checked_package::shared::CheckedNodeId;
 use crate::checked_package::shared::CheckedOperandEntry;
 use filament_exact::{Bounds, PhysicalStop, Stop, StorageBudget};
@@ -1527,8 +1527,8 @@ mod chain_walk_tests {
 
 #[cfg(test)]
 mod rank_tests {
-    use crate::checked_package::common::ValidationFailure;
     use crate::checked_package::common::storage_probe::smallest_unstopped;
+    use crate::checked_package::common::ValidationFailure;
     use crate::checked_package::shared::node_order_tests::corpus;
     use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment as Segment};
     use crate::checked_package::v2::ReadContext;

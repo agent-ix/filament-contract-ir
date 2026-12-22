@@ -205,9 +205,9 @@ impl CheckedPackageV2 {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::checked_package::v2::test_support::node_id;
     use crate::checked_package::v2::CheckedTerm;
     use crate::checked_package::v2::RetainedModels;
-    use crate::checked_package::v2::test_support::node_id;
     use crate::{CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageV2ReadResult};
     use ix_trace_rs::trace;
     use serde_json::json;
@@ -285,8 +285,8 @@ pub(super) mod tests {
     /// application `7` over `LINKS` naming role `links`. Structural node
     /// IDs are assigned in dependency order. Returns the admitted package
     /// and the placeholder-to-ID map.
-    pub(in crate::checked_package::v2) fn admitted()
-    -> (CheckedPackageV2, BTreeMap<char, CheckedNodeId>) {
+    pub(in crate::checked_package::v2) fn admitted(
+    ) -> (CheckedPackageV2, BTreeMap<char, CheckedNodeId>) {
         admitted_application(Application::Reaches)
     }
 

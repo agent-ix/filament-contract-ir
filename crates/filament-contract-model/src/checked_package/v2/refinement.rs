@@ -1,14 +1,14 @@
 //! Closed FR-375 refinement body vocabulary and reader checks.
 
-use super::CheckedTerm;
 use super::graph_storage::{GraphIndex, ResolvedKey, SortedTable};
 use super::protocol_body::ChannelDelivery;
 use super::stage_storage::ScratchVec;
 use super::stage_storage::{
-    Path, charge_amount_at, charge_at, node_path, refuse_at, refuse_unlocated,
+    charge_amount_at, charge_at, node_path, refuse_at, refuse_unlocated, Path,
 };
+use super::CheckedTerm;
 use crate::checked_package::common::{
-    Ids, ReferenceVisitor, TermGrammar, Trail, ValidationFailure, validate_term,
+    validate_term, Ids, ReferenceVisitor, TermGrammar, Trail, ValidationFailure,
 };
 use crate::checked_package::shared::{
     CheckedNodeId, CheckedOccurrenceRole, CheckedSourceMapEntry, CheckedSourceRef,
@@ -129,19 +129,17 @@ mod unit_record_binder_tests {
         let empty = body(&[]);
         let nodes = [record(&key, &empty)];
         let retained = super::super::model_fields::RetainedModels::default();
-        assert!(
-            known(
-                binder_signature(
-                    &key,
-                    &nodes,
-                    CatalogSignatures::External(&retained),
-                    Path::root(),
-                    &mut unbounded_context()
-                )
-                .unwrap()
+        assert!(known(
+            binder_signature(
+                &key,
+                &nodes,
+                CatalogSignatures::External(&retained),
+                Path::root(),
+                &mut unbounded_context()
             )
-            .is_empty()
-        );
+            .unwrap()
+        )
+        .is_empty());
         let malformed = CheckedTerm::decode_admitted(
             &json!({"term":"aggregate", "members":[{"term":"aggregate", "members":[]}]}),
         )

@@ -7,10 +7,10 @@
 //! Every table is a sorted exact-capacity slice charged to the caller's budget
 //! at `PackageRead(SourceMap, entry)` before it is requested.
 
-use super::ReadContext;
 use super::native_join_budget::PackageReadStage;
 use super::stage_storage::{self, Path, Refusal, Site};
-use crate::checked_package::common::{ValidationFailure, exceeds};
+use super::ReadContext;
+use crate::checked_package::common::{exceeds, ValidationFailure};
 use crate::checked_package::shared::{
     CheckedNodeId, CheckedOccurrence, CheckedOccurrenceRole, CheckedPackageLimit,
     CheckedPackageReadLimits, CheckedPackageRefusalCode, CheckedSourceMapEntry, CheckedSourceRef,

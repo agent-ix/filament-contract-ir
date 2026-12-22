@@ -773,9 +773,11 @@ fn admitted_source_callable_returns_direct_parameter_and_literal_values() {
             .cancel(filament_exact::CancelCause::Requested);
         assert!(matches!(
             package.source_callable_bounded(&function_id, &stopped, &storage),
-            Err(filament_contract_model::CheckedCallableBoundedError::Stopped(
-                filament_exact::Stop::Cancelled { .. }
-            ))
+            Err(
+                filament_contract_model::CheckedCallableBoundedError::Stopped(
+                    filament_exact::Stop::Cancelled { .. }
+                )
+            )
         ));
         let clone = package.clone();
         assert_eq!(
@@ -785,13 +787,9 @@ fn admitted_source_callable_returns_direct_parameter_and_literal_values() {
                 .callable(),
             projected.callable()
         );
-        let selected = SelectedOperationMembers::from_stage_rows_bounded(
-            &package,
-            [],
-            &bounds,
-            &storage,
-        )
-        .unwrap();
+        let selected =
+            SelectedOperationMembers::from_stage_rows_bounded(&package, [], &bounds, &storage)
+                .unwrap();
         let table = package
             .callable_table_bounded(&selected, &bounds, &storage)
             .unwrap();

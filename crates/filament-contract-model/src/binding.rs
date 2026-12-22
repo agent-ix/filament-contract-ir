@@ -11,16 +11,16 @@ thread_local! {
 }
 
 use serde::{
-    Deserialize, Deserializer,
     de::{self, MapAccess, SeqAccess, Visitor},
+    Deserialize, Deserializer,
 };
 use serde_json::Value;
 
 use crate::{
-    CONFORMANCE_SCHEMA_ID, ClauseKind, ClauseRef, ContractPackage, DeclarationEnvironment,
-    Diagnostic, DiagnosticCode, ExecutionPoint, MAX_CONFORMANCE_FILE_BYTES,
-    MAX_SEMANTIC_COLLECTION_ITEMS, MAX_SEMANTIC_NODES, MAX_WIRE_JSON_DEPTH, PACKAGE_SCHEMA_ID,
-    ReferenceBody, SourceSpan, TypedExpression, ValidationOptions,
+    ClauseKind, ClauseRef, ContractPackage, DeclarationEnvironment, Diagnostic, DiagnosticCode,
+    ExecutionPoint, ReferenceBody, SourceSpan, TypedExpression, ValidationOptions,
+    CONFORMANCE_SCHEMA_ID, MAX_CONFORMANCE_FILE_BYTES, MAX_SEMANTIC_COLLECTION_ITEMS,
+    MAX_SEMANTIC_NODES, MAX_WIRE_JSON_DEPTH, PACKAGE_SCHEMA_ID,
 };
 
 pub const EXECUTABLE_PROJECTION_FORMAT: &str = "filament.contract.executable-projection/v1";

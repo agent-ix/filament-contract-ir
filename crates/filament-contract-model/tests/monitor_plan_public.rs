@@ -215,10 +215,8 @@ fn default_feature_consumer_reads_an_actual_admitted_monitor_plan() {
         filament_exact::Limits::default(),
         filament_exact::Cancel::new(),
     );
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let selected = view
         .on_gap()
         .callable_bounded(&bounds, &storage)
@@ -256,7 +254,9 @@ fn default_feature_consumer_reads_an_actual_admitted_monitor_plan() {
         filament_exact::Limits::default(),
         filament_exact::Cancel::new(),
     );
-    cancelled.cancel().cancel(filament_exact::CancelCause::Requested);
+    cancelled
+        .cancel()
+        .cancel(filament_exact::CancelCause::Requested);
     assert!(matches!(
         view.on_gap().callable_bounded(&cancelled, &storage),
         Err(CheckedCallableBoundedError::Stopped(

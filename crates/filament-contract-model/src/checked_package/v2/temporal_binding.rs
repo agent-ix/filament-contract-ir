@@ -1724,11 +1724,9 @@ mod timed_clock_tests {
         };
         let with: TemporalBinding = serde_json::from_str(&row(r#","trace":"s""#)).unwrap();
         assert_eq!(with.trace.as_deref(), Some("s"));
-        assert!(
-            serde_json::to_string(&with)
-                .unwrap()
-                .ends_with(r#","trace":"s"}"#)
-        );
+        assert!(serde_json::to_string(&with)
+            .unwrap()
+            .ends_with(r#","trace":"s"}"#));
         let without: TemporalBinding = serde_json::from_str(&row("")).unwrap();
         assert_eq!(without.trace, None);
         assert!(!serde_json::to_string(&without).unwrap().contains("trace"));
@@ -1748,8 +1746,8 @@ mod timed_clock_tests {
 #[cfg(test)]
 mod governing_control_tests {
     use super::super::graph_storage::BodyTable;
-    use super::super::{ApplicationOperator, CheckedArtifactRef, CheckedTerm};
     use super::super::{smallest_allowance, workspace_limited};
+    use super::super::{ApplicationOperator, CheckedArtifactRef, CheckedTerm};
     use super::tests::{body_table, unbounded_context};
     use super::*;
     use ix_trace_rs::trace;
