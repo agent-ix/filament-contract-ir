@@ -545,42 +545,6 @@ pub enum ContractUnsupportedSourceKindError {
     NotAdmitted,
 }
 
-pub(super) struct GuardContextWork {
-    limit: Option<u64>,
-    consumed: u64,
-}
-
-impl GuardContextWork {
-    pub(super) fn unbounded_view() -> Self {
-        Self {
-            limit: None,
-            consumed: 0,
-        }
-    }
-
-    #[cfg(feature = "fault-injection")]
-    pub(super) fn with_limit(limit: u64) -> Self {
-        Self {
-            limit: Some(limit),
-            consumed: 0,
-        }
-    }
-
-    pub(super) fn charge(&mut self, amount: u64) -> Result<(), CheckedPackageIncomplete> {
-        let consumed = self.consumed.saturating_add(amount);
-        if self.limit.is_some_and(|limit| consumed > limit) {
-            return Err(CheckedPackageIncomplete {
-                limit_kind: CheckedPackageLimit::Work,
-                limit: self.limit.unwrap_or(u64::MAX),
-                consumed,
-                path: None,
-            });
-        }
-        self.consumed = consumed;
-        Ok(())
-    }
-}
-
 pub(super) struct ContractPackageTraversalIndex<'a> {
     positions: &'a BTreeMap<CheckedNodeId, usize>,
     sources: BTreeMap<&'a CheckedNodeId, &'a [CheckedSourceMapEntry]>,
@@ -621,27 +585,7 @@ fn decode_admitted_body(
 impl<'a> ContractPackageTraversalIndex<'a> {
     pub(super) fn build(
         package: &'a ContractPackageV1,
-        work: &mut GuardContextWork,
-    ) -> Result<Self, CheckedPackageIncomplete> {
-        let node_count = u64::try_from(package.wire.semantic_graph.nodes.len()).unwrap_or(u64::MAX);
-        let source_count = package
-            .wire
-            .source_map
-            .nodes
-            .iter()
-            .try_fold(0_u64, |total, entry| {
-                total
-                    .checked_add(1)?
-                    .checked_add(u64::try_from(entry.occurrences.len()).ok()?)
-            })
-            .unwrap_or(u64::MAX);
-        let accounting_count =
-            u64::try_from(package.wire.feature_accounting.len()).unwrap_or(u64::MAX);
-        work.charge(
-            node_count
-                .saturating_add(source_count)
-                .saturating_add(accounting_count),
-        )?;
+    ) -> Self {
 
         let sources = package
             .wire
@@ -663,11 +607,11 @@ impl<'a> ContractPackageTraversalIndex<'a> {
                 })
                 .or_insert(record);
         }
-        Ok(Self {
+        Self {
             positions: &package.node_index,
             sources,
             accounting,
-        })
+        }
     }
 }
 
@@ -819,9 +763,7 @@ impl ContractPackageV1 {
         &'a self,
         requested: &ContractSourceKeyV1,
         index: &ContractPackageTraversalIndex<'a>,
-        work: &mut GuardContextWork,
     ) -> Result<ContractRootViewV1<'a>, ContractRootViewError> {
-        work.charge(1).map_err(ContractRootViewError::Incomplete)?;
         let Some(record) = self.wire.feature_accounting.iter().find(|record| {
             self.frames.source(record.node_id()) == Some(requested.structural_key())
         }) else {
@@ -846,7 +788,6 @@ impl ContractPackageV1 {
         let mut pending = VecDeque::from([root_key.clone()]);
         let mut selected_references = BTreeSet::new();
         while let Some(key) = pending.pop_front() {
-            work.charge(1).map_err(ContractRootViewError::Incomplete)?;
             if !visited.insert(key.clone()) {
                 continue;
             }
@@ -854,11 +795,6 @@ impl ContractPackageV1 {
                 return Err(ContractRootViewError::Inconsistent);
             };
             let node = &nodes[position];
-            let edge_count = u64::try_from(node.dependencies.len())
-                .unwrap_or(u64::MAX)
-                .saturating_add(1);
-            work.charge(edge_count)
-                .map_err(ContractRootViewError::Incomplete)?;
             pending.push_back(node.semantic_type.clone());
             pending.extend(node.dependencies.iter().cloned());
             let kind = *self
@@ -873,7 +809,7 @@ impl ContractPackageV1 {
             ];
             let nominal = super::wire_nominal_body(kind, &node.body, position)?;
             let body = super::TermNode::of(&node.body);
-            let body_work = crate::checked_package::common::with_unmetered_ids_row(&[], |ids| {
+            crate::checked_package::common::with_unmetered_ids_row(&[], |ids| {
                 super::validate_body(
                     kind,
                     body,
@@ -887,8 +823,6 @@ impl ContractPackageV1 {
                     nominal.as_ref(),
                 )
             })?;
-            work.charge(body_work.saturating_mul(4))
-                .map_err(ContractRootViewError::Incomplete)?;
             let body = self
                 .terms
                 .get(position)
@@ -896,12 +830,9 @@ impl ContractPackageV1 {
                 .ok_or(ContractRootViewError::Inconsistent)?;
             let selected = super::dependency_references::selected_reference_targets(body);
             for (package, node) in selected {
-                work.charge(1).map_err(ContractRootViewError::Incomplete)?;
                 selected_references.insert(ContractSelectedReferenceV1 { package, node });
             }
         }
-        work.charge(u64::try_from(visited.len()).unwrap_or(u64::MAX))
-            .map_err(ContractRootViewError::Incomplete)?;
         let mut ordered = visited.iter().collect::<Vec<_>>();
         ordered.sort_by(|left, right| self.frames.output(left).cmp(&self.frames.output(right)));
         let reached = ordered
@@ -918,8 +849,6 @@ impl ContractPackageV1 {
                     .sources
                     .get(key)
                     .ok_or(ContractRootViewError::Inconsistent)?;
-                work.charge(1_u64.saturating_add(u64::try_from(sources.len()).unwrap_or(u64::MAX)))
-                    .map_err(ContractRootViewError::Incomplete)?;
                 let kind = *self
                     .node_kinds
                     .get(*position)
@@ -936,8 +865,6 @@ impl ContractPackageV1 {
                 })
             })
             .collect::<Result<Vec<_>, ContractRootViewError>>()?;
-        work.charge(u64::try_from(reached.len()).unwrap_or(u64::MAX))
-            .map_err(ContractRootViewError::Incomplete)?;
         let classified = reached
             .iter()
             .map(|entry| {
@@ -1055,10 +982,8 @@ impl ContractPackageV1 {
         &self,
         requested: &ContractSourceKeyV1,
     ) -> Result<ContractRootViewV1<'_>, ContractRootViewError> {
-        let mut work = GuardContextWork::unbounded_view();
-        let index = ContractPackageTraversalIndex::build(self, &mut work)
-            .map_err(ContractRootViewError::Incomplete)?;
-        self.reached_closure_indexed(requested, &index, &mut work)
+        let index = ContractPackageTraversalIndex::build(self);
+        self.reached_closure_indexed(requested, &index)
     }
 
     fn source_key_for_wire(&self, wire: &CheckedNodeId) -> Option<ContractSourceKeyV1> {
