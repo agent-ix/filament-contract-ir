@@ -1880,7 +1880,10 @@ fn decimal_document() -> Value {
     document["types"][0]["operations"][1]["params"]
         .as_array_mut()
         .expect("params")
-        .push(json!({"name": "p", "typeRef": "ix://test/families/Price", "multiplicity": one}));
+        .push(json!({
+            "name": "p", "presence": "required", "typeRef": "ix://test/families/Price",
+            "multiplicity": one,
+        }));
     let price = "ix://test/families/Price";
     document["types"]
         .as_array_mut()
@@ -1895,6 +1898,21 @@ fn decimal_document() -> Value {
                 {"keyword": "max", "operands": {"value": "12.50"}},
             ],
         }));
+    document
+}
+
+/// [`decimal_document`] with enough precision and scale for the lease test's
+/// long coefficient. The value range remains 1.00 through 12.50.
+fn decimal_lease_document() -> Value {
+    let mut document = decimal_document();
+    let price = document["types"]
+        .as_array_mut()
+        .expect("types")
+        .iter_mut()
+        .find(|value| value["identity"] == "ix://test/families/Price")
+        .expect("Price type");
+    price["decimal"]["precision"] = json!(24);
+    price["decimal"]["scale"] = json!(23);
     document
 }
 
@@ -2011,10 +2029,13 @@ fn the_public_reader_leases_a_decimal_support_value_and_stops_at_storage() {
     for text in [SHORT_COEFFICIENT, LONG_COEFFICIENT] {
         let value = decimal_package(decimals(&[text]));
         let bytes = canonical(&value);
-        let evidence = evidence_with_document(&value, PACKAGE, &decimal_document());
+        let evidence = evidence_with_document(&value, PACKAGE, &decimal_lease_document());
         let limits = CheckedPackageReadLimits::bounded();
         let plain = CheckedPackageV2::read(&bytes, limits, &evidence);
-        assert!(matches!(plain, CheckedPackageV2ReadResult::Admitted(_)));
+        assert!(
+            matches!(plain, CheckedPackageV2ReadResult::Admitted(_)),
+            "plain decimal read: {plain:?}"
+        );
         let report =
             assert_lease_properties(text, &bytes, limits, &evidence, &plain, ReadViewScope::Core);
         assert_bounds_below_stop(text, &bytes, limits, &evidence, report.live);

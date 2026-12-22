@@ -2702,6 +2702,7 @@ pub(super) fn validate_hyperproperties(
     index: &GraphIndex<'_>,
     owners: &ModelOwners<'_>,
     terms: &[Option<CheckedTerm>],
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let graph = StepGraph {
@@ -2716,13 +2717,13 @@ pub(super) fn validate_hyperproperties(
         if graph.kinds.get(position)
             == Some(&CheckedNodeKind::Claim(super::ClaimForm::Hyperproperty))
         {
-            let decoded = cx.decode_body(position)?.map_err(|_| {
+            let decoded = cx.decode_body(position, body_table)?.map_err(|_| {
                 ValidationFailure::refused(
                     CheckedPackageRefusalCode::InvalidSemanticGraph,
                     node_pointer(position).key("body"),
                 )
             })?;
-            check_hyper_shape(position, &graph, &decoded, terms, &mut stamps, cx)?;
+            check_hyper_shape(position, &graph, &decoded, terms, body_table, &mut stamps, cx)?;
             check_hyper_fairness(position, &graph, &decoded, terms, cx)?;
         }
     }
@@ -2737,6 +2738,7 @@ fn check_hyper_shape(
     graph: &StepGraph<'_, '_>,
     body: &CheckedTerm,
     terms: &[Option<CheckedTerm>],
+    body_table: &super::graph_storage::BodyTable<'_>,
     stamps: &mut Stamps,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
@@ -3067,7 +3069,7 @@ fn check_hyper_shape(
             .as_ref()
             .and_then(|target| graph.index.get(target).copied());
         let wrapper_body = match wrapper_position {
-            Some(position) => cx.decode_body(position)?.ok(),
+            Some(position) => cx.decode_body(position, body_table)?.ok(),
             None => None,
         };
         let wrapper_arguments: &[CheckedTerm] = match &wrapper_body {

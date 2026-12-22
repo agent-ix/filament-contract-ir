@@ -100,7 +100,7 @@ fn locus_of(error: &SelectedSourceObjectError) -> &str {
         .as_ref()
         .and_then(|locus| locus.path.as_ref())
         .map(|path| path.as_str())
-        .expect("a located refusal")
+        .unwrap_or_else(|| panic!("a located refusal: {error:?}"))
 }
 
 /// Asserts the join refuses `InvalidValue` at `path`.
@@ -867,7 +867,7 @@ fn the_join_resumes_a_budget_that_an_earlier_operation_denied() {
 
 /// FR-369-AC-26: a support value is a member of the entry's type by the rules
 /// the strict read applies to a selected parameter.
-#[trace("TC-484", "FR-369-AC-26")]
+#[trace("TC-484", "FR-369-AC-26", "FR-369-AC-29")]
 #[test]
 fn support_values_are_checked_against_the_entry_type_node() {
     let literal = |type_id: &Value, kind: &str, value: Value| json!({"term": "literal", "type": type_id, "value_kind": kind, "value": value});
@@ -1319,10 +1319,6 @@ fn support_values_are_checked_against_the_entry_type_node() {
     }
     let value = "123456789.0123456789";
     let package = with_support(vec![lit("decimal", &decimal_scalar, value)]);
-    let at = format!(
-        "{}/members/0/members/0/value",
-        member_at(&package, "random_k", 3)
-    );
     let bounds = filament_contract_model::exact_fixture::bounds();
     let full = filament_contract_model::exact_fixture::storage();
     joined(&package, entry_rows(&decimal_node), &bounds, &full).expect_err("refused");
@@ -1334,7 +1330,10 @@ fn support_values_are_checked_against_the_entry_type_node() {
         Some(filament_exact::Stop::Physical(_))
     ));
     assert_eq!(short.live(), 0);
-    assert_eq!(locus_of(&error), at);
+    assert!(
+        error.locus.is_none(),
+        "a denied diagnostic retains the original stop: {error:?}"
+    );
 }
 
 /// A source enumeration `name` with the `cases`, as the package node and the

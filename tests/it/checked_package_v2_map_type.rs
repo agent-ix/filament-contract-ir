@@ -611,12 +611,13 @@ fn source_map_zero_storage_refuses_without_allocating_rows_or_diagnostics() {
     let (package, row) = source_map_fixture();
     let initial = SelectedExactIdentities::empty();
     let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let mut result = None;
     let measured = allocation_counter::measure(|| {
         result = Some(initial.with_source_collection_rows_bounded(
             &package,
             [row],
-            &filament_contract_model::exact_fixture::bounds(),
+            &bounds,
             &storage,
         ));
     });

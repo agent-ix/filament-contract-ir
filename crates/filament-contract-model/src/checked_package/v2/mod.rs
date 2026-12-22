@@ -5856,7 +5856,7 @@ fn validate_graph<'w>(
         &owners,
         cx,
     )?;
-    validate_hyperproperties(&graph.nodes, &kinds, &index, &owners, &terms, cx)?;
+    validate_hyperproperties(&graph.nodes, &kinds, &index, &owners, &terms, &body_table, cx)?;
     refinement::validate_step_rows(
         &graph.nodes,
         &kinds,
