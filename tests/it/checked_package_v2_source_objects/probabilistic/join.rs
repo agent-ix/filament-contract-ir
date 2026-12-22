@@ -90,7 +90,7 @@ fn join(
         package,
         rows,
         &filament_contract_model::exact_fixture::bounds(),
-        &filament_contract_model::exact_fixture::storage(),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Builder, 1 << 28),
     )
 }
 
@@ -100,7 +100,7 @@ fn locus_of(error: &SelectedSourceObjectError) -> &str {
         .as_ref()
         .and_then(|locus| locus.path.as_ref())
         .map(|path| path.as_str())
-        .expect("a located refusal")
+        .unwrap_or_else(|| panic!("a located refusal: {error:?}"))
 }
 
 /// Asserts the join refuses `InvalidValue` at `path`.

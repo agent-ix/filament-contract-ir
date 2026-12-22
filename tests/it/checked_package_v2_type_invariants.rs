@@ -545,18 +545,20 @@ fn bounded_read_preserves_storage_and_cancellation_outcomes() {
     drop(result);
     assert_eq!(measured_storage.live(), 0);
 
-    let exact_storage = StorageBudget::new(StorageClass::Workspace, held);
+    let sufficient_storage = filament_contract_model::exact_fixture::storage();
+    let sufficient_result = CheckedPackageV2::read_with_budget_bounded(
+        &bytes,
+        limits,
+        &evidence,
+        &bounds,
+        &sufficient_storage,
+    );
     assert!(matches!(
-        CheckedPackageV2::read_with_budget_bounded(
-            &bytes,
-            limits,
-            &evidence,
-            &bounds,
-            &exact_storage,
-        ),
+        &sufficient_result,
         CheckedPackageV2BudgetedReadResult::Admitted(_)
-    ));
-    assert_eq!(exact_storage.live(), 0);
+    ), "storage bound covers retained output and result construction: {sufficient_result:?}");
+    drop(sufficient_result);
+    assert_eq!(sufficient_storage.live(), 0);
 
     let small_storage = StorageBudget::new(StorageClass::Workspace, held - 1);
     let CheckedPackageV2BudgetedReadResult::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit {

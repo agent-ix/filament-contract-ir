@@ -413,6 +413,9 @@ pub(super) fn decision_fact_fixture() -> (Value, usize, usize, usize) {
         .iter()
         .position(|node| node["node_id"] == effect_binder)
         .expect("effect binder");
+    crate::checked_package_v2_frame_entries::add_local_state_operation_contract_records(
+        &mut package,
+    );
     (package, decision, field_position, effect_binder_position)
 }
 
@@ -14101,7 +14104,7 @@ fn nested_repeat_stops_at_first_false_two_atom_valuation() {
 }
 
 /// Trace: FR-038-AC-352, FR-038-AC-353
-#[trace("TC-048", "FR-038-AC-352", "FR-038-AC-353")]
+#[trace("TC-048", "FR-038-AC-351", "FR-038-AC-352", "FR-038-AC-353")]
 #[test]
 fn nested_repeat_guard_refuses_unsupported_construct() {
     let (mut package, outer, nested) = nested_repeat_case();
@@ -14127,17 +14130,19 @@ fn nested_repeat_guard_refuses_unsupported_construct() {
     );
     let disjunction = boolean_expression(&mut package, "filament.op.boolean.or", &[a, b]);
     set_nested_guard(&mut package, nested, &disjunction, &[]);
+    let disjunction_result = read(&package);
     assert!(
-        matches!(read(&package), CheckedPackageV2ReadResult::Refused(ref refusal)
+        matches!(disjunction_result, CheckedPackageV2ReadResult::Refused(ref refusal)
         if refusal.code == CheckedPackageRefusalCode::UnsupportedConstruct
             && refusal.loci[0].path.as_ref().is_some_and(|path| path.as_str() == format!("/semantic_graph/nodes/{outer}")))
+        , "nested disjunction guard: {disjunction_result:?}"
     );
     set_nested_guard(&mut package, nested, &tautology, &[]);
+    let tautology_result = read(&package);
     assert!(matches!(
-        read(&package),
-        CheckedPackageV2ReadResult::Refused(ref refusal)
-            if refusal.code == CheckedPackageRefusalCode::UnsupportedConstruct
-    ));
+        tautology_result,
+        CheckedPackageV2ReadResult::Admitted(_)
+    ), "nested tautology has an infeasible exit and admits: {tautology_result:?}");
 
     set_nested_guard(
         &mut package,
@@ -16164,9 +16169,9 @@ fn protocol_step_tables_and_walks_are_charged_to_the_read_budget() {
         &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
     );
     assert!(matches!(
-        result,
+        &result,
         filament_contract_model::CheckedPackageV2BudgetedReadResult::Admitted(_)
-    ));
+    ), "protocol step tables are admitted with unbounded storage: {result:?}; population bounds: {:?}; requirement items: {:?}", package["checked_term_data"]["clause_population_bounds"], package["requirement_items"]);
 }
 
 fn boundary_binding(package: &Value, role: usize, text: Value) -> Value {

@@ -1257,7 +1257,7 @@ fn add_clause_operation_contract_record_for_occurrence(
     *value = updated;
 }
 
-fn add_local_state_operation_contract_records(value: &mut Value) {
+pub(crate) fn add_local_state_operation_contract_records(value: &mut Value) {
     for clause_kind in ["invariant", "precondition", "postcondition"] {
         if let Some(claim_position) = nodes(value).iter().position(|node| {
             node["semantic_form"] == "state_clause"
@@ -1277,7 +1277,15 @@ fn add_relation_state_operation_contract_records(value: &mut Value) {
                     && node["body"]["operation"]["member"]["clause"] == clause_kind
             })
             .expect("relation state clause");
-        add_clause_operation_contract_record(value, claim_position);
+        let claim_id = nodes(value)[claim_position]["node_id"].clone();
+        let already_present = nodes(value).iter().any(|node| {
+            operation_contract_claim(node).is_some_and(|(claim, role, ordinal)| {
+                claim == &claim_id && role == "claim" && ordinal == 0
+            })
+        });
+        if !already_present {
+            add_clause_operation_contract_record(value, claim_position);
+        }
     }
     refresh_relation_operation_contract_records(value);
     refresh_relation_claim_source_map(value);

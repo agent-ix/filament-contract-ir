@@ -2205,13 +2205,16 @@ fn selected_facts_join_only_explicit_model_field_and_charge_full_emission_rows()
     let mut oversized = declarations[0].clone();
     oversized.original_identity = "x".repeat(2_000_000).into();
     let oversized_rows = [oversized];
+    let mut text_limits = *filament_contract_model::exact_fixture::bounds().limits();
+    text_limits.text_input_bytes = 1024;
+    let text_bounds = filament_exact::Bounds::new(text_limits, filament_exact::Cancel::new());
     let oversized_storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let denied = admitted
         .project_selected_facts_bounded(
             selected_once(),
             with_rows(&oversized_rows, &fields),
-            &filament_contract_model::exact_fixture::bounds(),
+            &text_bounds,
             &oversized_storage,
         )
         .unwrap_err();
@@ -7360,6 +7363,7 @@ fn source_collection_with_unprojectable_option_element_keeps_refusal_and_stop_di
     let selected = SelectedExactIdentities::empty()
         .with_source_collection_rows_bounded(&package, [row], &bounds, &storage)
         .expect("structural collection row joins");
+    let initial_live = storage.live();
     let refusal = package
         .project_exact_type_bounded(&requested, &selected, &bounds, &storage)
         .expect_err("unsupported child retains its native refusal through Option");
@@ -7373,7 +7377,7 @@ fn source_collection_with_unprojectable_option_element_keeps_refusal_and_stop_di
     );
     assert_eq!(refusal.at.as_deref(), Some(&leaf));
     // The held refusal owns its diagnostic storage; a bound below it stops the read.
-    let held = storage.live();
+    let held = storage.live().saturating_sub(initial_live);
     assert!(held > 0);
     let short_storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, held - 1);
@@ -7385,7 +7389,7 @@ fn source_collection_with_unprojectable_option_element_keeps_refusal_and_stop_di
         filament_contract_model::ExactTypeProjectionBoundedError::Stopped(
             filament_exact::Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. })
         )
-    ));
+    ), "short bounded projection outcome: {stopped:?}");
     assert_eq!(short_storage.live(), 0);
 }
 

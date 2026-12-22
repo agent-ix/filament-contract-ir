@@ -480,9 +480,13 @@ fn package_over(claims: Vec<(&str, Value)>, nodes: bool) -> Value {
         append(&mut value, node, "claim");
     }
     rows.sort_by_key(Value::to_string);
+    let clause_population_bounds = value["checked_term_data"]["clause_population_bounds"].clone();
+    let clause_population_domains = value["checked_term_data"]["clause_population_domains"].clone();
     value["checked_term_data"] = json!({
         "equality_decisions": [], "protocol_locations": [], "dispatch_tables": [],
-        "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims": rows,
+        "clause_population_bounds": clause_population_bounds,
+        "clause_population_domains": clause_population_domains,
+        "body_locations": [], "probabilistic_claims": rows,
     });
     refresh_identity(&mut value);
     value
@@ -2212,16 +2216,15 @@ fn longrun_selected_profiles_are_read_with_bounded_storage() {
     let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
-    let filament_contract_model::CheckedPackageDispatchResult::AdmittedV2(actual) =
-        filament_contract_model::read_checked_package_bounded(
+    let dispatch = filament_contract_model::read_checked_package_bounded(
             &bytes,
             CheckedPackageReadLimits::bounded(),
             &evidence,
             &bounds,
             &storage,
-        )
-    else {
-        panic!("selected claims admit with sufficient storage");
+        );
+    let filament_contract_model::CheckedPackageDispatchResult::AdmittedV2(actual) = dispatch else {
+        panic!("selected claims admit with sufficient storage: {dispatch:?}");
     };
     let expected = admitted(&value);
     assert_eq!(
