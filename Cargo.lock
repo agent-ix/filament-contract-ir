@@ -396,7 +396,7 @@ dependencies = [
 [[package]]
 name = "filament-specification-qualification"
 version = "0.2.1"
-source = "git+https://github.com/agent-ix/filament-specification?tag=v0.2.1#e4077f7ef6e6be9a0a699b48b6ad5c41a78c61e0"
+source = "git+https://github.com/agent-ix/filament-specification?rev=72a913e11cb4307921de006fbaf53f8d5e542bf0#72a913e11cb4307921de006fbaf53f8d5e542bf0"
 dependencies = [
  "ix-trace-rs",
  "serde_json",
@@ -405,7 +405,7 @@ dependencies = [
 [[package]]
 name = "filament-verification-contracts"
 version = "0.3.1"
-source = "git+https://github.com/agent-ix/filament-verification-contracts?tag=v0.3.1#fcc1d465644ef46fbaefb58c859821cb9f7738fd"
+source = "git+https://github.com/agent-ix/filament-verification-contracts?rev=f0f0c1d2582bf9f3d41f82dd733a0e23c2048ce5#f0f0c1d2582bf9f3d41f82dd733a0e23c2048ce5"
 dependencies = [
  "filament-canonical",
  "filament-specification-qualification",
@@ -1459,9 +1459,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
