@@ -90,11 +90,15 @@ let profile = CompleteLoweringProfileV2 {
     },
     supported_tags: all_node_families, // a BTreeSet<CheckedNodeTag>
     require_bounds: false,
-    work_limit: u64::MAX,
 };
 
 // `missing` is a node key that is not in the graph; `present` is one that is.
-let result = package.lower(&[missing.clone(), present], &profile);
+let result = package.lower(
+    &[missing.clone(), present],
+    &profile,
+    &bounds,
+    &storage,
+).expect("bounded lowering");
 assert_eq!(
     result.records[0],
     CompleteLoweringRecordV2::InvalidInput { node_id: missing }
