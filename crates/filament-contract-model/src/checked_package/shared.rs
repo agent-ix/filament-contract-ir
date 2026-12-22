@@ -81,7 +81,7 @@ where
     Option::<Shared>::deserialize(deserializer).map(|value| value.map(|Shared(text)| text))
 }
 
-/// Caller-supplied, exact ceilings for a checked-package read.
+/// Caller-supplied structural ceilings for a checked-package read.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CheckedPackageReadLimits {
     /// Maximum canonical wire bytes.
@@ -97,8 +97,6 @@ pub struct CheckedPackageReadLimits {
     pub occurrences: u64,
     /// Maximum diagnostic entries.
     pub diagnostics: u64,
-    /// Maximum semantic-term validation visits.
-    pub work: u64,
 }
 
 impl CheckedPackageReadLimits {
@@ -110,7 +108,6 @@ impl CheckedPackageReadLimits {
             edges: 100_000,
             occurrences: 100_000,
             diagnostics: 10_000,
-            work: 1_000_000,
         }
     }
 

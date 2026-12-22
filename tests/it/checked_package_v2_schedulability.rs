@@ -1020,52 +1020,16 @@ fn explicit_empty_identity_index_is_malformed_even_without_claim_nodes() {
 
 #[trace("TC-048", "FR-038-AC-397", "FR-038-AC-400")]
 #[test]
-fn carrier_work_is_charged_before_a_row_is_resolved() {
+fn an_invalid_carrier_row_refuses_at_its_declaration() {
     let mut wire = package("fixed-priority", false, false, 1);
     wire["schedulability_claims"][0]["declaration"]["package"] = json!("foreign");
     fixtures::refresh_identity(&mut wire);
-    let bytes = fixtures::canonical(&wire);
-    let evidence = fixtures::evidence_for(&wire);
-    let read = |work| {
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = work;
-        crate::read_and_account(&bytes, limits, &evidence)
-    };
-    let (mut low, mut high) = (0, CheckedPackageReadLimits::bounded().work);
-    while low + 1 < high {
-        let mid = low + (high - low) / 2;
-        match read(mid) {
-            CheckedPackageV2ReadResult::Incomplete(_) => low = mid,
-            CheckedPackageV2ReadResult::Refused(refusal) => {
-                assert_eq!(
-                    refusal.code,
-                    filament_contract_model::CheckedPackageRefusalCode::InvalidPackage
-                );
-                assert_eq!(
-                    refusal.cause,
-                    Some(filament_contract_model::CheckedPackageRefusalCause::InvalidValue)
-                );
-                assert_eq!(
-                    refusal.loci[0].path.as_ref().unwrap().as_str(),
-                    "/schedulability_claims/0/declaration"
-                );
-                high = mid;
-            }
-            other => panic!("invalid row must refuse once its charge succeeds: {other:?}"),
-        }
-    }
-    let CheckedPackageV2ReadResult::Incomplete(report) = read(high - 1) else {
-        panic!("row resolution needs its precharge")
-    };
-    assert_eq!(
-        report.limit_kind,
-        filament_contract_model::CheckedPackageLimit::Work
+    refuses(
+        &wire,
+        filament_contract_model::CheckedPackageRefusalCode::InvalidPackage,
+        Some(filament_contract_model::CheckedPackageRefusalCause::InvalidValue),
+        "/schedulability_claims/0/declaration",
     );
-    assert_eq!(
-        report.path.as_ref().unwrap().as_str(),
-        "/schedulability_claims/0"
-    );
-    assert_eq!(report.limit, high - 1);
 }
 
 fn refuses(
@@ -1217,36 +1181,10 @@ fn carrier_join_checks_have_deterministic_precedence() {
 
 #[trace("TC-048", "FR-038-AC-400")]
 #[test]
-fn exact_measured_work_admits_and_one_less_has_no_admitted_view() {
+fn a_valid_claim_has_an_authenticated_view() {
     let wire = package("amc", false, true, 2);
-    let bytes = fixtures::canonical(&wire);
-    let evidence = fixtures::evidence_for(&wire);
-    let read = |work| {
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = work;
-        crate::read_and_account(&bytes, limits, &evidence)
-    };
-    let (mut low, mut high) = (0, CheckedPackageReadLimits::bounded().work);
-    while low + 1 < high {
-        let middle = low + (high - low) / 2;
-        match read(middle) {
-            CheckedPackageV2ReadResult::Admitted(_) => high = middle,
-            CheckedPackageV2ReadResult::Incomplete(_) => low = middle,
-            other => panic!("valid claim changed outcome: {other:?}"),
-        }
-    }
-    let CheckedPackageV2ReadResult::Admitted(exact) = read(high) else {
-        panic!("exact measured work must admit")
-    };
-    assert_eq!(exact.schedulability_claims().len(), 2);
-    let CheckedPackageV2ReadResult::Incomplete(report) = read(high - 1) else {
-        panic!("one less work returns no authenticated view")
-    };
-    assert_eq!(
-        report.limit_kind,
-        filament_contract_model::CheckedPackageLimit::Work
-    );
-    assert_eq!(report.limit, high - 1);
+    let admitted = admitted(&wire);
+    assert_eq!(admitted.schedulability_claims().len(), 2);
 }
 
 #[trace("TC-451", "FR-038-AC-399", "FR-051-AC-7")]

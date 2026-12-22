@@ -48,7 +48,6 @@ fn read_large_with_storage_bound(
         edges: nodes * 16,
         occurrences: nodes * 4,
         diagnostics: 1,
-        work: u64::MAX,
     };
     let bounds = filament_contract_model::exact_fixture::bounds();
     let storage =

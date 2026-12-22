@@ -1547,7 +1547,6 @@ mod tests {
                 edges: 10_000_000,
                 occurrences: 10_000_000,
                 diagnostics: 10_000,
-                work: 1_000_000_000,
             },
             &evidence,
         ) {

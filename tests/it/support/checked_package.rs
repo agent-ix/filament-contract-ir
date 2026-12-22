@@ -175,36 +175,6 @@ pub fn add_family_reference_target(package: &mut Value) -> String {
     key
 }
 
-/// The exact minimum `work` `CheckedPackageV2::read` charges to admit
-/// `v2_all_families()`. Measured by binary search directly against the real
-/// reader — the same technique
-/// `tc_048_shipped_default_read_limits_are_exact_and_finite` uses — rather
-/// than hand-derived from the validation stages' documented charges: a
-/// hand-derived figure is exactly the kind of number that silently drifts
-/// from what the reader actually charges the next time this generator's
-/// fixture changes (AGE-1961 exists because the
-/// previous fixture tree could not be regenerated when that happened).
-/// Shared between `complete_v1_checked_package` and `checked_package_v2_reader`
-/// so a change to `build_v2_all_families` cannot silently move the boundary
-/// in only one of them.
-pub fn all_families_read_work() -> u64 {
-    let value = v2_all_families();
-    let bytes = canonical(&value);
-    let evidence = evidence_for(&value);
-    let bounded = CheckedPackageReadLimits::bounded();
-    let (mut lo, mut hi) = (0_u64, bounded.work);
-    while lo + 1 < hi {
-        let mid = lo + (hi - lo) / 2;
-        let mut limits = bounded;
-        limits.work = mid;
-        match super::fixture_read(&bytes, limits, &evidence) {
-            CheckedPackageV2ReadResult::Admitted(_) => hi = mid,
-            _ => lo = mid,
-        }
-    }
-    hi
-}
-
 pub fn v2_all_families() -> Value {
     let mut package = build_v2_all_families();
     let name = &package["temporal_clause_names"][0];

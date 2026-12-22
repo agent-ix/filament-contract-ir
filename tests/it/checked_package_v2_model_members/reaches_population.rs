@@ -862,44 +862,10 @@ fn tc_048_the_dependency_join_lists_exactly_the_named_population() {
     ));
 }
 
-/// The least `work` limit that admits the package and its first unreserved site.
-fn least_admitting_work(scenario: &Scenario) -> (u64, String) {
-    let bytes = indexed_bytes(&scenario.package);
-    let read_at = |work| {
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = work;
-        crate::read_and_account(&bytes, limits, &scenario.evidence)
-    };
-    let (mut insufficient, mut sufficient) = (0, CheckedPackageReadLimits::bounded().work);
-    while insufficient + 1 < sufficient {
-        let middle = insufficient + (sufficient - insufficient) / 2;
-        match read_at(middle) {
-            CheckedPackageV2ReadResult::Admitted(_) => sufficient = middle,
-            CheckedPackageV2ReadResult::Incomplete(_) => insufficient = middle,
-            other => panic!("expected work boundary, got {other:?}"),
-        }
-    }
-    assert!(matches!(
-        read_at(sufficient),
-        CheckedPackageV2ReadResult::Admitted(_)
-    ));
-    let first_unpaid = match read_at(sufficient - 1) {
-        CheckedPackageV2ReadResult::Incomplete(incomplete) => {
-            assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-            assert_eq!(incomplete.limit, sufficient - 1);
-            assert_eq!(incomplete.consumed, sufficient);
-            incomplete.path.expect("first unpaid work site").to_string()
-        }
-        other => panic!("expected first unpaid work visit, got {other:?}"),
-    };
-    (sufficient, first_unpaid)
-}
-
 #[trace("TC-048", "FR-038-AC-277")]
 #[test]
-fn tc_048_reaches_population_is_repeatable_and_charges_no_work() {
+fn tc_048_reaches_population_is_repeatable() {
     let (scenario, _) = linked(ORDER, "3", &[2, 0]);
-    let before = least_admitting_work(&scenario);
     let first = scenario.admitted();
     let second = scenario.admitted();
     let application = reaches_id(&first);
@@ -911,12 +877,6 @@ fn tc_048_reaches_population_is_repeatable_and_charges_no_work() {
     assert_eq!(second.reaches_population(&application), result);
     assert_eq!(first, clone);
     assert_eq!(first, second);
-    assert_eq!(least_admitting_work(&scenario), before);
-    // A package without the key retains an exact admission work boundary.
-    let (package, evidence) =
-        relationship_operation_package(authored_relationship(), "links", true);
-    let plain = Scenario { package, evidence };
-    let _ = least_admitting_work(&plain);
 }
 
 #[trace("TC-048", "FR-038-AC-278")]
@@ -1110,12 +1070,11 @@ fn tc_048_the_population_check_follows_every_earlier_check() {
     }
 }
 
-/// The selected population, its provenance and the exact admitting work boundary.
+/// The selected population and its provenance.
 #[trace("TC-048", "FR-038-AC-277")]
 #[test]
-fn selected_population_result_provenance_and_work_boundary_hold() {
+fn selected_population_result_provenance_holds() {
     let (scenario, population) = linked(ORDER, "3", &[2, 0]);
-    let bytes = indexed_bytes(&scenario.package);
     let package = scenario.admitted();
     let selected = reaches_id(&package);
     let result = package
@@ -1175,18 +1134,6 @@ fn selected_population_result_provenance_and_work_boundary_hold() {
         })
         .expect("selected authored source");
     assert_eq!(finite.provenance, selected_source.regions);
-    let (high, _) = least_admitting_work(&scenario);
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = high;
-    assert!(matches!(
-        crate::read_and_account(&bytes, limits, &scenario.evidence),
-        CheckedPackageV2ReadResult::Admitted(_)
-    ));
-    limits.work = high - 1;
-    assert!(matches!(
-        crate::read_and_account(&bytes, limits, &scenario.evidence),
-        CheckedPackageV2ReadResult::Incomplete(_)
-    ));
 }
 
 /// The `reaches_field` package of [`reaches_package`] over `declaring`, field

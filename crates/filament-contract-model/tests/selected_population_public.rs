@@ -257,7 +257,6 @@ fn selected_population_is_bound_to_the_emitted_node_and_source_occurrence() {
     raised_limits.nodes *= 2;
     raised_limits.edges *= 2;
     raised_limits.occurrences *= 2;
-    raised_limits.work *= 2;
     let raised = read_package_with_limits(
         &scratch.0.join("emitted/population-2-5.json"),
         &domain,

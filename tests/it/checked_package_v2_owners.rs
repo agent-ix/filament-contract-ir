@@ -2302,46 +2302,6 @@ fn kernel_is_refused_on_invariant_and_precondition_clause_functions_only() {
 
 #[trace("TC-228", "FR-038-AC-155")]
 #[test]
-fn tc_228_one_model_owner_lookup_consumes_one_validation_visit() {
-    let (package, document) = model_package();
-    let position = package["semantic_graph"]["nodes"]
-        .as_array()
-        .expect("nodes")
-        .iter()
-        .position(|node| node["node_tag"] == "model" && node["owner"]["kind"] == "model")
-        .expect("model-owned node");
-    let owner_path = format!("/semantic_graph/nodes/{position}/node_id");
-    let evidence = evidence_with_document(&package, "acme/owners", &document);
-    let bytes = canonical(&package);
-    for work in 0..4096 {
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = work;
-        let outcome = crate::read_and_account(&bytes, limits, &evidence);
-        let CheckedPackageV2ReadResult::Incomplete(incomplete) = outcome else {
-            continue;
-        };
-        if incomplete
-            .path
-            .as_ref()
-            .is_some_and(|path| path.as_str() == owner_path)
-        {
-            assert_eq!(incomplete.consumed, work + 1);
-            limits.work = work + 1;
-            let next = crate::read_and_account(&bytes, limits, &evidence);
-            // The next visit is independent of the selected-document lookup.
-            assert!(
-                !matches!(next, CheckedPackageV2ReadResult::Incomplete(ref later)
-                    if later.path.as_ref().is_some_and(|path| path.as_str() == owner_path)),
-                "one additional visit must pass the owner lookup"
-            );
-            return;
-        }
-    }
-    panic!("the bounded reader did not expose the owner lookup charge");
-}
-
-#[trace("TC-228", "FR-038-AC-155")]
-#[test]
 fn tc_228_two_owner_defects_select_the_least_structural_node_id() {
     let mut package = v2_nominal();
     // Reverse graph order relative to the structural paths to distinguish

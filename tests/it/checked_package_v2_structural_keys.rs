@@ -11,9 +11,9 @@ use crate::support::checked_package::{
 };
 use filament_contract_model::{
     CheckedFieldReadForm, CheckedMemberType, CheckedNodeId, CheckedOperationMember,
-    CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits,
-    CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
-    CheckedPackageV2ReadResult, CheckedTerm, ContractBodyRefusalV1, ContractFeatureRecordV1,
+    CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageRefusalCause,
+    CheckedPackageRefusalCode, CheckedPackageV2, CheckedPackageV2ReadResult, CheckedTerm,
+    ContractBodyRefusalV1, ContractFeatureRecordV1,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -41,34 +41,6 @@ fn read(package: &Value) -> CheckedPackageV2ReadResult {
         CheckedPackageReadLimits::bounded(),
         &evidence_for(package),
     )
-}
-
-fn read_with_work(package: &Value, work: u64) -> CheckedPackageV2ReadResult {
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = work;
-    crate::read_and_account(&canonical(package), limits, &evidence_for(package))
-}
-
-fn minimum_work(package: &Value) -> u64 {
-    let mut low = 0_u64;
-    let mut high = CheckedPackageReadLimits::bounded().work;
-    assert!(matches!(
-        read_with_work(package, high),
-        CheckedPackageV2ReadResult::Admitted(_)
-    ));
-    while low + 1 < high {
-        let mid = low + (high - low) / 2;
-        match read_with_work(package, mid) {
-            CheckedPackageV2ReadResult::Admitted(_) => high = mid,
-            CheckedPackageV2ReadResult::Incomplete(incomplete)
-                if incomplete.limit_kind == CheckedPackageLimit::Work =>
-            {
-                low = mid
-            }
-            other => panic!("unexpected work result at {mid}: {other:?}"),
-        }
-    }
-    high
 }
 
 fn index_of(package: &Value, tag: &str, form: &str) -> usize {
@@ -1626,58 +1598,6 @@ fn mismatched_cycle_label_refuses_at_the_member() {
     );
 }
 
-fn large_cyclic_component() -> Value {
-    const MEMBERS: usize = 512;
-    let (mut package, option, record) = list_group();
-    let name = package["name"].as_str().expect("package name").to_owned();
-    let record_id = package["semantic_graph"]["nodes"][record]["node_id"].clone();
-    let prototype = package["semantic_graph"]["nodes"][option].clone();
-    let ids = (0..MEMBERS)
-        .map(|index| {
-            structural_id(
-                &name,
-                vec![json!("List")],
-                9 + u64::try_from(index).expect("group member ordinal"),
-            )
-        })
-        .collect::<Vec<_>>();
-    for index in 0..MEMBERS {
-        let target = ids
-            .get(index + 1)
-            .cloned()
-            .unwrap_or_else(|| record_id.clone());
-        if index == 0 {
-            package["semantic_graph"]["nodes"][option]["dependencies"] = json!([target]);
-            package["semantic_graph"]["nodes"][option]["body"]["members"][0]["target"] = target;
-        } else {
-            let mut node = prototype.clone();
-            node["node_id"] = ids[index].clone();
-            node["semantic_type"] = ids[index].clone();
-            node["dependencies"] = json!([target]);
-            node["body"]["members"][0]["target"] = target;
-            append_authored(&mut package, node);
-        }
-    }
-    settle(&mut package);
-    package
-}
-
-#[trace("TC-226", "FR-038-AC-149")]
-#[test]
-fn large_cyclic_component_has_exact_first_denied_work() {
-    let package = large_cyclic_component();
-    let minimum = minimum_work(&package);
-    assert!(minimum > 512, "every member requires work");
-    let CheckedPackageV2ReadResult::Incomplete(incomplete) = read_with_work(&package, minimum - 1)
-    else {
-        panic!("one less than the admitted work must be incomplete");
-    };
-    assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-    assert_eq!(incomplete.limit, minimum - 1);
-    assert_eq!(incomplete.consumed, minimum);
-    assert!(incomplete.path.is_some(), "first denied position");
-}
-
 fn tree_group() -> (Value, usize, usize, usize) {
     let mut package = local_package();
     let name = package["name"].as_str().expect("package name").to_owned();
@@ -1842,48 +1762,6 @@ fn off_cycle_set_member_participates_in_tree_group_checks() {
         refusal.code,
         CheckedPackageRefusalCode::InvalidSemanticGraph
     );
-}
-
-#[trace("TC-226", "FR-038-AC-149")]
-#[test]
-fn recursive_group_reader_has_an_exact_work_boundary() {
-    for (name, package) in [
-        ("List", list_group().0),
-        ("Tree", tree_group().0),
-        ("Tree with off-cycle Set", off_cycle_tree_group().0),
-    ] {
-        let mut low = 0_u64;
-        let mut high = CheckedPackageReadLimits::bounded().work;
-        assert!(matches!(
-            read_with_work(&package, high),
-            CheckedPackageV2ReadResult::Admitted(_)
-        ));
-        while low + 1 < high {
-            let mid = low + (high - low) / 2;
-            match read_with_work(&package, mid) {
-                CheckedPackageV2ReadResult::Admitted(_) => high = mid,
-                CheckedPackageV2ReadResult::Incomplete(incomplete)
-                    if incomplete.limit_kind == CheckedPackageLimit::Work =>
-                {
-                    low = mid;
-                }
-                other => panic!("{name}: unexpected work result at {mid}: {other:?}"),
-            }
-        }
-        assert!(high > 0, "{name}: group visits consume work");
-        assert!(matches!(
-            read_with_work(&package, high),
-            CheckedPackageV2ReadResult::Admitted(_)
-        ));
-        let CheckedPackageV2ReadResult::Incomplete(incomplete) = read_with_work(&package, high - 1)
-        else {
-            panic!("{name}: one less work must be incomplete");
-        };
-        assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-        assert_eq!(incomplete.limit, high - 1);
-        assert_eq!(incomplete.consumed, high);
-        assert!(incomplete.path.is_some(), "{name}: failing visit position");
-    }
 }
 
 #[trace("TC-226", "FR-038-AC-382")]

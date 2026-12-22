@@ -243,45 +243,6 @@ fn v1_operation_views_require_authenticated_source() {
     );
 
     let mut lower_work = 0;
-    let mut upper_work = CheckedPackageReadLimits::bounded().work;
-    while lower_work < upper_work {
-        let middle = lower_work + (upper_work - lower_work) / 2;
-        let limits = CheckedPackageReadLimits {
-            work: middle,
-            ..CheckedPackageReadLimits::bounded()
-        };
-        match read_with_limits(bytes(&lowered), limits) {
-            ContractPackageReadResult::Admitted(_) => upper_work = middle,
-            ContractPackageReadResult::Incomplete(_) => lower_work = middle + 1,
-            other => panic!("valid package at work {middle}: {other:?}"),
-        }
-    }
-    assert!(upper_work > 0);
-    let exact = CheckedPackageReadLimits {
-        work: upper_work,
-        ..CheckedPackageReadLimits::bounded()
-    };
-    let ContractPackageReadResult::Admitted(exact_package) =
-        read_with_limits(bytes(&lowered), exact)
-    else {
-        panic!("exact work boundary must admit");
-    };
-    assert_eq!(exact_package.term(&key), Some(source_term));
-    assert_eq!(
-        operation(exact_package.term(&key).unwrap()).mode(),
-        Err(CheckedOperationViewError::NotAdmitted)
-    );
-    assert!(matches!(
-        read_with_limits(
-            bytes(&lowered),
-            CheckedPackageReadLimits {
-                work: upper_work - 1,
-                ..exact
-            }
-        ),
-        ContractPackageReadResult::Incomplete(_)
-    ));
-
     let authenticated = ContractPackageWireV1::read_with_source(
         bytes(&lowered),
         CheckedPackageReadLimits::bounded(),
@@ -1263,12 +1224,6 @@ fn reader_incomplete_reports_each_exhausted_limit_and_pointer() {
             1,
             Some("/source_map/nodes/0/occurrences/0"),
         ),
-        (
-            CheckedPackageLimit::Work,
-            2,
-            3,
-            Some("/semantic_graph/nodes/1/semantic_type"),
-        ),
     ];
     for (kind, limit, consumed, path) in cases {
         let mut limits = CheckedPackageReadLimits::bounded();
@@ -1277,7 +1232,7 @@ fn reader_incomplete_reports_each_exhausted_limit_and_pointer() {
             CheckedPackageLimit::Nodes => limits.nodes = limit,
             CheckedPackageLimit::Edges => limits.edges = limit,
             CheckedPackageLimit::Occurrences => limits.occurrences = limit,
-            CheckedPackageLimit::Work => limits.work = limit,
+            CheckedPackageLimit::Work => unreachable!("strict read has no work limit"),
             CheckedPackageLimit::Diagnostics => unreachable!(),
         }
         let ContractPackageReadResult::Incomplete(incomplete) = read_with_limits(wire, limits)
@@ -1334,55 +1289,6 @@ fn reader_incomplete_reports_each_exhausted_limit_and_pointer() {
         incomplete.path.as_ref().map(|path| path.as_str()),
         Some(expected_path.as_str())
     );
-
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = 3;
-    let ContractPackageReadResult::Incomplete(incomplete) = read_with_limits(wire, limits) else {
-        panic!("reference validation must exhaust the work limit");
-    };
-    assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-    assert_eq!(incomplete.limit, 3);
-    assert_eq!(incomplete.consumed, 4);
-    assert_eq!(
-        incomplete.path.as_ref().map(|path| path.as_str()),
-        Some("/semantic_graph/nodes/1/body/type")
-    );
-}
-
-#[trace("TC-047", "FR-035-AC-15")]
-#[test]
-fn reader_uses_one_work_ceiling_across_value_and_reference_validation() {
-    let output = lower(&mixed_fixture(), &[id("eeee")]);
-    let wire = bytes(&output);
-    // The three represented nodes consume one body unit each. Reference
-    // validation then visits six type, dependency, and body targets.
-    for (limit, consumed, path) in [
-        (2, 3, "/semantic_graph/nodes/2/body"),
-        (3, 4, "/semantic_graph/nodes/1/semantic_type"),
-        (6, 7, "/semantic_graph/nodes/2/dependencies/0"),
-        (7, 8, "/semantic_graph/nodes/2/dependencies/1"),
-        (8, 9, "/semantic_graph/nodes/2/body/target"),
-    ] {
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = limit;
-        let ContractPackageReadResult::Incomplete(incomplete) = read_with_limits(wire, limits)
-        else {
-            panic!("work limit {limit} must stop validation");
-        };
-        assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-        assert_eq!(incomplete.limit, limit);
-        assert_eq!(incomplete.consumed, consumed);
-        assert_eq!(
-            incomplete.path.as_ref().map(|path| path.as_str()),
-            Some(path)
-        );
-    }
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = 9;
-    assert!(matches!(
-        read_with_limits(wire, limits),
-        ContractPackageReadResult::Admitted(_)
-    ));
 }
 
 #[trace("TC-047", "FR-035-AC-16")]

@@ -12,13 +12,11 @@
 
 use crate::support::checked_package::{
     canonical, fixture_source, index_fixture_node_ids, node_id as fixture_node_id, nominal_package,
-    pointer, select_model, selected_model_identities, settle, source_owner, structural_id,
-    COMPLETE_VALUE_FEATURE,
+    pointer, select_model, settle, source_owner, structural_id, COMPLETE_VALUE_FEATURE,
 };
 use filament_contract_model::{
-    CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits,
-    CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code, CheckedPackageV2,
-    CheckedPackageV2ReadResult,
+    CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageRefusalCause as Cause,
+    CheckedPackageRefusalCode as Code, CheckedPackageV2, CheckedPackageV2ReadResult,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -891,18 +889,14 @@ impl Case {
         self
     }
 
-    fn read_at(&self, work: Option<u64>) -> CheckedPackageV2ReadResult {
-        let mut limits = CheckedPackageReadLimits::bounded();
-        if let Some(work) = work {
-            limits.work = work;
-        }
+    fn read(&self) -> CheckedPackageV2ReadResult {
         let mut wire = self.package.clone();
         index_fixture_node_ids(&mut wire);
-        CheckedPackageV2::read(&canonical(&wire), limits, &self.evidence)
-    }
-
-    fn read(&self) -> CheckedPackageV2ReadResult {
-        self.read_at(None)
+        CheckedPackageV2::read(
+            &canonical(&wire),
+            CheckedPackageReadLimits::bounded(),
+            &self.evidence,
+        )
     }
 
     fn admits(&self, label: &str) {
@@ -931,27 +925,6 @@ impl Case {
 
     fn mismatch(&self, label: &str) {
         self.refuses(label, Code::IllTyped, Cause::TypeMismatch, "");
-    }
-
-    /// The least `work` limit under which the read admits.
-    fn least_work(&self) -> u64 {
-        let (mut low, mut high) = (0, CheckedPackageReadLimits::bounded().work);
-        assert!(
-            matches!(
-                self.read_at(Some(high)),
-                CheckedPackageV2ReadResult::Admitted(_)
-            ),
-            "the case admits under the default work limit"
-        );
-        while low < high {
-            let middle = low + (high - low) / 2;
-            match self.read_at(Some(middle)) {
-                CheckedPackageV2ReadResult::Admitted(_) => high = middle,
-                CheckedPackageV2ReadResult::Incomplete(_) => low = middle + 1,
-                other => panic!("expected admission or the work limit, read {other:?}"),
-            }
-        }
-        low
     }
 }
 
@@ -1138,73 +1111,6 @@ fn tc_448_the_receiver_and_the_result_type_stay_exact() {
         .finish()
         .at(&key)
         .ineligible("result_type differs", "/body/result_type");
-}
-
-// --- TC-448: work accounting (FR-347-AC-8) -------------------------------------------
-
-#[trace("TC-448", "FR-347-AC-8")]
-#[test]
-fn tc_448_conformance_charges_every_reachable_supertype_edge_once() {
-    let charged =
-        |operation: &str, exact: &'static str, conforming: &'static str, edges: u64, row: bool| {
-            let control = call(operation, &[Ty::Rec(exact)]);
-            let walked = call(operation, &[Ty::Rec(conforming)]);
-            let (baseline, total) = (control.least_work(), walked.least_work());
-            assert_eq!(
-                total - baseline,
-                edges,
-                "{conforming} at {exact}: the walk charges {edges}"
-            );
-            // One unit below the measured total is the work limit; the total admits.
-            match walked.read_at(Some(total - 1)) {
-                CheckedPackageV2ReadResult::Incomplete(incomplete) => {
-                    assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-                }
-                other => panic!("{conforming} at {exact}: expected the work limit, read {other:?}"),
-            }
-            assert!(matches!(
-                walked.read_at(Some(total)),
-                CheckedPackageV2ReadResult::Admitted(_)
-            ));
-            // The walk is charged at the selection row of the document that
-            // declares the expected record: that many more limits run out there.
-            let at_row = |case: &Case, total: u64| {
-                // The first selected document, by identity, owns the row.
-                let roots = selected_model_identities(&case.package);
-                let first = roots.iter().min().expect("a selected model");
-                let position = case.package["semantic_graph"]["nodes"]
-                    .as_array()
-                    .expect("nodes")
-                    .iter()
-                    .position(|node| {
-                        node["semantic_form"] == "model_root" && node["owner"]["identity"] == *first
-                    })
-                    .expect("model root");
-                let row = format!("/semantic_graph/nodes/{position}/owner");
-                (0..total)
-                    .filter(|limit| match case.read_at(Some(*limit)) {
-                        CheckedPackageV2ReadResult::Incomplete(incomplete) => {
-                            incomplete.path.map(|path| path.to_string()).as_deref()
-                                == Some(row.as_str())
-                        }
-                        _ => false,
-                    })
-                    .count()
-            };
-            if !row {
-                return;
-            }
-            let edges_at_row = at_row(&walked, total) - at_row(&control, baseline);
-            assert_eq!(
-                edges_at_row as u64, edges,
-                "{conforming} at {exact}: the walk is charged at the selection row"
-            );
-        };
-    // The walk does not stop at the parameter's record.
-    charged("charge", "Money", "GiftTaxedMoney", 2, true);
-    charged("settle", "TaxedMoney", "GiftTaxedMoney", 2, false);
-    // A diamond costs its four distinct edges.
-    charged("over_a", "A", "D", 4, false);
 }
 
 // --- TC-448: field reads (FR-347-AC-9) ------------------------------------------------
@@ -2921,7 +2827,6 @@ fn tc_492_one_hundred_thousand_nested_lets_share_the_binder_walk() {
             edges: 10 * count as u64 + 1000,
             occurrences: 10 * count as u64 + 1000,
             diagnostics: 1000,
-            work: 1000 * count as u64 + 10_000,
         };
         let result = CheckedPackageV2::read(&bytes, limits, &case.evidence);
         assert!(

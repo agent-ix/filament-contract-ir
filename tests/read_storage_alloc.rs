@@ -12,8 +12,6 @@
 
 #[path = "it/support/checked_package.rs"]
 mod checked_package;
-#[path = "it/support/dependency_selection_inputs.rs"]
-mod dependency_selection_inputs;
 #[path = "it/support/fspec_read_proof.rs"]
 mod fspec_read_proof;
 #[path = "it/support/read_storage_inputs.rs"]
@@ -24,9 +22,9 @@ use checked_package::{
     settle, v2_all_families, v2_nominal,
 };
 use filament_contract_model::{
-    initialize_operation_catalog, CheckedPackageEvidence, CheckedPackageLimit,
-    CheckedPackageReadLimits, CheckedPackageRefusalCode, CheckedPackageV2,
-    CheckedPackageV2BudgetedReadResult as Budgeted, CheckedPackageV2ReadResult as Plain,
+    initialize_operation_catalog, CheckedPackageEvidence, CheckedPackageReadLimits,
+    CheckedPackageRefusalCode, CheckedPackageV2, CheckedPackageV2BudgetedReadResult as Budgeted,
+    CheckedPackageV2ReadResult as Plain,
 };
 use filament_exact::{PhysicalStop, Stop, StorageBudget, StorageClass};
 use fspec_read_proof::{
@@ -60,7 +58,6 @@ fn generous_limits() -> CheckedPackageReadLimits {
         edges: 1 << 26,
         occurrences: 1 << 26,
         diagnostics: 1 << 24,
-        work: 1 << 50,
     }
 }
 
@@ -73,12 +70,11 @@ fn net_heap_after_admitted_read(
 ) -> (i64, u64) {
     initialize_operation_catalog().expect("catalogue gate");
     // The first read initializes lazily built statics outside the measurement.
-    drop(Execution::for_reader(limits).read(bytes, limits, evidence, limits.work));
+    drop(Execution::for_reader(limits).read(bytes, limits, evidence));
     let execution = Execution::for_reader(limits);
     let mut held = None;
     let measured = allocation_counter::measure(|| {
-        let (result, budget) = execution.read(bytes, limits, evidence, limits.work);
-        drop(budget);
+        let result = execution.read(bytes, limits, evidence);
         held = Some(result);
     });
     let result = held.expect("the read ran");
@@ -255,8 +251,7 @@ fn malformed_first_fault_is_the_plain_reads_under_a_lease() {
     ] {
         let plain = CheckedPackageV2::read(&bytes, limits, &evidence);
         let execution = Execution::for_reader(limits);
-        let (result, budget) = execution.read(&bytes, limits, &evidence, limits.work);
-        drop(budget);
+        let result = execution.read(&bytes, limits, &evidence);
         let (Plain::Refused(expected), Budgeted::Refused(actual)) = (&plain, &result) else {
             panic!("malformed input must refuse: {plain:?}/{result:?}");
         };
@@ -291,13 +286,13 @@ fn a_zero_storage_bound_stops_a_warm_read_before_any_lease_is_held() {
     let limits = generous_limits();
     for _ in 0..2 {
         let stopped = Execution::with_storage_bound(limits, 0);
-        let (result, budget) = stopped.read(&bytes, limits, &evidence, limits.work);
+        let result = stopped.read(&bytes, limits, &evidence);
         let Budgeted::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit { bound, .. })) = &result
         else {
             panic!("a zero bound is a workspace stop, never a refusal: {result:?}");
         };
         assert_eq!(*bound, 0);
-        drop((result, budget));
+        drop(result);
         assert_eq!(stopped.storage.live(), 0);
     }
 }
@@ -409,34 +404,33 @@ fn returned_admitted_refused_and_stopped_outcomes_drop_without_allocating() {
     let evidence = evidence_for(&value);
     let limits = generous_limits();
     let execution = Execution::for_reader(limits);
-    let (admitted, _) = execution.read(&bytes, limits, &evidence, limits.work);
+    let admitted = execution.read(&bytes, limits, &evidence);
     assert!(matches!(admitted, Budgeted::Admitted(_)));
     let live = execution.storage.live();
     assert!(live > 0);
     assert_eq!(requested_by_drop(admitted), 0);
     assert_eq!(execution.storage.live(), 0);
-    let (refused, _) = execution.read(b"not JSON", limits, &evidence, limits.work);
+    let refused = execution.read(b"not JSON", limits, &evidence);
     assert!(matches!(refused, Budgeted::Refused(_)));
     assert_eq!(requested_by_drop(refused), 0);
     assert_eq!(execution.storage.live(), 0);
     let short = Execution::with_storage_bound(limits, live - 1);
-    let (stopped, _) = short.read(&bytes, limits, &evidence, limits.work);
+    let stopped = short.read(&bytes, limits, &evidence);
     assert!(is_workspace_stop(&stopped), "{stopped:?}");
     assert_eq!(requested_by_drop(stopped), 0);
     assert_eq!(short.storage.live(), 0);
 }
 
-/// Sufficient bounds, whether exactly the visits the read makes or above it,
-/// give the original views and lowering of every node.
+/// The bounded reader preserves the original model views and lowering.
 #[trace("TC-472", "FR-038-AC-511", "FR-038-AC-512")]
 #[test]
-fn sufficient_visit_and_storage_bounds_preserve_the_original_model_views_and_lowering() {
+fn bounded_read_preserves_the_original_model_views_and_lowering() {
     let wire = v2_all_families();
     let bytes = canonical(&wire);
     let evidence = evidence_for(&wire);
     let limits = generous_limits();
     let reference = Execution::for_reader(limits);
-    let (result, budget) = reference.read(&bytes, limits, &evidence, u64::MAX);
+    let result = reference.read(&bytes, limits, &evidence);
     let Budgeted::Admitted(package) = &result else {
         panic!("the original all-families fixture must admit");
     };
@@ -444,90 +438,12 @@ fn sufficient_visit_and_storage_bounds_preserve_the_original_model_views_and_low
         package.selected_model_packages().next().is_some(),
         "genuine selected model views execute"
     );
-    let visits = budget.visits();
-    assert!(visits > 0);
-    for (visit_limit, storage) in [
-        (
-            visits,
-            StorageBudget::new(StorageClass::Workspace, limits.storage_bound()),
-        ),
-        (
-            visits.checked_add(1).expect("above visits"),
-            StorageBudget::new(StorageClass::Workspace, u64::MAX),
-        ),
-    ] {
-        let sufficient = Execution {
-            bounds: Execution::for_reader(limits).bounds,
-            storage,
-        };
-        let (again, _) = sufficient.read(&bytes, limits, &evidence, visit_limit);
-        // The shared oracle executes every node's kind/term/model/operation
-        // views, population projections, lowering result and canonical bytes.
-        assert_budgeted_results_equal(&result, &again, "original all-families sufficient bounds");
+    let again = Execution {
+        bounds: Execution::for_reader(limits).bounds,
+        storage: StorageBudget::new(StorageClass::Workspace, u64::MAX),
     }
-}
-
-/// The visit limits below a read's need stop it as incomplete for `work`;
-/// the limit equal to its need admits the same outcome.
-fn assert_visit_limits(label: &str, bytes: &[u8], evidence: &CheckedPackageEvidence) {
-    initialize_operation_catalog().expect("catalogue gate");
-    let limits = generous_limits();
-    let plain = CheckedPackageV2::read(bytes, limits, evidence);
-    let reference = Execution::for_reader(limits);
-    let (result, budget) = reference.read(bytes, limits, evidence, u64::MAX);
-    let visits = budget.visits();
-    assert!(visits > 0, "{label}: the read reaches discrete visits");
-    drop((result, budget));
-    for limit in [0, visits / 2, visits - 1] {
-        let execution = Execution::for_reader(limits);
-        let (result, budget) = execution.read(bytes, limits, evidence, limit);
-        let Budgeted::Incomplete(incomplete) = &result else {
-            panic!("{label}: a visit limit of {limit} of {visits} is incomplete: {result:?}");
-        };
-        assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-        assert_eq!(incomplete.limit, limit);
-        assert!(budget.visit_denial().is_some());
-        assert!(budget.visits() <= limit);
-        drop((result, budget));
-        assert_eq!(execution.storage.live(), 0, "{label}: nothing stays live");
-    }
-    let exact = Execution::for_reader(limits);
-    let (result, budget) = exact.read(bytes, limits, evidence, visits);
-    assert!(budget.visit_denial().is_none(), "{label}");
-    assert_eq!(budget.visits(), visits);
-    match (&plain, &result) {
-        (Plain::Admitted(a), Budgeted::Admitted(b)) => assert_eq!(a, b),
-        (Plain::Refused(a), Budgeted::Refused(b)) => assert_eq!(a, b),
-        other => panic!("{label}: exact visit limit preserves the outcome: {other:?}"),
-    }
-}
-
-#[trace("TC-472", "FR-038-AC-508", "FR-358-AC-4")]
-#[test]
-fn visit_limits_below_the_need_are_incomplete_for_work_on_a_genuine_package() {
-    let value = v2_all_families();
-    assert_visit_limits("genuine", &canonical(&value), &evidence_for(&value));
-}
-
-#[trace("TC-472", "FR-038-AC-508", "FR-358-AC-18")]
-#[test]
-fn visit_limits_below_the_need_are_incomplete_before_a_malformed_body_refusal() {
-    let mut value = v2_all_families();
-    let node = value["semantic_graph"]["nodes"]
-        .as_array_mut()
-        .expect("nodes")
-        .iter_mut()
-        .find(|node| node["node_tag"] == "expression" && node["semantic_form"] == "reference")
-        .expect("reference fixture");
-    node["body"] = serde_json::json!({"term":"reference"});
-    let bytes = canonical(&value);
-    let evidence = evidence_for(&value);
-    let result = CheckedPackageV2::read(&bytes, generous_limits(), &evidence);
-    assert!(
-        matches!(result, Plain::Refused(ref refusal) if refusal.code == CheckedPackageRefusalCode::InvalidSemanticGraph),
-        "genuine malformed-body first fault: {result:?}"
-    );
-    assert_visit_limits("malformed body", &bytes, &evidence);
+    .read(&bytes, limits, &evidence);
+    assert_budgeted_results_equal(&result, &again, "all-families bounded read");
 }
 
 /// A second read on the same storage owner sees the memory the first still
@@ -542,11 +458,11 @@ fn a_read_sees_the_storage_other_leases_hold() {
     let limits = generous_limits();
     let bound = 1_u64 << 32;
     let owner = Execution::with_storage_bound(limits, bound);
-    let (first, _) = owner.read(&bytes, limits, &evidence, limits.work);
+    let first = owner.read(&bytes, limits, &evidence);
     assert!(matches!(first, Budgeted::Admitted(_)));
     let held = owner.storage.live();
     assert!(held > 0);
-    let (second, _) = owner.read(&bytes, limits, &evidence, limits.work);
+    let second = owner.read(&bytes, limits, &evidence);
     assert!(matches!(second, Budgeted::Admitted(_)));
     let both = owner.storage.live();
     assert!(both > held, "the second read adds to the first's lease");
@@ -559,13 +475,13 @@ fn a_read_sees_the_storage_other_leases_hold() {
     drop(second);
     assert_eq!(owner.storage.live(), 0);
 
-    let (first, _) = owner.read(&bytes, limits, &evidence, limits.work);
+    let first = owner.read(&bytes, limits, &evidence);
     let fill = owner
         .storage
         .reserve(bound - held - (held - 1))
         .expect("the owner has room for the filler");
     let nearly_full = owner.storage.live();
-    let (second, _) = owner.read(&bytes, limits, &evidence, limits.work);
+    let second = owner.read(&bytes, limits, &evidence);
     assert!(
         is_workspace_stop(&second),
         "the second read finds {} free bytes and needs {held}: {second:?}",
@@ -619,110 +535,6 @@ fn original_dedicated_counter_observes_only_its_original_read() {
 #[path = "it/support/canonical_class_denial.rs"]
 mod canonical_class_denial;
 
-/// The work limit at which a read is incomplete at `path`: it publishes the
-/// pointer under a lease, and a storage bound below that lease stops it.
-fn assert_work_denial(
-    label: &str,
-    bytes: &[u8],
-    evidence: &CheckedPackageEvidence,
-    work: u64,
-    path: &str,
-) {
-    initialize_operation_catalog().expect("catalogue gate");
-    let limits = CheckedPackageReadLimits {
-        work,
-        ..generous_limits()
-    };
-    let execution = Execution::for_reader(limits);
-    let (result, budget) = execution.read(bytes, limits, evidence, work);
-    let Budgeted::Incomplete(outcome) = &result else {
-        panic!("{label}: the work control must be incomplete: {result:?}");
-    };
-    assert_eq!(outcome.limit_kind, CheckedPackageLimit::Work);
-    assert_eq!(outcome.limit, work);
-    assert_eq!(outcome.consumed, work + 1);
-    assert_eq!(
-        outcome.path.as_ref().map(|pointer| pointer.as_str()),
-        Some(path),
-        "{label}"
-    );
-    let live = execution.storage.live();
-    assert!(live > 0, "{label}: the pointer is held under a lease");
-    drop(budget);
-    let again = Execution::for_reader(limits)
-        .read(bytes, limits, evidence, work)
-        .0;
-    assert_eq!(again, result, "{label}: the work denial repeats");
-    drop(again);
-    drop(result);
-    assert_eq!(execution.storage.live(), 0);
-    assert_bounds_below_stop(label, bytes, limits, evidence, work, live);
-    let plain = CheckedPackageV2::read(bytes, limits, evidence);
-    assert_lease_properties(label, bytes, limits, evidence, &plain, ReadViewScope::Core);
-}
-
-#[trace("TC-472", "FR-038-AC-496", "FR-358-AC-18")]
-#[test]
-fn nominal_validation_work_denial_holds_its_original_body_pointer() {
-    // The work limit that lands the denial on the nominal body pointer. The
-    // read admits 20 work units before join stage 4 (edge existence), which
-    // admits 1 + dependencies per in-stage node of this four-node fixture
-    // (2 + 1 + 1 + 1 = 5); the nominal join's first work unit is node 3's
-    // body and its second is node 2's body.
-    const WORK: u64 = 20 + 5 + 1;
-    let wire = v2_nominal();
-    assert_work_denial(
-        "nominal body",
-        &canonical(&wire),
-        &evidence_for(&wire),
-        WORK,
-        "/semantic_graph/nodes/2/body",
-    );
-}
-
-fn importer_with_dependency() -> (Vec<u8>, CheckedPackageEvidence) {
-    let dependency_wire =
-        dependency_selection_inputs::dependency_selection_package("test/geometry");
-    let (_, dependency) = checked_package::admitted_dependency(&dependency_wire);
-    let mut importer = dependency_selection_inputs::dependency_selection_package("test/importer");
-    importer["lock"]["dependency_selections"] = serde_json::json!([{"identity":"test/geometry"}]);
-    let bytes = canonical(&importer);
-    let mut evidence = evidence_for(&importer);
-    evidence
-        .insert_dependency_package("test/geometry", dependency)
-        .expect("dependency");
-    (bytes, evidence)
-}
-
-#[trace("TC-472", "FR-038-AC-496", "FR-358-AC-18")]
-#[test]
-fn imported_nominals_work_denial_holds_its_original_graph_pointer() {
-    // Join stage 4 (edge existence) pays 1 unit for this fixture's one
-    // in-stage node before the imported nominal walk.
-    const WORK: u64 = 5 + 1;
-    let (bytes, evidence) = importer_with_dependency();
-    assert_work_denial(
-        "imported nominals",
-        &bytes,
-        &evidence,
-        WORK,
-        "/semantic_graph/nodes",
-    );
-}
-
-#[trace("TC-472", "FR-038-AC-496", "FR-358-AC-18")]
-#[test]
-fn dependency_closure_work_denial_holds_its_original_lock_pointer() {
-    let (bytes, evidence) = importer_with_dependency();
-    assert_work_denial(
-        "dependency closure",
-        &bytes,
-        &evidence,
-        1,
-        "/lock/dependency_selections/0",
-    );
-}
-
 #[trace("TC-472", "FR-038-AC-496", "FR-038-AC-511")]
 #[test]
 fn nonidentifier_enum_member_refusal_holds_its_diagnostic_lease() {
@@ -733,8 +545,7 @@ fn nonidentifier_enum_member_refusal_holds_its_diagnostic_lease() {
     let evidence = evidence_for(&wire);
     let limits = generous_limits();
     let execution = Execution::for_reader(limits);
-    let (result, budget) = execution.read(&bytes, limits, &evidence, limits.work);
-    drop(budget);
+    let result = execution.read(&bytes, limits, &evidence);
     let Budgeted::Refused(refusal) = &result else {
         panic!("nonidentifier scalar enum must refuse: {result:?}");
     };
@@ -765,7 +576,6 @@ fn nonidentifier_enum_member_refusal_holds_its_diagnostic_lease() {
         &bytes,
         limits,
         &evidence,
-        limits.work,
         live,
     );
     let plain = CheckedPackageV2::read(&bytes, limits, &evidence);

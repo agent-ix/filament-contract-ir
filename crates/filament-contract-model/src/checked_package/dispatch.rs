@@ -313,12 +313,16 @@ mod bounded_reader_tests {
     fn bounded_reader_keeps_validation_refusal_distinct_from_stop() {
         let evidence = CheckedPackageEvidence::new();
         let limits = CheckedPackageReadLimits::bounded();
-        let bytes = b"{}";
+        let bytes = b"not json";
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let uncancelled = bounds(Cancel::new());
         let refused =
             read_checked_package_bounded(bytes, limits, &evidence, &uncancelled, &storage);
-        assert!(matches!(refused, CheckedPackageDispatchResult::Refused(_)));
+        assert!(matches!(
+            refused,
+            CheckedPackageDispatchResult::Refused(ref refusal)
+                if refusal.code == CheckedPackageRefusalCode::MalformedWire
+        ));
 
         let cancel = Cancel::new();
         cancel.cancel(CancelCause::Requested);
@@ -340,7 +344,8 @@ mod bounded_reader_tests {
         );
         assert!(matches!(
             catalog_refused,
-            CheckedPackageDispatchResult::Refused(_)
+            CheckedPackageDispatchResult::Refused(ref refusal)
+                if refusal.code == CheckedPackageRefusalCode::MalformedWire
         ));
         let catalog_cancel = Cancel::new();
         catalog_cancel.cancel(CancelCause::Requested);

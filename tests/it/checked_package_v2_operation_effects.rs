@@ -10,7 +10,7 @@ use crate::support::checked_package::{
 use filament_canonical::Limits;
 use filament_contract_model::{
     encode_checked_package_v2, CheckedFrameModification, CheckedOperationEffectRow,
-    CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusalCause as Cause,
+    CheckedPackageReadLimits, CheckedPackageRefusalCause as Cause,
     CheckedPackageRefusalCode as Code, CheckedPackageSidecarsRef,
     CheckedPackageSourceCorrespondenceRef, CheckedPackageV2, CheckedPackageV2ReadResult,
 };
@@ -40,7 +40,7 @@ fn read_at(wire: &Value, limits: CheckedPackageReadLimits) -> CheckedPackageV2Re
 
 #[trace("TC-977", "FR-038-AC-408")]
 #[test]
-fn tight_work_limit_precedes_duplicate_effect_inspection() {
+fn duplicate_effect_inspection_refuses_at_its_pointer() {
     let mut wire = present();
     let entry = json!({"kind":"field","declaration":node_id("fixture/1515"),
         "name":"balance","scope":"every-object"});
@@ -50,34 +50,6 @@ fn tight_work_limit_precedes_duplicate_effect_inspection() {
         Code::MalformedWire,
         None,
         "/operation_effects/0/effect/modifies",
-    );
-
-    let mut low = 0;
-    let mut high = CheckedPackageReadLimits::bounded().work;
-    while low + 1 < high {
-        let middle = low + (high - low) / 2;
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = middle;
-        match read_at(&wire, limits) {
-            CheckedPackageV2ReadResult::Incomplete(_) => low = middle,
-            CheckedPackageV2ReadResult::Refused(_) => high = middle,
-            other => panic!("duplicate must never admit: {other:?}"),
-        }
-    }
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = high;
-    assert!(matches!(
-        read_at(&wire, limits),
-        CheckedPackageV2ReadResult::Refused(_)
-    ));
-    limits.work = high - 1;
-    let CheckedPackageV2ReadResult::Incomplete(incomplete) = read_at(&wire, limits) else {
-        panic!("work one below duplicate inspection must be incomplete");
-    };
-    assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-    assert_eq!(
-        incomplete.path.as_ref().map(|path| path.as_str()),
-        Some("/operation_effects/0/effect/modifies/1")
     );
 }
 

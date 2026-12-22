@@ -24,9 +24,9 @@ use filament_contract_model::{
     CheckedComparisonRefusal, CheckedExecutionPointRefusal, CheckedFieldReadForm,
     CheckedMemberType, CheckedNodeId, CheckedNodeTag, CheckedOccurrence, CheckedOccurrenceRole,
     CheckedOperationAnchorBody, CheckedOperationMember, CheckedPackageEvidence,
-    CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
-    CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageSourceCorrespondenceRef,
-    CheckedPackageV2, CheckedPackageV2ReadResult, CheckedStepRelationCapability, CheckedTerm,
+    CheckedPackageReadLimits, CheckedPackageRefusal, CheckedPackageRefusalCause,
+    CheckedPackageRefusalCode, CheckedPackageSourceCorrespondenceRef, CheckedPackageV2,
+    CheckedPackageV2ReadResult, CheckedStepRelationCapability, CheckedTerm,
     CompleteLoweringProfileV2, CompleteLoweringRecordV2, ExecutionPoint, ExecutionPointName,
     ModelForm, SelectedOperationIdentity, SelectedOperationMemberErrorCode,
     SelectedOperationMemberRow, SelectedOperationMembers, StateClauseKind,
@@ -4575,11 +4575,13 @@ fn record_package() -> Value {
     package
 }
 
-fn read_record_package(package: &Value, document: &Value, work: u64) -> CheckedPackageV2ReadResult {
+fn read_record_package(package: &Value, document: &Value) -> CheckedPackageV2ReadResult {
     let evidence = evidence_with_document(package, ORDERS, document);
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = work;
-    crate::read_and_account(&canonical(package), limits, &evidence)
+    crate::read_and_account(
+        &canonical(package),
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+    )
 }
 
 /// The object field and the record's own field resolve against separate
@@ -4589,11 +4591,7 @@ fn read_record_package(package: &Value, document: &Value, work: u64) -> CheckedP
 fn tc_056_selected_record_frame_fields_resolve_their_own_names() {
     let package = record_package();
     let document = records_document();
-    let admitted = match read_record_package(
-        &package,
-        &document,
-        CheckedPackageReadLimits::bounded().work,
-    ) {
+    let admitted = match read_record_package(&package, &document) {
         CheckedPackageV2ReadResult::Admitted(admitted) => admitted,
         other => panic!("selected record frame must admit: {other:?}"),
     };
@@ -4618,7 +4616,7 @@ fn tc_056_selected_record_frame_fields_resolve_their_own_names() {
     entries[index]["name"] = json!("ghost");
     settle(&mut ghost);
     refresh_relation_operation_contract_records(&mut ghost);
-    match read_record_package(&ghost, &document, CheckedPackageReadLimits::bounded().work) {
+    match read_record_package(&ghost, &document) {
         CheckedPackageV2ReadResult::Refused(refusal) => assert_eq!(
             (
                 refusal.code,
@@ -4638,11 +4636,7 @@ fn tc_056_selected_record_frame_fields_resolve_their_own_names() {
         json!("scaled");
     settle(&mut operation_name);
     refresh_relation_operation_contract_records(&mut operation_name);
-    match read_record_package(
-        &operation_name,
-        &document,
-        CheckedPackageReadLimits::bounded().work,
-    ) {
+    match read_record_package(&operation_name, &document) {
         CheckedPackageV2ReadResult::Refused(refusal) => assert_eq!(
             (
                 refusal.code,
@@ -4712,11 +4706,7 @@ fn tc_056_selected_record_frame_field_keeps_inherited_ambiguity() {
     deps.push(node_id(&key));
     deps.sort_by(id_order);
     settle(&mut package);
-    match read_record_package(
-        &package,
-        &document,
-        CheckedPackageReadLimits::bounded().work,
-    ) {
+    match read_record_package(&package, &document) {
         CheckedPackageV2ReadResult::Refused(refusal) => assert_eq!(
             (
                 refusal.code,
@@ -4730,44 +4720,6 @@ fn tc_056_selected_record_frame_field_keeps_inherited_ambiguity() {
             )
         ),
         other => panic!("record inherited ambiguity must refuse: {other:?}"),
-    }
-}
-
-/// The whole reader admits at its exact work budget and returns typed
-/// incomplete at the next lower budget. Its last charge is a later state
-/// clause target; the selected-row charges are asserted beside the tables.
-#[trace("TC-056", "FR-040-AC-16")]
-#[test]
-fn tc_056_selected_record_fields_obey_exact_work_limit() {
-    let package = record_package();
-    let document = records_document();
-    let read = |work| read_record_package(&package, &document, work);
-    let (mut low, mut high) = (0, CheckedPackageReadLimits::bounded().work);
-    assert!(matches!(
-        read(high),
-        CheckedPackageV2ReadResult::Admitted(_)
-    ));
-    while low < high {
-        let middle = low + (high - low) / 2;
-        match read(middle) {
-            CheckedPackageV2ReadResult::Admitted(_) => high = middle,
-            CheckedPackageV2ReadResult::Incomplete(_) => low = middle + 1,
-            other => panic!("expected admission or incomplete: {other:?}"),
-        }
-    }
-    assert!(matches!(read(low), CheckedPackageV2ReadResult::Admitted(_)));
-    match read(low - 1) {
-        CheckedPackageV2ReadResult::Incomplete(record) => {
-            assert_eq!(
-                record.limit_kind,
-                filament_contract_model::CheckedPackageLimit::Work
-            );
-            assert_eq!(
-                record.path.as_ref().map(|path| path.as_str()),
-                Some("/semantic_graph/nodes/25/owner")
-            );
-        }
-        other => panic!("one unit below exact must be incomplete: {other:?}"),
     }
 }
 
@@ -4790,11 +4742,7 @@ fn tc_056_record_field_defects_keep_reader_precedence() {
     entries.reverse();
     let reversed = entries.len() - 1 - record;
     settle(&mut package);
-    match read_record_package(
-        &package,
-        &document,
-        CheckedPackageReadLimits::bounded().work,
-    ) {
+    match read_record_package(&package, &document) {
         CheckedPackageV2ReadResult::Refused(refusal) => assert_eq!(
             (
                 refusal.code,
@@ -4817,11 +4765,7 @@ fn tc_056_record_field_defects_keep_reader_precedence() {
     // Keep the old key deliberately: the owner/key join must be checked before
     // the later frame name defect.
     refresh_identity(&mut package);
-    match read_record_package(
-        &package,
-        &document,
-        CheckedPackageReadLimits::bounded().work,
-    ) {
+    match read_record_package(&package, &document) {
         CheckedPackageV2ReadResult::Refused(refusal) => {
             assert_eq!(refusal.code, Code::MissingDeclaration);
             assert_eq!(refusal.cause, Some(Cause::MissingSelection));
@@ -4843,7 +4787,7 @@ fn tc_056_record_field_defects_keep_reader_precedence() {
     stale["semantic_graph"]["nodes"][stale_frame]["body"]["modifies"][stale_entry]["name"] =
         json!("ghost");
     refresh_identity(&mut stale);
-    match read_record_package(&stale, &document, CheckedPackageReadLimits::bounded().work) {
+    match read_record_package(&stale, &document) {
         CheckedPackageV2ReadResult::Refused(refusal) => assert_eq!(
             (
                 refusal.code,
@@ -4900,11 +4844,7 @@ fn tc_056_record_name_defects_follow_frame_node_key_order() {
         .into_iter()
         .min_by_key(|(_, node)| node["node_id"]["path"][0].as_str().expect("frame key"))
         .expect("the lower-key frame");
-    match read_record_package(
-        &package,
-        &document,
-        CheckedPackageReadLimits::bounded().work,
-    ) {
+    match read_record_package(&package, &document) {
         CheckedPackageV2ReadResult::Refused(refusal) => assert_eq!(
             (
                 refusal.code,
@@ -4941,15 +4881,13 @@ fn unselected_key() -> String {
 
 /// Reads `value` with [`orders_document`] supplied under its identity.
 fn read_model(value: &Value) -> CheckedPackageV2ReadResult {
-    read_model_with_work(value, CheckedPackageReadLimits::bounded().work)
-}
-
-fn read_model_with_work(value: &Value, work: u64) -> CheckedPackageV2ReadResult {
     let document = orders_document();
     let evidence = evidence_with_document(value, ORDERS, &document);
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = work;
-    crate::read_and_account(&canonical(value), limits, &evidence)
+    crate::read_and_account(
+        &canonical(value),
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+    )
 }
 
 fn model_admits(case: &str, value: &Value) {
@@ -5232,45 +5170,6 @@ fn tc_056_scoped_deletes_check_resolved_operation_after_frame_step() {
     admits(&package.value);
 }
 
-#[trace("TC-056", "FR-040-AC-27")]
-#[test]
-fn tc_056_scoped_delete_parameter_scan_charges_validation_work() {
-    let frame = ModelPackage::new().frame();
-    let parameter = ModelPackage::new().edit(frame, |node| {
-        node["body"]["deletes_scoped"] = json!([{"kind": "parameter", "name": "n"}]);
-    });
-    let (mut low, mut high) = (0, CheckedPackageReadLimits::bounded().work);
-    while low < high {
-        let middle = low + (high - low) / 2;
-        match read_model_with_work(&parameter.value, middle) {
-            CheckedPackageV2ReadResult::Incomplete(_) => low = middle + 1,
-            CheckedPackageV2ReadResult::Refused(refusal)
-                if refusal.code == Code::MissingDeclaration
-                    && refusal.cause == Some(Cause::MissingName) =>
-            {
-                high = middle;
-            }
-            other => panic!("expected a work limit or missing name: {other:?}"),
-        }
-    }
-    let incomplete = match read_model_with_work(&parameter.value, low - 1) {
-        CheckedPackageV2ReadResult::Incomplete(incomplete) => incomplete,
-        other => panic!("expected work limit at scoped parameter scan, got {other:?}"),
-    };
-    assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-    assert_eq!(incomplete.consumed, low);
-    assert_eq!(
-        incomplete.path.as_ref().map(|path| path.as_str()),
-        Some(format!("/semantic_graph/nodes/{frame}/body").as_str())
-    );
-    let refusal = match read_model_with_work(&parameter.value, low) {
-        CheckedPackageV2ReadResult::Refused(refusal) => refusal,
-        other => panic!("expected missing-name after paying for scan, got {other:?}"),
-    };
-    assert_eq!(refusal.code, Code::MissingDeclaration);
-    assert_eq!(refusal.cause, Some(Cause::MissingName));
-}
-
 impl ModelPackage {
     /// Binds the anchor, and the frame it names, to `context` and `operation`.
     fn anchored(self, context: &str, operation: &str) -> Self {
@@ -5375,55 +5274,6 @@ fn tc_056_a_field_entry_resolves_among_the_selected_object_types_fields() {
         Cause::MissingSelection,
         &format!("/semantic_graph/nodes/{owner}/node_id"),
     );
-}
-
-/// A frame entry naming an inherited field is charged for the selected
-/// subtype's whole field table by the package reader. `Sub` has two effective
-/// fields here and `Order` has one. The subtype variant adds one graph
-/// dependency edge as well; after that edge's unit is subtracted, its
-/// admission budget differs by one field-table entry.
-#[trace("TC-227", "FR-038-AC-144")]
-#[test]
-fn tc_227_a_frame_field_entry_charges_its_effective_table_end_to_end() {
-    let mut document = orders_document();
-    document["types"][1]["fields"] = json!([domain_field(SUB_NODE, "extra")]);
-    let smallest = |declaring: &str| {
-        let mut value = ModelPackage::new().modifying(declaring, "total").value;
-        let frame = position(&value, "state", "frame");
-        let dependencies = value["semantic_graph"]["nodes"][frame]["dependencies"]
-            .as_array()
-            .expect("frame dependencies")
-            .len();
-        settle_state_clause_fixture(&mut value);
-        let evidence = evidence_with_document(&value, ORDERS, &document);
-        let read = |work| {
-            let mut limits = CheckedPackageReadLimits::bounded();
-            limits.work = work;
-            crate::read_and_account(&canonical(&value), limits, &evidence)
-        };
-        let (mut low, mut high) = (0, CheckedPackageReadLimits::bounded().work);
-        assert!(matches!(
-            read(high),
-            CheckedPackageV2ReadResult::Admitted(_)
-        ));
-        while low < high {
-            let middle = low + (high - low) / 2;
-            match read(middle) {
-                CheckedPackageV2ReadResult::Admitted(_) => high = middle,
-                CheckedPackageV2ReadResult::Incomplete(_) => low = middle + 1,
-                other => panic!("expected admission or work limit, got {other:?}"),
-            }
-        }
-        assert!(matches!(
-            read(low - 1),
-            CheckedPackageV2ReadResult::Incomplete(_)
-        ));
-        (low, dependencies)
-    };
-    let (sub_work, sub_edges) = smallest(&model_key(SUB_NODE));
-    let (order_work, order_edges) = smallest(&model_key(ORDER_NODE));
-    assert_eq!(sub_edges, order_edges + 1);
-    assert_eq!(sub_work - order_work - 1, 1, "one extra table entry");
 }
 
 /// ACs: FR-040-AC-7

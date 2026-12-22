@@ -746,7 +746,6 @@ mod tests {
             edges: 10_000_000,
             occurrences: 10_000_000,
             diagnostics: 10_000,
-            work: 1_000_000_000,
         };
         let crate::CheckedPackageV2ReadResult::Admitted(package) = CheckedPackageV2::read(
             &super::super::genuine_bytes_under_current_rules(include_bytes!(

@@ -1051,12 +1051,11 @@ fn tc_447_shared_expression_uses_each_supplied_occurrence_and_direct_narrow() {
     assert_eq!(result(&application_one, &first), first_result);
 }
 
-/// Scalar operands, source map, result context and work boundaries for the admitted fixture with a declared protocol body.
+/// Scalar operands, source map, and result context for an admitted fixture with a declared protocol body.
 #[trace("TC-447", "FR-049-AC-5")]
 #[test]
-fn scalar_and_result_views_and_work_boundaries_hold_on_the_admitted_fixture() {
+fn scalar_and_result_views_hold_on_the_admitted_fixture() {
     let wire = fixture();
-    let bytes = canonical(&wire);
     let checked = admit(&wire);
     let add = by_operation(&checked, "filament.op.integer.add");
     let narrow = by_operation(&checked, "filament.op.numeric.narrow");
@@ -1113,28 +1112,6 @@ fn scalar_and_result_views_and_work_boundaries_hold_on_the_admitted_fixture() {
     let authored_sources: Vec<filament_contract_model::CheckedSourceMapEntry> =
         serde_json::from_value(wire["source_map"].clone()).expect("authored sources");
     assert_eq!(checked.source_map(), authored_sources);
-    let evidence = evidence_for(&wire);
-    let mut low = 0;
-    let mut high = CheckedPackageReadLimits::bounded().work;
-    while low + 1 < high {
-        let middle = low + (high - low) / 2;
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = middle;
-        match crate::read_and_account(&bytes, limits, &evidence) {
-            CheckedPackageV2ReadResult::Admitted(_) => high = middle,
-            CheckedPackageV2ReadResult::Incomplete(_) => low = middle,
-            other => panic!("baseline work: {other:?}"),
-        }
-    }
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = high - 1;
-    let CheckedPackageV2ReadResult::Incomplete(incomplete) =
-        crate::read_and_account(&bytes, limits, &evidence)
-    else {
-        panic!("work boundary");
-    };
-    assert_eq!(incomplete.consumed, high);
-
     let contract = package(&checked, &[add.node_id.clone(), narrow.node_id.clone()]);
     let result = contract.result_context(
         &source_key(&add.node_id),
@@ -1178,25 +1155,4 @@ fn scalar_and_result_views_and_work_boundaries_hold_on_the_admitted_fixture() {
         missing_view.context,
         ContractResultContextV1::IncompleteContext
     );
-    let contract_bytes = canonical(&serde_json::to_value(contract.wire()).expect("wire"));
-    let mut low = 0;
-    let mut high = CheckedPackageReadLimits::bounded().work;
-    while low + 1 < high {
-        let middle = low + (high - low) / 2;
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = middle;
-        match ContractPackageWireV1::read(&contract_bytes, limits, &ContractDependencies::new()) {
-            ContractPackageReadResult::Admitted(_) => high = middle,
-            ContractPackageReadResult::Incomplete(_) => low = middle,
-            other => panic!("baseline contract work: {other:?}"),
-        }
-    }
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = high - 1;
-    let ContractPackageReadResult::Incomplete(incomplete) =
-        ContractPackageWireV1::read(&contract_bytes, limits, &ContractDependencies::new())
-    else {
-        panic!("contract work boundary");
-    };
-    assert_eq!(incomplete.consumed, high);
 }

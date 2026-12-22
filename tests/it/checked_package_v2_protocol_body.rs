@@ -16,11 +16,10 @@ use crate::support::checked_package::{
     structural_id, structural_key, v2_all_families, wire_form, COMPLETE_VALUE_FEATURE,
 };
 use filament_contract_model::{
-    CheckedNodeId, CheckedNodePathSegment, CheckedPackageEvidence, CheckedPackageLimit,
-    CheckedPackageReadLimits, CheckedPackageRefusal, CheckedPackageRefusalCause,
-    CheckedPackageRefusalCode, CheckedPackageV2, CheckedPackageV2ReadResult,
-    CheckedProtocolActivation, CheckedProtocolActivationRow, CheckedProtocolRefusalDetail,
-    CheckedTerm,
+    CheckedNodeId, CheckedNodePathSegment, CheckedPackageEvidence, CheckedPackageReadLimits,
+    CheckedPackageRefusal, CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
+    CheckedPackageV2ReadResult, CheckedProtocolActivation, CheckedProtocolActivationRow,
+    CheckedProtocolRefusalDetail, CheckedTerm,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -38,53 +37,6 @@ fn settle_after_structural_rekey(package: &mut Value) {
     // joins and sorts those dependencies using the new structural identities.
     settle(package);
     settle(package);
-}
-
-fn read_at_work(package: &Value, work: u64) -> CheckedPackageV2ReadResult {
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = work;
-    crate::read_and_account(&canonical(package), limits, &evidence_for(package))
-}
-
-fn decision_work(package: &Value) -> u64 {
-    let (mut lower, mut upper) = (0, CheckedPackageReadLimits::bounded().work);
-    assert!(matches!(
-        read_at_work(package, upper),
-        CheckedPackageV2ReadResult::Admitted(_) | CheckedPackageV2ReadResult::Refused(_)
-    ));
-    while lower + 1 < upper {
-        let middle = lower + (upper - lower) / 2;
-        if matches!(
-            read_at_work(package, middle),
-            CheckedPackageV2ReadResult::Incomplete(_)
-        ) {
-            lower = middle;
-        } else {
-            upper = middle;
-        }
-    }
-    upper
-}
-
-fn longest_nested_work_charge_run(package: &Value, nested: usize, boundary: u64) -> Vec<u64> {
-    let path = format!("/semantic_graph/nodes/{nested}");
-    let mut run = Vec::new();
-    let mut longest = Vec::new();
-    for work in boundary.saturating_sub(32)..boundary + 32 {
-        if matches!(read_at_work(package, work), CheckedPackageV2ReadResult::Incomplete(ref incomplete)
-            if incomplete.limit_kind == CheckedPackageLimit::Work
-                && incomplete.path.as_ref().is_some_and(|candidate| candidate.as_str() == path)
-                && incomplete.consumed == work + 1)
-        {
-            run.push(work);
-            if run.len() > longest.len() {
-                longest.clone_from(&run);
-            }
-        } else {
-            run.clear();
-        }
-    }
-    longest
 }
 
 fn read_with_model(
@@ -12789,77 +12741,6 @@ fn protocol_channel_admits_fifo_inherited_and_tuple_model_keys() {
 /// The model-document walk is charged to the read context. The same document
 /// keyed `fifo` (the walk runs) costs more to read than declared `unordered`
 /// (it does not), and the difference grows with the chain the walk follows.
-#[trace("TC-1770", "FR-726-AC-2", "FR-372-AC-2")]
-#[test]
-fn protocol_channel_fifo_model_walk_is_visited_under_the_read_context() {
-    let chain = |length: usize| {
-        let names: Vec<&'static str> = (0..length)
-            .map(|at| &*Box::leak(format!("Link{at}").into_boxed_str()))
-            .collect();
-        let mut declarations = Vec::new();
-        for (at, name) in names.iter().enumerate() {
-            let next = names.get(at + 1);
-            let identity = next.map(|next| format!("ix://test/families/{next}"));
-            declarations.push(match identity {
-                Some(identity) => model_record(
-                    name,
-                    &[
-                        ("count", NATIVE_INT, false),
-                        ("next", identity.as_str(), false),
-                    ],
-                ),
-                None => model_record(name, &[("count", NATIVE_INT, false)]),
-            });
-        }
-        fifo_model_key_package(&declarations, names[0])
-    };
-    let work_needed = |package: &Value, evidence: &CheckedPackageEvidence| {
-        let read = |work: u64| {
-            let mut limits = CheckedPackageReadLimits::bounded();
-            limits.work = work;
-            crate::read_and_account(&canonical(package), limits, evidence)
-        };
-        let (mut lower, mut upper) = (0, CheckedPackageReadLimits::bounded().work);
-        assert!(matches!(
-            read(upper),
-            CheckedPackageV2ReadResult::Admitted(_)
-        ));
-        while lower + 1 < upper {
-            let middle = lower + (upper - lower) / 2;
-            if matches!(read(middle), CheckedPackageV2ReadResult::Incomplete(_)) {
-                lower = middle;
-            } else {
-                upper = middle;
-            }
-        }
-        assert!(matches!(
-            read(upper - 1),
-            CheckedPackageV2ReadResult::Incomplete(ref incomplete)
-                if incomplete.limit_kind == CheckedPackageLimit::Work
-        ));
-        upper
-    };
-    // The walk's own work: the FIFO read less the same document, `unordered`.
-    let walk_work = |length: usize| {
-        let (fifo, evidence) = chain(length);
-        let mut unordered = fifo.clone();
-        let channel = protocol_position(&unordered, "channel");
-        unordered["semantic_graph"]["nodes"][channel]["body"]["arguments"][3]["value"] = json!({
-            "term": "aggregate", "members": [{"term": "binding", "name": "kind", "value": {
-                "term": "literal", "type": node_id(&family_key("a1a1")),
-                "value_kind": "text", "value": "unordered"
-            }}]
-        });
-        settle(&mut unordered);
-        work_needed(&fifo, &evidence) - work_needed(&unordered, &evidence)
-    };
-    let (short, long) = (walk_work(1), walk_work(12));
-    assert!(
-        long > short + 11,
-        "the walk charges each declaration it follows: 1 record {short}, 12 records {long}"
-    );
-}
-
 /// Trace: FR-372-AC-2
 #[trace("FR-372-AC-2")]
 #[test]
@@ -14222,13 +14103,8 @@ fn nested_repeat_stops_at_first_false_two_atom_valuation() {
 /// Trace: FR-038-AC-352, FR-038-AC-353
 #[trace("TC-048", "FR-038-AC-352", "FR-038-AC-353")]
 #[test]
-fn nested_repeat_valuation_charges_and_denial_precede_progress() {
+fn nested_repeat_guard_refuses_unsupported_construct() {
     let (mut package, outer, nested) = nested_repeat_case();
-    let later_control = nested + 1;
-    assert_eq!(
-        package["semantic_graph"]["nodes"][later_control]["declaration"]["qualified_name"],
-        json!(["Example", "OrderFlow", "run", "Main", "Holder", "Right"])
-    );
     let (a, b) = boolean_atoms(&mut package);
     let not_a = boolean_expression(
         &mut package,
@@ -14251,41 +14127,16 @@ fn nested_repeat_valuation_charges_and_denial_precede_progress() {
     );
     let disjunction = boolean_expression(&mut package, "filament.op.boolean.or", &[a, b]);
     set_nested_guard(&mut package, nested, &disjunction, &[]);
-    let first_decision = decision_work(&package);
     assert!(
-        matches!(read_at_work(&package, first_decision), CheckedPackageV2ReadResult::Refused(ref refusal)
+        matches!(read(&package), CheckedPackageV2ReadResult::Refused(ref refusal)
         if refusal.code == CheckedPackageRefusalCode::UnsupportedConstruct
             && refusal.loci[0].path.as_ref().is_some_and(|path| path.as_str() == format!("/semantic_graph/nodes/{outer}")))
     );
-    assert!(longest_nested_work_charge_run(&package, nested, first_decision).len() < 4);
     set_nested_guard(&mut package, nested, &tautology, &[]);
-    let four = longest_nested_work_charge_run(&package, nested, first_decision);
-    assert_eq!(four.len(), 4);
-    let v = four[3] + 1;
-    let CheckedPackageV2ReadResult::Incomplete(denied) = read_at_work(&package, v - 1) else {
-        panic!("V-1 must deny the fourth nested valuation");
-    };
-    assert_eq!(denied.limit_kind, CheckedPackageLimit::Work);
-    assert_eq!(denied.limit, v - 1);
-    assert_eq!(denied.consumed, v);
-    assert_eq!(
-        denied.path.as_ref().map(ToString::to_string),
-        Some(format!("/semantic_graph/nodes/{nested}"))
-    );
-    let CheckedPackageV2ReadResult::Incomplete(later) = read_at_work(&package, v) else {
-        panic!("V must reach the next charged package value");
-    };
-    assert_eq!(later.limit_kind, CheckedPackageLimit::Work);
-    assert_eq!(later.limit, v);
-    assert_eq!(later.consumed, v + 1);
-    assert_eq!(
-        later.path.as_ref().map(ToString::to_string),
-        Some(format!("/semantic_graph/nodes/{later_control}"))
-    );
-    let t = decision_work(&package);
     assert!(matches!(
-        read_at_work(&package, t),
-        CheckedPackageV2ReadResult::Admitted(_)
+        read(&package),
+        CheckedPackageV2ReadResult::Refused(ref refusal)
+            if refusal.code == CheckedPackageRefusalCode::UnsupportedConstruct
     ));
 
     set_nested_guard(
@@ -14293,11 +14144,6 @@ fn nested_repeat_valuation_charges_and_denial_precede_progress() {
         nested,
         &tautology,
         std::slice::from_ref(&disjunction),
-    );
-    assert_eq!(
-        longest_nested_work_charge_run(&package, nested, first_decision + 8).len(),
-        8,
-        "unread visible atom must double the valuation count"
     );
     set_nested_guard(&mut package, nested, &tautology, &[]);
 
@@ -14333,21 +14179,8 @@ fn nested_repeat_valuation_charges_and_denial_precede_progress() {
     package["semantic_graph"]["nodes"][nested]["body"]["arguments"][6]["value"]["members"] =
         json!([{"term": "reference", "target": exhausted_target}]);
     settle(&mut package);
-    let zero_decision = decision_work(&package);
-    let zero_run = longest_nested_work_charge_run(&package, nested, zero_decision);
-    assert_eq!(zero_run.len(), 4, "maximum zero must still run valuation");
-    let CheckedPackageV2ReadResult::Incomplete(zero_denied) = read_at_work(&package, zero_run[0])
-    else {
-        panic!("maximum zero must charge its first valuation");
-    };
-    assert_eq!(zero_denied.limit_kind, CheckedPackageLimit::Work);
-    assert_eq!(zero_denied.consumed, zero_run[0] + 1);
-    assert_eq!(
-        zero_denied.path.as_ref().map(ToString::to_string),
-        Some(format!("/semantic_graph/nodes/{nested}"))
-    );
     assert!(
-        matches!(read_at_work(&package, zero_decision), CheckedPackageV2ReadResult::Refused(ref refusal)
+        matches!(read(&package), CheckedPackageV2ReadResult::Refused(ref refusal)
         if refusal.code == CheckedPackageRefusalCode::UnsupportedConstruct
             && refusal.loci[0].path.as_ref().is_some_and(|path| path.as_str() == format!("/semantic_graph/nodes/{outer}")))
     );
@@ -14422,8 +14255,7 @@ fn nested_repeat_causal_cycle_precedes_valuation_and_progress() {
     let (a, b) = boolean_atoms(&mut package);
     let guard = boolean_expression(&mut package, "filament.op.boolean.or", &[a, b]);
     set_nested_guard(&mut package, nested, &guard, &[]);
-    let decision = decision_work(&package);
-    let CheckedPackageV2ReadResult::Refused(refusal) = read_at_work(&package, decision) else {
+    let CheckedPackageV2ReadResult::Refused(refusal) = read(&package) else {
         panic!("outer repeat must refuse after a complete valuation");
     };
     assert_eq!(
@@ -14435,23 +14267,12 @@ fn nested_repeat_causal_cycle_precedes_valuation_and_progress() {
         refusal.loci[0].path.as_ref().map(ToString::to_string),
         Some(format!("/semantic_graph/nodes/{outer}"))
     );
-    let nested_path = format!("/semantic_graph/nodes/{nested}");
-    let nested_charges = (decision.saturating_sub(32)..decision).filter(|work| matches!(
-        read_at_work(&package, *work), CheckedPackageV2ReadResult::Incomplete(ref incomplete)
-            if incomplete.limit_kind == CheckedPackageLimit::Work
-                && incomplete.path.as_ref().is_some_and(|path| path.as_str() == nested_path)
-    )).collect::<Vec<_>>();
-    // Reverse progress visits this node after the single false valuation.
-    let denied = nested_charges[nested_charges.len() - 2];
     let event = package["semantic_graph"]["nodes"][children[0]]["node_id"].clone();
     package["semantic_graph"]["nodes"][holder]["body"]["arguments"][0]["value"]["members"][1]
         ["value"]["target"] = event;
     settle(&mut package);
-    let CheckedPackageV2ReadResult::Refused(refusal) = read_at_work(&package, denied) else {
-        panic!(
-            "causal cycle must win over denied valuation: {:?}",
-            read_at_work(&package, denied)
-        );
+    let CheckedPackageV2ReadResult::Refused(refusal) = read(&package) else {
+        panic!("causal cycle must refuse before unsupported repeat semantics");
     };
     assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
     assert_eq!(
@@ -14757,14 +14578,12 @@ fn standalone_repeat_does_not_valuate_thirty_visible_atoms() {
         "standalone guard: {:?}",
         read(&package)
     );
-    let guard_work = decision_work(&package);
     set_nested_guard(&mut package, repeat, &true_guard, &visible);
     assert!(
         matches!(read(&package), CheckedPackageV2ReadResult::Admitted(_)),
         "true replacement: {:?}",
         read(&package)
     );
-    assert_eq!(decision_work(&package), guard_work);
 }
 
 /// Trace: FR-038-AC-290
