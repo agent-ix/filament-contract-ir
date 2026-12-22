@@ -14,7 +14,7 @@ fn model_time(
     clause: &filament_contract_model::CheckedNodeId,
 ) -> Result<
     Option<filament_contract_model::CheckedModelTimeBoundedRead<'_>>,
-    CheckedModelTimeBoundedError,
+    CheckedModelTimeBoundedError<'_>,
 > {
     let bounds = filament_exact::Bounds::unbounded();
     let storage =

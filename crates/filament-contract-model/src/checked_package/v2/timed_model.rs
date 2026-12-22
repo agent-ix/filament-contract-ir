@@ -3624,19 +3624,19 @@ pub enum CheckedModelTimeReadErrorCode {
 /// No partial model-time binding is returned on a read refusal.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("model-time read refused: {code:?} at {at:?}")]
-pub struct CheckedModelTimeReadError {
+pub struct CheckedModelTimeReadError<'a> {
     /// Stable refusal code.
     pub code: CheckedModelTimeReadErrorCode,
-    /// The first uncharged node, or the wrong clause.
-    pub at: Box<CheckedNodeId>,
+    /// The supplied node when it is not an admitted Timed clause.
+    pub at: &'a CheckedNodeId,
 }
 
 /// A bounded model-time read refusal or exact kernel Stop.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
-pub enum CheckedModelTimeBoundedError {
+pub enum CheckedModelTimeBoundedError<'a> {
     /// The supplied node is not an admitted Timed clause.
     #[error(transparent)]
-    Refused(CheckedModelTimeReadError),
+    Refused(CheckedModelTimeReadError<'a>),
     /// Kernel cancellation or value bounds stopped the read.
     #[error("model-time read stopped: {0:?}")]
     Stopped(filament_exact::Stop),
@@ -3645,12 +3645,15 @@ pub enum CheckedModelTimeBoundedError {
 impl super::CheckedPackageV2 {
     /// Read one Timed model clause under kernel bounds. This borrows retained
     /// identities and needs no additional storage reservation.
-    pub fn model_time_for_clause_bounded(
+    pub fn model_time_for_clause_bounded<'a>(
         &self,
-        clause: &CheckedNodeId,
+        clause: &'a CheckedNodeId,
         bounds: &filament_exact::Bounds,
         _storage: &filament_exact::StorageBudget,
-    ) -> Result<Option<CheckedModelTimeBoundedRead<'_>>, CheckedModelTimeBoundedError> {
+    ) -> Result<
+        Option<CheckedModelTimeBoundedRead<'_>>,
+        CheckedModelTimeBoundedError<'a>,
+    > {
         bounds
             .poll()
             .map_err(CheckedModelTimeBoundedError::Stopped)?;
@@ -3666,7 +3669,7 @@ impl super::CheckedPackageV2 {
             return Err(CheckedModelTimeBoundedError::Refused(
                 CheckedModelTimeReadError {
                     code: CheckedModelTimeReadErrorCode::WrongClause,
-                    at: Box::new(clause.clone()),
+                    at: clause,
                 },
             ));
         }
