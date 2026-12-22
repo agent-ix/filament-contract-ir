@@ -1137,7 +1137,6 @@ mod lossless_budget_tests {
             edges: 1 << 26,
             occurrences: 1 << 26,
             diagnostics: 1 << 24,
-            work: u64::MAX,
         };
         let mut budget = test_context(u64::MAX);
         let result = CheckedPackageV2::read_with_budget(&bytes, limits, &evidence, &mut budget);
@@ -1481,7 +1480,6 @@ mod schema_policy_tests {
             edges: 1 << 26,
             occurrences: 1 << 26,
             diagnostics: 1 << 24,
-            work: u64::MAX,
         };
         let run = |storage| {
             let mut budget = test_context(storage);

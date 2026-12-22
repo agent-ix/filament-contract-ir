@@ -7,7 +7,18 @@
 
 use std::{env, fs, path::PathBuf};
 
-use ix_trace_rs::trace;
+use filament_checked::model::temporal::TimeSourceKind;
+use filament_contract_model as current_ir;
+use filament_contract_model::{
+    CheckedMonitorClock, CheckedNodeId, CheckedOccurrence, CheckedOccurrenceRole,
+    CheckedPackageDispatchResult, CheckedPackageReadLimits, CheckedPackageV2, CheckedRational,
+    NativeJoinLocus, NativeJoinLocusSource, SelectedMonitorAuthorityComponent,
+    SelectedMonitorAuthorityErrorCode, SelectedMonitorAuthorityRow, SelectedMonitorClosureRows,
+    SelectedMonitorTimeSource, SelectedMonitorTypeClosure, SelectedMonitorTypeClosureBoundedError,
+    SelectedMonitorTypeClosureError, SelectedMonitorTypeClosureErrorCode,
+};
+use filament_exact::{Cancel, Integer, Rational};
+use filament_observation::authority::{self, clock, progress, SubjectSelection};
 use fsl_analyze::monitor_root::{
     emit_plan_root, AdmittedPlanAuthority, PlanAuthoritySelection, PlanAuthorityValidationCaps,
     PlanRoot, PlanRootRequest,
@@ -16,20 +27,7 @@ use fsl_foundation::SourceIdentity;
 use fsl_replay::spine::SpineLimits;
 use fsl_replay::{MonitorTarget, TimingObligationSettings};
 use fsl_semantics::library::LibraryName;
-use filament_contract_model as current_ir;
-use filament_checked::model::temporal::TimeSourceKind;
-use filament_contract_model::{
-    CheckedMonitorClock, CheckedNodeId, CheckedOccurrence,
-    CheckedOccurrenceRole, CheckedPackageDispatchResult, CheckedPackageReadLimits,
-    CheckedPackageV2, CheckedRational, NativeJoinLocus, NativeJoinLocusSource,
-    SelectedMonitorAuthorityComponent, SelectedMonitorAuthorityErrorCode,
-    SelectedMonitorAuthorityRow, SelectedMonitorClosureRows, SelectedMonitorTimeSource,
-    SelectedMonitorTypeClosure, SelectedMonitorTypeClosureBoundedError,
-    SelectedMonitorTypeClosureError,
-    SelectedMonitorTypeClosureErrorCode,
-};
-use filament_exact::{Cancel, Integer, Rational};
-use filament_observation::authority::{self, clock, progress, SubjectSelection};
+use ix_trace_rs::trace;
 use serde_json::{json, Value};
 
 #[path = "support/observation.rs"]
@@ -41,18 +39,15 @@ const LIMITS: CheckedPackageReadLimits = CheckedPackageReadLimits {
     edges: 10_000_000,
     occurrences: 10_000_000,
     diagnostics: 10_000,
-    work: 1_000_000_000,
 };
 
-const CURRENT_LIMITS: current_ir::CheckedPackageReadLimits =
-    current_ir::CheckedPackageReadLimits {
-        bytes: 1 << 26,
-        nodes: 1_000_000,
-        edges: 10_000_000,
-        occurrences: 10_000_000,
-        diagnostics: 10_000,
-        work: 1_000_000_000,
-    };
+const CURRENT_LIMITS: current_ir::CheckedPackageReadLimits = current_ir::CheckedPackageReadLimits {
+    bytes: 1 << 26,
+    nodes: 1_000_000,
+    edges: 10_000_000,
+    occurrences: 10_000_000,
+    diagnostics: 10_000,
+};
 
 const FORMULA: &str =
     "always (holds(c.versionNumber = 2) implies eventually[0 ms, 3 ms] holds(c.versionNumber = 3))";
@@ -265,20 +260,19 @@ fn emit(
     let selection_subject: &SubjectSelection = &subject;
     let bounds = current_ir::exact_fixture::bounds();
     let storage = current_ir::exact_fixture::storage();
-    let authority = root
-        .admit_authority(
-            PlanAuthoritySelection {
-                source: &source,
-                claim: &claim,
-                observation_subject: selection_subject,
-                observation_clock: &observation_clock,
-                observation_source: &observation_source,
-            },
-            Some(progress),
-            caps(),
-            &bounds,
-            &storage,
-        )?;
+    let authority = root.admit_authority(
+        PlanAuthoritySelection {
+            source: &source,
+            claim: &claim,
+            observation_subject: selection_subject,
+            observation_clock: &observation_clock,
+            observation_source: &observation_source,
+        },
+        Some(progress),
+        caps(),
+        &bounds,
+        &storage,
+    )?;
     Ok(Emitted {
         authority,
         expected_order,
@@ -331,16 +325,12 @@ fn project<'a>(
         fsl_package_base::NativeLedger::new(bounds, storage).map_err(ProjectError::Stopped)?,
     ));
     let enums: &'static _ = Vec::leak(
-        fsl_package_read::source_read::selected_rows::selected_source_enum_rows(
-            emission,
-            prepare,
-        )
-        .map_err(|error| row_error("source enum rows", error))?,
+        fsl_package_read::source_read::selected_rows::selected_source_enum_rows(emission, prepare)
+            .map_err(|error| row_error("source enum rows", error))?,
     );
     let shapes: &'static _ = Vec::leak(
         fsl_package_read::source_read::selected_rows::selected_ir_model_enum_shape_rows(
-            emission,
-            prepare,
+            emission, prepare,
         )
         .map_err(|error| row_error("model enum shapes", error))?,
     );
@@ -525,18 +515,14 @@ fn genuine_fsl_authority_binds_dense_and_tick_emissions() {
             period
         );
 
-        let no_storage = filament_exact::StorageBudget::new(
-            filament_exact::StorageClass::Workspace,
-            0,
-        );
+        let no_storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
         assert!(
             matches!(
                 project(authority, package, &row, &bounds, &no_storage),
-                Err(ProjectError::Stopped(
-                    filament_exact::Stop::Physical(
-                        filament_exact::PhysicalStop::WorkspaceLimit { .. }
-                    )
-                ))
+                Err(ProjectError::Stopped(filament_exact::Stop::Physical(
+                    filament_exact::PhysicalStop::WorkspaceLimit { .. }
+                )))
             ),
             "{label}: storage stop remains distinct"
         );
@@ -650,7 +636,11 @@ fn mismatched_emissions_refuse_with_typed_authority_errors() {
             SelectedMonitorAuthorityErrorCode::TimeSourceMismatch,
             "{label}"
         );
-        assert_eq!(refusal(&error).at.as_deref(), Some(plan.clause()), "{label}");
+        assert_eq!(
+            refusal(&error).at.as_deref(),
+            Some(plan.clause()),
+            "{label}"
+        );
         assert_eq!(refusal(&error).occurrence, Some(claim.clone()), "{label}");
     }
 

@@ -19,12 +19,12 @@ use crate::support::checked_package::{
 };
 use filament_contract_model::{
     CheckedCollectionKind, CheckedDispatchBoundedReadError, CheckedDispatchView, CheckedMemberType,
-    CheckedNodeId, CheckedOccurrence, CheckedPackageIncomplete, CheckedPackageLimit,
-    CheckedPackageReadLimits, CheckedPackageRefusal, CheckedPackageRefusalCause,
-    CheckedPackageRefusalCode, CheckedPackageV2, CheckedPackageV2ReadResult,
-    CheckedRelationshipEnd, CheckedRelationshipEndError, CheckedRelationshipEndFlags,
-    SelectedModelEnumDeclarationRow, SelectedModelEnumErrorCode, SelectedModelEnumMemberRow,
-    SelectedModelEnumShapeCaseRow, SelectedModelEnumShapeRow, SelectedModelEnums,
+    CheckedNodeId, CheckedOccurrence, CheckedPackageLimit, CheckedPackageReadLimits,
+    CheckedPackageRefusal, CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
+    CheckedPackageV2ReadResult, CheckedRelationshipEnd, CheckedRelationshipEndError,
+    CheckedRelationshipEndFlags, SelectedModelEnumDeclarationRow, SelectedModelEnumErrorCode,
+    SelectedModelEnumMemberRow, SelectedModelEnumShapeCaseRow, SelectedModelEnumShapeRow,
+    SelectedModelEnums,
 };
 use filament_exact::{NodeKey, PathSegment};
 use ix_trace_rs::trace;
@@ -2870,46 +2870,6 @@ fn tc_048_reaches_multivalued_end_requires_boolean_result() {
     }
 }
 
-#[trace("TC-048", "FR-038-AC-171")]
-#[test]
-fn tc_048_relationship_navigation_total_work_limit_reports_its_first_unpayable_edge() {
-    let (package, evidence) = relationship_package(authored_relationship(), "links");
-    let bytes = indexed_bytes(&package);
-    let read_at = |work| {
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = work;
-        crate::read_and_account(&bytes, limits, &evidence)
-    };
-    let (mut insufficient, mut admitted) = (0, CheckedPackageReadLimits::bounded().work);
-    assert!(matches!(
-        read_at(admitted),
-        CheckedPackageV2ReadResult::Admitted(_)
-    ));
-    while insufficient + 1 < admitted {
-        let middle = insufficient + (admitted - insufficient) / 2;
-        match read_at(middle) {
-            CheckedPackageV2ReadResult::Admitted(_) => admitted = middle,
-            CheckedPackageV2ReadResult::Incomplete(_) => insufficient = middle,
-            other => panic!("expected work boundary, got {other:?}"),
-        }
-    }
-    assert!(matches!(
-        read_at(admitted),
-        CheckedPackageV2ReadResult::Admitted(_)
-    ));
-    match read_at(admitted - 1) {
-        CheckedPackageV2ReadResult::Incomplete(incomplete) => {
-            assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-            assert_eq!(incomplete.limit, admitted - 1);
-            assert_eq!(
-                incomplete.path.map(|path| path.to_string()).as_deref(),
-                Some("/semantic_graph/nodes/7/owner")
-            );
-        }
-        other => panic!("expected total-work exhaustion, got {other:?}"),
-    }
-}
-
 #[trace(
     "TC-048",
     "FR-038-AC-165",
@@ -3326,30 +3286,6 @@ fn tc_048_a_declaration_refusal_is_located_at_its_model_root() {
     );
     expected.document_pointer = Some(pointer("/types/0/supertypes/0"));
     assert_eq!(refused(&package, &evidence), expected);
-}
-
-#[trace("TC-048", "FR-038-AC-30")]
-#[test]
-fn tc_048_reading_a_domain_package_is_charged_to_the_work_limit() {
-    let (package, evidence) = package_over(&domain_document(json!({})), "total");
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = 0;
-    match crate::read_and_account(&indexed_bytes(&package), limits, &evidence) {
-        CheckedPackageV2ReadResult::Incomplete(CheckedPackageIncomplete {
-            limit_kind,
-            limit,
-            path,
-            ..
-        }) => {
-            assert_eq!(limit_kind, CheckedPackageLimit::Work);
-            assert_eq!(limit, 0);
-            assert_eq!(
-                path.map(|path| path.to_string()).as_deref(),
-                Some(root_owner(&package).as_str())
-            );
-        }
-        other => panic!("expected an incomplete read, got {other:?}"),
-    }
 }
 
 /// The bytes of [`domain_document`] with the JSON number text `number` at
@@ -3836,24 +3772,6 @@ fn tc_048_a_model_document_is_read_and_encoded_under_the_byte_limit() {
         }
         other => panic!("expected an incomplete read, got {other:?}"),
     }
-    // A visit limit that falls inside the document's read is located at the
-    // model root's owner.
-    let owner = root_owner(&package);
-    let at_owner = (0..1_000_000_u64).find(|&work| {
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = work;
-        match CheckedPackageV2::read(&package_bytes, limits, &evidence) {
-            CheckedPackageV2ReadResult::Incomplete(incomplete) => {
-                assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-                incomplete.path.map(|path| path.to_string()).as_deref() == Some(owner.as_str())
-            }
-            other => panic!("a read below its visits is incomplete, got {other:?}"),
-        }
-    });
-    assert!(
-        at_owner.is_some(),
-        "the document's visits are located at {owner}"
-    );
 }
 
 const SUB: &str = "ix://acme/orders/Sub";
@@ -4159,41 +4077,6 @@ fn tc_056_reaches_field_admits_each_reference_edge_shape() {
             other => panic!("{name} over {source}/{target}: expected admission, got {other:?}"),
         }
     }
-}
-
-/// The package reader's relationship-edge check resolves `parent` on each
-/// declaring type. `Sub` inherits `Order`'s seven fields and declares `child`,
-/// so its field table has one more entry than `Order`'s table.
-#[trace("TC-227", "FR-038-AC-144")]
-#[test]
-fn tc_227_a_relationship_edge_read_charges_its_effective_table_end_to_end() {
-    let smallest = |declaring, source| {
-        let (package, evidence, _) = reaches(declaring, "parent", source, ORDER);
-        let read = |work| {
-            let mut limits = CheckedPackageReadLimits::bounded();
-            limits.work = work;
-            crate::read_and_account(&indexed_bytes(&package), limits, &evidence)
-        };
-        let (mut low, mut high) = (0, CheckedPackageReadLimits::bounded().work);
-        assert!(matches!(
-            read(high),
-            CheckedPackageV2ReadResult::Admitted(_)
-        ));
-        while low < high {
-            let middle = low + (high - low) / 2;
-            match read(middle) {
-                CheckedPackageV2ReadResult::Admitted(_) => high = middle,
-                CheckedPackageV2ReadResult::Incomplete(_) => low = middle + 1,
-                other => panic!("expected admission or work limit, got {other:?}"),
-            }
-        }
-        assert!(matches!(
-            read(low - 1),
-            CheckedPackageV2ReadResult::Incomplete(_)
-        ));
-        low
-    };
-    assert_eq!(smallest(SUB, SUB), smallest(ORDER, ORDER) + 1);
 }
 
 /// FR-322 "Reaches over a field": a field that is not a reference edge to
@@ -4634,7 +4517,7 @@ fn tc_048_relationship_end_refuses_unknown_ids_and_unrelated_operations() {
 
 #[trace("TC-048", "FR-038-AC-266")]
 #[test]
-fn tc_048_retaining_the_relationship_end_changes_neither_equality_nor_work() {
+fn tc_048_retaining_the_relationship_end_changes_neither_equality_nor_result() {
     let relation = relationship_of(
         end_json(Some("links"), 1, 1, false, false),
         end_json(Some("peer"), 2, 3, true, false),
@@ -4644,37 +4527,6 @@ fn tc_048_retaining_the_relationship_end_changes_neither_equality_nor_work() {
     let second = admitted(&package, &evidence);
     let application = application_of(&first, "filament.op.model.reaches");
     let clone = first.clone();
-    let bytes = indexed_bytes(&package);
-    let read_at = |work| {
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = work;
-        crate::read_and_account(&bytes, limits, &evidence)
-    };
-    let work_boundary = || {
-        let (mut insufficient, mut sufficient) = (0, CheckedPackageReadLimits::bounded().work);
-        while insufficient + 1 < sufficient {
-            let middle = insufficient + (sufficient - insufficient) / 2;
-            match read_at(middle) {
-                CheckedPackageV2ReadResult::Admitted(_) => sufficient = middle,
-                CheckedPackageV2ReadResult::Incomplete(_) => insufficient = middle,
-                other => panic!("expected work boundary, got {other:?}"),
-            }
-        }
-        assert!(matches!(
-            read_at(sufficient),
-            CheckedPackageV2ReadResult::Admitted(_)
-        ));
-        match read_at(sufficient - 1) {
-            CheckedPackageV2ReadResult::Incomplete(incomplete) => {
-                assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-                assert_eq!(incomplete.limit, sufficient - 1);
-                assert_eq!(incomplete.consumed, sufficient);
-                (sufficient, incomplete.path.expect("first unpaid work site"))
-            }
-            other => panic!("expected first unpaid work visit, got {other:?}"),
-        }
-    };
-    let before_work = work_boundary();
     let result = first.relationship_end(&application);
     assert!(result.is_ok());
     assert_eq!(first.relationship_end(&application), result);
@@ -4682,15 +4534,6 @@ fn tc_048_retaining_the_relationship_end_changes_neither_equality_nor_work() {
     assert_eq!(second.relationship_end(&application), result);
     assert_eq!(first, clone);
     assert_eq!(first, second);
-    // Equal admissions carry equal retention, so the equality above cannot catch
-    // retention leaking into equality; the in-crate test
-    // `tc_048_admitted_retention_is_read_and_outside_package_equality` does, by
-    // comparing an admitted package with one whose retention is cleared. The
-    // charged work (below) is the guard this test owns.
-
-    // The accessor leaves the authored package and its exact admission work
-    // boundary intact. The independent per-visit tally is TC-226/AC-149.
-    assert_eq!(work_boundary(), before_work);
 }
 
 #[trace("TC-048", "FR-038-AC-267")]
@@ -4797,7 +4640,6 @@ fn a_storage_denied_relationship_destination_read_stops_with_a_typed_outcome() {
         edges: 1 << 26,
         occurrences: 1 << 26,
         diagnostics: 1 << 24,
-        work: 1 << 50,
     };
     let bounds = filament_exact::Bounds::unbounded();
     let measured =

@@ -49,7 +49,6 @@ fn generous_limits() -> CheckedPackageReadLimits {
         edges: 1 << 26,
         occurrences: 1 << 26,
         diagnostics: 1 << 24,
-        work: 1 << 50,
     }
 }
 
@@ -1580,7 +1579,7 @@ fn repeated_reads_on_one_owner_add_equal_leases_until_dropped() {
 /// it never substitutes generous limits before the driver's oracle sees them.
 #[trace("TC-472", "FR-038-AC-495", "FR-038-AC-512")]
 #[test]
-fn original_read_boundary_preserves_structural_and_work_limits() {
+fn original_read_boundary_preserves_structural_limits() {
     let wire = v2_all_families();
     let bytes = canonical(&wire);
     let evidence = evidence_for(&wire);
@@ -1599,23 +1598,6 @@ fn original_read_boundary_preserves_structural_and_work_limits() {
     assert_eq!(
         bytes_stop.consumed,
         u64::try_from(bytes.len()).expect("fixture byte count")
-    );
-
-    limits = filament_contract_model::CheckedPackageReadLimits::bounded();
-    limits.work = 0;
-    let CheckedPackageV2ReadResult::Incomplete(work_stop) =
-        crate::read_and_account(&bytes, limits, &evidence)
-    else {
-        panic!("the original zero work cap must remain observable");
-    };
-    assert_eq!(
-        work_stop.limit_kind,
-        filament_contract_model::CheckedPackageLimit::Work
-    );
-    assert_eq!(work_stop.limit, 0);
-    assert!(
-        work_stop.consumed > 0,
-        "the first attempted visit is retained"
     );
 
     let CheckedPackageV2ReadResult::Refused(malformed) = crate::read_and_account(

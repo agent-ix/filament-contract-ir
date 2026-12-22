@@ -923,53 +923,6 @@ fn monitor_plan_resolved_root_and_four_entry_keys_survive_graph_permutation() {
     );
 }
 
-fn at_work(wire: &Value, work: u64) -> CheckedPackageV2ReadResult {
-    read_package_with_document_and_extensions_at_limit(
-        wire,
-        "monitor plan work",
-        &proposal_dir_of(&fixtures_dir()).join(DOMAIN_DOCUMENT),
-        true,
-        CheckedPackageReadLimits {
-            work,
-            ..CheckedPackageReadLimits::bounded()
-        },
-    )
-    .unwrap()
-}
-#[trace("TC-048", "FR-038-AC-425", "FR-038-AC-426")]
-#[test]
-fn monitor_plan_exact_work_limit_admits_and_one_less_has_no_partial_package() {
-    let vectors = recipes();
-    let (wire, _) = materialize(&vectors["base"]);
-    let mut low = 0;
-    let mut high = CheckedPackageReadLimits::bounded().work;
-    while low < high {
-        let middle = low + (high - low) / 2;
-        match at_work(&wire, middle) {
-            CheckedPackageV2ReadResult::Admitted(_) => high = middle,
-            CheckedPackageV2ReadResult::Incomplete(_) => low = middle + 1,
-            other => panic!("valid package cannot refuse under work limit: {other:?}"),
-        }
-    }
-    assert!(low > 0);
-    assert_eq!(
-        match at_work(&wire, low) {
-            CheckedPackageV2ReadResult::Admitted(p) => p.monitor_plans().len(),
-            other => panic!("exact limit: {other:?}"),
-        },
-        1
-    );
-    let CheckedPackageV2ReadResult::Incomplete(incomplete) = at_work(&wire, low - 1) else {
-        panic!("one less must be incomplete")
-    };
-    assert_eq!(
-        incomplete.limit_kind,
-        filament_contract_model::CheckedPackageLimit::Work
-    );
-    assert_eq!(incomplete.limit, low - 1);
-    assert!(incomplete.consumed > incomplete.limit);
-}
-
 #[trace("TC-048", "FR-038-AC-421", "FR-038-AC-427")]
 #[test]
 fn monitor_plan_mp32_uses_existing_flatten_and_sequence_operations() {
@@ -1122,50 +1075,6 @@ fn monitor_plan_root_order_and_content_changes_use_selected_keys() {
         Some(Cause::InvalidValue),
         &format!("{}/value", binding_path(later, 9)),
         later,
-    );
-}
-
-#[trace("TC-048", "FR-038-AC-425", "FR-038-AC-428")]
-#[test]
-fn monitor_plan_rational_work_denial_stays_incomplete() {
-    let vectors = recipes();
-    let (mut wire, root) = materialize(&vectors["base"]);
-    value_mut(&mut wire, root, 10)["value"] =
-        json!("123456789012345678901234567890123456789/123456789012345678901234567890123456788");
-    value_mut(&mut wire, root, 12)["value"] = json!("");
-    let mut low = 0;
-    let mut high = CheckedPackageReadLimits::bounded().work;
-    while low < high {
-        let middle = low + (high - low) / 2;
-        match at_work(&wire, middle) {
-            CheckedPackageV2ReadResult::Refused(refused) => {
-                assert_eq!(
-                    (refused.code, refused.cause),
-                    (Code::InvalidPackage, Some(Cause::InvalidValue))
-                );
-                high = middle;
-            }
-            CheckedPackageV2ReadResult::Incomplete(_) => low = middle + 1,
-            other => panic!("counter is invalid after exact rate checking: {other:?}"),
-        }
-    }
-    let CheckedPackageV2ReadResult::Incomplete(incomplete) = at_work(&wire, low - 1) else {
-        panic!("rational denial stays incomplete")
-    };
-    assert_eq!(
-        incomplete.limit_kind,
-        filament_contract_model::CheckedPackageLimit::Work
-    );
-    assert_eq!(
-        incomplete.path.as_ref().unwrap().as_str(),
-        format!("{}/value", binding_path(root, 10))
-    );
-    refusal(
-        &wire,
-        Code::InvalidPackage,
-        Some(Cause::InvalidValue),
-        &format!("{}/value", binding_path(root, 12)),
-        root,
     );
 }
 

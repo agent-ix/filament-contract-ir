@@ -25,7 +25,6 @@ fn generous_limits(nodes: usize) -> CheckedPackageReadLimits {
         edges: count * 16,
         occurrences: count * 16,
         diagnostics: 1 << 20,
-        work: count * 1024,
     }
 }
 

@@ -594,7 +594,6 @@ fn generous_limits(nodes: usize) -> CheckedPackageReadLimits {
         edges: count * 16,
         occurrences: count * 16,
         diagnostics: 1 << 20,
-        work: count * 1024,
     }
 }
 
@@ -696,9 +695,8 @@ fn tc_048_no_read_limit_and_no_limit_kind_names_a_depth() {
         edges,
         occurrences,
         diagnostics,
-        work,
     } = CheckedPackageReadLimits::bounded();
-    assert!([bytes, nodes, edges, occurrences, diagnostics, work]
+    assert!([bytes, nodes, edges, occurrences, diagnostics]
         .iter()
         .all(|limit| *limit > 0));
     for kind in [
@@ -707,15 +705,13 @@ fn tc_048_no_read_limit_and_no_limit_kind_names_a_depth() {
         CheckedPackageLimit::Edges,
         CheckedPackageLimit::Occurrences,
         CheckedPackageLimit::Diagnostics,
-        CheckedPackageLimit::Work,
     ] {
         match kind {
             CheckedPackageLimit::Bytes
             | CheckedPackageLimit::Nodes
             | CheckedPackageLimit::Edges
             | CheckedPackageLimit::Occurrences
-            | CheckedPackageLimit::Diagnostics
-            | CheckedPackageLimit::Work => {}
+            | CheckedPackageLimit::Diagnostics => {}
         }
     }
 }

@@ -1668,7 +1668,6 @@ fn long_index_chain_admits_on_a_small_stack_with_shared_keys() {
         edges: u64::try_from(APPLICATIONS).expect("edge count"),
         occurrences: u64::try_from((APPLICATIONS + 1) * 2).expect("occurrence count"),
         diagnostics: 1,
-        work: 100_000_000,
     };
     let document = proposal_dir_of(&fixtures).join(DOMAIN_DOCUMENT);
     std::thread::Builder::new()

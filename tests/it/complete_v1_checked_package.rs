@@ -10,8 +10,8 @@
 //! only the current `CheckedPackageV2` reader and lowerer.
 
 use crate::support::checked_package::{
-    all_families_read_work, canonical, evidence_for, incomplete, node_id, refresh_identity,
-    refusal, refusal_bytes, typed_node_id, unknown_version, v2_all_families,
+    canonical, evidence_for, incomplete, node_id, refresh_identity, refusal, refusal_bytes,
+    typed_node_id, unknown_version, v2_all_families,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedNodeTag, CheckedPackageEvidence, CheckedPackageLimit,
@@ -342,7 +342,6 @@ fn tc_044_reader_reports_exact_and_one_over_resource_accounting() {
         edges: u64::try_from(total_edges).expect("edge count"),
         occurrences: u64::try_from(total_occurrences).expect("occurrence count"),
         diagnostics: 0,
-        work: all_families_read_work(),
     };
     assert!(matches!(
         CheckedPackageV2::read(&bytes, exact, &evidence),
@@ -383,16 +382,6 @@ fn tc_044_reader_reports_exact_and_one_over_resource_accounting() {
         Some(&format!("/source_map/{}/regions/0", source_map.len() - 1)),
     );
     exact.occurrences += 1;
-
-    exact.work -= 1;
-    assert_incomplete(
-        &bytes,
-        exact,
-        &evidence,
-        CheckedPackageLimit::Work,
-        exact.work,
-        Some("/semantic_graph/nodes/25/owner"),
-    );
 
     // edges: node 1 (composite_type) carries no dependency edges in the base
     // fixture, so adding exactly one to it proves the exact/one-over boundary

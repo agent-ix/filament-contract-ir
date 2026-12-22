@@ -15,10 +15,10 @@ use crate::support::checked_package::{
     canonical, evidence_for, refresh_identity, settle, v2_nominal,
 };
 use filament_contract_model::{
-    encode_checked_package_v2, CheckedNodeId, CheckedPackageEvidence, CheckedPackageLimit,
-    CheckedPackageReadLimits, CheckedPackageRefusalCause as Cause,
-    CheckedPackageRefusalCode as Code, CheckedPackageSourceCorrespondenceRef, CheckedPackageV2,
-    CheckedPackageV2ReadResult, CheckedTerm, ClaimNameRow,
+    encode_checked_package_v2, CheckedNodeId, CheckedPackageEvidence, CheckedPackageReadLimits,
+    CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code,
+    CheckedPackageSourceCorrespondenceRef, CheckedPackageV2, CheckedPackageV2ReadResult,
+    CheckedTerm, ClaimNameRow,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -657,136 +657,6 @@ fn an_uncovered_occurrence_or_a_missing_member_refuses_at_claim_names() {
     );
 }
 
-/// The smallest work limit at which `package` is decided, not incomplete.
-fn smallest_deciding_work(package: &Value) -> u64 {
-    smallest_deciding_work_with(package, &step_relation_evidence(package))
-}
-
-fn smallest_deciding_work_with(package: &Value, evidence: &CheckedPackageEvidence) -> u64 {
-    let incomplete = |work: u64| {
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = work;
-        match crate::read_and_account(&canonical(package), limits, evidence) {
-            CheckedPackageV2ReadResult::Incomplete(incomplete) => {
-                assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-                true
-            }
-            _ => false,
-        }
-    };
-    let (mut low, mut high) = (0_u64, CheckedPackageReadLimits::bounded().work);
-    assert!(incomplete(low));
-    assert!(!incomplete(high));
-    while low + 1 < high {
-        let mid = low + (high - low) / 2;
-        if incomplete(mid) {
-            low = mid;
-        } else {
-            high = mid;
-        }
-    }
-    high
-}
-
-#[trace("TC-477", "FR-371-AC-6")]
-#[test]
-fn each_visited_row_and_each_occurrence_inspected_costs_one_work_visit() {
-    let package = state_package();
-    assert!(rows(&package).len() > 1);
-    // Two packages refused at the declaration join of row 0 and of row 1: the
-    // closed-schema check pays one visit per row for both, so the second pays
-    // only for row 0's occurrence scan and region comparisons.
-    let dangling = |index: usize| {
-        let mut damaged = package.clone();
-        damaged["claim_names"][index]["declaration"] =
-            json!({"package": "absent", "path": ["nothing"], "ordinal": 0});
-        damaged
-    };
-    let first = smallest_deciding_work(&dangling(0));
-    let second = smallest_deciding_work(&dangling(1));
-    let declaration = &rows(&package)[0]["declaration"];
-    let node = nodes(&package)
-        .iter()
-        .find(|node| &node["node_id"] == declaration)
-        .expect("row 0 node");
-    let wanted = &rows(&package)[0]["occurrence"];
-    let scanned = node["occurrences"]
-        .as_array()
-        .expect("occurrences")
-        .iter()
-        .position(|occurrence| occurrence == wanted)
-        .expect("row 0 occurrence")
-        + 1;
-    // Row 0 is joined (the scan) and then has its region compared, once for
-    // each region of its occurrence's source-map entry.
-    let regions = package["source_map"]
-        .as_array()
-        .expect("source map")
-        .iter()
-        .find(|entry| {
-            entry["node_id"] == rows(&package)[0]["declaration"]
-                && entry["role"] == wanted["role"]
-                && entry["ordinal"] == wanted["ordinal"]
-        })
-        .expect("entry")["regions"]
-        .as_array()
-        .expect("regions")
-        .len();
-    assert_eq!(second - first, (scanned + regions) as u64);
-}
-
-#[trace("TC-477", "FR-371-AC-6")]
-#[test]
-fn the_coverage_walk_costs_one_work_visit_per_occurrence_it_inspects() {
-    let package = state_package();
-    let all = rows(&package).len();
-    assert!(all > 1);
-    // How many occurrences row `index` scans to find its own, and how many
-    // the coverage walk inspects before it reaches that row's occurrence once
-    // its row is missing.
-    let costs = |index: usize| {
-        let row = &rows(&package)[index];
-        let position = nodes(&package)
-            .iter()
-            .position(|node| node["node_id"] == row["declaration"])
-            .expect("row node");
-        let own = nodes(&package)[position]["occurrences"]
-            .as_array()
-            .expect("occurrences")
-            .iter()
-            .position(|occurrence| occurrence == &row["occurrence"])
-            .expect("row occurrence");
-        let before: usize = nodes(&package)[..position]
-            .iter()
-            .filter(|node| claim_bearing(node))
-            .map(|node| node["occurrences"].as_array().expect("occurrences").len())
-            .sum();
-        (own + 1, before + own + 1)
-    };
-    let without = |index: usize| {
-        let mut damaged = package.clone();
-        damaged["claim_names"]
-            .as_array_mut()
-            .expect("rows")
-            .remove(index);
-        damaged
-    };
-    let (last, first) = (all - 1, 0);
-    let rows_paid = |skipped: usize| -> usize {
-        (0..all)
-            .filter(|index| *index != skipped)
-            .map(|index| costs(index).0)
-            .sum()
-    };
-    let (_, walk_last) = costs(last);
-    let (_, walk_first) = costs(first);
-    assert_ne!(walk_last, walk_first);
-    let measured_last = smallest_deciding_work(&without(last));
-    let measured_first = smallest_deciding_work(&without(first));
-    let expected = (rows_paid(last) + walk_last) as i64 - (rows_paid(first) + walk_first) as i64;
-    assert_eq!(measured_last as i64 - measured_first as i64, expected);
-}
-
 #[trace("TC-477", "FR-371-AC-1", "FR-371-AC-3")]
 #[test]
 fn a_claim_node_with_declaration_and_claim_occurrences_has_a_row_for_each() {
@@ -1166,22 +1036,6 @@ fn distinct_claim_and_temporal_clause_names_resolve_to_one_row_each() {
     assert_eq!(admitted.claim_name_for_path(&[temporal.as_str()]), None);
 }
 
-#[trace("TC-477", "FR-371-AC-7", "FR-371-AC-6")]
-#[test]
-fn the_one_namespace_check_costs_one_work_visit_per_row() {
-    let (package, _, temporal) = namespace_package();
-    let (first, last) = (0, rows(&package).len() - 1);
-    assert!(last > first);
-    let evidence = evidence_for(&package);
-    let cost = |index: usize| {
-        let mut damaged = package.clone();
-        rename_row(&mut damaged, index, &temporal, json!([temporal]));
-        smallest_deciding_work_with(&damaged, &evidence)
-    };
-    // Each row visited before the refusing one costs one validation visit.
-    assert_eq!(cost(last) - cost(first), (last - first) as u64);
-}
-
 #[trace("TC-477", "FR-371-AC-3")]
 #[test]
 fn a_row_naming_a_temporal_clause_node_is_dangling() {
@@ -1525,48 +1379,6 @@ fn the_region_check_follows_the_join_and_precedes_the_repeated_key() {
     );
 }
 
-#[trace("TC-477", "FR-371-AC-6", "FR-371-AC-9")]
-#[test]
-fn each_source_region_the_declaration_check_compares_costs_one_work_visit() {
-    let (package, _, _) = namespace_package();
-    assert!(rows(&package).len() > 1);
-    let evidence = evidence_for(&package);
-    let refused_at = |index: usize| {
-        let mut damaged = package.clone();
-        damaged["claim_names"][index]["declaration_region"]["source"] =
-            json!({"authority": "other", "identity": "elsewhere"});
-        smallest_deciding_work_with(&damaged, &evidence)
-    };
-    let (first, second) = (refused_at(0), refused_at(1));
-    let row = &rows(&package)[0];
-    let node = nodes(&package)
-        .iter()
-        .find(|node| node["node_id"] == row["declaration"])
-        .expect("row node");
-    let scanned = node["occurrences"]
-        .as_array()
-        .expect("occurrences")
-        .iter()
-        .position(|occurrence| occurrence == &row["occurrence"])
-        .expect("occurrence")
-        + 1;
-    let regions = package["source_map"]
-        .as_array()
-        .expect("source map")
-        .iter()
-        .find(|entry| {
-            entry["node_id"] == row["declaration"]
-                && entry["role"] == row["occurrence"]["role"]
-                && entry["ordinal"] == row["occurrence"]["ordinal"]
-        })
-        .expect("entry")["regions"]
-        .as_array()
-        .expect("regions")
-        .len();
-    // The second pays for row 0's join scan and its region comparisons.
-    assert_eq!(second - first, (scanned + regions) as u64);
-}
-
 #[trace("TC-477", "FR-371-AC-9")]
 #[test]
 fn an_occurrence_without_a_source_map_entry_is_left_to_the_source_map_check() {
@@ -1582,24 +1394,6 @@ fn an_occurrence_without_a_source_map_entry_is_left_to_the_source_map_check() {
     assert!(entries.len() < before);
     let refusal = refusal_of(read_all(&package));
     assert_eq!(refusal.code, Code::InvalidSourceMap, "{refusal:?}");
-}
-
-#[trace("TC-477", "FR-371-AC-6")]
-#[test]
-fn the_closed_schema_check_costs_one_work_visit_per_row() {
-    let package = state_package();
-    let all = rows(&package).len();
-    assert!(all > 1);
-    // Row 0 dangles in both packages, so the second only holds one more row
-    // for the closed-schema check to visit.
-    let dangling = |mut damaged: Value| {
-        damaged["claim_names"][0]["declaration"] =
-            json!({"package": "absent", "path": ["nothing"], "ordinal": 0});
-        smallest_deciding_work(&damaged)
-    };
-    let mut fewer = package.clone();
-    fewer["claim_names"].as_array_mut().expect("rows").pop();
-    assert_eq!(dangling(package) - dangling(fewer), 1);
 }
 
 fn refinement_body_name_vectors() -> Value {

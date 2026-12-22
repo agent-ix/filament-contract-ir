@@ -2735,48 +2735,6 @@ fn float_equality_refuses_wrong_right_source_type_reference() {
     );
 }
 
-#[trace("FR-353-AC-4")]
-#[test]
-fn float_equality_mixed_type_resolution_obeys_exact_work_limit() {
-    let (wire, evidence) = float_equality_fixture("float64", "exact");
-    let admits_under = |work| {
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = work;
-        matches!(
-            read_with(&wire, &evidence, limits),
-            CheckedPackageV2ReadResult::Admitted(_)
-        )
-    };
-    let (mut low, mut high) = (0, CheckedPackageReadLimits::bounded().work);
-    assert!(
-        admits_under(high),
-        "bounded work admits this focused fixture"
-    );
-    while low < high {
-        let middle = low + (high - low) / 2;
-        if admits_under(middle) {
-            high = middle;
-        } else {
-            low = middle + 1;
-        }
-    }
-    let exact = high;
-    assert!(admits_under(exact), "the exact measured limit admits");
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = exact - 1;
-    let CheckedPackageV2ReadResult::Incomplete(incomplete) = read_with(&wire, &evidence, limits)
-    else {
-        panic!("one less than the exact measured limit is incomplete");
-    };
-    assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-    assert_eq!(incomplete.limit, exact - 1);
-    assert_eq!(incomplete.consumed, exact);
-    assert_eq!(
-        incomplete.path.as_ref().map(|path| path.as_str()),
-        Some("/checked_term_data/equality_decisions/0/right")
-    );
-}
-
 /// A flattened field set cannot stand in for an authored redefinition link.
 #[test]
 fn selected_runtime_types_refuse_unprojected_object_redefinition() {
@@ -6309,249 +6267,6 @@ fn leak(text: &str) -> &'static str {
     Box::leak(text.to_owned().into_boxed_str())
 }
 
-// --- AC-144 ----------------------------------------------------------------------
-
-fn chain(count: usize) -> Value {
-    let thousand = orders("Thousand");
-    let names: Vec<String> = (1..=count).map(|k| format!("C{k}")).collect();
-    let fields: Vec<String> = (1..=count).map(|k| format!("f{k}")).collect();
-    let types: Vec<Value> = std::iter::once(thousand_type())
-        .chain((1..=count).map(|k| {
-            let supertypes: Vec<&str> = if k == 1 {
-                vec![]
-            } else {
-                vec![names[k - 2].as_str()]
-            };
-            object(
-                &names[k - 1],
-                &supertypes,
-                &[field(leak(&fields[k - 1]), &thousand)],
-            )
-        }))
-        .collect();
-    document(types)
-}
-
-fn last(count: usize) -> String {
-    format!("C{count}")
-}
-
-fn chain_package(count: usize) -> (Value, CheckedPackageEvidence) {
-    let declared = last(count);
-    let (package, evidence, _) = package(&chain(count), &[(declared.as_str(), OBJECT)], &[]);
-    (package, evidence)
-}
-
-fn admits_under(package: &Value, evidence: &CheckedPackageEvidence, work: u64) -> bool {
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = work;
-    match read_with(package, evidence, limits) {
-        CheckedPackageV2ReadResult::Admitted(_) => true,
-        CheckedPackageV2ReadResult::Incomplete(incomplete) => {
-            assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-            false
-        }
-        other => panic!("expected admission or `incomplete`, got {other:?}"),
-    }
-}
-
-/// The smallest `work` limit under which `package` admits.
-fn smallest_admitting_work(package: &Value, evidence: &CheckedPackageEvidence) -> u64 {
-    let (mut low, mut high) = (0, CheckedPackageReadLimits::bounded().work);
-    assert!(admits_under(package, evidence, high));
-    while low < high {
-        let middle = low + (high - low) / 2;
-        if admits_under(package, evidence, middle) {
-            high = middle;
-        } else {
-            low = middle + 1;
-        }
-    }
-    low
-}
-
-/// The last table charge precedes the graph stage. The selected-owner charge
-/// follows graph validation, so one below the whole-read minimum stops there.
-#[trace("TC-227", "FR-038-AC-144")]
-#[test]
-fn tc_227_a_chain_admits_at_its_smallest_limit_and_is_incomplete_one_below() {
-    for count in [4, 8] {
-        let (package, evidence) = chain_package(count);
-        let smallest = smallest_admitting_work(&package, &evidence);
-        assert!(smallest > 0);
-        assert!(admits_under(&package, &evidence, smallest));
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = smallest - 1;
-        match read_with(&package, &evidence, limits) {
-            CheckedPackageV2ReadResult::Incomplete(incomplete) => {
-                assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-                assert_eq!(
-                    incomplete.path.as_ref().map(ToString::to_string).as_deref(),
-                    Some(root_owner(&package, IDENTITY).as_str()),
-                    "count={count}, smallest={smallest}, refusal={incomplete:?}"
-                );
-            }
-            other => panic!("expected one-below incomplete, got {other:?}"),
-        }
-    }
-}
-
-/// Under `CheckedPackageReadLimits::bounded()` a chain of 1000 types admits
-/// and a chain of 1500 is `incomplete` at the selection's row: the owner
-/// decision's numbers.
-#[trace("TC-227", "FR-038-AC-144")]
-#[test]
-fn tc_227_the_long_chains_are_decided_by_the_bounded_work_limit() {
-    let bounded = CheckedPackageReadLimits::bounded().work;
-    assert_eq!(bounded, 1_000_000);
-    let (package, evidence) = chain_package(1000);
-    assert!(admits_under(&package, &evidence, bounded));
-    let (package, evidence) = chain_package(1500);
-    assert!(!admits_under(&package, &evidence, bounded));
-    match read_with(&package, &evidence, CheckedPackageReadLimits::bounded()) {
-        CheckedPackageV2ReadResult::Incomplete(incomplete) => {
-            assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-            assert_eq!(
-                incomplete.path.as_ref().map(ToString::to_string).as_deref(),
-                Some(root_owner(&package, IDENTITY).as_str())
-            );
-        }
-        other => panic!("expected table-charge incomplete, got {other:?}"),
-    }
-}
-
-/// The package of a chain of 8 types with a duplicate node id: a graph-stage
-/// `invalid_semantic_graph` refusal.
-fn duplicate_chain_package() -> (Value, Value, CheckedPackageEvidence, usize) {
-    let read = || Read {
-        owner: "C8",
-        field: "f8",
-        ty: Ty::Range(0, 1000),
-    };
-    let declared = [("C8", OBJECT)];
-    let (valid, _, _) = package(&chain(8), &declared, &[read()]);
-    let (mut duplicate, evidence, positions) = package(&chain(8), &declared, &[read()]);
-    let at = positions.first().copied().expect("the read");
-    let package_name = duplicate["name"].clone();
-    let copied = duplicate["semantic_graph"]["nodes"]
-        .as_array()
-        .expect("nodes")
-        .iter()
-        .take(at)
-        .find(|node| node["node_id"]["package"] == package_name && node.get("owner").is_none())
-        .expect("earlier local node")["node_id"]
-        .clone();
-    duplicate["semantic_graph"]["nodes"][at]["node_id"] = copied;
-    rebuild_source_map(&mut duplicate);
-    (valid, duplicate, evidence, at)
-}
-
-/// Tables are built after every row's step 1 and before the graph stage: a
-/// table charge that exhausts the limit together with a graph-stage refusal
-/// (a duplicate node id) is `incomplete`, and a step 1 refusal at row 1 together
-/// with a table charge that exhausts the limit at row 0 is the step 1 refusal.
-#[trace("TC-227", "FR-038-AC-144")]
-#[test]
-fn tc_227_the_tables_follow_every_step_one_and_precede_the_graph_stage() {
-    let (valid, duplicate, evidence, duplicate_at) = duplicate_chain_package();
-    // The smallest limit under which the tables are built: one below it, the
-    // build is what exhausts the limit.
-    let exhausts_tables = |package: &Value, work: u64| {
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = work;
-        matches!(
-            read_with(package, &evidence, limits),
-            CheckedPackageV2ReadResult::Incomplete(incomplete)
-                if incomplete.path.as_ref().map(ToString::to_string).as_deref()
-                    == Some(root_owner(package, IDENTITY).as_str())
-        )
-    };
-    let (mut low, mut high) = (0, CheckedPackageReadLimits::bounded().work);
-    assert!(!exhausts_tables(&duplicate, high));
-    while low < high {
-        let middle = low + (high - low) / 2;
-        if exhausts_tables(&duplicate, middle) {
-            low = middle + 1;
-        } else {
-            high = middle;
-        }
-    }
-    let smallest = low;
-    assert!(smallest > 43, "the tables of 8 types are charged 43");
-    // With room, the duplicate id is the refusal the graph stage draws.
-    match read_with(&duplicate, &evidence, CheckedPackageReadLimits::bounded()) {
-        CheckedPackageV2ReadResult::Refused(refusal) => {
-            assert_eq!(
-                refusal.code,
-                CheckedPackageRefusalCode::InvalidSemanticGraph
-            );
-            assert_eq!(refusal.cause, None);
-        }
-        other => panic!("expected the duplicate-id refusal, got {other:?}"),
-    }
-    // One under, the same package is `incomplete` at the tables' row, not the
-    // graph stage's duplicate id.
-    assert!(exhausts_tables(&duplicate, smallest - 1));
-
-    // The duplicate read node supplies a separate graph-charge boundary. The
-    // first sufficient budget reaches its refusal; one below stops at its id.
-    let duplicate_path = format!("/semantic_graph/nodes/{duplicate_at}/node_id");
-    let graph_refuses = |work: u64| {
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = work;
-        matches!(
-            read_with(&duplicate, &evidence, limits),
-            CheckedPackageV2ReadResult::Refused(refusal)
-                if refusal.code == CheckedPackageRefusalCode::InvalidSemanticGraph
-                    && refusal.cause.is_none()
-                    && refusal.loci[0].path.as_ref().map(ToString::to_string).as_deref()
-                        == Some(duplicate_path.as_str())
-        )
-    };
-    let (mut low, mut high) = (smallest, CheckedPackageReadLimits::bounded().work);
-    assert!(graph_refuses(high));
-    while low < high {
-        let middle = low + (high - low) / 2;
-        if graph_refuses(middle) {
-            high = middle;
-        } else {
-            low = middle + 1;
-        }
-    }
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = low - 1;
-    match read_with(&duplicate, &evidence, limits) {
-        CheckedPackageV2ReadResult::Incomplete(incomplete) => {
-            assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-            assert_eq!(
-                incomplete.path.as_ref().map(ToString::to_string).as_deref(),
-                Some(duplicate_path.as_str())
-            );
-        }
-        other => panic!("expected duplicate-id graph charge denial, got {other:?}"),
-    }
-
-    // Root 0 is the chain, root 1 a selection no evidence supplies.
-    let mut two = valid;
-    select_model(&mut two, "acme/other");
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = smallest - 1;
-    match read_with(&two, &evidence, limits) {
-        CheckedPackageV2ReadResult::Refused(refusal) => {
-            assert_eq!(refusal.code, CheckedPackageRefusalCode::MissingImport);
-            assert_eq!(
-                refusal.loci[0]
-                    .path
-                    .clone()
-                    .map(|path| path.to_string())
-                    .as_deref(),
-                Some(format!("{}/identity", root_owner(&two, "acme/other")).as_str())
-            );
-        }
-        other => panic!("expected the row 1 step 1 refusal, got {other:?}"),
-    }
-}
-
 /// Inherited authored slots precede own slots even when name order differs.
 /// Name lookup selects the same entries without assuming sorted names.
 #[trace("TC-227", "FR-038-AC-136")]
@@ -6620,14 +6335,13 @@ fn tc_227_the_struct_members_are_reached_through_accessors() {
     assert_eq!(fields.field("balance"), Some(balance));
 }
 
-/// The model object fields, authored source map and exact admitting work boundary.
+/// The model object fields and authored source map are preserved by the reader.
 #[trace("TC-227", "FR-038-AC-139", "FR-038-AC-144")]
 #[test]
-fn model_fields_source_map_and_work_boundary_hold() {
+fn model_fields_and_source_map_are_preserved() {
     let (wire, evidence) = record_project_control();
     let mut indexed_wire = wire.clone();
     index_fixture_node_ids(&mut indexed_wire);
-    let bytes = canonical(&indexed_wire);
     let admitted = match read_with(&wire, &evidence, CheckedPackageReadLimits::bounded()) {
         CheckedPackageV2ReadResult::Admitted(package) => package,
         other => panic!("baseline admission: {other:?}"),
@@ -6645,26 +6359,6 @@ fn model_fields_source_map_and_work_boundary_hold() {
     let authored_sources: Vec<filament_contract_model::CheckedSourceMapEntry> =
         serde_json::from_value(indexed_wire["source_map"].clone()).expect("authored sources");
     assert_eq!(admitted.source_map(), authored_sources);
-    let mut low = 0;
-    let mut high = CheckedPackageReadLimits::bounded().work;
-    while low + 1 < high {
-        let middle = low + (high - low) / 2;
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = middle;
-        match crate::read_and_account(&bytes, limits, &evidence) {
-            CheckedPackageV2ReadResult::Admitted(_) => high = middle,
-            CheckedPackageV2ReadResult::Incomplete(_) => low = middle,
-            other => panic!("baseline work: {other:?}"),
-        }
-    }
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = high - 1;
-    let CheckedPackageV2ReadResult::Incomplete(incomplete) =
-        crate::read_and_account(&bytes, limits, &evidence)
-    else {
-        panic!("work boundary");
-    };
-    assert_eq!(incomplete.consumed, high);
 }
 
 #[trace("TC-227", "FR-038-AC-370")]

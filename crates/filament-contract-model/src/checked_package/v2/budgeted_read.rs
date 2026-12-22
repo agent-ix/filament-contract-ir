@@ -15,7 +15,7 @@ use crate::checked_package::common::{
     exceeds, refuse_bytes_exceeded, Step, Trail, JSON_NESTING_LIMIT,
 };
 use crate::checked_package::shared::{
-    CheckedPackageIncomplete, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
+    CheckedPackageIncomplete, CheckedPackageReadLimits, CheckedPackageRefusal,
     CheckedPackageRefusalCode, JsonPointer,
 };
 use filament_canonical::{Document, ReadError, Reservation, ReservationDenied};
@@ -334,8 +334,7 @@ impl CheckedPackageV2 {
     /// Reads one canonical V2 value without exposing a partial package.
     ///
     /// Equivalent to [`Self::read_with_budget`] under a context of its own:
-    /// `limits.work` validation visits, value limits derived from
-    /// `limits.bytes`, and a storage owner bounded at
+    /// value limits derived from `limits.bytes`, and a storage owner bounded at
     /// [`CheckedPackageReadLimits::storage_bound`].
     pub fn read(
         bytes: &[u8],
@@ -452,18 +451,14 @@ impl Reservation for ReadStorageReservation<'_, '_> {
     }
 }
 
-/// The refusal the context just recorded, as the failure that ends the read:
-/// its stop, or the visit limit as a structural `incomplete`.
+/// The stop the bounded context recorded when a storage or kernel request failed.
 pub(in crate::checked_package) fn denial(budget: &super::ReadContext<'_>) -> ValidationFailure {
-    if let Some(stop) = budget.read_stop() {
-        return ValidationFailure::Stopped(stop.clone());
-    }
-    ValidationFailure::incomplete(
-        CheckedPackageLimit::Work,
-        budget.limit().saturating_add(budget.consumed()),
-        budget.attempted(),
-        None,
-    )
+    ValidationFailure::Stopped(budget.read_stop().unwrap_or_else(|| {
+        budget
+            .bounds()
+            .poll()
+            .expect_err("bounded read denial must have a recorded kernel or storage stop")
+    }))
 }
 
 pub(super) fn at_stage(
@@ -1175,28 +1170,24 @@ mod bounded_budgeted_entry_tests {
     #[test]
     fn bounded_strict_and_structural_reads_keep_refusal_and_stop_distinct() {
         let evidence = CheckedPackageEvidence::new();
-        let limits = CheckedPackageReadLimits {
-            work: 0,
-            ..CheckedPackageReadLimits::bounded()
-        };
+        let limits = CheckedPackageReadLimits::bounded();
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let bounds = crate::exact_fixture::bounds();
-        assert!(matches!(
-            CheckedPackageV2::read_with_budget_bounded(b"{}", limits, &evidence, &bounds, &storage),
-            CheckedPackageV2BudgetedReadResult::Refused(_)
-        ));
-        assert!(matches!(
-            CheckedPackageV2::read_structural_with_budget_bounded(
-                b"{}", limits, &evidence, &bounds, &storage
-            ),
-            CheckedPackageV2BudgetedReadResult::Refused(_)
-        ));
-        assert!(matches!(
-            CheckedPackageV2::read_catalog_bound_structural_bounded(
-                b"{}", limits, &evidence, &bounds, &storage
-            ),
-            CheckedPackageV2BudgetedReadResult::Refused(_)
-        ));
+        let strict =
+            CheckedPackageV2::read_with_budget_bounded(b"{}", limits, &evidence, &bounds, &storage);
+        let structural = CheckedPackageV2::read_structural_with_budget_bounded(
+            b"{}", limits, &evidence, &bounds, &storage,
+        );
+        let catalog_bound = CheckedPackageV2::read_catalog_bound_structural_bounded(
+            b"{}", limits, &evidence, &bounds, &storage,
+        );
+        for result in [strict, structural, catalog_bound] {
+            assert!(matches!(
+                result,
+                CheckedPackageV2BudgetedReadResult::Refused(refusal)
+                    if refusal.code == CheckedPackageRefusalCode::MalformedWire
+            ));
+        }
 
         bounds.cancel().cancel(CancelCause::Requested);
         assert!(matches!(

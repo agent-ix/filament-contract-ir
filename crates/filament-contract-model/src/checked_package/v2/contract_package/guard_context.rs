@@ -134,7 +134,7 @@ impl ContractPackageV1 {
         application: &super::ContractOccurrenceKeyV1,
         guards: &[ContractPathGuardV1],
     ) -> Result<ContractGuardContextViewV1<'_>, ContractGuardContextErrorV1> {
-        let mut work = GuardContextWork::bounded_query();
+        let mut work = GuardContextWork::unbounded_view();
         self.guard_context_with_work_mut(expression, application, guards, &mut work)
     }
 
