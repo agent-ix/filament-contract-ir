@@ -3650,10 +3650,7 @@ impl super::CheckedPackageV2 {
         clause: &'a CheckedNodeId,
         bounds: &filament_exact::Bounds,
         _storage: &filament_exact::StorageBudget,
-    ) -> Result<
-        Option<CheckedModelTimeBoundedRead<'_>>,
-        CheckedModelTimeBoundedError<'a>,
-    > {
+    ) -> Result<Option<CheckedModelTimeBoundedRead<'_>>, CheckedModelTimeBoundedError<'a>> {
         bounds
             .poll()
             .map_err(CheckedModelTimeBoundedError::Stopped)?;
