@@ -34,7 +34,15 @@ fn fsl_emitted_package_keeps_the_unreferenced_operation_in_the_census() {
         .nodes()
         .find(|node| node.semantic_form().as_ref() == OBJECT)
         .expect("FSL selected Node's model declaration");
-    let census = admitted.model_operations(&context.node_id, 10_000).unwrap();
+    let bounds = filament_exact::Bounds::new(
+        filament_exact::Limits::default(),
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    let census = admitted
+        .model_operations_bounded(&context.node_id, &bounds, &storage)
+        .unwrap();
     assert_eq!(
         census
             .operations()

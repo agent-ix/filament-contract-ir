@@ -49,7 +49,6 @@ fn generous_limits() -> CheckedPackageReadLimits {
         edges: 1 << 26,
         occurrences: 1 << 26,
         diagnostics: 1 << 24,
-        work: 1 << 50,
     }
 }
 
@@ -116,12 +115,11 @@ fn net_heap_after_admitted_read(input: &Case) -> (i64, u64) {
     initialize_operation_catalog().expect("catalog gate");
     let limits = generous_limits();
     // The first read initializes lazily built statics outside the measurement.
-    drop(Execution::for_reader(limits).read(&input.bytes, limits, &input.evidence, limits.work));
+    drop(Execution::for_reader(limits).read(&input.bytes, limits, &input.evidence));
     let execution = Execution::for_reader(limits);
     let mut held = None;
     let measured = allocation_counter::measure(|| {
-        let (result, budget) = execution.read(&input.bytes, limits, &input.evidence, limits.work);
-        drop(budget);
+        let result = execution.read(&input.bytes, limits, &input.evidence);
         held = Some(result);
     });
     let result = held.expect("the read ran");
@@ -247,8 +245,7 @@ fn original_protocol_term_tree_walk_growth_stops_at_the_storage_bound() {
     );
 
     let ample = Execution::for_reader(limits);
-    let (reference, budget) = ample.read(&bytes, limits, &evidence, limits.work);
-    drop(budget);
+    let reference = ample.read(&bytes, limits, &evidence);
     let live = ample.storage.live();
     let Budgeted::Admitted(reference) = reference else {
         panic!("the original provider admits under its own context");
@@ -258,8 +255,7 @@ fn original_protocol_term_tree_walk_growth_stops_at_the_storage_bound() {
     while admits - stops > 1 {
         let middle = stops + (admits - stops) / 2;
         let probe = Execution::with_storage_bound(limits, middle);
-        let (result, budget) = probe.read(&bytes, limits, &evidence, limits.work);
-        drop(budget);
+        let result = probe.read(&bytes, limits, &evidence);
         match result {
             Budgeted::Admitted(package) => {
                 assert!(
@@ -287,23 +283,16 @@ fn original_protocol_term_tree_walk_growth_stops_at_the_storage_bound() {
         "the peak {admits} covers the {live} bytes the package holds"
     );
     let tight = Execution::with_storage_bound(limits, admits);
-    let (result, _) = tight.read(&bytes, limits, &evidence, limits.work);
+    let result = tight.read(&bytes, limits, &evidence);
     assert!(matches!(result, Budgeted::Admitted(_)));
     drop(result);
     assert_eq!(tight.storage.live(), 0);
     let below = Execution::with_storage_bound(limits, admits - 1);
-    let (result, _) = below.read(&bytes, limits, &evidence, limits.work);
+    let result = below.read(&bytes, limits, &evidence);
     assert!(is_workspace_stop(&result), "{result:?}");
     drop(result);
     assert_eq!(below.storage.live(), 0);
-    assert_bounds_below_stop(
-        "protocol term tree",
-        &bytes,
-        limits,
-        &evidence,
-        limits.work,
-        live,
-    );
+    assert_bounds_below_stop("protocol term tree", &bytes, limits, &evidence, live);
 }
 
 /// The heap an admitted read still holds is covered by its lease whatever the
@@ -661,7 +650,9 @@ fn dependency_call_providers_preserve_original_outcomes_and_loci() {
             admitted += 1;
         }
     }
-    eprintln!("Dependency-call family: direct admitted {admitted}; published mutations refused {refused}; unresolved 0; original-source-site census join pending");
+    eprintln!(
+        "Dependency-call family: direct admitted {admitted}; published mutations refused {refused}; unresolved 0; original-source-site census join pending"
+    );
 }
 
 /// The same files and construction functions the existing FSpec drivers use.
@@ -1469,7 +1460,14 @@ fn every_registered_positive_and_refusal_is_a_genuine_public_input() {
         .difference(&seen)
         .cloned()
         .collect::<Vec<_>>();
-    eprintln!("Registered candidates {}; confirmed admitted {}; confirmed refused {}; confirmed stage contracts {}; confirmed refusal-code classes {}",positives.len()+refusals.len(),admitted,refused,stage_contracts,seen.len());
+    eprintln!(
+        "Registered candidates {}; confirmed admitted {}; confirmed refused {}; confirmed stage contracts {}; confirmed refusal-code classes {}",
+        positives.len() + refusals.len(),
+        admitted,
+        refused,
+        stage_contracts,
+        seen.len()
+    );
     assert!(
         problems.is_empty() && missing.is_empty(),
         "Fixture defects:\n{}\nPublic refusal codes with no genuine input provider: {missing:?}",
@@ -1536,8 +1534,7 @@ fn named_fspec_refusal_diagnostics_hold_their_lease_until_dropped() {
             panic!("{label}: targeted case must be a refusal");
         };
         let execution = Execution::for_reader(limits);
-        let (result, budget) = execution.read(&input.bytes, limits, &input.evidence, limits.work);
-        drop(budget);
+        let result = execution.read(&input.bytes, limits, &input.evidence);
         let Budgeted::Refused(refusal) = &result else {
             panic!("{label}: selected FSpec input must refuse: {result:?}");
         };
@@ -1546,14 +1543,7 @@ fn named_fspec_refusal_diagnostics_hold_their_lease_until_dropped() {
         assert!(live > 0, "{label}: the refusal holds its diagnostic");
         drop(result);
         assert_eq!(execution.storage.live(), 0, "{label}");
-        assert_bounds_below_stop(
-            label,
-            &input.bytes,
-            limits,
-            &input.evidence,
-            limits.work,
-            live,
-        );
+        assert_bounds_below_stop(label, &input.bytes, limits, &input.evidence, live);
     }
 }
 
@@ -1571,7 +1561,7 @@ fn repeated_reads_on_one_owner_add_equal_leases_until_dropped() {
     let mut deltas = Vec::new();
     for _ in 0..3 {
         let before = owner.storage.live();
-        let (result, _) = owner.read(&bytes, limits, &evidence, limits.work);
+        let result = owner.read(&bytes, limits, &evidence);
         assert!(matches!(result, Budgeted::Admitted(_)));
         deltas.push(owner.storage.live() - before);
         packages.push(result);
@@ -1589,7 +1579,7 @@ fn repeated_reads_on_one_owner_add_equal_leases_until_dropped() {
 /// it never substitutes generous limits before the driver's oracle sees them.
 #[trace("TC-472", "FR-038-AC-495", "FR-038-AC-512")]
 #[test]
-fn original_read_boundary_preserves_structural_and_work_limits() {
+fn original_read_boundary_preserves_structural_limits() {
     let wire = v2_all_families();
     let bytes = canonical(&wire);
     let evidence = evidence_for(&wire);
@@ -1608,23 +1598,6 @@ fn original_read_boundary_preserves_structural_and_work_limits() {
     assert_eq!(
         bytes_stop.consumed,
         u64::try_from(bytes.len()).expect("fixture byte count")
-    );
-
-    limits = filament_contract_model::CheckedPackageReadLimits::bounded();
-    limits.work = 0;
-    let CheckedPackageV2ReadResult::Incomplete(work_stop) =
-        crate::read_and_account(&bytes, limits, &evidence)
-    else {
-        panic!("the original zero work cap must remain observable");
-    };
-    assert_eq!(
-        work_stop.limit_kind,
-        filament_contract_model::CheckedPackageLimit::Work
-    );
-    assert_eq!(work_stop.limit, 0);
-    assert!(
-        work_stop.consumed > 0,
-        "the first attempted visit is retained"
     );
 
     let CheckedPackageV2ReadResult::Refused(malformed) = crate::read_and_account(
@@ -1710,7 +1683,19 @@ fn original_enclosing_allocator_observes_only_its_original_read() {
 fn an_abstraction_relation_read_holds_and_releases_its_lease() {
     use crate::checked_package_v2_abstraction_relation as relation;
     initialize_operation_catalog().expect("catalog gate");
-    let package = relation::relations(&[relation::rich()]);
+    let mut package = relation::relations(&[relation::rich()]);
+    let relation_node = package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("semantic graph nodes")
+        .iter_mut()
+        .find(|node| node["semantic_form"] == "abstraction_relation")
+        .expect("abstraction relation node");
+    let body = relation_node["body"]
+        .as_object_mut()
+        .expect("relation body");
+    if body.get("relationships").is_some_and(Value::is_null) {
+        body.remove("relationships");
+    }
     let evidence = crate::support::checked_package::evidence_with_document(
         &package,
         relation::IDENTITY,

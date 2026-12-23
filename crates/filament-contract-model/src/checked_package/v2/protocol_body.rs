@@ -1484,8 +1484,11 @@ pub(super) fn validate_protocol_body(
 ) -> Result<(), ProtocolBodyDefect> {
     let (operator, arguments) = validate_envelope(form, body, semantic_type, selected_profile)?;
     validate_layout(form, operator, arguments)?;
-    // This view is not on the read path: its own unmetered read context.
-    let mut cx = ReadContext::new(u64::MAX);
+    // This view is not on the read path: give it unbounded kernel limits.
+    let bounds = crate::checked_package::common::permissive_bounds();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    let mut cx = ReadContext::bounded(&bounds, &storage);
     match validate_related_order(form, operator, arguments, bytes, &mut cx) {
         Ok(None) => Ok(()),
         Ok(Some(defect)) => Err(defect),
@@ -7313,7 +7316,7 @@ mod tests {
 
     #[trace("FR-038-AC-504", "FR-038-AC-511", "FR-358-AC-12", "FR-358-AC-13")]
     #[test]
-    fn legacy_protocol_reference_callers_reserve_every_worklist_growth_before_allocation() {
+    fn protocol_reference_callers_reserve_every_worklist_growth_before_allocation() {
         let keys: Vec<CheckedNodeId> = ['a', 'b', 'c']
             .into_iter()
             .map(|name| serde_json::from_value(id(name)).unwrap())
@@ -7329,12 +7332,22 @@ mod tests {
             CheckedNodeKind::Model(ModelForm::ObjectType),
             CheckedNodeKind::Protocol(ProtocolForm::Control),
         ];
-        let index = GraphIndex::build(keys.iter(), &mut ReadContext::new(u64::MAX)).unwrap();
+        let bounds = crate::exact_fixture::bounds();
+        let index_storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let index = GraphIndex::build(
+            keys.iter(),
+            &mut ReadContext::bounded(&bounds, &index_storage),
+        )
+        .unwrap();
         for member_check in [false, true] {
             let run = |limit| {
-                let mut budget = super::super::NativeJoinBudget::new(u64::MAX, limit);
+                let storage = filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    limit,
+                );
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 let result = {
-                    let mut cx = ReadContext::over(&mut budget);
                     cx.at_node(0, "protocol");
                     if member_check {
                         references_protocol_member(
@@ -7347,10 +7360,9 @@ mod tests {
                         type_reaches_object_type(&keys[0], &kinds, &terms, &index, &mut cx)
                     }
                 };
-                let storage = budget.storage().clone();
-                let locus = budget.denial_locus();
-                drop(budget);
-                (result, locus, storage.live())
+                let did_stop = cx.read_stop().is_some();
+                drop(cx);
+                (result, did_stop, storage.live())
             };
             let stopped = |result: &Result<bool, ValidationFailure>| {
                 result.as_ref().is_err_and(is_storage_failure)
@@ -7361,13 +7373,14 @@ mod tests {
             let needed = smallest_unstopped(|limit| stopped(&run(limit).0));
             assert!(needed > 0, "the worklists reserve live storage");
             assert!(run(needed).0.unwrap());
-            let (short, locus, live_after) = run(needed - 1);
+            let (short, did_stop, live_after) = run(needed - 1);
             assert!(stopped(&short), "{short:?}");
+            assert!(did_stop);
             assert_eq!(live_after, 0);
-            let (none, none_locus, live_after) = run(0);
+            let (none, did_stop, live_after) = run(0);
             assert!(stopped(&none), "{none:?}");
+            assert!(did_stop);
             assert_eq!(live_after, 0);
-            assert!(locus.is_some() && none_locus.is_some());
         }
     }
 
@@ -7605,58 +7618,75 @@ mod tests {
                 profile: &profile,
             };
             let arguments = validated[position].expect("clause arguments").1;
-            let run = |budget: &mut super::super::NativeJoinBudget| {
-                let mut cx = ReadContext::over(budget);
+            let bounds = crate::exact_fixture::bounds();
+            let run = |limit| {
+                let storage = filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    limit,
+                );
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 cx.at_node(position, "protocol");
-                cx.with_validation_scratch(|cx| {
+                let result = cx.with_validation_scratch(|cx| {
+                    if slot_checks {
+                        check_clause_slots(&check, arguments, &validated, cx)
+                    } else {
+                        check_clause(&check, arguments, &validated, cx)
+                    }
+                });
+                let stopped = cx.read_stop().is_some();
+                drop(cx);
+                (result, stopped, storage.live())
+            };
+            let (ample_result, _, ample_live) = run(u64::MAX);
+            assert!(
+                ample_result.is_ok(),
+                "healthy clause must validate (slots={slot_checks}, listed={listed}, captures={captures}): {ample_result:?}"
+            );
+            assert_eq!(
+                ample_live, 0,
+                "a healthy clause retains no diagnostic and releases its scratch"
+            );
+            let needed =
+                smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
+            assert!(needed > 0, "real clause scratch blocks are exercised");
+            assert!(run(needed).0.is_ok());
+            for limit in [0, needed - 1] {
+                let (result, stopped, live) = run(limit);
+                assert!(
+                    result.as_ref().is_err_and(is_storage_failure),
+                    "scratch reservation must be denied: {result:?}"
+                );
+                assert!(stopped);
+                assert_eq!(live, 0, "a stopped read leaves nothing live");
+            }
+            let repeated_storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, needed);
+            let mut repeated = ReadContext::bounded(&bounds, &repeated_storage);
+            repeated.at_node(position, "protocol");
+            assert!(repeated
+                .with_validation_scratch(|cx| {
                     if slot_checks {
                         check_clause_slots(&check, arguments, &validated, cx)
                     } else {
                         check_clause(&check, arguments, &validated, cx)
                     }
                 })
-            };
-            let mut ample = super::super::NativeJoinBudget::new(u64::MAX, u64::MAX);
-            let ample_result = run(&mut ample);
-            assert!(
-                ample_result.is_ok(),
-                "healthy clause must validate (slots={slot_checks}, listed={listed}, captures={captures}): {ample_result:?}"
-            );
+                .is_ok());
+            assert_eq!(repeated_storage.live(), 0);
+            assert!(repeated
+                .with_validation_scratch(|cx| {
+                    if slot_checks {
+                        check_clause_slots(&check, arguments, &validated, cx)
+                    } else {
+                        check_clause(&check, arguments, &validated, cx)
+                    }
+                })
+                .is_ok());
             assert_eq!(
-                ample.storage().live(),
-                0,
-                "a healthy clause retains no diagnostic and releases its scratch"
-            );
-            let work = ample.visits();
-            let needed = smallest_unstopped(|limit| {
-                let mut budget = super::super::NativeJoinBudget::new(u64::MAX, limit);
-                run(&mut budget).as_ref().is_err_and(is_storage_failure)
-            });
-            assert!(needed > 0, "real clause scratch blocks are exercised");
-            let mut exact = super::super::NativeJoinBudget::new(u64::MAX, needed);
-            assert!(run(&mut exact).is_ok());
-            assert_eq!(exact.visits(), work);
-            for limit in [0, needed - 1] {
-                let mut denied = super::super::NativeJoinBudget::new(u64::MAX, limit);
-                let result = run(&mut denied);
-                assert!(
-                    result.as_ref().is_err_and(is_storage_failure),
-                    "scratch reservation must be denied: {result:?}"
-                );
-                drop(result);
-                let storage = denied.storage().clone();
-                drop(denied);
-                assert_eq!(storage.live(), 0, "a stopped read leaves nothing live");
-            }
-            let mut repeated = super::super::NativeJoinBudget::new(u64::MAX, needed);
-            assert!(run(&mut repeated).is_ok());
-            assert!(run(&mut repeated).is_ok());
-            assert_eq!(
-                repeated.storage().live(),
+                repeated_storage.live(),
                 0,
                 "scratch is released between runs"
             );
-            assert_eq!(repeated.visits(), 2 * work);
         }
     }
 
@@ -7666,11 +7696,12 @@ mod tests {
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
     fn position_sets_agree_with_ordered_sets_and_reserve_each_block() {
-        use crate::NativeJoinBudget;
         use std::collections::BTreeSet;
+        let bounds = crate::exact_fixture::bounds();
         let run = |limit: u64| -> bool {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut cx = ReadContext::over(&mut budget);
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             let base_parts: [&[usize]; 3] = [&[9, 2, 7], &[2, 11], &[]];
             let mut reference: BTreeSet<usize> = base_parts
                 .iter()
@@ -7842,23 +7873,35 @@ mod tests {
         let a = selected();
         let b = json!({"authority":"second-authority", "identity":"filament.protocol.finite-global/v1"});
         let id = serde_json::from_value(id('b')).unwrap();
+        let bounds = crate::exact_fixture::bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         for definitions in [vec![a.clone(), b.clone()], vec![b.clone(), a.clone()]] {
             let lock: CheckedPackageLockV2 = serde_json::from_value(json!({
                 "sources":[], "edition":{"role":"edition","definition":{"authority":"test","identity":"edition"}},
                 "profile_selections":definitions.into_iter().map(|definition| json!({"role":"protocol_profile","definition":definition})).collect::<Vec<_>>(),
                 "definition_selections":[], "required_features":[], "dependency_selections":[]
             })).unwrap();
-            let named = selected_protocol_profile(&term, &lock, 0, &mut ReadContext::new(u64::MAX))
-                .unwrap();
+            let named = selected_protocol_profile(
+                &term,
+                &lock,
+                0,
+                &mut ReadContext::bounded(&bounds, &storage),
+            )
+            .unwrap();
             assert_eq!(serde_json::to_value(named.unwrap()).unwrap(), b);
             assert!(validate_envelope(ProtocolForm::Role, &term, &id, named).is_ok());
             let mut unselected = lock;
             unselected
                 .profile_selections
                 .retain(|selection| selection.definition.authority.as_ref() != "second-authority");
-            let named =
-                selected_protocol_profile(&term, &unselected, 0, &mut ReadContext::new(u64::MAX))
-                    .unwrap();
+            let named = selected_protocol_profile(
+                &term,
+                &unselected,
+                0,
+                &mut ReadContext::bounded(&bounds, &storage),
+            )
+            .unwrap();
             assert_eq!(
                 validate_envelope(ProtocolForm::Role, &term, &id, named),
                 Err(ProtocolBodyDefect::LawUnselected)
@@ -8605,67 +8648,5 @@ mod tests {
             .expect("within")
             .swap(0, 1);
         assert_eq!(check(&awaited), Err(ProtocolBodyDefect::MalformedLayout));
-    }
-}
-
-#[cfg(test)]
-mod work_storage_tests {
-    use super::super::stage_storage::Path;
-    use super::super::{
-        NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
-    };
-    use super::*;
-    use ix_trace_rs::trace;
-
-    #[trace("TC-472", "FR-038-AC-508", "FR-038-AC-511")]
-    #[test]
-    fn protocol_work_denial_names_the_pointer_and_retains_prior_locus() {
-        for (position, body) in [(0, false), (23, false), (1000, false), (23, true)] {
-            let path = Path::root()
-                .key("semantic_graph")
-                .key("nodes")
-                .index(position);
-            let path = if body { path.key("body") } else { path };
-            let expected_path = path.build();
-            // at_node must not overwrite the budget's inherited active locus.
-            let locus = NativeJoinLocus {
-                source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 25),
-                form: "declarations",
-            };
-            let run = |budget: &mut NativeJoinBudget| {
-                budget.set_active_locus(Some(locus));
-                let mut cx = ReadContext::over(budget);
-                cx.at_node(position, "protocol");
-                if body {
-                    let site = super::super::natural::site(&cx, path);
-                    super::super::natural::work_at(&mut cx, site, 1)
-                } else {
-                    node_work(&mut cx, position)
-                }
-            };
-            let mut admitted = NativeJoinBudget::new(1, 0);
-            assert_eq!(run(&mut admitted), Ok(()));
-            assert_eq!(admitted.visits(), 1);
-            // The visit-limit denial names the pointer whatever the storage
-            // bound, and keeps the inherited locus.
-            for storage in [0, u64::MAX] {
-                let mut denied = NativeJoinBudget::new(0, storage);
-                let Err(ValidationFailure::Incomplete(incomplete)) = run(&mut denied) else {
-                    panic!("visit-limit denial")
-                };
-                assert_eq!(
-                    incomplete.limit_kind,
-                    crate::checked_package::shared::CheckedPackageLimit::Work
-                );
-                assert_eq!(incomplete.consumed, 1);
-                assert_eq!(incomplete.path.as_ref(), Some(&expected_path));
-                assert_eq!(denied.denial_locus(), Some(locus));
-                assert_eq!(denied.visits(), 0);
-                assert_eq!(denied.storage().live(), 0);
-                let repeated = run(&mut denied);
-                assert!(matches!(repeated, Err(ValidationFailure::Incomplete(_))));
-                assert_eq!(denied.denial_locus(), Some(locus));
-            }
-        }
     }
 }

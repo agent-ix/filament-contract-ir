@@ -17,7 +17,7 @@
 //! recorded every authored clause (an omitted trailing duplicate), or the exact
 //! authored spelling of an alias; that is producer conformance.
 
-use super::native_join_budget::{NativeJoinBudget, PackageReadStage};
+use super::native_join_budget::PackageReadStage;
 use super::protocol_body::binding_value;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
@@ -399,12 +399,11 @@ fn invalid(
 /// An absent member charges nothing and is the typed unavailable provenance.
 pub(super) fn admit(
     package: &CheckedPackageV2,
-    budget: &mut NativeJoinBudget,
+    cx: &mut ReadContext<'_>,
 ) -> Result<Option<Box<[Group]>>, ValidationFailure> {
     let Some(rows) = package.wire.protocol_correlation_occurrences.as_deref() else {
         return Ok(None);
     };
-    let mut cx = ReadContext::over(budget);
     let nodes = &package.wire.semantic_graph.nodes;
     let mut groups = 0_usize;
     let mut previous: Option<&ProtocolCorrelationRow> = None;
@@ -422,7 +421,7 @@ pub(super) fn admit(
             .saturating_add(own)
             .saturating_add(row.alias.len() as u64)
             .saturating_add(before);
-        stage_storage::work(&mut cx, &row_site, charge)?;
+        stage_storage::work(&mut *cx, &row_site, charge)?;
 
         // Joins, in order.
         let Some((position, node)) = package
@@ -430,7 +429,7 @@ pub(super) fn admit(
             .and_then(|position| nodes.get(position).map(|node| (position, node)))
         else {
             return Err(invalid(
-                &mut cx,
+                &mut *cx,
                 &row_site,
                 Code::InvalidPackage,
                 Cause::InvalidValue,
@@ -439,7 +438,7 @@ pub(super) fn admit(
         };
         let Some(facts) = package.control_facts(position) else {
             return Err(invalid(
-                &mut cx,
+                &mut *cx,
                 &row_site,
                 Code::IllTyped,
                 Cause::OperatorIneligible,
@@ -456,7 +455,7 @@ pub(super) fn admit(
                 .is_none()
         {
             return Err(invalid(
-                &mut cx,
+                &mut *cx,
                 &row_site,
                 Code::InvalidPackage,
                 Cause::InvalidValue,
@@ -465,7 +464,7 @@ pub(super) fn admit(
         }
         if usize::try_from(row.canonical_index).map_or(true, |wanted| wanted >= facts.related) {
             return Err(invalid(
-                &mut cx,
+                &mut *cx,
                 &row_site,
                 Code::InvalidPackage,
                 Cause::InvalidValue,
@@ -486,7 +485,7 @@ pub(super) fn admit(
             match key.cmp(&earlier_key) {
                 std::cmp::Ordering::Equal => {
                     return Err(invalid(
-                        &mut cx,
+                        &mut *cx,
                         &row_site,
                         Code::InvalidPackage,
                         Cause::ConflictingDefinition,
@@ -495,7 +494,7 @@ pub(super) fn admit(
                 }
                 std::cmp::Ordering::Less => {
                     return Err(invalid(
-                        &mut cx,
+                        &mut *cx,
                         &row_site,
                         Code::InvalidPackage,
                         Cause::InvalidValue,
@@ -515,7 +514,7 @@ pub(super) fn admit(
         };
         if row.source_ordinal != expected {
             return Err(invalid(
-                &mut cx,
+                &mut *cx,
                 &row_site,
                 Code::InvalidPackage,
                 Cause::InvalidValue,
@@ -529,7 +528,7 @@ pub(super) fn admit(
     // The typed view: one block of `G` bytes, charged in full before it is
     // requested. A member with no row requests none.
     let view_site = site(0, "protocol_correlation_view", member_path());
-    stage_storage::reserve_items::<Group>(&mut cx, &view_site, groups)?;
+    stage_storage::reserve_items::<Group>(&mut *cx, &view_site, groups)?;
     let mut view: Vec<Group> = Vec::with_capacity(groups);
     for (index, row) in rows.iter().enumerate() {
         if let Some(last) = view.last_mut() {
@@ -555,7 +554,7 @@ pub(super) fn admit(
             )
             .ok_or_else(|| {
                 invalid(
-                    &mut cx,
+                    &mut *cx,
                     &view_site,
                     Code::InvalidPackage,
                     Cause::InvalidValue,
@@ -568,7 +567,7 @@ pub(super) fn admit(
             source_entry,
         });
     }
-    coverage(package, rows, &view, &mut cx)?;
+    coverage(package, rows, &view, &mut *cx)?;
     Ok(Some(view.into_boxed_slice()))
 }
 

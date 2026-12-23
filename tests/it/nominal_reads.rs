@@ -143,44 +143,15 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
         let package = fixture(ordered);
         let row = source_enum_row(&package, ordered);
         let id = row.declaration.structural_node.clone();
-        let (budgeted, _) = crate::native_join_budget::assert_exact_join(&id, &id, |budget| {
-            SelectedExactIdentities::empty().with_source_enum_rows(&package, [row.clone()], budget)
-        });
+        let bounds = filament_contract_model::exact_fixture::bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let selected = SelectedExactIdentities::empty()
-            .with_source_enum_rows(
-                &package,
-                [row.clone()],
-                &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX),
-            )
+            .with_source_enum_rows_bounded(&package, [row.clone()], &bounds, &storage)
             .expect("complete source enum join");
-        assert_eq!(selected, budgeted);
-        let join_exact = (0..=1000)
-            .find(|&limit| {
-                SelectedExactIdentities::empty()
-                    .with_source_enum_rows(
-                        &package,
-                        [row.clone()],
-                        &mut filament_contract_model::NativeJoinBudget::new(limit, u64::MAX),
-                    )
-                    .is_ok()
-            })
-            .unwrap();
-        assert!(join_exact > 0);
-        assert_eq!(
-            SelectedExactIdentities::empty()
-                .with_source_enum_rows(
-                    &package,
-                    [row.clone()],
-                    &mut filament_contract_model::NativeJoinBudget::new(join_exact - 1, u64::MAX)
-                )
-                .unwrap_err()
-                .code,
-            ExactTypeProjectionErrorCode::ExhaustedWork
-        );
         assert_eq!(selected.source_enum_rows().next(), Some(&row));
-        let mut projection_budget = filament_contract_model::NativeJoinBudget::new(1000, u64::MAX);
         let projection = package
-            .project_exact_type(&id, &selected, &mut projection_budget)
+            .project_exact_type_bounded(&id, &selected, &bounds, &storage)
             .unwrap();
         assert_eq!(
             projection.value_type(),
@@ -191,234 +162,185 @@ fn source_enum_exact_projection_requires_complete_canonical_rows() {
             projection.source_enum_view().unwrap().members[0].member_key,
             key("member-A")
         );
-        let exact = projection_budget.visits();
-        assert_eq!(
-            package
-                .project_exact_type(
-                    &id,
-                    &selected,
-                    &mut filament_contract_model::NativeJoinBudget::new(exact, u64::MAX)
-                )
-                .unwrap(),
-            projection
-        );
-        assert_eq!(
-            package
-                .project_exact_type(
-                    &id,
-                    &selected,
-                    &mut filament_contract_model::NativeJoinBudget::new(exact - 1, u64::MAX)
-                )
-                .unwrap_err()
-                .code,
-            ExactTypeProjectionErrorCode::ExhaustedWork
-        );
         assert_eq!(
             package
                 .clone()
-                .project_exact_type(
-                    &id,
-                    &selected,
-                    &mut filament_contract_model::NativeJoinBudget::new(exact, u64::MAX)
-                )
+                .project_exact_type_bounded(&id, &selected, &bounds, &storage)
                 .unwrap(),
             projection
         );
         let minimal = minimal_enum_fixture(ordered);
         let minimal_row = source_enum_row(&minimal, ordered);
         let minimal_selected = SelectedExactIdentities::empty()
-            .with_source_enum_rows(
-                &minimal,
-                [minimal_row],
-                &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX),
-            )
+            .with_source_enum_rows_bounded(&minimal, [minimal_row], &bounds, &storage)
             .unwrap();
         assert_eq!(
             minimal
-                .project_exact_type(
-                    &id,
-                    &minimal_selected,
-                    &mut filament_contract_model::NativeJoinBudget::new(exact, u64::MAX)
-                )
+                .project_exact_type_bounded(&id, &minimal_selected, &bounds, &storage)
                 .unwrap(),
             projection
         );
-        assert_eq!(
-            package
-                .project_exact_type(
-                    &id,
-                    &SelectedExactIdentities::empty(),
-                    &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX)
-                )
-                .unwrap_err()
-                .code,
-            ExactTypeProjectionErrorCode::UnavailableIdentityWitness
-        );
+        assert!(matches!(
+            package.project_exact_type_bounded(
+                &id,
+                &SelectedExactIdentities::empty(),
+                &bounds,
+                &storage,
+            ),
+            Err(filament_contract_model::ExactTypeProjectionBoundedError::Refused(error))
+                if error.code == ExactTypeProjectionErrorCode::UnavailableIdentityWitness
+        ));
 
         let mut changed_case = row.clone();
         changed_case.members[1].case = "OTHER".into();
-        let refusal = SelectedExactIdentities::empty()
-            .with_source_enum_rows(
-                &package,
-                [changed_case],
-                &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX),
-            )
-            .unwrap_err();
-        assert_eq!(
-            refusal.code,
-            ExactTypeProjectionErrorCode::MismatchedIdentityWitness
+        let refusal = SelectedExactIdentities::empty().with_source_enum_rows_bounded(
+            &package,
+            [changed_case],
+            &bounds,
+            &storage,
         );
-        assert_eq!(refusal.at.as_deref(), Some(&row.members[1].structural_node));
+        assert!(matches!(
+            refusal,
+            Err(filament_contract_model::ExactTypeProjectionBoundedError::Refused(error))
+                if error.code == ExactTypeProjectionErrorCode::MismatchedIdentityWitness
+        ));
 
         let mut changed_variant = row.clone();
         changed_variant.members[1].variant = changed_variant.members[0].variant.clone();
-        assert_eq!(
-            SelectedExactIdentities::empty()
-                .with_source_enum_rows(
-                    &package,
-                    [changed_variant],
-                    &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX)
-                )
-                .unwrap_err()
-                .code,
-            ExactTypeProjectionErrorCode::MismatchedIdentityWitness
-        );
+        assert!(matches!(
+            SelectedExactIdentities::empty().with_source_enum_rows_bounded(
+                &package,
+                [changed_variant],
+                &bounds,
+                &storage,
+            ),
+            Err(filament_contract_model::ExactTypeProjectionBoundedError::Refused(error))
+                if error.code == ExactTypeProjectionErrorCode::MismatchedIdentityWitness
+        ));
         let mut reordered = row.clone();
         reordered.members.swap(0, 1);
-        assert_eq!(
-            SelectedExactIdentities::empty()
-                .with_source_enum_rows(
-                    &package,
-                    [reordered],
-                    &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX)
-                )
-                .unwrap_err()
-                .code,
-            ExactTypeProjectionErrorCode::MismatchedIdentityWitness
-        );
+        assert!(matches!(
+            SelectedExactIdentities::empty().with_source_enum_rows_bounded(
+                &package,
+                [reordered],
+                &bounds,
+                &storage,
+            ),
+            Err(filament_contract_model::ExactTypeProjectionBoundedError::Refused(error))
+                if error.code == ExactTypeProjectionErrorCode::MismatchedIdentityWitness
+        ));
         let mut incomplete = row.clone();
         incomplete.members.pop();
-        assert_eq!(
-            SelectedExactIdentities::empty()
-                .with_source_enum_rows(
-                    &package,
-                    [incomplete],
-                    &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX)
-                )
-                .unwrap_err()
-                .code,
-            ExactTypeProjectionErrorCode::MismatchedIdentityWitness
-        );
+        assert!(matches!(
+            SelectedExactIdentities::empty().with_source_enum_rows_bounded(
+                &package,
+                [incomplete],
+                &bounds,
+                &storage,
+            ),
+            Err(filament_contract_model::ExactTypeProjectionBoundedError::Refused(error))
+                if error.code == ExactTypeProjectionErrorCode::MismatchedIdentityWitness
+        ));
         let mut extra = row.clone();
         extra.members.push(extra.members[0].clone());
-        assert_eq!(
-            SelectedExactIdentities::empty()
-                .with_source_enum_rows(
-                    &package,
-                    [extra],
-                    &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX)
-                )
-                .unwrap_err()
-                .code,
-            ExactTypeProjectionErrorCode::MismatchedIdentityWitness
-        );
+        assert!(matches!(
+            SelectedExactIdentities::empty().with_source_enum_rows_bounded(
+                &package,
+                [extra],
+                &bounds,
+                &storage,
+            ),
+            Err(filament_contract_model::ExactTypeProjectionBoundedError::Refused(error))
+                if error.code == ExactTypeProjectionErrorCode::MismatchedIdentityWitness
+        ));
         let mut duplicate_key = row.clone();
         duplicate_key.members[1].member_key = duplicate_key.members[0].member_key.clone();
-        let refusal = SelectedExactIdentities::empty()
-            .with_source_enum_rows(
+        assert!(matches!(
+            SelectedExactIdentities::empty().with_source_enum_rows_bounded(
                 &package,
                 [duplicate_key],
-                &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX),
-            )
-            .unwrap_err();
-        assert_eq!(
-            refusal.code,
-            ExactTypeProjectionErrorCode::ConflictingIdentityWitness
-        );
-        assert_eq!(refusal.at.as_deref(), Some(&row.members[1].structural_node));
+                &bounds,
+                &storage,
+            ),
+            Err(filament_contract_model::ExactTypeProjectionBoundedError::Refused(error))
+                if error.code == ExactTypeProjectionErrorCode::ConflictingIdentityWitness
+        ));
         let mut wrong_source = row.clone();
         wrong_source.declaration.source_identity = "other-source".into();
-        assert_eq!(
-            SelectedExactIdentities::empty()
-                .with_source_enum_rows(
-                    &package,
-                    [wrong_source],
-                    &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX)
-                )
-                .unwrap_err()
-                .code,
-            ExactTypeProjectionErrorCode::MismatchedIdentityWitness
-        );
+        assert!(matches!(
+            SelectedExactIdentities::empty().with_source_enum_rows_bounded(
+                &package,
+                [wrong_source],
+                &bounds,
+                &storage,
+            ),
+            Err(filament_contract_model::ExactTypeProjectionBoundedError::Refused(error))
+                if error.code == ExactTypeProjectionErrorCode::MismatchedIdentityWitness
+        ));
         let mut wrong_form = row.clone();
         wrong_form.declaration.structural_node = row.members[0].structural_node.clone();
-        assert_eq!(
-            SelectedExactIdentities::empty()
-                .with_source_enum_rows(
-                    &package,
-                    [wrong_form],
-                    &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX)
-                )
-                .unwrap_err()
-                .code,
-            ExactTypeProjectionErrorCode::MismatchedIdentityWitness
-        );
+        assert!(matches!(
+            SelectedExactIdentities::empty().with_source_enum_rows_bounded(
+                &package,
+                [wrong_form],
+                &bounds,
+                &storage,
+            ),
+            Err(filament_contract_model::ExactTypeProjectionBoundedError::Refused(error))
+                if error.code == ExactTypeProjectionErrorCode::MismatchedIdentityWitness
+        ));
         let mut wrong_member_node = row.clone();
         wrong_member_node.members[0].structural_node =
             serde_json::from_value(node_id("value/enum_value/OtherStatus/ACTIVE")).unwrap();
-        let refusal = SelectedExactIdentities::empty()
-            .with_source_enum_rows(
+        assert!(matches!(
+            SelectedExactIdentities::empty().with_source_enum_rows_bounded(
                 &package,
                 [wrong_member_node],
-                &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX),
-            )
-            .unwrap_err();
-        assert_eq!(
-            refusal.code,
-            ExactTypeProjectionErrorCode::MismatchedIdentityWitness
-        );
-        assert_eq!(
-            refusal.at.as_deref(),
-            Some(&serde_json::from_value(node_id("value/enum_value/OtherStatus/ACTIVE")).unwrap())
-        );
+                &bounds,
+                &storage,
+            ),
+            Err(filament_contract_model::ExactTypeProjectionBoundedError::Refused(error))
+                if error.code == ExactTypeProjectionErrorCode::MismatchedIdentityWitness
+        ));
         let mut wrong_ordered = row.clone();
         wrong_ordered.declaration.shape = filament_contract_model::exact_fixture::enum_shape(
             !ordered,
             row.declaration.shape.variants().cloned(),
         );
-        assert_eq!(
-            SelectedExactIdentities::empty()
-                .with_source_enum_rows(
-                    &package,
-                    [wrong_ordered],
-                    &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX)
-                )
-                .unwrap_err()
-                .code,
-            ExactTypeProjectionErrorCode::MismatchedIdentityWitness
-        );
+        assert!(matches!(
+            SelectedExactIdentities::empty().with_source_enum_rows_bounded(
+                &package,
+                [wrong_ordered],
+                &bounds,
+                &storage,
+            ),
+            Err(filament_contract_model::ExactTypeProjectionBoundedError::Refused(error))
+                if error.code == ExactTypeProjectionErrorCode::MismatchedIdentityWitness
+        ));
         let mut foreign = row.clone();
         foreign.declaration.structural_node.package = "other-package".into();
         let foreign_id = foreign.declaration.structural_node.clone();
-        let refusal = SelectedExactIdentities::empty()
-            .with_source_enum_rows(
+        assert!(matches!(
+            SelectedExactIdentities::empty().with_source_enum_rows_bounded(
                 &package,
                 [foreign],
-                &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX),
-            )
-            .unwrap_err();
-        assert_eq!(refusal.code, ExactTypeProjectionErrorCode::ForeignNode);
-        assert_eq!(refusal.at.as_deref(), Some(&foreign_id));
-        assert_eq!(
-            SelectedExactIdentities::empty()
-                .with_source_enum_rows(
-                    &package,
-                    [row.clone(), row],
-                    &mut filament_contract_model::NativeJoinBudget::new(2000, u64::MAX)
-                )
-                .unwrap_err()
-                .code,
-            ExactTypeProjectionErrorCode::ConflictingIdentityWitness
-        );
+                &bounds,
+                &storage,
+            ),
+            Err(filament_contract_model::ExactTypeProjectionBoundedError::Refused(error))
+                if error.code == ExactTypeProjectionErrorCode::ForeignNode
+                    && error.at.as_deref() == Some(&foreign_id)
+        ));
+        assert!(matches!(
+            SelectedExactIdentities::empty().with_source_enum_rows_bounded(
+                &package,
+                [row.clone(), row],
+                &bounds,
+                &storage,
+            ),
+            Err(filament_contract_model::ExactTypeProjectionBoundedError::Refused(error))
+                if error.code == ExactTypeProjectionErrorCode::ConflictingIdentityWitness
+        ));
     }
 }
 
@@ -428,75 +350,57 @@ fn source_enum_runtime_type_projection_requires_authenticated_row() {
     let package = minimal_enum_fixture(false);
     let row = source_enum_row(&package, false);
     let enum_id = row.declaration.structural_node.clone();
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let identities = SelectedExactIdentities::empty()
-        .with_source_enum_rows(
-            &package,
-            [row],
-            &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX),
-        )
+        .with_source_enum_rows_bounded(&package, [row], &bounds, &storage)
         .expect("complete source enum identity row");
 
-    let mut measured_budget = filament_contract_model::NativeJoinBudget::new(1000, u64::MAX);
     let view = package
-        .project_selected_type_declarations(&identities, &[], &[], &mut measured_budget)
+        .project_selected_type_declarations_bounded(&identities, &[], &[], &bounds, &storage)
         .expect("runtime projection admits an authenticated source enum");
-    let measured = measured_budget.visits();
-    assert!(measured > 0);
-    let live = measured_budget.storage().live();
+    let live = storage.live();
     assert!(live > 0, "the retained view holds live storage");
 
-    let mut exact_budget = filament_contract_model::NativeJoinBudget::new(measured, u64::MAX);
-    let exact = package.clone().project_selected_type_declarations(
+    let exact = package.clone().project_selected_type_declarations_bounded(
         &identities,
         &[],
         &[],
-        &mut exact_budget,
+        &bounds,
+        &storage,
     );
     assert_eq!(exact, Ok(view));
-    assert_eq!(exact_budget.visits(), measured);
     drop(exact);
-    assert_eq!(
-        exact_budget.storage().live(),
-        0,
-        "dropping the view releases it"
-    );
+    assert_eq!(storage.live(), 0, "dropping the view releases it");
 
-    let mut short_work = filament_contract_model::NativeJoinBudget::new(measured - 1, u64::MAX);
-    assert_eq!(
-        package
-            .clone()
-            .project_selected_type_declarations(&identities, &[], &[], &mut short_work)
-            .expect_err("one less visit refuses before a complete view")
-            .code,
-        ExactTypeProjectionErrorCode::ExhaustedWork
-    );
-    assert!(short_work.visits() <= short_work.visit_limit());
-    assert_eq!(short_work.storage().live(), 0);
-
-    let mut short_storage = filament_contract_model::NativeJoinBudget::new(measured, live - 1);
+    let short_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, live - 1);
     let error = package
         .clone()
-        .project_selected_type_declarations(&identities, &[], &[], &mut short_storage)
+        .project_selected_type_declarations_bounded(&identities, &[], &[], &bounds, &short_storage)
         .expect_err("the retained allocation is too large");
-    assert_eq!(error.code, ExactTypeProjectionErrorCode::Stopped);
     assert!(matches!(
-        error.stop,
-        Some(filament_exact::Stop::Physical(
-            filament_exact::PhysicalStop::WorkspaceLimit { .. }
-        ))
+        error,
+        filament_contract_model::SelectedTypeDeclarationsBoundedError::Stopped(
+            filament_exact::Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. })
+        )
     ));
-    drop(error);
-    assert_eq!(short_storage.storage().live(), 0);
+    assert_eq!(short_storage.live(), 0);
 
-    let mut missing_row_budget = filament_contract_model::NativeJoinBudget::new(1000, u64::MAX);
     let refusal = package
-        .project_selected_type_declarations(
+        .project_selected_type_declarations_bounded(
             &SelectedExactIdentities::empty(),
             &[],
             &[],
-            &mut missing_row_budget,
+            &bounds,
+            &storage,
         )
         .expect_err("a source enum without its identity row is unavailable");
+    let refusal = match refusal {
+        filament_contract_model::SelectedTypeDeclarationsBoundedError::Refused(error) => error,
+        other => panic!("missing row is a refusal, not a stop: {other:?}"),
+    };
     assert_eq!(
         refusal.code,
         ExactTypeProjectionErrorCode::UnavailableIdentityWitness
@@ -527,13 +431,16 @@ fn source_enum_member_from_another_selected_source_refuses() {
     };
     let row = source_enum_row(&package, false);
     let member_id = row.members[0].structural_node.clone();
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let refusal = SelectedExactIdentities::empty()
-        .with_source_enum_rows(
-            &package,
-            [row],
-            &mut filament_contract_model::NativeJoinBudget::new(1000, u64::MAX),
-        )
+        .with_source_enum_rows_bounded(&package, [row], &bounds, &storage)
         .unwrap_err();
+    let refusal = match refusal {
+        filament_contract_model::ExactTypeProjectionBoundedError::Refused(error) => error,
+        other => panic!("foreign source is a refusal, not a stop: {other:?}"),
+    };
     assert_eq!(
         refusal.code,
         ExactTypeProjectionErrorCode::MismatchedIdentityWitness
@@ -668,15 +575,22 @@ fn equality_source_unit_row_joins_before_missing_dimension_key() {
         },
     };
     let missing = package
-        .admitted_equality(
+        .admitted_equality_bounded(
             &app_row.application,
             &occurrence,
             std::slice::from_ref(&app_row),
             std::slice::from_ref(&fact_row),
             &[],
-            &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX),
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect_err("source UnitId is required");
+    let missing = match missing {
+        filament_contract_model::AdmittedEqualityBoundedReadError::Refused(error) => error,
+        filament_contract_model::AdmittedEqualityBoundedReadError::Stopped(stop) => {
+            panic!("ample bounds stopped unexpectedly: {stop:?}")
+        }
+    };
     assert_eq!(
         missing.code,
         AdmittedEqualityReadErrorCode::UnavailableEqualityWitness
@@ -688,15 +602,22 @@ fn equality_source_unit_row_joins_before_missing_dimension_key() {
     );
 
     let missing = package
-        .admitted_equality(
+        .admitted_equality_bounded(
             &app_row.application,
             &occurrence,
             std::slice::from_ref(&app_row),
             std::slice::from_ref(&fact_row),
             std::slice::from_ref(&unit_row),
-            &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX),
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
         .expect_err("dimension key is unavailable");
+    let missing = match missing {
+        filament_contract_model::AdmittedEqualityBoundedReadError::Refused(error) => error,
+        filament_contract_model::AdmittedEqualityBoundedReadError::Stopped(stop) => {
+            panic!("ample bounds stopped unexpectedly: {stop:?}")
+        }
+    };
     assert_eq!(
         missing.code,
         AdmittedEqualityReadErrorCode::UnavailableEqualityWitness
@@ -754,45 +675,17 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
     let converted_row = stage_row(converted, "Centimetre");
     let rows = [root_row.clone(), converted_row.clone()];
     let identities = SelectedExactIdentities::empty();
-    let mut measured_budget = filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX);
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let view = package
-        .project_selected_type_declarations(&identities, &[], &rows, &mut measured_budget)
+        .project_selected_type_declarations_bounded(&identities, &[], &rows, &bounds, &storage)
         .unwrap();
     assert_eq!(view.units().len(), 2);
-    let measured = measured_budget.visits();
-    let live = measured_budget.storage().live();
-    let mut saw_first_insertion = false;
-    for storage in 0..live {
-        let mut short = filament_contract_model::NativeJoinBudget::new(measured, storage);
-        let error = package
-            .project_selected_type_declarations(&identities, &[], &rows, &mut short)
-            .unwrap_err();
-        if error.denied_locus
-            == Some(filament_contract_model::NativeJoinLocus {
-                source: filament_contract_model::NativeJoinLocusSource::SourceUnitRow(0),
-                form: "selected_source_unit_index",
-            })
-        {
-            assert_eq!(
-                error.denied_node(&package, &[], &rows),
-                Some(&rows[0].structural_node)
-            );
-            assert_eq!(error.code, ExactTypeProjectionErrorCode::Stopped);
-            assert!(matches!(
-                error.stop,
-                Some(filament_exact::Stop::Physical(
-                    filament_exact::PhysicalStop::WorkspaceLimit { .. }
-                ))
-            ));
-            drop(error);
-            assert_eq!(short.storage().live(), 0);
-            saw_first_insertion = true;
-            break;
-        }
-    }
+    let live = storage.live();
     assert!(
-        saw_first_insertion,
-        "first source-unit insertion must retain row zero after the multirow join"
+        live > 0,
+        "the retained selected declarations own live storage"
     );
 
     assert_eq!(view.dimensions().len(), 1);
@@ -811,51 +704,54 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
         converted_view.dimension_node
     );
     assert_eq!(
-        package.clone().project_selected_type_declarations(
+        package.clone().project_selected_type_declarations_bounded(
             &identities,
             &[],
             &rows,
-            &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX)
+            &bounds,
+            &storage
         ),
         Ok(view.clone())
     );
-    let mut last_storage = filament_contract_model::NativeJoinBudget::new(measured, live - 1);
-    let late = package
-        .project_selected_type_declarations(&identities, &[], &rows, &mut last_storage)
-        .unwrap_err();
-    assert_eq!(late.code, ExactTypeProjectionErrorCode::Stopped);
+    let short_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, live - 1);
     assert!(matches!(
-        late.stop,
-        Some(filament_exact::Stop::Physical(
-            filament_exact::PhysicalStop::WorkspaceLimit { .. }
-        ))
+        package.project_selected_type_declarations_bounded(
+            &identities,
+            &[],
+            &rows,
+            &bounds,
+            &short_storage,
+        ),
+        Err(
+            filament_contract_model::SelectedTypeDeclarationsBoundedError::Stopped(
+                filament_exact::Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. })
+            )
+        )
     ));
-    drop(late);
-    assert_eq!(last_storage.storage().live(), 0);
-    let missing = package
-        .project_selected_type_declarations(
+    assert_eq!(short_storage.live(), 0);
+    assert!(matches!(
+        package.project_selected_type_declarations_bounded(
             &identities,
             &[],
             std::slice::from_ref(&root_row),
-            &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX),
-        )
-        .unwrap_err();
-    assert_eq!(
-        missing.code,
-        ExactTypeProjectionErrorCode::UnavailableIdentityWitness
-    );
-    let conflict = package
-        .project_selected_type_declarations(
+            &bounds,
+            &storage,
+        ),
+        Err(filament_contract_model::SelectedTypeDeclarationsBoundedError::Refused(error))
+            if error.code == ExactTypeProjectionErrorCode::UnavailableIdentityWitness
+    ));
+    assert!(matches!(
+        package.project_selected_type_declarations_bounded(
             &identities,
             &[],
             &[root_row.clone(), root_row.clone(), converted_row.clone()],
-            &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX),
-        )
-        .unwrap_err();
-    assert_eq!(
-        conflict.code,
-        ExactTypeProjectionErrorCode::ConflictingIdentityWitness
-    );
+            &bounds,
+            &storage,
+        ),
+        Err(filament_contract_model::SelectedTypeDeclarationsBoundedError::Refused(error))
+            if error.code == ExactTypeProjectionErrorCode::ConflictingIdentityWitness
+    ));
     let foreign = SelectedSourceUnitRow::new(
         converted.node_id.clone(),
         "other",
@@ -863,18 +759,17 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
         converted_row.qualified_declaration.clone(),
         converted_row.unit_id.clone(),
     );
-    let mismatch = package
-        .project_selected_type_declarations(
+    assert!(matches!(
+        package.project_selected_type_declarations_bounded(
             &identities,
             &[],
             &[root_row.clone(), foreign],
-            &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX),
-        )
-        .unwrap_err();
-    assert_eq!(
-        mismatch.code,
-        ExactTypeProjectionErrorCode::MismatchedIdentityWitness
-    );
+            &bounds,
+            &storage,
+        ),
+        Err(filament_contract_model::SelectedTypeDeclarationsBoundedError::Refused(error))
+            if error.code == ExactTypeProjectionErrorCode::MismatchedIdentityWitness
+    ));
     let mut foreign_node = converted.node_id.clone();
     foreign_node.package = "different-package".into();
     let foreign = SelectedSourceUnitRow::new(
@@ -884,15 +779,17 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
         converted_row.qualified_declaration.clone(),
         converted_row.unit_id.clone(),
     );
-    let refusal = package
-        .project_selected_type_declarations(
+    assert!(matches!(
+        package.project_selected_type_declarations_bounded(
             &identities,
             &[],
             &[root_row.clone(), foreign],
-            &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX),
-        )
-        .unwrap_err();
-    assert_eq!(refusal.code, ExactTypeProjectionErrorCode::ForeignNode);
+            &bounds,
+            &storage,
+        ),
+        Err(filament_contract_model::SelectedTypeDeclarationsBoundedError::Refused(error))
+            if error.code == ExactTypeProjectionErrorCode::ForeignNode
+    ));
     let duplicate_key = SelectedSourceUnitRow::new(
         converted.node_id.clone(),
         converted_row.source_authority.clone(),
@@ -900,56 +797,19 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
         converted_row.qualified_declaration.clone(),
         root_row.unit_id.clone(),
     );
-    let conflict = package
-        .project_selected_type_declarations(
+    assert!(matches!(
+        package.project_selected_type_declarations_bounded(
             &identities,
             &[],
             &[root_row, duplicate_key],
-            &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX),
-        )
-        .unwrap_err();
-    assert_eq!(
-        conflict.code,
-        ExactTypeProjectionErrorCode::ConflictingIdentityWitness
-    );
-    let exhausted = package
-        .project_selected_type_declarations(
-            &identities,
-            &[],
-            &rows,
-            &mut filament_contract_model::NativeJoinBudget::new(measured - 1, u64::MAX),
-        )
-        .unwrap_err();
-    assert_eq!(exhausted.code, ExactTypeProjectionErrorCode::ExhaustedWork);
+            &bounds,
+            &storage,
+        ),
+        Err(filament_contract_model::SelectedTypeDeclarationsBoundedError::Refused(error))
+            if error.code == ExactTypeProjectionErrorCode::ConflictingIdentityWitness
+    ));
 
-    // A visit refusal inside the second row keeps that row's input coordinate.
-    let second_row = filament_contract_model::NativeJoinLocus {
-        source: filament_contract_model::NativeJoinLocusSource::SourceUnitRow(1),
-        form: "selected_source_unit_row",
-    };
-    let tight = (0..measured)
-        .find_map(|limit| {
-            let error = package
-                .project_selected_type_declarations(
-                    &identities,
-                    &[],
-                    &rows,
-                    &mut filament_contract_model::NativeJoinBudget::new(limit, u64::MAX),
-                )
-                .unwrap_err();
-            (error.denied_locus == Some(second_row)).then_some(error)
-        })
-        .expect("some visit limit refuses inside the second source-unit row");
-    assert_eq!(tight.code, ExactTypeProjectionErrorCode::ExhaustedWork);
-    assert_eq!(tight.at, None);
-    assert_eq!(tight.form, None);
-    assert_eq!(
-        tight.denied_node(&package, &[], &rows),
-        Some(&converted.node_id)
-    );
-    assert_eq!(tight.stop, None, "a visit refusal is not an execution stop");
-
-    // Row text is admitted by the caller's text bound, not by visits.
+    // Row text is admitted by the caller's text bound.
     let mut long_rows = rows.clone();
     long_rows[1].unit_id = UnitId::Declared(
         filament_contract_model::exact_fixture::node_key(
@@ -959,65 +819,55 @@ fn selected_source_units_join_owner_declaration_and_complete_conversion() {
         )
         .unwrap(),
     );
-    let mut long_budget = filament_contract_model::NativeJoinBudget::new(20_000, u64::MAX);
     package
-        .project_selected_type_declarations(&identities, &[], &long_rows, &mut long_budget)
+        .project_selected_type_declarations_bounded(&identities, &[], &long_rows, &bounds, &storage)
         .unwrap();
-    let long_visits = long_budget.visits();
-    assert!(package
-        .project_selected_type_declarations(
-            &identities,
-            &[],
-            &long_rows,
-            &mut filament_contract_model::NativeJoinBudget::new(long_visits, u64::MAX)
-        )
-        .is_ok());
-    let one_less = package
-        .project_selected_type_declarations(
-            &identities,
-            &[],
-            &long_rows,
-            &mut filament_contract_model::NativeJoinBudget::new(long_visits - 1, u64::MAX),
-        )
-        .unwrap_err();
-    assert_eq!(one_less.code, ExactTypeProjectionErrorCode::ExhaustedWork);
 
     let mut short_text = *filament_contract_model::exact_fixture::bounds().limits();
     short_text.text_input_bytes = 1024;
     let short_text = filament_exact::Bounds::new(short_text, filament_exact::Cancel::new());
-    let text_budget = || {
-        filament_contract_model::NativeJoinBudget::new(20_000, u64::MAX).with_execution(
+    let text_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    let long_key = package
+        .project_selected_type_declarations_bounded(
+            &identities,
+            &[],
+            &long_rows,
             &short_text,
-            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+            &text_storage,
         )
-    };
-    let text_stop = |stop: &Option<filament_exact::Stop>| {
-        matches!(
-            stop,
-            Some(filament_exact::Stop::ValueLimit {
+        .unwrap_err();
+    assert!(matches!(
+        long_key,
+        filament_contract_model::SelectedTypeDeclarationsBoundedError::Stopped(
+            filament_exact::Stop::ValueLimit {
                 limit: filament_exact::LimitKind::TextInputBytes,
                 bound: 1024,
                 ..
-            })
+            }
         )
-    };
-    let long_key = package
-        .project_selected_type_declarations(&identities, &[], &long_rows, &mut text_budget())
-        .unwrap_err();
-    assert_eq!(long_key.code, ExactTypeProjectionErrorCode::Stopped);
-    assert!(text_stop(&long_key.stop), "{long_key:?}");
+    ));
     let mut long_declaration = converted_row;
     long_declaration.qualified_declaration = vec!["x".repeat(4096).into()];
     let refusal = package
-        .project_selected_type_declarations(
+        .project_selected_type_declarations_bounded(
             &identities,
             &[],
             &[rows[0].clone(), long_declaration],
-            &mut text_budget(),
+            &short_text,
+            &text_storage,
         )
         .unwrap_err();
-    assert_eq!(refusal.code, ExactTypeProjectionErrorCode::Stopped);
-    assert!(text_stop(&refusal.stop), "{refusal:?}");
+    assert!(matches!(
+        refusal,
+        filament_contract_model::SelectedTypeDeclarationsBoundedError::Stopped(
+            filament_exact::Stop::ValueLimit {
+                limit: filament_exact::LimitKind::TextInputBytes,
+                bound: 1024,
+                ..
+            }
+        )
+    ));
 }
 fn row<'a>(
     node: &'a CheckedSemanticNodeV2,
@@ -1090,64 +940,29 @@ fn unit_read_borrows_root_target_exact_scale_offset_and_stage_identity() {
         row(converted, NominalIdentity::Unit(&identities[1])),
     ];
     let requested = [root.node_id.clone(), converted.node_id.clone()];
-    let mut measured_budget = filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX);
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let view = package
-        .read_unit_definition(&requested, &rows, &mut measured_budget)
+        .read_unit_definition_bounded(&requested, &rows, &bounds, &storage)
         .unwrap();
-    let measured = measured_budget.visits();
-    let live = measured_budget.storage().live();
+    let live = storage.live();
     assert!(live > 0, "the retained view holds live storage");
-    let mut exact = filament_contract_model::NativeJoinBudget::new(measured, u64::MAX);
     assert_eq!(
         package
-            .read_unit_definition(&requested, &rows, &mut exact)
+            .read_unit_definition_bounded(&requested, &rows, &bounds, &storage)
             .unwrap(),
         view
     );
-    assert_eq!(exact.storage().live(), 0);
-    assert_eq!(exact.visits(), measured);
-    for work in 0..measured {
-        let mut short = filament_contract_model::NativeJoinBudget::new(work, u64::MAX);
-        let denied = package
-            .read_unit_definition(&requested, &rows, &mut short)
-            .unwrap_err();
-        assert_eq!(denied.code, NominalReadCode::LimitReached);
-        assert_eq!(denied.stop, None);
-        assert!(short.visit_denial().is_some());
-        assert!(short.visits() <= work);
-        drop(denied);
-        assert_eq!(short.storage().live(), 0);
-    }
-    for storage in 0..live {
-        let mut short = filament_contract_model::NativeJoinBudget::new(measured, storage);
-        let denied = package
-            .read_unit_definition(&requested, &rows, &mut short)
-            .unwrap_err();
-        assert_eq!(denied.code, NominalReadCode::Stopped);
-        assert!(matches!(
-            denied.stop,
-            Some(filament_exact::Stop::Physical(
-                filament_exact::PhysicalStop::WorkspaceLimit { .. }
-            ))
-        ));
-        drop(denied);
-        assert_eq!(short.storage().live(), 0);
-    }
-    let mut shared = filament_contract_model::NativeJoinBudget::new(measured * 2, u64::MAX);
-    let first = package
-        .read_unit_definition(&requested, &rows, &mut shared)
-        .unwrap();
-    assert_eq!(first, view);
-    let second = package
-        .read_unit_definition(&requested, &rows, &mut shared)
-        .unwrap();
-    assert_eq!(second, view);
-    assert_eq!(shared.visits(), measured * 2);
-    assert_eq!(shared.storage().live(), live * 2);
-    drop(first);
-    assert_eq!(shared.storage().live(), live);
-    drop(second);
-    assert_eq!(shared.storage().live(), 0);
+    let short_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, live - 1);
+    assert!(matches!(
+        package.read_unit_definition_bounded(&requested, &rows, &bounds, &short_storage),
+        Err(filament_contract_model::NominalReadBoundedError::Stopped(
+            filament_exact::Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. })
+        ))
+    ));
+    assert_eq!(short_storage.live(), 0);
     assert_eq!(view.units.len(), 2);
     assert_eq!(view.dimensions.len(), 1);
     assert!(std::ptr::eq(
@@ -1168,31 +983,8 @@ fn unit_read_borrows_root_target_exact_scale_offset_and_stage_identity() {
     assert_eq!(view.units[1].offset.denominator.as_ref(), "2");
     assert_eq!(
         package
-            .read_unit_definition(
-                &requested,
-                &rows,
-                &mut filament_contract_model::NativeJoinBudget::new(measured, u64::MAX)
-            )
-            .unwrap(),
-        view
-    );
-    let error = package
-        .read_unit_definition(
-            &requested,
-            &rows,
-            &mut filament_contract_model::NativeJoinBudget::new(measured - 1, u64::MAX),
-        )
-        .unwrap_err();
-    assert_eq!(error.code, NominalReadCode::LimitReached);
-    assert_eq!(error.stop, None);
-    assert_eq!(
-        package
             .clone()
-            .read_unit_definition(
-                &requested,
-                &rows,
-                &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX)
-            )
+            .read_unit_definition_bounded(&requested, &rows, &bounds, &storage)
             .unwrap(),
         view
     );
@@ -1211,28 +1003,24 @@ fn unit_read_refuses_missing_foreign_and_competing_selected_rows() {
     let root_row = row(root, NominalIdentity::Unit(&identities[0]));
     let converted_row = row(converted, NominalIdentity::Unit(&identities[1]));
     let requested = [root.node_id.clone(), converted.node_id.clone()];
-    assert_eq!(
-        package
-            .read_unit_definition(
-                &requested,
-                &[],
-                &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX)
-            )
-            .unwrap_err()
-            .code,
-        NominalReadCode::MissingWitness
-    );
-    assert_eq!(
-        package
-            .read_unit_definition(
-                &requested[1..],
-                std::slice::from_ref(&converted_row),
-                &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX)
-            )
-            .unwrap_err()
-            .code,
-        NominalReadCode::MissingWitness
-    );
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    assert!(matches!(
+        package.read_unit_definition_bounded(&requested, &[], &bounds, &storage),
+        Err(filament_contract_model::NominalReadBoundedError::Refused(error))
+            if error.code == NominalReadCode::MissingWitness
+    ));
+    assert!(matches!(
+        package.read_unit_definition_bounded(
+            &requested[1..],
+            std::slice::from_ref(&converted_row),
+            &bounds,
+            &storage,
+        ),
+        Err(filament_contract_model::NominalReadBoundedError::Refused(error))
+            if error.code == NominalReadCode::MissingWitness
+    ));
     let foreign = CheckedNodeOwner::Source {
         authority: "foreign".into(),
         identity: "other".into(),
@@ -1241,43 +1029,40 @@ fn unit_read_refuses_missing_foreign_and_competing_selected_rows() {
         owner: &foreign,
         ..root_row.clone()
     };
-    assert_eq!(
-        package
-            .read_unit_definition(
-                &requested,
-                &[wrong, converted_row.clone()],
-                &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX)
-            )
-            .unwrap_err()
-            .code,
-        NominalReadCode::ForeignWitness
-    );
-    assert_eq!(
-        package
-            .read_unit_definition(
-                &requested,
-                &[root_row.clone(), root_row.clone()],
-                &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX)
-            )
-            .unwrap_err()
-            .code,
-        NominalReadCode::ConflictingWitness
-    );
+    assert!(matches!(
+        package.read_unit_definition_bounded(
+            &requested,
+            &[wrong, converted_row.clone()],
+            &bounds,
+            &storage,
+        ),
+        Err(filament_contract_model::NominalReadBoundedError::Refused(error))
+            if error.code == NominalReadCode::ForeignWitness
+    ));
+    assert!(matches!(
+        package.read_unit_definition_bounded(
+            &requested,
+            &[root_row.clone(), root_row.clone()],
+            &bounds,
+            &storage,
+        ),
+        Err(filament_contract_model::NominalReadBoundedError::Refused(error))
+            if error.code == NominalReadCode::ConflictingWitness
+    ));
     let competing = NominalDeclarationRow {
         identity: NominalIdentity::Unit(&identities[0]),
         ..converted_row
     };
-    assert_eq!(
-        package
-            .read_unit_definition(
-                &requested,
-                &[root_row, competing],
-                &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX)
-            )
-            .unwrap_err()
-            .code,
-        NominalReadCode::ConflictingWitness
-    );
+    assert!(matches!(
+        package.read_unit_definition_bounded(
+            &requested,
+            &[root_row, competing],
+            &bounds,
+            &storage,
+        ),
+        Err(filament_contract_model::NominalReadBoundedError::Refused(error))
+            if error.code == NominalReadCode::ConflictingWitness
+    ));
 }
 
 #[test]
@@ -1291,11 +1076,17 @@ fn enum_read_retains_authored_order_and_members_even_when_rows_are_reversed() {
         let keys = [key("ACTIVE"), key("DONE")];
         let mut rows = member_rows(&package, declaration, &keys);
         rows.reverse();
-        let mut measured_budget = filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX);
         let view = package
-            .read_enum_index(&selected, &rows, &mut measured_budget)
+            .read_enum_index_bounded(
+                &selected,
+                &rows,
+                &filament_contract_model::exact_fixture::bounds(),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    u64::MAX,
+                ),
+            )
             .unwrap();
-        let measured = measured_budget.visits();
         assert_eq!(view.ordered, ordered);
         assert!(std::ptr::eq(view.node, declaration));
         assert_eq!(
@@ -1307,30 +1098,15 @@ fn enum_read_retains_authored_order_and_members_even_when_rows_are_reversed() {
         );
         assert_eq!(
             package
-                .read_enum_index(
-                    &selected,
-                    &rows,
-                    &mut filament_contract_model::NativeJoinBudget::new(measured, u64::MAX)
-                )
-                .unwrap(),
-            view
-        );
-        let error = package
-            .read_enum_index(
-                &selected,
-                &rows,
-                &mut filament_contract_model::NativeJoinBudget::new(measured - 1, u64::MAX),
-            )
-            .unwrap_err();
-        assert_eq!(error.code, NominalReadCode::LimitReached);
-        assert_eq!(error.stop, None);
-        assert_eq!(
-            package
                 .clone()
-                .read_enum_index(
+                .read_enum_index_bounded(
                     &selected,
                     &rows,
-                    &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX)
+                    &filament_contract_model::exact_fixture::bounds(),
+                    &filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        u64::MAX,
+                    ),
                 )
                 .unwrap(),
             view
@@ -1347,68 +1123,46 @@ fn enum_read_refuses_missing_duplicate_and_foreign_member_joins() {
     let selected = row(declaration, NominalIdentity::Enum(&declaration_key));
     let keys = [key("ACTIVE"), key("DONE")];
     let rows = member_rows(&package, declaration, &keys);
-    assert_eq!(
-        package
-            .read_enum_index(
-                &selected,
-                &rows[..1],
-                &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX)
-            )
-            .unwrap_err()
-            .code,
-        NominalReadCode::MissingWitness
-    );
-    assert_eq!(
-        package
-            .read_enum_index(
-                &selected,
-                &[rows[0].clone(), rows[0].clone()],
-                &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX)
-            )
-            .unwrap_err()
-            .code,
-        NominalReadCode::ConflictingWitness
-    );
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    assert!(matches!(
+        package.read_enum_index_bounded(&selected, &rows[..1], &bounds, &storage),
+        Err(filament_contract_model::NominalReadBoundedError::Refused(error))
+            if error.code == NominalReadCode::MissingWitness
+    ));
+    assert!(matches!(
+        package.read_enum_index_bounded(
+            &selected,
+            &[rows[0].clone(), rows[0].clone()],
+            &bounds,
+            &storage,
+        ),
+        Err(filament_contract_model::NominalReadBoundedError::Refused(error))
+            if error.code == NominalReadCode::ConflictingWitness
+    ));
     let mut wrong = rows.clone();
     wrong[0].case = "DONE";
-    assert_eq!(
-        package
-            .read_enum_index(
-                &selected,
-                &wrong,
-                &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX)
-            )
-            .unwrap_err()
-            .code,
-        NominalReadCode::ForeignWitness
-    );
+    assert!(matches!(
+        package.read_enum_index_bounded(&selected, &wrong, &bounds, &storage),
+        Err(filament_contract_model::NominalReadBoundedError::Refused(error))
+            if error.code == NominalReadCode::ForeignWitness
+    ));
     let foreign = &node(&package, "unit", "Metre").node_id;
     wrong = rows.clone();
     wrong[0].declaration = foreign;
-    assert_eq!(
-        package
-            .read_enum_index(
-                &selected,
-                &wrong,
-                &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX)
-            )
-            .unwrap_err()
-            .code,
-        NominalReadCode::ForeignWitness
-    );
+    assert!(matches!(
+        package.read_enum_index_bounded(&selected, &wrong, &bounds, &storage),
+        Err(filament_contract_model::NominalReadBoundedError::Refused(error))
+            if error.code == NominalReadCode::ForeignWitness
+    ));
     wrong = rows.clone();
     wrong[1].identity = &keys[0];
-    assert_eq!(
-        package
-            .read_enum_index(
-                &selected,
-                &wrong,
-                &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX)
-            )
-            .unwrap_err()
-            .code,
-        NominalReadCode::ConflictingWitness
-    );
+    assert!(matches!(
+        package.read_enum_index_bounded(&selected, &wrong, &bounds, &storage),
+        Err(filament_contract_model::NominalReadBoundedError::Refused(error))
+            if error.code == NominalReadCode::ConflictingWitness
+    ));
 }
 
 #[test]
@@ -1442,17 +1196,14 @@ fn names_do_not_substitute_for_selected_node_or_member_identity() {
     }
     // The row has the selected name and case, but the canonical member node
     // still belongs to the other admitted enum.
-    assert_eq!(
-        package
-            .read_enum_index(
-                &selected,
-                &foreign,
-                &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX)
-            )
-            .unwrap_err()
-            .code,
-        NominalReadCode::ForeignWitness
-    );
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    assert!(matches!(
+        package.read_enum_index_bounded(&selected, &foreign, &bounds, &storage),
+        Err(filament_contract_model::NominalReadBoundedError::Refused(error))
+            if error.code == NominalReadCode::ForeignWitness
+    ));
     let root = node(&package, "unit", "Metre");
     let unit = UnitId::Declared(key("Metre"));
     let mut missing = root.node_id.clone();
@@ -1461,17 +1212,16 @@ fn names_do_not_substitute_for_selected_node_or_member_identity() {
         node: &missing,
         ..row(root, NominalIdentity::Unit(&unit))
     };
-    assert_eq!(
-        package
-            .read_unit_definition(
-                std::slice::from_ref(&missing),
-                &[wrong],
-                &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX)
-            )
-            .unwrap_err()
-            .code,
-        NominalReadCode::MissingNode
-    );
+    assert!(matches!(
+        package.read_unit_definition_bounded(
+            std::slice::from_ref(&missing),
+            &[wrong],
+            &bounds,
+            &storage,
+        ),
+        Err(filament_contract_model::NominalReadBoundedError::Refused(error))
+            if error.code == NominalReadCode::MissingNode
+    ));
 }
 
 #[test]
@@ -1488,22 +1238,20 @@ fn malformed_rows_cannot_walk_empty_segments_or_copy_a_locus_after_exhaustion() 
         declaration: &malformed,
         ..row(root, NominalIdentity::Unit(&identity))
     }];
-    let mut limited = filament_contract_model::NativeJoinBudget::new(500, u64::MAX);
-    let error = package
-        .read_unit_definition(&requested, &rows, &mut limited)
-        .unwrap_err();
-    assert_eq!(error.code, NominalReadCode::LimitReached);
-    assert!(limited.visits() <= 500);
-    assert!(std::ptr::eq(error.node, &root.node_id));
-    let error = package
-        .read_unit_definition(
-            &requested,
-            &rows,
-            &mut filament_contract_model::NativeJoinBudget::new(0, u64::MAX),
-        )
-        .unwrap_err();
-    assert_eq!(error.code, NominalReadCode::LimitReached);
-    assert!(std::ptr::eq(error.node, &root.node_id));
+    let mut limits = *filament_contract_model::exact_fixture::bounds().limits();
+    limits.text_input_bytes = 64;
+    let bounds = filament_exact::Bounds::new(limits, filament_exact::Cancel::new());
+    let storage = filament_contract_model::exact_fixture::storage();
+    assert!(matches!(
+        package.read_unit_definition_bounded(&requested, &rows, &bounds, &storage),
+        Err(filament_contract_model::NominalReadBoundedError::Stopped(
+            filament_exact::Stop::ValueLimit {
+                limit: filament_exact::LimitKind::TextInputBytes,
+                bound: 64,
+                ..
+            }
+        ))
+    ));
 }
 
 #[test]
@@ -1516,12 +1264,11 @@ fn derived_dimension_dependencies_are_returned_as_borrowed_canonical_terms() {
     let identity = UnitId::Declared(key("SquareMetre"));
     let requested = [square.node_id.clone()];
     let rows = [row(square, NominalIdentity::Unit(&identity))];
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let view = package
-        .read_unit_definition(
-            &requested,
-            &rows,
-            &mut filament_contract_model::NativeJoinBudget::new(10_000, u64::MAX),
-        )
+        .read_unit_definition_bounded(&requested, &rows, &bounds, &storage)
         .unwrap();
     assert_eq!(view.dimensions.len(), 2);
     assert!(std::ptr::eq(view.dimensions[0].node, area));
@@ -1534,123 +1281,4 @@ fn derived_dimension_dependencies_are_returned_as_borrowed_canonical_terms() {
     );
     assert_eq!(view.dimensions[0].terms[0].exponent.as_ref(), "2");
     assert!(view.dimensions[1].terms.is_empty());
-}
-
-#[test]
-#[trace("TC-470", "FR-360-AC-2", "FR-360-AC-3")]
-fn dimension_sibling_term_denial_restores_the_paid_parent_coordinate() {
-    use filament_contract_model::{
-        CheckedNodeId, CheckedNodePathSegment, NativeJoinBudget, NativeJoinLocusSource,
-    };
-    let mut members = nominal_fixture_members()
-        .into_iter()
-        .skip(2)
-        .collect::<Vec<_>>();
-    let mut time = members[1].0.clone();
-    time["qualified_declaration"] = json!(["Example", "Time"]);
-    members.push((time, "qualified:Example/Time".into()));
-    let mut parent = members[1].0.clone();
-    parent["qualified_declaration"] = json!(["Example", "CompositeDimension"]);
-    parent["terms"] = json!([
-        {"dimension_node_id":node_id("qualified:Example/Length"),"exponent":"1"},
-        {"dimension_node_id":node_id("qualified:Example/Time"),"exponent":"123456789012345"}
-    ]);
-    members.push((parent, "qualified:Example/CompositeDimension".into()));
-    let mut composite = members[0].0.clone();
-    composite["qualified_declaration"] = json!(["Example", "CompositeUnit"]);
-    composite["dimension_node_id"] = node_id("qualified:Example/CompositeDimension");
-    members.push((composite, "qualified:Example/CompositeUnit".into()));
-    let wire = nominal_package(&members);
-    let package = match CheckedPackageV2::read(
-        &canonical(&wire),
-        CheckedPackageReadLimits::bounded(),
-        &evidence_for(&wire),
-    ) {
-        CheckedPackageV2ReadResult::Admitted(package) => package,
-        other => panic!("multi-term source dimension must admit: {other:?}"),
-    };
-    let rows: Vec<_> = ["Metre", "CompositeUnit"]
-        .into_iter()
-        .map(|name| {
-            let selected = node(&package, "unit", name);
-            let CheckedNodeOwner::Source {
-                authority,
-                identity,
-            } = selected.owner.as_ref().unwrap()
-            else {
-                panic!("source unit")
-            };
-            SelectedSourceUnitRow::new(
-                selected.node_id.clone(),
-                authority.clone(),
-                identity.clone(),
-                selected
-                    .declaration
-                    .as_ref()
-                    .unwrap()
-                    .qualified_name
-                    .clone(),
-                UnitId::Declared(key(name)),
-            )
-        })
-        .collect();
-    let identities = SelectedExactIdentities::empty();
-    let parent = &node(&package, "dimension", "CompositeDimension").node_id;
-    let child = &node(&package, "dimension", "Length").node_id;
-    let mut ample = NativeJoinBudget::new(10_000, u64::MAX);
-    let view = package
-        .project_selected_type_declarations(&identities, &[], &rows, &mut ample)
-        .unwrap();
-    let dimension = view
-        .dimensions()
-        .iter()
-        .find(|dimension| &dimension.structural_node == parent)
-        .unwrap();
-    assert_eq!(dimension.terms.len(), 2);
-    assert_eq!(dimension.terms[1].exponent.as_ref(), "123456789012345");
-    // Visits spent reading one structural identity: each nested ID and each
-    // of its path segments.
-    fn identity_visits(id: &CheckedNodeId) -> u64 {
-        1 + id
-            .path
-            .iter()
-            .map(|segment| match segment {
-                CheckedNodePathSegment::Node(child) => 1 + identity_visits(child),
-                _ => 1,
-            })
-            .sum::<u64>()
-    }
-    let time = &node(&package, "dimension", "Time").node_id;
-    // The parent's own pass reads its identity, then for each term admits one
-    // visit at the parent and reads the child's identity. Every one of those
-    // visits must resolve to the parent: after the first child lookup the
-    // second term restores the parent coordinate.
-    let parent_pass =
-        identity_visits(parent) + 1 + identity_visits(child) + 1 + identity_visits(time);
-    let mut run = 0;
-    let mut longest_parent_run = 0;
-    for work in 0..ample.visits() {
-        let mut short = NativeJoinBudget::new(work, u64::MAX);
-        let error = package
-            .project_selected_type_declarations(&identities, &[], &rows, &mut short)
-            .unwrap_err();
-        let Some(locus) = error.denied_locus else {
-            panic!("every runtime refusal has a fixed coordinate")
-        };
-        let resolved = error.denied_node(&package, &[], &rows);
-        if locus.form == "selected_unit_definition" && resolved == Some(parent) {
-            assert!(matches!(locus.source, NativeJoinLocusSource::GraphNode(_)));
-            assert_eq!(short.denial_locus(), Some(locus));
-            assert_eq!(error.stop, None);
-            run += 1;
-            longest_parent_run = longest_parent_run.max(run);
-        } else {
-            run = 0;
-        }
-    }
-    assert!(
-        longest_parent_run >= parent_pass,
-        "every visit of the parent's term pass, including the sibling term after the first \
-         child lookup, must retain the parent ({longest_parent_run} < {parent_pass})"
-    );
 }

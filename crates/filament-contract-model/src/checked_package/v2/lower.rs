@@ -1,9 +1,8 @@
 //! Exact, independent per-item lowering of an admitted checked package.
 //!
-//! Each requested key is lowered alone against its own work budget over the
-//! closure reachable through `semantic_type`, `dependencies` and body
-//! reference targets. A non-lowered record carries no node, and no record
-//! depends on a sibling request.
+//! Each requested key is lowered alone over the closure reachable through
+//! `semantic_type`, `dependencies` and body reference targets. A non-lowered
+//! record carries no node, and no record depends on a sibling request.
 //!
 //! One call also assembles a single canonical `ContractPackage` (FR-035,
 //! I12): every lowered node of the call plus the admitted nodes they reach.
@@ -25,6 +24,7 @@ use crate::checked_package::shared::{
     CheckedSelection, CheckedSourceMapEntry,
 };
 use filament_canonical::{Encode, Error, FixedShape, LimitKind, Limits, Sink, Writer};
+use filament_exact::{Bounds, Stop, StorageBudget};
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -76,9 +76,6 @@ pub struct CompleteLoweringProfileV2 {
     pub supported_tags: BTreeSet<CheckedNodeTag>,
     /// Whether unbounded numeric, text and collection types must be bounded.
     pub require_bounds: bool,
-    /// Work per request: one for the request, plus for each visited node one
-    /// unit, one per body term and one per successor edge followed.
-    pub work_limit: u64,
 }
 
 /// A Contract IR node lowered exactly from one admitted V2 node.
@@ -154,15 +151,14 @@ pub enum CompleteLoweringRecordV2 {
         /// The term validator's limit stop.
         incomplete: CheckedPackageIncomplete,
     },
-    /// This request exceeded a budget: its work budget, or the byte limit the
-    /// package was read under (FR-038 bounded canonical encoding).
+    /// This request exceeded the byte limit the package was read under
+    /// (FR-038 bounded canonical encoding).
     Failed {
         /// Requested key.
         node_id: CheckedNodeId,
-        /// The limit that failed: [`CheckedPackageLimit::Work`] or
-        /// [`CheckedPackageLimit::Bytes`].
+        /// The limit that failed: [`CheckedPackageLimit::Bytes`].
         limit_kind: CheckedPackageLimit,
-        /// The ceiling: the caller's work limit, or the retained byte limit.
+        /// The retained byte limit.
         limit: u64,
         /// The counter at the failed charge: the work consumed, or the
         /// canonical byte count the encoder needed, which is above `limit`.
@@ -245,7 +241,7 @@ impl CompleteContractPackageV2 {
     }
 }
 
-/// One lowering call's output: the package and its per-item accounting.
+/// One lowering call's output: the package and its per-item outcomes.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CompleteLoweringResultV2 {
     /// One record per request, in request order.
@@ -357,8 +353,10 @@ impl CheckedPackageV2 {
         &self,
         requested: &[CheckedNodeId],
         profile: &CompleteLoweringProfileV2,
-    ) -> CompleteLoweringResultV2 {
-        self.lower_requests(requested, profile, self.bytes)
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<CompleteLoweringResultV2, Stop> {
+        self.lower_requests(requested, profile, self.bytes, bounds, storage)
     }
 
     /// Lowers each key as a separate one-key request against the package's
@@ -369,10 +367,13 @@ impl CheckedPackageV2 {
         &self,
         requested: &[CheckedNodeId],
         profile: &CompleteLoweringProfileV2,
-    ) -> Vec<CompleteLoweringRecordV2> {
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Vec<CompleteLoweringRecordV2>, Stop> {
         let ceiling = self.bytes;
-        let (source_maps, records) = self.lower_record_candidates(requested, profile, ceiling);
-        requested
+        let (source_maps, records) =
+            self.lower_record_candidates(requested, profile, ceiling, bounds, storage)?;
+        Ok(requested
             .iter()
             .zip(records)
             .map(|(request, record)| {
@@ -391,7 +392,7 @@ impl CheckedPackageV2 {
                     },
                 }
             })
-            .collect()
+            .collect())
     }
 
     fn lower_record_candidates<'a>(
@@ -399,13 +400,23 @@ impl CheckedPackageV2 {
         requested: &[CheckedNodeId],
         profile: &CompleteLoweringProfileV2,
         ceiling: u64,
-    ) -> (NodeSourceMaps<'a>, Vec<CompleteLoweringRecordV2>) {
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<(NodeSourceMaps<'a>, Vec<CompleteLoweringRecordV2>), Stop> {
         let source_maps = NodeSourceMaps::new(self);
-        let records = requested
-            .iter()
-            .map(|request| self.lower_one(request, profile, &source_maps, ceiling))
-            .collect::<Vec<_>>();
-        (source_maps, records)
+        let mut records = Vec::new();
+        for request in requested {
+            bounds.poll()?;
+            records.push(self.lower_one(
+                request,
+                profile,
+                &source_maps,
+                ceiling,
+                bounds,
+                storage,
+            )?);
+        }
+        Ok((source_maps, records))
     }
 
     fn lower_requests(
@@ -413,14 +424,18 @@ impl CheckedPackageV2 {
         requested: &[CheckedNodeId],
         profile: &CompleteLoweringProfileV2,
         ceiling: u64,
-    ) -> CompleteLoweringResultV2 {
-        let (source_maps, records) = self.lower_record_candidates(requested, profile, ceiling);
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<CompleteLoweringResultV2, Stop> {
+        let (source_maps, records) =
+            self.lower_record_candidates(requested, profile, ceiling, bounds, storage)?;
+        bounds.poll()?;
         match self.assemble(profile, &records, &source_maps, ceiling) {
-            Ok(package) => CompleteLoweringResultV2 { records, package },
+            Ok(package) => Ok(CompleteLoweringResultV2 { records, package }),
             // The package is over the ceiling: no package exists, so no
             // lowered node, dependency node, bytes or id is returned and every
             // requested record is `failed` for `bytes`.
-            Err(required) => CompleteLoweringResultV2 {
+            Err(required) => Ok(CompleteLoweringResultV2 {
                 records: failed_records(requested, ceiling, required),
                 package: CompleteContractPackageV2 {
                     source_package_name: self.name().into(),
@@ -428,7 +443,7 @@ impl CheckedPackageV2 {
                     dependencies: Vec::new(),
                     encoding: None,
                 },
-            },
+            }),
         }
     }
 
@@ -561,43 +576,30 @@ impl CheckedPackageV2 {
         profile: &CompleteLoweringProfileV2,
         source_maps: &NodeSourceMaps<'_>,
         ceiling: u64,
-    ) -> CompleteLoweringRecordV2 {
-        let failed = |consumed| CompleteLoweringRecordV2::Failed {
-            node_id: request.clone(),
-            limit_kind: CheckedPackageLimit::Work,
-            limit: profile.work_limit,
-            consumed,
-        };
-        let mut work = 1_u64;
-        if work > profile.work_limit {
-            return failed(work);
-        }
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<CompleteLoweringRecordV2, Stop> {
+        bounds.poll()?;
         let facts = &self.lowering_facts;
         let Some(start) = self.node_position(request) else {
-            return CompleteLoweringRecordV2::InvalidInput {
+            return Ok(CompleteLoweringRecordV2::InvalidInput {
                 node_id: request.clone(),
-            };
+            });
         };
         for required in &profile.required_source_selections {
-            work = work.saturating_add(1);
-            if work > profile.work_limit {
-                return failed(work);
-            }
+            bounds.poll()?;
             let mut matched = false;
             for selected in &self.lock().profile_selections {
-                work = work.saturating_add(1);
-                if work > profile.work_limit {
-                    return failed(work);
-                }
+                bounds.poll()?;
                 if selected == required {
                     matched = true;
                     break;
                 }
             }
             if !matched {
-                return CompleteLoweringRecordV2::InvalidInput {
+                return Ok(CompleteLoweringRecordV2::InvalidInput {
                     node_id: request.clone(),
-                };
+                });
             }
         }
         let nodes = &self.resolved_graph().nodes;
@@ -616,43 +618,36 @@ impl CheckedPackageV2 {
         let mut positions = BTreeSet::new();
         let mut queue = VecDeque::from([start]);
         while let Some(position) = queue.pop_front() {
-            work = work.saturating_add(1);
-            if work > profile.work_limit {
-                return failed(work);
-            }
+            bounds.poll()?;
             let Some((node, kind)) = nodes.get(position).zip(kinds.get(position).copied()) else {
                 continue;
             };
             let Some(fact) = facts.get(position) else {
                 continue;
             };
-            let terms = match &fact.terms {
-                Ok(terms) => *terms,
+            match &fact.terms {
+                Ok(_) => {}
                 Err(ValidationFailure::Refused(refusal)) => {
-                    return CompleteLoweringRecordV2::InvalidBody {
+                    return Ok(CompleteLoweringRecordV2::InvalidBody {
                         node_id: request.clone(),
                         body_node_id: node.node_id.clone(),
                         refusal: (**refusal).clone(),
-                    };
+                    });
                 }
                 Err(ValidationFailure::Incomplete(incomplete)) => {
-                    return CompleteLoweringRecordV2::BodyIncomplete {
+                    return Ok(CompleteLoweringRecordV2::BodyIncomplete {
                         node_id: request.clone(),
                         body_node_id: node.node_id.clone(),
                         incomplete: incomplete.clone(),
-                    };
+                    });
                 }
                 // Production facts retain only successful admission's term
                 // counts. Failed body facts are internal test fixtures.
                 Err(ValidationFailure::Stopped(_)) => {
                     unreachable!("a stopped read cannot be an admitted lowering fact")
                 }
-            };
-            let edges = u64::try_from(fact.successors.len()).unwrap_or(u64::MAX);
-            work = work.saturating_add(terms).saturating_add(edges);
-            if work > profile.work_limit {
-                return failed(work);
             }
+            bounds.poll()?;
             let composite = kind.tag() == CheckedNodeTag::CompositeType;
             let parameter = matches!(kind, CheckedNodeKind::Value(ValueForm::Parameter));
             let integer_literal = matches!(kind, CheckedNodeKind::Value(ValueForm::Literal))
@@ -665,6 +660,7 @@ impl CheckedPackageV2 {
                     } if *type_id == node.semantic_type
                 );
             for (edge, &(next, role)) in fact.successors.iter().enumerate() {
+                bounds.poll()?;
                 if let Some(successor) = nodes.get(next).map(|target| &target.node_id) {
                     // The admitted body-root Integer literal is a constant, so
                     // its own semantic type is an annotation, not a value position.
@@ -686,9 +682,9 @@ impl CheckedPackageV2 {
             }
         }
         if facts.get(start).is_none() {
-            return CompleteLoweringRecordV2::InvalidInput {
+            return Ok(CompleteLoweringRecordV2::InvalidInput {
                 node_id: request.clone(),
-            };
+            });
         }
         // The completed walk visited exactly the closure reachable from `start`.
         let mut ordered = visited
@@ -700,16 +696,16 @@ impl CheckedPackageV2 {
             .iter()
             .find(|(_, kind)| !profile.supported_tags.contains(&kind.tag()))
         {
-            return CompleteLoweringRecordV2::Unsupported {
+            return Ok(CompleteLoweringRecordV2::Unsupported {
                 node_id: request.clone(),
                 unsupported_node_id: node.node_id.clone(),
                 node_tag: kind.tag(),
-            };
+            });
         }
         let Some((node, kind)) = nodes.get(start).zip(kinds.get(start).copied()) else {
-            return CompleteLoweringRecordV2::InvalidInput {
+            return Ok(CompleteLoweringRecordV2::InvalidInput {
                 node_id: request.clone(),
-            };
+            });
         };
         // Implements: FR-038. `bounds` and `claims` are filtered views of the same
         // reachable-excluding-self set that `dependencies` is drawn from, so
@@ -736,10 +732,10 @@ impl CheckedPackageV2 {
                             || (typed.contains(&node.node_id)
                                 && !bounded_types.contains(&node.node_id))))
             }) {
-                return CompleteLoweringRecordV2::RequiresBound {
+                return Ok(CompleteLoweringRecordV2::RequiresBound {
                     node_id: request.clone(),
                     unbounded_type: node.node_id.clone(),
-                };
+                });
             }
         }
         let dependencies = ordered
@@ -758,20 +754,21 @@ impl CheckedPackageV2 {
         };
         // A complete typed node over the ceiling is terminal for this request
         // alone; independent sibling requests retain their own outcomes.
-        match measure_node(&lowered, ceiling) {
-            Ok(_) => {}
+        let retained_bytes = match measure_node(&lowered, ceiling) {
+            Ok(required) => required,
             Err(required) => {
-                return CompleteLoweringRecordV2::Failed {
+                return Ok(CompleteLoweringRecordV2::Failed {
                     node_id: request.clone(),
                     limit_kind: CheckedPackageLimit::Bytes,
                     limit: ceiling,
                     consumed: required,
-                };
+                });
             }
         };
-        CompleteLoweringRecordV2::Lowered {
+        let _lease = storage.reserve(retained_bytes)?;
+        Ok(CompleteLoweringRecordV2::Lowered {
             node: Box::new(lowered),
-        }
+        })
     }
 }
 

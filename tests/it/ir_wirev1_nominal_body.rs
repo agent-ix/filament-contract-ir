@@ -39,7 +39,6 @@ fn profile() -> CompleteLoweringProfileV2 {
         .into_iter()
         .collect(),
         require_bounds: true,
-        work_limit: u64::MAX,
     }
 }
 
@@ -58,7 +57,14 @@ fn lowered_nominal_wire() -> Value {
     ) else {
         panic!("nominal fixture must admit as V2");
     };
-    let output = package.lower(&requested, &profile());
+    let output = package
+        .lower(
+            &requested,
+            &profile(),
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     serde_json::from_slice(output.package.canonical_bytes().expect("package bytes"))
         .expect("canonical package")
 }

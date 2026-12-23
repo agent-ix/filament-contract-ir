@@ -6,7 +6,7 @@
 use super::{
     ContractDispositionV1, ContractFeatureRecordV1, ContractPackageTraversalIndex,
     ContractPackageV1, ContractProvenanceV1, ContractRootViewError, ContractRootViewV1,
-    ContractSelectedReferenceV1, GuardContextWork,
+    ContractSelectedReferenceV1,
 };
 use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrenceRole, CheckedSourceMapEntry};
 use crate::checked_package::v2::{
@@ -122,8 +122,8 @@ impl ContractPackageV1 {
     /// Queries the ordered guards supplied for one checked application
     /// occurrence. Every guard must be an explicitly lowered root with an
     /// exact admitted `expression` source occurrence and Boolean type. The
-    /// query shares one package index and work budget across body/dependency
-    /// validation and never infers guard membership. Each unique guard node's
+    /// query shares one package index across body/dependency validation and
+    /// never infers guard membership. Each unique guard node's
     /// reached view is validated once per query; repeated occurrences reuse
     /// that validation while retaining their individual order, polarity and
     /// source correspondence.
@@ -134,37 +134,16 @@ impl ContractPackageV1 {
         application: &super::ContractOccurrenceKeyV1,
         guards: &[ContractPathGuardV1],
     ) -> Result<ContractGuardContextViewV1<'_>, ContractGuardContextErrorV1> {
-        let mut work = GuardContextWork::bounded_query();
-        self.guard_context_with_work_mut(expression, application, guards, &mut work)
+        self.guard_context_inner(expression, application, guards)
     }
 
-    #[cfg(feature = "fault-injection")]
-    #[doc(hidden)]
-    pub fn guard_context_with_work_for_test(
+    fn guard_context_inner(
         &self,
         expression: &CheckedNodeId,
         application: &super::ContractOccurrenceKeyV1,
         guards: &[ContractPathGuardV1],
-        work_limit: u64,
-    ) -> (
-        Result<ContractGuardContextViewV1<'_>, ContractGuardContextErrorV1>,
-        u64,
-    ) {
-        let mut work = GuardContextWork::with_limit(work_limit);
-        let result = self.guard_context_with_work_mut(expression, application, guards, &mut work);
-        (result, work.consumed)
-    }
-
-    fn guard_context_with_work_mut(
-        &self,
-        expression: &CheckedNodeId,
-        application: &super::ContractOccurrenceKeyV1,
-        guards: &[ContractPathGuardV1],
-        query_work: &mut GuardContextWork,
     ) -> Result<ContractGuardContextViewV1<'_>, ContractGuardContextErrorV1> {
-        let index = ContractPackageTraversalIndex::build(self, query_work).map_err(|error| {
-            ContractGuardContextErrorV1::ApplicationView(ContractRootViewError::Incomplete(error))
-        })?;
+        let index = ContractPackageTraversalIndex::build(self);
         let Some(application_record) = index.accounting.get(expression).copied() else {
             return Ok(ContractGuardContextViewV1::Absent);
         };
@@ -175,7 +154,7 @@ impl ContractPackageV1 {
             return Ok(ContractGuardContextViewV1::Absent);
         };
         let application_reached =
-            match self.reached_closure_indexed(&source_key, &index, query_work) {
+            match self.reached_closure_indexed(&source_key, &index) {
                 Ok(ContractRootViewV1::Absent) => return Ok(ContractGuardContextViewV1::Absent),
                 Ok(ContractRootViewV1::NonLowered(record)) => {
                     return Ok(ContractGuardContextViewV1::NonLowered(record));
@@ -194,9 +173,6 @@ impl ContractPackageV1 {
                             .source_equals_output(&entry.node_id, &application_reached.root.node_id)
                 })
             });
-        query_work.charge(1).map_err(|error| {
-            ContractGuardContextErrorV1::ApplicationView(ContractRootViewError::Incomplete(error))
-        })?;
         if self.frames.source(&application.node_id) != Some(source_key.structural_key())
             || application.role != CheckedOccurrenceRole::Expression
             || application_source.is_none()
@@ -210,18 +186,6 @@ impl ContractPackageV1 {
         let mut validated_roots = std::collections::BTreeMap::new();
         for (position, guard) in guards.iter().enumerate() {
             let occurrence = &guard.occurrence;
-            if let Err(error) = query_work.charge(1) {
-                return Err(ContractGuardContextErrorV1::Guard(Box::new(
-                    ContractGuardContextFailureV1 {
-                        position,
-                        occurrence: occurrence.clone(),
-                        cause: ContractGuardContextFailureCauseV1::InvalidBody(
-                            ContractRootViewError::Incomplete(error),
-                        ),
-                        source: None,
-                    },
-                )));
-            }
             let failure = |cause, source: Option<&CheckedSourceMapEntry>| {
                 ContractGuardContextErrorV1::Guard(Box::new(ContractGuardContextFailureV1 {
                     position,
@@ -232,14 +196,6 @@ impl ContractPackageV1 {
             };
             let mut source_output = None;
             for output in index.sources.keys().copied() {
-                if let Err(error) = query_work.charge(1) {
-                    return Err(failure(
-                        ContractGuardContextFailureCauseV1::InvalidBody(
-                            ContractRootViewError::Incomplete(error),
-                        ),
-                        None,
-                    ));
-                }
                 if self
                     .frames
                     .source_equals_output(&occurrence.node_id, output)
@@ -250,20 +206,6 @@ impl ContractPackageV1 {
             }
             let source_entries =
                 source_output.and_then(|output| index.sources.get(output).copied());
-            if let Err(error) = query_work.charge(
-                1_u64.saturating_add(
-                    source_entries
-                        .and_then(|entries| u64::try_from(entries.len()).ok())
-                        .unwrap_or(0),
-                ),
-            ) {
-                return Err(failure(
-                    ContractGuardContextFailureCauseV1::InvalidBody(
-                        ContractRootViewError::Incomplete(error),
-                    ),
-                    None,
-                ));
-            }
             let source = source_entries.and_then(|sources| {
                 sources.iter().find(|entry| {
                     self.frames
@@ -318,7 +260,7 @@ impl ContractPackageV1 {
                         ContractRootViewError::Inconsistent,
                     ));
                 };
-                let reached = match self.reached_closure_indexed(&source_key, &index, query_work) {
+                let reached = match self.reached_closure_indexed(&source_key, &index) {
                     Ok(ContractRootViewV1::Lowered(reached)) => reached,
                     Ok(ContractRootViewV1::Absent | ContractRootViewV1::NonLowered(_)) => {
                         return Err(failure(
@@ -387,16 +329,6 @@ impl ContractPackageV1 {
                     Some(source),
                 ));
             };
-            if let Err(error) = query_work.charge(
-                1_u64.saturating_add(u64::try_from(selected_references.len()).unwrap_or(u64::MAX)),
-            ) {
-                return Err(failure(
-                    ContractGuardContextFailureCauseV1::InvalidBody(
-                        ContractRootViewError::Incomplete(error),
-                    ),
-                    Some(source),
-                ));
-            }
             admitted_guards.push(ContractGuardReferenceV1 {
                 occurrence: occurrence.clone(),
                 holds: guard.holds,

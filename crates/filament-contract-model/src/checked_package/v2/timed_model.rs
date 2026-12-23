@@ -8,7 +8,6 @@ use super::model_members::{
     Budget, CollectionKind, DomainModel, FieldDecl, MemberKind, ModelFailure, ModelOwners,
     Resolved, SelectedTypeRef,
 };
-use super::native_join_budget::NativeJoinBudget;
 use super::read_charge::{self, Site};
 use super::stage_storage::ScratchVec;
 use super::stage_storage::{self, Refusal};
@@ -139,7 +138,7 @@ pub(super) fn is_base_time_dimension<Body>(
 fn aggregate<'a>(
     value: TermNode<'a>,
     at: &Path,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
     site: Site,
     failure_at: &mut Path,
 ) -> Result<ScratchVec<TermNode<'a>>, WireFailure> {
@@ -153,7 +152,7 @@ fn aggregate<'a>(
         .and_then(TermNode::items)
         .ok_or_else(|| malformed(at.key("members"), failure_at))?;
     let mut members = ScratchVec::default();
-    read_charge::reserve(budget, site, &mut members, items.len())?;
+    read_charge::reserve_on(budget, site, &mut members, items.len())?;
     members.extend(items);
     Ok(members)
 }
@@ -162,7 +161,7 @@ fn bindings<'a>(
     value: TermNode<'a>,
     names: &[&str],
     at: &Path,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
     site: Site,
     failure_at: &mut Path,
 ) -> Result<ScratchVec<(TermNode<'a>, Path)>, WireFailure> {
@@ -171,7 +170,7 @@ fn bindings<'a>(
         return Err(malformed(at.key("members"), failure_at));
     }
     let mut result = ScratchVec::default();
-    read_charge::reserve(budget, site, &mut result, names.len())?;
+    read_charge::reserve_on(budget, site, &mut result, names.len())?;
     for (index, (member, name)) in members.into_iter().zip(names).enumerate() {
         let member_at = at.key("members").index(index);
         let binding = match member.view() {
@@ -195,13 +194,13 @@ fn bindings_with_point_anchor<'a>(
     value: TermNode<'a>,
     names: &[&str],
     at: &Path,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
     site: Site,
     failure_at: &mut Path,
 ) -> Result<ScratchVec<(TermNode<'a>, Path)>, WireFailure> {
     let members = aggregate(value, at, budget, site, failure_at)?;
     let mut result = ScratchVec::default();
-    read_charge::reserve(budget, site, &mut result, names.len())?;
+    read_charge::reserve_on(budget, site, &mut result, names.len())?;
     let mut expected = 0;
     for (index, member) in members.into_iter().enumerate() {
         let member_at = at.key("members").index(index);
@@ -324,7 +323,7 @@ fn magnitude(
 fn references(
     value: TermNode<'_>,
     at: &Path,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
     site: Site,
     failure_at: &mut Path,
 ) -> Result<(), WireFailure> {
@@ -340,7 +339,7 @@ fn references(
 fn path(
     value: TermNode<'_>,
     at: &Path,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
     site: Site,
     failure_at: &mut Path,
 ) -> Result<(), WireFailure> {
@@ -414,14 +413,14 @@ pub(super) fn check_wire(
     node: &CheckedSemanticNodeV2,
     form: TimedModelForm,
     position: usize,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
 ) -> Result<(), ValidationFailure> {
     let mut failure_at = node_path(position);
     check_wire_shape(node, form, position, budget, &mut failure_at).map_err(|failure| match failure
     {
         WireFailure::Storage(failure) => failure,
         WireFailure::Malformed => stage_storage::refuse(
-            &mut ReadContext::over(budget),
+            budget,
             &failure_at.site(),
             Refusal::new(CheckedPackageRefusalCode::MalformedWire, failure_at.trail()),
         ),
@@ -436,7 +435,7 @@ pub(super) fn check_wire(
 pub(super) fn check_clock_predicate_wire(
     node: &CheckedSemanticNodeV2,
     position: usize,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
 ) -> Result<(), ValidationFailure> {
     let site = Site::new(
         super::PackageReadStage::WireChecks,
@@ -454,7 +453,7 @@ pub(super) fn check_clock_predicate_wire(
     outcome.map_err(|(at, failure)| match failure {
         WireFailure::Storage(failure) => failure,
         WireFailure::Malformed => stage_storage::refuse(
-            &mut ReadContext::over(budget),
+            budget,
             &at.site(),
             Refusal::new(CheckedPackageRefusalCode::MalformedWire, at.trail()),
         ),
@@ -465,7 +464,7 @@ pub(super) fn check_clock_predicate_wire(
 fn clock_predicate_shape(
     node: &CheckedSemanticNodeV2,
     body_at: &Path,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
     site: Site,
 ) -> Result<(), WireFailure> {
     // The caller reports one locus for every body defect.
@@ -512,7 +511,7 @@ fn check_wire_shape(
     node: &CheckedSemanticNodeV2,
     form: TimedModelForm,
     position: usize,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ReadContext<'_>,
     failure_at: &mut Path,
 ) -> Result<(), WireFailure> {
     let site = Site::new(super::PackageReadStage::WireChecks, position, "timed_model");
@@ -3587,41 +3586,31 @@ pub(super) fn anchor_operation_text<'a>(
     })
 }
 
-/// A checked model-time binding borrowed from one admitted Timed clause.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct CheckedModelTimeRead<'a> {
+/// Work-free bounded model-time binding borrowed from retained admission.
+#[derive(Debug, Eq, PartialEq)]
+pub struct CheckedModelTimeBoundedRead<'a> {
     clause: &'a CheckedNodeId,
     timed_root: &'a CheckedNodeId,
     model: &'a CheckedNodeId,
     source: &'a CheckedNodeId,
     unit: &'a CheckedNodeId,
-    work: u64,
 }
 
-impl<'a> CheckedModelTimeRead<'a> {
-    /// The Timed clause read by this call.
+impl<'a> CheckedModelTimeBoundedRead<'a> {
     pub fn clause(&self) -> &'a CheckedNodeId {
         self.clause
     }
-    /// The checked timed-model root.
     pub fn timed_root(&self) -> &'a CheckedNodeId {
         self.timed_root
     }
-    /// The clause's selected model subject.
     pub fn model(&self) -> &'a CheckedNodeId {
         self.model
     }
-    /// The root's checked time source.
     pub fn source(&self) -> &'a CheckedNodeId {
         self.source
     }
-    /// The source's exact admitted time unit.
     pub fn unit(&self) -> &'a CheckedNodeId {
         self.unit
-    }
-    /// Work charged by this read.
-    pub fn work(&self) -> u64 {
-        self.work
     }
 }
 
@@ -3630,46 +3619,41 @@ impl<'a> CheckedModelTimeRead<'a> {
 pub enum CheckedModelTimeReadErrorCode {
     /// The supplied node is not an admitted Timed clause.
     WrongClause,
-    /// The next inspection exceeds the caller's finite allowance.
-    WorkLimit,
 }
 
 /// No partial model-time binding is returned on a read refusal.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("model-time read refused: {code:?} at {at:?}")]
-pub struct CheckedModelTimeReadError {
+pub struct CheckedModelTimeReadError<'a> {
     /// Stable refusal code.
     pub code: CheckedModelTimeReadErrorCode,
-    /// The first uncharged node, or the wrong clause.
-    pub at: Box<CheckedNodeId>,
-    /// Work consumed before refusal.
-    pub work: u64,
-    /// First refused charge, zero for a semantic refusal.
-    pub attempted_work: u64,
+    /// The supplied node when it is not an admitted Timed clause.
+    pub at: &'a CheckedNodeId,
+}
+
+/// A bounded model-time read refusal or exact kernel Stop.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum CheckedModelTimeBoundedError<'a> {
+    /// The supplied node is not an admitted Timed clause.
+    #[error(transparent)]
+    Refused(CheckedModelTimeReadError<'a>),
+    /// Kernel cancellation or value bounds stopped the read.
+    #[error("model-time read stopped: {0:?}")]
+    Stopped(filament_exact::Stop),
 }
 
 impl super::CheckedPackageV2 {
-    /// Read the checked source for one Timed model clause under a finite work limit.
-    /// A Timed trace clause returns `None`: it reads no checked model, and its clock is its `timed` row.
-    pub fn model_time_for_clause(
+    /// Read one Timed model clause under kernel bounds. This borrows retained
+    /// identities and needs no additional storage reservation.
+    pub fn model_time_for_clause_bounded<'a>(
         &self,
-        clause: &CheckedNodeId,
-        work_limit: u64,
-    ) -> Result<Option<CheckedModelTimeRead<'_>>, CheckedModelTimeReadError> {
-        let mut work = 0;
-        let mut charge = |at: &CheckedNodeId| {
-            if work >= work_limit {
-                return Err(CheckedModelTimeReadError {
-                    code: CheckedModelTimeReadErrorCode::WorkLimit,
-                    at: Box::new(at.clone()),
-                    work,
-                    attempted_work: 1,
-                });
-            }
-            work += 1;
-            Ok(())
-        };
-        charge(clause)?;
+        clause: &'a CheckedNodeId,
+        bounds: &filament_exact::Bounds,
+        _storage: &filament_exact::StorageBudget,
+    ) -> Result<Option<CheckedModelTimeBoundedRead<'_>>, CheckedModelTimeBoundedError<'a>> {
+        bounds
+            .poll()
+            .map_err(CheckedModelTimeBoundedError::Stopped)?;
         let timed = self.node_kind(clause)
             == Some(CheckedNodeKind::Temporal(TemporalForm::TemporalClause))
             && self.term(clause).is_some_and(|term| {
@@ -3679,21 +3663,22 @@ impl super::CheckedPackageV2 {
                             == Some(TemporalProfile::Timed))))
             });
         if !timed {
-            return Err(CheckedModelTimeReadError {
-                code: CheckedModelTimeReadErrorCode::WrongClause,
-                at: Box::new(clause.clone()),
-                work,
-                attempted_work: 0,
-            });
+            return Err(CheckedModelTimeBoundedError::Refused(
+                CheckedModelTimeReadError {
+                    code: CheckedModelTimeReadErrorCode::WrongClause,
+                    at: clause,
+                },
+            ));
         }
-        let selected = admitted_model_time(self, clause, &mut charge)?;
-        Ok(selected.map(|binding| CheckedModelTimeRead {
+        let binding = admitted_model_time(self, clause, &mut |_at: &CheckedNodeId| {
+            bounds.poll().map_err(CheckedModelTimeBoundedError::Stopped)
+        })?;
+        Ok(binding.map(|binding| CheckedModelTimeBoundedRead {
             clause: &self.node(clause).expect("admitted Timed clause").node_id,
             timed_root: binding.timed_root,
             model: binding.model,
             source: binding.source,
             unit: binding.unit,
-            work,
         }))
     }
 }
@@ -3712,6 +3697,7 @@ pub(super) fn validate_models<'a>(
     source_map: &[CheckedSourceMapEntry],
     owners: &ModelOwners<'_>,
     models: &[DomainModel],
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     use CheckedPackageRefusalCause as Cause;
@@ -4556,7 +4542,7 @@ pub(super) fn validate_models<'a>(
     }
     for (position, _) in nodes.iter().enumerate() {
         if kinds.get(position) != Some(&CheckedNodeKind::Temporal(TemporalForm::TemporalClause))
-            || super::temporal_binding::profile_law(position, cx)?
+            || super::temporal_binding::profile_law(position, body_table, cx)?
                 .as_ref()
                 .and_then(|law| TemporalProfile::from_wire(&law.identity))
                 != Some(TemporalProfile::Timed)
@@ -4569,7 +4555,7 @@ pub(super) fn validate_models<'a>(
             // A trace subject takes its clock from its `temporal_bindings` row.
             continue;
         }
-        if super::temporal_binding::clock_name(cx, position, 1) != Some("model-time") {
+        if super::temporal_binding::clock_name(body_table, position, 1) != Some("model-time") {
             return Err(graph.issue(cx, position, Cause::TimedNodeReference, at));
         }
         let Some(subject) = clause_model_subject(&graph, position) else {
@@ -4602,11 +4588,17 @@ pub(super) fn validate_models<'a>(
 mod tests {
     use super::*;
     use crate::checked_package::v2::{smallest_allowance, workspace_limited};
-    use crate::NativeJoinBudget;
+    use filament_exact::{StorageBudget, StorageClass};
     use ix_trace_rs::trace;
     use serde_json::{json, Value};
     use std::collections::BTreeSet;
     use std::path::Path as FilePath;
+
+    fn context() -> ReadContext<'static> {
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+        ReadContext::bounded(&bounds, &storage)
+    }
 
     fn published_timed_nodes() -> Vec<(usize, CheckedSemanticNodeV2, TimedModelForm)> {
         published_timed_nodes_from("fixtures/positive-tick-timed-model-nodes.json")
@@ -4755,7 +4747,7 @@ mod tests {
         assert_eq!(
             validate_point_anchor_placement(
                 &graph,
-                &mut ReadContext::new(100),
+                &mut context(),
                 4,
                 &clause_body,
                 Some(2),
@@ -4769,7 +4761,7 @@ mod tests {
         assert!(matches!(
             validate_point_anchor_placement(
                 &graph,
-                &mut ReadContext::new(100),
+                &mut context(),
                 4,
                 &clause_body,
                 Some(1),
@@ -4819,7 +4811,7 @@ mod tests {
             assert_eq!(
                 validate_point_anchor_placement(
                     &graph,
-                    &mut ReadContext::new(100),
+                    &mut context(),
                     position,
                     &body,
                     Some(expected_index),
@@ -4842,27 +4834,28 @@ mod tests {
         let nodes = published_timed_nodes();
         assert!(!nodes.is_empty());
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(StorageClass::Workspace, limit);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             let mut result = Ok(());
             for (position, node, form) in &nodes {
-                result = check_wire(node, *form, *position, &mut budget);
+                result = check_wire(node, *form, *position, &mut cx);
                 if result.is_err() {
                     break;
                 }
             }
-            (result, budget)
+            let held = storage.live();
+            (result, storage, held)
         };
-        let (result, budget) = run(u64::MAX);
+        let (result, _storage, held) = run(u64::MAX);
         assert!(result.is_ok(), "{result:?}");
-        assert!(budget.read_allocation_mark() > 0);
+        assert!(held > 0);
         let needed = smallest_allowance(|limit| run(limit).0.is_ok());
         assert!(needed > 0);
         assert!(run(needed).0.is_ok());
         for limit in [needed - 1, 0] {
-            let (result, budget) = run(limit);
+            let (result, storage, _) = run(limit);
             assert!(workspace_limited(&result.unwrap_err()));
-            let storage = budget.storage().clone();
-            drop(budget);
             assert_eq!(storage.live(), 0);
         }
     }
@@ -4895,30 +4888,28 @@ mod tests {
             .any(|(_, _, form)| *form == TimedModelForm::Guard));
         for (position, node, form) in &nodes {
             let run = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-                let result = check_wire(node, *form, *position, &mut budget);
-                (result, budget)
+                let bounds = crate::checked_package::v2::test_unbounded_bounds();
+                let storage = StorageBudget::new(StorageClass::Workspace, limit);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
+                let result = check_wire(node, *form, *position, &mut cx);
+                let held = storage.live();
+                (result, storage, held)
             };
-            let (result, budget) = run(u64::MAX);
+            let (result, _storage, held) = run(u64::MAX);
             assert!(
                 result.is_ok(),
                 "published node {position} {form:?}: {result:?}"
             );
-            assert!(
-                budget.read_allocation_mark() > 0,
-                "wire node {position} {form:?}"
-            );
+            assert!(held > 0, "wire node {position} {form:?}");
             let needed = smallest_allowance(|limit| run(limit).0.is_ok());
             assert!(needed > 0);
             assert!(run(needed).0.is_ok(), "smallest wire node {position}");
             for limit in [needed - 1, 0] {
-                let (result, budget) = run(limit);
+                let (result, storage, _) = run(limit);
                 assert!(
                     workspace_limited(&result.unwrap_err()),
                     "short wire node {position}"
                 );
-                let storage = budget.storage().clone();
-                drop(budget);
                 assert_eq!(storage.live(), 0, "short wire node {position}");
             }
         }
@@ -4961,9 +4952,14 @@ mod tests {
             .iter()
             .map(|node| node.body.clone())
             .collect();
-        let mut setup = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        super::super::node_index::resolve_slots(&mut wire, &bodies, &mut setup)
-            .expect("original wire slot resolution");
+        let setup_bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let setup_storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+        super::super::node_index::resolve_slots(
+            &mut wire,
+            &bodies,
+            &mut ReadContext::bounded(&setup_bounds, &setup_storage),
+        )
+        .expect("original wire slot resolution");
         let nodes = &wire.semantic_graph.nodes;
         let owners = ModelOwners::new(&models, nodes, |_| Ok(())).expect("actual model owners");
         let kinds: Vec<_> = nodes
@@ -4986,7 +4982,7 @@ mod tests {
                         .get(position)
                         .map_or(&[][..], Vec::as_slice),
                     position,
-                    &mut ReadContext::over(&mut setup),
+                    &mut ReadContext::bounded(&setup_bounds, &setup_storage),
                 )
                 .ok()
             })
@@ -5016,14 +5012,15 @@ mod tests {
                         .expect("published model target"),
                 )
                 .expect("model node");
-            let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
             let result = check_resolved_path(
                 &graph,
                 position,
                 place,
                 model,
                 &owners,
-                &mut ReadContext::over(&mut budget),
+                &mut ReadContext::bounded(&bounds, &storage),
             );
             assert!(result.is_ok(), "published place {position}");
         }
@@ -5034,35 +5031,37 @@ mod tests {
             .map(|node| std::sync::Arc::new(node.node_id.clone()))
             .collect();
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let result = {
-                let mut cx = ReadContext::over(&mut budget);
-                cx.attach_bodies(&bodies, &wire.semantic_graph.operand_rows);
-                validate_models(
-                    nodes,
-                    &kinds,
-                    &terms,
-                    &index,
-                    &structural_keys,
-                    &wire.source_map,
-                    &owners,
-                    &models,
-                    &mut cx,
-                )
-            };
-            (result, budget)
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(StorageClass::Workspace, limit);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
+            let body_table = super::super::graph_storage::BodyTable::new(
+                &bodies,
+                &wire.semantic_graph.operand_rows,
+            );
+            let result = validate_models(
+                nodes,
+                &kinds,
+                &terms,
+                &index,
+                &structural_keys,
+                &wire.source_map,
+                &owners,
+                &models,
+                &body_table,
+                &mut cx,
+            );
+            let held = storage.live();
+            (result, storage, held)
         };
-        let (result, budget) = run(u64::MAX);
+        let (result, _storage, held) = run(u64::MAX);
         assert!(result.is_ok(), "published timed Graph family: {result:?}");
-        assert!(budget.read_allocation_mark() > 0);
+        assert!(held > 0);
         let needed = smallest_allowance(|limit| run(limit).0.is_ok());
         assert!(needed > 0);
         assert!(run(needed).0.is_ok());
         for limit in [needed - 1, 0] {
-            let (result, budget) = run(limit);
+            let (result, storage, _) = run(limit);
             assert!(workspace_limited(&result.unwrap_err()));
-            let storage = budget.storage().clone();
-            drop(budget);
             assert_eq!(storage.live(), 0);
         }
     }
@@ -5150,9 +5149,14 @@ mod tests {
             .iter()
             .map(|node| node.body.clone())
             .collect();
-        let mut setup = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        super::super::node_index::resolve_slots(&mut wire, &bodies, &mut setup)
-            .expect("wire slot resolution");
+        let setup_bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let setup_storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+        super::super::node_index::resolve_slots(
+            &mut wire,
+            &bodies,
+            &mut ReadContext::bounded(&setup_bounds, &setup_storage),
+        )
+        .expect("wire slot resolution");
         let nodes = &wire.semantic_graph.nodes;
         let owners = ModelOwners::new(&models, nodes, |_| Ok(())).expect("model owners");
         let kinds: Vec<_> = nodes
@@ -5175,7 +5179,7 @@ mod tests {
                         .get(at)
                         .map_or(&[][..], Vec::as_slice),
                     at,
-                    &mut ReadContext::over(&mut setup),
+                    &mut ReadContext::bounded(&setup_bounds, &setup_storage),
                 )
                 .ok()
             })
@@ -5199,14 +5203,15 @@ mod tests {
                     .expect("model target"),
             )
             .expect("model node");
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         check_resolved_path(
             &graph,
             at,
             place,
             model,
             &owners,
-            &mut ReadContext::over(&mut budget),
+            &mut ReadContext::bounded(&bounds, &storage),
         )
     }
 
@@ -5242,11 +5247,14 @@ mod tests {
         node.owner = None;
         node.occurrences.clear();
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let outcome = check_wire(&node, form, position, &mut budget);
-            (outcome, budget)
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(StorageClass::Workspace, limit);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
+            let outcome = check_wire(&node, form, position, &mut cx);
+            let held = storage.live();
+            (outcome, storage, held)
         };
-        let (outcome, budget) = run(u64::MAX);
+        let (outcome, _storage, held) = run(u64::MAX);
         let Err(ValidationFailure::Refused(refusal)) = outcome else {
             panic!("missing owner refuses");
         };
@@ -5258,15 +5266,13 @@ mod tests {
                 .map(crate::checked_package::shared::JsonPointer::as_str),
             Some("/semantic_graph/nodes/45")
         );
-        assert!(budget.read_allocation_mark() > 0);
+        assert!(held > 0);
         let needed =
             smallest_allowance(|limit| matches!(run(limit).0, Err(ValidationFailure::Refused(_))));
         assert!(needed > 0);
         for limit in [needed - 1, 0] {
-            let (outcome, budget) = run(limit);
+            let (outcome, storage, _) = run(limit);
             assert!(workspace_limited(&outcome.unwrap_err()));
-            let storage = budget.storage().clone();
-            drop(budget);
             assert_eq!(storage.live(), 0);
         }
     }
@@ -5290,16 +5296,17 @@ mod tests {
         let right = foreign_node("b");
         assert!(left.is_well_formed() && right.is_well_formed());
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let outcome = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 let mut ids = [&right, &left];
                 paid_id_order(ids.iter().copied(), ids.len(), &mut cx).map(|mut order| {
                     ids.sort_unstable_by(|left, right| order.compare_bounded(left, right));
                     assert!(std::ptr::eq(ids[0], &left));
                 })
             };
-            (outcome, budget)
+            (outcome, storage)
         };
         let (result, _) = run(u64::MAX);
         assert!(result.is_ok());
@@ -5312,9 +5319,7 @@ mod tests {
         for limit in [needed - 1, 0] {
             let (result, budget) = run(limit);
             assert!(workspace_limited(&result.unwrap_err()));
-            let storage = budget.storage().clone();
-            drop(budget);
-            assert_eq!(storage.live(), 0);
+            assert_eq!(budget.live(), 0);
         }
     }
 
@@ -5325,9 +5330,11 @@ mod tests {
         let needle = foreign_node("b");
         let rows = [&left];
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let result = search_id_refs(&rows, &needle, &mut ReadContext::over(&mut budget));
-            (result, budget)
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(StorageClass::Workspace, limit);
+            let result =
+                search_id_refs(&rows, &needle, &mut ReadContext::bounded(&bounds, &storage));
+            (result, storage)
         };
         let (result, _) = run(u64::MAX);
         assert_eq!(result.unwrap(), Err(1), "the distinct deep key is absent");
@@ -5337,9 +5344,7 @@ mod tests {
         for limit in [needed - 1, 0] {
             let (result, budget) = run(limit);
             assert!(workspace_limited(&result.unwrap_err()));
-            let storage = budget.storage().clone();
-            drop(budget);
-            assert_eq!(storage.live(), 0);
+            assert_eq!(budget.live(), 0);
         }
     }
 
@@ -5368,19 +5373,20 @@ mod tests {
             let left = literal_handle(left);
             let right = literal_handle(right);
             let expected = left == right;
-            let mut budget = NativeJoinBudget::new(u64::MAX, 0);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(StorageClass::Workspace, 0);
             let mut result = None;
             let allocated = allocation_counter::measure(|| {
                 result = Some(same_literal_value(
                     &left,
                     &right,
-                    &mut ReadContext::over(&mut budget),
+                    &mut ReadContext::bounded(&bounds, &storage),
                     &node_path(17).key("body"),
                 ))
             });
             assert_eq!(result.expect("ran").unwrap(), expected);
             assert_eq!(allocated.bytes_total, 0);
-            assert_eq!(budget.read_allocation_mark(), 0);
+            assert_eq!(storage.live(), 0);
         }
     }
 
@@ -5392,14 +5398,15 @@ mod tests {
         let right = literal_handle(&raw);
         assert!(left == right, "canonical oracle");
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let result = same_literal_value(
                 &left,
                 &right,
-                &mut ReadContext::over(&mut budget),
+                &mut ReadContext::bounded(&bounds, &storage),
                 &node_path(17).key("body"),
             );
-            (result, budget)
+            (result, storage)
         };
         let (result, _) = run(u64::MAX);
         assert!(result.unwrap());
@@ -5409,9 +5416,7 @@ mod tests {
         for limit in [needed - 1, 0] {
             let (result, budget) = run(limit);
             assert!(workspace_limited(&result.unwrap_err()));
-            let storage = budget.storage().clone();
-            drop(budget);
-            assert_eq!(storage.live(), 0);
+            assert_eq!(budget.live(), 0);
         }
     }
 
@@ -5428,7 +5433,7 @@ mod tests {
                 {"identity":"ix://acme/rpc/dimension/Length","name":"Length","base":true,"terms":[]}
             ]
         });
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = context();
         let mut budget = Budget::new(&mut cx, 0, 1 << 20);
         let model = super::super::model_members::read_semantic_ir(
             super::super::model_members::view_of(&document),
@@ -5648,7 +5653,7 @@ mod tests {
                     }
                     _ => None,
                 },
-                &mut ReadContext::new(u64::MAX)
+                &mut context()
             )
             .unwrap()
             .as_deref(),
@@ -5670,7 +5675,7 @@ mod tests {
                     }
                     _ => None,
                 },
-                &mut ReadContext::new(u64::MAX)
+                &mut context()
             )
             .unwrap()
             .as_deref(),
@@ -5724,8 +5729,9 @@ mod tests {
             terms: &terms,
             index: &index,
         };
-        let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-        let mut cx = ReadContext::over(&mut budget);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage = StorageBudget::new(StorageClass::Workspace, limit);
+        let mut cx = ReadContext::bounded(&bounds, &storage);
         let mut active = vec![false; 2];
         let at = Path::root();
         let key = term_key(
@@ -5794,13 +5800,14 @@ mod tests {
                 value_kind: LiteralKind::Rational,
                 value: super::super::CheckedJson::from_value(&json!(spelling)).unwrap(),
             };
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let result = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 cx.at_node(0, "timed_model");
                 graph.exact(0, Some(&term), true, node_path(0).key("body"), &mut cx)
             };
-            (result, budget)
+            (result, storage)
         };
         let coprime =
             "340282366920938463463374607431768211457/340282366920938463463374607431768211459";
@@ -5810,9 +5817,8 @@ mod tests {
         assert!(needed > 0);
         assert_eq!(run(coprime, needed).0, Ok(()));
         for limit in [0, needed / 2, needed - 1] {
-            let (result, budget) = run(coprime, limit);
+            let (result, _storage) = run(coprime, limit);
             assert!(workspace_limited(&result.unwrap_err()));
-            assert_eq!(budget.denial_locus().unwrap().form, "exact_number");
         }
         let noncoprime =
             "680564733841876926926749214863536422914/340282366920938463463374607431768211457";
@@ -5841,10 +5847,12 @@ mod tests {
                 &run(noncoprime, needed - 1).0.unwrap_err()
             ));
         }
+        let Err(ValidationFailure::Refused(zero_refusal)) = run("0", u64::MAX).0 else {
+            panic!("positive zero refuses before reduction")
+        };
         assert_eq!(
-            run("0", u64::MAX).1.visits(),
-            0,
-            "positive-zero fault precedes parse and GCD work"
+            zero_refusal.cause,
+            Some(CheckedPackageRefusalCause::InvalidTimeQuantity)
         );
     }
 
@@ -5859,8 +5867,9 @@ mod tests {
     /// under `limit` bytes of live storage.
     fn compare_under(limit: u64, compare: bool) -> Result<Ordering, ValidationFailure> {
         let wide = "9".repeat(80);
-        let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-        let mut cx = ReadContext::over(&mut budget);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage = StorageBudget::new(StorageClass::Workspace, limit);
+        let mut cx = ReadContext::bounded(&bounds, &storage);
         let parse = |cx: &mut ReadContext| -> Result<OrderPart<'static>, ValidationFailure> {
             match (cx.exact_integer(&wide)?, cx.exact_integer("1")?) {
                 (Some(numerator), Some(denominator)) => {
@@ -5884,8 +5893,9 @@ mod tests {
     #[trace("TC-472", "FR-038-AC-504")]
     #[test]
     fn ratio_parts_compare_exactly_and_reserve_the_products() {
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0);
-        let mut cx = ReadContext::over(&mut budget);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage = StorageBudget::new(StorageClass::Workspace, 0);
+        let mut cx = ReadContext::bounded(&bounds, &storage);
         let third = ratio(&mut cx, "1", "3");
         let two_sixths = ratio(&mut cx, "2", "6");
         let half = ratio(&mut cx, "1", "2");
@@ -5931,8 +5941,9 @@ mod tests {
             redefines: None,
         };
         let run = |limit: u64| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let mut cx = ReadContext::over(&mut budget);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(StorageClass::Workspace, limit);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             declared_field_type(
                 &field,
                 |_| Some("ix://filament/native/Clock".to_owned()),

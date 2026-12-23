@@ -5,22 +5,23 @@ use super::super::model_members::DeclarationForm;
 use super::super::native_join_storage as storage;
 use super::super::{
     BoundedDomainForm, CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2,
-    CheckedTerm, CompositeTypeForm, NativeJoinBudget, NativeJoinLocusSource, ScalarTypeForm,
+    CheckedTerm, CompositeTypeForm, ScalarTypeForm,
 };
 use super::{
-    charge_native_text_pair, charge_native_work, charge_source_union_text, check_native_text,
-    exact_collection_kind, selected_declaration_error, selected_declaration_error_budgeted,
+    charge_native_text_pair, charge_source_union_text, check_native_text, exact_collection_kind,
+    poll_projection_step, selected_declaration_error, selected_declaration_error_budgeted,
     witness_error, witness_error_with_budget, ExactTypeProjectionError,
-    ExactTypeProjectionErrorCode, SelectedExactIdentities, SelectedExactIdentity,
+    ExactTypeProjectionErrorCode, ProjectionBudget, SelectedExactIdentities, SelectedExactIdentity,
     SelectedSourceUnitRow, SelectedTupleDeclarationRow,
 };
 use filament_exact::{NodeKey, UnitId};
+use ix_trace_rs::implements;
 
 impl SelectedExactIdentities {
     pub(super) fn check_binding(
         &self,
         package: &CheckedPackageV2,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionBudget<'_>,
         at: &CheckedNodeId,
     ) -> Result<(), ExactTypeProjectionError> {
         check_package_binding(self.binding.as_ref(), package, budget, at)
@@ -46,12 +47,12 @@ impl SelectedExactIdentities {
     /// The slices and receiver are borrowed. Every retained copy holds a storage lease;
     /// a failed operation returns no extension. Opaque identities remain claims
     /// of the selecting producer, not identities authenticated by this API.
-    pub fn with_admitted_type_rows(
+    fn with_admitted_type_rows_core(
         &self,
         package: &CheckedPackageV2,
         tuple_rows: &[SelectedTupleDeclarationRow],
         source_unit_rows: &[SelectedSourceUnitRow],
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionBudget<'_>,
     ) -> Result<Self, ExactTypeProjectionError> {
         let Some(at) = tuple_rows
             .first()
@@ -61,12 +62,6 @@ impl SelectedExactIdentities {
         else {
             return self.empty_source_join(package, budget);
         };
-        budget.begin();
-        if !tuple_rows.is_empty() {
-            budget.set_locus_source(NativeJoinLocusSource::TupleRow(0));
-        } else if !source_unit_rows.is_empty() {
-            budget.set_locus_source(NativeJoinLocusSource::SourceUnitRow(0));
-        }
         (|| {
             self.check_binding(package, budget, at)?;
             let mut selected = self.clone();
@@ -74,11 +69,10 @@ impl SelectedExactIdentities {
                 selected.binding = package.admission_binding.clone();
             }
             for (index, row) in tuple_rows.iter().enumerate() {
-                budget.set_locus_source(NativeJoinLocusSource::TupleRow(index));
                 validate_admitted_tuple(package, row, budget)?;
                 let id = &row.structural_node;
                 for prior in &tuple_rows[..index] {
-                    charge_native_work(budget, id, id, "admitted_tuple_input_uniqueness", 1)?;
+                    poll_projection_step(budget, id, id, "admitted_tuple_input_uniqueness", 1)?;
                     if prior.structural_node == row.structural_node {
                         return Err(witness_error_with_budget(
                             id,
@@ -88,7 +82,7 @@ impl SelectedExactIdentities {
                     }
                 }
                 if let Some(prior) = selected.admitted_tuples.get(id) {
-                    charge_native_work(budget, id, id, "admitted_tuple_existing", 1)?;
+                    poll_projection_step(budget, id, id, "admitted_tuple_existing", 1)?;
                     check_native_text(budget, &row.selected_document)?;
                     check_native_text(budget, &row.original_identity)?;
                     if prior == row {
@@ -102,15 +96,21 @@ impl SelectedExactIdentities {
                     ));
                 }
                 selected.check_handle(&row.node_key, id, None, budget)?;
-                let mut edited = selected.admitted_tuples.edit(budget)?;
+                let mut edited = selected
+                    .admitted_tuples
+                    .edit_bounded(budget.bounds(), budget.storage())
+                    .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
                 let (row, lease) = storage::RowCopy::new(budget.storage())
                     .and_then(|copy| copy.tuple(row))
                     .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
-                edited.insert_leased(row, lease, budget)?;
-                selected.admitted_tuples = edited.publish(budget)?;
+                edited
+                    .insert_leased_bounded(row, lease, budget.bounds(), budget.storage())
+                    .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+                selected.admitted_tuples = edited
+                    .publish_bounded(budget.bounds(), budget.storage())
+                    .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
             }
             for (index, row) in source_unit_rows.iter().enumerate() {
-                budget.set_locus_source(NativeJoinLocusSource::SourceUnitRow(index));
                 validate_admitted_source_unit(package, row, budget)?;
                 let id = &row.structural_node;
                 let UnitId::Declared(key) = &row.unit_id else {
@@ -121,7 +121,7 @@ impl SelectedExactIdentities {
                     ));
                 };
                 for prior in &source_unit_rows[..index] {
-                    charge_native_work(budget, id, id, "admitted_unit_input_uniqueness", 1)?;
+                    poll_projection_step(budget, id, id, "admitted_unit_input_uniqueness", 1)?;
                     if prior.structural_node == row.structural_node {
                         return Err(witness_error_with_budget(
                             id,
@@ -131,11 +131,11 @@ impl SelectedExactIdentities {
                     }
                 }
                 if let Some(prior) = selected.admitted_source_units.get(id) {
-                    charge_native_work(budget, id, id, "admitted_unit_existing", 1)?;
+                    poll_projection_step(budget, id, id, "admitted_unit_existing", 1)?;
                     check_native_text(budget, &row.source_authority)?;
                     check_native_text(budget, &row.source_identity)?;
                     for part in &row.qualified_declaration {
-                        charge_native_work(budget, id, id, "admitted_unit_existing", 1)?;
+                        poll_projection_step(budget, id, id, "admitted_unit_existing", 1)?;
                         check_native_text(budget, part)?;
                     }
                     if prior == row {
@@ -149,15 +149,36 @@ impl SelectedExactIdentities {
                     ));
                 }
                 selected.check_handle(key, id, None, budget)?;
-                let mut edited = selected.admitted_source_units.edit(budget)?;
+                let mut edited = selected
+                    .admitted_source_units
+                    .edit_bounded(budget.bounds(), budget.storage())
+                    .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
                 let (row, lease) = storage::RowCopy::new(budget.storage())
                     .and_then(|copy| copy.unit(row))
                     .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
-                edited.insert_leased(row, lease, budget)?;
-                selected.admitted_source_units = edited.publish(budget)?;
+                edited
+                    .insert_leased_bounded(row, lease, budget.bounds(), budget.storage())
+                    .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
+                selected.admitted_source_units = edited
+                    .publish_bounded(budget.bounds(), budget.storage())
+                    .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
             }
             Ok(selected)
         })()
+    }
+
+    /// Join model-tuple and source-unit rows under caller value and storage bounds.
+    pub fn with_admitted_type_rows_bounded(
+        &self,
+        package: &CheckedPackageV2,
+        tuple_rows: &[SelectedTupleDeclarationRow],
+        source_unit_rows: &[SelectedSourceUnitRow],
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<Self, super::ExactTypeProjectionBoundedError> {
+        let mut budget = super::bounded_projection_budget(bounds, storage);
+        self.with_admitted_type_rows_core(package, tuple_rows, source_unit_rows, &mut budget)
+            .map_err(super::bounded_projection_error)
     }
 
     /// Validate every retained row and the package-derived completeness domain.
@@ -165,15 +186,14 @@ impl SelectedExactIdentities {
     /// Checks binding, supplied contents and then completeness, in that order.
     /// Success preserves the full witness; a refusal never mutates the input.
     /// The same caller-owned budget covers all native validation and copies.
-    pub fn validate_and_rebind(
+    fn validate_and_rebind_core(
         &self,
         package: &CheckedPackageV2,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionBudget<'_>,
     ) -> Result<Self, ExactTypeProjectionError> {
         let Some(at) = self.join_locus(package) else {
             return self.empty_source_join(package, budget);
         };
-        budget.begin();
         (|| {
             self.check_binding(package, budget, at)?;
             self.validate_contents(package, budget, at)?;
@@ -186,15 +206,31 @@ impl SelectedExactIdentities {
         })()
     }
 
+    /// Validate every retained row and the package-derived completeness domain under kernel bounds.
+    ///
+    /// A validation refusal and a kernel stop remain distinct outcomes. The
+    /// input witness is unchanged on either outcome.
+    #[implements("FR-352-AC-25", "FR-352-AC-27")]
+    pub fn validate_and_rebind_bounded(
+        &self,
+        package: &CheckedPackageV2,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<Self, super::ExactTypeProjectionBoundedError> {
+        let mut budget = super::bounded_projection_budget(bounds, storage);
+        self.validate_and_rebind_core(package, &mut budget)
+            .map_err(super::bounded_projection_error)
+    }
+
     pub(super) fn check_handle(
         &self,
         key: &NodeKey,
         at: &CheckedNodeId,
         own: Option<&CheckedNodeId>,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionBudget<'_>,
     ) -> Result<(), ExactTypeProjectionError> {
         let mut compare = |node: &CheckedNodeId, candidate: &NodeKey| {
-            charge_native_work(budget, at, node, "identity_handle_owner", 1)?;
+            poll_projection_step(budget, at, node, "identity_handle_owner", 1)?;
             if own != Some(node) && candidate == key {
                 Err(witness_error_with_budget(
                     at,
@@ -254,10 +290,10 @@ impl SelectedExactIdentities {
         &self,
         key: &NodeKey,
         at: &CheckedNodeId,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionBudget<'_>,
     ) -> Result<(), ExactTypeProjectionError> {
         for (id, row) in self.model_unions.iter() {
-            charge_native_work(budget, at, id, "source_admitted_handle_owner", 1)?;
+            poll_projection_step(budget, at, id, "source_admitted_handle_owner", 1)?;
             if &row.type_handle == key || &row.settled_key == key {
                 return Err(binding_error(
                     at,
@@ -267,7 +303,7 @@ impl SelectedExactIdentities {
             }
         }
         for row in self.model_enum_shapes.values() {
-            charge_native_work(
+            poll_projection_step(
                 budget,
                 at,
                 &row.structural_node,
@@ -282,7 +318,7 @@ impl SelectedExactIdentities {
                 ));
             }
             for case in &row.cases {
-                charge_native_work(
+                poll_projection_step(
                     budget,
                     at,
                     &case.structural_node,
@@ -299,7 +335,7 @@ impl SelectedExactIdentities {
             }
         }
         for (id, row) in self.admitted_tuples.iter() {
-            charge_native_work(budget, at, id, "source_admitted_handle_owner", 1)?;
+            poll_projection_step(budget, at, id, "source_admitted_handle_owner", 1)?;
             if &row.node_key == key {
                 return Err(binding_error(
                     at,
@@ -309,7 +345,7 @@ impl SelectedExactIdentities {
             }
         }
         for (id, row) in self.admitted_source_units.iter() {
-            charge_native_work(budget, at, id, "source_admitted_handle_owner", 1)?;
+            poll_projection_step(budget, at, id, "source_admitted_handle_owner", 1)?;
             let UnitId::Declared(candidate) = &row.unit_id else {
                 return Err(binding_error(
                     id,
@@ -331,7 +367,7 @@ impl SelectedExactIdentities {
     fn validate_contents(
         &self,
         package: &CheckedPackageV2,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionBudget<'_>,
         _at: &CheckedNodeId,
     ) -> Result<(), ExactTypeProjectionError> {
         // Existing acquisition paths own the complete native row checks. Only
@@ -341,7 +377,7 @@ impl SelectedExactIdentities {
             .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
         for (id, row) in self.declarations.iter() {
             check_row_key(id, &row.structural_node, budget)?;
-            charge_native_work(
+            poll_projection_step(
                 budget,
                 &row.structural_node,
                 &row.structural_node,
@@ -360,7 +396,7 @@ impl SelectedExactIdentities {
         let mut fields = storage::LeasedVec::with_capacity(budget.storage(), 0)
             .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
         for row in self.fields.iter() {
-            charge_native_work(
+            poll_projection_step(
                 budget,
                 &row.record_node,
                 &row.record_node,
@@ -479,7 +515,7 @@ impl SelectedExactIdentities {
             for (id, row) in self.source_enums.iter() {
                 check_row_key(id, &row.declaration.structural_node, budget)?;
                 for variant in row.declaration.shape.variants() {
-                    charge_native_work(
+                    poll_projection_step(
                         budget,
                         &row.declaration.structural_node,
                         &row.declaration.structural_node,
@@ -503,7 +539,7 @@ impl SelectedExactIdentities {
         // uses, so no row survives validation that the join would refuse.
         for (index, (id, row)) in self.model_unions.iter().enumerate() {
             check_row_key(id, &row.structural_node, budget)?;
-            charge_native_work(budget, id, id, "recheck_model_union", 1)?;
+            poll_projection_step(budget, id, id, "recheck_model_union", 1)?;
             self.validate_union_row(package, index, row, |_| Ok(()), budget)?;
         }
         if !self.source_collections.is_empty() {
@@ -525,7 +561,7 @@ impl SelectedExactIdentities {
     fn validate_completeness(
         &self,
         package: &CheckedPackageV2,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionBudget<'_>,
     ) -> Result<(), ExactTypeProjectionError> {
         // Required rows are derived below from admitted tables, never from the
         // number of rows retained by this witness.
@@ -533,7 +569,7 @@ impl SelectedExactIdentities {
         // Declarations, including model-owned units, share one ascending
         // structural order before any effective-field obligation.
         for id in package.node_ids_ascending() {
-            charge_native_work(budget, id, id, "complete_declaration_candidate", 1)?;
+            poll_projection_step(budget, id, id, "complete_declaration_candidate", 1)?;
             if package
                 .models
                 .selected_declaration(id)
@@ -566,11 +602,11 @@ impl SelectedExactIdentities {
             }
         }
         for (id, declaration) in package.models.selected_declarations() {
-            charge_native_work(budget, id, id, "complete_record_candidate", 1)?;
+            poll_projection_step(budget, id, id, "complete_record_candidate", 1)?;
             if declaration.form != DeclarationForm::RecordValueType {
                 continue;
             }
-            charge_native_work(budget, id, id, "complete_record_fields", 1)?;
+            poll_projection_step(budget, id, id, "complete_record_fields", 1)?;
             let (ambiguous, fields) =
                 package.models.selected_record_fields(id).ok_or_else(|| {
                     witness_error(
@@ -587,7 +623,7 @@ impl SelectedExactIdentities {
                 ));
             }
             for field in fields {
-                charge_native_work(budget, id, id, "complete_effective_field", 1)?;
+                poll_projection_step(budget, id, id, "complete_effective_field", 1)?;
                 let mut found = false;
                 for row in self.fields.iter() {
                     charge_native_text_pair(
@@ -604,9 +640,9 @@ impl SelectedExactIdentities {
             }
         }
         for (id, declaration) in package.models.selected_declarations() {
-            charge_native_work(budget, id, id, "complete_tuple_candidate", 1)?;
+            poll_projection_step(budget, id, id, "complete_tuple_candidate", 1)?;
             if declaration.form == DeclarationForm::TupleValueType {
-                charge_native_work(budget, id, id, "complete_admitted_tuple", 1)?;
+                poll_projection_step(budget, id, id, "complete_admitted_tuple", 1)?;
                 require(
                     self.admitted_tuples.contains_key(id),
                     id,
@@ -617,11 +653,11 @@ impl SelectedExactIdentities {
         }
         // Every union-family node of the selected documents has its row.
         for (id, declaration) in package.models.selected_declarations() {
-            charge_native_work(budget, id, id, "complete_union_candidate", 1)?;
+            poll_projection_step(budget, id, id, "complete_union_candidate", 1)?;
             if declaration.form == DeclarationForm::VariantType
                 && package.models.variant_family(id) == Some("union")
             {
-                charge_native_work(budget, id, id, "complete_model_union", 1)?;
+                poll_projection_step(budget, id, id, "complete_model_union", 1)?;
                 require(
                     self.model_unions.contains_key(id),
                     id,
@@ -631,9 +667,9 @@ impl SelectedExactIdentities {
             }
         }
         for id in package.node_ids_ascending() {
-            charge_native_work(budget, id, id, "complete_unit_candidate", 1)?;
+            poll_projection_step(budget, id, id, "complete_unit_candidate", 1)?;
             if package.node_kind(id) == Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Unit)) {
-                charge_native_work(budget, id, id, "complete_declared_unit", 1)?;
+                poll_projection_step(budget, id, id, "complete_declared_unit", 1)?;
                 match package.node(id).and_then(|node| node.owner.as_ref()) {
                     Some(CheckedNodeOwner::Source { .. }) => require(
                         self.admitted_source_units.contains_key(id),
@@ -659,7 +695,7 @@ impl SelectedExactIdentities {
         }
         for family in 0..5 {
             for id in package.node_ids_ascending() {
-                charge_native_work(budget, id, id, "complete_source_type", 1)?;
+                poll_projection_step(budget, id, id, "complete_source_type", 1)?;
                 let node = package
                     .node(id)
                     .ok_or_else(|| selected_declaration_error(package, id, budget))?;
@@ -709,14 +745,14 @@ impl SelectedExactIdentities {
     fn complete_selected_documents(
         &self,
         package: &CheckedPackageV2,
-        budget: &mut NativeJoinBudget,
+        budget: &mut ProjectionBudget<'_>,
     ) -> Result<(), ExactTypeProjectionError> {
         for (selection, model) in package.models.selected_models().iter().enumerate() {
             let at = package
                 .node_ids_ascending()
                 .next()
                 .expect("admitted graph is nonempty");
-            charge_native_work(budget, at, at, "complete_selected_model_candidate", 1)?;
+            poll_projection_step(budget, at, at, "complete_selected_model_candidate", 1)?;
             let root = package
                 .resolved_graph()
                 .nodes
@@ -740,7 +776,7 @@ impl SelectedExactIdentities {
                 .chain(model.event_types.keys())
                 .next()
             {
-                charge_native_work(budget, root, root, "complete_unsupported_identity_type", 1)?;
+                poll_projection_step(budget, root, root, "complete_unsupported_identity_type", 1)?;
                 let at = selected_original_locus(package, selection, root, original, budget)?
                     .unwrap_or(root);
                 return Err(witness_error(
@@ -756,7 +792,7 @@ impl SelectedExactIdentities {
                 .chain(model.tuple_types.keys())
                 .chain(model.units.keys())
             {
-                charge_native_work(budget, root, root, "complete_selected_document", 1)?;
+                poll_projection_step(budget, root, root, "complete_selected_document", 1)?;
                 let emitted_node =
                     selected_original_locus(package, selection, root, original, budget)?;
                 let mut emitted = emitted_node.is_some();
@@ -773,7 +809,7 @@ impl SelectedExactIdentities {
                 }
                 if model.units.contains_key(original) {
                     for id in package.node_ids_ascending() {
-                        charge_native_work(budget, root, id, "complete_selected_unit", 1)?;
+                        poll_projection_step(budget, root, id, "complete_selected_unit", 1)?;
                         if let Some(CheckedNodeOwner::Model { identity, node }) =
                             package.node(id).and_then(|node| node.owner.as_ref())
                         {
@@ -810,7 +846,7 @@ impl SelectedExactIdentities {
             // (`selected_model_union`, below); any other selected variant has no
             // complete-witness acquisition.
             for original in model.variant_types.keys() {
-                charge_native_work(budget, root, root, "complete_selected_variant", 1)?;
+                poll_projection_step(budget, root, root, "complete_selected_variant", 1)?;
                 let located = selected_original_locus(package, selection, root, original, budget)?;
                 if located.is_some_and(|node| package.models.variant_family(node) == Some("union"))
                 {
@@ -831,7 +867,7 @@ fn require(
     found: bool,
     at: &CheckedNodeId,
     form: &'static str,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionBudget<'_>,
 ) -> Result<(), ExactTypeProjectionError> {
     if found {
         return Ok(());
@@ -848,10 +884,10 @@ fn require(
 fn validate_admitted_tuple(
     package: &CheckedPackageV2,
     row: &SelectedTupleDeclarationRow,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionBudget<'_>,
 ) -> Result<(), ExactTypeProjectionError> {
     let id = &row.structural_node;
-    charge_native_work(budget, id, id, "admitted_tuple_row", 1)?;
+    poll_projection_step(budget, id, id, "admitted_tuple_row", 1)?;
     let Some((document, original, form)) = package.models.selected_declaration(id) else {
         return Err(if package.node(id).is_some() {
             witness_error_with_budget(
@@ -893,16 +929,16 @@ fn validate_admitted_tuple(
 fn validate_admitted_source_unit(
     package: &CheckedPackageV2,
     row: &SelectedSourceUnitRow,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionBudget<'_>,
 ) -> Result<(), ExactTypeProjectionError> {
     let id = &row.structural_node;
-    charge_native_work(budget, id, id, "admitted_source_unit_row", 1)?;
+    poll_projection_step(budget, id, id, "admitted_source_unit_row", 1)?;
     let Some(node) = package.node(id) else {
         return Err(selected_declaration_error_budgeted(package, id, id, budget));
     };
     let mut selected_source = false;
     for source in &package.lock().sources {
-        charge_native_work(budget, id, id, "admitted_source_unit_source", 1)?;
+        poll_projection_step(budget, id, id, "admitted_source_unit_source", 1)?;
         charge_native_text_pair(
             budget,
             id,
@@ -989,11 +1025,11 @@ fn is_collection(package: &CheckedPackageV2, id: &CheckedNodeId) -> bool {
 fn helper_collection_base(
     package: &CheckedPackageV2,
     id: &CheckedNodeId,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionBudget<'_>,
 ) -> Result<bool, ExactTypeProjectionError> {
     let mut helper = false;
     for other in package.node_ids_ascending() {
-        charge_native_work(budget, id, other, "collection_base_wrapper", 1)?;
+        poll_projection_step(budget, id, other, "collection_base_wrapper", 1)?;
         helper |= package.node_kind(other)
             == Some(CheckedNodeKind::BoundedDomain(
                 BoundedDomainForm::CollectionBounds,
@@ -1006,7 +1042,7 @@ fn helper_collection_base(
         return Ok(false);
     }
     for other in package.node_ids_ascending() {
-        charge_native_work(budget, id, other, "collection_base_use", 1)?;
+        poll_projection_step(budget, id, other, "collection_base_use", 1)?;
         let node = package
             .node(other)
             .ok_or_else(|| selected_declaration_error(package, other, budget))?;
@@ -1036,7 +1072,7 @@ fn helper_collection_base(
 fn term_uses_type(
     term: &CheckedTerm,
     target: &CheckedNodeId,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionBudget<'_>,
     at: &CheckedNodeId,
 ) -> Result<bool, ExactTypeProjectionError> {
     let mut pending = storage::LeasedVec::with_capacity(budget.storage(), 1)
@@ -1045,7 +1081,7 @@ fn term_uses_type(
         .push(term)
         .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
     while let Some(term) = pending.pop() {
-        charge_native_work(budget, at, at, "collection_type_use", 1)?;
+        poll_projection_step(budget, at, at, "collection_type_use", 1)?;
         match term {
             CheckedTerm::Reference { target: id } => {
                 if id == target {
@@ -1075,7 +1111,7 @@ fn term_uses_type(
                     if result_type == target {
                         return Ok(true);
                     }
-                    charge_native_work(budget, at, at, "collection_operation_type_use", 1)?;
+                    poll_projection_step(budget, at, at, "collection_operation_type_use", 1)?;
                     let declaration = operation.member_declaration().map_err(|_| {
                         witness_error(
                             at,
@@ -1088,7 +1124,7 @@ fn term_uses_type(
                     }
                 }
                 for member in members.iter().rev() {
-                    charge_native_work(budget, at, at, "collection_use_child", 1)?;
+                    poll_projection_step(budget, at, at, "collection_use_child", 1)?;
 
                     pending
                         .push(member)
@@ -1097,7 +1133,7 @@ fn term_uses_type(
             }
             CheckedTerm::OperationAnchorBody(body) => {
                 for member in body.members.iter().rev() {
-                    charge_native_work(budget, at, at, "collection_use_child", 1)?;
+                    poll_projection_step(budget, at, at, "collection_use_child", 1)?;
 
                     pending
                         .push(member)
@@ -1106,7 +1142,7 @@ fn term_uses_type(
             }
             CheckedTerm::ExtensionForm { clauses, .. } => {
                 for clause in clauses.iter().rev() {
-                    charge_native_work(budget, at, at, "collection_use_child", 1)?;
+                    poll_projection_step(budget, at, at, "collection_use_child", 1)?;
 
                     pending
                         .push(clause)
@@ -1131,9 +1167,9 @@ fn term_uses_type(
 fn check_row_key(
     id: &CheckedNodeId,
     supplied: &CheckedNodeId,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionBudget<'_>,
 ) -> Result<(), ExactTypeProjectionError> {
-    charge_native_work(budget, id, id, "identity_row_key", 1)?;
+    poll_projection_step(budget, id, id, "identity_row_key", 1)?;
     if id != supplied {
         return Err(witness_error(
             id,
@@ -1147,10 +1183,10 @@ fn check_row_key(
 pub(super) fn check_package_binding(
     binding: Option<&super::super::AdmissionBinding>,
     package: &CheckedPackageV2,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionBudget<'_>,
     at: &CheckedNodeId,
 ) -> Result<(), ExactTypeProjectionError> {
-    charge_native_work(budget, at, at, "identity_package_binding", 1)?;
+    poll_projection_step(budget, at, at, "identity_package_binding", 1)?;
     let Some(target_binding) = package.admission_binding.as_ref() else {
         return Err(binding_error(
             at,
@@ -1165,7 +1201,7 @@ pub(super) fn check_package_binding(
             budget,
         ));
     }
-    charge_native_work(budget, at, at, "identity_admitted_buffers", 7)?;
+    poll_projection_step(budget, at, at, "identity_admitted_buffers", 7)?;
     if !target_binding.retains(package) {
         return Err(binding_error(
             at,
@@ -1181,11 +1217,11 @@ fn selected_original_locus<'a>(
     selection: usize,
     root: &CheckedNodeId,
     original: &str,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionBudget<'_>,
 ) -> Result<Option<&'a CheckedNodeId>, ExactTypeProjectionError> {
     let mut found = None;
     for (id, declaration) in package.models.selected_declarations() {
-        charge_native_work(budget, root, id, "complete_selected_original", 1)?;
+        poll_projection_step(budget, root, id, "complete_selected_original", 1)?;
         charge_native_text_pair(
             budget,
             root,
@@ -1203,7 +1239,7 @@ fn selected_original_locus<'a>(
 fn binding_error(
     at: &CheckedNodeId,
     code: ExactTypeProjectionErrorCode,
-    budget: &mut NativeJoinBudget,
+    budget: &mut ProjectionBudget<'_>,
 ) -> ExactTypeProjectionError {
     witness_error_with_budget(at, code, budget)
 }
@@ -1218,10 +1254,12 @@ impl SelectedExactIdentities {
     ) -> Self {
         let mut copy = self.clone();
         copy.binding = None;
-        let budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let mut edited = copy.model_unions.edit(&budget).unwrap();
-        edited.insert(row, &budget).unwrap();
-        copy.model_unions = edited.publish(&budget).unwrap();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let mut edited = copy.model_unions.edit_bounded(&bounds, &storage).unwrap();
+        edited.insert_bounded(row, &bounds, &storage).unwrap();
+        copy.model_unions = edited.publish_bounded(&bounds, &storage).unwrap();
         copy
     }
 }
@@ -1239,7 +1277,10 @@ mod tests {
         let (package, ids) = super::super::super::relationship_end::tests::admitted();
         let object = &ids[&'a'];
         let (document, original, _) = package.models.selected_declaration(object).unwrap();
-        let selected = SelectedExactIdentities::from_stage_rows(
+        let bounds = crate::exact_fixture::bounds();
+        let storage = crate::exact_fixture::storage();
+        let mut budget = ProjectionBudget::new(&bounds, &storage);
+        let selected = SelectedExactIdentities::from_stage_rows_core(
             &package,
             [SelectedExactDeclarationRow::new(
                 object.clone(),
@@ -1252,14 +1293,11 @@ mod tests {
                 )),
             )],
             [],
-            &mut NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &mut budget,
         )
         .unwrap();
         assert_eq!(
-            selected.validate_and_rebind(
-                &package.clone(),
-                &mut NativeJoinBudget::new(u64::MAX, u64::MAX)
-            ),
+            selected.validate_and_rebind_bounded(&package.clone(), &bounds, &storage),
             Ok(selected.clone())
         );
         for changed in 0..9 {
@@ -1309,34 +1347,77 @@ mod tests {
                 _ => unreachable!(),
             }
             for witness in [&selected, &SelectedExactIdentities::empty()] {
-                let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-                let error = witness
-                    .validate_and_rebind(&stale, &mut budget)
-                    .unwrap_err();
+                let live_before = storage.live();
+                let result = witness.validate_and_rebind_bounded(&stale, &bounds, &storage);
+                let error = match result {
+                    Err(super::super::ExactTypeProjectionBoundedError::Refused(error)) => error,
+                    other => panic!("expected identity refusal, got {other:?}"),
+                };
                 assert_eq!(
                     error.code,
                     ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
                     "buffer {changed}"
                 );
-                // The binding and the seven admitted buffers are visited before the
-                // mismatch is reported.
-                assert_eq!(budget.visits(), 8);
                 drop(error);
-                assert_eq!(budget.storage().live(), 0);
-                assert_eq!(
+                assert_eq!(storage.live(), live_before);
+                assert!(matches!(
                     witness
-                        .with_admitted_type_rows(
-                            &stale,
-                            &[],
-                            &[],
-                            &mut NativeJoinBudget::new(u64::MAX, u64::MAX)
-                        )
-                        .unwrap_err()
-                        .code,
-                    ExactTypeProjectionErrorCode::MismatchedIdentityWitness
-                );
+                        .with_admitted_type_rows_bounded(&stale, &[], &[], &bounds, &storage)
+                        .unwrap_err(),
+                    super::super::ExactTypeProjectionBoundedError::Refused(
+                        ExactTypeProjectionError {
+                            code: ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
+                            ..
+                        }
+                    )
+                ));
             }
         }
+    }
+
+    #[trace("TC-467", "FR-352-AC-25", "FR-352-AC-27")]
+    #[test]
+    fn validate_and_rebind_bounded_distinguishes_refusal_from_stop() {
+        let (package, ids) = super::super::super::relationship_end::tests::admitted();
+        let object = &ids[&'a'];
+        let (document, original, _) = package.models.selected_declaration(object).unwrap();
+        let bounds = crate::exact_fixture::bounds();
+        let storage = crate::exact_fixture::storage();
+        let mut budget = ProjectionBudget::new(&bounds, &storage);
+        let selected = SelectedExactIdentities::from_stage_rows_core(
+            &package,
+            [SelectedExactDeclarationRow::new(
+                object.clone(),
+                document,
+                SelectedExactDeclarationForm::ObjectType,
+                original,
+                SelectedExactIdentity::Object(crate::exact_fixture::effective(
+                    None,
+                    crate::exact_fixture::original(document, original),
+                )),
+            )],
+            [],
+            &mut budget,
+        )
+        .unwrap();
+        let cancelled = crate::exact_fixture::bounds();
+        cancelled
+            .cancel()
+            .cancel(filament_exact::CancelCause::Requested);
+        assert!(matches!(
+            selected.validate_and_rebind_bounded(&package, &cancelled, &storage),
+            Err(super::super::ExactTypeProjectionBoundedError::Stopped(
+                filament_exact::Stop::Cancelled {
+                    cause: filament_exact::CancelCause::Requested
+                }
+            ))
+        ));
+        let mut stale = package.clone();
+        *Arc::make_mut(&mut stale.models) = Default::default();
+        assert!(matches!(
+            selected.validate_and_rebind_bounded(&stale, &crate::exact_fixture::bounds(), &storage),
+            Err(super::super::ExactTypeProjectionBoundedError::Refused(_))
+        ));
     }
     #[trace("TC-467", "FR-352-AC-24", "FR-352-AC-26")]
     #[test]
@@ -1354,53 +1435,55 @@ mod tests {
                 crate::exact_fixture::original(document, original),
             )),
         );
-        let valid = SelectedExactIdentities::from_stage_rows(
+        let bounds = crate::exact_fixture::bounds();
+        let storage = crate::exact_fixture::storage();
+        let mut projection_budget = ProjectionBudget::new(&bounds, &storage);
+        let valid = SelectedExactIdentities::from_stage_rows_core(
             &package,
             [row.clone()],
             [],
-            &mut NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &mut projection_budget,
         )
         .unwrap();
         let mut wrong_form = valid.clone();
-        let fixture_budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
         let mut wrong = row.clone();
         wrong.form = SelectedExactDeclarationForm::DeclaredUnit;
-        let mut rows = storage::LeasedVec::with_capacity(fixture_budget.storage(), 1).unwrap();
-        let lease = fixture_budget
-            .storage()
+        let mut rows = storage::LeasedVec::with_capacity(&storage, 1).unwrap();
+        let lease = storage
             .reserve(storage::declaration_owned_bytes(&wrong))
             .unwrap();
         rows.push(wrong).unwrap();
         rows.retain_payload(lease);
         wrong_form.declarations = super::super::DeclarationRows(
-            storage::RetainedRows::publish(rows, &fixture_budget).unwrap(),
+            storage::RetainedRows::publish_bounded(rows, &bounds, &storage).unwrap(),
         );
-        assert_eq!(
-            wrong_form
-                .validate_and_rebind(&package, &mut NativeJoinBudget::new(u64::MAX, u64::MAX))
-                .unwrap_err()
-                .code,
-            ExactTypeProjectionErrorCode::MismatchedIdentityWitness
-        );
+        assert!(matches!(
+            wrong_form.validate_and_rebind_bounded(&package, &bounds, &storage),
+            Err(super::super::ExactTypeProjectionBoundedError::Refused(
+                ExactTypeProjectionError {
+                    code: ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
+                    ..
+                }
+            ))
+        ));
         let mut two_defects = valid.clone();
         let mut foreign = row;
         foreign.structural_node.package = "unselected".into();
         let at = foreign.structural_node.clone();
-        let mut rows = storage::LeasedVec::with_capacity(fixture_budget.storage(), 1).unwrap();
-        let lease = fixture_budget
-            .storage()
+        let mut rows = storage::LeasedVec::with_capacity(&storage, 1).unwrap();
+        let lease = storage
             .reserve(storage::declaration_owned_bytes(&foreign))
             .unwrap();
         rows.push(foreign).unwrap();
         rows.retain_payload(lease);
         two_defects.declarations = super::super::DeclarationRows(
-            storage::RetainedRows::publish(rows, &fixture_budget).unwrap(),
+            storage::RetainedRows::publish_bounded(rows, &bounds, &storage).unwrap(),
         );
         let before = two_defects.clone();
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let error = two_defects
-            .validate_and_rebind(&package, &mut budget)
-            .unwrap_err();
+        let error = match two_defects.validate_and_rebind_bounded(&package, &bounds, &storage) {
+            Err(super::super::ExactTypeProjectionBoundedError::Refused(error)) => error,
+            other => panic!("expected foreign-node refusal, got {other:?}"),
+        };
         assert_eq!(
             error.code,
             ExactTypeProjectionErrorCode::ForeignNode,
@@ -1408,7 +1491,6 @@ mod tests {
         );
         assert_eq!(error.at.as_deref(), Some(&at));
         drop(error);
-        assert_eq!(budget.storage().live(), 0);
         assert_eq!(two_defects, before);
     }
 }

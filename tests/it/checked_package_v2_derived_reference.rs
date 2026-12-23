@@ -76,20 +76,18 @@ fn admitted_reference_requires_selected_exact_identity_row() {
         other => panic!("reference fixture must admit: {other:?}"),
     };
     let id: CheckedNodeId = serde_json::from_value(reference).expect("reference ID");
-    let rows = SelectedExactIdentities::from_stage_rows(
-        &admitted,
-        [],
-        [],
-        &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
-    )
-    .expect("empty selected identity rows");
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    let rows =
+        SelectedExactIdentities::from_stage_rows_bounded(&admitted, [], [], &bounds, &storage)
+            .expect("empty selected identity rows");
     let refusal = admitted
-        .project_exact_type(
-            &id,
-            &rows,
-            &mut filament_contract_model::NativeJoinBudget::new(3, u64::MAX),
-        )
+        .project_exact_type_bounded(&id, &rows, &bounds, &storage)
         .expect_err("missing object row");
+    let filament_contract_model::ExactTypeProjectionBoundedError::Refused(refusal) = refusal else {
+        panic!("ample bounded projection must preserve the semantic refusal");
+    };
     assert_eq!(
         refusal.code,
         ExactTypeProjectionErrorCode::UnavailableIdentityWitness

@@ -4697,9 +4697,8 @@ clauses, four operations, types and errors remain unchanged.
 
 The public call is
 `composite_application_operands(&self, application: &CheckedNodeId,
-occurrence: &CheckedOccurrence, work_limit: u64, bounds: &Bounds,
-storage: &StorageBudget) -> Result<CheckedCompositeOperands, CheckedCompositeOperandError>`,
-where `work_limit` is the limit on discrete visits described below.
+occurrence: &CheckedOccurrence, bounds: &Bounds,
+storage: &StorageBudget) -> Result<CheckedCompositeOperands, CheckedCompositeOperandError>`.
 The following are planned public IR-owned API types, not FSL wire types:
 
 | Public type | Exposed fields or closed variants |

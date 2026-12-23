@@ -145,7 +145,7 @@ fn record_wrong_kind_type_refs_retain_field_identity_and_type_ref_path() {
                 json!({"kind":{"module":"acme/orders","name":kind},
                 "construct":{"meaning":meaning}}),
             ]);
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = ReadContext::new();
         let Err(SelectionFailure::Refused(refusal)) = read_semantic_ir(
             view_of(&selected),
             "checked",
@@ -245,51 +245,6 @@ fn event_value_field_refusal_keeps_declaration_order() {
     );
 }
 
-#[trace("TC-048", "FR-038-AC-681")]
-#[test]
-fn event_value_field_closure_uses_the_original_work_budget() {
-    let mut holder = specializing("ZetaHolder", "record", &[]);
-    holder["fields"] = json!([field(
-        "ix://acme/orders/ZetaHolder",
-        "held",
-        "ix://acme/orders/Chain"
-    )]);
-    let selected = specializing_document(vec![
-        specializing("AlphaEvent", "event", &[]),
-        json!({"identity": "ix://acme/orders/Chain", "kind": "sequence", "items": "ix://filament/native/Integer"}),
-        holder,
-    ]);
-    let document = view_of(&selected);
-    let read_at = |work| {
-        let mut cx = ReadContext::new(work);
-        let result = read_semantic_ir(
-            document,
-            "checked",
-            &mut Budget::new(&mut cx, 2, BYTES),
-            &UnitRefs::default(),
-        );
-        (result, cx.consumed())
-    };
-    let (result, used) = read_at(u64::MAX);
-    result.expect("the named sequence holds no event");
-    read_at(used)
-        .0
-        .expect("exact original work allowance admits");
-    match read_at(used - 1).0 {
-        Err(SelectionFailure::Limit(ValidationFailure::Incomplete(record))) => {
-            assert_eq!(
-                record.limit_kind,
-                crate::checked_package::shared::CheckedPackageLimit::Work
-            );
-            assert_eq!(
-                record.path.as_ref().map(|path| path.as_str()),
-                Some("/semantic_graph/nodes/2/owner")
-            );
-        }
-        other => panic!("the first unpaid closure step must refuse without a model: {other:?}"),
-    }
-}
-
 #[trace("TC-048", "FR-038-AC-682")]
 #[test]
 fn rendered_collection_parameter_and_result_refs_are_malformed() {
@@ -381,7 +336,7 @@ fn tc_048_a_supertype_naming_a_value_definition_is_malformed_in_either_order() {
             specializing("Holder", kind, &["ix://acme/orders/Zeta"]),
             specializing("Zeta", kind, &[]),
         ]);
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = ReadContext::new();
         assert!(
             read_semantic_ir(
                 view_of(&admitted),
@@ -473,49 +428,7 @@ fn tc_048_member_type_ids_use_structural_paths() {
     );
 }
 
-/// A record owner adds one selected-row indexing charge, and the next lower
-/// limit refuses at that row before a frame could read the owner.
-#[trace("TC-056", "FR-040-AC-16")]
-#[test]
-fn tc_056_record_owner_index_uses_selected_row_work_budget() {
-    let mut record = object_type("ix://acme/orders/Address", &[], vec![]);
-    record["kind"]["name"] = json!("record");
-    let mut selected = document(vec![object_type(WIDGET, &[], vec![]), record]);
-    selected["constructs"]
-        .as_array_mut()
-        .expect("constructs")
-        .push(json!({
-            "kind": {"module": "acme/orders", "name": "record"},
-            "construct": {"meaning": "filament.meaning.model.record-value-type/v1"},
-        }));
-    let model = read(&selected).expect("selected object and record");
-    let row = || crate::checked_package::common::node_pointer(0).key("owner");
-    let index = |limit| {
-        let mut cx = ReadContext::new(limit);
-        ModelOwners::new(
-            std::slice::from_ref(&model),
-            &[] as &[CheckedSemanticNodeV2<Value>],
-            |_| cx.charge(1, row),
-        )
-    };
-    assert!(index(2).is_ok(), "the two owner keys use exactly two units");
-    match index(1) {
-        Err(ValidationFailure::Incomplete(record)) => {
-            assert_eq!(
-                record.limit_kind,
-                crate::checked_package::shared::CheckedPackageLimit::Work
-            );
-            assert_eq!(
-                record.path.as_ref().map(|path| path.as_str()),
-                Some("/semantic_graph/nodes/0/owner")
-            );
-        }
-        other => panic!("one less owner-index unit must be incomplete: {other:?}"),
-    }
-}
-
-/// [`read_semantic_ir`] under a work limit nothing reaches, with the field
-/// tables the lock stage builds.
+/// [`read_semantic_ir`] with the field tables the lock stage builds.
 pub(in crate::checked_package::v2) fn read(document: &Value) -> Result<DomainModel, ModelRefusal> {
     read_with_unit_refs(
         document,
@@ -535,7 +448,7 @@ pub(in crate::checked_package::v2) fn read_with_unit_refs(
     document: &Value,
     unit_refs: &UnitRefs,
 ) -> Result<DomainModel, ModelRefusal> {
-    let mut cx = ReadContext::new(u64::MAX);
+    let mut cx = ReadContext::new();
     match read_semantic_ir(
         view_of(document),
         "checked",
@@ -562,7 +475,7 @@ fn resolve<'m>(
     kind: MemberKind,
     name: &str,
 ) -> Result<Resolved<'m>, ModelRefusal> {
-    let mut cx = ReadContext::new(u64::MAX);
+    let mut cx = ReadContext::new();
     match model.resolve(node, kind, name, &mut Budget::new(&mut cx, 0, BYTES)) {
         Ok(resolved) => Ok(resolved),
         Err(ModelFailure::Refused(refusal)) => Err(refusal),
@@ -747,7 +660,7 @@ fn inherited_operation_binders_use_named_receiver_and_retained_result() {
     }]);
     let child = object_type(GADGET, &[WIDGET], vec![]);
     let model = read(&document(vec![parent, child])).expect("selected model");
-    let mut cx = ReadContext::new(u64::MAX);
+    let mut cx = ReadContext::new();
     let signature = model
         .effective_operation_binder_types_with(
             GADGET,
@@ -781,28 +694,28 @@ fn inherited_operation_binders_use_named_receiver_and_retained_result() {
             GADGET,
             "act",
             false,
-            &mut Budget::new(&mut ReadContext::new(u64::MAX), 0, BYTES),
+            &mut Budget::new(&mut ReadContext::new(), 0, BYTES),
         )
         .expect("bounded resolution")
         .expect("inherited operation");
     assert_eq!(recommend, signature[..2].to_vec());
     let run = |limit| {
-        let mut native = NativeJoinBudget::new(u64::MAX, limit);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
         let mut result = None;
+        let mut charged = 0;
         let measured = allocation_counter::measure(|| {
-            let mut cx = ReadContext::over(&mut native);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             result = Some(model.effective_operation_binder_types_with(
                 GADGET,
                 "act",
                 true,
                 &mut Budget::new(&mut cx, 0, BYTES),
             ));
+            charged = cx.read_allocation_mark();
         });
-        (
-            result.expect("ran"),
-            measured.bytes_total,
-            native.read_allocation_mark(),
-        )
+        (result.expect("ran"), measured.bytes_total, charged)
     };
     let (actual, allocated, charged) = run(u64::MAX);
     assert_eq!(actual.expect("unlimited"), Some(signature.clone()));
@@ -838,7 +751,7 @@ fn record_binders_keep_field_declaration_order() {
     let RecordBinderTypes::Known(binders) = model
         .record_binder_types(
             RECORD,
-            &mut Budget::new(&mut ReadContext::new(u64::MAX), 0, BYTES),
+            &mut Budget::new(&mut ReadContext::new(), 0, BYTES),
         )
         .expect("budget")
         .expect("record signature")
@@ -923,7 +836,7 @@ fn operation_parameter_names_are_validated_at_selection() {
             Cause::ConflictingBinding
         ))
     );
-    let mut cx = ReadContext::new(u64::MAX);
+    let mut cx = ReadContext::new();
     let Err(SelectionFailure::Refused(refusal)) = read_semantic_ir(
         view_of(&repeated),
         "checked",
@@ -966,7 +879,7 @@ fn operation_parameter_name_refusal_retains_the_operation_origin() {
             "typeRef": "ix://filament/native/Integer",
             "multiplicity": multiplicity(1, Some(1))}]
     }]);
-    let mut cx = ReadContext::new(u64::MAX);
+    let mut cx = ReadContext::new();
     let selection = read_semantic_ir(
         view_of(&document(vec![object])),
         "checked",
@@ -1291,46 +1204,6 @@ fn tc_048_relationship_destination_bounds_derive_the_canonical_navigation_type()
     );
 }
 
-#[trace("TC-048", "FR-038-AC-168")]
-#[test]
-fn tc_048_relationship_document_read_uses_the_exact_selected_row_work_budget() {
-    let document = relationship_document(vec![relationship()]);
-    let read_at = |work| {
-        let mut cx = ReadContext::new(work);
-        read_semantic_ir(
-            view_of(&document),
-            "checked",
-            &mut Budget::new(&mut cx, 0, BYTES),
-            &crate::checked_package::v2::model_members::UnitRefs::default(),
-        )
-    };
-    let mut below = 0;
-    let mut enough = 100;
-    assert!(read_at(enough).is_ok());
-    while below + 1 < enough {
-        let middle = below + (enough - below) / 2;
-        if read_at(middle).is_ok() {
-            enough = middle;
-        } else {
-            below = middle;
-        }
-    }
-    assert!(read_at(enough).is_ok());
-    match read_at(enough - 1) {
-        Err(SelectionFailure::Limit(ValidationFailure::Incomplete(incomplete))) => {
-            assert_eq!(
-                incomplete.limit_kind,
-                crate::checked_package::shared::CheckedPackageLimit::Work
-            );
-            assert_eq!(
-                incomplete.path.as_ref().map(ToString::to_string).as_deref(),
-                Some("/semantic_graph/nodes/0/owner")
-            );
-        }
-        other => panic!("expected selected-row work exhaustion, got {other:?}"),
-    }
-}
-
 /// FR-154 over a Semantic IR document: an inherited field resolves on the
 /// subtype and a subtype conforms to its supertype, decided in either order.
 #[trace("TC-048", "FR-038-AC-29")]
@@ -1356,7 +1229,7 @@ fn tc_048_a_semantic_ir_document_reads_inherited_members_and_conformance() {
         Some(MemberType::Integer)
     );
     let conforms = |a, b| {
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = ReadContext::new();
         model
             .conforms(a, b, &mut Budget::new(&mut cx, 0, BYTES))
             .expect("no limit is reached")
@@ -1514,7 +1387,7 @@ fn tc_048_a_selection_admits_only_the_document_it_names() {
         .insert_domain_package_document("acme/orders", bytes.clone())
         .expect("first domain evidence insertion succeeds");
     let admit = |identity: &str, evidence: &CheckedPackageEvidence| {
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = ReadContext::new();
         admit_selection(
             identity,
             "checked",
@@ -1696,88 +1569,6 @@ fn tc_048_nodes_with_no_identity_are_malformed_not_conflicting() {
             Code::InvalidModelBinding,
             Cause::MalformedDeclaration
         ))
-    );
-}
-
-/// FR-322 step 1: reading a document and resolving a member are charged to
-/// the reader's `work` limit at the package's root owner; a
-/// limit one below what a read used is `incomplete` there.
-#[trace("TC-048", "FR-038-AC-30")]
-#[test]
-fn tc_048_reading_and_resolving_are_charged_to_the_work_limit() {
-    let types = || {
-        vec![
-            object_type(
-                WIDGET,
-                &[],
-                vec![field(WIDGET, "code", "ix://filament/native/Integer")],
-            ),
-            object_type(GADGET, &[WIDGET], vec![]),
-        ]
-    };
-    let incomplete_at = |failure: ValidationFailure| match failure {
-        ValidationFailure::Incomplete(record) => record.path.map(|path| path.to_string()),
-        ValidationFailure::Refused(refusal) => panic!("a limit, not {refusal:?}"),
-        ValidationFailure::Stopped(stop) => panic!("stage limit expected, got {stop:?}"),
-    };
-    // The read: exact work admits, one less is incomplete at the row.
-    let document = document(types());
-    let mut unlimited = ReadContext::new(u64::MAX);
-    read_semantic_ir(
-        view_of(&document),
-        "checked",
-        &mut Budget::new(&mut unlimited, 2, BYTES),
-        &crate::checked_package::v2::model_members::UnitRefs::default(),
-    )
-    .expect("reads");
-    let used = unlimited.consumed();
-    assert!(used > 0, "a read is charged");
-    let mut exact = ReadContext::new(used);
-    read_semantic_ir(
-        view_of(&document),
-        "checked",
-        &mut Budget::new(&mut exact, 2, BYTES),
-        &crate::checked_package::v2::model_members::UnitRefs::default(),
-    )
-    .expect("exact work admits");
-    let mut tight = ReadContext::new(used - 1);
-    let Err(SelectionFailure::Limit(failure)) = read_semantic_ir(
-        view_of(&document),
-        "checked",
-        &mut Budget::new(&mut tight, 2, BYTES),
-        &crate::checked_package::v2::model_members::UnitRefs::default(),
-    ) else {
-        panic!("one unit less than the read used is a limit");
-    };
-    assert_eq!(
-        incomplete_at(failure).as_deref(),
-        Some("/semantic_graph/nodes/2/owner")
-    );
-    // Resolution: the same.
-    let model = read(&document).expect("reads");
-    let mut cx = ReadContext::new(u64::MAX);
-    model
-        .resolve(
-            GADGET,
-            MemberKind::Field,
-            "code",
-            &mut Budget::new(&mut cx, 1, BYTES),
-        )
-        .expect("resolves");
-    let used = cx.consumed();
-    assert!(used > 0, "a resolution is charged");
-    let mut tight = ReadContext::new(used - 1);
-    let Err(ModelFailure::Limit(failure)) = model.resolve(
-        GADGET,
-        MemberKind::Field,
-        "code",
-        &mut Budget::new(&mut tight, 1, BYTES),
-    ) else {
-        panic!("one unit less than the resolution used is a limit");
-    };
-    assert_eq!(
-        incomplete_at(failure).as_deref(),
-        Some("/semantic_graph/nodes/1/owner")
     );
 }
 
@@ -1986,39 +1777,35 @@ fn runtime_member_helpers_precharge_each_owned_layer_and_unit_handle() {
     fn check(
         expected: MemberType,
         mut read: impl FnMut(
-            &mut NativeJoinBudget,
+            &filament_exact::Bounds,
+            &filament_exact::StorageBudget,
         ) -> Result<
             Option<super::super::native_join_storage::Leased<MemberType>>,
-            RuntimeTypeBudgetDenied,
+            filament_exact::Stop,
         >,
     ) {
-        let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let result = read(&mut ample).unwrap();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let ample =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let result = read(&bounds, &ample).unwrap();
         assert_eq!(result.as_deref(), Some(&expected));
-        let live = ample.storage().live();
+        let live = ample.live();
         drop(result);
-        assert_eq!(ample.storage().live(), 0);
-        let visits = ample.visits();
-        assert!(visits > 0);
-        let mut exact = NativeJoinBudget::new(visits, u64::MAX);
-        assert_eq!(read(&mut exact).unwrap().as_deref(), Some(&expected));
-        assert_eq!(exact.visits(), visits);
+        assert_eq!(ample.live(), 0);
+        let exact =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, live);
+        assert_eq!(read(&bounds, &exact).unwrap().as_deref(), Some(&expected));
         for storage in 0..live {
-            let mut short = NativeJoinBudget::new(visits, storage);
+            let short = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                storage,
+            );
             assert!(
-                read(&mut short).is_err(),
+                read(&bounds, &short).is_err(),
                 "storage {storage} must refuse before ownership"
             );
-            assert!(matches!(
-                short.read_stop(),
-                Some(filament_exact::Stop::Physical(_))
-            ));
-            assert_eq!(short.storage().live(), 0);
+            assert_eq!(short.live(), 0);
         }
-        let mut short = NativeJoinBudget::new(visits - 1, u64::MAX);
-        assert!(read(&mut short).is_err());
-        assert!(short.visit_denial().is_some());
-        assert_eq!(short.storage().live(), 0);
     }
 
     let unit_node = |name: &str| CheckedNodeId {
@@ -2048,15 +1835,14 @@ fn runtime_member_helpers_precharge_each_owned_layer_and_unit_handle() {
         json!({"identity":"ix://acme/orders/ClockRef", "kind":"reference", "target":"ix://filament/native/Clock"}),
         json!({"identity":"ix://acme/orders/MaybeClockRef", "kind":"option", "inner":"ix://acme/orders/ClockRef"}),
     ]), &unit_refs).unwrap();
-    let mut no_key_storage = NativeJoinBudget::new(u64::MAX, 0);
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
+    let no_key_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
+    let mut no_key_cost = BoundedMemberTypeCost::new(&bounds, &no_key_storage).unwrap();
     model
-        .duration_unit_node(&mut NativeMemberTypeCost::new(Some(&mut no_key_storage)))
+        .duration_unit_node(&mut no_key_cost)
         .expect_err("the canonical duration lookup key needs paid temporary text storage");
-    assert_eq!(no_key_storage.storage().live(), 0);
-    assert!(matches!(
-        no_key_storage.read_stop(),
-        Some(filament_exact::Stop::Physical(_))
-    ));
+    assert_eq!(no_key_storage.live(), 0);
     for (type_ref, expected) in [
         (
             SelectedTypeRef::Declared("ix://acme/orders/ClockRef".into()),
@@ -2087,8 +1873,8 @@ fn runtime_member_helpers_precharge_each_owned_layer_and_unit_handle() {
             })),
         ),
     ] {
-        check(expected, |budget| {
-            model.element_type_runtime(&type_ref, budget)
+        check(expected, |bounds, storage| {
+            model.element_type_runtime_bounded(&type_ref, bounds, storage)
         });
     }
     let slot = &model.object_types[WIDGET].fields[0].slot;
@@ -2098,7 +1884,7 @@ fn runtime_member_helpers_precharge_each_owned_layer_and_unit_handle() {
             element: Box::new(MemberType::Integer),
             bounds: Some((0, 3)),
         },
-        |budget| model.slot_type_runtime(slot, budget),
+        |bounds, storage| model.slot_type_runtime_bounded(slot, bounds, storage),
     );
 }
 
@@ -2172,24 +1958,16 @@ fn runtime_and_ordinary_slots_share_all_multiplicity_decisions() {
         let model = read(&document(vec![object_type(WIDGET, &[], vec![field])])).unwrap();
         let slot = &model.object_types[WIDGET].fields[0].slot;
         assert_eq!(model.slot_type(slot), expected);
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         assert_eq!(
             model
-                .slot_type_runtime(slot, &mut budget)
+                .slot_type_runtime_bounded(slot, &bounds, &storage)
                 .unwrap()
                 .as_deref(),
             expected.as_ref()
         );
-        let visits = budget.visits();
-        let mut exact = NativeJoinBudget::new(visits, u64::MAX);
-        assert_eq!(
-            model
-                .slot_type_runtime(slot, &mut exact)
-                .unwrap()
-                .as_deref(),
-            expected.as_ref()
-        );
-        assert_eq!(exact.visits(), visits);
     }
 }
 
@@ -2243,10 +2021,12 @@ fn runtime_duration_lookup_preserves_exact_owner_and_global_selection() {
         };
         let model = read_with_unit_refs(&source, &unit_refs_of(refs)).unwrap();
         assert_eq!(model.own_seconds_declared, owns_seconds);
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         assert_eq!(
             model
-                .element_type_runtime(&duration, &mut budget)
+                .element_type_runtime_bounded(&duration, &bounds, &storage)
                 .unwrap()
                 .as_deref(),
             expected.clone().map(MemberType::Quantity).as_ref()
@@ -2281,22 +2061,22 @@ fn selected_member_type_parsers_reserve_every_owned_byte() {
             _ => model.field_type(&field),
         };
         let run = |limit| {
-            let mut native = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let mut result = None;
+            let mut charged = 0;
             let measured = allocation_counter::measure(|| {
-                let mut cx = ReadContext::over(&mut native);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 let mut budget = Budget::new(&mut cx, 0, u64::MAX);
                 result = Some(match case {
                     0 | 1 => model.element_type_in(&references[case], &mut budget),
                     2 => model.slot_type_charged(&field.slot, false, &mut budget, "member_type"),
                     _ => model.field_type_charged(&field, &mut budget, "member_type"),
                 });
+                charged = cx.read_allocation_mark();
             });
-            (
-                result.expect("ran"),
-                measured.bytes_total,
-                native.read_allocation_mark(),
-            )
+            (result.expect("ran"), measured.bytes_total, charged)
         };
         let (actual, allocated, charged) = run(u64::MAX);
         assert_eq!(actual.expect("unlimited"), expected);
@@ -2349,10 +2129,12 @@ fn selected_type_bounds_allocate_only_reserved_storage() {
     keys.push(std::sync::Arc::clone(integer));
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     let run = |limit| {
-        let mut native = NativeJoinBudget::new(u64::MAX, limit);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
         let mut result = None;
         let measured = allocation_counter::measure(|| {
-            let mut cx = ReadContext::over(&mut native);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             result = Some(cx.with_validation_scratch(|cx| {
                 super::super::structural::validate_selected_type_bounds(
                     std::slice::from_ref(&model),
@@ -2362,11 +2144,11 @@ fn selected_type_bounds_allocate_only_reserved_storage() {
                 )
             }));
         });
-        (result.expect("ran"), measured.bytes_max, native)
+        (result.expect("ran"), measured.bytes_max, storage)
     };
-    let (actual, peak, native) = run(u64::MAX);
+    let (actual, peak, storage) = run(u64::MAX);
     actual.expect("valid selected bounds");
-    assert_eq!(native.storage().live(), 0, "validation scratch is released");
+    assert_eq!(storage.live(), 0, "validation scratch is released");
     let needed = smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
     assert!(needed > 0);
     assert!(
@@ -2374,14 +2156,12 @@ fn selected_type_bounds_allocate_only_reserved_storage() {
         "the live heap stays within the reserved peak: {peak} > {needed}"
     );
     run(needed).0.expect("exact limit");
-    let (short, _, native) = run(needed - 1);
+    let (short, _, storage) = run(needed - 1);
     assert!(
         short.as_ref().is_err_and(is_storage_failure),
         "one short: {short:?}"
     );
     drop(short);
-    let storage = native.storage().clone();
-    drop(native);
     assert_eq!(storage.live(), 0, "a stopped read leaves nothing live");
 }
 
@@ -2412,10 +2192,13 @@ fn selected_clock_rendering_and_duration_lookup_reserve_owned_storage() {
     ];
     for (case, expected) in expected.into_iter().enumerate() {
         let run = |limit| {
-            let mut native = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let mut outcome = None;
+            let mut charged = 0;
             let measured = allocation_counter::measure(|| {
-                let mut cx = ReadContext::over(&mut native);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 let mut budget = Budget::new(&mut cx, 0, BYTES);
                 outcome = Some(if case == 2 {
                     model
@@ -2426,12 +2209,9 @@ fn selected_clock_rendering_and_duration_lookup_reserve_owned_storage() {
                         .clock_type_name_in(&refs[case], &mut budget)
                         .map(Output::Clock)
                 });
+                charged = cx.read_allocation_mark();
             });
-            (
-                outcome.expect("ran"),
-                measured.bytes_total,
-                native.read_allocation_mark(),
-            )
+            (outcome.expect("ran"), measured.bytes_total, charged)
         };
         let (actual, allocated, charged) = run(u64::MAX);
         assert_eq!(actual.expect("unlimited"), expected);
@@ -2512,7 +2292,7 @@ fn tc_234_a_reference_to_clock_is_a_data_member() {
         else {
             panic!("expected a field");
         };
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = ReadContext::new();
         let charged = model
             .field_type_charged(
                 field.declaration,
@@ -2522,7 +2302,7 @@ fn tc_234_a_reference_to_clock_is_a_data_member() {
             .expect("no limit is reached");
         assert_eq!(charged, model.field_type(field.declaration), "{name}");
     }
-    let mut cx = ReadContext::new(u64::MAX);
+    let mut cx = ReadContext::new();
     let id = MemberType::ClockReference
         .node_id_in(&model.checked_package, &mut Budget::new(&mut cx, 0, BYTES))
         .expect("no limit is reached");
@@ -2566,7 +2346,7 @@ fn tc_234_a_reference_to_clock_is_a_data_member() {
 }
 
 fn located_refusal(document: &Value) -> (ModelRefusal, String) {
-    let mut cx = ReadContext::new(u64::MAX);
+    let mut cx = ReadContext::new();
     match read_semantic_ir(
         view_of(document),
         "checked",
@@ -2723,7 +2503,7 @@ fn tc_234_bound_value_type_refusals_and_option_over_a_reference() {
         row
     };
     let pointer_of = |row: Value| {
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = ReadContext::new();
         let document = document(vec![object_type(WIDGET, &[], vec![]), row]);
         match read_semantic_ir(
             view_of(&document),
@@ -2869,7 +2649,7 @@ fn a_decimal_alias_with_its_own_policy_or_bounds_derives_its_member_type() {
         else {
             panic!("expected a field");
         };
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = ReadContext::new();
         let charged = model
             .field_type_charged(
                 field.declaration,
@@ -2933,7 +2713,7 @@ fn a_decimal_policy_on_a_field_parameter_or_result_derives_its_member_type() {
         else {
             panic!("expected a field");
         };
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = ReadContext::new();
         let charged = model
             .field_type_charged(
                 field.declaration,
@@ -2957,9 +2737,11 @@ fn a_decimal_policy_on_a_field_parameter_or_result_derives_its_member_type() {
     };
     let act = operation("/act");
     let runtime = |slot: &TypedSlot| {
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let element = model
-            .slot_type_runtime(slot, &mut budget)
+            .slot_type_runtime_bounded(slot, &bounds, &storage)
             .expect("no limit");
         let expected = model.slot_type(slot);
         assert_eq!(element.as_deref(), expected.as_ref());
@@ -2982,7 +2764,7 @@ fn a_decimal_policy_on_a_field_parameter_or_result_derives_its_member_type() {
 
 #[trace("FR-040-AC-40", "FSpec-FR-341-AC-28", "FR-038-AC-30")]
 #[test]
-fn clock_map_type_walk_charges_every_named_layer_on_clock_and_data_exit() {
+fn clock_map_type_walk_resolves_clock_and_data_exits() {
     for leaf in ["ix://filament/native/Clock", "ix://filament/native/Integer"] {
         for depth in [0, 8] {
             let mut types = vec![object_type(WIDGET, &[], vec![])];
@@ -2996,31 +2778,14 @@ fn clock_map_type_walk_charges_every_named_layer_on_clock_and_data_exit() {
             types.push(json!({"identity":map,"kind":"map","keys":"ix://filament/native/Integer","values":value,"bound":{"lower":0,"upper":3}}));
             let model = read(&document(types)).expect("selected map model");
             let selected = SelectedTypeRef::Declared(map.into());
-            let run = |limit| {
-                let mut cx = ReadContext::new(limit);
-                let mut budget = Budget::new(&mut cx, 0, BYTES);
-                let result = model
-                    .bottom(&selected, &mut budget, "member_type")
-                    .map(|_| ());
-                (result, budget.work())
-            };
-            let (result, work) = run(u64::MAX);
-            assert!(result.is_ok());
-            assert_eq!(work, depth + 1);
-            assert_eq!(
-                run(1).0.is_ok(),
-                depth == 0,
-                "each named layer needs prepaid work, including a non-Clock exit"
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
             );
-            let mut runtime = NativeJoinBudget::new(u64::MAX, u64::MAX);
-            let result = model.element_type_runtime(&selected, &mut runtime).unwrap();
-            // The runtime path also pays one unit to classify the leaf.
-            assert_eq!(runtime.visits(), depth + 2);
-            let mut tight = NativeJoinBudget::new(2, u64::MAX);
-            assert_eq!(
-                model.element_type_runtime(&selected, &mut tight).is_ok(),
-                depth == 0
-            );
+            let result = model
+                .element_type_runtime_bounded(&selected, &bounds, &storage)
+                .unwrap();
             assert_eq!(
                 result.as_deref(),
                 if leaf.ends_with("/Clock") {
@@ -3066,7 +2831,7 @@ fn operation_parameter_presence_is_retained_and_reports_after_name_and_type() {
         parameter["presence"] = json!("maybe");
         parameter["name"] = json!(name);
         parameter["typeRef"] = json!(type_ref);
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = ReadContext::new();
         let Err(SelectionFailure::Refused(refusal)) = read_semantic_ir(
             view_of(&doc),
             "checked",

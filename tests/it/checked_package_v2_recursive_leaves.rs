@@ -12,9 +12,9 @@
 //! cycle's members share one `recursion_group`.
 
 use crate::support::checked_package::{
-    canonical, evidence_for, fixture_source, node_id, nominal_package, owned_structural_node,
-    pointer, reassign_node_ids, refusal, refusal_at, settle, source_owner, ExpectedRefusal,
-    BOOLEAN_KEY, INTEGER_KEY,
+    BOOLEAN_KEY, ExpectedRefusal, INTEGER_KEY, canonical, evidence_for, fixture_source, node_id,
+    nominal_package, owned_structural_node, pointer, reassign_node_ids, refusal, refusal_at,
+    settle, source_owner,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedNodePathSegment, CheckedNodeTag, CheckedPackageLimit,
@@ -23,7 +23,7 @@ use filament_contract_model::{
     ContractPackageReadResult, ContractPackageWireV1, ContractRootViewV1, LoweringProfileRef,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 type Typed = (String, Value);
@@ -1254,9 +1254,15 @@ fn recursive_group_round_trips_with_original_node_keys() {
         required_source_selections: Vec::new(),
         supported_tags: CheckedNodeTag::ALL.iter().copied().collect(),
         require_bounds: false,
-        work_limit: u64::MAX,
     };
-    let result = admitted.lower(std::slice::from_ref(&root), &profile);
+    let result = admitted
+        .lower(
+            std::slice::from_ref(&root),
+            &profile,
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let bytes = result.package.canonical_bytes().expect("complete package");
     let outcome = ContractPackageWireV1::read(
         bytes,
@@ -1302,7 +1308,14 @@ fn recursive_group_round_trips_with_original_node_keys() {
         .map(|node| node.node_id.clone())
         .collect::<Vec<_>>();
     assert_eq!(emitted_group, source_group);
-    let again = admitted.lower(std::slice::from_ref(&root), &profile);
+    let again = admitted
+        .lower(
+            std::slice::from_ref(&root),
+            &profile,
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     assert_eq!(again.package.canonical_bytes(), Some(bytes));
 }
 
@@ -1332,9 +1345,15 @@ fn reached_view_visits_an_admitted_recursion_group_once() {
         required_source_selections: Vec::new(),
         supported_tags: CheckedNodeTag::ALL.iter().copied().collect(),
         require_bounds: false,
-        work_limit: u64::MAX,
     };
-    let result = admitted.lower(std::slice::from_ref(&root), &profile);
+    let result = admitted
+        .lower(
+            std::slice::from_ref(&root),
+            &profile,
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let ContractRootViewV1::Lowered(view) = result
         .package
         .wire()
@@ -1739,212 +1758,11 @@ fn ring_of_text_records(size: usize) -> (Value, String) {
     equality_package(types, &names[0], leaves)
 }
 
-/// The least work limit under which `package` reads to admission, found by
-/// bisection against the real reader.
-fn work_read_used(package: &Value) -> u64 {
-    let bounded = CheckedPackageReadLimits::bounded();
-    let (mut low, mut high) = (0_u64, bounded.work);
-    while low + 1 < high {
-        let middle = low + (high - low) / 2;
-        let mut limits = bounded;
-        limits.work = middle;
-        match read(package, limits) {
-            CheckedPackageV2ReadResult::Admitted(_) => high = middle,
-            _ => low = middle,
-        }
-    }
-    high
-}
-
-/// A reader-admissible operation with one forwarding edge at the requested
-/// structural caller. The established package builder mints graph keys and
-/// source entries; `settle` updates the edited application's key and identity.
-fn forwarding_operation_package(route: &str) -> (Value, String) {
-    let types = match route {
-        "inner:0" => vec![
-            collection_of("set", "set", "integer"),
-            alias_of("forward", "set"),
-        ],
-        "result_inner" => vec![
-            collection_of("set", "set", "integer"),
-            alias_of("forward", "set"),
-            collection_of("source", "sequence", "set"),
-        ],
-        "leaf edge" => vec![
-            alias_of("forward", "integer"),
-            record("record", &[("value", "forward")]),
-        ],
-        _ => panic!("unknown structural route"),
-    };
-    let root = match route {
-        "inner:0" => "forward",
-        "result_inner" => "source",
-        "leaf edge" => "record",
-        _ => unreachable!(),
-    };
-    let (mut package, _) = equality_package(types, root, Vec::new());
-    let position = package["semantic_graph"]["nodes"]
-        .as_array()
-        .expect("nodes")
-        .iter()
-        .position(|node| node["body"]["term"] == "application")
-        .expect("application");
-    if route != "leaf edge" {
-        let first_argument =
-            package["semantic_graph"]["nodes"][position]["body"]["arguments"][0].clone();
-        let forward = (route == "result_inner").then(|| {
-            package["semantic_graph"]["nodes"]
-                .as_array()
-                .expect("nodes")
-                .iter()
-                .find(|node| node["semantic_form"] == "alias")
-                .expect("forwarding alias")["node_id"]
-                .clone()
-        });
-        let application = &mut package["semantic_graph"]["nodes"][position];
-        application["semantic_form"] = json!("collection");
-        application["body"]["operator"] = json!("collection");
-        application["body"]["operation"]["identity"] = json!(if route == "inner:0" {
-            "filament.op.collection.contains"
-        } else {
-            "filament.op.collection.flatten"
-        });
-        if route == "inner:0" {
-            application["body"]["arguments"] =
-                json!([first_argument, literal("integer", "integer", "0")]);
-        } else {
-            let forward = forward.expect("result type alias");
-            application["semantic_type"] = forward.clone();
-            application["body"]["result_type"] = forward;
-            application["body"]["arguments"] = json!([first_argument]);
-        }
-        settle(&mut package);
-    }
-    let id = package["semantic_graph"]["nodes"][position]["node_id"]["path"][0]
-        .as_str()
-        .expect("application path")
-        .to_owned();
-    (package, id)
-}
-
-#[trace("TC-048", "FR-038-AC-224", "FR-038-AC-229", "FR-038-AC-230")]
-#[test]
-fn structural_forwarding_reader_routes_have_exact_and_one_less_work_boundaries() {
-    for route in ["inner:0", "result_inner", "leaf edge"] {
-        let (package, id) = forwarding_operation_package(route);
-        let used = work_read_used(&package);
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = used;
-        assert!(
-            matches!(
-                read(&package, limits),
-                CheckedPackageV2ReadResult::Admitted(_)
-            ),
-            "{route} must admit at its measured limit"
-        );
-        limits.work = used - 1;
-        let operation = leaves_pointer(&package, &id)
-            .strip_suffix("/leaves")
-            .expect("operation path")
-            .to_owned();
-        match read(&package, limits) {
-            CheckedPackageV2ReadResult::Incomplete(incomplete) => {
-                assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work, "{route}");
-                assert_eq!(incomplete.limit, used - 1, "{route}");
-                assert_eq!(incomplete.consumed, used, "{route}");
-            }
-            other => panic!("{route} one-less Work must reach the reader: {other:?}"),
-        }
-        // The reader still charges graph-cycle edges after the operation.
-        // Find a limit that cuts off one of this route's operation charges,
-        // and assert that the public outcome keeps the operation's Work type
-        // and locus instead of changing it to an ill-typed refusal.
-        let at_operation = (0..used).find_map(|work| {
-            let mut limits = CheckedPackageReadLimits::bounded();
-            limits.work = work;
-            match read(&package, limits) {
-                CheckedPackageV2ReadResult::Incomplete(incomplete)
-                    if incomplete.path == Some(pointer(&operation)) =>
-                {
-                    Some(incomplete)
-                }
-                _ => None,
-            }
-        });
-        let incomplete = at_operation.expect("reader must reach structural Work");
-        assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work, "{route}");
-        assert_eq!(incomplete.consumed, incomplete.limit + 1, "{route}");
-    }
-}
-
-/// A ring of 12 records with its 12 text leaves and its recursion leaf
-/// admits at the exact work a read used, and one below that returns
-/// `incomplete` for `work`.
-#[trace("TC-048", "FR-038-AC-72")]
-#[test]
-fn tc_048_a_ring_of_twelve_records_is_decided_at_its_exact_work() {
-    let (package, _) = ring_of_text_records(12);
-    let used = work_read_used(&package);
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = used;
-    assert!(
-        matches!(
-            read(&package, limits),
-            CheckedPackageV2ReadResult::Admitted(_)
-        ),
-        "the exact work admits"
-    );
-    limits.work = used - 1;
-    match read(&package, limits) {
-        CheckedPackageV2ReadResult::Incomplete(incomplete) => {
-            assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-            assert_eq!(incomplete.limit, used - 1);
-        }
-        other => panic!("one below the work a read used must be incomplete, got {other:?}"),
-    }
-}
-
-/// Ten records that each hold a text field and an optional field naming every
-/// other record, compared at the first with `leaves` empty, return
-/// `incomplete` for `work` at `operation.leaves` under the default read
-/// limits: the `(n - 1)!` leaves they unfold to are never listed.
-#[trace("TC-048", "FR-038-AC-72")]
-#[test]
-fn tc_048_ten_records_naming_each_other_exhaust_the_work_budget() {
-    let size = 10;
-    let names: Vec<String> = (0..size).map(|at| format!("r{at}")).collect();
-    let optionals: Vec<String> = (0..size).map(|at| format!("o{at}")).collect();
-    let mut types = Vec::new();
-    for at in 0..size {
-        let mut fields: Vec<(&str, &str)> = vec![("t", "nfc")];
-        fields.extend(
-            (0..size)
-                .filter(|other| *other != at)
-                .map(|other| (optionals[other].as_str(), optionals[other].as_str())),
-        );
-        types.push(in_group(record(&names[at], &fields)));
-        types.push(in_group(some_of(&optionals[at], &names[at])));
-    }
-    let (package, id) = equality_package(types, &names[0], Vec::new());
-    let limits = CheckedPackageReadLimits::bounded();
-    match read(&package, limits) {
-        CheckedPackageV2ReadResult::Incomplete(incomplete) => {
-            assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-            assert_eq!(incomplete.limit, limits.work);
-            assert_eq!(
-                incomplete.path,
-                Some(pointer(&leaves_pointer(&package, &id)))
-            );
-        }
-        other => panic!("expected incomplete for work, got {other:?}"),
-    }
-}
-
 /// A cycle of 20000 record nodes, each holding an integer field and naming
 /// the next, the last naming the first and also holding one text field,
 /// admits with its one 20000-segment text leaf and its recursion leaf on a
-/// thread whose stack is 256 KiB, under byte, node, edge and work limits
-/// raised to admit it; the default limits read it as `incomplete` for
+/// thread whose stack is 256 KiB, under byte, node and edge limits raised to
+/// admit it; the default limits read it as `incomplete` for
 /// `bytes`, since the package is larger than the default 1 MiB.
 #[trace("TC-048", "FR-038-AC-72")]
 #[test]
@@ -1980,7 +1798,6 @@ fn tc_048_a_cycle_of_twenty_thousand_records_is_decided_on_a_small_stack() {
     limits.nodes = 100_000;
     limits.edges = 1_000_000;
     limits.occurrences = 1_000_000;
-    limits.work = 1_000_000_000;
     let reader = std::thread::Builder::new()
         .stack_size(256 * 1024)
         .spawn(move || match read(&package, limits) {

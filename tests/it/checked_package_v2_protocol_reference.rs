@@ -660,7 +660,6 @@ fn hundred_thousand_protocol_reference_cycle_is_admitted_iteratively() {
             edges: u64::MAX,
             occurrences: u64::MAX,
             diagnostics: u64::MAX,
-            work: u64::MAX,
         };
         let started = Instant::now();
         let actual = crate::read_and_account(&bytes, limits, &evidence);

@@ -3,20 +3,100 @@
 
 use crate::checked_package_v2_owners::{complete_witness_fixture, CompleteWitnessFixture};
 use filament_contract_model::{
-    ExactTypeProjectionErrorCode as Code, NativeJoinBudget, SelectedExactIdentities,
+    ExactTypeProjectionBoundedError, ExactTypeProjectionError,
+    ExactTypeProjectionErrorCode as Code, SelectedExactIdentities, SelectedSourceCollectionRow,
+    SelectedSourceEnumRow, SelectedSourceRecordRow, SelectedSourceTupleRow, SelectedSourceUnionRow,
+    SelectedSourceUnitRow, SelectedTupleDeclarationRow,
 };
-use filament_exact::{PhysicalStop, Stop};
+use filament_exact::{Bounds, PhysicalStop, Stop, StorageBudget, StorageClass};
 use ix_trace_rs::trace;
 
-fn ample() -> NativeJoinBudget {
-    NativeJoinBudget::new(u64::MAX, u64::MAX)
+fn ample_bounds() -> Bounds {
+    filament_contract_model::exact_fixture::bounds()
 }
 
-fn acquire(
-    fixture: &CompleteWitnessFixture,
-    omit: Option<usize>,
-    budget: &mut NativeJoinBudget,
-) -> SelectedExactIdentities {
+fn ample_storage() -> StorageBudget {
+    StorageBudget::new(StorageClass::Workspace, u64::MAX)
+}
+
+fn refusal(error: ExactTypeProjectionBoundedError) -> ExactTypeProjectionError {
+    match error {
+        ExactTypeProjectionBoundedError::Refused(error) => error,
+        ExactTypeProjectionBoundedError::Stopped(stop) => panic!("unexpected stop: {stop:?}"),
+    }
+}
+
+fn rebind(
+    selected: &SelectedExactIdentities,
+    package: &filament_contract_model::CheckedPackageV2,
+) -> Result<SelectedExactIdentities, ExactTypeProjectionError> {
+    selected
+        .validate_and_rebind_bounded(package, &ample_bounds(), &ample_storage())
+        .map_err(refusal)
+}
+
+fn add_types(
+    selected: &SelectedExactIdentities,
+    package: &filament_contract_model::CheckedPackageV2,
+    tuples: &[SelectedTupleDeclarationRow],
+    units: &[SelectedSourceUnitRow],
+) -> Result<SelectedExactIdentities, ExactTypeProjectionError> {
+    selected
+        .with_admitted_type_rows_bounded(package, tuples, units, &ample_bounds(), &ample_storage())
+        .map_err(refusal)
+}
+
+fn add_union(
+    selected: &SelectedExactIdentities,
+    package: &filament_contract_model::CheckedPackageV2,
+    rows: impl IntoIterator<Item = SelectedSourceUnionRow>,
+) -> Result<SelectedExactIdentities, ExactTypeProjectionError> {
+    selected
+        .with_source_union_rows_bounded(package, rows, &ample_bounds(), &ample_storage())
+        .map_err(refusal)
+}
+
+fn add_record(
+    selected: &SelectedExactIdentities,
+    package: &filament_contract_model::CheckedPackageV2,
+    rows: impl IntoIterator<Item = SelectedSourceRecordRow>,
+) -> Result<SelectedExactIdentities, ExactTypeProjectionError> {
+    selected
+        .with_source_record_rows_bounded(package, rows, &ample_bounds(), &ample_storage())
+        .map_err(refusal)
+}
+
+fn add_tuple(
+    selected: &SelectedExactIdentities,
+    package: &filament_contract_model::CheckedPackageV2,
+    rows: impl IntoIterator<Item = SelectedSourceTupleRow>,
+) -> Result<SelectedExactIdentities, ExactTypeProjectionError> {
+    selected
+        .with_source_tuple_rows_bounded(package, rows, &ample_bounds(), &ample_storage())
+        .map_err(refusal)
+}
+
+fn add_enum(
+    selected: &SelectedExactIdentities,
+    package: &filament_contract_model::CheckedPackageV2,
+    rows: impl IntoIterator<Item = SelectedSourceEnumRow>,
+) -> Result<SelectedExactIdentities, ExactTypeProjectionError> {
+    selected
+        .with_source_enum_rows_bounded(package, rows, &ample_bounds(), &ample_storage())
+        .map_err(refusal)
+}
+
+fn add_collection(
+    selected: &SelectedExactIdentities,
+    package: &filament_contract_model::CheckedPackageV2,
+    rows: impl IntoIterator<Item = SelectedSourceCollectionRow>,
+) -> Result<SelectedExactIdentities, ExactTypeProjectionError> {
+    selected
+        .with_source_collection_rows_bounded(package, rows, &ample_bounds(), &ample_storage())
+        .map_err(refusal)
+}
+
+fn acquire(fixture: &CompleteWitnessFixture, omit: Option<usize>) -> SelectedExactIdentities {
     let declarations: Vec<_> = fixture.identities.declaration_rows().cloned().collect();
     let fields = if omit == Some(1) {
         Vec::new()
@@ -29,11 +109,16 @@ fn acquire(
         declarations
     };
     let fields = if omit == Some(0) { Vec::new() } else { fields };
-    let mut selected =
-        SelectedExactIdentities::from_stage_rows(&fixture.package, declarations, fields, budget)
-            .unwrap();
+    let mut selected = SelectedExactIdentities::from_stage_rows_bounded(
+        &fixture.package,
+        declarations,
+        fields,
+        &ample_bounds(),
+        &ample_storage(),
+    )
+    .unwrap();
     selected = selected
-        .with_admitted_type_rows(
+        .with_admitted_type_rows_bounded(
             &fixture.package,
             if omit == Some(2) {
                 &[]
@@ -41,51 +126,57 @@ fn acquire(
                 &fixture.tuples
             },
             if omit == Some(3) { &[] } else { &fixture.units },
-            budget,
+            &ample_bounds(),
+            &ample_storage(),
         )
         .unwrap();
     if omit != Some(4) {
         selected = selected
-            .with_source_union_rows(
+            .with_source_union_rows_bounded(
                 &fixture.package,
                 fixture.identities.source_union_rows().cloned(),
-                budget,
+                &ample_bounds(),
+                &ample_storage(),
             )
             .unwrap();
     }
     if omit != Some(5) {
         selected = selected
-            .with_source_record_rows(
+            .with_source_record_rows_bounded(
                 &fixture.package,
                 fixture.identities.source_record_rows().cloned(),
-                budget,
+                &ample_bounds(),
+                &ample_storage(),
             )
             .unwrap();
     }
     if omit != Some(6) {
         selected = selected
-            .with_source_tuple_rows(
+            .with_source_tuple_rows_bounded(
                 &fixture.package,
                 fixture.identities.source_tuple_rows().cloned(),
-                budget,
+                &ample_bounds(),
+                &ample_storage(),
             )
             .unwrap();
     }
     if omit != Some(7) {
         selected = selected
-            .with_source_enum_rows(
+            .with_source_enum_rows_bounded(
                 &fixture.package,
                 fixture.identities.source_enum_rows().cloned(),
-                budget,
+                &ample_bounds(),
+                &ample_storage(),
             )
             .unwrap();
     }
     if omit != Some(8) {
         selected = selected
-            .with_source_collection_rows(
+            .with_source_collection_rows_bounded(
                 &fixture.package,
                 fixture.identities.source_collection_rows().cloned(),
-                budget,
+                &ample_bounds(),
+                &ample_storage(),
             )
             .unwrap();
     }
@@ -97,10 +188,7 @@ fn acquire(
 fn complete_identity_witness_preserves_every_family_and_cloned_admission() {
     let fixture = complete_witness_fixture();
     let original = fixture.identities.clone();
-    let mut budget = ample();
-    let rebound = original
-        .validate_and_rebind(&fixture.package, &mut budget)
-        .expect("complete mixed native fixture");
+    let rebound = rebind(&original, &fixture.package).expect("complete mixed native fixture");
     assert_eq!(rebound, original);
     assert_eq!(rebound.declaration_rows().count(), 2);
     assert_eq!(
@@ -113,16 +201,7 @@ fn complete_identity_witness_preserves_every_family_and_cloned_admission() {
     assert_eq!(rebound.source_tuple_rows().count(), 1);
     assert_eq!(rebound.source_enum_rows().count(), 1);
     assert_eq!(rebound.source_collection_rows().count(), 1);
-    let mut cloned_budget = ample();
-    assert_eq!(
-        original.validate_and_rebind(&fixture.package.clone(), &mut cloned_budget),
-        Ok(rebound)
-    );
-    assert_eq!(
-        (budget.visits(), budget.visit_denial()),
-        (cloned_budget.visits(), cloned_budget.visit_denial()),
-        "clone preserves binding, decisions, and exact visits"
-    );
+    assert_eq!(rebind(&original, &fixture.package.clone()), Ok(rebound));
     assert_eq!(original, fixture.identities, "input remains immutable");
 }
 
@@ -141,11 +220,9 @@ fn complete_identity_witness_refuses_each_missing_family_and_private_channel() {
         (7, "selected_source_enum"),
         (8, "selected_collection"),
     ] {
-        let partial = acquire(&fixture, Some(family), &mut ample());
+        let partial = acquire(&fixture, Some(family));
         let before = partial.clone();
-        let mut budget = ample();
-        let refusal = partial
-            .validate_and_rebind(&fixture.package, &mut budget)
+        let refusal = rebind(&partial, &fixture.package)
             .expect_err("valid subset cannot certify completeness");
         assert_eq!(
             refusal.code,
@@ -225,17 +302,7 @@ fn complete_identity_witness_refuses_each_missing_family_and_private_channel() {
             refusal.stop, None,
             "structural refusal is not an execution stop"
         );
-        assert_eq!(
-            budget.visit_denial(),
-            None,
-            "structural refusal is not budget exhaustion"
-        );
         drop(refusal);
-        assert_eq!(
-            budget.storage().live(),
-            0,
-            "a refusal publishes no partial result"
-        );
         assert_eq!(partial, before);
     }
 }
@@ -249,50 +316,37 @@ fn complete_identity_witness_binding_precedes_content_and_missing_families() {
         fixture.package, foreign.package,
         "independently admitted contents and local selectors collide"
     );
-    let subset = acquire(&fixture, Some(5), &mut ample());
-    let mut budget = ample();
-    let refusal = subset
-        .validate_and_rebind(&foreign.package, &mut budget)
-        .expect_err("foreign binding wins over missing record");
-    assert_eq!(refusal.code, Code::ForeignNode);
-    assert_eq!(refusal.form.as_deref(), Some("selected_identity"));
-    assert_eq!(budget.visits(), 1, "binding check precedes any row");
-    assert_eq!(budget.visit_denial(), None);
-    drop(refusal);
-    assert_eq!(budget.storage().live(), 0);
+    let subset = acquire(&fixture, Some(5));
+    let refused =
+        rebind(&subset, &foreign.package).expect_err("foreign binding wins over missing record");
+    assert_eq!(refused.code, Code::ForeignNode);
+    assert_eq!(refused.form.as_deref(), Some("selected_identity"));
+    drop(refused);
     macro_rules! refuses_empty_join {
         ($method:ident) => {{
-            let mut budget = ample();
             let error = subset
-                .$method(&foreign.package, [], &mut budget)
+                .$method(&foreign.package, [], &ample_bounds(), &ample_storage())
                 .unwrap_err();
-            assert_eq!(error.code, Code::ForeignNode);
-            assert_eq!(
-                budget.visits(),
-                1,
-                "binding check precedes any row or ownership copy"
-            );
-            drop(error);
-            assert_eq!(budget.storage().live(), 0);
+            assert_eq!(refusal(error).code, Code::ForeignNode);
         }};
     }
-    refuses_empty_join!(with_source_union_rows);
-    refuses_empty_join!(with_source_record_rows);
-    refuses_empty_join!(with_source_tuple_rows);
-    refuses_empty_join!(with_source_enum_rows);
-    refuses_empty_join!(with_source_collection_rows);
+    refuses_empty_join!(with_source_union_rows_bounded);
+    refuses_empty_join!(with_source_record_rows_bounded);
+    refuses_empty_join!(with_source_tuple_rows_bounded);
+    refuses_empty_join!(with_source_enum_rows_bounded);
+    refuses_empty_join!(with_source_collection_rows_bounded);
+    let error = subset
+        .with_admitted_type_rows_bounded(
+            &foreign.package,
+            &[],
+            &[],
+            &ample_bounds(),
+            &ample_storage(),
+        )
+        .unwrap_err();
+    assert_eq!(refusal(error).code, Code::ForeignNode);
     assert_eq!(
-        subset
-            .with_admitted_type_rows(&foreign.package, &[], &[], &mut ample())
-            .unwrap_err()
-            .code,
-        Code::ForeignNode
-    );
-    assert_eq!(
-        subset
-            .validate_and_rebind(&fixture.package, &mut ample())
-            .unwrap_err()
-            .code,
+        rebind(&subset, &fixture.package).unwrap_err().code,
         Code::IncompleteIdentityWitness,
         "no refused join launders the original binding"
     );
@@ -300,247 +354,112 @@ fn complete_identity_witness_binding_precedes_content_and_missing_families() {
 
 #[trace("TC-467", "FR-352-AC-25", "FR-352-AC-27")]
 #[test]
-fn complete_identity_witness_exact_limits_cumulative_charges_and_atomic_refusals() {
+fn complete_identity_witness_rebind_preserves_atomic_refusal_and_storage_stop() {
     let fixture = complete_witness_fixture();
     let original = fixture.identities.clone();
-    let mut ample_budget = ample();
-    let expected = original
-        .validate_and_rebind(&fixture.package, &mut ample_budget)
-        .unwrap();
-    let required = ample_budget.visits();
-    assert!(required > 0);
-    assert_eq!(
-        ample_budget.storage().live(),
-        0,
-        "the rebound witness shares its rows and releases its scratch"
-    );
-
-    let mut exact = NativeJoinBudget::new(required, u64::MAX);
-    assert_eq!(
-        original.validate_and_rebind(&fixture.package, &mut exact),
-        Ok(expected.clone())
-    );
-    assert_eq!(exact.visits(), required);
-    let mut short = NativeJoinBudget::new(required - 1, u64::MAX);
-    let refusal = original
-        .validate_and_rebind(&fixture.package, &mut short)
+    assert_eq!(rebind(&original, &fixture.package), Ok(original.clone()));
+    let bounds = ample_bounds();
+    let storage = StorageBudget::new(StorageClass::Workspace, 0);
+    let stopped = original
+        .validate_and_rebind_bounded(&fixture.package, &bounds, &storage)
         .unwrap_err();
-    assert_eq!(refusal.code, Code::ExhaustedWork);
-    assert!(short.visit_denial().is_some());
-    assert!(short.visits() <= short.visit_limit());
-    assert_eq!(original, fixture.identities);
-    let mut repeated = NativeJoinBudget::new(required - 1, u64::MAX);
-    assert_eq!(
-        original.validate_and_rebind(&fixture.package.clone(), &mut repeated),
-        Err(refusal)
-    );
-    assert_eq!(
-        (
-            repeated.visits(),
-            repeated.visit_denial(),
-            repeated.denial_locus()
-        ),
-        (short.visits(), short.visit_denial(), short.denial_locus()),
-        "same first native refusal"
-    );
-    assert_eq!(short.storage().live(), 0);
-
-    let storage_need = crate::native_join_budget::least_admitting_bound(1, |bound| {
-        original
-            .validate_and_rebind(
-                &fixture.package,
-                &mut NativeJoinBudget::new(u64::MAX, bound),
-            )
-            .is_ok()
-    });
-    assert!(storage_need > 0, "rebinding leases its scratch");
-    let mut short_storage = NativeJoinBudget::new(u64::MAX, storage_need - 1);
-    let refusal = original
-        .validate_and_rebind(&fixture.package, &mut short_storage)
-        .unwrap_err();
-    assert_eq!(refusal.code, Code::Stopped);
     assert!(matches!(
-        refusal.stop,
-        Some(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
+        stopped,
+        ExactTypeProjectionBoundedError::Stopped(Stop::Physical(
+            PhysicalStop::WorkspaceLimit { .. }
+        ))
     ));
-    drop(refusal);
-    assert_eq!(short_storage.storage().live(), 0);
+    assert_eq!(storage.live(), 0);
     assert_eq!(original, fixture.identities);
-
-    let acquisition = fixture.budget.visits();
-    let mut shared = NativeJoinBudget::new(u64::MAX, u64::MAX);
-    assert_eq!(acquire(&fixture, None, &mut shared), fixture.identities);
-    assert_eq!(shared.visits(), acquisition);
-    assert_eq!(
-        original.validate_and_rebind(&fixture.package, &mut shared),
-        Ok(expected)
-    );
-    assert_eq!(shared.visits(), acquisition + required);
-    let mut short = NativeJoinBudget::new(acquisition + required - 1, u64::MAX);
-    let acquired = acquire(&fixture, None, &mut short);
-    let before = short.visits();
-    assert_eq!(
-        acquired
-            .validate_and_rebind(&fixture.package, &mut short)
-            .unwrap_err()
-            .code,
-        Code::ExhaustedWork
-    );
-    assert!(short.visits() >= before);
-    assert!(short.visit_denial().is_some());
 }
 
 #[trace("TC-467", "FR-352-AC-29", "FR-352-AC-24")]
 #[test]
 fn complete_identity_witness_private_acquisition_is_checked_incremental_and_bounded() {
     let fixture = complete_witness_fixture();
-    let stage = SelectedExactIdentities::from_stage_rows(
+    let stage = SelectedExactIdentities::from_stage_rows_bounded(
         &fixture.package,
         fixture.identities.declaration_rows().cloned(),
         fixture.identities.field_rows().iter().cloned(),
-        &mut ample(),
+        &ample_bounds(),
+        &ample_storage(),
     )
     .unwrap();
-    let mut budget = ample();
-    let first = stage
-        .with_admitted_type_rows(&fixture.package, &fixture.tuples, &[], &mut budget)
-        .unwrap();
-    let (first_visits, first_live) = (budget.visits(), budget.storage().live());
-    let both = first
-        .with_admitted_type_rows(&fixture.package, &[], &fixture.units, &mut budget)
-        .unwrap();
-    assert!(budget.visits() > first_visits);
-    assert!(
-        budget.storage().live() > first_live,
-        "the extension retains its rows"
-    );
+    let first = add_types(&stage, &fixture.package, &fixture.tuples, &[]).unwrap();
+    let both = add_types(&first, &fixture.package, &[], &fixture.units).unwrap();
     assert_eq!(
         both.declaration_rows().count(),
         stage.declaration_rows().count()
     );
     assert_eq!(both.field_rows(), stage.field_rows());
     assert_eq!(
-        both.with_admitted_type_rows(&fixture.package, &fixture.tuples, &[], &mut ample()),
+        add_types(&both, &fixture.package, &fixture.tuples, &[]),
         Ok(both.clone())
     );
     assert_eq!(
-        both.with_admitted_type_rows(&fixture.package, &[], &fixture.units, &mut ample()),
+        add_types(&both, &fixture.package, &[], &fixture.units),
         Ok(both.clone())
     );
     let duplicate_tuple = [fixture.tuples[0].clone(), fixture.tuples[0].clone()];
     assert_eq!(
-        stage
-            .with_admitted_type_rows(&fixture.package, &duplicate_tuple, &[], &mut ample())
+        add_types(&stage, &fixture.package, &duplicate_tuple, &[])
             .unwrap_err()
             .code,
         Code::ConflictingIdentityWitness
     );
     let duplicate_unit = [fixture.units[0].clone(), fixture.units[0].clone()];
     assert_eq!(
-        stage
-            .with_admitted_type_rows(&fixture.package, &[], &duplicate_unit, &mut ample())
+        add_types(&stage, &fixture.package, &[], &duplicate_unit)
             .unwrap_err()
             .code,
         Code::ConflictingIdentityWitness
     );
-    let mut all_budget = ample();
-    let expected = stage
-        .with_admitted_type_rows(
-            &fixture.package,
-            &fixture.tuples,
-            &fixture.units,
-            &mut all_budget,
-        )
-        .unwrap();
-    let required = all_budget.visits();
-    let required_live = all_budget.storage().live();
-    assert!(required_live > 0, "the retained rows hold live storage");
-    for (work, storage) in [(required - 1, u64::MAX), (u64::MAX, required_live - 1)] {
-        let mut short = NativeJoinBudget::new(work, storage);
-        let error = stage
-            .with_admitted_type_rows(
-                &fixture.package,
-                &fixture.tuples,
-                &fixture.units,
-                &mut short,
-            )
-            .unwrap_err();
-        if work == u64::MAX {
-            assert_eq!(error.code, Code::Stopped);
-            assert!(matches!(
-                error.stop,
-                Some(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
-            ));
-        } else {
-            assert_eq!(error.code, Code::ExhaustedWork);
-            assert!(short.visit_denial().is_some());
-        }
-        drop(error);
-        assert_eq!(short.storage().live(), 0);
-    }
-    let mut exact = NativeJoinBudget::new(required, u64::MAX);
-    assert_eq!(
-        stage.with_admitted_type_rows(
-            &fixture.package,
-            &fixture.tuples,
-            &fixture.units,
-            &mut exact
-        ),
-        Ok(expected)
-    );
-    let first_unit = stage
-        .with_admitted_type_rows(&fixture.package, &[], &fixture.units[..1], &mut ample())
-        .unwrap();
+    let first_unit = add_types(&stage, &fixture.package, &[], &fixture.units[..1]).unwrap();
     let original_first = first_unit.clone();
-    let mut exact = ample();
-    let expected_extension = first_unit
-        .with_admitted_type_rows(&fixture.package, &[], &fixture.units[1..], &mut exact)
-        .unwrap();
-    let required_storage = exact.storage().live();
-    assert!(
-        required_storage > 0,
-        "the extension retains its copied rows"
-    );
-    let mut short = NativeJoinBudget::new(u64::MAX, required_storage - 1);
+    let expected_extension =
+        add_types(&first_unit, &fixture.package, &[], &fixture.units[1..]).unwrap();
+    let storage_need = crate::support::checked_package::least_storage_bound(1 << 16, |bound| {
+        let storage = StorageBudget::new(StorageClass::Workspace, bound);
+        first_unit
+            .with_admitted_type_rows_bounded(
+                &fixture.package,
+                &[],
+                &fixture.units[1..],
+                &ample_bounds(),
+                &storage,
+            )
+            .is_ok()
+    });
+    let storage = StorageBudget::new(StorageClass::Workspace, storage_need - 1);
     let error = first_unit
-        .with_admitted_type_rows(&fixture.package, &[], &fixture.units[1..], &mut short)
-        .unwrap_err();
-    assert_eq!(error.code, Code::Stopped);
-    assert!(matches!(
-        error.stop,
-        Some(Stop::Physical(PhysicalStop::WorkspaceLimit { .. }))
-    ));
-    assert_eq!(error.requested, None);
-    assert_eq!(error.at, None);
-    assert_eq!(error.form, None);
-    drop(error);
-    assert_eq!(
-        short.storage().live(),
-        0,
-        "a failed extension holds nothing"
-    );
-    let storage_need =
-        crate::native_join_budget::least_admitting_bound(required_storage, |bound| {
-            first_unit
-                .with_admitted_type_rows(
-                    &fixture.package,
-                    &[],
-                    &fixture.units[1..],
-                    &mut NativeJoinBudget::new(u64::MAX, bound),
-                )
-                .is_ok()
-        });
-    let mut at_limit = NativeJoinBudget::new(u64::MAX, storage_need);
-    assert_eq!(
-        first_unit.with_admitted_type_rows(
+        .with_admitted_type_rows_bounded(
             &fixture.package,
             &[],
             &fixture.units[1..],
-            &mut at_limit
+            &ample_bounds(),
+            &storage,
+        )
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        ExactTypeProjectionBoundedError::Stopped(Stop::Physical(
+            PhysicalStop::WorkspaceLimit { .. }
+        ))
+    ));
+    drop(error);
+    assert_eq!(storage.live(), 0);
+    let storage = StorageBudget::new(StorageClass::Workspace, storage_need);
+    assert_eq!(
+        first_unit.with_admitted_type_rows_bounded(
+            &fixture.package,
+            &[],
+            &fixture.units[1..],
+            &ample_bounds(),
+            &storage
         ),
         Ok(expected_extension)
     );
-    assert_eq!(at_limit.storage().live(), 0);
+    assert_eq!(storage.live(), 0);
     assert_eq!(
         first_unit, original_first,
         "failed COW publishes no extension"
@@ -548,8 +467,7 @@ fn complete_identity_witness_private_acquisition_is_checked_incremental_and_boun
     let mut compound = fixture.units[0].clone();
     compound.unit_id = filament_contract_model::exact_fixture::compound(Vec::new());
     assert_eq!(
-        stage
-            .with_admitted_type_rows(&fixture.package, &[], &[compound], &mut ample())
+        add_types(&stage, &fixture.package, &[], &[compound])
             .unwrap_err()
             .code,
         Code::MismatchedIdentityWitness
@@ -557,8 +475,7 @@ fn complete_identity_witness_private_acquisition_is_checked_incremental_and_boun
     let mut changed_tuple = fixture.tuples[0].clone();
     changed_tuple.original_identity = "other/original".into();
     assert_eq!(
-        stage
-            .with_admitted_type_rows(&fixture.package, &[changed_tuple], &[], &mut ample())
+        add_types(&stage, &fixture.package, &[changed_tuple], &[])
             .unwrap_err()
             .code,
         Code::MismatchedIdentityWitness
@@ -566,8 +483,7 @@ fn complete_identity_witness_private_acquisition_is_checked_incremental_and_boun
     let mut changed_unit = fixture.units[0].clone();
     changed_unit.source_identity = "unselected".into();
     assert_eq!(
-        stage
-            .with_admitted_type_rows(&fixture.package, &[], &[changed_unit], &mut ample())
+        add_types(&stage, &fixture.package, &[], &[changed_unit])
             .unwrap_err()
             .code,
         Code::MismatchedIdentityWitness
@@ -575,8 +491,7 @@ fn complete_identity_witness_private_acquisition_is_checked_incremental_and_boun
     let mut foreign = fixture.tuples[0].clone();
     foreign.structural_node.package = "foreign".into();
     assert_eq!(
-        stage
-            .with_admitted_type_rows(&fixture.package, &[foreign], &[], &mut ample())
+        add_types(&stage, &fixture.package, &[foreign], &[])
             .unwrap_err()
             .code,
         Code::ForeignNode
@@ -595,8 +510,7 @@ fn complete_identity_witness_private_acquisition_is_checked_incremental_and_boun
         _ => unreachable!(),
     };
     assert_eq!(
-        stage
-            .with_admitted_type_rows(&fixture.package, &[conflict], &[], &mut ample())
+        add_types(&stage, &fixture.package, &[conflict], &[])
             .unwrap_err()
             .code,
         Code::ConflictingIdentityWitness
@@ -608,20 +522,14 @@ fn complete_identity_witness_private_acquisition_is_checked_incremental_and_boun
 fn complete_identity_witness_obligation_free_package_accepts_empty_witness() {
     let package = crate::checked_package_v2_model_fields::integer_add_control();
     let empty = SelectedExactIdentities::empty();
-    let rebound = empty.validate_and_rebind(&package, &mut ample()).unwrap();
+    let rebound = rebind(&empty, &package).unwrap();
     assert_eq!(rebound.declaration_rows().count(), 0);
     assert!(rebound.field_rows().is_empty());
     assert_eq!(rebound.source_union_rows().count(), 0);
-    assert_eq!(
-        rebound.validate_and_rebind(&package.clone(), &mut ample()),
-        Ok(rebound.clone())
-    );
+    assert_eq!(rebind(&rebound, &package.clone()), Ok(rebound.clone()));
     let foreign = crate::checked_package_v2_model_fields::integer_add_control();
     assert_eq!(
-        rebound
-            .validate_and_rebind(&foreign, &mut ample())
-            .unwrap_err()
-            .code,
+        rebind(&rebound, &foreign).unwrap_err().code,
         Code::ForeignNode
     );
 }
@@ -655,13 +563,9 @@ fn complete_identity_witness_retains_private_value_identities_after_producer_row
     let witness = fixture.identities;
     drop(fixture.tuples);
     drop(fixture.units);
-    let rebound = witness.validate_and_rebind(&package, &mut ample()).unwrap();
+    let rebound = rebind(&witness, &package).unwrap();
     let projected = package
-        .project_exact_type(
-            &record,
-            &rebound,
-            &mut NativeJoinBudget::new(100_000, u64::MAX),
-        )
+        .project_exact_type_bounded(&record, &rebound, &ample_bounds(), &ample_storage())
         .unwrap();
     let fields = projected.record_view().unwrap().fields();
     assert_eq!(
@@ -686,22 +590,15 @@ fn complete_identity_witness_retains_private_value_identities_after_producer_row
 #[test]
 fn complete_identity_witness_source_joins_preserve_private_handle_ownership() {
     let fixture = complete_witness_fixture();
-    let mut budget = ample();
-    let stage = SelectedExactIdentities::from_stage_rows(
+    let stage = SelectedExactIdentities::from_stage_rows_bounded(
         &fixture.package,
         fixture.identities.declaration_rows().cloned(),
         fixture.identities.field_rows().iter().cloned(),
-        &mut budget,
+        &ample_bounds(),
+        &ample_storage(),
     )
     .unwrap();
-    let private = stage
-        .with_admitted_type_rows(
-            &fixture.package,
-            &fixture.tuples,
-            &fixture.units,
-            &mut budget,
-        )
-        .unwrap();
+    let private = add_types(&stage, &fixture.package, &fixture.tuples, &fixture.units).unwrap();
     let before = private.clone();
     let filament_exact::UnitId::Declared(unit_key) = &fixture.units[0].unit_id else {
         panic!("declared producer unit");
@@ -715,9 +612,7 @@ fn complete_identity_witness_source_joins_preserve_private_handle_ownership() {
             .clone();
         union.type_handle = claimed.clone();
         let union_id = union.structural_node.clone();
-        let error = private
-            .with_source_union_rows(&fixture.package, [union], &mut ample())
-            .unwrap_err();
+        let error = add_union(&private, &fixture.package, [union]).unwrap_err();
         assert_eq!(error.code, Code::ConflictingIdentityWitness);
         assert_eq!(error.at.as_deref(), Some(&union_id));
         let mut record = fixture
@@ -728,9 +623,7 @@ fn complete_identity_witness_source_joins_preserve_private_handle_ownership() {
             .clone();
         record.record_key = claimed.clone();
         let record_id = record.structural_node.clone();
-        let error = private
-            .with_source_record_rows(&fixture.package, [record], &mut ample())
-            .unwrap_err();
+        let error = add_record(&private, &fixture.package, [record]).unwrap_err();
         assert_eq!(error.code, Code::ConflictingIdentityWitness);
         assert_eq!(error.at.as_deref(), Some(&record_id));
         let mut tuple = fixture
@@ -741,9 +634,7 @@ fn complete_identity_witness_source_joins_preserve_private_handle_ownership() {
             .clone();
         tuple.type_handle = claimed.clone();
         let tuple_id = tuple.structural_node.clone();
-        let error = private
-            .with_source_tuple_rows(&fixture.package, [tuple], &mut ample())
-            .unwrap_err();
+        let error = add_tuple(&private, &fixture.package, [tuple]).unwrap_err();
         assert_eq!(error.code, Code::ConflictingIdentityWitness);
         assert_eq!(error.at.as_deref(), Some(&tuple_id));
         let mut source_enum = fixture
@@ -754,9 +645,7 @@ fn complete_identity_witness_source_joins_preserve_private_handle_ownership() {
             .clone();
         source_enum.declaration.node_key = claimed.clone();
         let enum_id = source_enum.declaration.structural_node.clone();
-        let error = private
-            .with_source_enum_rows(&fixture.package, [source_enum], &mut ample())
-            .unwrap_err();
+        let error = add_enum(&private, &fixture.package, [source_enum]).unwrap_err();
         assert_eq!(error.code, Code::ConflictingIdentityWitness);
         assert_eq!(error.at.as_deref(), Some(&enum_id));
         assert_eq!(
@@ -770,23 +659,17 @@ fn complete_identity_witness_source_joins_preserve_private_handle_ownership() {
         .next()
         .unwrap()
         .clone();
-    let source = stage
-        .with_source_record_rows(&fixture.package, [record.clone()], &mut ample())
-        .unwrap();
+    let source = add_record(&stage, &fixture.package, [record.clone()]).unwrap();
     let mut tuple = fixture.tuples[0].clone();
     tuple.node_key = record.record_key.clone();
     let tuple_id = tuple.structural_node.clone();
-    let error = source
-        .with_admitted_type_rows(&fixture.package, &[tuple], &[], &mut ample())
-        .unwrap_err();
+    let error = add_types(&source, &fixture.package, &[tuple], &[]).unwrap_err();
     assert_eq!(error.code, Code::ConflictingIdentityWitness);
     assert_eq!(error.at.as_deref(), Some(&tuple_id));
     let mut unit = fixture.units[0].clone();
     unit.unit_id = filament_exact::UnitId::Declared(record.record_key);
     let unit_id = unit.structural_node.clone();
-    let error = source
-        .with_admitted_type_rows(&fixture.package, &[], &[unit], &mut ample())
-        .unwrap_err();
+    let error = add_types(&source, &fixture.package, &[], &[unit]).unwrap_err();
     assert_eq!(error.code, Code::ConflictingIdentityWitness);
     assert_eq!(error.at.as_deref(), Some(&unit_id));
 }
@@ -800,11 +683,12 @@ fn complete_identity_witness_precharges_long_source_owner_comparison() {
     let empty = SelectedExactIdentities::empty();
     // At the caller's ordinary bounds the long owner comparison is admitted.
     assert!(empty
-        .with_admitted_type_rows(
+        .with_admitted_type_rows_bounded(
             &fixture.package,
             &[],
             std::slice::from_ref(row),
-            &mut ample()
+            &ample_bounds(),
+            &ample_storage(),
         )
         .is_ok());
     // A text bound below the owner text stops before the comparison.
@@ -813,19 +697,18 @@ fn complete_identity_witness_precharges_long_source_owner_comparison() {
     let bounds = filament_exact::Bounds::new(limits, filament_exact::Cancel::new());
     let storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
-    let mut budget = ample().with_execution(&bounds, &storage);
     let error = empty
-        .with_admitted_type_rows(
+        .with_admitted_type_rows_bounded(
             &fixture.package,
             &[],
             std::slice::from_ref(row),
-            &mut budget,
+            &bounds,
+            &storage,
         )
         .unwrap_err();
-    assert_eq!(error.code, Code::Stopped);
     assert!(matches!(
-        error.stop,
-        Some(Stop::ValueLimit {
+        error,
+        ExactTypeProjectionBoundedError::Stopped(Stop::ValueLimit {
             limit: filament_exact::LimitKind::TextInputBytes,
             bound: 4096,
             ..

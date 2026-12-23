@@ -11,6 +11,7 @@ use super::{
     CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedSemanticNodeV2, CheckedTerm,
     ModelForm, RelationForm,
 };
+use ix_trace_rs::implements;
 
 /// Whether `node` of `kind` is a source-declared object type: a
 /// `model`/`object_type` node that carries a `declaration` and a `SourceOwner`
@@ -238,7 +239,22 @@ pub struct SelectedSourceObjectError {
 #[derive(Clone, Debug)]
 pub struct SelectedSourceObjects<'a> {
     package: &'a super::CheckedPackageV2,
-    rows: std::collections::BTreeMap<usize, SelectedSourceObjectRow>,
+    rows: std::sync::Arc<std::collections::BTreeMap<usize, SelectedSourceObjectRow>>,
+    _storage: Option<std::sync::Arc<filament_exact::StorageLease>>,
+}
+
+fn retain_bounded_storage(
+    storage: &filament_exact::StorageBudget,
+    retained: &mut Option<filament_exact::StorageLease>,
+    bytes: u64,
+) -> Result<(), filament_exact::Stop> {
+    let lease = storage.reserve(bytes)?;
+    if let Some(retained) = retained {
+        retained.merge(lease).expect("one storage owner");
+    } else {
+        *retained = Some(lease);
+    }
+    Ok(())
 }
 
 impl<'a> SelectedSourceObjects<'a> {
@@ -318,7 +334,336 @@ impl<'a> SelectedSourceObjects<'a> {
         super::source_clock_join::join(package, &joined, clock_rows)?;
         Ok(Self {
             package,
-            rows: joined,
+            rows: std::sync::Arc::new(joined),
+            _storage: None,
+        })
+    }
+
+    /// Classify and join source-object rows under caller value and live
+    /// storage bounds. Validation refusals and kernel stops remain distinct.
+    #[implements("FR-367-AC-3", "FR-038-AC-669")]
+    pub fn from_stage_rows_bounded(
+        package: &'a super::CheckedPackageV2,
+        rows: impl IntoIterator<Item = SelectedSourceObjectRow>,
+        clock_rows: super::source_clock_join::SelectedSourceClockRows<'_>,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<Self, SelectedSourceObjectError> {
+        let stopped = |stop| SelectedSourceObjectError {
+            code: SelectedSourceObjectErrorCode::Stopped,
+            locus: None,
+            stop: Some(stop),
+        };
+        let input_rows = rows;
+        let mut rows = Vec::new();
+        let mut retained = None;
+        bounds.poll().map_err(stopped)?;
+        for row in input_rows {
+            bounds.poll().map_err(stopped)?;
+            let mut bytes = (std::mem::size_of::<SelectedSourceObjectRow>() * 2) as u64;
+            if rows.len() == rows.capacity() {
+                let new_capacity = rows.capacity().saturating_mul(2).max(4);
+                bytes = bytes.saturating_add(
+                    ((new_capacity - rows.capacity())
+                        .saturating_mul(std::mem::size_of::<SelectedSourceObjectRow>()))
+                        as u64,
+                );
+            }
+            bytes = bytes
+                .saturating_add(std::mem::size_of::<SelectedSourceObjectRow>() as u64)
+                .saturating_add(super::native_join_storage::node_owned_bytes(
+                    &row.structural_node,
+                ))
+                .saturating_add(row.source_authority.len() as u64)
+                .saturating_add(row.source_identity.len() as u64)
+                .saturating_add(
+                    (row.supertypes.capacity() * std::mem::size_of::<CheckedNodeId>()) as u64,
+                )
+                .saturating_add(
+                    (row.identity_fields.capacity() * std::mem::size_of::<Box<str>>()) as u64,
+                )
+                .saturating_add(
+                    (row.members.capacity() * std::mem::size_of::<SelectedSourceObjectMember>())
+                        as u64,
+                )
+                .saturating_add(
+                    (row.populations.capacity() * std::mem::size_of::<SelectedSourcePopulation>())
+                        as u64,
+                )
+                .saturating_add(
+                    (row.operations.capacity()
+                        * std::mem::size_of::<SelectedSourceObjectOperation>())
+                        as u64,
+                );
+            for node in &row.supertypes {
+                bounds.poll().map_err(stopped)?;
+                bytes = bytes.saturating_add(super::native_join_storage::node_owned_bytes(node));
+            }
+            for name in &row.identity_fields {
+                bounds.poll().map_err(stopped)?;
+                bytes = bytes.saturating_add(name.len() as u64);
+            }
+            for member in &row.members {
+                bounds.poll().map_err(stopped)?;
+                bytes = bytes
+                    .saturating_add(std::mem::size_of::<SelectedSourceObjectMember>() as u64)
+                    .saturating_add(member.name.len() as u64)
+                    .saturating_add(
+                        member
+                            .type_node
+                            .as_ref()
+                            .map_or(0, super::native_join_storage::node_owned_bytes),
+                    )
+                    .saturating_add(
+                        member
+                            .member_type
+                            .as_ref()
+                            .map_or(0, |text| text.len() as u64),
+                    )
+                    .saturating_add(
+                        (member.collections.capacity()
+                            * std::mem::size_of::<SelectedClockCollectionLayer>())
+                            as u64,
+                    );
+                for layer in &member.collections {
+                    bounds.poll().map_err(stopped)?;
+                    bytes = bytes
+                        .saturating_add(std::mem::size_of::<SelectedClockCollectionLayer>() as u64)
+                        .saturating_add(layer.kind.len() as u64)
+                        .saturating_add(layer.minimum.len() as u64)
+                        .saturating_add(layer.maximum.len() as u64);
+                }
+            }
+            for population in &row.populations {
+                bounds.poll().map_err(stopped)?;
+                bytes = bytes
+                    .saturating_add(std::mem::size_of::<SelectedSourcePopulation>() as u64)
+                    .saturating_add(population.name.len() as u64);
+            }
+            for operation in &row.operations {
+                bounds.poll().map_err(stopped)?;
+                bytes = bytes
+                    .saturating_add(std::mem::size_of::<SelectedSourceObjectOperation>() as u64)
+                    .saturating_add(operation.identity.len() as u64);
+                bytes = bytes
+                    .saturating_add(
+                        (operation.clock_parameters.capacity() * std::mem::size_of::<Box<str>>())
+                            as u64,
+                    )
+                    .saturating_add(
+                        (operation.parameters.capacity()
+                            * std::mem::size_of::<SelectedSourceObjectMember>())
+                            as u64,
+                    );
+                for name in &operation.clock_parameters {
+                    bounds.poll().map_err(stopped)?;
+                    bytes = bytes.saturating_add(name.len() as u64);
+                }
+                for parameter in &operation.parameters {
+                    bounds.poll().map_err(stopped)?;
+                    bytes = bytes
+                        .saturating_add(std::mem::size_of::<SelectedSourceObjectMember>() as u64)
+                        .saturating_add(parameter.name.len() as u64)
+                        .saturating_add(
+                            parameter
+                                .type_node
+                                .as_ref()
+                                .map_or(0, super::native_join_storage::node_owned_bytes),
+                        )
+                        .saturating_add(
+                            parameter
+                                .member_type
+                                .as_ref()
+                                .map_or(0, |text| text.len() as u64),
+                        )
+                        .saturating_add(
+                            (parameter.collections.capacity()
+                                * std::mem::size_of::<SelectedClockCollectionLayer>())
+                                as u64,
+                        );
+                    for layer in &parameter.collections {
+                        bounds.poll().map_err(stopped)?;
+                        bytes = bytes
+                            .saturating_add(
+                                std::mem::size_of::<SelectedClockCollectionLayer>() as u64
+                            )
+                            .saturating_add(layer.kind.len() as u64)
+                            .saturating_add(layer.minimum.len() as u64)
+                            .saturating_add(layer.maximum.len() as u64);
+                    }
+                }
+            }
+            retain_bounded_storage(storage, &mut retained, bytes).map_err(stopped)?;
+            if rows.len() == rows.capacity() {
+                let next = rows.capacity().saturating_mul(2).max(4);
+                rows.reserve_exact(next - rows.len());
+            }
+            rows.push(row);
+        }
+        let graph = package.resolved_graph();
+        let is_type = |position: usize| {
+            graph
+                .nodes
+                .get(position)
+                .zip(package.kinds.get(position))
+                .is_some_and(|(node, kind)| is_source_declared_object_type(node, *kind))
+        };
+        bounds.poll().map_err(stopped)?;
+        for row in &rows {
+            bounds.poll().map_err(stopped)?;
+            let mut owned = false;
+            for node in &graph.nodes {
+                bounds.poll().map_err(stopped)?;
+                if matches!(&node.owner, Some(CheckedNodeOwner::Source { authority, .. }) if authority == &row.source_authority)
+                {
+                    owned = true;
+                    break;
+                }
+            }
+            if !owned {
+                return Err(SelectedSourceObjectError {
+                    code: SelectedSourceObjectErrorCode::ForeignIdentityWitness,
+                    locus: None,
+                    stop: None,
+                });
+            }
+        }
+        let mut positions = Vec::new();
+        for row in &rows {
+            bounds.poll().map_err(stopped)?;
+            let Some(position) = package
+                .position_of(&row.structural_node)
+                .filter(|&p| is_type(p))
+            else {
+                return Err(SelectedSourceObjectError {
+                    code: SelectedSourceObjectErrorCode::UnknownIdentityWitness,
+                    locus: None,
+                    stop: None,
+                });
+            };
+            let body_count = match package.term_at(position) {
+                Some(CheckedTerm::Aggregate { members, .. }) => members.len(),
+                _ => 0,
+            };
+            let _scratch = storage
+                .reserve(
+                    (body_count
+                        .saturating_mul(std::mem::size_of::<(&str, &CheckedNodeId, bool)>())
+                        .saturating_add(
+                            row.members
+                                .len()
+                                .saturating_mul(std::mem::size_of::<&SelectedSourceObjectMember>()),
+                        )) as u64,
+                )
+                .map_err(stopped)?;
+            if let Some(CheckedTerm::Aggregate { members, .. }) = package.term_at(position) {
+                for _ in members {
+                    bounds.poll().map_err(stopped)?;
+                }
+            }
+            for _ in &row.members {
+                bounds.poll().map_err(stopped)?;
+            }
+            if !row_matches_node(package, row, position, &is_type) {
+                return Err(SelectedSourceObjectError {
+                    code: SelectedSourceObjectErrorCode::UnknownIdentityWitness,
+                    locus: None,
+                    stop: None,
+                });
+            }
+            if positions.len() == positions.capacity() {
+                let next = positions.capacity().saturating_mul(2).max(4);
+                retain_bounded_storage(
+                    storage,
+                    &mut retained,
+                    ((next - positions.capacity()) * std::mem::size_of::<usize>()) as u64,
+                )
+                .map_err(stopped)?;
+                positions.reserve_exact(next - positions.len());
+            }
+            positions.push(position);
+        }
+        for _ in &rows {
+            bounds.poll().map_err(stopped)?;
+        }
+        let _cycle_scratch = storage
+            .reserve(
+                (rows.len().saturating_mul(
+                    std::mem::size_of::<(usize, Vec<usize>)>() + std::mem::size_of::<(usize, u8)>(),
+                )) as u64,
+            )
+            .map_err(stopped)?;
+        let has_cycle = supertypes_cycle_bounded(package, &rows, &positions, bounds, storage)?;
+        drop(_cycle_scratch);
+        if has_cycle {
+            return Err(SelectedSourceObjectError {
+                code: SelectedSourceObjectErrorCode::UnknownIdentityWitness,
+                locus: None,
+                stop: None,
+            });
+        }
+        for i in 0..rows.len() {
+            bounds.poll().map_err(stopped)?;
+            for j in 0..i {
+                bounds.poll().map_err(stopped)?;
+                if rows[i].source_authority == rows[j].source_authority
+                    && rows[i].source_identity == rows[j].source_identity
+                {
+                    return Err(SelectedSourceObjectError {
+                        code: SelectedSourceObjectErrorCode::ConflictingIdentityWitness,
+                        locus: None,
+                        stop: None,
+                    });
+                }
+            }
+        }
+        let mut joined = std::collections::BTreeMap::new();
+        for (row, position) in rows.into_iter().zip(positions) {
+            bounds.poll().map_err(stopped)?;
+            retain_bounded_storage(
+                storage,
+                &mut retained,
+                (std::mem::size_of::<usize>() + std::mem::size_of::<SelectedSourceObjectRow>())
+                    as u64,
+            )
+            .map_err(stopped)?;
+            joined.insert(position, row);
+        }
+        for position in 0..graph.nodes.len() {
+            bounds.poll().map_err(stopped)?;
+            if is_type(position) && !joined.contains_key(&position) {
+                return Err(SelectedSourceObjectError {
+                    code: SelectedSourceObjectErrorCode::MissingIdentityWitness,
+                    locus: None,
+                    stop: None,
+                });
+            }
+        }
+        bounds.poll().map_err(stopped)?;
+        let _dispatch_scratch = storage
+            .reserve(
+                (graph
+                    .nodes
+                    .len()
+                    .saturating_mul(std::mem::size_of::<usize>() * 2)) as u64,
+            )
+            .map_err(stopped)?;
+        let dispatch_holds = dispatch_families_hold_bounded(package, &joined, bounds, storage)?;
+        drop(_dispatch_scratch);
+        if !dispatch_holds {
+            return Err(SelectedSourceObjectError {
+                code: SelectedSourceObjectErrorCode::MismatchedIdentityWitness,
+                locus: None,
+                stop: None,
+            });
+        }
+        bounds.poll().map_err(stopped)?;
+        join_clock_rows_bounded(package, &joined, clock_rows, bounds, storage)?;
+        bounds.poll().map_err(stopped)?;
+        Ok(Self {
+            package,
+            rows: std::sync::Arc::new(joined),
+            _storage: retained.map(std::sync::Arc::new),
         })
     }
 
@@ -346,6 +691,115 @@ impl<'a> SelectedSourceObjects<'a> {
     /// Every joined row, in graph order.
     pub fn rows(&self) -> impl ExactSizeIterator<Item = &SelectedSourceObjectRow> {
         self.rows.values()
+    }
+}
+
+#[cfg(test)]
+mod bounded_tests {
+    use super::*;
+    use filament_exact::{CancelCause, Stop};
+
+    fn row() -> SelectedSourceObjectRow {
+        SelectedSourceObjectRow {
+            structural_node: CheckedNodeId {
+                package: "missing".into(),
+                path: Vec::new(),
+                ordinal: 0,
+            },
+            source_authority: "foreign".into(),
+            source_identity: "Missing.Type".into(),
+            is_abstract: false,
+            supertypes: Vec::new(),
+            identity_fields: Vec::new(),
+            members: Vec::new(),
+            populations: Vec::new(),
+            operations: Vec::new(),
+        }
+    }
+
+    #[test]
+    #[ix_trace_rs::trace("TC-475", "FR-367-AC-3", "FR-038-AC-669")]
+    fn bounded_source_object_builder_distinguishes_refusal_from_stop() {
+        let package = super::super::relationship_end::tests::admitted().0;
+        let storage = crate::exact_fixture::storage();
+        let refusal = SelectedSourceObjects::from_stage_rows_bounded(
+            &package,
+            [row()],
+            super::super::source_clock_join::SelectedSourceClockRows::EMPTY,
+            &crate::exact_fixture::bounds(),
+            &storage,
+        )
+        .expect_err("foreign source identity is refused");
+        assert_eq!(
+            refusal.code,
+            SelectedSourceObjectErrorCode::ForeignIdentityWitness
+        );
+        assert_eq!(refusal.stop, None);
+
+        let cancelled = crate::exact_fixture::bounds();
+        cancelled.cancel().cancel(CancelCause::Requested);
+        let stop = SelectedSourceObjects::from_stage_rows_bounded(
+            &package,
+            [],
+            super::super::source_clock_join::SelectedSourceClockRows::EMPTY,
+            &cancelled,
+            &storage,
+        )
+        .expect_err("pre-cancelled builder stops");
+        assert_eq!(stop.code, SelectedSourceObjectErrorCode::Stopped);
+        assert!(matches!(
+            stop.stop,
+            Some(Stop::Cancelled {
+                cause: CancelCause::Requested
+            })
+        ));
+    }
+
+    #[test]
+    #[ix_trace_rs::trace("TC-499", "FR-367-AC-3", "FR-038-AC-669")]
+    fn bounded_source_object_builder_retains_nonempty_output() {
+        let mut package = super::super::relationship_end::tests::admitted().0;
+        let position = package
+            .kinds
+            .iter()
+            .position(|kind| *kind == CheckedNodeKind::Model(ModelForm::ObjectType))
+            .expect("admitted object type");
+        let node = &mut std::sync::Arc::make_mut(&mut package.wire)
+            .semantic_graph
+            .nodes[position];
+        node.declaration = Some(super::super::CheckedDeclaration {
+            qualified_name: vec!["BoundedObject".into()],
+        });
+        let identity = "BoundedObject".into();
+        node.owner = Some(CheckedNodeOwner::Source {
+            authority: "bounded-test".into(),
+            identity: "bounded-test".into(),
+        });
+        let structural_node = node.node_id.clone();
+        let row = SelectedSourceObjectRow {
+            structural_node: structural_node.clone(),
+            source_authority: "bounded-test".into(),
+            source_identity: identity,
+            is_abstract: false,
+            supertypes: Vec::new(),
+            identity_fields: Vec::new(),
+            members: Vec::new(),
+            populations: Vec::new(),
+            operations: Vec::new(),
+        };
+        let storage = crate::exact_fixture::storage();
+        let selected = SelectedSourceObjects::from_stage_rows_bounded(
+            &package,
+            [row],
+            super::super::source_clock_join::SelectedSourceClockRows::EMPTY,
+            &crate::exact_fixture::bounds(),
+            &storage,
+        )
+        .expect("empty object row joins");
+        assert!(selected.read(&package, &structural_node).is_some());
+        assert!(storage.live() > 0);
+        drop(selected);
+        assert_eq!(storage.live(), 0);
     }
 }
 
@@ -636,4 +1090,237 @@ fn supertypes_cycle(
         }
     }
     false
+}
+
+fn bounded_stop(stop: filament_exact::Stop) -> SelectedSourceObjectError {
+    SelectedSourceObjectError {
+        code: SelectedSourceObjectErrorCode::Stopped,
+        locus: None,
+        stop: Some(stop),
+    }
+}
+
+fn supertypes_cycle_bounded(
+    package: &super::CheckedPackageV2,
+    rows: &[SelectedSourceObjectRow],
+    positions: &[usize],
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<bool, SelectedSourceObjectError> {
+    let mut edges = 0usize;
+    for row in rows {
+        bounds.poll().map_err(bounded_stop)?;
+        edges = edges.saturating_add(row.supertypes.len());
+    }
+    let _scratch = storage
+        .reserve(
+            (rows
+                .len()
+                .saturating_mul(std::mem::size_of::<(usize, Vec<usize>)>() + 2)
+                .saturating_add(edges.saturating_mul(std::mem::size_of::<usize>())))
+                as u64,
+        )
+        .map_err(bounded_stop)?;
+    let mut edges_by_position = std::collections::BTreeMap::new();
+    for (row, &position) in rows.iter().zip(positions) {
+        bounds.poll().map_err(bounded_stop)?;
+        let mut successors = Vec::new();
+        for id in &row.supertypes {
+            bounds.poll().map_err(bounded_stop)?;
+            if let Some(next) = package.position_of(id) {
+                successors.push(next);
+            }
+        }
+        edges_by_position.insert(position, successors);
+    }
+    let mut state: std::collections::BTreeMap<usize, u8> = std::collections::BTreeMap::new();
+    for &start in edges_by_position.keys() {
+        bounds.poll().map_err(bounded_stop)?;
+        if state.contains_key(&start) {
+            continue;
+        }
+        let mut path = vec![(start, 0usize)];
+        state.insert(start, 1);
+        while let Some((node, next)) = path.last().copied() {
+            bounds.poll().map_err(bounded_stop)?;
+            let successors = edges_by_position.get(&node).map_or(&[][..], Vec::as_slice);
+            if let Some(&successor) = successors.get(next) {
+                if let Some(top) = path.last_mut() {
+                    top.1 += 1;
+                }
+                match state.get(&successor).copied() {
+                    Some(1) => return Ok(true),
+                    Some(_) => {}
+                    None => {
+                        state.insert(successor, 1);
+                        path.push((successor, 0));
+                    }
+                }
+            } else {
+                state.insert(node, 2);
+                path.pop();
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn dispatch_families_hold_bounded(
+    package: &super::CheckedPackageV2,
+    joined: &std::collections::BTreeMap<usize, SelectedSourceObjectRow>,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<bool, SelectedSourceObjectError> {
+    let mut candidates = 0usize;
+    if let Some(data) = package.wire.checked_term_data.as_ref() {
+        for table in &data.dispatch_tables {
+            bounds.poll().map_err(bounded_stop)?;
+            for _ in &table.candidates {
+                bounds.poll().map_err(bounded_stop)?;
+                candidates = candidates.saturating_add(1);
+            }
+        }
+    }
+    let _scratch = storage
+        .reserve(
+            package
+                .resolved_graph()
+                .nodes
+                .len()
+                .saturating_mul(std::mem::size_of::<usize>() * 4)
+                .saturating_add(candidates.saturating_mul(std::mem::size_of::<usize>() * 2))
+                .saturating_add(joined.len().saturating_mul(std::mem::size_of::<usize>()))
+                as u64,
+        )
+        .map_err(bounded_stop)?;
+    let Some(data) = package.wire.checked_term_data.as_ref() else {
+        return Ok(true);
+    };
+    let named =
+        |authority: &str, identity: &str| -> Result<Option<usize>, SelectedSourceObjectError> {
+            for (&position, row) in joined {
+                bounds.poll().map_err(bounded_stop)?;
+                if row.source_authority.as_ref() == authority
+                    && row.source_identity.as_ref() == identity
+                {
+                    return Ok(Some(position));
+                }
+            }
+            Ok(None)
+        };
+    let declared_under = |clause: &CheckedNodeId| {
+        package
+            .position_of(clause)
+            .and_then(|position| {
+                package.resolved_graph().nodes[position]
+                    .declaration
+                    .as_ref()
+            })
+            .and_then(|declaration| declaration.qualified_name.first())
+    };
+    for table in &data.dispatch_tables {
+        bounds.poll().map_err(bounded_stop)?;
+        let Some(context) = package.position_of(&table.context) else {
+            continue;
+        };
+        let Some(context_row) = joined.get(&context) else {
+            continue;
+        };
+        let authority = context_row.source_authority.as_ref();
+        for candidate in &table.candidates {
+            bounds.poll().map_err(bounded_stop)?;
+            let original = &candidate.selection_key.original;
+            let Some((owner, source_identity)) = source_type_identity(&original.node) else {
+                return Ok(false);
+            };
+            if owner != original.package.as_ref() {
+                return Ok(false);
+            }
+            bounds.poll().map_err(bounded_stop)?;
+            let Some(own) = named(authority, source_identity)? else {
+                return Ok(false);
+            };
+            if !reaches_bounded(package, joined, own, context, bounds, storage)? {
+                return Ok(false);
+            }
+            for clause in std::iter::once(&candidate.operation_body)
+                .chain(candidate.effective_precondition.as_ref())
+            {
+                bounds.poll().map_err(bounded_stop)?;
+                let Some(type_name) = declared_under(clause) else {
+                    return Ok(false);
+                };
+                let Some(under) = named(authority, type_name)? else {
+                    return Ok(false);
+                };
+                if !reaches_bounded(package, joined, own, under, bounds, storage)? {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn reaches_bounded(
+    package: &super::CheckedPackageV2,
+    joined: &std::collections::BTreeMap<usize, SelectedSourceObjectRow>,
+    from: usize,
+    target: usize,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<bool, SelectedSourceObjectError> {
+    // Each joined node is expanded at most once. Every supertype edge can
+    // therefore add at most one pending position, including duplicate edges.
+    let mut edge_count = 0usize;
+    for row in joined.values() {
+        bounds.poll().map_err(bounded_stop)?;
+        for _ in &row.supertypes {
+            bounds.poll().map_err(bounded_stop)?;
+            edge_count = edge_count.saturating_add(1);
+        }
+    }
+    let graph_nodes = package.resolved_graph().nodes.len();
+    let pending_capacity = edge_count.saturating_add(1);
+    let scratch_bytes = graph_nodes
+        .saturating_mul(std::mem::size_of::<bool>())
+        .saturating_add(pending_capacity.saturating_mul(std::mem::size_of::<usize>()));
+    let _scratch = storage
+        .reserve(scratch_bytes as u64)
+        .map_err(bounded_stop)?;
+    let mut seen = vec![false; graph_nodes];
+    let mut pending = Vec::with_capacity(pending_capacity);
+    pending.push(from);
+    while let Some(position) = pending.pop() {
+        bounds.poll().map_err(bounded_stop)?;
+        if position == target {
+            return Ok(true);
+        }
+        if !seen[position] {
+            seen[position] = true;
+            if let Some(row) = joined.get(&position) {
+                for id in &row.supertypes {
+                    bounds.poll().map_err(bounded_stop)?;
+                    if let Some(next) = package.position_of(id) {
+                        pending.push(next);
+                    }
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn join_clock_rows_bounded(
+    package: &super::CheckedPackageV2,
+    joined: &std::collections::BTreeMap<usize, SelectedSourceObjectRow>,
+    clock: super::source_clock_join::SelectedSourceClockRows<'_>,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
+) -> Result<(), SelectedSourceObjectError> {
+    match super::source_clock_join::join_bounded(package, joined, clock, bounds, storage) {
+        Ok(()) => Ok(()),
+        Err(super::source_clock_join::BoundedJoinError::Stopped(stop)) => Err(bounded_stop(stop)),
+        Err(super::source_clock_join::BoundedJoinError::Refused(error)) => Err(error),
+    }
 }

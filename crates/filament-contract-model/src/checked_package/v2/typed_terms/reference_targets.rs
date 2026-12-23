@@ -8,7 +8,7 @@ use super::super::refinement::{
     RefinementStepArgument, RefinementStepTarget,
 };
 use super::super::traversal_budget::{self, CheckedTraversalBudget};
-use super::super::{CheckedNodeId, NativeJoinLocus};
+use super::super::CheckedNodeId;
 use super::{
     CheckedFairnessTarget, CheckedOperationMember, CheckedTerm, SelectedTermEdge, SelectedTermVisit,
 };
@@ -182,7 +182,6 @@ pub(super) fn read_owned<'a, 'b>(
 
 struct Bounded<'b, B: CheckedTraversalBudget + ?Sized, V> {
     budget: &'b mut B,
-    locus: NativeJoinLocus,
     visitor: V,
     stack_storage: StorageLease,
 }
@@ -216,30 +215,34 @@ where
                 .checked_mul(2)
                 .and_then(|twice| twice.checked_add(1))
                 .ok_or_else(|| {
-                    CheckedReferenceTraversalError::Budget(
+                    CheckedReferenceTraversalError::Budget(<B::Error as From<Stop>>::from(
                         Stop::Physical(PhysicalStop::Capacity {
                             requested: Needed::Unrepresentable,
-                        })
-                        .into(),
-                    )
+                        }),
+                    ))
                 })?;
             let bytes = target.checked_mul(size_of::<Pending<'a>>()).ok_or(
-                CheckedReferenceTraversalError::Budget(
+                CheckedReferenceTraversalError::Budget(<B::Error as From<Stop>>::from(
                     Stop::Physical(PhysicalStop::Capacity {
                         requested: Needed::Unrepresentable,
-                    })
-                    .into(),
-                ),
+                    }),
+                )),
             )?;
-            let incoming = traversal_budget::reserve(self.budget, bytes, self.locus)
-                .map_err(CheckedReferenceTraversalError::Budget)?;
+            self.budget
+                .bounds()
+                .poll()
+                .map_err(|stop| CheckedReferenceTraversalError::Budget(B::Error::from(stop)))?;
+            let incoming = self
+                .budget
+                .storage()
+                .reserve(bytes as u64)
+                .map_err(|stop| CheckedReferenceTraversalError::Budget(B::Error::from(stop)))?;
             stack.try_reserve_exact(target - stack.len()).map_err(|_| {
-                CheckedReferenceTraversalError::Budget(
+                CheckedReferenceTraversalError::Budget(<B::Error as From<Stop>>::from(
                     Stop::Physical(PhysicalStop::Allocation {
                         requested_bytes: bytes,
-                    })
-                    .into(),
-                )
+                    }),
+                ))
             })?;
             self.stack_storage = incoming;
         }
@@ -271,7 +274,7 @@ impl<'a, E: From<Stop>, C: FnMut(SelectedTermVisit<'a>) -> Result<(), E>> Cost<'
     type Error = E;
 
     fn poll(&mut self) -> Result<(), E> {
-        self.bounds.poll().map_err(Into::into)
+        self.bounds.poll().map_err(E::from)
     }
 
     fn event(&mut self, event: SelectedTermVisit<'a>) -> Result<(), E> {
@@ -285,19 +288,23 @@ impl<'a, E: From<Stop>, C: FnMut(SelectedTermVisit<'a>) -> Result<(), E>> Cost<'
                 .capacity()
                 .checked_mul(2)
                 .map(|size| size.max(4))
-                .ok_or(Stop::Physical(PhysicalStop::Capacity {
-                    requested: Needed::Unrepresentable,
-                }))?;
+                .ok_or_else(|| {
+                    E::from(Stop::Physical(PhysicalStop::Capacity {
+                        requested: Needed::Unrepresentable,
+                    }))
+                })?;
             let bytes = target
                 .checked_mul(size_of::<Pending<'a>>())
-                .ok_or(Stop::Physical(PhysicalStop::Capacity {
-                    requested: Needed::Unrepresentable,
-                }))?;
-            let incoming = self.owner.reserve(bytes as u64)?;
+                .ok_or_else(|| {
+                    E::from(Stop::Physical(PhysicalStop::Capacity {
+                        requested: Needed::Unrepresentable,
+                    }))
+                })?;
+            let incoming = self.owner.reserve(bytes as u64).map_err(E::from)?;
             stack.try_reserve_exact(target - stack.len()).map_err(|_| {
-                Stop::Physical(PhysicalStop::Allocation {
+                E::from(Stop::Physical(PhysicalStop::Allocation {
                     requested_bytes: bytes,
-                })
+                }))
             })?;
             self.stack_storage = incoming;
         }
@@ -313,7 +320,7 @@ pub(super) fn selected_bounded<'a, E: From<Stop>>(
     owner: &StorageBudget,
     visit: impl FnMut(SelectedTermVisit<'a>) -> Result<(), E>,
 ) -> Result<(), E> {
-    let stack_storage = owner.reserve(0)?;
+    let stack_storage = owner.reserve(0).map_err(E::from)?;
     walk(
         term,
         Mode::Selected(at),
@@ -335,15 +342,25 @@ pub(super) fn legacy<'a>(term: &'a CheckedTerm, visitor: &mut impl FnMut(&'a Che
 }
 
 impl CheckedTerm {
-    /// Visit reference-only targets in original term order under the caller's
-    /// original value bounds and live storage owner. The callback receives
-    /// the same caller context; its error returns unchanged. Private traversal
-    /// allocations release on success, error or cancellation.
+    /// Visit reference-only targets in original term order under kernel bounds
+    /// and the caller's live storage owner. Visitor stops remain distinct from
+    /// semantic validation outcomes. Private traversal allocations release on
+    /// success, error or cancellation.
     #[implements("FR-038-AC-667", "FR-038-AC-669")]
-    pub fn visit_reference_targets_with_budget<'a, B: CheckedTraversalBudget + ?Sized>(
+    pub fn visit_reference_targets_bounded<'a>(
+        &'a self,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+        mut visitor: impl FnMut(&'a CheckedNodeId) -> Result<(), Stop>,
+    ) -> Result<(), CheckedReferenceTraversalError<Stop>> {
+        let mut budget =
+            super::super::traversal_budget::CheckedNativeTraversalBudget::new(bounds, storage);
+        self.visit_reference_targets_core(&mut budget, |target, _| visitor(target))
+    }
+
+    fn visit_reference_targets_core<'a, B: CheckedTraversalBudget + ?Sized>(
         &'a self,
         budget: &mut B,
-        locus: NativeJoinLocus,
         visitor: impl FnMut(&'a CheckedNodeId, &mut B) -> Result<(), B::Error>,
     ) -> Result<(), CheckedReferenceTraversalError<B::Error>> {
         let stack_storage = budget
@@ -355,7 +372,6 @@ impl CheckedTerm {
             Mode::References,
             &mut Bounded {
                 budget,
-                locus,
                 visitor,
                 stack_storage,
             },
@@ -607,7 +623,7 @@ mod tests {
     )]
     #[test]
     fn strict_reference_worklist_reserves_growth_and_stops_before_unreserved_callbacks() {
-        use super::super::super::{NativeJoinBudget, ReadContext};
+        use super::super::super::ReadContext;
         let id = CheckedNodeId {
             package: "read".into(),
             path: vec![],
@@ -619,18 +635,19 @@ mod tests {
         }
         let term = CheckedTerm::aggregate(vec![CheckedTerm::reference(id), nested]);
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(0, limit);
+            let bounds = crate::exact_fixture::bounds();
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let mut calls = 0;
             let result = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 cx.at_node(17, "refinement");
                 term.visit_reference_targets_in(&mut cx, |_, _| {
                     calls += 1;
                     Ok(())
                 })
             };
-            assert_eq!(budget.visits(), 0);
-            (result, budget, calls)
+            (result, storage, calls)
         };
         let (result, _, calls) = run(u64::MAX);
         result.unwrap();
@@ -641,7 +658,7 @@ mod tests {
         assert!(needed > 0, "the worklist holds live storage");
         let mut saw_callback = false;
         for bound in 0..needed {
-            let (result, budget, calls) = run(bound);
+            let (result, storage, calls) = run(bound);
             assert!(
                 matches!(
                     result,
@@ -653,50 +670,14 @@ mod tests {
                 ),
                 "bound {bound}"
             );
-            assert_eq!(budget.denial_locus().unwrap().form, "refinement");
-            assert!(budget.read_allocation_mark() <= bound);
             assert!(
                 calls < 2,
                 "unreserved growth cannot expose the final reference"
             );
             saw_callback |= calls == 1;
-            let storage = budget.storage().clone();
-            drop(budget);
             assert_eq!(storage.live(), 0);
         }
         assert!(saw_callback);
-    }
-
-    #[trace("FR-038-AC-511", "FR-038-AC-667", "FR-358-AC-13")]
-    #[test]
-    fn strict_reference_callback_denial_preserves_original_failure_and_reserved_prefix() {
-        use super::super::super::{NativeJoinBudget, ReadContext};
-        let id = CheckedNodeId {
-            package: "read".into(),
-            path: vec![],
-            ordinal: 0,
-        };
-        let term = CheckedTerm::aggregate(vec![
-            CheckedTerm::reference(id.clone()),
-            CheckedTerm::reference(id),
-        ]);
-        let mut budget = NativeJoinBudget::new(0, u64::MAX);
-        let mut cx = ReadContext::over(&mut budget);
-        cx.at_node(19, "protocol");
-        let mut calls = 0;
-        let result = term.visit_reference_targets_in(&mut cx, |_, cx| {
-            calls += 1;
-            cx.charge(1, || {
-                crate::checked_package::shared::JsonPointer::root().key("callback")
-            })
-        });
-        assert_eq!(calls, 1);
-        assert!(matches!(
-            result,
-            Err(crate::checked_package::common::ValidationFailure::Incomplete(ref incomplete))
-                if incomplete.path.as_ref().is_some_and(|path| path.as_str() == "/callback")
-        ));
-        assert_eq!(budget.visit_denial().unwrap().visits, 1);
     }
 
     #[trace("FR-038-AC-667", "FR-360-AC-2", "FR-360-AC-3")]

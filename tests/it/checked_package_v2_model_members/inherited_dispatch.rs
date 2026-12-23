@@ -758,9 +758,7 @@ fn genuine_fsl_d10_retains_static_context_and_complete_selected_family() {
     let application: CheckedNodeId =
         serde_json::from_value(expected["application"].clone()).unwrap();
     let occurrence = serde_json::from_value(expected["occurrence"].clone()).unwrap();
-    let view = admitted
-        .dispatch_candidates(&application, &occurrence, 3)
-        .expect("full family");
+    let view = super::bounded_dispatch(&admitted, &application, &occurrence).expect("full family");
     assert_eq!(serde_json::to_value(view.table).unwrap(), *expected);
     assert_eq!(
         serde_json::to_value(&view.table.context.path)
@@ -1484,56 +1482,6 @@ fn wrong_kind_unrelated_and_cyclic_redefinition_links_refuse() {
             "/checked_term_data/dispatch_tables/0/operation",
         );
     }
-}
-
-#[trace("TC-472", "FR-354-AC-16")]
-#[test]
-fn multi_hop_family_charges_exact_reader_work_and_preserves_owner_locus() {
-    let mut document = family_document();
-    let mut middle = document["types"][1].clone();
-    middle["identity"] = json!(PREFERRED_ORDER);
-    middle["displayName"] = json!("PreferredOrder");
-    middle["operations"][0]["identity"] = json!(format!("{PREFERRED_ORDER}/total"));
-    document["types"][1]["supertypes"] = json!([PREFERRED_ORDER]);
-    document["types"][1]["operations"][0]["redefines"] = json!(format!("{PREFERRED_ORDER}/total"));
-    document["types"].as_array_mut().unwrap().push(middle);
-    let package = family_package(&document, PRIORITY_ORDER);
-    let evidence = evidence_with_document(&package, IDENTITY, &document);
-    let bytes = indexed_bytes(&package);
-    let read_at = |work| {
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = work;
-        CheckedPackageV2::read(&bytes, limits, &evidence)
-    };
-    let (mut low, mut high) = (0, CheckedPackageReadLimits::bounded().work);
-    assert!(
-        matches!(read_at(high), CheckedPackageV2ReadResult::Admitted(_)),
-        "sufficient read: {:?}",
-        read_at(high)
-    );
-    while low + 1 < high {
-        let middle = low + (high - low) / 2;
-        match read_at(middle) {
-            CheckedPackageV2ReadResult::Admitted(_) => high = middle,
-            CheckedPackageV2ReadResult::Incomplete(_) => low = middle,
-            other => panic!("expected work boundary: {other:?}"),
-        }
-    }
-    assert!(
-        matches!(read_at(high), CheckedPackageV2ReadResult::Admitted(_)),
-        "sufficient read: {:?}",
-        read_at(high)
-    );
-    let CheckedPackageV2ReadResult::Incomplete(incomplete) = read_at(high - 1) else {
-        panic!("one below must exhaust");
-    };
-    assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-    assert_eq!(incomplete.limit, high - 1);
-    assert_eq!(incomplete.consumed, high);
-    assert_eq!(
-        incomplete.path.as_ref().unwrap().as_str(),
-        root_owner(&package)
-    );
 }
 
 #[trace("TC-472", "FR-354-AC-13")]

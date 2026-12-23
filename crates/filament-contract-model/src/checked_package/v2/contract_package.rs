@@ -545,49 +545,6 @@ pub enum ContractUnsupportedSourceKindError {
     NotAdmitted,
 }
 
-pub(super) struct GuardContextWork {
-    limit: Option<u64>,
-    consumed: u64,
-}
-
-impl GuardContextWork {
-    pub(super) fn unbounded_view() -> Self {
-        Self {
-            limit: None,
-            consumed: 0,
-        }
-    }
-
-    #[cfg(feature = "fault-injection")]
-    pub(super) fn with_limit(limit: u64) -> Self {
-        Self {
-            limit: Some(limit),
-            consumed: 0,
-        }
-    }
-
-    pub(super) fn bounded_query() -> Self {
-        Self {
-            limit: Some(CheckedPackageReadLimits::bounded().work),
-            consumed: 0,
-        }
-    }
-
-    pub(super) fn charge(&mut self, amount: u64) -> Result<(), CheckedPackageIncomplete> {
-        let consumed = self.consumed.saturating_add(amount);
-        if self.limit.is_some_and(|limit| consumed > limit) {
-            return Err(CheckedPackageIncomplete {
-                limit_kind: CheckedPackageLimit::Work,
-                limit: self.limit.unwrap_or(u64::MAX),
-                consumed,
-                path: None,
-            });
-        }
-        self.consumed = consumed;
-        Ok(())
-    }
-}
-
 pub(super) struct ContractPackageTraversalIndex<'a> {
     positions: &'a BTreeMap<CheckedNodeId, usize>,
     sources: BTreeMap<&'a CheckedNodeId, &'a [CheckedSourceMapEntry]>,
@@ -601,7 +558,23 @@ fn decode_admitted_body(
     if let Some(nominal) = nominal {
         return Ok(super::CheckedTerm::NominalBody(Box::new(nominal)));
     }
-    let mut budget = super::NativeJoinBudget::unlimited();
+    let limit = u64::MAX;
+    let bounds = filament_exact::Bounds::new(
+        filament_exact::ValueLimits {
+            integer_bits: limit,
+            decimal_digits: limit,
+            scale_expansion: limit,
+            text_input_bytes: limit,
+            text_scalars: limit,
+            normalized_scalars: limit,
+            unit_edges: limit,
+            value_occurrences: limit,
+        },
+        filament_exact::Cancel::new(),
+    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    let mut budget = super::ReadContext::bounded(&bounds, &storage);
     let site = super::read_charge::Site::new(super::PackageReadStage::Graph, 0, "body");
     super::TermNode::of(body)
         .decode(body.document(), &mut budget, site)
@@ -612,27 +585,7 @@ fn decode_admitted_body(
 impl<'a> ContractPackageTraversalIndex<'a> {
     pub(super) fn build(
         package: &'a ContractPackageV1,
-        work: &mut GuardContextWork,
-    ) -> Result<Self, CheckedPackageIncomplete> {
-        let node_count = u64::try_from(package.wire.semantic_graph.nodes.len()).unwrap_or(u64::MAX);
-        let source_count = package
-            .wire
-            .source_map
-            .nodes
-            .iter()
-            .try_fold(0_u64, |total, entry| {
-                total
-                    .checked_add(1)?
-                    .checked_add(u64::try_from(entry.occurrences.len()).ok()?)
-            })
-            .unwrap_or(u64::MAX);
-        let accounting_count =
-            u64::try_from(package.wire.feature_accounting.len()).unwrap_or(u64::MAX);
-        work.charge(
-            node_count
-                .saturating_add(source_count)
-                .saturating_add(accounting_count),
-        )?;
+    ) -> Self {
 
         let sources = package
             .wire
@@ -654,11 +607,11 @@ impl<'a> ContractPackageTraversalIndex<'a> {
                 })
                 .or_insert(record);
         }
-        Ok(Self {
+        Self {
             positions: &package.node_index,
             sources,
             accounting,
-        })
+        }
     }
 }
 
@@ -810,9 +763,7 @@ impl ContractPackageV1 {
         &'a self,
         requested: &ContractSourceKeyV1,
         index: &ContractPackageTraversalIndex<'a>,
-        work: &mut GuardContextWork,
     ) -> Result<ContractRootViewV1<'a>, ContractRootViewError> {
-        work.charge(1).map_err(ContractRootViewError::Incomplete)?;
         let Some(record) = self.wire.feature_accounting.iter().find(|record| {
             self.frames.source(record.node_id()) == Some(requested.structural_key())
         }) else {
@@ -837,7 +788,6 @@ impl ContractPackageV1 {
         let mut pending = VecDeque::from([root_key.clone()]);
         let mut selected_references = BTreeSet::new();
         while let Some(key) = pending.pop_front() {
-            work.charge(1).map_err(ContractRootViewError::Incomplete)?;
             if !visited.insert(key.clone()) {
                 continue;
             }
@@ -845,11 +795,6 @@ impl ContractPackageV1 {
                 return Err(ContractRootViewError::Inconsistent);
             };
             let node = &nodes[position];
-            let edge_count = u64::try_from(node.dependencies.len())
-                .unwrap_or(u64::MAX)
-                .saturating_add(1);
-            work.charge(edge_count)
-                .map_err(ContractRootViewError::Incomplete)?;
             pending.push_back(node.semantic_type.clone());
             pending.extend(node.dependencies.iter().cloned());
             let kind = *self
@@ -864,7 +809,7 @@ impl ContractPackageV1 {
             ];
             let nominal = super::wire_nominal_body(kind, &node.body, position)?;
             let body = super::TermNode::of(&node.body);
-            let body_work = crate::checked_package::common::with_unmetered_ids_row(&[], |ids| {
+            crate::checked_package::common::with_unmetered_ids_row(&[], |ids| {
                 super::validate_body(
                     kind,
                     body,
@@ -878,8 +823,6 @@ impl ContractPackageV1 {
                     nominal.as_ref(),
                 )
             })?;
-            work.charge(body_work.saturating_mul(4))
-                .map_err(ContractRootViewError::Incomplete)?;
             let body = self
                 .terms
                 .get(position)
@@ -887,12 +830,9 @@ impl ContractPackageV1 {
                 .ok_or(ContractRootViewError::Inconsistent)?;
             let selected = super::dependency_references::selected_reference_targets(body);
             for (package, node) in selected {
-                work.charge(1).map_err(ContractRootViewError::Incomplete)?;
                 selected_references.insert(ContractSelectedReferenceV1 { package, node });
             }
         }
-        work.charge(u64::try_from(visited.len()).unwrap_or(u64::MAX))
-            .map_err(ContractRootViewError::Incomplete)?;
         let mut ordered = visited.iter().collect::<Vec<_>>();
         ordered.sort_by(|left, right| self.frames.output(left).cmp(&self.frames.output(right)));
         let reached = ordered
@@ -909,8 +849,6 @@ impl ContractPackageV1 {
                     .sources
                     .get(key)
                     .ok_or(ContractRootViewError::Inconsistent)?;
-                work.charge(1_u64.saturating_add(u64::try_from(sources.len()).unwrap_or(u64::MAX)))
-                    .map_err(ContractRootViewError::Incomplete)?;
                 let kind = *self
                     .node_kinds
                     .get(*position)
@@ -927,8 +865,6 @@ impl ContractPackageV1 {
                 })
             })
             .collect::<Result<Vec<_>, ContractRootViewError>>()?;
-        work.charge(u64::try_from(reached.len()).unwrap_or(u64::MAX))
-            .map_err(ContractRootViewError::Incomplete)?;
         let classified = reached
             .iter()
             .map(|entry| {
@@ -1046,10 +982,8 @@ impl ContractPackageV1 {
         &self,
         requested: &ContractSourceKeyV1,
     ) -> Result<ContractRootViewV1<'_>, ContractRootViewError> {
-        let mut work = GuardContextWork::unbounded_view();
-        let index = ContractPackageTraversalIndex::build(self, &mut work)
-            .map_err(ContractRootViewError::Incomplete)?;
-        self.reached_closure_indexed(requested, &index, &mut work)
+        let index = ContractPackageTraversalIndex::build(self);
+        self.reached_closure_indexed(requested, &index)
     }
 
     fn source_key_for_wire(&self, wire: &CheckedNodeId) -> Option<ContractSourceKeyV1> {
@@ -1563,8 +1497,8 @@ impl ContractPackageWireV1 {
                 bytes: ceiling,
                 ..CheckedPackageReadLimits::bounded()
             });
-        let (_, frames) =
-            resolve_source_frames(&raw, &execution).map_err(|_| ceiling.saturating_add(1))?;
+        let (_, frames) = resolve_source_frames(&raw, &execution.bounds, &execution.storage)
+            .map_err(|_| ceiling.saturating_add(1))?;
         let wire_bytes = serde_json::to_vec(&projected).map_err(|_| ceiling.saturating_add(1))?;
         let wire: Self =
             serde_json::from_slice(&wire_bytes).map_err(|_| ceiling.saturating_add(1))?;
@@ -1704,11 +1638,32 @@ impl ContractPackageWireV1 {
         limits: CheckedPackageReadLimits,
         dependencies: &ContractDependencies<'_>,
     ) -> ContractPackageReadResult {
-        Self::read_with_catalog(
-            super::operation_catalog::production_catalog(),
+        let execution = super::native_join_budget::JoinExecution::for_reader(limits);
+        Self::read_with_catalog_bounded(
+            super::operation_catalog::read_catalog_bounded(&execution.bounds, &execution.storage),
             bytes,
             limits,
             dependencies,
+            &execution.bounds,
+            &execution.storage,
+        )
+    }
+
+    /// Reads a V1 package using caller-owned kernel and storage bounds.
+    pub fn read_bounded(
+        bytes: &[u8],
+        limits: CheckedPackageReadLimits,
+        dependencies: &ContractDependencies<'_>,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> ContractPackageReadResult {
+        Self::read_with_catalog_bounded(
+            super::operation_catalog::read_catalog_bounded(bounds, storage),
+            bytes,
+            limits,
+            dependencies,
+            bounds,
+            storage,
         )
     }
 
@@ -1732,6 +1687,7 @@ impl ContractPackageWireV1 {
         )
     }
 
+    #[cfg(test)]
     #[implements("FSpec-FR-330-AC-17")]
     fn read_with_catalog(
         catalog: Result<super::operation_catalog::CatalogRef, super::CatalogReadError>,
@@ -1743,7 +1699,38 @@ impl ContractPackageWireV1 {
             Ok(catalog) => catalog,
             Err(error) => return ContractPackageReadResult::CatalogUnavailable(error),
         };
-        match Self::admit(catalog, bytes, limits, dependencies) {
+        let execution = super::native_join_budget::JoinExecution::for_reader(limits);
+        Self::read_with_catalog_bounded(
+            Ok(catalog),
+            bytes,
+            limits,
+            dependencies,
+            &execution.bounds,
+            &execution.storage,
+        )
+    }
+
+    fn read_with_catalog_bounded(
+        catalog: Result<
+            super::operation_catalog::CatalogRef,
+            super::operation_catalog_index::CatalogBoundedStop,
+        >,
+        bytes: &[u8],
+        limits: CheckedPackageReadLimits,
+        dependencies: &ContractDependencies<'_>,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> ContractPackageReadResult {
+        let catalog = match catalog {
+            Ok(catalog) => catalog,
+            Err(super::operation_catalog_index::CatalogBoundedStop::Unavailable {
+                error, ..
+            }) => return ContractPackageReadResult::CatalogUnavailable(error),
+            Err(super::operation_catalog_index::CatalogBoundedStop::Stopped(stop)) => {
+                return ContractPackageReadResult::Stopped(stop)
+            }
+        };
+        match Self::admit(catalog, bytes, limits, dependencies, bounds, storage) {
             Ok(value) => ContractPackageReadResult::Admitted(Box::new(value)),
             Err(ValidationFailure::Refused(refusal)) => {
                 ContractPackageReadResult::Refused(*refusal)
@@ -1764,7 +1751,28 @@ impl ContractPackageWireV1 {
         dependencies: &ContractDependencies<'_>,
         source: &CheckedPackageV2,
     ) -> Result<ContractPackageReadResult, ContractSourceHandoffError> {
-        let mut package = match Self::read(bytes, limits, dependencies) {
+        let execution = super::native_join_budget::JoinExecution::for_reader(limits);
+        Self::read_with_source_bounded(
+            bytes,
+            limits,
+            dependencies,
+            source,
+            &execution.bounds,
+            &execution.storage,
+        )
+    }
+
+    /// Reads and authenticates a V1 package using caller-owned bounds for both
+    /// strict admission and the subsequent source handoff.
+    pub fn read_with_source_bounded(
+        bytes: &[u8],
+        limits: CheckedPackageReadLimits,
+        dependencies: &ContractDependencies<'_>,
+        source: &CheckedPackageV2,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+    ) -> Result<ContractPackageReadResult, ContractSourceHandoffError> {
+        let mut package = match Self::read_bounded(bytes, limits, dependencies, bounds, storage) {
             ContractPackageReadResult::Admitted(package) => package,
             other => return Ok(other),
         };
@@ -1788,10 +1796,11 @@ impl ContractPackageWireV1 {
                 )
             })
             .collect::<BTreeMap<_, _>>();
+        let mut context = super::ReadContext::bounded(bounds, storage);
         let projected_keys = super::node_index::rebuild_graph_keys(
             &package.wire.semantic_graph.nodes,
             |_| unreachable!("admitted V1 graph was already index-checked"),
-            &mut super::native_join_budget::NativeJoinBudget::unlimited(),
+            &mut context,
         )
         .expect("admitted V1 graph keys");
         let mut projected_positions = ProjectedPositions::new();
@@ -1851,6 +1860,8 @@ impl ContractPackageWireV1 {
         bytes: &[u8],
         limits: CheckedPackageReadLimits,
         dependencies: &ContractDependencies<'_>,
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
     ) -> Result<ContractPackageV1, ValidationFailure> {
         if let Err(failure) = read_typed_prefix(bytes, limits) {
             return Err(match failure {
@@ -1886,8 +1897,7 @@ impl ContractPackageWireV1 {
             None => return Err(malformed(root, CheckedPackageRefusalCause::MissingMember)),
         }
         validate_shapes(&value)?;
-        let execution = super::native_join_budget::JoinExecution::for_reader(limits);
-        let (expanded, frames) = resolve_source_frames(&value, &execution)?;
+        let (expanded, frames) = resolve_source_frames(&value, bounds, storage)?;
         // CheckedNodeId uses RawValue for iterative nested-path decoding.
         // Deserializing it from an in-memory Value cannot provide that raw
         // token stream, so decode the already shape-checked input bytes.
@@ -1909,7 +1919,7 @@ impl ContractPackageWireV1 {
                     CheckedPackageRefusalCause::InvalidValue,
                 )
             })?;
-        let mut work_cx = super::ReadContext::new(limits.work);
+        let mut work_cx = super::ReadContext::bounded(bounds, storage);
         bodies.attach(&mut work_cx);
         let (node_kinds, unsupported_tags) = wire.validate_values(limits, &mut work_cx)?;
         wire.validate_correspondence(limits, &frames)?;
@@ -1941,8 +1951,10 @@ impl ContractPackageWireV1 {
 /// expanding the source-frame references for the admitted in-memory views.
 fn resolve_source_frames(
     value: &Value,
-    execution: &super::native_join_budget::JoinExecution,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<(Value, ContractFrameKeys), ValidationFailure> {
+    let mut context = super::ReadContext::bounded(bounds, storage);
     let graph_at = JsonPointer::root().key("semantic_graph").key("nodes");
     let graph = value["semantic_graph"]["nodes"]
         .as_array()
@@ -1990,7 +2002,7 @@ fn resolve_source_frames(
                 .key("node")
         },
         |at| ValidationFailure::refused(CheckedPackageRefusalCode::MalformedWire, at),
-        &mut super::native_join_budget::NativeJoinBudget::unlimited(),
+        &mut context,
     )?;
     let table_at = JsonPointer::root().key("source_keys");
     let table = value["source_keys"]
@@ -2020,7 +2032,7 @@ fn resolve_source_frames(
                 .key("node")
         },
         |at| ValidationFailure::refused(CheckedPackageRefusalCode::MalformedWire, at),
-        &mut super::native_join_budget::NativeJoinBudget::unlimited(),
+        &mut context,
     )?;
     let paths = source_ref_paths(value);
     for at in &paths {
@@ -2037,12 +2049,8 @@ fn resolve_source_frames(
     }
     // Compare shallow interned descriptors: a long chain of source keys must
     // not compare every deep prefix again during duplicate detection.
-    let ranks = super::node_index::structural_ranks(
-        &[&source_keys],
-        &execution.bounds,
-        &execution.storage,
-    )?
-    .ok_or_else(|| malformed(table_at.clone(), CheckedPackageRefusalCause::InvalidValue))?;
+    let ranks = super::node_index::structural_ranks(&[&source_keys], bounds, storage)?
+        .ok_or_else(|| malformed(table_at.clone(), CheckedPackageRefusalCause::InvalidValue))?;
     let mut seen = BTreeSet::new();
     for (position, token) in source_keys
         .iter()
@@ -2917,7 +2925,7 @@ impl ContractPackageWireV1 {
         let structural_keys = super::node_index::rebuild_graph_keys(
             nodes,
             |at| malformed(at, CheckedPackageRefusalCause::InvalidValue),
-            &mut super::native_join_budget::NativeJoinBudget::unlimited(),
+            work_cx,
         )?;
         let ranks = super::node_index::structural_ranks(
             &[&structural_keys],
@@ -3547,11 +3555,20 @@ impl ContractPackageWireV1 {
             self.semantic_graph.nodes.iter().map(|node| &node.node_id),
             &mut *cx,
         )?;
+        let body_handles = self
+            .semantic_graph
+            .nodes
+            .iter()
+            .map(|node| node.body.clone())
+            .collect::<Vec<_>>();
+        let body_rows = vec![Vec::<super::CheckedOperandEntry>::new(); body_handles.len()];
+        let body_table = super::graph_storage::BodyTable::new(&body_handles, &body_rows);
         super::structural::validate_structural_nodes(
             &self.semantic_graph.nodes,
             &kinds,
             &terms,
             &graph_index,
+            &body_table,
             &mut *cx,
         )?;
         super::identity::validate_nominal_nodes(

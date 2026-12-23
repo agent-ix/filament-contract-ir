@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Public-reader work bounds for captured location joins.
+//! Public-reader bounds for captured location joins.
 
 use crate::fixture_support::{canonical, evidence_for};
 use filament_contract_model::{
-    CheckedBodyLocationOrigin, CheckedKeyOrdinal, CheckedPackageEvidence, CheckedPackageLimit,
+    CheckedBodyLocationOrigin, CheckedKeyOrdinal, CheckedPackageEvidence,
     CheckedPackageReadLimits, CheckedPackageV2, CheckedPackageV2ReadResult,
 };
 use ix_trace_rs::trace;
@@ -71,7 +71,7 @@ fn chain(count: usize, body: bool) -> Value {
     package
 }
 
-fn read(package: &Value, work: u64) -> CheckedPackageV2ReadResult {
+fn read(package: &Value) -> CheckedPackageV2ReadResult {
     let bytes = canonical(package);
     let limits = CheckedPackageReadLimits {
         bytes: u64::try_from(bytes.len()).unwrap() + 1024,
@@ -79,7 +79,6 @@ fn read(package: &Value, work: u64) -> CheckedPackageV2ReadResult {
         edges: 600_010,
         occurrences: 600_010,
         diagnostics: 1,
-        work,
     };
     CheckedPackageV2::read(&bytes, limits, &evidence_for(package))
 }
@@ -87,18 +86,17 @@ fn read(package: &Value, work: u64) -> CheckedPackageV2ReadResult {
 // Large fixture builders relinquish their JSON before admission. Retaining
 // both a producer-sized Value tree and the admitted reader state would measure
 // fixture duplication rather than the reader's linear storage.
-fn read_owned(mut package: Value, work: u64) -> CheckedPackageV2ReadResult {
+fn read_owned(mut package: Value) -> CheckedPackageV2ReadResult {
     let evidence = evidence_for(&package);
     crate::fixture_support::wire_operands(&mut package);
     let bytes = serde_json::to_vec(&package).unwrap();
     drop(package);
-    read_serialized_owned(bytes, evidence, work)
+    read_serialized_owned(bytes, evidence)
 }
 
 fn read_serialized_owned(
     bytes: Vec<u8>,
     evidence: CheckedPackageEvidence,
-    work: u64,
 ) -> CheckedPackageV2ReadResult {
     let limits = CheckedPackageReadLimits {
         bytes: u64::try_from(bytes.len()).unwrap() + 1024,
@@ -106,76 +104,14 @@ fn read_serialized_owned(
         edges: 600_010,
         occurrences: 600_010,
         diagnostics: 1,
-        work,
     };
     CheckedPackageV2::read(&bytes, limits, &evidence)
-}
-
-fn least_work(package: &Value, bound: u64) -> u64 {
-    assert!(
-        matches!(
-            read(package, bound),
-            CheckedPackageV2ReadResult::Admitted(_)
-        ),
-        "must admit within linear bound: {:?}",
-        read(package, bound)
-    );
-    let (mut low, mut high) = (0, bound);
-    while low < high {
-        let mid = low + (high - low) / 2;
-        if matches!(read(package, mid), CheckedPackageV2ReadResult::Admitted(_)) {
-            high = mid;
-        } else {
-            low = mid + 1;
-        }
-    }
-    assert!(matches!(
-        read(package, low),
-        CheckedPackageV2ReadResult::Admitted(_)
-    ));
-    let CheckedPackageV2ReadResult::Incomplete(stopped) = read(package, low - 1) else {
-        panic!("one unit below the least admitting work must be incomplete");
-    };
-    assert_eq!(stopped.limit_kind, CheckedPackageLimit::Work);
-    assert_eq!(stopped.limit, low - 1);
-    assert!(stopped.consumed > stopped.limit);
-    low
-}
-
-#[test]
-#[trace("TC-491", "FR-038-AC-597")]
-fn body_location_join_scales_linearly_and_admits_a_thousand_terms() {
-    let small = least_work(&chain(100, true), 1_000_000);
-    let large = least_work(&chain(200, true), 1_000_000);
-    assert!(large <= small * 2 + 100, "{small} -> {large}");
-    assert!(matches!(
-        read(&chain(1_000, true), 1_000_000),
-        CheckedPackageV2ReadResult::Admitted(_)
-    ));
-    println!(
-        "body indexed work: 100={small}, 200={large}; exact/one-short passed; 1000 body terms admitted at 1000000"
-    );
-}
-
-#[test]
-#[trace("TC-491", "FR-038-AC-597")]
-fn protocol_location_join_scales_linearly_and_admits_one_hundred_thousand_rows() {
-    let small = least_work(&chain(100, false), 1_000_000);
-    let large = least_work(&chain(200, false), 1_000_000);
-    assert!(large <= small * 2 + 100, "{small} -> {large}");
-    assert!(matches!(
-        read(&chain(100_000, false), 100_000_000),
-        CheckedPackageV2ReadResult::Admitted(_)
-    ));
-    println!(
-        "protocol indexed work: 100={small}, 200={large}; exact/one-short passed; 100000 rows admitted"
-    );
 }
 
 #[test]
 #[trace("TC-491", "FR-038-AC-597", "FR-322-AC-510")]
 fn bl_d1_one_hundred_thousand_left_nested_applications_admit_at_the_reader() {
-    let result = read_owned(chain(100_000, true), 100_000_000);
+    let result = read_owned(chain(100_000, true));
     let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
         panic!("BL-D1 must admit: {result:?}");
     };
@@ -294,32 +230,6 @@ fn assert_lazy_paths(package: &CheckedPackageV2, count: usize, lets: bool) {
         "lazy paths: lets={lets}, rows={count}, peak_leased={peak}, peak_bytes={}, storage_bound={storage_bound}; kth path oracles, cancellation and storage bound passed",
         allocations.bytes_max
     );
-}
-
-#[test]
-#[trace("TC-491", "FR-038-AC-597")]
-fn many_occurrences_of_one_application_join_without_a_per_row_scan() {
-    let mut package = chain(1, false);
-    let template = package["checked_term_data"]["protocol_locations"][0].clone();
-    let source = package["source_map"][1].clone();
-    let mut rows = Vec::new();
-    let mut occurrences = Vec::new();
-    let mut sources = vec![package["source_map"][0].clone()];
-    for ordinal in 0..1_000 {
-        let occurrence = json!({"role":"expression","ordinal":ordinal});
-        let mut row = template.clone();
-        row["occurrence"] = occurrence.clone();
-        let mut entry = source.clone();
-        entry["ordinal"] = json!(ordinal);
-        rows.push(row);
-        occurrences.push(occurrence);
-        sources.push(entry);
-    }
-    package["semantic_graph"]["nodes"][1]["occurrences"] = json!(occurrences);
-    package["source_map"] = json!(sources);
-    package["checked_term_data"]["protocol_locations"] = json!(rows);
-    let needed = least_work(&package, 100_000);
-    println!("1000 occurrences of one node admit at exact work {needed}; one short incomplete");
 }
 
 struct NestedLets {
@@ -710,11 +620,7 @@ fn nested_lets(count: usize) -> (Vec<u8>, CheckedPackageEvidence) {
 fn bl_d2_one_hundred_thousand_nested_lets_admit_at_the_reader() {
     for count in [10, 100_000] {
         let (bytes, evidence) = nested_lets(count);
-        let result = read_serialized_owned(
-            bytes,
-            evidence,
-            u64::try_from(count).unwrap() * 1_000 + 10_000,
-        );
+        let result = read_serialized_owned(bytes, evidence);
         let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
             panic!("BL-D2 {count} must admit: {result:?}");
         };

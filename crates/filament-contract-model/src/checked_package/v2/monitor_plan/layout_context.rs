@@ -8,20 +8,19 @@
 //! written. The canonical writer's own scratch growth is leased through the
 //! same owner by its reservation hook.
 
-use super::authority::{refusal, SelectedMonitorAuthorityErrorCode};
+use super::authority::SelectedMonitorAuthorityErrorCode;
 use super::selected_type_closure::{
-    native_error, stopped, SelectedMonitorClosureRows, SelectedMonitorTypeClosureError,
+    SelectedMonitorClosureRows, SelectedMonitorTypeClosureBoundedError,
+    SelectedMonitorTypeClosureError,
 };
 use super::{CheckedMonitorClock, CheckedMonitorClockRead, CheckedMonitorPlanRef};
 use crate::checked_package::shared::CheckedSelection;
-use crate::checked_package::v2::native_join_budget::read_visit;
 use crate::checked_package::v2::native_join_storage::LeasedVec;
 use crate::checked_package::v2::timed_model::{
     admitted_time_source, anchor_operation_text, tick_source_references, AdmittedTimeSource,
 };
 use crate::checked_package::v2::{
-    CheckedNodeId, CheckedNodeOwner, CheckedSelectionRole, NativeJoinBudget, NativeJoinLocus,
-    NativeJoinLocusSource, SelectedExactIdentity,
+    CheckedNodeId, CheckedNodeOwner, CheckedSelectionRole, SelectedExactIdentity,
 };
 use filament_canonical::{Encode, Error, Reservation, ReservationDenied, Sink, Writer};
 use filament_exact::{
@@ -116,12 +115,13 @@ impl PartialEq for SubjectText {
 
 impl Eq for SubjectText {}
 
-pub(super) fn node_identity_text(
+pub(super) fn node_identity_text_bounded(
     key: &NodeKey,
-    budget: &NativeJoinBudget,
-) -> Result<IdentityText, SelectedMonitorTypeClosureError> {
-    key.to_identity_text(budget.bounds(), budget.storage())
-        .map_err(|stop| stopped(budget, stop))
+    bounds: &Bounds,
+    storage_budget: &filament_exact::StorageBudget,
+) -> Result<IdentityText, SelectedMonitorTypeClosureBoundedError> {
+    key.to_identity_text(bounds, storage_budget)
+        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)
 }
 
 struct Count(u64);
@@ -252,76 +252,6 @@ impl Encode for Binding<'_> {
     }
 }
 
-fn work(
-    budget: &mut NativeJoinBudget,
-    amount: u128,
-) -> Result<(), SelectedMonitorTypeClosureError> {
-    read_visit(budget, amount).map_err(|_| native_error(budget))
-}
-
-fn owned_bytes(
-    budget: &NativeJoinBudget,
-    length: u64,
-) -> Result<LeasedVec<u8>, SelectedMonitorTypeClosureError> {
-    let capacity = usize::try_from(length).map_err(|_| {
-        stopped(
-            budget,
-            Stop::Physical(PhysicalStop::Capacity {
-                requested: Needed::Exact(length),
-            }),
-        )
-    })?;
-    LeasedVec::with_capacity(budget.storage(), capacity).map_err(|stop| stopped(budget, stop))
-}
-
-fn write_bounded<S: Sink + ?Sized, T: Encode + ?Sized>(
-    sink: &mut S,
-    value: &T,
-    budget: &NativeJoinBudget,
-) -> Result<(), SelectedMonitorTypeClosureError> {
-    budget
-        .bounds()
-        .poll()
-        .map_err(|stop| stopped(budget, stop))?;
-    let mut reservation = Pay {
-        bounds: budget.bounds(),
-        scratch: budget
-            .storage()
-            .reserve(0)
-            .map_err(|stop| stopped(budget, stop))?,
-        stop: None,
-    };
-    let limits = filament_canonical::Limits::new(budget.bounds().limits().text_input_bytes);
-    let result = filament_canonical::encode_with_reservation(sink, value, limits, &mut reservation);
-    if let Some(stop) = reservation.stop.take() {
-        return Err(stopped(budget, stop));
-    }
-    match result {
-        Ok(_) => budget.bounds().poll().map_err(|stop| stopped(budget, stop)),
-        Err(Error::Allocation { requested }) => Err(stopped(
-            budget,
-            Stop::Physical(PhysicalStop::Allocation {
-                requested_bytes: requested,
-            }),
-        )),
-        Err(Error::Limit(limit)) => Err(stopped(
-            budget,
-            Stop::ValueLimit {
-                limit: LimitKind::TextInputBytes,
-                bound: limit.bound,
-                needed: Needed::Exact(limit.required),
-            },
-        )),
-        Err(_) => Err(super::selected_type_closure::semantic_error(
-            super::SelectedMonitorTypeClosureErrorCode::Authority(
-                SelectedMonitorAuthorityErrorCode::LayoutIdentityUnavailable,
-            ),
-            None,
-            budget,
-        )),
-    }
-}
-
 struct Output<'b> {
     bytes: &'b mut LeasedVec<u8>,
     stop: Option<Stop>,
@@ -338,22 +268,78 @@ impl Sink for Output<'_> {
     }
 }
 
-/// The canonical encoding of `value`, with temporary writer storage released
-/// after each pass and the output lease retained with the bytes.
-fn encoded<T: Encode + ?Sized>(
+fn write_bounded_direct<S: Sink + ?Sized, T: Encode + ?Sized>(
+    sink: &mut S,
     value: &T,
-    budget: &mut NativeJoinBudget,
-) -> Result<LeasedVec<u8>, SelectedMonitorTypeClosureError> {
+    bounds: &Bounds,
+    storage_budget: &filament_exact::StorageBudget,
+) -> Result<(), SelectedMonitorTypeClosureBoundedError> {
+    bounds
+        .poll()
+        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+    let mut reservation = Pay {
+        bounds,
+        scratch: storage_budget
+            .reserve(0)
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?,
+        stop: None,
+    };
+    let limits = filament_canonical::Limits::new(bounds.limits().text_input_bytes);
+    let result = filament_canonical::encode_with_reservation(sink, value, limits, &mut reservation);
+    if let Some(stop) = reservation.stop.take() {
+        return Err(SelectedMonitorTypeClosureBoundedError::Stopped(stop));
+    }
+    match result {
+        Ok(_) => bounds
+            .poll()
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped),
+        Err(Error::Allocation { requested }) => {
+            Err(SelectedMonitorTypeClosureBoundedError::Stopped(
+                Stop::Physical(PhysicalStop::Allocation {
+                    requested_bytes: requested,
+                }),
+            ))
+        }
+        Err(Error::Limit(limit)) => Err(SelectedMonitorTypeClosureBoundedError::Stopped(
+            Stop::ValueLimit {
+                limit: LimitKind::TextInputBytes,
+                bound: limit.bound,
+                needed: Needed::Exact(limit.required),
+            },
+        )),
+        Err(_) => Err(SelectedMonitorTypeClosureBoundedError::Refused(
+            SelectedMonitorTypeClosureError {
+                code: super::SelectedMonitorTypeClosureErrorCode::Authority(
+                    SelectedMonitorAuthorityErrorCode::LayoutIdentityUnavailable,
+                ),
+                at: None,
+                occurrence: None,
+            },
+        )),
+    }
+}
+
+fn encoded_bounded<T: Encode + ?Sized>(
+    value: &T,
+    bounds: &Bounds,
+    storage_budget: &filament_exact::StorageBudget,
+) -> Result<LeasedVec<u8>, SelectedMonitorTypeClosureBoundedError> {
     let mut count = Count(0);
-    write_bounded(&mut count, value, budget)?;
-    let mut bytes = owned_bytes(budget, count.0)?;
+    write_bounded_direct(&mut count, value, bounds, storage_budget)?;
+    let capacity = usize::try_from(count.0).map_err(|_| {
+        SelectedMonitorTypeClosureBoundedError::Stopped(Stop::Physical(PhysicalStop::Capacity {
+            requested: Needed::Exact(count.0),
+        }))
+    })?;
+    let mut bytes = LeasedVec::with_capacity(storage_budget, capacity)
+        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
     let mut output = Output {
         bytes: &mut bytes,
         stop: None,
     };
-    let result = write_bounded(&mut output, value, budget);
+    let result = write_bounded_direct(&mut output, value, bounds, storage_budget);
     if let Some(stop) = output.stop {
-        return Err(stopped(budget, stop));
+        return Err(SelectedMonitorTypeClosureBoundedError::Stopped(stop));
     }
     result?;
     Ok(bytes)
@@ -381,83 +367,105 @@ impl AsRef<str> for DeclaredName<'_> {
 
 /// A model or operation node's name: its declaration path joined by '.', or
 /// the original identity of its owning model declaration, verbatim.
-pub(super) fn declared_name<'p>(
+pub(super) fn declared_name_bounded<'p>(
     package: &'p crate::CheckedPackageV2,
     node: &CheckedNodeId,
-    budget: &mut NativeJoinBudget,
-) -> Result<DeclaredName<'p>, SelectedMonitorTypeClosureError> {
-    work(budget, 1)?;
+    bounds: &Bounds,
+    storage_budget: &filament_exact::StorageBudget,
+) -> Result<DeclaredName<'p>, SelectedMonitorTypeClosureBoundedError> {
+    bounds
+        .poll()
+        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
     let Some(admitted) = package.node(node) else {
-        return Err(refusal(
-            SelectedMonitorAuthorityErrorCode::LayoutIdentityUnavailable,
-            node,
-            None,
-            budget,
-        ));
+        return Err(layout_unavailable_bounded(node, bounds, storage_budget));
     };
     if let Some(declaration) = &admitted.declaration {
         let mut length = declaration.qualified_name.len().saturating_sub(1);
         for segment in &declaration.qualified_name {
-            work(budget, 1)?;
+            bounds
+                .poll()
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
             length = length.checked_add(segment.len()).ok_or_else(|| {
-                stopped(
-                    budget,
-                    Stop::Physical(PhysicalStop::Capacity {
+                SelectedMonitorTypeClosureBoundedError::Stopped(Stop::Physical(
+                    PhysicalStop::Capacity {
                         requested: Needed::Unrepresentable,
-                    }),
-                )
+                    },
+                ))
             })?;
         }
-        super::super::native_join_storage::check_text_bytes(budget.bounds(), length)
-            .map_err(|stop| stopped(budget, stop))?;
-        let mut joined = owned_bytes(budget, length as u64)?;
+        super::super::native_join_storage::check_text_bytes(bounds, length)
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        let capacity = u64::try_from(length).map_err(|_| {
+            SelectedMonitorTypeClosureBoundedError::Stopped(Stop::Physical(
+                PhysicalStop::Capacity {
+                    requested: Needed::Unrepresentable,
+                },
+            ))
+        })?;
+        let capacity = usize::try_from(capacity).map_err(|_| {
+            SelectedMonitorTypeClosureBoundedError::Stopped(Stop::Physical(
+                PhysicalStop::Capacity {
+                    requested: Needed::Exact(u64::MAX),
+                },
+            ))
+        })?;
+        let mut joined = LeasedVec::with_capacity(storage_budget, capacity)
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
         for (index, segment) in declaration.qualified_name.iter().enumerate() {
             if index > 0 {
-                joined.push(b'.').map_err(|stop| stopped(budget, stop))?;
+                joined
+                    .push(b'.')
+                    .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
             }
             joined
                 .append_bytes(segment.as_bytes())
-                .map_err(|stop| stopped(budget, stop))?;
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
         }
         return Ok(DeclaredName::Owned(joined));
     }
     if let Some(CheckedNodeOwner::Model { node, .. }) = &admitted.owner {
         return Ok(DeclaredName::Borrowed(node));
     }
-    // An `operation_anchor` has no declaration: its own `operation` text names it.
-    work(budget, 1)?;
+    bounds
+        .poll()
+        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
     if let Some(name) = anchor_operation_text(package, node) {
         return Ok(DeclaredName::Borrowed(name));
     }
-    Err(refusal(
-        SelectedMonitorAuthorityErrorCode::LayoutIdentityUnavailable,
-        node,
-        None,
-        budget,
-    ))
+    Err(layout_unavailable_bounded(node, bounds, storage_budget))
+}
+
+fn layout_unavailable_bounded(
+    at: &CheckedNodeId,
+    bounds: &Bounds,
+    storage_budget: &filament_exact::StorageBudget,
+) -> SelectedMonitorTypeClosureBoundedError {
+    match super::super::DiagnosticNode::copy(at, bounds, storage_budget) {
+        Ok(at) => {
+            SelectedMonitorTypeClosureBoundedError::Refused(SelectedMonitorTypeClosureError {
+                code: super::SelectedMonitorTypeClosureErrorCode::Authority(
+                    SelectedMonitorAuthorityErrorCode::LayoutIdentityUnavailable,
+                ),
+                at: Some(at),
+                occurrence: None,
+            })
+        }
+        Err(stop) => SelectedMonitorTypeClosureBoundedError::Stopped(stop),
+    }
 }
 
 impl<'a> CheckedMonitorPlanRef<'a> {
-    /// Read the layout context of the selected claim occurrence at `index` in `clocks()`.
-    pub(super) fn layout_context(
+    pub(super) fn layout_context_bounded(
         &self,
         rows: &SelectedMonitorClosureRows<'_>,
         clock: &CheckedMonitorClockRead<'a>,
-        index: usize,
-        budget: &mut NativeJoinBudget,
-    ) -> Result<SelectedMonitorLayoutContext<'a>, SelectedMonitorTypeClosureError> {
-        budget.set_active_locus(Some(NativeJoinLocus {
-            source: NativeJoinLocusSource::MonitorSeed(index),
-            form: FORM,
-        }));
-        let unavailable = |at: &CheckedNodeId, budget: &mut NativeJoinBudget| {
-            refusal(
-                SelectedMonitorAuthorityErrorCode::LayoutIdentityUnavailable,
-                at,
-                None,
-                budget,
-            )
-        };
+        _index: usize,
+        bounds: &Bounds,
+        storage_budget: &filament_exact::StorageBudget,
+    ) -> Result<SelectedMonitorLayoutContext<'a>, SelectedMonitorTypeClosureBoundedError> {
+        bounds
+            .poll()
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
         let CheckedMonitorClock::ModelTime {
             model,
             source,
@@ -465,22 +473,25 @@ impl<'a> CheckedMonitorPlanRef<'a> {
             ..
         } = clock.clock()
         else {
-            return Err(unavailable(self.clause(), budget));
+            return Err(layout_unavailable_bounded(
+                self.clause(),
+                bounds,
+                storage_budget,
+            ));
         };
         let package = self.package;
-        // The borrowed structural keys: one inspection each.
-        work(budget, 6)?;
         let entry_keys = [
             self.init().structural_key(),
             self.on_event().structural_key(),
             self.on_watermark().structural_key(),
             self.on_gap().structural_key(),
         ];
-        let package_lock = encoded(package.lock(), budget)?;
-        // The selected claim occurrence's own source-map entry.
+        let package_lock = encoded_bounded(package.lock(), bounds, storage_budget)?;
         let mut entry = None;
         for candidate in package.source_map() {
-            work(budget, 1)?;
+            bounds
+                .poll()
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
             if candidate.node_id == *self.clause()
                 && candidate.role == clock.occurrence().role
                 && candidate.ordinal == clock.occurrence().ordinal
@@ -490,11 +501,16 @@ impl<'a> CheckedMonitorPlanRef<'a> {
             }
         }
         let Some(entry) = entry else {
-            return Err(unavailable(self.clause(), budget));
+            return Err(layout_unavailable_bounded(
+                self.clause(),
+                bounds,
+                storage_budget,
+            ));
         };
-        let occurrence = encoded(entry, budget)?;
-        // The clause profile: its one law joined to the lock's selection row.
-        work(budget, 1)?;
+        let occurrence = encoded_bounded(entry, bounds, storage_budget)?;
+        bounds
+            .poll()
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
         let law = match package.term(self.clause()) {
             Some(crate::CheckedTerm::Application { operation, .. }) => {
                 operation.law_definitions().ok().and_then(<[_]>::first)
@@ -502,11 +518,17 @@ impl<'a> CheckedMonitorPlanRef<'a> {
             _ => None,
         };
         let Some(law) = law else {
-            return Err(unavailable(self.clause(), budget));
+            return Err(layout_unavailable_bounded(
+                self.clause(),
+                bounds,
+                storage_budget,
+            ));
         };
         let mut selection = None;
         for candidate in &package.lock().profile_selections {
-            work(budget, 1)?;
+            bounds
+                .poll()
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
             if candidate.role == CheckedSelectionRole::TemporalProfile
                 && candidate.definition == *law
             {
@@ -515,108 +537,122 @@ impl<'a> CheckedMonitorPlanRef<'a> {
             }
         }
         let Some(selection) = selection else {
-            return Err(unavailable(self.clause(), budget));
+            return Err(layout_unavailable_bounded(
+                self.clause(),
+                bounds,
+                storage_budget,
+            ));
         };
-        let profile = encoded(&Profile(selection), budget)?;
-        // The subject: one declaration row of the clause's model.
+        let profile = encoded_bounded(&Profile(selection), bounds, storage_budget)?;
         let mut found = None;
         let mut count = 0_u64;
         for row in rows.declarations {
-            work(budget, 1)?;
+            bounds
+                .poll()
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
             if row.structural_node == *model {
-                count += 1;
+                count = count.saturating_add(1);
                 found = Some(&row.exact_identity);
             }
         }
         let subject = match (count, found) {
             (1, Some(SelectedExactIdentity::Record(key))) => {
-                SubjectText::Record(node_identity_text(key, budget)?)
+                SubjectText::Record(node_identity_text_bounded(key, bounds, storage_budget)?)
             }
-            (1, Some(SelectedExactIdentity::Object(effective))) => {
-                SubjectText::Object(encoded(&Effective(effective), budget)?)
-            }
-            _ => return Err(unavailable(model, budget)),
+            (1, Some(SelectedExactIdentity::Object(effective))) => SubjectText::Object(
+                encoded_bounded(&Effective(effective), bounds, storage_budget)?,
+            ),
+            _ => return Err(layout_unavailable_bounded(model, bounds, storage_budget)),
         };
-        // The unit: exactly one Declared-domain row, among declarations and source units.
         let mut found = None;
         let mut count = 0_u64;
         for row in rows.declarations {
-            work(budget, 1)?;
+            bounds
+                .poll()
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
             if row.structural_node == *unit {
+                count = count.saturating_add(1);
                 if let SelectedExactIdentity::DeclaredUnit(id) = &row.exact_identity {
-                    count += 1;
                     found = Some(id);
-                } else {
-                    count += 1;
                 }
             }
         }
         for row in rows.source_units {
-            work(budget, 1)?;
+            bounds
+                .poll()
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
             if row.structural_node == *unit {
-                count += 1;
+                count = count.saturating_add(1);
                 found = Some(&row.unit_id);
             }
         }
         let unit_bytes = match (count, found) {
             (1, Some(UnitId::Declared(key))) => key,
-            _ => return Err(unavailable(unit, budget)),
+            _ => return Err(layout_unavailable_bounded(unit, bounds, storage_budget)),
         };
-        let unit_text = node_identity_text(unit_bytes, budget)?;
-        let unit_text = unit_text.as_str();
-        // The clock-binding value.
-        budget.set_locus_form(CLOCK_FORM);
-        work(budget, 1)?;
+        let unit_text = node_identity_text_bounded(unit_bytes, bounds, storage_budget)?;
         let Some(admitted) = admitted_time_source(package, source) else {
-            return Err(unavailable(source, budget));
+            return Err(layout_unavailable_bounded(source, bounds, storage_budget));
         };
         let (model_name, tick) = match admitted {
-            AdmittedTimeSource::Dense => (declared_name(package, model, budget)?, None),
+            AdmittedTimeSource::Dense => (
+                declared_name_bounded(package, model, bounds, storage_budget)?,
+                None,
+            ),
             AdmittedTimeSource::Tick { period } => {
-                work(budget, 1)?;
+                bounds
+                    .poll()
+                    .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
                 let Some((source_model, operation)) = tick_source_references(package, source)
                 else {
-                    return Err(unavailable(source, budget));
+                    return Err(layout_unavailable_bounded(source, bounds, storage_budget));
                 };
-                let model_name = declared_name(package, source_model, budget)?;
-                let operation = declared_name(package, operation, budget)?;
+                let model_name =
+                    declared_name_bounded(package, source_model, bounds, storage_budget)?;
+                let operation = declared_name_bounded(package, operation, bounds, storage_budget)?;
                 let (numerator, denominator) = period.split_once('/').unwrap_or((period, "1"));
                 (model_name, Some((operation, numerator, denominator)))
             }
         };
-        let clock_binding = encoded(
+        let clock_binding = encoded_bounded(
             &Binding {
                 profile: selection,
                 model: model_name.as_ref(),
                 tick: tick.as_ref().map(|(operation, numerator, denominator)| {
                     (operation.as_ref(), *numerator, *denominator)
                 }),
-                unit: unit_text,
+                unit: unit_text.as_str(),
             },
-            budget,
+            bounds,
+            storage_budget,
         )?;
         let Some(clause_key) = package
             .node_with_position(self.clause())
             .and_then(|(position, _)| package.structural_key_at(position))
         else {
-            return Err(unavailable(self.clause(), budget));
+            return Err(layout_unavailable_bounded(
+                self.clause(),
+                bounds,
+                storage_budget,
+            ));
         };
+        let values = StorageBox::admitted(
+            LayoutValues {
+                package_lock,
+                occurrence,
+                profile,
+                subject,
+                clock_binding,
+            },
+            bounds,
+            storage_budget,
+        )
+        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
         Ok(SelectedMonitorLayoutContext {
             root_key: self.structural_key(),
             entry_keys,
             clause_key,
-            values: StorageBox::admitted(
-                LayoutValues {
-                    package_lock,
-                    occurrence,
-                    profile,
-                    subject,
-                    clock_binding,
-                },
-                budget.bounds(),
-                budget.storage(),
-            )
-            .map_err(|stop| stopped(budget, stop))?,
+            values,
         })
     }
 }
@@ -710,7 +746,6 @@ mod tests {
             edges: 10_000_000,
             occurrences: 10_000_000,
             diagnostics: 10_000,
-            work: 1_000_000_000,
         };
         let crate::CheckedPackageV2ReadResult::Admitted(package) = CheckedPackageV2::read(
             &super::super::genuine_bytes_under_current_rules(include_bytes!(
@@ -734,14 +769,16 @@ mod tests {
         };
         assert_eq!(period.split_once('/'), Some(("2", "1")));
         let (model, operation) = tick_source_references(&package, &source).unwrap();
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         assert_eq!(
-            declared_name(&package, model, &mut budget)
+            declared_name_bounded(&package, model, &bounds, &storage)
                 .unwrap()
                 .as_ref(),
             "ix://example/config-version/ConfigVersion"
         );
-        let operation = declared_name(&package, operation, &mut budget).unwrap();
+        let operation = declared_name_bounded(&package, operation, &bounds, &storage).unwrap();
         assert!(
             operation.as_ref() == "attemptUpdate",
             "the operation's own identity: {}",

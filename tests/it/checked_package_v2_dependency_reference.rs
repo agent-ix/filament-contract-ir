@@ -25,7 +25,7 @@ use filament_contract_model::{
     ContractResultContextV1, ContractResultViewV1, ContractRootViewV1, LoweringProfileRef,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const LIBRARY: &str = "test/families";
 /// The `node` a well-formed callee names when no test says otherwise.
@@ -325,9 +325,15 @@ fn reached_view_retains_selected_dependency_pair_at_package_boundary() {
         required_source_selections: Vec::new(),
         supported_tags: CheckedNodeTag::ALL.iter().copied().collect(),
         require_bounds: false,
-        work_limit: u64::MAX,
     };
-    let result = admitted.lower(std::slice::from_ref(&root), &profile);
+    let result = admitted
+        .lower(
+            std::slice::from_ref(&root),
+            &profile,
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let emitted = result.package.wire().expect("lowered package");
     let ContractRootViewV1::Lowered(view) = emitted
         .reached_closure(
@@ -347,14 +353,18 @@ fn reached_view_retains_selected_dependency_pair_at_package_boundary() {
         view.selected_references[0].node,
         serde_json::from_value(node_id(&dependency.function_key)).expect("target key")
     );
-    assert!(!admitted
-        .graph()
-        .nodes()
-        .any(|entry| *entry.node_id == view.selected_references[0].node));
-    assert!(!view
-        .nodes
-        .iter()
-        .any(|entry| entry.node.node_id == view.selected_references[0].node));
+    assert!(
+        !admitted
+            .graph()
+            .nodes()
+            .any(|entry| *entry.node_id == view.selected_references[0].node)
+    );
+    assert!(
+        !view
+            .nodes
+            .iter()
+            .any(|entry| entry.node.node_id == view.selected_references[0].node)
+    );
     let mut selected = ContractDependencies::new();
     selected.insert(
         LIBRARY,

@@ -426,9 +426,10 @@ pub(super) fn validate_structural_nodes(
     kinds: &[CheckedNodeKind],
     terms: &[Option<super::CheckedTerm>],
     index: &GraphIndex<'_>,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    validate_structural_nodes_with_keys(nodes, kinds, terms, index, &[], None, cx)
+    validate_structural_nodes_with_keys(nodes, kinds, terms, index, &[], None, body_table, cx)
 }
 
 /// The key a listed dependency ID stands for when the graph holds no such
@@ -646,6 +647,7 @@ pub(super) fn validate_structural_nodes_with_keys(
     index: &GraphIndex<'_>,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
     models: Option<&[super::model_members::DomainModel]>,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let graph = Graph {
@@ -770,7 +772,7 @@ pub(super) fn validate_structural_nodes_with_keys(
             }
             Some(StructuralForm::Parameter) => parameter_defect(node, term, &graph),
             Some(StructuralForm::CompoundUnit) => {
-                compound_unit_dependencies_defect(node, term, &graph, cx)?
+                compound_unit_dependencies_defect(node, term, &graph, body_table, cx)?
             }
             Some(StructuralForm::CarriedQuantity) => None,
             Some(StructuralForm::BoundedQuantity) => None,
@@ -779,7 +781,7 @@ pub(super) fn validate_structural_nodes_with_keys(
                 .is_none()
                 .then_some(Defect::Body),
             Some(StructuralForm::StateClause) => {
-                if cx
+                if body_table
                     .body(position)
                     .and_then(|(body, _)| body.get("operation"))
                     .and_then(|operation| operation.get("member"))
@@ -923,7 +925,7 @@ pub(super) fn validate_structural_nodes_with_keys(
                     return Err(refuse(cx, Defect::Dependencies));
                 }
                 if let Some(mut expected) = match term {
-                    Some(_) => application_dependencies_at(position, cx)?,
+                    Some(_) => application_dependencies_at(position, body_table, cx)?,
                     None => None,
                 } {
                     cx.insert_id(&mut expected, owner_model)?;
@@ -944,7 +946,7 @@ pub(super) fn validate_structural_nodes_with_keys(
         }
         let mut binders = ScratchVec::default();
         if let Some(expected) = match term {
-            Some(_) => application_dependencies_split_at(position, cx, &mut binders)?,
+            Some(_) => application_dependencies_split_at(position, body_table, cx, &mut binders)?,
             None => None,
         } {
             let mut listed: ScratchVec<&CheckedNodeId> = cx.vec(expected.len())?;
@@ -1019,6 +1021,7 @@ pub(super) fn validate_derived_type_shapes(
     index: &GraphIndex<'_>,
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
     models: &[super::model_members::DomainModel],
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let graph = Graph {
@@ -1217,7 +1220,7 @@ pub(super) fn validate_derived_type_shapes(
                 node.semantic_type == node.node_id
                     && node.recursion_group.is_none()
                     && match term.and_then(typed_aggregate) {
-                        Some(members) => compound_units_ascend(members, &graph, cx)?,
+                        Some(members) => compound_units_ascend(members, &graph, body_table, cx)?,
                         None => false,
                     }
             }
@@ -1903,6 +1906,7 @@ fn compound_unit_dependencies_defect(
     node: &CheckedSemanticNodeV2,
     term: Option<&super::CheckedTerm>,
     graph: &Graph<'_>,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<Option<Defect>, ValidationFailure> {
     let Some(terms) = term.and_then(typed_aggregate) else {
@@ -1910,7 +1914,7 @@ fn compound_unit_dependencies_defect(
     };
     let mut units: ScratchVec<&CheckedNodeId> = cx.vec(terms.len())?;
     for term in terms {
-        match typed_compound_unit_term(term, graph, cx)? {
+        match typed_compound_unit_term(term, graph, body_table, cx)? {
             Some(unit) => units.push(unit),
             None => return Ok(None),
         }
@@ -1930,11 +1934,12 @@ fn compound_unit_dependencies_defect(
 fn compound_units_ascend(
     members: &[super::CheckedTerm],
     graph: &Graph<'_>,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<bool, ValidationFailure> {
     let mut previous: Option<&CheckedNodeId> = None;
     for member in members {
-        let Some(unit) = typed_compound_unit_term(member, graph, cx)? else {
+        let Some(unit) = typed_compound_unit_term(member, graph, body_table, cx)? else {
             return Ok(false);
         };
         if let Some(last) = previous {
@@ -1952,6 +1957,7 @@ fn compound_units_ascend(
 fn typed_compound_unit_term<'t>(
     term: &'t super::CheckedTerm,
     graph: &Graph<'_>,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<Option<&'t CheckedNodeId>, ValidationFailure> {
     let Some([unit, exponent]) = typed_aggregate(term) else {
@@ -1966,15 +1972,17 @@ fn typed_compound_unit_term<'t>(
         Some((position, node, CheckedNodeKind::ScalarType(ScalarTypeForm::Unit))) => {
             match node.owner.as_ref() {
                 Some(super::CheckedNodeOwner::Source { .. }) => {
-                    super::identity::nominal_body_if_closed(position, cx)?.is_some_and(|body| {
-                        matches!(
-                            body.kind(),
-                            super::identity::NominalBodyKind::Unit {
-                                target_unit_node_id: None,
-                                ..
-                            }
-                        )
-                    })
+                    super::identity::nominal_body_if_closed(position, body_table, cx)?.is_some_and(
+                        |body| {
+                            matches!(
+                                body.kind(),
+                                super::identity::NominalBodyKind::Unit {
+                                    target_unit_node_id: None,
+                                    ..
+                                }
+                            )
+                        },
+                    )
                 }
                 Some(super::CheckedNodeOwner::Model {
                     identity,
@@ -2363,11 +2371,7 @@ fn map_value_path_matches(
     }
     let compare = |left: &CheckedNodeId, right: &CheckedNodeId, cx: &mut ReadContext| {
         left.cmp_bounded(right, &mut |event| match event {
-            NodeComparisonEvent::Step => cx
-                .budget_mut()
-                .bounds()
-                .poll()
-                .map_err(ValidationFailure::Stopped),
+            NodeComparisonEvent::Step => cx.bounds().poll().map_err(ValidationFailure::Stopped),
             NodeComparisonEvent::Reserve(bytes) => cx.reserve(bytes),
         })
     };
@@ -2496,10 +2500,12 @@ pub(super) fn collect_application_dependencies(
 /// it is allocated, with the node's operand slots read through its row.
 pub(super) fn application_dependencies_at(
     position: usize,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<Option<ScratchVec<CheckedNodeId>>, ValidationFailure> {
     let mut binders = ScratchVec::default();
-    let Some(mut join) = application_dependencies_split_at(position, cx, &mut binders)? else {
+    let Some(mut join) = application_dependencies_split_at(position, body_table, cx, &mut binders)?
+    else {
         return Ok(None);
     };
     for binder in binders {
@@ -2514,10 +2520,11 @@ pub(super) fn application_dependencies_at(
 /// `binder`, so the dependency join leaves the binder out of both sides.
 fn application_dependencies_split_at(
     position: usize,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
     binders: &mut ScratchVec<CheckedNodeId>,
 ) -> Result<Option<ScratchVec<CheckedNodeId>>, ValidationFailure> {
-    let Some((body, row)) = cx.body(position) else {
+    let Some((body, row)) = body_table.body(position) else {
         return Ok(None);
     };
     let mut join = ScratchVec::default();
@@ -2645,14 +2652,20 @@ mod tests {
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::shared::checked_node_comparisons;
+    use filament_exact::{Bounds, StorageBudget, StorageClass};
     use ix_trace_rs::trace;
     use serde_json::{json, Value};
     use std::collections::BTreeSet;
 
+    fn context() -> ReadContext<'static> {
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+        ReadContext::bounded(&bounds, &storage)
+    }
+
     #[trace("TC-472", "FR-038-AC-511", "FR-038-AC-512")]
     #[test]
     fn structural_defects_reserve_their_payload_and_preserve_loci() {
-        use crate::{NativeJoinBudget, NativeJoinLocusSource, PackageReadStage};
         let id: CheckedNodeId = serde_json::from_value(super::super::test_support::id('a'))
             .expect("the original fixture node identity");
         for (defect, expected) in [
@@ -2677,21 +2690,21 @@ mod tests {
             ),
         ] {
             let observe = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-                let result = {
-                    let mut cx = ReadContext::over(&mut budget);
-                    structural_refusal(
-                        &mut cx,
-                        3,
-                        "expression",
-                        CheckedPackageRefusalCode::InvalidSemanticGraph,
-                        defect,
-                        Some(&id),
-                    )
-                };
-                (result, budget)
+                let bounds = crate::checked_package::v2::test_unbounded_bounds();
+                let storage = StorageBudget::new(StorageClass::Workspace, limit);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
+                let result = structural_refusal(
+                    &mut cx,
+                    3,
+                    "expression",
+                    CheckedPackageRefusalCode::InvalidSemanticGraph,
+                    defect,
+                    Some(&id),
+                );
+                let held = storage.live();
+                (result, storage, held)
             };
-            let (ample, budget) = observe(u64::MAX);
+            let (ample, _storage, held) = observe(u64::MAX);
             let ValidationFailure::Refused(refusal) = &ample else {
                 panic!("{defect:?}: semantic refusal: {ample:?}");
             };
@@ -2706,38 +2719,26 @@ mod tests {
             );
             assert_eq!(refusal.locus.as_ref(), Some(&id));
             // The refusal holds its entire diagnostic as live storage.
-            assert!(budget.storage().live() > 0, "{defect:?}");
-            let storage = budget.storage().clone();
-            drop(budget);
-            assert_eq!(storage.live(), 0, "{defect:?}");
+            assert!(held > 0, "{defect:?}");
+            assert_eq!(_storage.live(), 0, "{defect:?}");
             let needed = smallest_unstopped(|limit| is_storage_failure(&observe(limit).0));
             assert!(needed > 0, "{defect:?}");
-            let (exact, _) = observe(needed);
+            let (exact, _, _) = observe(needed);
             assert_eq!(exact, ample);
-            let (short, short_budget) = observe(needed - 1);
-            let (repeat, repeat_budget) = observe(needed - 1);
+            let (short, short_storage, _) = observe(needed - 1);
+            let (repeat, _repeat_storage, _) = observe(needed - 1);
             assert_eq!(short, repeat);
-            assert_eq!(short_budget.denial_locus(), repeat_budget.denial_locus());
             assert!(
                 is_storage_failure(&short),
                 "{defect:?}: denied diagnostic: {short:?}"
             );
-            let locus = short_budget.denial_locus().expect("diagnostic locus");
-            assert_eq!(
-                (locus.source, locus.form),
-                (
-                    NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 3),
-                    "diagnostic"
-                )
-            );
-            assert_eq!(short_budget.storage().live(), 0);
+            assert_eq!(short_storage.live(), 0);
         }
     }
 
     #[trace("FR-038-AC-675")]
     #[test]
-    fn map_value_path_matching_visits_keys_comparisons_and_keeps_the_first_denied_locus() {
-        use crate::{NativeJoinBudget, NativeJoinLocusSource, PackageReadStage};
+    fn map_value_path_matching_checks_the_typed_key_path() {
         use std::sync::Arc;
 
         let leaf = CheckedNodeId {
@@ -2774,45 +2775,12 @@ mod tests {
             .enumerate()
             .map(|(position, id)| (id, position))
             .collect();
-        let run = |budget: &mut NativeJoinBudget| {
-            let mut cx = ReadContext::over(budget);
-            cx.at_node(2, "value");
-            map_value_path_matches(2, &[&map_type], &index, &keys, &mut cx)
-        };
-        let mut unlimited = NativeJoinBudget::unlimited();
-        assert!(run(&mut unlimited).expect("valid map path"));
-        let work = unlimited.visits();
-        // The body, the key, and per target its segment, lookup and expected
-        // key; the key comparisons poll the bounds and are not visits.
-        assert_eq!(work, 1 + 3 + 3);
-        let mut exact = NativeJoinBudget::new(work, u64::MAX);
-        assert!(run(&mut exact).expect("exact work admits"));
-        assert_eq!(exact.visits(), work);
-        for limit in [0, 1, 3, work - 1] {
-            let mut short = NativeJoinBudget::new(limit, u64::MAX);
-            let Err(ValidationFailure::Incomplete(incomplete)) = run(&mut short) else {
-                panic!("an unadmitted path access or comparison must stop at {limit}");
-            };
-            assert_eq!(
-                incomplete.limit_kind,
-                crate::checked_package::shared::CheckedPackageLimit::Work
-            );
-            assert_eq!(
-                incomplete.path.as_ref().map(ToString::to_string).as_deref(),
-                Some("/semantic_graph/nodes/2/body")
-            );
-            let locus = short.denial_locus().expect("original denied locus");
-            assert_eq!(
-                locus.source,
-                NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 2)
-            );
-            assert_eq!(locus.form, "value");
-            assert_eq!(
-                short.visit_denial().expect("original denied visit").visits,
-                u128::from(incomplete.consumed - short.visits())
-            );
-            assert!(short.visits() <= limit);
-        }
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+        let mut cx = ReadContext::bounded(&bounds, &storage);
+        cx.at_node(2, "value");
+        assert!(map_value_path_matches(2, &[&map_type], &index, &keys, &mut cx)
+            .expect("bounded typed key path"));
     }
 
     #[trace("TC-2091", "FR-322-AC-659")]
@@ -3016,8 +2984,9 @@ mod tests {
                 }
             })
             .collect();
-        let mut order_budget = crate::NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let mut order_cx = ReadContext::over(&mut order_budget);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+        let mut order_cx = ReadContext::bounded(&bounds, &storage);
         let order = order_cx
             .structural_ranks(&[&keys])
             .expect("dependency order")
@@ -3084,9 +3053,23 @@ mod tests {
                         terms: &[Option<CheckedTerm>],
                         index: &GraphIndex<'_>,
                         keys: &[std::sync::Arc<CheckedNodeId>]| {
-            let mut budget = crate::NativeJoinBudget::new(u64::MAX, u64::MAX);
-            let mut cx = ReadContext::over(&mut budget);
-            validate_structural_nodes_with_keys(nodes, kinds, terms, index, keys, None, &mut cx)
+            let mut cx = context();
+            let handles = nodes
+                .iter()
+                .map(|node| node.body.clone())
+                .collect::<Vec<_>>();
+            let rows = vec![Vec::new(); handles.len()];
+            let body_table = super::super::graph_storage::BodyTable::new(&handles, &rows);
+            validate_structural_nodes_with_keys(
+                nodes,
+                kinds,
+                terms,
+                index,
+                keys,
+                None,
+                &body_table,
+                &mut cx,
+            )
         };
         let admitted = validate(&nodes, &kinds, &terms, &index, &keys);
         assert!(admitted.is_ok(), "valid map value refused: {admitted:?}");
@@ -3165,8 +3148,6 @@ mod tests {
     #[trace("TC-472", "FR-038-AC-511")]
     #[test]
     fn derived_shape_faults_reserve_the_complete_diagnostic() {
-        use crate::{NativeJoinBudget, NativeJoinLocusSource, PackageReadStage};
-
         let catalog = super::super::operation_catalog::operation_catalog();
         let id: CheckedNodeId = serde_json::from_value(super::super::test_support::id('a'))
             .expect("fixture node identity");
@@ -3234,32 +3215,32 @@ mod tests {
             )];
             let index: GraphIndex<'_> = [(&nodes[0].node_id, 0)].into_iter().collect();
             let keys = [std::sync::Arc::new(id.clone())];
+            let handles = [nodes[0].body.clone()];
+            let rows = [Vec::new()];
+            let body_table = super::super::graph_storage::BodyTable::new(&handles, &rows);
             let observe = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-                let result = {
-                    let mut cx = ReadContext::over(&mut budget);
-                    validate_derived_type_shapes(
-                        catalog,
-                        &nodes,
-                        &kinds,
-                        &terms,
-                        &index,
-                        &keys,
-                        &[],
-                        &mut cx,
-                    )
-                };
-                (result, budget)
+                let bounds = crate::checked_package::v2::test_unbounded_bounds();
+                let storage = StorageBudget::new(StorageClass::Workspace, limit);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
+                let result = validate_derived_type_shapes(
+                    catalog,
+                    &nodes,
+                    &kinds,
+                    &terms,
+                    &index,
+                    &keys,
+                    &[],
+                    &body_table,
+                    &mut cx,
+                );
+                let held = storage.live();
+                (result, storage, held)
             };
             let stopped = |result: &Result<(), ValidationFailure>| {
                 result.as_ref().is_err_and(is_storage_failure)
             };
-            let (ample, budget) = observe(u64::MAX);
-            assert!(
-                budget.storage().live() > 0,
-                "{expected}: the complete diagnostic owns live storage"
-            );
-            assert_eq!(budget.visits(), 0, "the refusal adds no work");
+            let (ample, ample_storage, held) = observe(u64::MAX);
+            assert!(held > 0, "{expected}: the diagnostic owns live storage");
             let Err(ValidationFailure::Refused(refusal)) = &ample else {
                 panic!("{expected}: semantic refusal: {ample:?}");
             };
@@ -3273,33 +3254,17 @@ mod tests {
                 Some(expected)
             );
             assert_eq!(refusal.locus.as_ref(), Some(&id));
-            let storage = budget.storage().clone();
-            drop(budget);
-            assert_eq!(storage.live(), 0, "{expected}");
+            assert_eq!(ample_storage.live(), 0, "{expected}");
             let needed = smallest_unstopped(|limit| stopped(&observe(limit).0));
             assert!(needed > 0);
-            let (exact, _) = observe(needed);
+            let (exact, _, _) = observe(needed);
             assert_eq!(exact, ample);
             for limit in [needed - 1, 0] {
-                let (short, short_budget) = observe(limit);
-                let (repeat, repeat_budget) = observe(limit);
+                let (short, short_storage, _) = observe(limit);
+                let (repeat, _repeat_storage, _) = observe(limit);
                 assert_eq!(short, repeat);
-                assert_eq!(short_budget.denial_locus(), repeat_budget.denial_locus());
-                assert_eq!(
-                    short_budget.storage().live(),
-                    0,
-                    "no diagnostic is constructed"
-                );
-                assert_eq!(short_budget.visits(), 0);
+                assert_eq!(short_storage.live(), 0, "no diagnostic is constructed");
                 assert!(stopped(&short), "{expected}: denied diagnostic: {short:?}");
-                let locus = short_budget.denial_locus().expect("diagnostic locus");
-                assert_eq!(
-                    (locus.source, locus.form),
-                    (
-                        NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 0),
-                        "diagnostic"
-                    )
-                );
             }
         }
     }
@@ -3342,15 +3307,16 @@ mod tests {
         };
         members[0] = super::super::CheckedTerm::Reference { target };
         let run = |limit| {
-            let mut budget = crate::NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let result = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 cx.at_node(3, "union");
                 typed_union_type_body(&body, &mut cx)
             };
-            (result, budget)
+            (result, storage)
         };
-        let (result, budget) = run(u64::MAX);
+        let (result, storage) = run(u64::MAX);
         let members = result.expect("ample").expect("closed union");
         assert_eq!(
             members.iter().map(|member| member.name).collect::<Vec<_>>(),
@@ -3359,25 +3325,21 @@ mod tests {
         assert_eq!(members[0].payload.len(), 1);
         assert!(members[1].payload.is_empty());
         assert!(
-            budget.storage().live() > 0,
+            storage.live() > 0,
             "the projected tables and IDs hold live storage"
         );
-        let storage = budget.storage().clone();
         drop(members);
-        drop(budget);
         assert_eq!(storage.live(), 0);
         let needed =
             smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
         assert!(needed > 0);
         assert!(run(needed).0.expect("sufficient").is_some());
-        let (short, budget) = run(needed - 1);
+        let (short, storage) = run(needed - 1);
         assert!(
             short.as_ref().is_err_and(is_storage_failure),
             "{:?}",
             short.as_ref().err()
         );
-        let storage = budget.storage().clone();
-        drop(budget);
         assert_eq!(storage.live(), 0, "a stopped read leaves nothing live");
     }
 
@@ -3412,7 +3374,7 @@ mod tests {
         let listed = over(std::sync::Arc::clone(&structural[0]));
         let expected = over(std::sync::Arc::new(base.clone()));
         let actual = [listed];
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = context();
         let keys = DependencyKeys::new(
             std::iter::once(actual.as_slice()),
             &index,
@@ -3495,7 +3457,7 @@ mod tests {
         actual.push(absent.clone());
         let expected: Vec<&CheckedNodeId> = wire.iter().chain(std::iter::once(&absent)).collect();
         checked_node_comparisons::reset();
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = context();
         let keys = DependencyKeys::new(
             std::iter::once(actual.as_slice()),
             &index,
@@ -3611,7 +3573,7 @@ mod tests {
             ],
         });
         let term = super::super::CheckedTerm::decode_admitted(&body).expect("closed application");
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = context();
         let join = application_dependencies(&term, &mut cx)
             .ok()
             .flatten()
@@ -3628,15 +3590,14 @@ mod tests {
         // sufficient bound admits and one byte below stops with the storage
         // bound.
         let measure = |limit: u64| {
-            let mut budget = crate::NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let joined = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 application_dependencies(&term, &mut cx)
             };
             // The join holds its block's lease while it is alive.
             let joined = joined.map(|join| join.map(|join| join.to_vec()));
-            let storage = budget.storage().clone();
-            drop(budget);
             (joined, storage.live())
         };
         let (found, live_after) = measure(u64::MAX);
@@ -3718,32 +3679,29 @@ mod tests {
         };
         let slotted = body(true);
         let resolved = body(false);
-        let table = super::super::graph_storage::OwnedBodies::of_values(
-            std::slice::from_ref(&slotted),
-            vec![vec![
-                crate::CheckedOperandEntry::Node(10),
-                crate::CheckedOperandEntry::Node(11),
-            ]],
-        );
+        let handles = [crate::CheckedJson::from_value(&slotted).expect("body")];
+        let rows = [vec![
+            crate::CheckedOperandEntry::Node(10),
+            crate::CheckedOperandEntry::Node(11),
+        ]];
+        let body_table = super::super::graph_storage::BodyTable::new(&handles, &rows);
         let typed =
             super::super::CheckedTerm::decode_admitted(&resolved).expect("closed application");
-        let expected = application_dependencies(&typed, &mut ReadContext::new(u64::MAX))
+        let expected = application_dependencies(&typed, &mut context())
             .ok()
             .flatten()
             .expect("the body holds an application")
             .to_vec();
         let run = |limit: u64| {
-            let mut budget = crate::NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(StorageClass::Workspace, limit);
             let joined = {
-                let mut cx = ReadContext::over(&mut budget);
-                table.attach(&mut cx);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 cx.at_node(0, "scalar_type");
-                application_dependencies_at(0, &mut cx)
+                application_dependencies_at(0, &body_table, &mut cx)
             };
             // The join holds its block's lease while it is alive.
             let joined = joined.map(|join| join.map(|join| join.to_vec()));
-            let storage = budget.storage().clone();
-            drop(budget);
             (joined, storage.live())
         };
         let (found, live_after) = run(u64::MAX);

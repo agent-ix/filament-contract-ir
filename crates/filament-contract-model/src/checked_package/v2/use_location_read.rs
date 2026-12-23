@@ -4,9 +4,8 @@
 use super::use_location_walk::{self as walk, Charge, CheckedUseLocationLocus as Locus};
 use super::{
     CheckedKeyOrdinal, CheckedPackageV2, CheckedUseLocationRoot, CheckedUseSemanticLocation,
-    NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
 };
-use filament_exact::{PhysicalStop, Stop, StorageLease};
+use filament_exact::{Bounds, PhysicalStop, Stop, StorageBudget, StorageLease};
 use ix_trace_rs::implements;
 
 /// Why an exact root's locations could not be reconstructed.
@@ -21,12 +20,6 @@ pub enum CheckedUseLocationReadError {
     /// An admitted row or walk invariant is unavailable.
     #[error("the consuming-use walk has no corresponding captured row")]
     MissingRow,
-    /// The caller's discrete visit limit refused a step.
-    #[error("consuming-use reconstruction reached the caller's visit limit")]
-    VisitLimit {
-        /// The first step the visit limit refused.
-        locus: Locus,
-    },
     /// The caller's cancellation, value bounds or live storage stopped the read.
     #[error("consuming-use reconstruction was stopped: {0:?}")]
     Stopped(Stop),
@@ -44,31 +37,11 @@ pub struct CheckedUseLocationRead<'a> {
     pub temporal_interval: Option<&'a crate::CheckedTemporalIntervalSource>,
 }
 
-/// The caller's context for one cursor: its visit limit, bounds and storage
-/// owner, with the lease that covers the cursor's current path.
+/// The caller's context for one cursor, with the lease covering its current path.
 struct Admission<'a> {
-    budget: &'a mut NativeJoinBudget,
+    bounds: &'a Bounds,
+    owner: &'a StorageBudget,
     storage: StorageLease,
-}
-
-#[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
-fn native_locus(at: Locus) -> NativeJoinLocus {
-    let (source, form) = match at {
-        Locus::Root => (
-            NativeJoinLocusSource::PackageRead(PackageReadStage::CheckedTermData, 0),
-            "use_locations",
-        ),
-        Locus::Row(row) | Locus::Path(row) => (
-            NativeJoinLocusSource::PackageRead(PackageReadStage::CheckedTermData, row),
-            "use_locations",
-        ),
-        Locus::Node(node) => (NativeJoinLocusSource::GraphNode(node), "use_locations"),
-        Locus::Source(row) => (
-            NativeJoinLocusSource::PackageRead(PackageReadStage::SourceMap, row),
-            "temporal_intervals",
-        ),
-    };
-    NativeJoinLocus { source, form }
 }
 
 impl Charge for Admission<'_> {
@@ -76,30 +49,20 @@ impl Charge for Admission<'_> {
     #[implements("FR-038-AC-659")]
     #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     fn visit(&mut self, locus: Locus, visits: u64) -> Result<(), Self::Error> {
-        self.budget
-            .bounds()
+        let _ = (locus, visits);
+        self.bounds
             .poll()
-            .map_err(CheckedUseLocationReadError::Stopped)?;
-        let previous = self.budget.active_locus();
-        self.budget.set_active_locus(Some(native_locus(locus)));
-        let admitted = self.budget.visit(u128::from(visits));
-        self.budget.set_active_locus(previous);
-        if admitted {
-            Ok(())
-        } else {
-            Err(CheckedUseLocationReadError::VisitLimit { locus })
-        }
+            .map_err(CheckedUseLocationReadError::Stopped)
     }
     #[implements("FR-038-AC-659")]
     #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
-    fn storage(&mut self, _: Locus, bytes: usize) -> Result<(), Self::Error> {
-        self.budget
-            .bounds()
+    fn storage(&mut self, locus: Locus, bytes: usize) -> Result<(), Self::Error> {
+        let _ = locus;
+        self.bounds
             .poll()
             .map_err(CheckedUseLocationReadError::Stopped)?;
         let incoming = self
-            .budget
-            .storage()
+            .owner
             .reserve(bytes as u64)
             .map_err(CheckedUseLocationReadError::Stopped)?;
         self.storage
@@ -133,27 +96,38 @@ pub struct CheckedUseLocations<'a> {
 }
 
 impl CheckedPackageV2 {
-    /// Lend exact consuming facts for one root under the caller's context.
+    /// Lend exact consuming facts for one root under caller-owned exact bounds.
     ///
-    /// Setup, root lookup, every row and path change admit their discrete
-    /// visits against the context's visit limit and poll its cancellation.
-    /// The cursor's path holds a lease from the context's storage owner until
-    /// the cursor is dropped. A refused step yields no partial view and fuses
-    /// the cursor.
+    /// Kernel stops remain `Stopped` and are distinct from missing roots,
+    /// missing rows, or unavailable consuming-use data.
     #[implements("FR-038-AC-657")]
     #[implements("FR-038-AC-659")]
     #[implements("FR-038-AC-660")]
     #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
-    pub fn use_locations_with_budget<'a>(
+    pub fn use_locations_bounded<'a>(
         &'a self,
         root: &CheckedUseLocationRoot,
-        budget: &'a mut NativeJoinBudget,
+        bounds: &'a Bounds,
+        storage: &'a StorageBudget,
     ) -> Result<CheckedUseLocations<'a>, CheckedUseLocationReadError> {
-        let storage = budget
-            .storage()
+        let lease = storage
             .reserve(0)
             .map_err(CheckedUseLocationReadError::Stopped)?;
-        let mut allowance = Admission { budget, storage };
+        self.use_locations_with_admission(
+            root,
+            Admission {
+                bounds,
+                owner: storage,
+                storage: lease,
+            },
+        )
+    }
+
+    fn use_locations_with_admission<'a>(
+        &'a self,
+        root: &CheckedUseLocationRoot,
+        mut allowance: Admission<'a>,
+    ) -> Result<CheckedUseLocations<'a>, CheckedUseLocationReadError> {
         let setup = (|| {
             allowance.visit(Locus::Root, 1)?;
             let rows = self
@@ -210,6 +184,48 @@ impl CheckedPackageV2 {
             }),
             Err(error) => Err(error),
         }
+    }
+}
+
+#[cfg(test)]
+mod bounded_tests {
+    use super::*;
+    use filament_exact::{CancelCause, Stop};
+
+    fn fixture_package() -> CheckedPackageV2 {
+        super::super::relationship_end::tests::admitted().0
+    }
+
+    #[test]
+    fn bounded_use_locations_keeps_refusal_distinct_from_stop() {
+        let package = fixture_package();
+        let root = CheckedUseLocationRoot {
+            declaration: serde_json::from_value(serde_json::json!({
+                "package": package.name(), "path": ["unselected"], "ordinal": 0
+            }))
+            .unwrap(),
+            occurrence: 0,
+            slot: super::super::CheckedUseLocationSlot::Formula,
+        };
+        let storage = crate::exact_fixture::storage();
+        let refusal = package
+            .use_locations_bounded(&root, &crate::exact_fixture::bounds(), &storage)
+            .err()
+            .expect("absent consuming-use data remains unavailable");
+        assert_eq!(refusal, CheckedUseLocationReadError::Unavailable);
+
+        let bounds = crate::exact_fixture::bounds();
+        bounds.cancel().cancel(CancelCause::Requested);
+        let stopped = package
+            .use_locations_bounded(&root, &bounds, &storage)
+            .err()
+            .expect("pre-cancelled execution must stop");
+        assert!(matches!(
+            stopped,
+            CheckedUseLocationReadError::Stopped(Stop::Cancelled {
+                cause: CancelCause::Requested
+            })
+        ));
     }
 }
 

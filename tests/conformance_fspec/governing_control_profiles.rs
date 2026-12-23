@@ -31,9 +31,9 @@ fn read_authored(path: &Path, document: &Path) -> CheckedPackageV2ReadResult {
 
 #[test]
 #[trace("FSpec-FR-322-AC-675", "FR-038-AC-511")]
-fn governing_control_authored_reads_obey_exact_and_one_short_caller_budgets() {
+fn governing_control_authored_reads_obey_storage_bounds() {
     use filament_contract_model::{
-        CheckedPackageV2BudgetedReadResult as Budgeted, NativeJoinBudget,
+        CheckedPackageV2, CheckedPackageV2BudgetedReadResult as Budgeted,
     };
     use filament_exact::{PhysicalStop, Stop};
     let (root, manifest) = vectors();
@@ -52,26 +52,31 @@ fn governing_control_authored_reads_obey_exact_and_one_short_caller_budgets() {
             &root.join(case["package"].as_str().unwrap()),
             &root.join(manifest["document"].as_str().unwrap()),
         );
-        let original: Value = serde_json::from_slice(&bytes).unwrap();
-        let read = |budget: &mut NativeJoinBudget| {
-            crate::fspec_read_proof::read_budget_and_account(
-                &bytes,
-                CheckedPackageReadLimits::bounded(),
-                &evidence,
-                budget,
-            )
-        };
-        let mut ample = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let result = read(&mut ample);
+        let bounds = filament_contract_model::exact_fixture::bounds();
+        let ample =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 28);
+        let result = CheckedPackageV2::read_with_budget_bounded(
+            &bytes,
+            CheckedPackageReadLimits::bounded(),
+            &evidence,
+            &bounds,
+            &ample,
+        );
         assert!(
             matches!(result, Budgeted::Admitted(_) | Budgeted::Refused(_)),
             "{id}: {result:#?}"
         );
-        let work = ample.visits();
-        let live = ample.storage().live();
-        assert!(live > 0, "{id}: work={work}, live={live}");
-        let mut exact = NativeJoinBudget::new(work, u64::MAX);
-        let exact_result = read(&mut exact);
+        let live = ample.live();
+        assert!(live > 0, "{id}: live={live}");
+        let exact_storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, live);
+        let exact_result = CheckedPackageV2::read_with_budget_bounded(
+            &bytes,
+            CheckedPackageReadLimits::bounded(),
+            &evidence,
+            &bounds,
+            &exact_storage,
+        );
         match (&exact_result, &result) {
             (Budgeted::Admitted(exact), Budgeted::Admitted(generous)) => {
                 assert_eq!(
@@ -89,14 +94,15 @@ fn governing_control_authored_reads_obey_exact_and_one_short_caller_budgets() {
             }
             _ => panic!("{id}: exact allowance changed the original outcome"),
         }
-        assert_eq!(
-            exact.visits(),
-            work,
-            "{id}: original caller visits retained"
+        let short_storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, live - 1);
+        let stopped = CheckedPackageV2::read_with_budget_bounded(
+            &bytes,
+            CheckedPackageReadLimits::bounded(),
+            &evidence,
+            &bounds,
+            &short_storage,
         );
-        // A storage bound below the result's lease is a workspace stop.
-        let mut short_storage = NativeJoinBudget::new(u64::MAX, live - 1);
-        let stopped = read(&mut short_storage);
         assert!(
             matches!(
                 stopped,
@@ -104,32 +110,6 @@ fn governing_control_authored_reads_obey_exact_and_one_short_caller_budgets() {
             ),
             "{id}: no partial admission or refusal after a storage denial: {stopped:#?}"
         );
-        drop(stopped);
-        assert_eq!(
-            short_storage.storage().live(),
-            0,
-            "{id}: nothing stays live"
-        );
-        if work > 0 {
-            let mut short = NativeJoinBudget::new(work - 1, u64::MAX);
-            let result = read(&mut short);
-            assert!(
-                matches!(result, Budgeted::Incomplete(_)),
-                "{id}: no partial admission or refusal after a visit denial: {result:#?}"
-            );
-            assert!(
-                short.denial_locus().is_some(),
-                "{id}: original caller locus retained"
-            );
-            if let Budgeted::Incomplete(ref incomplete) = result {
-                if let Some(path) = &incomplete.path {
-                    assert!(
-                        original.pointer(path.as_str()).is_some(),
-                        "{id}: denial pointer resolves in original bytes: {path}"
-                    );
-                }
-            }
-        }
     }
 }
 

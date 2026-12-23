@@ -5,18 +5,17 @@
 //! refusals, resource limits, structural package values, and nominal bodies.
 
 use crate::support::checked_package::{
-    self, all_families_read_work, canonical, domain_package_document, evidence_for,
-    evidence_with_document, family_key, incomplete, node_id, pointer as support_pointer,
-    positive_operation_identities, refresh_identity, refusal, refusal_bytes, refusal_cause,
-    select_model, unknown_version, v2_all_families, v2_nominal, ExpectedRefusal,
-    COMPLETE_VALUE_FEATURE,
+    self, canonical, domain_package_document, evidence_for, evidence_with_document, family_key,
+    incomplete, node_id, pointer as support_pointer, positive_operation_identities,
+    refresh_identity, refusal, refusal_bytes, refusal_cause, select_model, unknown_version,
+    v2_all_families, v2_nominal, ExpectedRefusal, COMPLETE_VALUE_FEATURE,
 };
 use filament_contract_model::{
     read_checked_package, CheckedNodeKind, CheckedNodeTag, CheckedOccurrenceRole,
     CheckedPackageDispatchResult, CheckedPackageEvidence, CheckedPackageLimit,
     CheckedPackageReadLimits, CheckedPackageRefusal, CheckedPackageRefusalCause,
     CheckedPackageRefusalCode, CheckedPackageV2, CheckedPackageV2ReadResult, CheckedSelectionRole,
-    ExactTypeProjectionErrorCode, ExpressionForm, SelectedExactIdentities,
+    ExpressionForm, SelectedExactIdentities,
 };
 use filament_exact::ValueType;
 use ix_trace_rs::trace;
@@ -111,43 +110,26 @@ fn exact_scalar_projection_uses_publicly_admitted_package() {
     checked_package::rebuild_source_map(&mut document);
     refresh_identity(&mut document);
     let package = admitted(&document);
-    let identities = SelectedExactIdentities::from_stage_rows(
-        &package,
-        [],
-        [],
-        &mut filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX),
-    )
-    .expect("scalar rows");
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    let identities =
+        SelectedExactIdentities::from_stage_rows_bounded(&package, [], [], &bounds, &storage)
+            .expect("scalar rows");
     for (id, expected) in expected {
         let id = serde_json::from_value(id).expect("structural ID");
         let projected = package
-            .project_exact_type(
-                &id,
-                &identities,
-                &mut filament_contract_model::NativeJoinBudget::new(128, u64::MAX),
-            )
+            .project_exact_type_bounded(&id, &identities, &bounds, &storage)
             .expect("Exact type");
         assert_eq!(projected.node(), &id);
         assert_eq!(projected.value_type(), &expected);
         assert_eq!(
-            package.clone().project_exact_type(
-                &id,
-                &identities,
-                &mut filament_contract_model::NativeJoinBudget::new(128, u64::MAX)
-            ),
+            package
+                .clone()
+                .project_exact_type_bounded(&id, &identities, &bounds, &storage),
             Ok(projected)
         );
     }
-    let id = serde_json::from_value(node_id(&family_key("aaaa"))).expect("Boolean ID");
-    let mut exhausted_budget = filament_contract_model::NativeJoinBudget::new(1, u64::MAX);
-    let exhausted = package
-        .project_exact_type(&id, &identities, &mut exhausted_budget)
-        .expect_err("finite limit");
-    assert_eq!(exhausted.code, ExactTypeProjectionErrorCode::ExhaustedWork);
-    // Ample storage holds the refusal's owned diagnostic.
-    assert_eq!(exhausted.requested.as_deref(), Some(&id));
-    assert!(exhausted_budget.visit_denial().is_some());
-    assert_eq!(exhausted_budget.visits(), 1);
 }
 
 /// Reader-only FR-038-AC-4 subcase: the fixture supplies the ordinal and
@@ -853,30 +835,12 @@ fn tc_048_v2_reader_reports_exact_and_one_over_limits() {
     }]);
     let evidence = evidence_for(&value);
     let bytes = canonical(&value);
-    // Find this fixture's exact work boundary through the public reader. A
-    // changed semantic body or edge must move both the admitted and one-over
-    // checks together, while still exercising the actual read context.
-    let (mut below, mut minimum_work) = (0_u64, CheckedPackageReadLimits::bounded().work);
-    while below + 1 < minimum_work {
-        let middle = below + (minimum_work - below) / 2;
-        let mut probe = CheckedPackageReadLimits::bounded();
-        probe.work = middle;
-        match crate::read_and_account(&bytes, probe, &evidence) {
-            CheckedPackageV2ReadResult::Admitted(_) => minimum_work = middle,
-            CheckedPackageV2ReadResult::Incomplete(limit) => {
-                assert_eq!(limit.limit_kind, CheckedPackageLimit::Work);
-                below = middle;
-            }
-            other => panic!("work boundary probe failed for another reason: {other:?}"),
-        }
-    }
     let exact = CheckedPackageReadLimits {
         bytes: u64::try_from(bytes.len()).expect("length"),
         nodes: 4,
         edges: 2,
         occurrences: 8,
         diagnostics: 1,
-        work: minimum_work,
     };
     match crate::read_and_account(&bytes, exact, &evidence) {
         CheckedPackageV2ReadResult::Admitted(package) => {
@@ -884,14 +848,10 @@ fn tc_048_v2_reader_reports_exact_and_one_over_limits() {
         }
         other => panic!("exact limits must admit, got {other:?}"),
     }
-    // Each one-over limit names the value whose charge failed: the byte limit
-    // is charged before any value exists; nodes, at the first node past the
-    // ceiling; edges and occurrences, at the first dependency or source-map
-    // region past it; diagnostics, at the first entry past it; work, at the
-    // value whose validation took the read context over. There is no depth limit
-    // (FR-038-AC-117).
+    // Each structural limit names the value whose charge failed. There is no
+    // depth limit (FR-038-AC-117).
     type Narrow = fn(&mut CheckedPackageReadLimits) -> u64;
-    let narrowings: [(CheckedPackageLimit, Narrow, Option<&str>); 6] = [
+    let narrowings: [(CheckedPackageLimit, Narrow, Option<&str>); 5] = [
         (
             CheckedPackageLimit::Bytes,
             |l| {
@@ -932,14 +892,6 @@ fn tc_048_v2_reader_reports_exact_and_one_over_limits() {
             },
             Some("/diagnostics/entries/0"),
         ),
-        (
-            CheckedPackageLimit::Work,
-            |l| {
-                l.work -= 1;
-                l.work
-            },
-            Some("/diagnostics/entries/0/details/0"),
-        ),
     ];
     for (kind, narrow, path) in narrowings {
         let mut limits = exact;
@@ -955,26 +907,6 @@ fn tc_048_v2_reader_reports_exact_and_one_over_limits() {
             other => panic!("{kind:?} one over must be incomplete, got {other:?}"),
         }
     }
-
-    let all = v2_all_families();
-    let all_bytes = canonical(&all);
-    let all_families_read_work = all_families_read_work();
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = all_families_read_work;
-    assert!(matches!(
-        crate::read_and_account(&all_bytes, limits, &evidence_for(&all)),
-        CheckedPackageV2ReadResult::Admitted(_)
-    ));
-    limits.work = all_families_read_work - 1;
-    assert_eq!(
-        crate::read_and_account(&all_bytes, limits, &evidence_for(&all)),
-        CheckedPackageV2ReadResult::Incomplete(incomplete(
-            CheckedPackageLimit::Work,
-            all_families_read_work - 1,
-            all_families_read_work,
-            Some("/semantic_graph/nodes/25/owner")
-        ))
-    );
 }
 
 /// A malformed nominal body refuses at the wire stage before a dangling
@@ -1328,7 +1260,6 @@ fn selected_documents_remain_complete_structural_values_after_admission() {
 
     let mut generous = CheckedPackageReadLimits::bounded();
     generous.bytes *= 2;
-    generous.work *= 2;
     assert_eq!(
         first,
         admit(&document, generous),
@@ -1844,41 +1775,38 @@ fn tc_048_model_export_is_not_a_v2_model_form() {
 #[trace("TC-048", "FR-038-AC-9", "FR-038-AC-26")]
 #[test]
 fn tc_048_shipped_default_read_limits_are_exact_and_finite() {
-    // FR-038-AC-9: the shipped default policy is exactly these six values.
-    // There is no depth member (FR-038-AC-117).
+    // FR-038-AC-9: the shipped default structural policy is exactly these five
+    // values. There is no depth member (FR-038-AC-117).
     let bounded = CheckedPackageReadLimits::bounded();
     assert_eq!(bounded.bytes, 1_048_576);
     assert_eq!(bounded.nodes, 10_000);
     assert_eq!(bounded.edges, 100_000);
     assert_eq!(bounded.occurrences, 100_000);
     assert_eq!(bounded.diagnostics, 10_000);
-    assert_eq!(bounded.work, 1_000_000);
 
     // FR-038-AC-9: every member is strictly positive and finite, so the
-    // default admits no unbounded read on any axis.
+    // default admits no unbounded structural read on any axis.
     for (name, value) in [
         ("bytes", bounded.bytes),
         ("nodes", bounded.nodes),
         ("edges", bounded.edges),
         ("occurrences", bounded.occurrences),
         ("diagnostics", bounded.diagnostics),
-        ("work", bounded.work),
     ] {
         assert!(value > 0, "{name} must be positive");
         assert!(value < u64::MAX, "{name} must be finite");
     }
 
-    // FR-038-AC-9: each read context is enforced at its own true measured boundary.
+    // FR-038-AC-9: each structural limit is enforced at its true measured boundary.
     // The shipped default (up to 1,048,576 bytes / 10,000 nodes / 100,000
     // edges) is far larger than any vendored fixture (the largest is 19,992
     // bytes / 13 nodes), so a boundary fixed at the default is unreachable by
     // any plausibly sized package and would prove nothing; instead this test
-    // discovers each read context's real measured cost against an actual package by
-    // binary search, then proves that exact value admits and one below it
-    // refuses as `incomplete`, naming that read context and reporting the true
-    // consumption.
+    // discovers each structural boundary against an actual package by binary
+    // search, then proves that exact value admits and one below refuses as
+    // `incomplete` with the structural limit and pointer.
     let mut value = v2_all_families();
-    // Give the graph a real dependency edge so every one of the six limits
+    // Give the graph a real dependency edge so every one of the five limits
     // is charged by this package and the axis check below is not vacuous.
     let bound_key = value["semantic_graph"]["nodes"][2]["node_id"].clone();
     value["semantic_graph"]["nodes"][6]["dependencies"] = json!([bound_key]);
@@ -1897,7 +1825,7 @@ fn tc_048_shipped_default_read_limits_are_exact_and_finite() {
         CheckedPackageV2ReadResult::Admitted(_)
     ));
     type NarrowLimit = fn(&mut CheckedPackageReadLimits, u64);
-    let narrowed: [(CheckedPackageLimit, NarrowLimit, u64); 6] = [
+    let narrowed: [(CheckedPackageLimit, NarrowLimit, u64); 5] = [
         (
             CheckedPackageLimit::Bytes,
             |limits, value| limits.bytes = value,
@@ -1923,11 +1851,6 @@ fn tc_048_shipped_default_read_limits_are_exact_and_finite() {
             |limits, value| limits.diagnostics = value,
             bounded.diagnostics,
         ),
-        (
-            CheckedPackageLimit::Work,
-            |limits, value| limits.work = value,
-            bounded.work,
-        ),
     ];
     let read_with = |set: NarrowLimit, value: u64| -> CheckedPackageV2ReadResult {
         let mut limits = bounded;
@@ -1935,10 +1858,8 @@ fn tc_048_shipped_default_read_limits_are_exact_and_finite() {
         crate::read_and_account(&bytes, limits, &evidence)
     };
     for (kind, set, default) in narrowed {
-        // 0 must refuse (the read context is genuinely charged) and `default` must
-        // admit (established above); binary search the smallest value in
-        // between that admits, which is exactly this package's true measured
-        // consumption for this read context.
+        // 0 must refuse and `default` must admit; binary search the smallest
+        // structural limit in between that admits.
         // A zero occurrence ceiling is also the value bound on occurrences,
         // so it may stop before the occurrence count refuses.
         assert!(
@@ -1957,9 +1878,7 @@ fn tc_048_shipped_default_read_limits_are_exact_and_finite() {
                 other => panic!("unexpected outcome searching {kind:?} boundary: {other:?}"),
             }
         }
-        // `hi` is now the true measured consumption: the smallest value that
-        // admits, and `hi - 1` therefore names it exactly as the reported
-        // `consumed` counter.
+        // `hi` is now the smallest value that admits; `hi - 1` must refuse.
         assert!(
             matches!(read_with(set, hi), CheckedPackageV2ReadResult::Admitted(_)),
             "{kind:?} exact measured consumption must admit"

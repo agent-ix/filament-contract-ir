@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 //! Original-caller admission shared by additive typed SDK traversals.
 
-use super::{NativeJoinBudget, NativeJoinLocus};
+use super::NativeJoinLocus;
 use filament_exact::{Bounds, Stop, StorageBudget, StorageLease};
 use ix_trace_rs::implements;
 
@@ -47,16 +47,6 @@ impl CheckedTraversalBudget for CheckedNativeTraversalBudget<'_> {
     }
     fn storage(&self) -> &StorageBudget {
         self.storage
-    }
-}
-
-impl CheckedTraversalBudget for NativeJoinBudget {
-    type Error = Stop;
-    fn bounds(&self) -> &Bounds {
-        NativeJoinBudget::bounds(self)
-    }
-    fn storage(&self) -> &StorageBudget {
-        NativeJoinBudget::storage(self)
     }
 }
 

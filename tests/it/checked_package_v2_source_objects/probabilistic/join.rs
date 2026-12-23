@@ -12,12 +12,7 @@ use super::{
     aggregate, declared, id_value, int_literal, package, range, rational, redeclare, redepend,
     reference_to, reward_function, segments, target_at,
 };
-use filament_contract_model::{NativeJoinBudget, SelectedSourceObjectError};
-
-/// An allowance that bites on work only: storage never runs out.
-fn work_only(work: u64) -> NativeJoinBudget {
-    NativeJoinBudget::new(work, u64::MAX)
-}
+use filament_contract_model::SelectedSourceObjectError;
 
 const CLOCK: &str = "ix://filament/native/Clock";
 
@@ -28,7 +23,6 @@ fn data(name: &str, node: &Value) -> SelectedSourceObjectMember {
         false,
     )
 }
-
 fn operation(
     identity: &str,
     parameters: Vec<SelectedSourceObjectMember>,
@@ -80,23 +74,24 @@ fn poke_rows() -> Vec<SelectedSourceObjectRow> {
 fn joined(
     package: &Value,
     rows: Vec<SelectedSourceObjectRow>,
-    budget: &mut NativeJoinBudget,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<(), SelectedSourceObjectError> {
     let package = admitted(package);
-    let selected = SelectedSourceObjects::from_stage_rows(
-        &package,
-        rows,
-        filament_contract_model::SelectedSourceClockRows::EMPTY,
-    )
-    .expect("rows join");
-    selected.join_probabilistic(&[], budget)
+    let selected = bounded_source_rows(&package, rows).expect("rows join");
+    selected.join_probabilistic_bounded(&[], bounds, storage)
 }
 
 fn join(
     package: &Value,
     rows: Vec<SelectedSourceObjectRow>,
 ) -> Result<(), SelectedSourceObjectError> {
-    joined(package, rows, &mut NativeJoinBudget::unlimited())
+    joined(
+        package,
+        rows,
+        &filament_contract_model::exact_fixture::bounds(),
+        &filament_contract_model::exact_fixture::storage(),
+    )
 }
 
 fn locus_of(error: &SelectedSourceObjectError) -> &str {
@@ -105,7 +100,7 @@ fn locus_of(error: &SelectedSourceObjectError) -> &str {
         .as_ref()
         .and_then(|locus| locus.path.as_ref())
         .map(|path| path.as_str())
-        .expect("a located refusal")
+        .unwrap_or_else(|| panic!("a located refusal: {error:?}"))
 }
 
 /// Asserts the join refuses `InvalidValue` at `path`.
@@ -179,15 +174,13 @@ fn the_golden_package_joins_and_its_typed_read_is_the_golden_one() {
     let golden = golden_value("package.json");
     assert_eq!(golden, package, "the golden package is stale");
     let admitted = self::admitted(&golden);
-    let selected = SelectedSourceObjects::from_stage_rows(
-        &admitted,
-        poke_rows(),
-        filament_contract_model::SelectedSourceClockRows::EMPTY,
-    )
-    .expect("rows join");
-    let mut budget = NativeJoinBudget::unlimited();
+    let selected = bounded_source_rows(&admitted, poke_rows()).expect("rows join");
     selected
-        .join_probabilistic(&[], &mut budget)
+        .join_probabilistic_bounded(
+            &[],
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_contract_model::exact_fixture::storage(),
+        )
         .expect("joined");
     let read = typed_read(&admitted);
     assert_eq!(read, golden_value("typed-read.json"));
@@ -761,88 +754,6 @@ fn a_diamond_workload_must_weigh_every_declaring_nodes_operation_of_one_name() {
     refuses("Q::step omitted", &lone, nested_rows(), &weights(&lone));
 }
 
-/// The work of the AC-25 join of `package`, counted independently of the
-/// reader: one discrete visit for each node or selected fact inspected.
-///
-/// Text is admitted by the caller's value bounds and costs no visit.
-///
-/// - `delay_poke`: the reference (1) and the entry `Other::poke` (1);
-/// - `delay_step`: the reference (1) and the entry `O::step` (1);
-/// - `random_k`: the reference (1), the entry (1), the parameter entry `k`
-///   (1) and two support values (2);
-/// - `reward_cost`: the reference (1), the entry (1) and the one listed
-///   parameter `k` against the declared name (1);
-/// - `workload_w`: the entry `O::step` of the lineage (1), its row (1), the
-///   lineage lookup of the row's type (1), the operation `step` against the
-///   declared ones (1), the effective-operation check of `step` against the
-///   declared ones (1) and the named ones (1).
-fn ac25_work(package: &Value) -> u64 {
-    let delays = 2 + 2;
-    let random = 1 + 1 + 1 + 2;
-    let reward = 1 + 1 + 1;
-    let workload = 1 + 1 + 1 + 1 + 1 + 1;
-    nodes(package).len() as u64 + delays + random + reward + workload
-}
-
-/// FR-369-AC-26: the join's visits are admitted ahead of the work: the full
-/// count admits, and every smaller visit limit stops as incomplete at the
-/// first unvisited member, the budget recording the first refused visit.
-#[trace("TC-484", "FR-369-AC-26")]
-#[test]
-fn a_budget_one_visit_short_stops_the_join_as_incomplete() {
-    let package = package();
-    let total = ac25_work(&package);
-    let mut budget = work_only(total);
-    joined(&package, poke_rows(), &mut budget).expect("the full count admits");
-    assert_eq!(budget.visits(), total);
-    let mut stops = Vec::new();
-    for limit in 0..total {
-        let mut budget = work_only(limit);
-        let error = joined(&package, poke_rows(), &mut budget).expect_err("short");
-        assert_eq!(error.code, RowError::Incomplete, "limit {limit}");
-        let denied = budget.visit_denial().expect("first refused visit");
-        assert!(budget.visits() <= limit, "limit {limit}");
-        assert!(
-            u128::from(budget.visits()) + denied.visits > u128::from(limit),
-            "limit {limit}: the refused visit would have fit"
-        );
-        assert!(budget.denial_locus().is_some());
-        assert_eq!(budget.storage().live(), 0, "limit {limit}");
-        stops.push(locus_of(&error).to_owned());
-    }
-    // The first charge is a node met; the workload's lookup of `step` among
-    // the named operations is charged at the weights.
-    assert!(stops[0].starts_with("/semantic_graph/nodes/"));
-    assert!(!stops[0].contains("/body"));
-    let weights = format!("{}/members", member_at(&package, "workload_w", 2));
-    assert!(stops.contains(&weights));
-    // The first delay's operation reference is charged at its literal.
-    assert!(stops.contains(&literal_value_at(&package, "delay_poke", 1)));
-    // The reward's one listed parameter is charged at its `expression`.
-    assert!(stops.contains(&target_at(&package, "reward", 4)));
-    // A support value is charged at the value, each of the two rows.
-    let support = member_at(&package, "random_k", 3);
-    for row in 0..2 {
-        assert!(stops.contains(&format!("{support}/members/{row}/members/0/value")));
-    }
-}
-
-/// FR-358: a join that succeeds adds its visits on top of whatever the
-/// caller's budget had admitted before it, and keeps no storage live.
-#[trace("TC-484", "FR-369-AC-26")]
-#[test]
-fn a_joined_package_records_its_charges_as_the_success_delta() {
-    let package = package();
-    let work = ac25_work(&package);
-    let mut budget = NativeJoinBudget::unlimited();
-    joined(&package, poke_rows(), &mut budget).expect("joined");
-    assert_eq!(budget.visits(), work);
-    joined(&package, poke_rows(), &mut budget).expect("joined again");
-    assert_eq!(budget.visits(), 2 * work);
-    assert_eq!(budget.storage().live(), 0);
-    assert!(budget.visit_denial().is_none());
-}
-
 /// FR-358: the lists the join keeps lease the caller's storage owner and are
 /// released when the join ends; a storage bound that admits none of them
 /// stops the join with the typed physical stop and no locus.
@@ -850,18 +761,19 @@ fn a_joined_package_records_its_charges_as_the_success_delta() {
 #[test]
 fn scratch_storage_is_released_on_success_and_physical_stop() {
     let package = package();
-    let mut ample = NativeJoinBudget::unlimited();
-    joined(&package, poke_rows(), &mut ample).expect("ample storage admits");
-    assert_eq!(ample.storage().live(), 0);
-    let mut short = NativeJoinBudget::new(u64::MAX, 0);
-    let error = joined(&package, poke_rows(), &mut short).expect_err("scratch denied");
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let ample = filament_contract_model::exact_fixture::storage();
+    joined(&package, poke_rows(), &bounds, &ample).expect("ample storage admits");
+    assert_eq!(ample.live(), 0);
+    let short = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
+    let error = joined(&package, poke_rows(), &bounds, &short).expect_err("scratch denied");
     assert_eq!(error.code, RowError::Stopped);
     assert!(matches!(
         error.stop,
         Some(filament_exact::Stop::Physical(_))
     ));
     assert!(error.locus.is_none());
-    assert_eq!(short.storage().live(), 0);
+    assert_eq!(short.live(), 0);
 }
 
 /// FR-358: the pointer of a refusal leases the caller's storage until its last
@@ -874,28 +786,30 @@ fn the_pointer_of_a_refusal_owns_storage_until_its_last_clone_drops() {
     edit_label(&mut broken, "random_k", |node| {
         node["body"]["members"][2]["value"]["value"] = json!("j");
     });
-    let mut full = NativeJoinBudget::unlimited();
-    let error = joined(&broken, poke_rows(), &mut full).expect_err("refused");
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let full = filament_contract_model::exact_fixture::storage();
+    let error = joined(&broken, poke_rows(), &bounds, &full).expect_err("refused");
     assert_eq!(error.code, RowError::InvalidValue);
-    let held = full.storage().live();
+    let held = full.live();
     assert!(held >= locus_of(&error).len() as u64);
     let clone = error.clone();
     drop(error);
-    assert_eq!(full.storage().live(), held);
+    assert_eq!(full.live(), held);
     drop(clone);
-    assert_eq!(full.storage().live(), 0);
-    let mut exact = NativeJoinBudget::new(u64::MAX, held);
-    let error = joined(&broken, poke_rows(), &mut exact).expect_err("refused");
+    assert_eq!(full.live(), 0);
+    let exact = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, held);
+    let error = joined(&broken, poke_rows(), &bounds, &exact).expect_err("refused");
     assert_eq!(error.code, RowError::InvalidValue);
-    let mut short = NativeJoinBudget::new(u64::MAX, held - 1);
-    let error = joined(&broken, poke_rows(), &mut short).expect_err("stopped");
+    let short =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, held - 1);
+    let error = joined(&broken, poke_rows(), &bounds, &short).expect_err("stopped");
     assert_eq!(error.code, RowError::Stopped);
     assert!(matches!(
         error.stop,
         Some(filament_exact::Stop::Physical(_))
     ));
     assert!(error.locus.is_none());
-    assert_eq!(short.storage().live(), 0);
+    assert_eq!(short.live(), 0);
 }
 
 /// FR-358: the exact numbers the join parses use the caller's bounds and
@@ -910,21 +824,22 @@ fn the_exact_numbers_the_join_parses_observe_the_caller_storage() {
         node["body"]["members"][3]["value"]["members"][0]["members"][0]["value"]["value"] =
             json!("9".repeat(100));
     });
-    let mut full = NativeJoinBudget::unlimited();
-    let error = joined(&package, poke_rows(), &mut full).expect_err("outside the range");
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let full = filament_contract_model::exact_fixture::storage();
+    let error = joined(&package, poke_rows(), &bounds, &full).expect_err("outside the range");
     assert_eq!(error.code, RowError::InvalidValue);
-    let live = full.storage().live();
+    let live = full.live();
     assert!(live >= locus_of(&error).len() as u64);
     drop(error);
-    assert_eq!(full.storage().live(), 0);
-    let mut short = NativeJoinBudget::new(u64::MAX, 0);
-    let error = joined(&package, poke_rows(), &mut short).expect_err("short");
+    assert_eq!(full.live(), 0);
+    let short = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
+    let error = joined(&package, poke_rows(), &bounds, &short).expect_err("short");
     assert_eq!(error.code, RowError::Stopped);
     assert!(matches!(
         error.stop,
         Some(filament_exact::Stop::Physical(_))
     ));
-    assert_eq!(short.storage().live(), 0);
+    assert_eq!(short.live(), 0);
 }
 
 /// FR-358: the join starts its own operation on the caller's context: a
@@ -937,9 +852,8 @@ fn the_join_resumes_a_budget_that_an_earlier_operation_denied() {
     let bound = 1 << 20;
     let storage = StorageBudget::new(StorageClass::Workspace, bound);
     let bounds = filament_contract_model::exact_fixture::bounds();
-    let mut budget = NativeJoinBudget::unlimited().with_execution(&bounds, &storage);
     let adapter = storage.reserve(bound).expect("adapter room");
-    let error = joined(&package(), poke_rows(), &mut budget).expect_err("no room");
+    let error = joined(&package(), poke_rows(), &bounds, &storage).expect_err("no room");
     assert_eq!(error.code, RowError::Stopped);
     assert!(matches!(
         error.stop,
@@ -947,30 +861,13 @@ fn the_join_resumes_a_budget_that_an_earlier_operation_denied() {
     ));
     drop((error, adapter));
     assert_eq!(storage.live(), 0);
-    joined(&package(), poke_rows(), &mut budget).expect("the restored room admits the join");
-    assert!(budget.visit_denial().is_none());
+    joined(&package(), poke_rows(), &bounds, &storage).expect("the restored room admits the join");
     assert_eq!(storage.live(), 0);
-}
-
-/// A package that holds no probabilistic node joins at one visit for each
-/// node it meets.
-#[trace("TC-484", "FR-369-AC-25")]
-#[test]
-fn a_package_without_a_probabilistic_node_joins_at_one_unit_a_node() {
-    let mut package = package();
-    nodes_mut(&mut package).retain(|node| node["node_tag"] != "probabilistic");
-    settle(&mut package);
-    let met = nodes(&package).len() as u64;
-    let mut budget = work_only(met);
-    joined(&package, poke_rows(), &mut budget).expect("nothing to join");
-    assert_eq!(budget.visits(), met);
-    let error = joined(&package, poke_rows(), &mut work_only(met - 1)).expect_err("one short");
-    assert_eq!(error.code, RowError::Incomplete);
 }
 
 /// FR-369-AC-26: a support value is a member of the entry's type by the rules
 /// the strict read applies to a selected parameter.
-#[trace("TC-484", "FR-369-AC-26")]
+#[trace("TC-484", "FR-369-AC-26", "FR-369-AC-29")]
 #[test]
 fn support_values_are_checked_against_the_entry_type_node() {
     let literal = |type_id: &Value, kind: &str, value: Value| json!({"term": "literal", "type": type_id, "value_kind": kind, "value": value});
@@ -1396,9 +1293,10 @@ fn support_values_are_checked_against_the_entry_type_node() {
     // Successful support-value checks release all arithmetic scratch.
     for value in ["1/3", "1"] {
         let package = with_support(vec![lit("rational", &rational_scalar, value)]);
-        let mut budget = NativeJoinBudget::unlimited();
-        joined(&package, entry_rows(&rational_node), &mut budget).expect("joins");
-        assert_eq!(budget.storage().live(), 0);
+        let bounds = filament_contract_model::exact_fixture::bounds();
+        let storage = filament_contract_model::exact_fixture::storage();
+        joined(&package, entry_rows(&rational_node), &bounds, &storage).expect("joins");
+        assert_eq!(storage.live(), 0);
     }
     // A refused decimal retains only its diagnostic. Copies and arithmetic
     // scratch are dropped on every exit.
@@ -1410,36 +1308,31 @@ fn support_values_are_checked_against_the_entry_type_node() {
         "123456789.0123456789",
     ] {
         let package = with_support(vec![lit("decimal", &decimal_scalar, value)]);
-        let mut budget = NativeJoinBudget::unlimited();
-        let error = joined(&package, entry_rows(&decimal_node), &mut budget).expect_err("refused");
+        let bounds = filament_contract_model::exact_fixture::bounds();
+        let storage = filament_contract_model::exact_fixture::storage();
+        let error =
+            joined(&package, entry_rows(&decimal_node), &bounds, &storage).expect_err("refused");
         assert_eq!(error.code, RowError::InvalidValue);
-        assert!(budget.storage().live() >= locus_of(&error).len() as u64);
+        assert!(storage.live() >= locus_of(&error).len() as u64);
         drop(error);
-        assert_eq!(budget.storage().live(), 0);
+        assert_eq!(storage.live(), 0);
     }
     let value = "123456789.0123456789";
     let package = with_support(vec![lit("decimal", &decimal_scalar, value)]);
-    let at = format!(
-        "{}/members/0/members/0/value",
-        member_at(&package, "random_k", 3)
-    );
-    let mut full = NativeJoinBudget::unlimited();
-    joined(&package, entry_rows(&decimal_node), &mut full).expect_err("refused");
-    let mut short = NativeJoinBudget::new(u64::MAX, 0);
-    let error = joined(&package, entry_rows(&decimal_node), &mut short).expect_err("short");
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let full = filament_contract_model::exact_fixture::storage();
+    joined(&package, entry_rows(&decimal_node), &bounds, &full).expect_err("refused");
+    let short = filament_exact::StorageBudget::new(filament_exact::StorageClass::Builder, 0);
+    let error = joined(&package, entry_rows(&decimal_node), &bounds, &short).expect_err("short");
     assert_eq!(error.code, RowError::Stopped);
     assert!(matches!(
         error.stop,
         Some(filament_exact::Stop::Physical(_))
     ));
-    assert_eq!(short.storage().live(), 0);
-    let mut short = work_only(full.visits() - 1);
-    let error = joined(&package, entry_rows(&decimal_node), &mut short).expect_err("short");
-    assert_eq!(error.code, RowError::Incomplete);
-    assert_eq!(locus_of(&error), at);
+    assert_eq!(short.live(), 0);
     assert!(
-        short.visit_denial().is_some(),
-        "the visit limit refused the step"
+        error.locus.is_none(),
+        "a denied diagnostic retains the original stop: {error:?}"
     );
 }
 
@@ -1544,28 +1437,21 @@ fn an_enumeration_entry_checks_the_literal_against_the_cases_it_names() {
     let entries = |node: &Value| rows(vec![data("k", &range()), data("p", node)], vec![]);
     let run = |value: Value, enums: &[filament_contract_model::SelectedSourceEnumRow]| {
         let package = with_value(value);
-        let mut budget = NativeJoinBudget::unlimited();
         let admitted = self::admitted(&package);
-        let selected = SelectedSourceObjects::from_stage_rows(
-            &admitted,
-            entries(&status_node),
-            filament_contract_model::SelectedSourceClockRows::EMPTY,
-        )
-        .expect("rows join");
-        let result = selected.join_probabilistic(enums, &mut budget);
-        (package, result, budget.visits())
+        let selected = bounded_source_rows(&admitted, entries(&status_node)).expect("rows join");
+        let bounds = filament_contract_model::exact_fixture::bounds();
+        let storage = filament_contract_model::exact_fixture::storage();
+        let result = selected.join_probabilistic_bounded(enums, &bounds, &storage);
+        (package, result)
     };
     let named = |ty: &Value, case: &str| json!({"term": "literal", "type": ty, "value_kind": "enum", "value": case});
     let both = [status.clone(), other.clone()];
 
     // An admitted case, the first and the last.
-    let (_, first, first_cost) = run(named(&status_node, "ACTIVE"), &both);
+    let (_, first) = run(named(&status_node, "ACTIVE"), &both);
     first.expect("the first case is admitted");
-    let (_, last, last_cost) = run(named(&status_node, "DONE"), &both);
+    let (_, last) = run(named(&status_node, "DONE"), &both);
     last.expect("the last case is admitted");
-    // Each case compared costs a visit; its text is admitted by the value
-    // bounds: the second case costs one more visit.
-    assert_eq!(last_cost, first_cost + 1);
 
     // A case the enumeration lacks, a case of another enumeration, and a
     // literal typed at another declaration refuse at the literal.
@@ -1581,7 +1467,7 @@ fn an_enumeration_entry_checks_the_literal_against_the_cases_it_names() {
             named(&other_node, "ACTIVE"),
         ),
     ] {
-        let (package, result, _) = run(value, &both);
+        let (package, result) = run(value, &both);
         let error = result.expect_err(case);
         assert_eq!(error.code, RowError::InvalidValue, "{case}");
         let at = format!(
@@ -1593,7 +1479,7 @@ fn an_enumeration_entry_checks_the_literal_against_the_cases_it_names() {
 
     // An enumeration `enums` does not hold refuses at the literal's type
     // member.
-    let (package, result, _) = run(named(&status_node, "ACTIVE"), std::slice::from_ref(&other));
+    let (package, result) = run(named(&status_node, "ACTIVE"), std::slice::from_ref(&other));
     let error = result.expect_err("an absent enumeration");
     assert_eq!(error.code, RowError::InvalidValue);
     assert_eq!(
@@ -1604,67 +1490,14 @@ fn an_enumeration_entry_checks_the_literal_against_the_cases_it_names() {
         )
     );
 
-    // The scan stops at the row of the enumeration: rows after it cost nothing.
-    let (_, alone, alone_cost) = run(named(&status_node, "DONE"), std::slice::from_ref(&status));
+    // Rows after the matched enumeration do not change semantic admission.
+    let (_, alone) = run(named(&status_node, "DONE"), std::slice::from_ref(&status));
     alone.expect("the enumeration alone");
-    assert_eq!(alone_cost, last_cost);
-    // A row met before the enumeration's row costs one visit.
-    let (_, behind, behind_cost) = run(
+    let (_, behind) = run(
         named(&status_node, "DONE"),
         &[other.clone(), status.clone()],
     );
     behind.expect("the enumeration behind another");
-    assert_eq!(behind_cost, alone_cost + 1);
-
-    // A refused visit of a long case that is not the match stops the join
-    // although the cases after it would fit: every allowance short of the
-    // visits of the case "Y" behind a 2000-byte case is `Incomplete`.
-    let long_package = with_value(named(&long_node, "Y"));
-    let long_admitted = self::admitted(&long_package);
-    let long_selected = SelectedSourceObjects::from_stage_rows(
-        &long_admitted,
-        entries(&long_node),
-        filament_contract_model::SelectedSourceClockRows::EMPTY,
-    )
-    .expect("rows");
-    let long_run = |allowed: u64| {
-        let mut budget = NativeJoinBudget::new(allowed, u64::MAX);
-        let result = long_selected.join_probabilistic(std::slice::from_ref(&long), &mut budget);
-        (result, budget.visits())
-    };
-    let (whole, long_cost) = long_run(u64::MAX);
-    whole.expect("the long enumeration joins");
-    for allowed in 0..long_cost {
-        assert_eq!(
-            long_run(allowed).0.expect_err("a short allowance").code,
-            RowError::Incomplete,
-            "{allowed}"
-        );
-    }
-
-    // Every work allowance short of the visits stops the join as `Incomplete`
-    // and the allowance of them all joins it.
-    for allowed in 0..=last_cost {
-        let package = with_value(named(&status_node, "DONE"));
-        let admitted = self::admitted(&package);
-        let selected = SelectedSourceObjects::from_stage_rows(
-            &admitted,
-            entries(&status_node),
-            filament_contract_model::SelectedSourceClockRows::EMPTY,
-        )
-        .expect("rows join");
-        let mut budget = NativeJoinBudget::new(allowed, u64::MAX);
-        let result = selected.join_probabilistic(&both, &mut budget);
-        if allowed < last_cost {
-            assert_eq!(
-                result.expect_err("a short allowance").code,
-                RowError::Incomplete,
-                "{allowed}"
-            );
-        } else {
-            result.expect("the whole allowance");
-        }
-    }
 }
 
 /// A row naming another type's operation by identity is no entry of the
@@ -1707,63 +1540,5 @@ fn a_selected_models_probabilistic_node_is_left_to_the_strict_read() {
         .expect("dependencies");
     dependencies.reverse();
     settle(&mut package);
-    let mut budget = NativeJoinBudget::unlimited();
-    joined(&package, poke_rows(), &mut budget).expect("selected nodes are not joined");
-    // The selected node is met (one unit) and not joined: the count is the
-    // AC-25 one of the nodes of this package.
-    assert_eq!(budget.visits(), ac25_work(&package));
-}
-
-/// The workload of a model with supertypes charges one visit for each
-/// supertype edge read, one for each operation entry of the lineage and one
-/// for each row; a repeated supertype edge is read and charged each time.
-#[trace("TC-484", "FR-369-AC-26")]
-#[test]
-fn a_workloads_supertype_edges_are_charged() {
-    let row = |declaring: &str, operation: &str| {
-        aggregate(vec![
-            binding("declaring", reference_to(declaring)),
-            binding("operation", text(operation)),
-            binding("weight", rational("1")),
-        ])
-    };
-    let mut package = package();
-    nodes_mut(&mut package).push(super::probabilistic(
-        "workload_other",
-        "workload",
-        aggregate(vec![
-            binding("model", reference_to("qualified:Other")),
-            binding("name", text("W2")),
-            binding(
-                "weights",
-                aggregate(vec![
-                    row("qualified:O", "step"),
-                    row("qualified:Other", "poke"),
-                ]),
-            ),
-        ]),
-    ));
-    settle(&mut package);
-    let o = || id("qualified:O");
-    // The workload of `Other` over the lineage `Other`, `O`, on top of the
-    // AC-25 count (which meets the added node): each supertype edge read (1)
-    // and looked up among the lineage so far (1 for the first edge, 2 for a
-    // repeat of it); the entries `Other::poke` (1) and `O::step` (1); the row
-    // `O::step`: itself (1), its type in the lineage (2), `step` among the
-    // declared (2); the row `Other::poke`: itself (1), its type (1), `poke`
-    // among the declared (1); `poke` among the named (2) and `step` among
-    // them (1); and the effective operations: each of the 2 declared
-    // operations against the 2 declared ones (4). Text costs no visit.
-    let rest = 1 + 1 + (1 + 2 + 2) + (1 + 1 + 1) + 2 + 1 + 4;
-    for (supertypes, edges) in [(vec![o()], 1 + 1), (vec![o(), o()], (1 + 1) + (1 + 2))] {
-        let rows = || rows(vec![data("k", &range())], supertypes.clone());
-        let total = ac25_work(&package) + edges + rest;
-        let mut budget = work_only(total);
-        joined(&package, rows(), &mut budget).expect("the full count admits");
-        assert_eq!(budget.visits(), total);
-        assert_eq!(budget.storage().live(), 0);
-        let mut budget = work_only(total - 1);
-        let error = joined(&package, rows(), &mut budget).expect_err("one short");
-        assert_eq!(error.code, RowError::Incomplete);
-    }
+    join(&package, poke_rows()).expect("selected nodes are not joined");
 }

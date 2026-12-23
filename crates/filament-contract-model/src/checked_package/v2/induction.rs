@@ -531,14 +531,19 @@ mod tests {
             }
         }
 
-        fn check(&self, allowance: u64) -> (Result<(), ValidationFailure>, u64) {
+        fn check(&self) -> Result<(), ValidationFailure> {
             let index: GraphIndex<'_> = self
                 .nodes
                 .iter()
                 .enumerate()
                 .map(|(position, node)| (&node.node_id, position))
                 .collect();
-            let mut cx = ReadContext::new(allowance);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             let result = validate(
                 &self.nodes,
                 &self.kinds,
@@ -547,7 +552,7 @@ mod tests {
                 &self.keys,
                 &mut cx,
             );
-            (result, cx.consumed())
+            result
         }
     }
 
@@ -575,25 +580,6 @@ mod tests {
 
     #[test]
     #[trace("FR-038-AC-683", "FR-322-AC-667")]
-    fn induction_members_keep_the_original_work_allowance() {
-        let fixture = Fixture::new();
-        let (result, used) = fixture.check(u64::MAX);
-        result.expect("matching predicates and integer order admit");
-        fixture.check(used).0.expect("exact allowance admits");
-        let Err(ValidationFailure::Incomplete(record)) = fixture.check(used - 1).0 else {
-            panic!("one denied step must preserve the original incomplete outcome");
-        };
-        assert_eq!(record.limit_kind, super::super::CheckedPackageLimit::Work);
-        assert!(record
-            .path
-            .as_ref()
-            .unwrap()
-            .as_str()
-            .starts_with("/semantic_graph/nodes/10"));
-    }
-
-    #[test]
-    #[trace("FR-038-AC-683", "FR-322-AC-667")]
     fn malformed_induction_roles_signatures_and_identity_are_refused() {
         for defect in 0..7 {
             let mut fixture = Fixture::new();
@@ -610,7 +596,7 @@ mod tests {
                 5 => Arc::make_mut(&mut fixture.keys[10]).path.swap(3, 4),
                 _ => fixture.terms[7] = Some(function(&[id("a"), id("a")], &id("True"))),
             }
-            let Err(ValidationFailure::Refused(refusal)) = fixture.check(u64::MAX).0 else {
+            let Err(ValidationFailure::Refused(refusal)) = fixture.check() else {
                 panic!("defect {defect} must refuse")
             };
             assert_eq!(

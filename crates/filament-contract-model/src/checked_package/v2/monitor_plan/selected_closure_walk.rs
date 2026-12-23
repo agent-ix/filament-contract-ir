@@ -5,9 +5,7 @@
 //! These IDs are not declaration or Exact facts and cannot build an environment.
 
 use super::*;
-use crate::checked_package::v2::native_join_budget::{read_visit, NativeReadDenied};
 use crate::checked_package::v2::typed_terms::{SelectedTermEdge, SelectedTermVisit};
-use crate::checked_package::v2::{NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum EdgeRole {
@@ -38,171 +36,41 @@ pub(super) struct SelectedGraphWalkError {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum RuntimeWalkError {
+pub(super) enum BoundedRuntimeWalkError {
     Semantic(SelectedGraphWalkError),
-    Native(NativeReadDenied),
     Stopped(filament_exact::Stop),
 }
-impl From<filament_exact::Stop> for RuntimeWalkError {
+
+impl From<filament_exact::Stop> for BoundedRuntimeWalkError {
     fn from(stop: filament_exact::Stop) -> Self {
         Self::Stopped(stop)
     }
 }
-impl From<NativeReadDenied> for RuntimeWalkError {
-    fn from(error: NativeReadDenied) -> Self {
-        Self::Native(error)
-    }
-}
 
-struct Walk<'a, 'b> {
-    package: &'a CheckedPackageV2,
-    budget: &'b mut NativeJoinBudget,
-    pending: storage::LeasedVec<(&'a CheckedNodeId, NativeJoinLocusSource)>,
-    seen_nodes: storage::LeasedVec<&'a CheckedNodeId>,
-    seen_edges: storage::LeasedVec<(&'a CheckedNodeId, EdgeRole, &'a CheckedNodeId)>,
-    nodes: storage::LeasedVec<CheckedNodeId>,
-}
-
-impl<'a> Walk<'a, '_> {
-    fn error(&mut self, code: SelectedGraphWalkErrorCode, at: &CheckedNodeId) -> RuntimeWalkError {
-        let at = match super::super::DiagnosticNode::copy(
-            at,
-            self.budget.bounds(),
-            self.budget.storage(),
-        ) {
-            Ok(at) => at,
-            Err(stop) => return stop.into(),
-        };
-        RuntimeWalkError::Semantic(SelectedGraphWalkError { code, at })
-    }
-
-    fn charge(&mut self, _at: &CheckedNodeId) -> Result<(), RuntimeWalkError> {
-        self.budget.set_locus_form("monitor_graph_inspection");
-        read_visit(self.budget, 1)?;
-        Ok(())
-    }
-    fn seed(&mut self, id: &'a CheckedNodeId) -> Result<(), RuntimeWalkError> {
-        self.charge(id)?;
-        self.pending.push((
-            id,
-            self.budget
-                .active_locus()
-                .expect("monitor seed context")
-                .source,
-        ))?;
-        Ok(())
-    }
-
-    fn edge(
-        &mut self,
-        from: &'a CheckedNodeId,
-        role: EdgeRole,
-        to: &'a CheckedNodeId,
-    ) -> Result<(), RuntimeWalkError> {
-        // The enclosing admitted node/term inspection covers this borrowed
-        // identity comparison. A repeated edge creates no owning key or charge.
-        let edge = (from, role, to);
-        if self.seen_edges.binary_search(&edge).is_ok() {
-            return Ok(());
-        }
-        self.charge(to)?;
-        self.seen_edges.insert_unique(edge)?;
-        self.pending.push((
-            to,
-            self.budget
-                .active_locus()
-                .expect("monitor edge context")
-                .source,
-        ))?;
-        Ok(())
-    }
-
-    fn visit(&mut self) -> Result<(), RuntimeWalkError> {
-        while let Some((id, source)) = self.pending.pop() {
-            self.budget.set_active_locus(Some(NativeJoinLocus {
-                source,
-                form: "monitor_graph_node",
-            }));
-            self.charge(id)?;
-            if !self.seen_nodes.insert_unique(id)? {
-                continue;
-            }
-            self.charge(id)?;
-            let Some((position, node)) = self.package.node_with_position(id) else {
-                let code = if id.package.as_ref() == self.package.name() {
-                    SelectedGraphWalkErrorCode::UnknownNode
-                } else {
-                    SelectedGraphWalkErrorCode::ForeignDependency
-                };
-                return Err(self.error(code, id));
-            };
-            self.budget
-                .set_locus_source(NativeJoinLocusSource::GraphNode(position));
-            let (id_copy, lease) = storage::copy_node(id, self.budget.storage())?;
-            self.nodes.push(id_copy)?;
-            self.nodes.retain_payload(lease);
-            let canonical = &node.node_id;
-            for dependency in &node.dependencies {
-                self.edge(canonical, EdgeRole::Dependency, dependency)?;
-            }
-            self.edge(canonical, EdgeRole::SemanticType, &node.semantic_type)?;
-            let term = self
-                .package
-                .term(id)
-                .expect("admitted graph node has a retained typed term");
-            let bounds = self.budget.bounds().clone();
-            let owner = self.budget.storage().clone();
-            term.visit_selected_edges_bounded(canonical, &bounds, &owner, |event| match event {
-                SelectedTermVisit::Term => self.charge(id),
-                SelectedTermVisit::Edge(kind, target) => {
-                    let role = match kind {
-                        SelectedTermEdge::Reference => EdgeRole::TermReference,
-                        SelectedTermEdge::Type => EdgeRole::TermType,
-                        SelectedTermEdge::OperationMember => EdgeRole::TermOperationMember,
-                        SelectedTermEdge::Dependency(package) => {
-                            if package != self.package.name() {
-                                self.charge(target)?;
-                                return Err(self
-                                    .error(SelectedGraphWalkErrorCode::ForeignDependency, target));
-                            }
-                            EdgeRole::TermDependency
-                        }
-                        SelectedTermEdge::Unsupported => {
-                            self.charge(target)?;
-                            return Err(
-                                self.error(SelectedGraphWalkErrorCode::UnsupportedTerm, target)
-                            );
-                        }
-                    };
-                    self.edge(canonical, role, target)
-                }
-            })?;
-        }
-        Ok(())
-    }
-}
-
-impl CheckedMonitorPlanRef<'_> {
+impl<'a> CheckedMonitorPlanRef<'a> {
     /// Internal prerequisite only: reached graph IDs are not a type closure.
-    pub(super) fn selected_graph_walk(
+    pub(super) fn selected_graph_walk_bounded(
         &self,
-        budget: &mut NativeJoinBudget,
-    ) -> Result<SelectedGraphWalk, RuntimeWalkError> {
-        budget.set_active_locus(Some(NativeJoinLocus {
-            source: NativeJoinLocusSource::MonitorSeed(0),
-            form: "monitor_graph_storage",
-        }));
-        let owner = budget.storage().clone();
-        let mut walk = Walk {
-            package: self.package,
-            budget,
-            pending: storage::LeasedVec::with_capacity(&owner, 0)?,
-            seen_nodes: storage::LeasedVec::with_capacity(&owner, 0)?,
-            seen_edges: storage::LeasedVec::with_capacity(&owner, 0)?,
-            nodes: storage::LeasedVec::with_capacity(&owner, 0)?,
+        bounds: &filament_exact::Bounds,
+        storage_budget: &filament_exact::StorageBudget,
+    ) -> Result<SelectedGraphWalk, BoundedRuntimeWalkError> {
+        let mut pending: storage::LeasedVec<&'a CheckedNodeId> =
+            storage::LeasedVec::with_capacity(storage_budget, 0)
+                .map_err(BoundedRuntimeWalkError::Stopped)?;
+        let mut seen_nodes: storage::LeasedVec<&'a CheckedNodeId> =
+            storage::LeasedVec::with_capacity(storage_budget, 0)
+                .map_err(BoundedRuntimeWalkError::Stopped)?;
+        let mut seen_edges: storage::LeasedVec<(&'a CheckedNodeId, EdgeRole, &'a CheckedNodeId)> =
+            storage::LeasedVec::with_capacity(storage_budget, 0)
+                .map_err(BoundedRuntimeWalkError::Stopped)?;
+        let mut nodes = storage::LeasedVec::with_capacity(storage_budget, 0)
+            .map_err(BoundedRuntimeWalkError::Stopped)?;
+        let poll = || bounds.poll().map_err(BoundedRuntimeWalkError::Stopped);
+        let mut seed = |id: &'a CheckedNodeId| -> Result<(), BoundedRuntimeWalkError> {
+            poll()?;
+            pending.push(id).map_err(BoundedRuntimeWalkError::Stopped)
         };
-        let mut seed_index = 0;
-        for seed in [
+        for id in [
             self.state(),
             self.inputs(),
             self.scope(),
@@ -212,12 +80,7 @@ impl CheckedMonitorPlanRef<'_> {
             self.on_watermark().node_id(),
             self.on_gap().node_id(),
         ] {
-            walk.budget.set_active_locus(Some(NativeJoinLocus {
-                source: NativeJoinLocusSource::MonitorSeed(seed_index),
-                form: "monitor_seed",
-            }));
-            walk.seed(seed)?;
-            seed_index += 1;
+            seed(id)?;
         }
         for entry in [
             self.init(),
@@ -226,30 +89,111 @@ impl CheckedMonitorPlanRef<'_> {
             self.on_gap(),
         ] {
             for ty in entry.parameter_types() {
-                walk.budget.set_active_locus(Some(NativeJoinLocus {
-                    source: NativeJoinLocusSource::MonitorSeed(seed_index),
-                    form: "monitor_parameter_seed",
-                }));
-                walk.seed(ty)?;
-                seed_index += 1;
+                seed(ty)?;
             }
-            walk.budget.set_active_locus(Some(NativeJoinLocus {
-                source: NativeJoinLocusSource::MonitorSeed(seed_index),
-                form: "monitor_result_seed",
-            }));
-            walk.seed(entry.result_type())?;
-            seed_index += 1;
+            seed(entry.result_type())?;
         }
-        // FR-357-AC-18: the tick unit premise seeds its unit and, through the
-        // unit's semantic type, its dimension. It is last so that every other
-        // seed keeps its index and locus.
-        walk.budget.set_active_locus(Some(NativeJoinLocus {
-            source: NativeJoinLocusSource::MonitorSeed(seed_index),
-            form: "monitor_tick_unit_seed",
-        }));
-        walk.seed(self.tick_unit())?;
-        walk.visit()?;
-        Ok(SelectedGraphWalk { nodes: walk.nodes })
+        seed(self.tick_unit())?;
+        drop(seed);
+
+        while let Some(id) = pending.pop() {
+            poll()?;
+            if !seen_nodes
+                .insert_unique(id)
+                .map_err(BoundedRuntimeWalkError::Stopped)?
+            {
+                continue;
+            }
+            let Some((_, node)) = self.package.node_with_position(id) else {
+                let code = if id.package.as_ref() == self.package.name() {
+                    SelectedGraphWalkErrorCode::UnknownNode
+                } else {
+                    SelectedGraphWalkErrorCode::ForeignDependency
+                };
+                let at = super::super::DiagnosticNode::copy(id, bounds, storage_budget)
+                    .map_err(BoundedRuntimeWalkError::Stopped)?;
+                return Err(BoundedRuntimeWalkError::Semantic(SelectedGraphWalkError {
+                    code,
+                    at,
+                }));
+            };
+            let (id_copy, lease) =
+                storage::copy_node(id, storage_budget).map_err(BoundedRuntimeWalkError::Stopped)?;
+            nodes
+                .push(id_copy)
+                .map_err(BoundedRuntimeWalkError::Stopped)?;
+            nodes.retain_payload(lease);
+            let canonical: &'a CheckedNodeId = &node.node_id;
+            let mut follow = |role: EdgeRole,
+                              target: &'a CheckedNodeId|
+             -> Result<(), BoundedRuntimeWalkError> {
+                poll()?;
+                let edge = (canonical, role, target);
+                if seen_edges.binary_search(&edge).is_ok() {
+                    return Ok(());
+                }
+                seen_edges
+                    .insert_unique(edge)
+                    .map_err(BoundedRuntimeWalkError::Stopped)?;
+                pending
+                    .push(target)
+                    .map_err(BoundedRuntimeWalkError::Stopped)
+            };
+            for dependency in &node.dependencies {
+                follow(EdgeRole::Dependency, dependency)?;
+            }
+            follow(EdgeRole::SemanticType, &node.semantic_type)?;
+            let term = self
+                .package
+                .term(id)
+                .expect("admitted graph node has a retained typed term");
+            term.visit_selected_edges_bounded(canonical, bounds, storage_budget, |event| {
+                poll()?;
+                match event {
+                    SelectedTermVisit::Term => Ok(()),
+                    SelectedTermVisit::Edge(kind, target) => {
+                        let role = match kind {
+                            SelectedTermEdge::Reference => EdgeRole::TermReference,
+                            SelectedTermEdge::Type => EdgeRole::TermType,
+                            SelectedTermEdge::OperationMember => EdgeRole::TermOperationMember,
+                            SelectedTermEdge::Dependency(package) => {
+                                if package != self.package.name() {
+                                    let at = super::super::DiagnosticNode::copy(
+                                        target,
+                                        bounds,
+                                        storage_budget,
+                                    )
+                                    .map_err(BoundedRuntimeWalkError::Stopped)?;
+                                    return Err(BoundedRuntimeWalkError::Semantic(
+                                        SelectedGraphWalkError {
+                                            code: SelectedGraphWalkErrorCode::ForeignDependency,
+                                            at,
+                                        },
+                                    ));
+                                }
+                                EdgeRole::TermDependency
+                            }
+                            SelectedTermEdge::Unsupported => {
+                                let at = super::super::DiagnosticNode::copy(
+                                    target,
+                                    bounds,
+                                    storage_budget,
+                                )
+                                .map_err(BoundedRuntimeWalkError::Stopped)?;
+                                return Err(BoundedRuntimeWalkError::Semantic(
+                                    SelectedGraphWalkError {
+                                        code: SelectedGraphWalkErrorCode::UnsupportedTerm,
+                                        at,
+                                    },
+                                ));
+                            }
+                        };
+                        follow(role, target)
+                    }
+                }
+            })?;
+        }
+        Ok(SelectedGraphWalk { nodes })
     }
 }
 
@@ -347,33 +291,28 @@ mod tests {
     fn selected_walk_is_bounded_deduplicated_and_clone_stable() {
         let package = admitted_seeded_package(false);
         let plan = package.monitor_plans().next().expect("internal seed plan");
-        let mut measured = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let bounds = crate::exact_fixture::bounds();
+        let storage = crate::exact_fixture::storage();
         let complete = plan
-            .selected_graph_walk(&mut measured)
+            .selected_graph_walk_bounded(&bounds, &storage)
             .expect("selected walk");
-        let needed = measured.visits();
         let application = plan.init().node_id().clone();
         let frame = id_for(&package, "state", "frame");
         assert!(complete.nodes.contains(&application));
         assert!(!complete.nodes.contains(&frame));
-        assert!(needed > complete.nodes.len() as u64);
         assert_eq!(
             &plan
-                .selected_graph_walk(&mut NativeJoinBudget::new(needed, u64::MAX))
+                .selected_graph_walk_bounded(&bounds, &crate::exact_fixture::storage())
                 .unwrap(),
             &complete
         );
-        let denied = plan
-            .selected_graph_walk(&mut NativeJoinBudget::new(needed - 1, u64::MAX))
-            .unwrap_err();
-        assert!(matches!(denied, RuntimeWalkError::Native(_)));
         assert_eq!(
             package
                 .clone()
                 .monitor_plans()
                 .next()
                 .unwrap()
-                .selected_graph_walk(&mut NativeJoinBudget::new(needed, u64::MAX)),
+                .selected_graph_walk_bounded(&bounds, &crate::exact_fixture::storage()),
             Ok(complete)
         );
         let extra = admitted_seeded_package(true);
@@ -382,12 +321,12 @@ mod tests {
                 .monitor_plans()
                 .next()
                 .unwrap()
-                .selected_graph_walk(&mut NativeJoinBudget::new(u64::MAX, u64::MAX)),
+                .selected_graph_walk_bounded(&bounds, &crate::exact_fixture::storage()),
             package
                 .monitor_plans()
                 .next()
                 .unwrap()
-                .selected_graph_walk(&mut NativeJoinBudget::new(u64::MAX, u64::MAX))
+                .selected_graph_walk_bounded(&bounds, &crate::exact_fixture::storage())
         );
     }
 
@@ -420,13 +359,14 @@ mod tests {
             package: "other/package".into(),
             node: foreign.clone(),
         };
+        let bounds = crate::exact_fixture::bounds();
         let error = package
             .monitor_plans()
             .next()
             .unwrap()
-            .selected_graph_walk(&mut NativeJoinBudget::new(u64::MAX, u64::MAX))
+            .selected_graph_walk_bounded(&bounds, &crate::exact_fixture::storage())
             .unwrap_err();
-        let RuntimeWalkError::Semantic(error) = error else {
+        let BoundedRuntimeWalkError::Semantic(error) = error else {
             panic!("expected semantic refusal")
         };
         assert_eq!(error.code, SelectedGraphWalkErrorCode::ForeignDependency);
@@ -462,68 +402,18 @@ mod tests {
             deletes: Vec::new(),
             deletes_scoped: Vec::new(),
         };
+        let bounds = crate::exact_fixture::bounds();
         let error = package
             .monitor_plans()
             .next()
             .unwrap()
-            .selected_graph_walk(&mut NativeJoinBudget::new(u64::MAX, u64::MAX))
+            .selected_graph_walk_bounded(&bounds, &crate::exact_fixture::storage())
             .unwrap_err();
-        let RuntimeWalkError::Semantic(error) = error else {
+        let BoundedRuntimeWalkError::Semantic(error) = error else {
             panic!("expected semantic refusal")
         };
         assert_eq!(error.code, SelectedGraphWalkErrorCode::UnsupportedTerm);
         assert_eq!(*error.at, entry);
-    }
-
-    /// Trace: FR-357-AC-12. A second identical reference visits one more
-    /// term, while the already visited graph edge adds no further visit.
-    #[cfg(feature = "fspec-conformance")]
-    #[test]
-    #[ignore = "requires FILAMENT_SPECIFICATION_DIR checkout; run in FSpec conformance lane"]
-    fn repeated_reference_edge_is_charged_once() {
-        let mut single = admitted_seeded_package(false);
-        let entry = single
-            .monitor_plans()
-            .next()
-            .unwrap()
-            .init()
-            .node_id()
-            .clone();
-        let target = single.monitor_plans().next().unwrap().state().clone();
-        let position = single
-            .resolved_graph()
-            .nodes
-            .iter()
-            .position(|node| node.node_id == entry)
-            .unwrap();
-        std::sync::Arc::make_mut(&mut single.wire)
-            .semantic_graph
-            .nodes[position]
-            .body = CheckedTerm::aggregate(vec![CheckedTerm::reference(target.clone())]);
-        let mut repeated = single.clone();
-        std::sync::Arc::make_mut(&mut repeated.wire)
-            .semantic_graph
-            .nodes[position]
-            .body = CheckedTerm::aggregate(vec![
-            CheckedTerm::reference(target.clone()),
-            CheckedTerm::reference(target),
-        ]);
-        let mut once_budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let once = single
-            .monitor_plans()
-            .next()
-            .unwrap()
-            .selected_graph_walk(&mut once_budget)
-            .unwrap();
-        let mut twice_budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let twice = repeated
-            .monitor_plans()
-            .next()
-            .unwrap()
-            .selected_graph_walk(&mut twice_budget)
-            .unwrap();
-        assert_eq!(twice.nodes, once.nodes);
-        assert_eq!(twice_budget.visits(), once_budget.visits() + 1);
     }
 
     /// Trace: FR-357-AC-12. A wide ordinary body stops on its first

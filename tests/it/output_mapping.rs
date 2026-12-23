@@ -6,7 +6,7 @@ use filament_contract_model::{
     DiagnosticCode, MappingAllocationPoint, MappingCancellation, MappingCancellationToken,
     MappingCandidate, MappingCause, MappingCondition, MappingDependencyKind, MappingDependencyRef,
     MappingDisposition, MappingExecutionControl, MappingLimits, MappingRequestError,
-    MappingRequestErrorCode, MappingWorkBudget, ModelSourceSelection, NativeSourceSelection,
+    MappingRequestErrorCode, ModelSourceSelection, NativeSourceSelection,
     ObservationAdequacyRef, ObservationAdequacyState, OutputByteRegion, OutputCapability,
     OutputGeneratorIdentity, OutputMapper, OutputMappingProfile, PackageId, ProtocolAdequacyRef,
     ProtocolAdequacyState, RequestedMappingObligation, RequirementId, RequirementRef,
@@ -124,7 +124,7 @@ fn selections() -> (
 }
 
 fn limits() -> MappingLimits {
-    MappingLimits::new(64 * 1024, 32, 1_024, 128, 4_096, 32, 64 * 1024).expect("positive limits")
+    MappingLimits::new(64 * 1024, 32, 1_024, 128, 32, 64 * 1024).expect("positive limits")
 }
 
 fn requested(package: &BoundPackage) -> Vec<RequestedMappingObligation> {
@@ -356,12 +356,12 @@ fn tc_043_request_admission_refuses_population_and_resource_mutations() {
     }
 
     assert_eq!(
-        MappingLimits::new(0, 1, 1, 1, 1, 1, 1)
+        MappingLimits::new(0, 1, 1, 1, 1, 1)
             .expect_err("zero request limit accepted")
             .code(),
         MappingRequestErrorCode::ZeroLimit
     );
-    let one_short = MappingLimits::new(64 * 1024, 1, 1_024, 128, 4_096, 32, 64 * 1024)
+    let one_short = MappingLimits::new(64 * 1024, 1, 1_024, 128, 32, 64 * 1024)
         .expect("positive limits");
     assert_eq!(
         admit(&package, valid.clone(), ocl_profile(), one_short)
@@ -370,22 +370,14 @@ fn tc_043_request_admission_refuses_population_and_resource_mutations() {
         MappingRequestErrorCode::ObligationLimitExceeded
     );
     let one_short_nodes =
-        MappingLimits::new(64 * 1024, 32, 1, 128, 4_096, 32, 64 * 1024).expect("positive limits");
+        MappingLimits::new(64 * 1024, 32, 1, 128, 32, 64 * 1024).expect("positive limits");
     assert_eq!(
         admit(&package, valid.clone(), ocl_profile(), one_short_nodes,)
             .expect_err("expression node overage accepted")
             .code(),
         MappingRequestErrorCode::ExpressionNodeLimitExceeded
     );
-    let one_short_work =
-        MappingLimits::new(64 * 1024, 32, 1_024, 128, 1, 32, 64 * 1024).expect("positive limits");
-    assert_eq!(
-        admit(&package, valid.clone(), ocl_profile(), one_short_work)
-            .expect_err("minimum mapping-work overage accepted")
-            .code(),
-        MappingRequestErrorCode::MappingWorkLimitExceeded
-    );
-    let one_short_records = MappingLimits::new(64 * 1024, 32, 1_024, 128, 4_096, 1, 64 * 1024)
+    let one_short_records = MappingLimits::new(64 * 1024, 32, 1_024, 128, 1, 64 * 1024)
         .expect("positive limits");
     assert_eq!(
         admit(&package, valid.clone(), ocl_profile(), one_short_records,)
@@ -396,7 +388,7 @@ fn tc_043_request_admission_refuses_population_and_resource_mutations() {
     let measured = admit(&package, valid.clone(), ocl_profile(), limits())
         .expect("measure baseline request")
         .request_bytes();
-    let exact_request = MappingLimits::new(measured, 32, 1_024, 128, 4_096, 32, 64 * 1024)
+    let exact_request = MappingLimits::new(measured, 32, 1_024, 128, 32, 64 * 1024)
         .expect("exact request-byte limit");
     assert_eq!(
         admit(&package, valid.clone(), ocl_profile(), exact_request)
@@ -409,7 +401,6 @@ fn tc_043_request_admission_refuses_population_and_resource_mutations() {
         32,
         1_024,
         128,
-        4_096,
         32,
         64 * 1024,
     )
@@ -457,7 +448,7 @@ fn tc_043_request_admission_refuses_population_and_resource_mutations() {
         &nested,
         requested(&nested),
         ocl_profile(),
-        MappingLimits::new(64 * 1024, 2, 4, 2, 4_096, 2, 64 * 1024)
+        MappingLimits::new(64 * 1024, 2, 4, 2, 2, 64 * 1024)
             .expect("exact nested-expression limits"),
     )
     .expect("exact nested-expression boundary");
@@ -468,7 +459,7 @@ fn tc_043_request_admission_refuses_population_and_resource_mutations() {
             &nested,
             requested(&nested),
             ocl_profile(),
-            MappingLimits::new(64 * 1024, 2, 4, 1, 4_096, 2, 64 * 1024)
+            MappingLimits::new(64 * 1024, 2, 4, 1, 2, 64 * 1024)
                 .expect("one-short depth limit"),
         )
         .expect_err("nesting-depth overage accepted")
@@ -573,7 +564,6 @@ fn candidate(
             )
             .expect("protocol adequacy"),
         ),
-        2,
     )
 }
 
@@ -697,7 +687,7 @@ fn tc_043_mapping_candidate_invariants_are_closed_and_non_boolean() {
 /// Also exercises FSpec NFR-060.
 #[trace("TC-043", "FR-033-AC-2", "FR-033-AC-4")]
 #[test]
-fn tc_043_candidate_regions_dependencies_and_work_fail_closed() {
+fn tc_043_candidate_regions_and_dependencies_fail_closed() {
     let package = bound_package();
     let identity = package.clauses()[0].identity().clone();
     let dependency = dependency(MappingDependencyKind::Semantic, "boolean");
@@ -712,7 +702,6 @@ fn tc_043_candidate_regions_dependencies_and_work_fail_closed() {
         vec![],
         None,
         None,
-        1,
     )
     .is_err());
     assert!(MappingCandidate::new(
@@ -726,7 +715,6 @@ fn tc_043_candidate_regions_dependencies_and_work_fail_closed() {
         vec![],
         None,
         None,
-        1,
     )
     .is_err());
     assert!(MappingCandidate::new(
@@ -740,7 +728,6 @@ fn tc_043_candidate_regions_dependencies_and_work_fail_closed() {
         vec![],
         None,
         None,
-        1,
     )
     .is_err());
     assert!(MappingCandidate::new(
@@ -754,7 +741,6 @@ fn tc_043_candidate_regions_dependencies_and_work_fail_closed() {
         vec![],
         None,
         None,
-        1,
     )
     .is_err());
     assert!(MappingCandidate::new(
@@ -768,9 +754,8 @@ fn tc_043_candidate_regions_dependencies_and_work_fail_closed() {
         vec![],
         None,
         None,
-        0,
     )
-    .is_err());
+    .is_ok());
 }
 
 struct FixedMapper {
@@ -786,7 +771,6 @@ impl OutputMapper for FixedMapper {
     fn map_obligation(
         &mut self,
         _obligation: &AdmittedMappingObligation,
-        _budget: MappingWorkBudget,
     ) -> Result<MappingCandidate, MappingRequestError> {
         Ok(self.candidate.clone())
     }
@@ -805,7 +789,6 @@ impl OutputMapper for OperationalFailureMapper {
     fn map_obligation(
         &mut self,
         _obligation: &AdmittedMappingObligation,
-        _budget: MappingWorkBudget,
     ) -> Result<MappingCandidate, MappingRequestError> {
         self.invoked = true;
         Err(MappingRequestError::mapper_failed(
@@ -863,7 +846,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
         vec![],
         None,
         None,
-        1,
     )
     .expect("baseline candidate");
     let baseline_record = mapped_record(&request, baseline.clone());
@@ -879,7 +861,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
         vec![],
         None,
         None,
-        1,
     )
     .expect("dependency mutation");
     assert_ne!(baseline_record, mapped_record(&request, changed_dependency));
@@ -895,7 +876,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
         vec![],
         None,
         None,
-        1,
     )
     .expect("region mutation");
     assert_ne!(baseline_record, mapped_record(&request, changed_region));
@@ -911,7 +891,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
         vec![],
         None,
         None,
-        1,
     )
     .expect("conditional mutation");
     assert_ne!(baseline_record, mapped_record(&request, conditional));
@@ -926,7 +905,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
         vec![],
         None,
         None,
-        1,
     )
     .expect("condition-code mutation");
     let conditional_original = MappingCandidate::new(
@@ -940,7 +918,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
         vec![],
         None,
         None,
-        1,
     )
     .expect("original condition code");
     assert_ne!(
@@ -959,7 +936,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
         vec![cause("unsupported")],
         None,
         None,
-        1,
     )
     .expect("original unrepresented cause");
     let unrepresented_other = MappingCandidate::new(
@@ -973,7 +949,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
         vec![cause("different-cause")],
         None,
         None,
-        1,
     )
     .expect("changed unrepresented cause");
     assert_ne!(
@@ -1000,7 +975,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
             .expect("observation adequacy"),
         ),
         None,
-        1,
     )
     .expect("adequacy mutation");
     assert_ne!(baseline_record, mapped_record(&request, with_adequacy));
@@ -1024,7 +998,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
             )
             .expect("protocol adequacy"),
         ),
-        1,
     )
     .expect("protocol-adequacy mutation");
     assert_ne!(
@@ -1044,7 +1017,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
         vec![cause("unsupported")],
         None,
         None,
-        1,
     )
     .expect("incomplete-source candidate");
     let ready_unrepresented = MappingCandidate::new(
@@ -1058,7 +1030,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
         vec![cause("unsupported")],
         None,
         None,
-        1,
     )
     .expect("ready-source unrepresented candidate");
     assert_ne!(
@@ -1086,7 +1057,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
         vec![],
         None,
         None,
-        1,
     )
     .expect("SysML candidate");
     assert_ne!(
@@ -1106,7 +1076,6 @@ fn tc_043_record_content_retains_each_semantic_axis() {
         vec![],
         None,
         None,
-        1,
     )
     .expect("second source candidate");
     assert_ne!(
@@ -1158,7 +1127,6 @@ struct DeterministicMapper {
     seen: Vec<ClauseRef>,
     override_identity: Option<ClauseRef>,
     override_source_state: Option<SourceFactState>,
-    work: u64,
     prefix: Box<str>,
     cancel_after_first: Option<MappingCancellationToken>,
 }
@@ -1170,7 +1138,6 @@ impl DeterministicMapper {
             seen: vec![],
             override_identity: None,
             override_source_state: None,
-            work: 2,
             prefix: "-- ".into(),
             cancel_after_first: None,
         }
@@ -1185,9 +1152,7 @@ impl OutputMapper for DeterministicMapper {
     fn map_obligation(
         &mut self,
         obligation: &AdmittedMappingObligation,
-        budget: MappingWorkBudget,
     ) -> Result<MappingCandidate, MappingRequestError> {
-        assert!(budget.remaining() > 0);
         self.seen.push(obligation.identity().clone());
         let fragment = format!("{}{}\n", self.prefix, obligation.identity().clause()).into_bytes();
         if self.seen.len() == 1 {
@@ -1209,7 +1174,6 @@ impl OutputMapper for DeterministicMapper {
             vec![],
             None,
             None,
-            self.work,
         )
     }
 }
@@ -1234,7 +1198,6 @@ fn tc_043_mapper_dispatch_is_ordered_complete_and_identity_bearing() {
             .collect::<Vec<_>>()
     );
     assert_eq!(mapped.records().len(), request.obligations().len());
-    assert_eq!(mapped.mapping_work(), 4);
     assert!(mapped.emitted_bytes() > 0);
     assert_ne!(mapped.records()[0], mapped.records()[1]);
     assert_eq!(
@@ -1292,19 +1255,7 @@ fn tc_043_mapper_mismatch_cross_wiring_and_exhaustion_refuse_atomically() {
         MappingRequestErrorCode::CandidateObligationMismatch
     );
 
-    let tight_limits = MappingLimits::new(64 * 1024, 32, 1_024, 128, 2, 32, 64 * 1024)
-        .expect("tight positive work limit");
-    let tight_request = admit(&package, requested(&package), ocl_profile(), tight_limits)
-        .expect("minimum admitted work budget");
-    let mut excessive = DeterministicMapper::new(ocl_profile());
-    assert_eq!(
-        map_admitted_request(&tight_request, &mut excessive, MappingCancellation::Active,)
-            .expect_err("aggregate mapping work overage accepted")
-            .code(),
-        MappingRequestErrorCode::MappingWorkLimitExceeded
-    );
-
-    let tiny_output_limits = MappingLimits::new(64 * 1024, 32, 1_024, 128, 4_096, 32, 1)
+    let tiny_output_limits = MappingLimits::new(64 * 1024, 32, 1_024, 128, 32, 1)
         .expect("tiny positive emitted-byte limit");
     let tiny_output_request = admit(
         &package,
@@ -1336,7 +1287,6 @@ fn tc_043_mapper_mismatch_cross_wiring_and_exhaustion_refuse_atomically() {
         vec![cause("source-pending")],
         None,
         None,
-        1,
     )
     .expect("internally valid pending candidate");
     let mut wrong_state = FixedMapper {
@@ -1366,46 +1316,16 @@ fn tc_043_mapper_mismatch_cross_wiring_and_exhaustion_refuse_atomically() {
 fn tc_043_mapping_aggregates_accept_exact_and_refuse_just_over_bounds() {
     let package = bound_package();
     let baseline = mapped(&package, limits());
-    let exact_limits = MappingLimits::new(
-        64 * 1024,
-        2,
-        2,
-        1,
-        baseline.mapping_work(),
-        2,
-        baseline.emitted_bytes(),
-    )
-    .expect("exact aggregate limits");
+    let exact_limits = MappingLimits::new(64 * 1024, 2, 2, 1, 2, baseline.emitted_bytes())
+        .expect("exact aggregate limits");
     let exact = mapped(&package, exact_limits);
-    assert_eq!(exact.mapping_work(), baseline.mapping_work());
     assert_eq!(exact.emitted_bytes(), baseline.emitted_bytes());
-
-    let short_work = MappingLimits::new(
-        64 * 1024,
-        2,
-        2,
-        1,
-        baseline.mapping_work() - 1,
-        2,
-        baseline.emitted_bytes(),
-    )
-    .expect("one-short work limit");
-    let request = admit(&package, requested(&package), ocl_profile(), short_work)
-        .expect("request within pre-dispatch work minimum");
-    let mut mapper = DeterministicMapper::new(ocl_profile());
-    assert_eq!(
-        map_admitted_request(&request, &mut mapper, MappingCancellation::Active)
-            .expect_err("mapping-work overage accepted")
-            .code(),
-        MappingRequestErrorCode::MappingWorkLimitExceeded
-    );
 
     let short_output = MappingLimits::new(
         64 * 1024,
         2,
         2,
         1,
-        baseline.mapping_work(),
         2,
         baseline.emitted_bytes() - 1,
     )
@@ -1556,7 +1476,7 @@ fn tc_043_package_content_retains_target_generator_source_profile_records_and_li
         changed_profile_package.target_profile()
     );
 
-    let changed_limits = MappingLimits::new(64 * 1024, 33, 1_024, 128, 4_096, 32, 64 * 1024)
+    let changed_limits = MappingLimits::new(64 * 1024, 33, 1_024, 128, 32, 64 * 1024)
         .expect("changed valid limits");
     let changed_limits_mapped = mapped(&package, changed_limits);
     let changed_limits_package = assemble_output_package(
@@ -1914,7 +1834,7 @@ fn smallest_passing_request_limit<T>(
 }
 
 fn limits_with_request_bytes(maximum_request_bytes: u64) -> MappingLimits {
-    MappingLimits::new(maximum_request_bytes, 32, 1_024, 128, 4_096, 32, 64 * 1024)
+    MappingLimits::new(maximum_request_bytes, 32, 1_024, 128, 32, 64 * 1024)
         .expect("positive limits")
 }
 
@@ -2040,7 +1960,7 @@ fn tc_043_request_material_is_bounded_and_admits_a_two_to_the_64_limit() {
     )
     .is_ok());
     for emitted in [u64::MAX, u64::MAX - 1] {
-        let limits = MappingLimits::new(1 << 20, 32, 1_024, 128, 4_096, 32, emitted)
+        let limits = MappingLimits::new(1 << 20, 32, 1_024, 128, 32, emitted)
             .expect("limit near 2^64");
         assert!(admit(&package, obligations.clone(), ocl_profile(), limits).is_ok());
     }
@@ -2054,7 +1974,7 @@ fn tc_043_admitted_request_bytes_are_the_length_of_the_hand_written_request_text
     // length of the material and so `request_bytes`. A swap in admission keeps
     // the length and is not detected here; the unit tests byte-check member
     // names only for a shape they build.
-    let limits = MappingLimits::new(1 << 20, 55, 7_777, 4, 88_888, 666, 999_999)
+    let limits = MappingLimits::new(1 << 20, 55, 7_777, 4, 666, 999_999)
         .expect("distinct positive limits");
     let package = bound_package();
     let obligations = requested(&package);
@@ -2083,7 +2003,7 @@ fn tc_043_admitted_request_bytes_are_the_length_of_the_hand_written_request_text
         "{{\"model_selection\":{model},\"native_selection\":{native},\
          \"obligations\":[{obligations}],\
          \"resource_shape\":{{\"maximum_emitted_bytes\":\"999999\",\
-         \"maximum_expression_nodes\":\"7777\",\"maximum_mapping_work\":\"88888\",\
+         \"maximum_expression_nodes\":\"7777\",\
          \"maximum_nesting_depth\":\"4\",\"maximum_obligations\":\"55\",\
          \"maximum_records\":\"666\"}},\
          \"semantic_selection\":{semantic},\

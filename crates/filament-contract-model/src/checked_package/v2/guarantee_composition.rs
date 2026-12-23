@@ -455,6 +455,7 @@ pub(super) fn validate<Body: super::model_members::EmptyAggregateBody>(
     owners: &ModelOwners<'_>,
     dependencies: &SuppliedDependencies<'_>,
     sources: &CompositionSources<'_, '_>,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let graph = StepGraph {
@@ -469,7 +470,7 @@ pub(super) fn validate<Body: super::model_members::EmptyAggregateBody>(
     )) {
         cx.at_node(position, "correspondence");
         let site = Site { node, position };
-        check_guarantee(&site, &graph, terms, cx)?;
+        check_guarantee(&site, &graph, terms, body_table, cx)?;
     }
     // FR-322's generic source-map checks precede every composition
     // coordinate check; the first node to reach one runs them, once.
@@ -486,6 +487,7 @@ pub(super) fn validate<Body: super::model_members::EmptyAggregateBody>(
             dependencies,
             sources,
             &mut generic_checked,
+            body_table,
             cx,
         )?;
     }
@@ -509,9 +511,11 @@ fn check_identity<Body: super::model_members::EmptyAggregateBody>(
 
 fn root_application<Body: super::model_members::EmptyAggregateBody>(
     site: &Site<'_, Body>,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Option<ValidationFailure> {
-    (cx.body(site.position)
+    (body_table
+        .body(site.position)
         .is_some_and(|(body, _)| body.kind() == Some(BodyTerm::Application)))
     .then(|| {
         refuse(
@@ -536,12 +540,13 @@ fn check_guarantee<Body: super::model_members::EmptyAggregateBody>(
     site: &Site<'_, Body>,
     graph: &StepGraph<'_, '_, Body>,
     terms: &[Option<CheckedTerm>],
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    if let Some(failure) = root_application(site, cx) {
+    if let Some(failure) = root_application(site, body_table, cx) {
         return Err(failure);
     }
-    let (document, row) = cx
+    let (document, row) = body_table
         .body(site.position)
         .ok_or_else(|| site.invalid(site.body_at(), cx))?;
     let result = {
@@ -754,12 +759,13 @@ fn check_composition<'e, Body: super::model_members::EmptyAggregateBody>(
     dependencies: &SuppliedDependencies<'e>,
     sources: &CompositionSources<'_, '_>,
     generic_checked: &mut bool,
+    body_table: &super::graph_storage::BodyTable<'_>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    if let Some(failure) = root_application(site, cx) {
+    if let Some(failure) = root_application(site, body_table, cx) {
         return Err(failure);
     }
-    let (document, row) = cx
+    let (document, row) = body_table
         .body(site.position)
         .ok_or_else(|| site.invalid(site.body_at(), cx))?;
     let result = {
@@ -1435,9 +1441,10 @@ fn check_composition_members<Body: super::model_members::EmptyAggregateBody>(
 
 #[cfg(test)]
 mod document_storage_tests {
-    use super::super::{test_support::node_id, CheckedJson, NativeJoinBudget};
+    use super::super::{test_support::node_id, CheckedJson};
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
+    use filament_exact::{StorageBudget, StorageClass};
     use ix_trace_rs::trace;
     use serde_json::json;
 
@@ -1464,10 +1471,12 @@ mod document_storage_tests {
                 .collect::<super::super::graph_storage::GraphIndex<'_>>();
             let handles = [nodes[0].body.clone()];
             let rows = [vec![]];
+            let body_table = super::super::graph_storage::BodyTable::new(&handles, &rows);
             let owners = ModelOwners::default();
             let dependencies = SuppliedDependencies::default();
             // The index of the source map is built by the caller, on its own budget.
-            let mut index_budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let index_storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
             let entries = super::super::declaration_region::SourceEntries::build(
                 &source_map,
                 true,
@@ -1477,15 +1486,14 @@ mod document_storage_tests {
                     "name_sources",
                     stage_storage::Path::root(),
                 ),
-                &mut ReadContext::over(&mut index_budget),
+                &mut ReadContext::bounded(&bounds, &index_storage),
             )
             .unwrap();
             let run = |limit| {
-                let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+                let storage = StorageBudget::new(StorageClass::Workspace, limit);
                 let mut result = None;
                 let measured = allocation_counter::measure(|| {
-                    let mut cx = ReadContext::over(&mut budget);
-                    cx.attach_bodies(&handles, &rows);
+                    let mut cx = ReadContext::bounded(&bounds, &storage);
                     let generic = |_: &mut ReadContext| Ok(());
                     result = Some(validate(
                         &nodes,
@@ -1499,10 +1507,11 @@ mod document_storage_tests {
                             profile_selections: &[],
                             generic: &generic,
                         },
+                        &body_table,
                         &mut cx,
                     ));
                 });
-                (result.unwrap(), measured.bytes_total, budget)
+                (result.unwrap(), measured.bytes_total, storage)
             };
             let (result, _, budget) = run(u64::MAX);
             if guarantee {
@@ -1520,17 +1529,15 @@ mod document_storage_tests {
             } else {
                 result.unwrap();
             }
-            drop(budget);
+            assert_eq!(budget.live(), 0);
             let needed =
                 smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
             assert!(needed > 0);
             assert_eq!(run(needed).0.is_ok(), !guarantee);
             let (short, _, budget) = run(needed - 1);
             assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
-            let storage = budget.storage().clone();
             drop(short);
-            drop(budget);
-            assert_eq!(storage.live(), 0);
+            assert_eq!(budget.live(), 0);
         }
     }
 
@@ -1562,9 +1569,11 @@ mod document_storage_tests {
                 .collect::<super::super::graph_storage::GraphIndex<'_>>();
             let handles: Vec<_> = nodes.iter().map(|node| node.body.clone()).collect();
             let rows = vec![vec![]; count];
+            let body_table = super::super::graph_storage::BodyTable::new(&handles, &rows);
             let owners = ModelOwners::default();
             let dependencies = SuppliedDependencies::default();
-            let mut index_budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let index_storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
             let entries = super::super::declaration_region::SourceEntries::build(
                 &source_map,
                 true,
@@ -1574,12 +1583,11 @@ mod document_storage_tests {
                     "name_sources",
                     stage_storage::Path::root(),
                 ),
-                &mut ReadContext::over(&mut index_budget),
+                &mut ReadContext::bounded(&bounds, &index_storage),
             )
             .unwrap();
-            let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
-            let mut cx = ReadContext::over(&mut budget);
-            cx.attach_bodies(&handles, &rows);
+            let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             let calls = std::cell::Cell::new(0_u32);
             let generic = |_: &mut ReadContext| {
                 calls.set(calls.get() + 1);
@@ -1597,6 +1605,7 @@ mod document_storage_tests {
                     profile_selections: &[],
                     generic: &generic,
                 },
+                &body_table,
                 &mut cx,
             )
             .unwrap();

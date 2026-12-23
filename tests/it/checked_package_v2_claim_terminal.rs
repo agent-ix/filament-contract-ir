@@ -10,10 +10,10 @@ use crate::support::checked_package::{
 };
 use filament_contract_model::{
     encode_checked_package_v2, CheckedCapability, CheckedDiagnosticsV2, CheckedNodeId,
-    CheckedOccurrence, CheckedPackageLimit, CheckedPackageLockV2, CheckedPackageReadLimits,
+    CheckedOccurrence, CheckedPackageLockV2, CheckedPackageReadLimits,
     CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code, CheckedPackageV2,
-    CheckedPackageV2BudgetedReadResult, CheckedPackageV2ReadResult, CheckedSemanticGraphV2,
-    CheckedSourceMapEntry, CheckedTermDataV2, NativeJoinBudget, TerminalDeclaration, TerminalRow,
+    CheckedPackageV2ReadResult, CheckedSemanticGraphV2, CheckedSourceMapEntry, CheckedTermDataV2,
+    TerminalDeclaration, TerminalRow,
 };
 use ix_trace_rs::trace;
 use serde::de::DeserializeOwned;
@@ -347,7 +347,13 @@ fn population_document() -> Value {
 }
 
 fn read_with_population(package: &Value) -> CheckedPackageV2ReadResult {
-    read_with_population_limited(package, CheckedPackageReadLimits::bounded())
+    let document = population_document();
+    let evidence = evidence_with_document(package, "test/families", &document);
+    CheckedPackageV2::read(
+        &canonical(package),
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+    )
 }
 
 fn admitted_with_population(package: &Value) -> CheckedPackageV2 {
@@ -365,15 +371,6 @@ fn reread_written_with_population(package: &Value) -> CheckedPackageV2 {
         CheckedPackageV2ReadResult::Admitted(value) => *value,
         other => panic!("expected population-backed written package to admit, got {other:?}"),
     }
-}
-
-fn read_with_population_limited(
-    package: &Value,
-    limits: CheckedPackageReadLimits,
-) -> CheckedPackageV2ReadResult {
-    let document = population_document();
-    let evidence = evidence_with_document(package, "test/families", &document);
-    CheckedPackageV2::read(&canonical(package), limits, &evidence)
 }
 
 fn second_claim_occurrence(package: &mut Value) {
@@ -778,9 +775,10 @@ fn terminal_rows_retain_structural_order_and_round_trip() {
         CheckedPackageV2ReadResult::Refused(value) => {
             assert_eq!(value.code, Code::IllTyped);
             assert_eq!(value.cause, Some(Cause::OperatorIneligible));
-            assert!(value.loci[0].path.as_ref().is_some_and(|path| path
-                .as_str()
-                .ends_with("/body/members/2/value/members/0/target")));
+            assert!(value.loci[0].path.as_ref().is_some_and(|path| {
+                path.as_str()
+                    .ends_with("/body/members/2/value/members/0/target")
+            }));
         }
         other => panic!("expected M's multiply populated self to refuse, got {other:?}"),
     }
@@ -1752,97 +1750,6 @@ fn model_root_terminal_with_self_refuses_several_population_objects() {
         .push(second);
     assert_self_refused(read_with_document(&package, &second_population));
     assert_self_refused(read_with_document(&for_other, &second_population));
-}
-
-#[trace("FR-060-AC-1", "FR-060-AC-2", "FR-038-AC-121", "FR-038-AC-508")]
-#[test]
-fn terminal_self_population_scan_obeys_work_limit() {
-    let package = terminal_with_self(&object_key(), "self", "0");
-    let read_at = |work| {
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = work;
-        read_with_population_limited(&package, limits)
-    };
-    let (mut lower, mut upper) = (0, CheckedPackageReadLimits::bounded().work);
-    assert!(matches!(
-        read_at(lower),
-        CheckedPackageV2ReadResult::Incomplete(_)
-    ));
-    assert!(matches!(
-        read_at(upper),
-        CheckedPackageV2ReadResult::Admitted(_)
-    ));
-    while lower + 1 < upper {
-        let middle = lower + (upper - lower) / 2;
-        if matches!(read_at(middle), CheckedPackageV2ReadResult::Incomplete(_)) {
-            lower = middle;
-        } else {
-            upper = middle;
-        }
-    }
-    assert!(matches!(
-        read_at(upper),
-        CheckedPackageV2ReadResult::Admitted(_)
-    ));
-    // A wrong self type stops immediately after the population and member scan.
-    // Its decision boundary therefore exposes those two original one-unit charges.
-    let wrong_self = terminal_with_self(&other_object_key(), "self", "0");
-    let wrong_at = |work| {
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = work;
-        read_with_population_limited(&wrong_self, limits)
-    };
-    let (mut lower, mut upper) = (0, CheckedPackageReadLimits::bounded().work);
-    assert!(matches!(
-        wrong_at(lower),
-        CheckedPackageV2ReadResult::Incomplete(_)
-    ));
-    assert_self_refused(wrong_at(upper));
-    while lower + 1 < upper {
-        let middle = lower + (upper - lower) / 2;
-        if matches!(wrong_at(middle), CheckedPackageV2ReadResult::Incomplete(_)) {
-            lower = middle;
-        } else {
-            upper = middle;
-        }
-    }
-    assert_self_refused(wrong_at(upper));
-    let terminal_position = wrong_self["semantic_graph"]["nodes"]
-        .as_array()
-        .expect("nodes")
-        .len()
-        - 1;
-    let population_path = format!("/semantic_graph/nodes/{terminal_position}/body/members/2");
-    let evidence = evidence_with_document(&wrong_self, "test/families", &population_document());
-    for work in [upper - 1, upper - 2] {
-        let CheckedPackageV2ReadResult::Incomplete(incomplete) = wrong_at(work) else {
-            panic!("each population/member visit is admitted before the self refusal");
-        };
-        assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-        assert_eq!(incomplete.limit, work);
-        assert_eq!(incomplete.consumed, work + 1);
-        assert_eq!(
-            incomplete.path.as_ref().map(|path| path.as_str()),
-            Some(population_path.as_str())
-        );
-
-        let mut budget = NativeJoinBudget::new(work, u64::MAX);
-        let CheckedPackageV2BudgetedReadResult::Incomplete(denied) =
-            CheckedPackageV2::read_with_budget(
-                &canonical(&wrong_self),
-                CheckedPackageReadLimits::bounded(),
-                &evidence,
-                &mut budget,
-            )
-        else {
-            panic!("the caller visit limit stops at the same population/member visit");
-        };
-        assert_eq!(denied.limit_kind, CheckedPackageLimit::Work);
-        assert_eq!(denied.limit, work);
-        assert_eq!(denied.consumed, work + 1);
-        assert_eq!(denied.path, incomplete.path);
-        assert_eq!(budget.visits(), work);
-    }
 }
 
 #[trace("FR-059-AC-3", "FR-060-AC-3")]

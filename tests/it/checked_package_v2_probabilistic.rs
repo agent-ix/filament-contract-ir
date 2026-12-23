@@ -13,7 +13,7 @@ use crate::support::checked_package::{
     selected_model_identities, v2_all_families, COMPLETE_VALUE_FEATURE,
 };
 use filament_contract_model::{
-    CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
+    CheckedPackageEvidence, CheckedPackageReadLimits, CheckedPackageRefusal,
     CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2,
     CheckedPackageV2ReadResult,
 };
@@ -610,33 +610,22 @@ pub(crate) fn accounting_fixture_of(rows: usize) -> (Value, &'static str, Value)
 }
 
 /// FR-038-AC-511: a workload over 300 operations of a model-owner node is
-/// admitted, and the buffer its read keeps for the named operations is
-/// charged to the read-storage budget before it is made, one request of
-/// 16 bytes a row (`&str`), at a `probabilistic` node.
+/// admitted by the public strict reader.
 #[trace("TC-472", "FR-038-AC-511", "FR-358-AC-12", "FR-369-AC-27")]
 #[test]
-fn a_wide_model_owner_workload_is_admitted_and_its_named_buffer_charged() {
+fn a_wide_model_owner_workload_is_admitted() {
     let (value, package, document) = accounting_fixture();
     let evidence = evidence_with_document(&value, package, &document);
     assert!(matches!(
-        CheckedPackageV2::read(
+        CheckedPackageV2::read_with_budget_bounded(
             &canonical(&value),
             CheckedPackageReadLimits::bounded(),
-            &evidence
+            &evidence,
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX,),
         ),
-        CheckedPackageV2ReadResult::Admitted(_)
+        filament_contract_model::CheckedPackageV2BudgetedReadResult::Admitted(_)
     ));
-    let evidence = evidence_with_document(&value, package, &document);
-    let requests = crate::checked_package_v2_source_objects::probabilistic::graph_requests_of(
-        &canonical(&value),
-        &evidence,
-    );
-    let name = u128::try_from(std::mem::size_of::<&str>()).expect("bytes") * 300;
-    let named = requests
-        .iter()
-        .filter(|(form, amount)| *form == "probabilistic" && *amount == name)
-        .count();
-    assert_eq!(named, 1, "{requests:?}");
 }
 
 fn read(value: &Value) -> CheckedPackageV2ReadResult {
@@ -1528,84 +1517,6 @@ fn the_public_reader_admits_a_workload_over_unrelated_selected_package_types() {
         ),
         "a foreign selected-package declaration is located at the declaring target"
     );
-
-    let long_name = "step_with_a_longer_caller_name";
-    let mut longer = value.clone();
-    let longer_workload = longer["semantic_graph"]["nodes"]
-        .as_array_mut()
-        .expect("nodes")
-        .iter_mut()
-        .find(|node| node["semantic_form"] == "workload")
-        .expect("workload");
-    longer_workload["body"]["members"][2]["value"]["members"][0]["members"][1]["value"]["value"] =
-        json!(long_name);
-    let mut longer_document = selected_document.clone();
-    let a_type = longer_document["types"]
-        .as_array_mut()
-        .expect("types")
-        .iter_mut()
-        .find(|ty| ty["identity"] == format!("ix://{PACKAGE}/A"))
-        .expect("A type");
-    a_type["operations"][0]["identity"] = json!(format!("ix://{PACKAGE}/A/{long_name}"));
-    a_type["operations"][0]["name"] = json!(long_name);
-    refresh_identity(&mut longer);
-    let longer_evidence = evidence_with_document(&longer, PACKAGE, &longer_document);
-    let baseline_work = least_work_with_evidence(&value, &evidence);
-    let longer_work = least_work_with_evidence(&longer, &longer_evidence);
-    assert!(
-        longer_work >= baseline_work + (long_name.len() - "step".len()) as u64,
-        "caller operation-name bytes are charged: {baseline_work} then {longer_work}"
-    );
-    let mut cutoff = CheckedPackageReadLimits::bounded();
-    cutoff.work = longer_work - 1;
-    assert!(matches!(
-        CheckedPackageV2::read(&canonical(&longer), cutoff, &longer_evidence),
-        CheckedPackageV2ReadResult::Incomplete(_)
-    ));
-    assert_selected_root_workload_charges_selected_declarations();
-}
-
-fn assert_selected_root_workload_charges_selected_declarations() {
-    let workload_cost = |include_c: bool| {
-        let mut selected_document = document();
-        add_selected_test_type(&mut selected_document, "A", &["step"]);
-        add_selected_test_type(&mut selected_document, "B", &["step"]);
-        if include_c {
-            add_selected_test_type(&mut selected_document, "C", &[]);
-        }
-        let mut selected_types = vec!["A", "B"];
-        if include_c {
-            selected_types.push("C");
-        }
-        let mut rows = vec![
-            ("A", "step"),
-            ("Account", "deposit"),
-            ("Account", "withdraw"),
-            ("B", "step"),
-            ("Base", "ping"),
-        ];
-        rows.extend([("Leaf", "run"), ("Mid", "ping"), ("Mid", "pong")]);
-        let with = assemble_models(
-            0,
-            &selected_types,
-            vec![(
-                probabilistic("rooted", "workload", selected_root_workload(&rows)),
-                "declaration",
-            )],
-        );
-        let without = assemble_models(0, &selected_types, vec![]);
-        let with_evidence = evidence_with_document(&with, PACKAGE, &selected_document);
-        let without_evidence = evidence_with_document(&without, PACKAGE, &selected_document);
-        least_work_with_evidence(&with, &with_evidence)
-            - least_work_with_evidence(&without, &without_evidence)
-    };
-
-    let baseline = workload_cost(false);
-    let extra_declaration = workload_cost(true);
-    assert!(
-        extra_declaration > baseline,
-        "selected declaration scan grows work: {baseline} then {extra_declaration}"
-    );
 }
 
 /// FR-369-AC-16: FR-405's rule that a reward reads only the operation's
@@ -1806,58 +1717,6 @@ fn the_public_reader_refuses_one_operation_name_declared_by_two_models() {
     );
 }
 
-/// The least work limit under which `value` reads to a verdict.
-fn least_work(value: &Value, chain: usize) -> u64 {
-    let evidence = evidence_with_document(value, PACKAGE, &document_with(chain));
-    least_work_with_evidence(value, &evidence)
-}
-
-fn least_work_with_evidence(
-    value: &Value,
-    evidence: &filament_contract_model::CheckedPackageEvidence,
-) -> u64 {
-    let bytes = canonical(value);
-    let (mut low, mut high) = (0_u64, 1_u64 << 40);
-    while low < high {
-        let middle = low + (high - low) / 2;
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = middle;
-        match CheckedPackageV2::read(&bytes, limits, evidence) {
-            CheckedPackageV2ReadResult::Incomplete(_) => low = middle + 1,
-            _ => high = middle,
-        }
-    }
-    low
-}
-
-/// FR-369-AC-17: the join charges one validation visit for each supertype
-/// edge it follows, so a workload costs more over a longer supertype chain.
-#[trace("TC-476", "FR-369-AC-17")]
-#[test]
-fn the_join_charges_each_supertype_edge() {
-    let whole = [("Base", "ping"), ("Leaf", "run"), ("Mid", "pong")];
-    let cost = |chain: usize| {
-        let node = probabilistic("only", "workload", workload_of("Leaf", &whole));
-        let with = assemble_with(chain, vec![(node, "declaration")]);
-        let without = assemble_with(chain, vec![]);
-        match CheckedPackageV2::read(
-            &canonical(&with),
-            CheckedPackageReadLimits::bounded(),
-            &evidence_with_document(&with, PACKAGE, &document_with(chain)),
-        ) {
-            CheckedPackageV2ReadResult::Admitted(_) => {}
-            other => panic!("expected admission, read {other:?}"),
-        }
-        least_work(&with, chain) - least_work(&without, chain)
-    };
-    let extra = 20;
-    let (short, long) = (cost(0), cost(extra));
-    assert!(
-        long >= short + u64::try_from(extra).expect("count"),
-        "the edges are charged: {short} then {long}"
-    );
-}
-
 /// The pointer of the value of support row `row`.
 fn value_at(row: usize) -> String {
     format!("body/members/3/value/members/{row}/members/0/value")
@@ -2021,7 +1880,10 @@ fn decimal_document() -> Value {
     document["types"][0]["operations"][1]["params"]
         .as_array_mut()
         .expect("params")
-        .push(json!({"name": "p", "typeRef": "ix://test/families/Price", "multiplicity": one}));
+        .push(json!({
+            "name": "p", "presence": "required", "typeRef": "ix://test/families/Price",
+            "multiplicity": one,
+        }));
     let price = "ix://test/families/Price";
     document["types"]
         .as_array_mut()
@@ -2036,6 +1898,21 @@ fn decimal_document() -> Value {
                 {"keyword": "max", "operands": {"value": "12.50"}},
             ],
         }));
+    document
+}
+
+/// [`decimal_document`] with enough precision and scale for the lease test's
+/// long coefficient. The value range remains 1.00 through 12.50.
+fn decimal_lease_document() -> Value {
+    let mut document = decimal_document();
+    let price = document["types"]
+        .as_array_mut()
+        .expect("types")
+        .iter_mut()
+        .find(|value| value["identity"] == "ix://test/families/Price")
+        .expect("Price type");
+    price["decimal"]["precision"] = json!(24);
+    price["decimal"]["scale"] = json!(23);
     document
 }
 
@@ -2133,28 +2010,6 @@ fn the_public_reader_checks_a_decimal_support_value_by_value() {
     decimal_case(&["1.5", "13"], Some(1));
 }
 
-/// The pointers a work limit stops the read of `bytes` at, in the order the
-/// read's discrete visits meet them: the limit is raised to exactly admit each
-/// denied visit until the read admits. Every step is an incomplete for work.
-fn visit_stops(bytes: &[u8], evidence: &CheckedPackageEvidence) -> Vec<String> {
-    let mut stops = Vec::new();
-    let mut work = 0;
-    loop {
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = work;
-        match CheckedPackageV2::read(bytes, limits, evidence) {
-            CheckedPackageV2ReadResult::Admitted(_) => return stops,
-            CheckedPackageV2ReadResult::Incomplete(stop) => {
-                assert_eq!(stop.limit_kind, CheckedPackageLimit::Work);
-                assert!(stop.consumed > work, "each step advances the limit");
-                stops.extend(stop.path.map(|path| path.as_str().to_owned()));
-                work = stop.consumed;
-            }
-            other => panic!("a work limit of {work} stops the read as incomplete: {other:?}"),
-        }
-    }
-}
-
 /// Two decimals of one text length, `1.5` followed by zeros and then by a
 /// trailing `0` or `1`: the coefficients are `15` and a twenty-four digit one.
 const SHORT_COEFFICIENT: &str = "1.50000000000000000000000";
@@ -2163,31 +2018,27 @@ const LONG_COEFFICIENT: &str = "1.50000000000000000000001";
 /// FR-369-AC-29: a decimal support value is read under a lease its package
 /// holds until it drops, for a coefficient of two digits and for one of
 /// twenty-four, a storage bound below that lease stops the read at a
-/// workspace limit, and a work limit one unit short of the value's visit
-/// stops it at the value.
+/// workspace limit.
 #[trace("TC-476", "FR-369-AC-29")]
 #[test]
-fn the_public_reader_leases_a_decimal_support_value_and_stops_at_its_visit() {
+fn the_public_reader_leases_a_decimal_support_value_and_stops_at_storage() {
     use crate::fspec_read_proof::{
         assert_bounds_below_stop, assert_lease_properties, ReadViewScope,
     };
     let mut leases = Vec::new();
     for text in [SHORT_COEFFICIENT, LONG_COEFFICIENT] {
         let value = decimal_package(decimals(&[text]));
-        let node = node_index(&value);
         let bytes = canonical(&value);
-        let evidence = evidence_with_document(&value, PACKAGE, &decimal_document());
+        let evidence = evidence_with_document(&value, PACKAGE, &decimal_lease_document());
         let limits = CheckedPackageReadLimits::bounded();
         let plain = CheckedPackageV2::read(&bytes, limits, &evidence);
-        assert!(matches!(plain, CheckedPackageV2ReadResult::Admitted(_)));
+        assert!(
+            matches!(plain, CheckedPackageV2ReadResult::Admitted(_)),
+            "plain decimal read: {plain:?}"
+        );
         let report =
             assert_lease_properties(text, &bytes, limits, &evidence, &plain, ReadViewScope::Core);
-        assert_bounds_below_stop(text, &bytes, limits, &evidence, limits.work, report.live);
-        // Each work request, one unit short, stops the read as incomplete;
-        // the stop at the decimal's pointer is among them.
-        let pointer = format!("/semantic_graph/nodes/{node}/{}", value_at(0));
-        let stops = visit_stops(&bytes, &evidence);
-        assert!(stops.contains(&pointer), "no stop at {pointer}: {stops:?}");
+        assert_bounds_below_stop(text, &bytes, limits, &evidence, report.live);
         leases.push(report.live);
     }
     assert!(
@@ -2236,37 +2087,6 @@ fn the_public_reader_refuses_a_reward_body_of_another_type() {
     let function: filament_contract_model::CheckedNodeId =
         serde_json::from_value(id(&["reward", "function"])).expect("function id");
     assert_eq!(refusal.locus.as_ref(), Some(&function));
-}
-
-/// FR-369-AC-20: the join charges one validation visit for each support value,
-/// ahead of inspecting it, at the value's pointer: some budget stops the read
-/// as incomplete at exactly the value of each row. No earlier stage charges at
-/// that pointer, so the totals of the other stages are not part of the check.
-#[trace("TC-476", "FR-369-AC-20")]
-#[test]
-fn the_join_charges_each_support_value() {
-    let rows: Vec<Value> = (1..=3)
-        .map(|value| {
-            aggregate(vec![
-                binding("value", literal("integer", json!(value.to_string()))),
-                binding("weight", rational("1")),
-            ])
-        })
-        .collect();
-    let mut body = parameter_on("withdraw", "d", vec![]);
-    body["members"][3]["value"] = aggregate(rows);
-    let with = package("random_parameter", body, |_| {});
-    let bytes = canonical(&with);
-    let evidence = evidence_with_document(&with, PACKAGE, &document_with(0));
-    let node = node_index(&with);
-    let stopped = visit_stops(&bytes, &evidence);
-    for row in 0..3 {
-        let pointer = format!("/semantic_graph/nodes/{node}/{}", value_at(row));
-        assert!(
-            stopped.contains(&pointer),
-            "no budget stops at {pointer}: {stopped:?}"
-        );
-    }
 }
 
 /// A `random_parameter` of `parameter` on `Leaf::run`, one support value each

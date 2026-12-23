@@ -12,7 +12,6 @@
 //! `#[path = "support/…"]` copy compiled into each of several binaries.
 
 mod complete_identity_witness;
-mod native_join_budget;
 mod support;
 
 mod application_node_identity;

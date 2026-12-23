@@ -480,9 +480,13 @@ fn package_over(claims: Vec<(&str, Value)>, nodes: bool) -> Value {
         append(&mut value, node, "claim");
     }
     rows.sort_by_key(Value::to_string);
+    let clause_population_bounds = value["checked_term_data"]["clause_population_bounds"].clone();
+    let clause_population_domains = value["checked_term_data"]["clause_population_domains"].clone();
     value["checked_term_data"] = json!({
         "equality_decisions": [], "protocol_locations": [], "dispatch_tables": [],
-        "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims": rows,
+        "clause_population_bounds": clause_population_bounds,
+        "clause_population_domains": clause_population_domains,
+        "body_locations": [], "probabilistic_claims": rows,
     });
     refresh_identity(&mut value);
     value
@@ -988,95 +992,6 @@ fn an_empty_fairness_set_in_the_scheduler_binding_is_admitted() {
     admitted(&edited("Fair", |b| {
         *member(b, 1) = aggregate(vec![binding("fairness", aggregate(vec![]))]);
     }));
-}
-
-/// FR-377-AC-3: the claim checks charge one visit per member and binding, in
-/// body order, so some budget stops the read at `P95`'s `indifference`.
-#[trace("TC-489", "FR-377-AC-3")]
-#[test]
-fn the_claim_checks_charge_each_binding_in_body_order() {
-    let value = all();
-    let bytes = canonical(&value);
-    let evidence = evidence_with_document(&value, PACKAGE, &document());
-    let stops = |work: u64| {
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = work;
-        match CheckedPackageV2::read(&bytes, limits, &evidence) {
-            CheckedPackageV2ReadResult::Incomplete(stop) => {
-                Some(stop.path.map(|path| path.as_str().to_owned()))
-            }
-            CheckedPackageV2ReadResult::Admitted(_) => None,
-            other => panic!("budget {work}: {other:?}"),
-        }
-    };
-    // The least budget that admits is the exact full count; one visit short of
-    // it is incomplete.
-    let (mut low, mut high) = (0_u64, 1_u64 << 40);
-    while low < high {
-        let middle = low + (high - low) / 2;
-        match stops(middle) {
-            Some(_) => low = middle + 1,
-            None => high = middle,
-        }
-    }
-    let admitting = low;
-    assert!(stops(admitting).is_none() && stops(admitting - 1).is_some());
-    let p95 = claim_at(&value, "P95");
-    let claim_path = |at: &str| format!("/semantic_graph/nodes/{p95}/body{at}");
-    let indifference = claim_path("/members/8/value/members/2");
-    // The visits charged up to the end of FR-640's reader: the budgets below it
-    // stop at or before `P95`'s `indifference`, the last member that reader
-    // charges. The budget one visit short of that count stops there, and the
-    // next budget stops after it (the later steps charge the same budget).
-    let last = (0..admitting)
-        .rev()
-        .find(|&work| stops(work).flatten().as_deref() == Some(indifference.as_str()))
-        .expect("some budget stops at P95's indifference");
-    assert_eq!(
-        stops(last).flatten().as_deref(),
-        Some(indifference.as_str()),
-        "one visit short of the reader's count"
-    );
-    let after = stops(last + 1).flatten();
-    assert_ne!(
-        after.as_deref(),
-        Some(indifference.as_str()),
-        "the visit after the count is a later step's"
-    );
-    assert!(
-        after
-            .as_deref()
-            .is_none_or(|path| !path.contains(&format!("/nodes/{p95}/body"))),
-        "{after:?}"
-    );
-    // Body order: every earlier member of `P95` has a budget that stops at it
-    // before the one that stops at `indifference`, `form` before `confidence`.
-    let stopped: Vec<(u64, String)> = (last.saturating_sub(120)..=last)
-        .filter_map(|work| stops(work).flatten().map(|path| (work, path)))
-        .collect();
-    let first_at = |path: &str| {
-        stopped
-            .iter()
-            .find(|(_, at)| at == path)
-            .map(|(work, _)| *work)
-            .unwrap_or_else(|| panic!("no budget stops at {path}"))
-    };
-    let order = [
-        format!("/semantic_graph/nodes/{p95}"),
-        claim_path("/members/5"),
-        claim_path("/members/5/value/members/0"),
-        claim_path("/members/5/value/members/1"),
-        claim_path("/members/5/value/members/2"),
-        claim_path("/members/5/value/members/3"),
-        claim_path("/members/6"),
-        claim_path("/members/7"),
-        claim_path("/members/8"),
-        claim_path("/members/8/value/members/0"),
-        claim_path("/members/8/value/members/1"),
-        indifference.clone(),
-    ];
-    let works: Vec<u64> = order.iter().map(|path| first_at(path)).collect();
-    assert!(works.windows(2).all(|pair| pair[0] < pair[1]), "{works:?}");
 }
 
 /// FR-377-AC-4: the placement pass admits a formula reference at the `event`
@@ -2107,15 +2022,18 @@ fn tc495_probabilistic_formula_and_guard_roots_keep_the_claim_owner() {
     let at = claim_at(&value, "Extra");
     let owner: CheckedNodeId =
         serde_json::from_value(value["semantic_graph"]["nodes"][at]["node_id"].clone()).unwrap();
-    let mut use_budget_1 = filament_contract_model::NativeJoinBudget::unlimited();
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let use_storage_1 =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut formula = read
-        .use_locations_with_budget(
+        .use_locations_bounded(
             &CheckedUseLocationRoot {
                 declaration: owner.clone(),
                 occurrence: 0,
                 slot: Slot::Formula,
             },
-            &mut use_budget_1,
+            &bounds,
+            &use_storage_1,
         )
         .unwrap();
     let mut visits = 0;
@@ -2124,15 +2042,17 @@ fn tc495_probabilistic_formula_and_guard_roots_keep_the_claim_owner() {
         visits += 1;
     }
     assert!(visits >= 2);
-    let mut use_budget_2 = filament_contract_model::NativeJoinBudget::unlimited();
+    let use_storage_2 =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut guard = read
-        .use_locations_with_budget(
+        .use_locations_bounded(
             &CheckedUseLocationRoot {
                 declaration: owner,
                 occurrence: 0,
                 slot: Slot::ActivationGuard,
             },
-            &mut use_budget_2,
+            &bounds,
+            &use_storage_2,
         )
         .unwrap();
     assert!(guard.next_location().unwrap().is_none());
@@ -2208,7 +2128,11 @@ fn longrun_profiles_are_canonical_per_claim_and_survive_emission() {
         changed["semantic_graph"]["nodes"][index]["body"]["temporal_profile"] =
             profile_definition("filament.temporal.event-position.false-extension/v1");
         refresh_identity(&mut changed);
-        assert_ne!(written(&admitted(&changed)), bytes, "selected definition contributes canonical material even with unchanged claim key and lock");
+        assert_ne!(
+            written(&admitted(&changed)),
+            bytes,
+            "selected definition contributes canonical material even with unchanged claim key and lock"
+        );
     }
 }
 
@@ -2285,54 +2209,42 @@ fn longrun_profile_tampering_keeps_typed_refusals_and_exact_loci() {
 
 #[trace("FR-377-AC-5", "FR-038-AC-512")]
 #[test]
-fn longrun_selected_profiles_keep_exact_caller_work_and_storage_limits() {
-    use filament_contract_model::{CheckedPackageV2BudgetedReadResult, NativeJoinBudget};
+fn longrun_selected_profiles_are_read_with_bounded_storage() {
     let value = mixed_profiles(false);
     let bytes = canonical(&value);
     let evidence = evidence_with_document(&value, PACKAGE, &document());
-    let read = |budget: &mut NativeJoinBudget| {
-        CheckedPackageV2::read_with_budget(
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    let dispatch = filament_contract_model::read_checked_package_bounded(
             &bytes,
             CheckedPackageReadLimits::bounded(),
             &evidence,
-            budget,
-        )
+            &bounds,
+            &storage,
+        );
+    let filament_contract_model::CheckedPackageDispatchResult::AdmittedV2(actual) = dispatch else {
+        panic!("selected claims admit with sufficient storage: {dispatch:?}");
     };
-    let mut measured = NativeJoinBudget::unlimited();
-    let CheckedPackageV2BudgetedReadResult::Admitted(expected) = read(&mut measured) else {
-        panic!("selected claims admit with sufficient budget");
-    };
-    let work = measured.visits();
-    drop(expected);
-    let mut exact = NativeJoinBudget::new(work, u64::MAX);
-    let CheckedPackageV2BudgetedReadResult::Admitted(actual) = read(&mut exact) else {
-        panic!("the exact selected-profile visit count must admit");
-    };
-    let mut reference = NativeJoinBudget::unlimited();
-    let CheckedPackageV2BudgetedReadResult::Admitted(expected) = read(&mut reference) else {
-        panic!("selected claims admit with sufficient budget");
-    };
+    let expected = admitted(&value);
     assert_eq!(
         actual.probabilistic_claims(),
         expected.probabilistic_claims()
     );
-    assert_eq!(exact.visits(), work);
-    let mut short = NativeJoinBudget::new(work - 1, u64::MAX);
-    let result = read(&mut short);
-    assert!(
-        matches!(result, CheckedPackageV2BudgetedReadResult::Incomplete(_)),
-        "one visit short stops without a partial package: {result:?}"
-    );
     let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
-    let bounds = filament_contract_model::exact_fixture::bounds();
-    let mut no_storage = NativeJoinBudget::new(work, 0).with_execution(&bounds, &storage);
-    let result = read(&mut no_storage);
+    let result = filament_contract_model::read_checked_package_bounded(
+        &bytes,
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+        &bounds,
+        &storage,
+    );
     assert!(
         matches!(
             result,
-            CheckedPackageV2BudgetedReadResult::Stopped(filament_exact::Stop::Physical(
-                filament_exact::PhysicalStop::WorkspaceLimit { .. }
-            ))
+            filament_contract_model::CheckedPackageDispatchResult::Stopped(
+                filament_exact::Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { .. })
+            )
         ),
         "a storage bound below the live need stops without a partial package: {result:?}"
     );

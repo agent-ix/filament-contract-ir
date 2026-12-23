@@ -84,13 +84,11 @@ mapping_error_codes! {
     ObligationLimitExceeded => "obligation_limit_exceeded",
     ExpressionNodeLimitExceeded => "expression_node_limit_exceeded",
     NestingDepthLimitExceeded => "nesting_depth_limit_exceeded",
-    MappingWorkLimitExceeded => "mapping_work_limit_exceeded",
     RecordLimitExceeded => "record_limit_exceeded",
     EmittedBytesLimitExceeded => "emitted_bytes_limit_exceeded",
     ArithmeticOverflow => "arithmetic_overflow",
     AllocationFailed => "allocation_failed",
     Cancelled => "cancelled",
-    ZeroMappingWork => "zero_mapping_work",
     DuplicateDependency => "duplicate_dependency",
     InvalidDisposition => "invalid_disposition",
     CandidateObligationMismatch => "candidate_obligation_mismatch",
@@ -496,8 +494,6 @@ pub struct MappingLimits {
     #[serde(serialize_with = "serialize_decimal")]
     maximum_nesting_depth: u64,
     #[serde(serialize_with = "serialize_decimal")]
-    maximum_mapping_work: u64,
-    #[serde(serialize_with = "serialize_decimal")]
     maximum_records: u64,
     #[serde(serialize_with = "serialize_decimal")]
     maximum_emitted_bytes: u64,
@@ -510,7 +506,6 @@ impl MappingLimits {
         maximum_obligations: u64,
         maximum_expression_nodes: u64,
         maximum_nesting_depth: u64,
-        maximum_mapping_work: u64,
         maximum_records: u64,
         maximum_emitted_bytes: u64,
     ) -> Result<Self, MappingRequestError> {
@@ -519,7 +514,6 @@ impl MappingLimits {
             maximum_obligations,
             maximum_expression_nodes,
             maximum_nesting_depth,
-            maximum_mapping_work,
             maximum_records,
             maximum_emitted_bytes,
         ]
@@ -536,7 +530,6 @@ impl MappingLimits {
             maximum_obligations,
             maximum_expression_nodes,
             maximum_nesting_depth,
-            maximum_mapping_work,
             maximum_records,
             maximum_emitted_bytes,
         })
@@ -557,10 +550,6 @@ impl MappingLimits {
     /// Maximum nesting depth of any selected expression.
     pub const fn maximum_nesting_depth(&self) -> u64 {
         self.maximum_nesting_depth
-    }
-    /// Maximum target mapper work units.
-    pub const fn maximum_mapping_work(&self) -> u64 {
-        self.maximum_mapping_work
     }
     /// Maximum mapping records.
     pub const fn maximum_records(&self) -> u64 {
@@ -1172,19 +1161,6 @@ impl AdmittedMappingObligation {
     }
 }
 
-/// Remaining aggregate mapping-work budget presented to one mapper invocation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct MappingWorkBudget {
-    remaining: u64,
-}
-
-impl MappingWorkBudget {
-    /// Work units still available before this invocation.
-    pub const fn remaining(self) -> u64 {
-        self.remaining
-    }
-}
-
 /// Target-neutral candidate returned by exactly one selected mapper.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MappingCandidate {
@@ -1198,7 +1174,6 @@ pub struct MappingCandidate {
     causes: Vec<MappingCause>,
     observation_adequacy: Option<ObservationAdequacyRef>,
     protocol_adequacy: Option<ProtocolAdequacyRef>,
-    work: u64,
 }
 
 impl MappingCandidate {
@@ -1216,15 +1191,7 @@ impl MappingCandidate {
         causes: Vec<MappingCause>,
         observation_adequacy: Option<ObservationAdequacyRef>,
         protocol_adequacy: Option<ProtocolAdequacyRef>,
-        work: u64,
     ) -> Result<Self, MappingRequestError> {
-        if work == 0 {
-            return Err(MappingRequestError::new(
-                MappingRequestErrorCode::ZeroMappingWork,
-                "candidate.work",
-                "every mapper invocation must account for positive work",
-            ));
-        }
         let fragment_text = std::str::from_utf8(&fragment).map_err(|_| {
             MappingRequestError::new(
                 MappingRequestErrorCode::InvalidOutputRegion,
@@ -1316,7 +1283,6 @@ impl MappingCandidate {
             causes,
             observation_adequacy,
             protocol_adequacy,
-            work,
         })
     }
 
@@ -1370,10 +1336,6 @@ impl MappingCandidate {
         self.protocol_adequacy.as_ref()
     }
 
-    /// Charged mapper work units.
-    pub const fn work(&self) -> u64 {
-        self.work
-    }
 }
 
 /// Target-specific correspondence seam consumed by the common coordinator.
@@ -1381,11 +1343,10 @@ pub trait OutputMapper {
     /// Exact profile implemented by this mapper instance.
     fn profile(&self) -> &OutputMappingProfile;
 
-    /// Map one admitted obligation exactly once within the presented budget.
+    /// Map one admitted obligation exactly once.
     fn map_obligation(
         &mut self,
         obligation: &AdmittedMappingObligation,
-        budget: MappingWorkBudget,
     ) -> Result<MappingCandidate, MappingRequestError>;
 }
 
@@ -1549,7 +1510,6 @@ pub struct CompletedMappings {
     request: AdmittedMappingRequest,
     records: Vec<OutputMappingRecord>,
     fragments: Vec<Vec<u8>>,
-    mapping_work: u64,
     emitted_bytes: u64,
 }
 
@@ -1564,10 +1524,6 @@ impl CompletedMappings {
         &self.records
     }
 
-    /// Exact aggregate work charged by all mapper invocations.
-    pub const fn mapping_work(&self) -> u64 {
-        self.mapping_work
-    }
 
     /// Exact aggregate fragment bytes awaiting atomic assembly.
     pub const fn emitted_bytes(&self) -> u64 {
@@ -2006,12 +1962,6 @@ impl AdmittedMappingRequest {
         )?;
         check_limit(
             obligation_count,
-            limits.maximum_mapping_work,
-            MappingRequestErrorCode::MappingWorkLimitExceeded,
-            "request.obligations",
-        )?;
-        check_limit(
-            obligation_count,
             limits.maximum_records,
             MappingRequestErrorCode::RecordLimitExceeded,
             "request.obligations",
@@ -2115,7 +2065,6 @@ impl AdmittedMappingRequest {
                 maximum_obligations: limits.maximum_obligations,
                 maximum_expression_nodes: limits.maximum_expression_nodes,
                 maximum_nesting_depth: limits.maximum_nesting_depth,
-                maximum_mapping_work: limits.maximum_mapping_work,
                 maximum_records: limits.maximum_records,
                 maximum_emitted_bytes: limits.maximum_emitted_bytes,
             },
@@ -2247,7 +2196,6 @@ pub fn map_admitted_request_controlled<M: OutputMapper + ?Sized>(
             "mapping fragment allocation failed",
         )
     })?;
-    let mut mapping_work = 0_u64;
     let mut emitted_bytes = 0_u64;
 
     for obligation in request.obligations() {
@@ -2259,25 +2207,7 @@ pub fn map_admitted_request_controlled<M: OutputMapper + ?Sized>(
                 "mapper profile changed after request admission",
             ));
         }
-        let remaining = request
-            .limits()
-            .maximum_mapping_work()
-            .checked_sub(mapping_work)
-            .ok_or_else(|| {
-                MappingRequestError::new(
-                    MappingRequestErrorCode::ArithmeticOverflow,
-                    "mapping.work",
-                    "mapping work accounting exceeded the admitted maximum",
-                )
-            })?;
-        if remaining == 0 {
-            return Err(MappingRequestError::new(
-                MappingRequestErrorCode::MappingWorkLimitExceeded,
-                "mapping.work",
-                "no mapping work remains for the next admitted obligation",
-            ));
-        }
-        let candidate = mapper.map_obligation(obligation, MappingWorkBudget { remaining })?;
+        let candidate = mapper.map_obligation(obligation)?;
         control.check_cancelled("mapping.result")?;
         if mapper.profile() != request.profile() {
             return Err(MappingRequestError::new(
@@ -2300,19 +2230,6 @@ pub fn map_admitted_request_controlled<M: OutputMapper + ?Sized>(
                 "mapper candidate changed the retained source assessment state",
             ));
         }
-        mapping_work = mapping_work.checked_add(candidate.work()).ok_or_else(|| {
-            MappingRequestError::new(
-                MappingRequestErrorCode::ArithmeticOverflow,
-                "mapping.work",
-                "aggregate mapping work overflowed",
-            )
-        })?;
-        check_limit(
-            mapping_work,
-            request.limits().maximum_mapping_work(),
-            MappingRequestErrorCode::MappingWorkLimitExceeded,
-            "mapping.work",
-        )?;
         let fragment_bytes = u64::try_from(candidate.fragment().len()).map_err(|_| {
             MappingRequestError::new(
                 MappingRequestErrorCode::ArithmeticOverflow,
@@ -2367,7 +2284,6 @@ pub fn map_admitted_request_controlled<M: OutputMapper + ?Sized>(
         request: request.clone(),
         records,
         fragments,
-        mapping_work,
         emitted_bytes,
     })
 }
@@ -2496,8 +2412,6 @@ struct RequestResourceShape {
     maximum_expression_nodes: u64,
     #[serde(serialize_with = "serialize_decimal")]
     maximum_nesting_depth: u64,
-    #[serde(serialize_with = "serialize_decimal")]
-    maximum_mapping_work: u64,
     #[serde(serialize_with = "serialize_decimal")]
     maximum_records: u64,
     #[serde(serialize_with = "serialize_decimal")]
@@ -2674,7 +2588,7 @@ mod tests {
 
     /// Limits whose `maximum_request_bytes` is `ceiling`.
     fn limits_with(ceiling: u64, maximum_emitted_bytes: u64) -> MappingLimits {
-        MappingLimits::new(ceiling, 40, 1_100, 130, 4_200, 36, maximum_emitted_bytes)
+        MappingLimits::new(ceiling, 40, 1_100, 130, 36, maximum_emitted_bytes)
             .expect("positive limits")
     }
 
@@ -2712,7 +2626,6 @@ mod tests {
         RequestResourceShape {
             maximum_obligations: 40,
             maximum_expression_nodes: 1_100,
-            maximum_mapping_work: 4_200,
             maximum_nesting_depth: 130,
             maximum_records: 36,
             maximum_emitted_bytes,
@@ -2768,7 +2681,7 @@ mod tests {
             "{{\"model_selection\":{model},\"native_selection\":{native},\
              \"obligations\":[{{\"identity\":{CLAUSE_TEXT},\"source_state\":\"ready\"}}],\
              \"resource_shape\":{{\"maximum_emitted_bytes\":\"{emitted}\",\
-             \"maximum_expression_nodes\":\"1100\",\"maximum_mapping_work\":\"4200\",\
+             \"maximum_expression_nodes\":\"1100\",\
              \"maximum_nesting_depth\":\"130\",\"maximum_obligations\":\"40\",\
              \"maximum_records\":\"36\"}},\
              \"semantic_selection\":{semantic},\"source_package\":{package},\
@@ -3145,7 +3058,7 @@ mod tests {
         format!(
             "{{\"generator\":{{\"owner\":\"agent-ix/filament-contract-ir\"}},\
              \"limits\":{{\"maximum_emitted_bytes\":\"9007199254740993\",\
-             \"maximum_expression_nodes\":\"1100\",\"maximum_mapping_work\":\"4200\",\
+             \"maximum_expression_nodes\":\"1100\",\
              \"maximum_nesting_depth\":\"130\",\"maximum_obligations\":\"40\",\
              \"maximum_records\":\"36\",\
              \"maximum_request_bytes\":\"{maximum_request_bytes}\"}},\

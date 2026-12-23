@@ -1483,11 +1483,12 @@ fn tc_474_a_composition_admits_foreign_clauses_named_by_dependency_positions() {
     // The dependency's nodes are not copied into the importer: its graph holds
     // none, and the anchor's position is not one of the importer's.
     let graph = admitted.graph();
-    assert!(graph.nodes().all(|node| node
-        .node_id()
-        .path
-        .iter()
-        .all(|segment| *segment != CheckedNodePathSegment::Name(ANCHOR.into()))));
+    assert!(graph.nodes().all(|node| {
+        node.node_id()
+            .path
+            .iter()
+            .all(|segment| *segment != CheckedNodePathSegment::Name(ANCHOR.into()))
+    }));
     assert!(anchor >= u64::try_from(graph.node_count()).expect("count"));
     // The row names the dependency position, and the typed body keeps it.
     let wanted = CheckedOperandEntry::Dependency(CheckedDependencyOperand {
@@ -2785,8 +2786,8 @@ mod source_map_check_lease {
         let report =
             assert_lease_properties(label, bytes, limits, evidence, &plain, ReadViewScope::Core);
         assert!(
-            report.live > 0 && report.visits > 0,
-            "{label}: the read leases and visits"
+            report.live > 0,
+            "{label}: the read holds its retained lease"
         );
     }
 

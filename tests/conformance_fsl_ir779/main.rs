@@ -18,7 +18,7 @@ use filament_contract_model::{
     ContractSourceKeyV1, LoweringProfileRef,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const SOURCE: &str = concat!(
     "language \"ix:native\" edition \"1-draft\";\n",
@@ -129,12 +129,18 @@ fn profile() -> CompleteLoweringProfileV2 {
             .copied()
             .collect(),
         require_bounds: false,
-        work_limit: u64::MAX,
     }
 }
 
 fn lower(source: &CheckedPackageV2, roots: &[CheckedNodeId]) -> ContractPackageV1 {
-    let result = source.lower(roots, &profile());
+    let result = source
+        .lower(
+            roots,
+            &profile(),
+            &filament_exact::Bounds::unbounded(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     match ContractPackageWireV1::read(
         result.package.canonical_bytes().expect("FR-330 bytes"),
         CheckedPackageReadLimits::bounded(),
@@ -311,9 +317,11 @@ fn tc_450_fsl_rr13_items_map_their_checked_path_conditions_into_admitted_ir() {
             view.guards[0].source.node_id,
             view.guards[0].occurrence.node_id
         );
-        assert!(package
-            .source_occurrences(&view.guards[0].expression.node_id)
-            .is_some_and(|sources| sources.contains(&view.guards[0].source)));
+        assert!(
+            package
+                .source_occurrences(&view.guards[0].expression.node_id)
+                .is_some_and(|sources| sources.contains(&view.guards[0].source))
+        );
         assert_eq!(
             view.guards[0].source.role,
             CheckedOccurrenceRole::Expression

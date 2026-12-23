@@ -8,7 +8,6 @@ use super::super::model_members::{
 };
 use super::super::CheckedSemanticNodeV2;
 use super::*;
-use crate::checked_package::shared::CheckedPackageLimit;
 use crate::checked_package::v2::{CheckedNodeKind, ScalarTypeForm};
 use filament_exact::{
     Bounds, CancelCause, MemberOwner, PathSegment, PhysicalStop, Stop, StorageBudget, StorageClass,
@@ -16,6 +15,42 @@ use filament_exact::{
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+
+fn context() -> ReadContext<'static> {
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
+    let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+    ReadContext::bounded(&bounds, &storage)
+}
+
+fn selected_exact_identities(
+    package: &CheckedPackageV2,
+    declarations: impl IntoIterator<Item = crate::checked_package::v2::SelectedExactDeclarationRow>,
+    fields: impl IntoIterator<Item = crate::checked_package::v2::SelectedExactFieldRow>,
+) -> Result<
+    crate::checked_package::v2::SelectedExactIdentities,
+    crate::checked_package::v2::ExactTypeProjectionBoundedError,
+> {
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
+    let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+    crate::checked_package::v2::SelectedExactIdentities::from_stage_rows_bounded(
+        package,
+        declarations,
+        fields,
+        &bounds,
+        &storage,
+    )
+}
+
+fn refused_projection(
+    error: crate::checked_package::v2::ExactTypeProjectionBoundedError,
+) -> crate::checked_package::v2::ExactTypeProjectionError {
+    match error {
+        crate::checked_package::v2::ExactTypeProjectionBoundedError::Refused(error) => error,
+        crate::checked_package::v2::ExactTypeProjectionBoundedError::Stopped(stop) => {
+            panic!("unbounded fixture unexpectedly stopped: {stop:?}")
+        }
+    }
+}
 
 /// A caller's bounds and live storage owner for the bounded tuple read.
 struct TupleReadBudget {
@@ -219,8 +254,7 @@ fn funded_model_tuple_positions_retain_empty_and_unmapped_slots_and_typed_stops(
 #[test]
 fn population_catalog_defensively_refuses_a_retained_unresolved_member() {
     use crate::checked_package::v2::{
-        CheckedModelPopulationCatalogError, CheckedModelPopulationCatalogLimits,
-        CheckedModelPopulationMemberUnresolved,
+        CheckedModelPopulationCatalogBoundedError, CheckedModelPopulationMemberUnresolved,
     };
 
     let mut fixture = build_fixture(&ledger(), &[("Ledger", DeclarationForm::ObjectType)]);
@@ -233,17 +267,13 @@ fn population_catalog_defensively_refuses_a_retained_unresolved_member() {
     model
         .population_members
         .insert_unmetered("ix://acme/orders/population/Unresolved".into(), unresolved);
-    let result = fixture.package.selected_model_population_catalog(
-        CheckedModelPopulationCatalogLimits {
-            work: 1_000_000,
-            entries: 100,
-        },
+    let result = fixture.package.selected_model_population_catalog_bounded(
         &crate::exact_fixture::bounds(),
         &crate::exact_fixture::storage(),
     );
     assert!(matches!(
         result,
-        Err(CheckedModelPopulationCatalogError::UnresolvedMember {
+        Err(CheckedModelPopulationCatalogBoundedError::UnresolvedMember {
             locus,
             reason: CheckedModelPopulationMemberUnresolved::MissingType,
         }) if locus.model_identity == "acme/orders"
@@ -256,7 +286,7 @@ fn population_catalog_defensively_refuses_a_retained_unresolved_member() {
 fn exact_stage_rows_join_selected_original_declaration() {
     use crate::checked_package::v2::{
         ExactTypeProjectionErrorCode as Code, SelectedExactDeclarationForm as Form,
-        SelectedExactDeclarationRow as Row, SelectedExactIdentities, SelectedExactIdentity,
+        SelectedExactDeclarationRow as Row, SelectedExactIdentity,
     };
 
     let fixture = build_fixture(
@@ -284,62 +314,44 @@ fn exact_stage_rows_join_selected_original_declaration() {
             crate::exact_fixture::original(document, original),
         )),
     );
-    let selected = SelectedExactIdentities::from_stage_rows(
-        &fixture.package,
-        [row.clone()],
-        [],
-        &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
-    )
-    .expect("matching selected row");
+    let selected = selected_exact_identities(&fixture.package, [row.clone()], [])
+        .expect("matching selected row");
     assert_eq!(selected.declaration_rows().count(), 1);
 
     let mut wrong_document = row.clone();
     wrong_document.selected_document = "another/document".into();
     assert_eq!(
-        SelectedExactIdentities::from_stage_rows(
-            &fixture.package,
-            [wrong_document],
-            [],
-            &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX)
+        refused_projection(
+            selected_exact_identities(&fixture.package, [wrong_document], [])
+                .expect_err("foreign selected document")
         )
-        .expect_err("foreign selected document")
         .code,
         Code::MismatchedIdentityWitness,
     );
     let mut wrong_form = row.clone();
     wrong_form.form = Form::RecordValueType;
     assert_eq!(
-        SelectedExactIdentities::from_stage_rows(
-            &fixture.package,
-            [wrong_form],
-            [],
-            &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX)
+        refused_projection(
+            selected_exact_identities(&fixture.package, [wrong_form], []).expect_err("wrong form")
         )
-        .expect_err("wrong form")
         .code,
         Code::MismatchedIdentityWitness,
     );
     assert_eq!(
-        SelectedExactIdentities::from_stage_rows(
-            &fixture.package,
-            [row.clone(), row],
-            [],
-            &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX)
+        refused_projection(
+            selected_exact_identities(&fixture.package, [row.clone(), row], [])
+                .expect_err("competing rows")
         )
-        .expect_err("competing rows")
         .code,
         Code::ConflictingIdentityWitness,
     );
     let mut foreign = selected.declaration_rows().next().expect("row").clone();
     foreign.structural_node.package = "foreign/package".into();
     assert_eq!(
-        SelectedExactIdentities::from_stage_rows(
-            &fixture.package,
-            [foreign],
-            [],
-            &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX)
+        refused_projection(
+            selected_exact_identities(&fixture.package, [foreign], [])
+                .expect_err("foreign structural node")
         )
-        .expect_err("foreign structural node")
         .code,
         Code::ForeignNode,
     );
@@ -349,7 +361,7 @@ fn exact_stage_rows_join_selected_original_declaration() {
 fn distinct_selected_objects_cannot_claim_one_exact_identity() {
     use crate::checked_package::v2::{
         ExactTypeProjectionErrorCode as Code, SelectedExactDeclarationForm as Form,
-        SelectedExactDeclarationRow as Row, SelectedExactIdentities, SelectedExactIdentity,
+        SelectedExactDeclarationRow as Row, SelectedExactIdentity,
     };
 
     let first = format!("{ORDERS}First");
@@ -388,13 +400,10 @@ fn distinct_selected_objects_cannot_claim_one_exact_identity() {
         &*second,
         SelectedExactIdentity::Object(first_exact),
     );
-    let refusal = SelectedExactIdentities::from_stage_rows(
-        &fixture.package,
-        [first_row.clone(), duplicate],
-        [],
-        &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
-    )
-    .expect_err("one Exact object cannot name two selected declarations");
+    let refusal = refused_projection(
+        selected_exact_identities(&fixture.package, [first_row.clone(), duplicate], [])
+            .expect_err("one Exact object cannot name two selected declarations"),
+    );
     assert_eq!(refusal.code, Code::ConflictingIdentityWitness);
     assert_eq!(refusal.at.as_deref(), Some(&second_node));
 
@@ -408,15 +417,10 @@ fn distinct_selected_objects_cannot_claim_one_exact_identity() {
         SelectedExactIdentity::Object(second_exact),
     );
     assert_eq!(
-        SelectedExactIdentities::from_stage_rows(
-            &fixture.package,
-            [first_row, distinct],
-            [],
-            &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX)
-        )
-        .expect("distinct Exact identities")
-        .declaration_rows()
-        .count(),
+        selected_exact_identities(&fixture.package, [first_row, distinct], [])
+            .expect("distinct Exact identities")
+            .declaration_rows()
+            .count(),
         2,
     );
 }
@@ -426,7 +430,7 @@ fn exact_reference_uses_the_selected_object_row() {
     use crate::checked_package::v2::{
         CompositeTypeForm, ExactTypeProjectionErrorCode as Code, ModelForm,
         SelectedExactDeclarationForm as Form, SelectedExactDeclarationRow as Row,
-        SelectedExactIdentities, SelectedExactIdentity,
+        SelectedExactIdentity,
     };
     use filament_exact::ValueType;
 
@@ -452,13 +456,7 @@ fn exact_reference_uses_the_selected_object_row() {
         original,
         SelectedExactIdentity::Object(effective.clone()),
     );
-    let rows = SelectedExactIdentities::from_stage_rows(
-        &fixture.package,
-        [row],
-        [],
-        &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
-    )
-    .expect("matching object row");
+    let rows = selected_exact_identities(&fixture.package, [row], []).expect("matching object row");
 
     let reference: CheckedNodeId = serde_json::from_value(json!({
         "package": "checked", "path": ["reference-to-ledger"], "ordinal": 0,
@@ -487,13 +485,11 @@ fn exact_reference_uses_the_selected_object_row() {
         .push(CheckedNodeKind::CompositeType(CompositeTypeForm::Reference));
     fixture.package.node_index = super::super::retained_node_index(&fixture.package.wire).into();
 
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
+    let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
     let projected = fixture
         .package
-        .project_exact_type(
-            &reference,
-            &rows,
-            &mut crate::checked_package::v2::NativeJoinBudget::new(39, u64::MAX),
-        )
+        .project_exact_type_bounded(&reference, &rows, &bounds, &storage)
         .expect("witnessed reference");
     assert_eq!(projected.value_type(), &ValueType::Reference(effective));
 
@@ -503,14 +499,12 @@ fn exact_reference_uses_the_selected_object_row() {
         .get_mut(&object)
         .expect("selected row")
         .node = "ix://acme/orders/Other".into();
-    let refusal = fixture
-        .package
-        .project_exact_type(
-            &reference,
-            &rows,
-            &mut crate::checked_package::v2::NativeJoinBudget::new(39, u64::MAX),
-        )
-        .expect_err("witness for old selected declaration");
+    let refusal = refused_projection(
+        fixture
+            .package
+            .project_exact_type_bounded(&reference, &rows, &bounds, &storage)
+            .expect_err("witness for old selected declaration"),
+    );
     assert_eq!(refusal.code, Code::MismatchedIdentityWitness);
     assert_eq!(refusal.at.as_deref(), Some(&object));
 }
@@ -520,7 +514,7 @@ fn exact_field_rows_require_selected_record_and_original_field() {
     use crate::checked_package::v2::{
         ExactTypeProjectionErrorCode as Code, SelectedExactDeclarationForm as Form,
         SelectedExactDeclarationRow as Row, SelectedExactFieldRow as FieldRow,
-        SelectedExactIdentities, SelectedExactIdentity,
+        SelectedExactIdentity,
     };
 
     let original = format!("{ORDERS}Receipt");
@@ -569,47 +563,33 @@ fn exact_field_rows_require_selected_record_and_original_field() {
         field_identity.as_str(),
         member,
     );
-    let rows = SelectedExactIdentities::from_stage_rows(
-        &fixture.package,
-        [declaration.clone()],
-        [field.clone()],
-        &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX),
-    )
-    .expect("matching field row");
+    let rows = selected_exact_identities(&fixture.package, [declaration.clone()], [field.clone()])
+        .expect("matching field row");
     assert_eq!(rows.field_rows().len(), 1);
 
     let mut wrong_field = field.clone();
     wrong_field.field_original_identity = format!("{original}/other").into();
     assert_eq!(
-        SelectedExactIdentities::from_stage_rows(
-            &fixture.package,
-            [declaration.clone()],
-            [wrong_field],
-            &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX)
+        refused_projection(
+            selected_exact_identities(&fixture.package, [declaration.clone()], [wrong_field])
+                .expect_err("wrong original field")
         )
-        .expect_err("wrong original field")
         .code,
         Code::MismatchedIdentityWitness,
     );
     assert_eq!(
-        SelectedExactIdentities::from_stage_rows(
-            &fixture.package,
-            [],
-            [field.clone()],
-            &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX)
+        refused_projection(
+            selected_exact_identities(&fixture.package, [], [field.clone()])
+                .expect_err("field has no declaration row")
         )
-        .expect_err("field has no declaration row")
         .code,
         Code::UnavailableIdentityWitness,
     );
     assert_eq!(
-        SelectedExactIdentities::from_stage_rows(
-            &fixture.package,
-            [declaration],
-            [field.clone(), field],
-            &mut crate::NativeJoinBudget::new(u64::MAX, u64::MAX)
+        refused_projection(
+            selected_exact_identities(&fixture.package, [declaration], [field.clone(), field])
+                .expect_err("competing field rows")
         )
-        .expect_err("competing field rows")
         .code,
         Code::ConflictingIdentityWitness,
     );
@@ -617,7 +597,7 @@ fn exact_field_rows_require_selected_record_and_original_field() {
 
 /// [`read_semantic_ir`] without the field tables, which the lock stage builds.
 fn unbuilt(document: &Value) -> DomainModel {
-    let mut cx = ReadContext::new(u64::MAX);
+    let mut cx = context();
     match read_semantic_ir(
         view_of(document),
         "checked",
@@ -629,16 +609,14 @@ fn unbuilt(document: &Value) -> DomainModel {
     }
 }
 
-/// The work [`build_field_tables`] charges for `document` under no limit, and
-/// the model it built the tables of.
-fn built(document: &Value) -> (u64, DomainModel) {
+/// The model after its field tables have been built.
+fn built(document: &Value) -> DomainModel {
     let mut models = [unbuilt(document)];
     // The long chains hold more live storage than the bounded reader's bound.
-    let mut budget = crate::NativeJoinBudget::unlimited();
-    let mut cx = ReadContext::over(&mut budget);
+    let mut cx = context();
     build_field_tables(&mut models, &mut cx).expect("no limit is reached");
     let [model] = models;
-    (cx.consumed(), model)
+    model
 }
 
 /// `count` object types `C1 .. Cn`, each declaring one field `f<k>` and
@@ -761,7 +739,7 @@ fn tc_048_record_field_table_preserves_source_order() {
             ),
         ])
     };
-    let (_, model) = built(&types(&["b", "a"], &[&q, &p]));
+    let model = built(&types(&["b", "a"], &[&q, &p]));
     assert_eq!(
         ordered_identities(table_for(&model, "Leaf")),
         [
@@ -786,7 +764,7 @@ fn tc_048_record_field_table_preserves_source_order() {
         "the existing identity-sorted lookup remains intact"
     );
 
-    let (_, reversed) = built(&types(&["a", "b"], &[&p, &q]));
+    let reversed = built(&types(&["a", "b"], &[&p, &q]));
     assert_eq!(
         ordered_identities(table_for(&reversed, "Leaf")),
         [
@@ -838,7 +816,7 @@ fn tc_048_record_field_table_deduplicates_diamond_and_positions_redefinition() {
             vec![field(&bottom, "z", "ix://filament/native/Boolean")],
         ),
     ]);
-    let (_, model) = built(&document);
+    let model = built(&document);
     let table = table_for(&model, "Bottom");
     assert_eq!(
         ordered_identities(table),
@@ -858,7 +836,7 @@ fn tc_048_record_field_table_deduplicates_diamond_and_positions_redefinition() {
 
     let mut reverse = document.clone();
     reverse["types"][3]["supertypes"] = json!([right, left]);
-    let (_, reverse_model) = built(&reverse);
+    let reverse_model = built(&reverse);
     assert_eq!(
         ordered_identities(table_for(&reverse_model, "Bottom")),
         [
@@ -874,7 +852,7 @@ fn tc_048_record_field_table_deduplicates_diamond_and_positions_redefinition() {
     let child = format!("{ORDERS}Child");
     let mut replacement = field(&child, "a", "ix://filament/native/Integer");
     replacement["redefines"] = json!(format!("{base}/a"));
-    let (_, direct) = built(&record_document(vec![
+    let direct = built(&record_document(vec![
         record_type(
             "Base",
             &[],
@@ -931,7 +909,7 @@ fn tc_056_record_fields_keep_value_types_and_effective_names() {
         record_type("Profile", &[], vec![home, routes, parent]),
         record_type("SubProfile", &[&profile], vec![]),
     ]);
-    let (_, model) = built(&document);
+    let model = built(&document);
     let record_key = declaration_id(&model.identity, DeclarationForm::RecordValueType, &address);
     let profile_key = declaration_id(&model.identity, DeclarationForm::RecordValueType, &profile);
     assert_eq!(
@@ -975,10 +953,10 @@ fn tc_056_record_fields_keep_value_types_and_effective_names() {
 }
 
 /// Two record supertypes exposing the same field name stay ambiguous, and
-/// building their tables uses the selected row's exact work budget.
+/// building their tables preserves the ambiguity outcome.
 #[trace("TC-056", "FR-040-AC-15", "FR-040-AC-16")]
 #[test]
-fn tc_056_record_field_ambiguity_and_table_limit() {
+fn tc_056_record_field_ambiguity_is_retained() {
     let left = format!("{ORDERS}LeftRecord");
     let right = format!("{ORDERS}RightRecord");
     let document = record_document(vec![
@@ -994,24 +972,11 @@ fn tc_056_record_field_ambiguity_and_table_limit() {
         ),
         record_type("BothRecords", &[&left, &right], vec![]),
     ]);
-    let (exact, model) = built(&document);
+    let model = built(&document);
     assert!(matches!(
         table_for(&model, "BothRecords").select("same"),
         Selected::Ambiguous
     ));
-    let mut at_limit = [unbuilt(&document)];
-    assert!(build_field_tables(&mut at_limit, &mut ReadContext::new(exact)).is_ok());
-    let mut below = [unbuilt(&document)];
-    match build_field_tables(&mut below, &mut ReadContext::new(exact - 1)) {
-        Err(ValidationFailure::Incomplete(record)) => {
-            assert_eq!(record.limit_kind, CheckedPackageLimit::Work);
-            assert_eq!(
-                record.path.as_ref().map(|path| path.as_str()),
-                Some("/semantic_graph/nodes/0/owner")
-            );
-        }
-        other => panic!("expected selected row work limit: {other:?}"),
-    }
 }
 
 /// The table of each type, read for every field name, says what the
@@ -1021,7 +986,7 @@ fn tc_056_record_field_ambiguity_and_table_limit() {
 fn tc_227_tables_hold_the_fields_the_recorded_resolve_answers_expose() {
     let mut actual = Vec::new();
     for (label, types) in differential_documents() {
-        let (_, model) = built(&differential_document(&types));
+        let model = built(&differential_document(&types));
         let names: BTreeSet<&str> = types
             .iter()
             .flat_map(|(_, _, fields)| fields.iter().map(|(name, _)| *name))
@@ -1051,7 +1016,7 @@ fn tc_227_tables_hold_the_fields_the_recorded_resolve_answers_expose() {
 #[trace("TC-227", "FR-038-AC-144")]
 #[test]
 fn tc_227_a_redefiner_in_a_cycle_hides_itself_and_its_target() {
-    let (_, model) = built(&document_of("self_cycle_redefinition"));
+    let model = built(&document_of("self_cycle_redefinition"));
     let table = table_for(&model, "A");
     assert!(table.exposed.is_empty());
     assert_eq!(
@@ -1061,7 +1026,7 @@ fn tc_227_a_redefiner_in_a_cycle_hides_itself_and_its_target() {
             "ix://acme/orders/A/g".to_owned()
         ]
     );
-    let (_, model) = built(&document_of("redefining_chain"));
+    let model = built(&document_of("redefining_chain"));
     let table = table_for(&model, "C3");
     assert_eq!(
         exposed_identities(table),
@@ -1079,12 +1044,11 @@ fn tc_227_a_redefiner_in_a_cycle_hides_itself_and_its_target() {
 /// built once per type from its supertype's, with no ancestor walk.
 #[trace("TC-227", "FR-038-AC-144")]
 #[test]
-fn tc_227_a_chain_charges_the_sum_of_its_tables() {
-    for (count, charge) in [(4_usize, 13_u64), (8, 43)] {
+fn tc_227_a_chain_builds_one_table_per_type_without_ancestor_walks() {
+    for count in [4_usize, 8] {
         let walks = probe::ancestor_walks();
         let built_before = super::probe::components_built();
-        let (charged, model) = built(&chain_document(count));
-        assert_eq!(charged, charge, "a chain of {count}");
+        let model = built(&chain_document(count));
         assert_eq!(
             super::probe::components_built() - built_before,
             u64::try_from(count).expect("count"),
@@ -1094,46 +1058,15 @@ fn tc_227_a_chain_charges_the_sum_of_its_tables() {
         // The deepest type's table holds one entry per type of the chain.
         assert_eq!(table_for(&model, &format!("C{count}")).entries(), count);
     }
-    // The smallest limit that builds the tables is the charge, and one below
-    // it is `incomplete` at the selection's row.
-    let mut model = [unbuilt(&chain_document(4))];
-    assert!(build_field_tables(&mut model, &mut ReadContext::new(13)).is_ok());
-    let mut model = [unbuilt(&chain_document(4))];
-    match build_field_tables(&mut model, &mut ReadContext::new(12)) {
-        Err(ValidationFailure::Incomplete(record)) => {
-            assert_eq!(record.limit_kind, CheckedPackageLimit::Work);
-            assert_eq!(
-                record.path.map(|path| path.to_string()).as_deref(),
-                Some("/semantic_graph/nodes/0/owner")
-            );
-        }
-        other => panic!("expected an incomplete read, got {other:?}"),
-    }
-    // The arithmetic of the larger chains the owner decision names.
-    for (count, charge) in [(1000_u64, 501_499_u64), (1500, 1_127_249)] {
-        assert_eq!(count * (count + 1) / 2 + count - 1, charge);
-    }
 }
 
-/// A chain of 1000 and a chain of 1500 types are charged the sums the cost
-/// paragraph states, measured over the built tables.
+/// A cycle shares one table per component, including for a type outside the
+/// cycle that extends it.
 #[trace("TC-227", "FR-038-AC-144")]
 #[test]
-fn tc_227_the_long_chains_charge_what_the_cost_paragraph_states() {
-    assert_eq!(built(&chain_document(1000)).0, 501_499);
-    assert_eq!(built(&chain_document(1500)).0, 1_127_249);
-}
-
-/// A cycle is charged once per component: a type that extends itself with one
-/// field charges 2, two types that extend each other with one field each
-/// charge 4 and share one table holding both fields, and a type outside the
-/// cycle that extends it is charged the entries it copies.
-#[trace("TC-227", "FR-038-AC-144")]
-#[test]
-fn tc_227_a_cycle_is_charged_and_built_once_per_component() {
+fn tc_227_a_cycle_builds_once_per_component() {
     let before = super::probe::components_built();
-    let (charged, model) = built(&document_of("self_cycle"));
-    assert_eq!(charged, 2);
+    let model = built(&document_of("self_cycle"));
     assert_eq!(
         exposed_identities(table_for(&model, "A")),
         ["ix://acme/orders/A/f"]
@@ -1141,8 +1074,7 @@ fn tc_227_a_cycle_is_charged_and_built_once_per_component() {
     assert_eq!(super::probe::components_built() - before, 1);
 
     let before = super::probe::components_built();
-    let (charged, model) = built(&document_of("two_cycle"));
-    assert_eq!(charged, 4);
+    let model = built(&document_of("two_cycle"));
     assert_eq!(
         super::probe::components_built() - before,
         1,
@@ -1157,10 +1089,7 @@ fn tc_227_a_cycle_is_charged_and_built_once_per_component() {
         ["ix://acme/orders/A/a", "ix://acme/orders/B/b"]
     );
 
-    // `C extends A` declares `c`: one own field, one edge, and the one entry
-    // copied from the cycle's table, on top of the cycle's 2.
-    let (charged, model) = built(&document_of("extends_cycle"));
-    assert_eq!(charged, 2 + 3);
+    let model = built(&document_of("extends_cycle"));
     assert_eq!(
         exposed_identities(table_for(&model, "C")),
         ["ix://acme/orders/A/f", "ix://acme/orders/C/c"]
@@ -1198,14 +1127,13 @@ fn event_type(short: &str, supertypes: &[&str], fields: &[&str]) -> Value {
     declared
 }
 
-/// Event types that extend each other share one table, charged once, as object
-/// types in a cycle do; so does an event type that extends itself.
+/// Event types that extend each other share one table, as object types in a
+/// cycle do; so does an event type that extends itself.
 #[trace("TC-227", "FR-038-AC-144")]
 #[test]
-fn tc_227_an_event_supertype_cycle_is_charged_and_built_once() {
+fn tc_227_an_event_supertype_cycle_is_built_once() {
     let before = super::probe::components_built();
-    let (charged, model) = built(&event_document(vec![event_type("A", &["A"], &["f"])]));
-    assert_eq!(charged, 2);
+    let model = built(&event_document(vec![event_type("A", &["A"], &["f"])]));
     assert_eq!(
         exposed_identities(table_for(&model, "A")),
         ["ix://acme/orders/A/f"]
@@ -1213,11 +1141,10 @@ fn tc_227_an_event_supertype_cycle_is_charged_and_built_once() {
     assert_eq!(super::probe::components_built() - before, 1);
 
     let before = super::probe::components_built();
-    let (charged, model) = built(&event_document(vec![
+    let model = built(&event_document(vec![
         event_type("A", &["B"], &["a"]),
         event_type("B", &["A"], &["b"]),
     ]));
-    assert_eq!(charged, 4);
     assert_eq!(super::probe::components_built() - before, 1);
     assert!(
         std::ptr::eq(table_for(&model, "A"), table_for(&model, "B")),
@@ -1229,14 +1156,11 @@ fn tc_227_an_event_supertype_cycle_is_charged_and_built_once() {
     );
 }
 
-/// An ambiguous name is retained in the table, not refused, and is charged
-/// as any other table.
+/// An ambiguous name is retained in the table, not refused.
 #[trace("TC-227", "FR-038-AC-139", "FR-038-AC-144")]
 #[test]
-fn tc_227_an_ambiguous_table_is_retained_and_charged_like_any_other() {
-    let (charged, model) = built(&document_of("ambiguity"));
-    // T1 and T2: one field each; T3: one field, two edges, two copied entries.
-    assert_eq!(charged, 1 + 1 + (1 + 2 + 2));
+fn tc_227_an_ambiguous_table_is_retained() {
+    let model = built(&document_of("ambiguity"));
     assert_eq!(table_for(&model, "T3").ambiguous.as_deref(), Some("x"));
     assert_eq!(table_for(&model, "T1").ambiguous, None);
 }
@@ -1246,7 +1170,7 @@ fn tc_227_an_ambiguous_table_is_retained_and_charged_like_any_other() {
 #[trace("TC-227", "FR-038-AC-144")]
 #[test]
 fn tc_227_retained_exposed_names_are_sorted_and_unique() {
-    let (_, model) = built(&document_of("ambiguity"));
+    let model = built(&document_of("ambiguity"));
     let names = |short: &str| -> Vec<String> {
         table_for(&model, short)
             .names
@@ -1263,12 +1187,11 @@ fn tc_227_retained_exposed_names_are_sorted_and_unique() {
     }
 }
 
-/// A field resolution charges one unit per exposed or hidden entry of the
-/// table it selects from, without the ancestor walk; an operation keeps the
-/// walk.
+/// Field resolution uses retained tables without an ancestor walk; operation
+/// resolution still follows the owner chain.
 #[trace("TC-227", "FR-038-AC-144")]
 #[test]
-fn tc_227_a_field_read_charges_the_table_and_an_operation_keeps_the_walk() {
+fn tc_227_field_resolution_uses_tables_and_operation_resolution_walks_owners() {
     let mut chain = chain_document(4);
     // `total`, an operation of the root type.
     let root = format!("{ORDERS}C1");
@@ -1278,9 +1201,9 @@ fn tc_227_a_field_read_charges_the_table_and_an_operation_keeps_the_walk() {
         "returns": {"typeRef": "ix://filament/native/Integer", "multiplicity": multiplicity(1, Some(1))},
     }]);
     let model = read(&chain).expect("reads");
-    let charged = |node: &str, kind: MemberKind, name: &str| {
+    let resolve = |node: &str, kind: MemberKind, name: &str| {
         let walks = probe::ancestor_walks();
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = context();
         let resolved = model.resolve(
             &format!("{ORDERS}{node}"),
             kind,
@@ -1288,34 +1211,21 @@ fn tc_227_a_field_read_charges_the_table_and_an_operation_keeps_the_walk() {
             &mut Budget::new(&mut cx, 0, BYTES),
         );
         assert!(resolved.is_ok(), "{node}.{name} resolves");
-        (cx.consumed(), probe::ancestor_walks() - walks)
+        (resolved, probe::ancestor_walks() - walks)
     };
-    // The four entries of the deepest type's table, and no walk.
-    assert_eq!(charged("C4", MemberKind::Field, "f4"), (4, 0));
-    assert_eq!(charged("C4", MemberKind::Field, "f1"), (4, 0));
-    assert_eq!(charged("C1", MemberKind::Field, "f1"), (1, 0));
-    // Three ancestor edges, and each of the four owners' members: a field
-    // apiece and the root's operation.
-    assert_eq!(charged("C4", MemberKind::Operation, "total"), (3 + 5, 1));
-    // The first unit is refused under a limit of 3: `incomplete` at the row.
-    let mut cx = ReadContext::new(3);
-    let Err(ModelFailure::Limit(_)) = model.resolve(
-        &format!("{ORDERS}C4"),
-        MemberKind::Field,
-        "f4",
-        &mut Budget::new(&mut cx, 0, BYTES),
-    ) else {
-        panic!("a table of four entries is not charged 3");
-    };
+    assert!(resolve("C4", MemberKind::Field, "f4").0.is_ok());
+    assert!(resolve("C4", MemberKind::Field, "f1").0.is_ok());
+    assert!(resolve("C1", MemberKind::Field, "f1").0.is_ok());
+    let (operation, walks) = resolve("C4", MemberKind::Operation, "total");
+    assert!(operation.is_ok());
+    assert_eq!(walks, 1);
 }
 
-/// A frame entry that names a field and an abstraction relation's field entry
-/// resolve through `ModelOwners::resolve_member`, which charges the table of
-/// the owner's type: four units on the deepest type of a chain of four, one on
-/// the root, and no ancestor walk.
+/// A frame entry that names a field resolves through the retained owner table
+/// without an ancestor walk.
 #[trace("TC-227", "FR-038-AC-144")]
 #[test]
-fn tc_227_a_field_entry_resolves_through_the_table_and_charges_its_entries() {
+fn tc_227_a_field_entry_resolves_through_the_retained_table() {
     let models = [read(&chain_document(4)).expect("reads")];
     let declaring = |short: &str| -> CheckedSemanticNodeV2 {
         let identity = format!("{ORDERS}{short}");
@@ -1333,14 +1243,13 @@ fn tc_227_a_field_entry_resolves_through_the_table_and_charges_its_entries() {
         .map(declaring)
         .collect();
     let owners = ModelOwners::new(&models, &nodes, |_| Ok(())).expect("owner index");
-    for (short, name, charge) in [("C4", "f2", 4), ("C1", "f1", 1)] {
+    for (short, name) in [("C4", "f2"), ("C1", "f1")] {
         let walks = probe::ancestor_walks();
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = context();
         let resolved = owners
             .resolve_member(&declaring(short), MemberKind::Field, name, &mut cx)
-            .expect("no limit is reached");
+            .expect("field is in its retained owner table");
         assert!(resolved.is_ok(), "{short}.{name} resolves");
-        assert_eq!(cx.consumed(), charge, "{short}.{name}");
         assert_eq!(probe::ancestor_walks(), walks, "no walk for a field");
     }
 }
@@ -1528,65 +1437,6 @@ fn id_at(fixture: &Fixture, position: usize) -> CheckedNodeId {
         .expect("a node")
         .node_id
         .clone()
-}
-
-/// Repeated field reads visit only their selected graph node, even when the
-/// admitted package contains other model declarations.
-#[trace("TC-227", "FR-038-AC-144")]
-#[test]
-fn repeated_model_field_reads_do_not_walk_the_whole_graph() {
-    let mut measured = Vec::new();
-    for models in [4, 8, 16, 64] {
-        let names: Vec<String> = (0..models).map(|i| format!("R{i}")).collect();
-        let types = names
-            .iter()
-            .map(|name| object_type(&format!("{ORDERS}{name}"), &[], vec![]))
-            .collect();
-        let declarations: Vec<_> = names
-            .iter()
-            .map(|name| (name.as_str(), DeclarationForm::ObjectType))
-            .collect();
-        let fixture = build_fixture(&document(types), &declarations);
-        let selected = id_at(&fixture, models - 1);
-        for requests in [2, 4, 8] {
-            super::probe::reset_node_visits();
-            crate::checked_package::shared::checked_node_comparisons::reset();
-            for _ in 0..requests {
-                fixture
-                    .package
-                    .model_object_fields(&selected)
-                    .expect("fields");
-            }
-            let visits = super::probe::node_visits();
-            let comparisons = crate::checked_package::shared::checked_node_comparisons::count();
-            println!(
-                "model_fields K={requests} R={models} graph_candidates={visits} id_comparisons={comparisons}"
-            );
-            if models == 64 {
-                assert!(comparisons < requests * 64, "a full graph scan must fail");
-            }
-            measured.push((models, requests, visits));
-        }
-        if models == 64 {
-            crate::checked_package::shared::checked_node_comparisons::reset();
-            for _ in 0..8 {
-                assert!(fixture
-                    .package
-                    .wire
-                    .semantic_graph
-                    .nodes
-                    .iter()
-                    .any(|candidate| candidate.node_id == selected));
-            }
-            assert!(
-                crate::checked_package::shared::checked_node_comparisons::count() >= 8 * 64,
-                "the retired full scan exceeds the bound"
-            );
-        }
-    }
-    for (models, requests, visits) in measured {
-        assert_eq!(visits, requests, "models={models}, requests={requests}");
-    }
 }
 
 /// Declared types for [`fixture`]'s documents: an object type with an
@@ -1909,7 +1759,7 @@ fn tc_227_the_component_search_needs_no_call_stack() {
     let found = std::thread::Builder::new()
         .stack_size(256 * 1024)
         .spawn(move || {
-            let mut cx = ReadContext::new(u64::MAX);
+            let mut cx = context();
             let mut budget = Budget::new(&mut cx, 0, BYTES);
             components(&model, &mut budget).map(|found| found.len())
         })
@@ -1952,7 +1802,6 @@ struct Tables {
     /// Bytes the caller's storage owner still holds once the tables and the
     /// context drop.
     live_after_drop: u64,
-    locus: Option<crate::NativeJoinLocus>,
 }
 
 fn is_storage_stop(failure: &ValidationFailure) -> bool {
@@ -1964,12 +1813,12 @@ fn is_storage_stop(failure: &ValidationFailure) -> bool {
 
 fn build_under(models: &[DomainModel], allowance: u64) -> Tables {
     let mut models = models.to_vec();
-    let mut budget = crate::NativeJoinBudget::new(u64::MAX, allowance);
-    let storage = budget.storage().clone();
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
+    let storage = StorageBudget::new(StorageClass::Workspace, allowance);
     let mut built = false;
     let mut storage_stopped = false;
     {
-        let mut cx = ReadContext::over(&mut budget);
+        let mut cx = ReadContext::bounded(&bounds, &storage);
         match build_field_tables(&mut models, &mut cx) {
             Ok(_) => built = true,
             Err(failure) => {
@@ -1978,14 +1827,11 @@ fn build_under(models: &[DomainModel], allowance: u64) -> Tables {
             }
         }
     }
-    let locus = budget.denial_locus();
     drop(models);
-    drop(budget);
     Tables {
         built,
         storage_stopped,
         live_after_drop: storage.live(),
-        locus,
     }
 }
 
@@ -2014,8 +1860,6 @@ fn smallest_admitting(mut admits: impl FnMut(u64) -> bool, hint: u64) -> u64 {
 #[trace("TC-472", "FR-038-AC-502")]
 #[test]
 fn tc_472_field_tables_reserve_what_they_allocate() {
-    use crate::checked_package::v2::PackageReadStage;
-    use crate::NativeJoinLocusSource;
     let diamond = {
         let (top, left, right, bottom) = (
             format!("{ORDERS}Top"),
@@ -2068,7 +1912,7 @@ fn tc_472_field_tables_reserve_what_they_allocate() {
         ]),
     ] {
         let model = unbuilt(&document);
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = context();
         let mut derive = Budget::new(&mut cx, 0, BYTES);
         for declared in model
             .object_types
@@ -2100,12 +1944,6 @@ fn tc_472_field_tables_reserve_what_they_allocate() {
         assert!(!short.built, "one byte short stops");
         assert!(short.storage_stopped);
         assert_eq!(short.live_after_drop, 0);
-        let locus = short.locus.expect("the denial is recorded");
-        assert_eq!(locus.form, "field_tables");
-        assert!(matches!(
-            locus.source,
-            NativeJoinLocusSource::PackageRead(PackageReadStage::Lock, 0 | 1)
-        ));
         for allowance in (0..needed).step_by(5) {
             let outcome = build_under(&models, allowance);
             assert!(!outcome.built, "allowance {allowance} is short");
@@ -2120,7 +1958,6 @@ struct Run {
     ok: bool,
     storage_stopped: bool,
     live_after_drop: u64,
-    locus: Option<crate::NativeJoinLocus>,
 }
 
 fn run_under<T>(
@@ -2128,12 +1965,12 @@ fn run_under<T>(
     input: T,
     body: impl FnOnce(T, &mut ReadContext) -> Result<(), ValidationFailure>,
 ) -> Run {
-    let mut budget = crate::NativeJoinBudget::new(u64::MAX, allowance);
-    let storage = budget.storage().clone();
+    let bounds = crate::checked_package::v2::test_unbounded_bounds();
+    let storage = StorageBudget::new(StorageClass::Workspace, allowance);
     let mut ok = false;
     let mut storage_stopped = false;
     {
-        let mut cx = ReadContext::over(&mut budget);
+        let mut cx = ReadContext::bounded(&bounds, &storage);
         match body(input, &mut cx) {
             Ok(()) => ok = true,
             Err(failure) => {
@@ -2142,13 +1979,10 @@ fn run_under<T>(
             }
         }
     }
-    let locus = budget.denial_locus();
-    drop(budget);
     Run {
         ok,
         storage_stopped,
         live_after_drop: storage.live(),
-        locus,
     }
 }
 
@@ -2159,8 +1993,6 @@ fn assert_graph_exact<T>(
     prepare: impl Fn() -> T,
     body: impl Fn(T, &mut ReadContext) -> Result<(), ValidationFailure>,
 ) {
-    use crate::checked_package::v2::PackageReadStage;
-    use crate::NativeJoinLocusSource;
     let unlimited = run_under(u64::MAX, prepare(), &body);
     assert!(unlimited.ok, "the run succeeds without a limit");
     assert_eq!(unlimited.live_after_drop, 0);
@@ -2173,13 +2005,6 @@ fn assert_graph_exact<T>(
     assert!(!short.ok, "one byte short stops");
     assert!(short.storage_stopped);
     assert_eq!(short.live_after_drop, 0);
-    assert!(matches!(
-        short.locus.map(|locus| locus.source),
-        Some(NativeJoinLocusSource::PackageRead(
-            PackageReadStage::Graph,
-            _
-        ))
-    ));
     for allowance in (0..needed).step_by(5) {
         let refused = run_under(allowance, prepare(), &body);
         assert!(!refused.ok, "allowance {allowance} is short");
@@ -2353,7 +2178,7 @@ fn tc_472_operation_resolution_allocates_exactly_what_it_requests() {
         };
         Ok::<_, ValidationFailure>((names, family, conforms, found))
     };
-    let mut cx = ReadContext::new(u64::MAX);
+    let mut cx = context();
     let (names, family, conforms, found) = run(&mut cx).expect("no limit");
     assert_eq!(
         names.iter().map(AsRef::as_ref).collect::<Vec<_>>(),

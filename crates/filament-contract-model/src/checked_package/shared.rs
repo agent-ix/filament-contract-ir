@@ -81,7 +81,7 @@ where
     Option::<Shared>::deserialize(deserializer).map(|value| value.map(|Shared(text)| text))
 }
 
-/// Caller-supplied, exact ceilings for a checked-package read.
+/// Caller-supplied structural ceilings for a checked-package read.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CheckedPackageReadLimits {
     /// Maximum canonical wire bytes.
@@ -97,8 +97,6 @@ pub struct CheckedPackageReadLimits {
     pub occurrences: u64,
     /// Maximum diagnostic entries.
     pub diagnostics: u64,
-    /// Maximum semantic-term validation visits.
-    pub work: u64,
 }
 
 impl CheckedPackageReadLimits {
@@ -110,7 +108,6 @@ impl CheckedPackageReadLimits {
             edges: 100_000,
             occurrences: 100_000,
             diagnostics: 10_000,
-            work: 1_000_000,
         }
     }
 
@@ -137,8 +134,6 @@ pub enum CheckedPackageLimit {
     Occurrences,
     /// Diagnostic budget.
     Diagnostics,
-    /// Validation-work budget.
-    Work,
 }
 
 /// Stable machine code for a refused I04 read.
@@ -1488,7 +1483,7 @@ impl<'de> Deserialize<'de> for CheckedNodePathSegment {
                             _ => {
                                 return Err(serde::de::Error::custom(
                                     "duplicate or extra path segment member",
-                                ))
+                                ));
                             }
                         };
                         (node, package, first == Field::Operand)
@@ -2349,10 +2344,10 @@ impl<'a> CheckedNodeIdOrder<'a> {
                         },
                         (CheckedNodePathSegment::Index(_), _) => return Ok(Ordering::Less),
                         (CheckedNodePathSegment::Operand(_), CheckedNodePathSegment::Index(_)) => {
-                            return Ok(Ordering::Greater)
+                            return Ok(Ordering::Greater);
                         }
                         (CheckedNodePathSegment::Operand(_), CheckedNodePathSegment::Node(_)) => {
-                            return Ok(Ordering::Less)
+                            return Ok(Ordering::Less);
                         }
                         (
                             CheckedNodePathSegment::Operand(_),
@@ -2379,7 +2374,7 @@ impl<'a> CheckedNodeIdOrder<'a> {
                             CheckedNodePathSegment::Node(_),
                         ) => return Ok(Ordering::Less),
                         (CheckedNodePathSegment::Dependency { .. }, _) => {
-                            return Ok(Ordering::Greater)
+                            return Ok(Ordering::Greater);
                         }
                         (CheckedNodePathSegment::Node(_), _) => {
                             if let (
@@ -2600,12 +2595,14 @@ mod structural_node_identity_tests {
     /// Ranks of `keys` in `CheckedNodeId::cmp` order, from the shared rank
     /// table with every request admitted.
     fn rank_checked_node_ids(keys: &[std::sync::Arc<CheckedNodeId>]) -> Vec<usize> {
-        let budget = crate::NativeJoinBudget::unlimited();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let table = filament_exact::NodeRankTable::build_bounded(
             keys.iter().map(|key| &**key),
             keys.len(),
-            budget.bounds(),
-            budget.storage(),
+            &bounds,
+            &storage,
         )
         .expect("the table builds");
         keys.iter()
@@ -3931,12 +3928,16 @@ mod structural_rank_order_tests {
     fn shared_ranks_agree_with_every_structural_comparator() {
         for seed in [1, 7, 42] {
             let keys = corpus(seed);
-            let budget = crate::NativeJoinBudget::unlimited();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
             let table = NodeRankTable::build_bounded(
                 keys.iter().map(|key| &**key),
                 keys.len(),
-                budget.bounds(),
-                budget.storage(),
+                &bounds,
+                &storage,
             )
             .expect("the table builds");
             let ranks: Vec<usize> = keys
@@ -3968,12 +3969,14 @@ mod structural_rank_order_tests {
                 })
             })
             .collect();
-        let budget = crate::NativeJoinBudget::unlimited();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let table = NodeRankTable::build_bounded(
             singles.iter().map(|key| &**key),
             singles.len() + 1,
-            budget.bounds(),
-            budget.storage(),
+            &bounds,
+            &storage,
         )
         .expect("the table builds");
         for left in &singles {

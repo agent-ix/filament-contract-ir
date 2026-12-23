@@ -880,7 +880,6 @@ fn hundred_thousand_node_position_remap_preserves_admitted_references() {
         edges: 1_600_000,
         occurrences: 1_600_000,
         diagnostics: 1 << 20,
-        work: 100_000_000,
     };
     let original = match CheckedPackageV2::read(&bytes, limits, &evidence) {
         CheckedPackageV2ReadResult::Admitted(package) => package,

@@ -271,28 +271,12 @@ declaration and unit handles and its required span. Neither a native site nor
 a source region is inferred from the other; each is present only when the
 owner reports enough information for it.
 
-FSL's implemented inventory is its composed-lane
-`checking::source_inventory::fsl_inventory`. It projects
-`TypeReport::exhaustion()` to
-`SourceInventoryIncompleteReason::TypeWorkExhausted` with dimension, limit,
-prior, requested charge and site; it projects `TypeDisposition::Unfinished`
-to `TypeAdmissionUnfinished` with the declaration handle. That lane reports
-`Unfinished` with no type-work exhaustion, for example when binding stopped
-before a declaration was bound or for declarations of an admitted reference
-cycle, so `TypeAdmissionUnfinished` is the only
-non-`Complete` projection of that stop and the model keeps it. The spine
-`fsl_inventory` that FSL FR-514 specifies, not yet built (QSL-1533), has no
-admission-unfinished stop: it maps a stage limit to `TypeWorkExhausted` and
-never produces `TypeAdmissionUnfinished`. Its limit projection shall set both
-stage and FR-255 setting to their exact FSL names and observed to the exact
-`u128` amount, retain the limit kind's dimension, configured `u64` bound and
-the whole source region when present. It shall leave `site.native` absent
-rather than inventing declaration or unit handles. The present composed-lane
-projection shall leave stage, setting and observed absent and keep its measured
-prior and requested values and complete native site. It shall carry
-`site.region` only if the exact FSL `RawSourceRef` is available from that
-producer. Neither FSL path shall synthesize a measured value from a bound,
-another field or list position.
+FSL's inventory projects the owner's completion state without deriving a
+count from attempted traversal. A declared early stop remains an incomplete
+inventory with the FSL owner and its typed stop cause; an unfinished type
+declaration retains its native declaration handle through
+`TypeAdmissionUnfinished`. The IR carrier adds no synthesized dimension,
+bound, amount, site, or unit-relative region.
 `TypeAdmissionUnfinished` is removed, with no replacement, under IR-1304 once
 FSL deletes the composed-lane inventory (QSL-868, QSL-830). An IR V2 reader
 limit shall retain the existing model-owned `CheckedPackageIncomplete`
@@ -577,7 +561,6 @@ candidate denominator.
 | FR-052-AC-27 | Given a `quire-code-rs` selected production module, the owner adapter retains that module and every function fact from its complete native parse, including a parsed module with zero functions, and issues `Complete` only after the selected module's normal terminal state. Its source, owner, scope, rows and count equal independent full output; deleting one emitted row fails comparison even with an adjusted count. A missing selected module or failed parse instead issues `Incomplete` with the native module or parse cause and retained partial rows; no completion path accepts caller-authored rows, count or flag or fabricates cancellation unsupported by the selected owner path. | Test |
 | FR-052-AC-28 | Implemented by the neutral IR carrier. A default-feature model consumer constructs a `SourceRequirementFormId` with ordinal zero and no name, and two with the same ordinal but different declared names; all are distinct FSL-owned `RequirementForm` inventory identities, none equals a `RequirementRecord` whose checked node or occurrence ordinal happens to match, and no checked node is fabricated for a form. A FSL `Complete` terminal event with these rows returns `RequirementFormInComplete` and no outcome; a typed `Incomplete` retains them exactly. | Test |
 | FR-052-AC-29 | Implemented by the neutral IR carrier. A default-feature model consumer constructs `CapabilityKind` values with two different admitted FR-057 labels at one native site; they remain distinct pending-obligation identities and retain their exact labels. A capability label is distinct from every type-level kind, including `GraphClosure`, and the `PredicateTotal` target still participates in identity. The neutral model neither aliases labels nor duplicates FSL's admission table. | Test, Inspection |
-| FR-052-AC-30 | Implemented by the neutral IR carrier. A default-feature model consumer retains a spine S1 stage limit with stage `Some("S1")`, setting `Some("s1.nodes")`, dimension `Expressions`, limit 4, observed `Some(5)`, absent prior/requested/native site and absent region; a spine S3 limit retains `Some("s3.work_units")` and a region with exact source authority, identity, start and end. Two such regions with equal offsets and different source identities remain distinct. A second observed amount above `u64::MAX` survives unchanged. A composed-lane cause retains `None` stage/setting/observed, present measured prior/requested and a native site including its unit-relative span, while a region remains absent when its exact `RawSourceRef` is unavailable. None of the absent fields is filled with a bound, list position or zero. | Test |
 
 FR-052-AC-8 is retired and its ID is not reused (ADR-0056).
 FR-052-AC-17 succeeds it. FR-052-AC-4 and AC-12 through AC-15, and AC-17

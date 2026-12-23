@@ -910,7 +910,7 @@ fn ordered_run_end<T: Copy, C: Charge>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{ExpressionForm, ReadContext};
+    use super::super::ExpressionForm;
     use super::*;
     use ix_trace_rs::trace;
 
@@ -941,15 +941,6 @@ mod tests {
                 ..Self::new()
             }
         }
-        fn visits(&self) -> u64 {
-            self.events
-                .iter()
-                .map(|(_, event)| match event {
-                    ComparisonEvent::Visit(visits) => *visits,
-                    ComparisonEvent::Reserve(_) => 0,
-                })
-                .sum()
-        }
         fn reserved(&self) -> usize {
             self.events
                 .iter()
@@ -970,6 +961,49 @@ mod tests {
             }
             self.events.push((at, event));
             Ok(())
+        }
+    }
+
+    struct BoundedComparison<'a> {
+        bounds: &'a filament_exact::Bounds,
+        lease: filament_exact::StorageLease,
+    }
+
+    impl<'a> BoundedComparison<'a> {
+        fn new(
+            bounds: &'a filament_exact::Bounds,
+            storage: &filament_exact::StorageBudget,
+        ) -> Self {
+            Self {
+                bounds,
+                lease: storage.reserve(0).expect("empty lease is admitted"),
+            }
+        }
+    }
+
+    impl Charge for BoundedComparison<'_> {
+        type Error = filament_exact::Stop;
+
+        fn visit(&mut self, _: CheckedUseLocationLocus, _: u64) -> Result<(), Self::Error> {
+            self.bounds.poll()
+        }
+
+        fn storage(&mut self, _: CheckedUseLocationLocus, bytes: usize) -> Result<(), Self::Error> {
+            self.bounds.poll()?;
+            self.lease
+                .resize(self.lease.bytes().saturating_add(bytes as u64))
+        }
+
+        fn release(&mut self, bytes: usize) {
+            self.lease
+                .resize(self.lease.bytes().saturating_sub(bytes as u64))
+                .expect("shrinking a lease is admitted");
+        }
+
+        fn unavailable(&mut self, bytes: usize) -> Self::Error {
+            filament_exact::Stop::Physical(filament_exact::PhysicalStop::Allocation {
+                requested_bytes: bytes,
+            })
         }
     }
     impl Charge for ComparisonCharge {
@@ -1036,7 +1070,6 @@ mod tests {
             first.events, second.events,
             "unvisited tails cause no admission event or allocation"
         );
-        assert_eq!(first.visits(), second.visits());
         assert!(first
             .events
             .iter()
@@ -1098,11 +1131,10 @@ mod tests {
             measured.reserved() > 0,
             "a nested comparison reserves its stack"
         );
-        assert_eq!(
-            measured.visits(),
-            0,
-            "a comparison only observes cancellation"
-        );
+        assert!(measured
+            .events
+            .iter()
+            .all(|(_, event)| matches!(event, ComparisonEvent::Reserve(_))));
 
         // An event refused at any position returns the caller's own error
         // after exactly the events that preceded it.
@@ -1120,60 +1152,48 @@ mod tests {
         assert_eq!(cmp_ids(&left, &right, at, &mut beyond), Ok(Ordering::Equal));
         assert_eq!(beyond.events, measured.events);
 
-        use super::super::{
-            NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
-        };
-        use crate::checked_package::common::ValidationFailure;
-        use filament_exact::{CancelCause, PhysicalStop, Stop};
-        let compare = |budget: &mut NativeJoinBudget| {
-            let mut cx = ReadContext::over(budget);
-            let mut admission = super::super::use_locations::Admission { cx: &mut cx };
-            cmp_ids(&left, &right, at, &mut admission)
+        use filament_exact::{
+            Bounds, CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass, StorageLease,
         };
         let needed = measured.reserved() as u64;
-
-        let mut budget = NativeJoinBudget::new(0, needed);
-        assert_eq!(compare(&mut budget).unwrap(), Ordering::Equal);
-        assert_eq!(budget.visits(), 0);
-        assert_eq!(budget.visit_denial(), None);
+        let bounds = crate::exact_fixture::bounds();
+        let exact_storage = StorageBudget::new(StorageClass::Workspace, needed);
+        let mut exact_charge = BoundedComparison::new(&bounds, &exact_storage);
         assert_eq!(
-            budget.storage().live(),
-            needed,
-            "the comparison's scratch stays leased until the read ends"
+            cmp_ids(&left, &right, at, &mut exact_charge),
+            Ok(Ordering::Equal)
         );
-        let storage = budget.storage().clone();
-        drop(budget);
-        assert_eq!(storage.live(), 0);
+        assert_eq!(
+            exact_storage.live(),
+            needed,
+            "comparison scratch stays leased"
+        );
+        drop(exact_charge);
+        assert_eq!(exact_storage.live(), 0);
 
-        let mut budget = NativeJoinBudget::new(0, needed - 1);
-        let Err(ValidationFailure::Stopped(Stop::Physical(PhysicalStop::WorkspaceLimit {
-            bound,
-            ..
-        }))) = compare(&mut budget)
+        let short_storage = StorageBudget::new(StorageClass::Workspace, needed - 1);
+        let mut short_charge = BoundedComparison::new(&bounds, &short_storage);
+        let Err(Stop::Physical(PhysicalStop::WorkspaceLimit { bound, .. })) =
+            cmp_ids(&left, &right, at, &mut short_charge)
         else {
             panic!("a storage bound below the need is a typed workspace stop");
         };
         assert_eq!(bound, needed - 1);
-        assert_eq!(
-            budget.denial_locus(),
-            Some(NativeJoinLocus {
-                source: NativeJoinLocusSource::PackageRead(PackageReadStage::Graph, 19),
-                form: "use_locations",
-            })
-        );
-        let storage = budget.storage().clone();
-        drop(budget);
-        assert_eq!(storage.live(), 0);
+        drop(short_charge);
+        assert_eq!(short_storage.live(), 0);
 
-        let mut budget = NativeJoinBudget::new(0, needed);
-        budget.bounds().cancel().cancel(CancelCause::Deadline);
+        let cancelled_bounds = crate::exact_fixture::bounds();
+        cancelled_bounds.cancel().cancel(CancelCause::Deadline);
+        let cancelled_storage = StorageBudget::new(StorageClass::Workspace, needed);
+        let mut cancelled_charge = BoundedComparison::new(&cancelled_bounds, &cancelled_storage);
         assert!(matches!(
-            compare(&mut budget),
-            Err(ValidationFailure::Stopped(Stop::Cancelled {
+            cmp_ids(&left, &right, at, &mut cancelled_charge),
+            Err(Stop::Cancelled {
                 cause: CancelCause::Deadline
-            }))
+            })
         ));
-        assert_eq!(budget.storage().live(), 0);
+        drop(cancelled_charge);
+        assert_eq!(cancelled_storage.live(), 0);
     }
 
     #[derive(Default)]
@@ -1287,10 +1307,13 @@ mod tests {
         let term = CheckedTerm::Reference {
             target: ids[0].clone(),
         };
-        let mut budget = super::super::NativeJoinBudget::new(u64::MAX, u64::MAX);
-        let mut cx = ReadContext::over(&mut budget);
-        let index = super::super::graph_storage::GraphIndex::build(ids.iter(), &mut cx).unwrap();
-        let mut cost = super::super::use_locations::Admission { cx: &mut cx };
+        let bounds = crate::exact_fixture::bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30);
+        let index =
+            super::super::graph_storage::GraphIndex::build_bounded(ids.iter(), &bounds, &storage)
+                .unwrap();
+        let mut cost = BoundedComparison::new(&bounds, &storage);
         let graph = Graph::new(
             "local",
             ids.iter().map(|id| Node {
@@ -1311,8 +1334,6 @@ mod tests {
             walk.next(&graph, &mut cost).unwrap(),
             Step::Cycle(0)
         ));
-        let stored = cost.cx.budget_mut().read_allocation_mark();
-        let before = cost.cx.consumed();
         for _ in 0..256 {
             walk.reset(&term, Mode::Expression, &mut cost).unwrap();
             assert!(
@@ -1324,25 +1345,6 @@ mod tests {
                 Step::Cycle(0)
             ));
         }
-        assert_eq!(
-            cost.cx.budget_mut().read_allocation_mark(),
-            stored,
-            "one live workspace block serves every reset; none reserves another graph block"
-        );
-        assert!(cost.cx.consumed() > before);
-        assert!(cost.cx.consumed() - before < 256 * 1024,
-            "each real reset/walk pays scalar lookup/traversal work, not 1001 stamp initializations");
-        // Epoch wrap is the only full stamp clear, and pays that whole scan
-        // before making an old generation current again.
-        walk.epoch = u64::MAX;
-        walk.active[0] = 1;
-        let before = cost.cx.consumed();
-        walk.reset(&term, Mode::Expression, &mut cost).unwrap();
-        assert!(cost.cx.consumed() - before >= graph.nodes.len() as u64);
-        assert!(matches!(
-            walk.next(&graph, &mut cost).unwrap(),
-            Step::Node(0)
-        ));
     }
     #[test]
     #[trace("TC-495", "FR-038-AC-659")]
@@ -1384,9 +1386,13 @@ mod tests {
             TemporalForm::TemporalClause,
             TemporalForm::Formula,
         ];
-        let mut cx = ReadContext::new(u64::MAX);
-        let index = super::super::graph_storage::GraphIndex::build(ids.iter(), &mut cx).unwrap();
-        let mut cost = super::super::use_locations::Admission { cx: &mut cx };
+        let bounds = crate::exact_fixture::bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30);
+        let index =
+            super::super::graph_storage::GraphIndex::build_bounded(ids.iter(), &bounds, &storage)
+                .unwrap();
+        let mut cost = BoundedComparison::new(&bounds, &storage);
         let graph = Graph::new(
             "local",
             ids.iter()
@@ -1417,8 +1423,10 @@ mod tests {
     #[trace("TC-495", "FR-038-AC-659")]
     fn tc495_a_hundred_thousand_deltas_retain_one_current_path() {
         use super::super::{CheckedKeyOrdinal, CheckedUseLocation};
-        let mut cx = ReadContext::new(u64::MAX);
-        let mut cost = super::super::use_locations::Admission { cx: &mut cx };
+        let bounds = crate::exact_fixture::bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 30);
+        let mut cost = BoundedComparison::new(&bounds, &storage);
         let empty = CheckedUseLocation {
             up: 0,
             down: Vec::new(),

@@ -11,8 +11,8 @@ use super::stage_storage::{self, Path, Refusal, Site as StorageSite};
 use super::{
     CheckedNodeId, CheckedNodeKind, CheckedOccurrence, CheckedOccurrenceRole, CheckedPackageV2,
     CheckedRational, CheckedSemanticNodeV2, CheckedTerm, ClockConfiguration, CompositeTypeForm,
-    FunctionForm, LiteralKind, NativeJoinBudget, ReadContext, ScalarTypeForm, TemporalForm,
-    TemporalProfile, ValueForm,
+    FunctionForm, LiteralKind, ReadContext, ScalarTypeForm, TemporalForm, TemporalProfile,
+    ValueForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
@@ -40,8 +40,8 @@ pub use authority::{
 };
 pub use layout_context::SelectedMonitorLayoutContext;
 pub use selected_type_closure::{
-    SelectedMonitorClosureRows, SelectedMonitorTypeClosure, SelectedMonitorTypeClosureError,
-    SelectedMonitorTypeClosureErrorCode,
+    SelectedMonitorClosureRows, SelectedMonitorTypeClosure, SelectedMonitorTypeClosureBoundedError,
+    SelectedMonitorTypeClosureError, SelectedMonitorTypeClosureErrorCode,
 };
 
 const ENTRY_SLOTS: [usize; 4] = [5, 6, 7, 15];
@@ -239,8 +239,6 @@ pub enum CheckedMonitorClockReadErrorCode {
     UnknownOccurrence,
     /// The admitted claim has no clock binding.
     MissingClock,
-    /// The next inspection exceeds the join stage's visit limit.
-    WorkLimit,
     /// The original cancellation, value or physical stop, including the
     /// storage owner's refusal.
     Stopped,
@@ -271,74 +269,54 @@ pub enum CheckedMonitorClockBoundedReadError {
     Stopped(Stop),
 }
 
-struct ClockBudget<'a> {
+struct BoundedClockBudget<'a> {
     occurrence: &'a CheckedOccurrence,
-    budget: &'a mut NativeJoinBudget,
+    bounds: &'a Bounds,
+    storage: &'a StorageBudget,
 }
 
-impl ClockBudget<'_> {
-    fn stopped(&self, stop: filament_exact::Stop) -> CheckedMonitorClockReadError {
-        CheckedMonitorClockReadError {
-            code: CheckedMonitorClockReadErrorCode::Stopped,
-            at: None,
-            occurrence: None,
-            stop: Some(stop),
-        }
+impl BoundedClockBudget<'_> {
+    fn poll(&self) -> Result<(), CheckedMonitorClockBoundedReadError> {
+        self.bounds
+            .poll()
+            .map_err(CheckedMonitorClockBoundedReadError::Stopped)
     }
 
     fn error(
-        &mut self,
+        &self,
         code: CheckedMonitorClockReadErrorCode,
         at: &CheckedNodeId,
-    ) -> CheckedMonitorClockReadError {
-        let at = match super::DiagnosticNode::copy(at, self.budget.bounds(), self.budget.storage())
-        {
-            Ok(at) => at,
-            Err(stop) => return self.stopped(stop),
-        };
-        CheckedMonitorClockReadError {
-            code,
-            at: Some(at),
-            occurrence: Some(self.occurrence.clone()),
-            stop: None,
-        }
-    }
-
-    fn charge(&mut self) -> Result<(), CheckedMonitorClockReadError> {
-        self.budget
-            .bounds()
-            .poll()
-            .map_err(|stop| self.stopped(stop))?;
-        if !self.budget.visit(1) {
-            return Err(CheckedMonitorClockReadError {
-                code: CheckedMonitorClockReadErrorCode::WorkLimit,
-                at: None,
-                occurrence: None,
+    ) -> CheckedMonitorClockBoundedReadError {
+        match super::DiagnosticNode::copy(at, self.bounds, self.storage) {
+            Ok(at) => CheckedMonitorClockBoundedReadError::Refused(CheckedMonitorClockReadError {
+                code,
+                at: Some(at),
+                occurrence: Some(self.occurrence.clone()),
                 stop: None,
-            });
+            }),
+            Err(stop) => CheckedMonitorClockBoundedReadError::Stopped(stop),
         }
-        Ok(())
     }
 }
 
-fn selected_row<'a, T>(
+fn selected_row_bounded<'a, T>(
     package: &CheckedPackageV2,
     rows: &'a [T],
     clause: &CheckedNodeId,
     ordinal: u64,
     key: impl Fn(&T) -> (&CheckedNodeId, u64),
-    budget: &mut ClockBudget<'_>,
-) -> Result<Option<&'a T>, CheckedMonitorClockReadError> {
+    budget: &BoundedClockBudget<'_>,
+) -> Result<Option<&'a T>, CheckedMonitorClockBoundedReadError> {
     let selected_key = package
         .structural_key(clause)
         .expect("admitted monitor clause key");
     let mut low = 0;
     let mut high = rows.len();
     while low < high {
+        budget.poll()?;
         let middle = low + (high - low) / 2;
         let row = &rows[middle];
         let (id, row_ordinal) = key(row);
-        budget.charge()?;
         let row_key = package
             .structural_key(id)
             .expect("admitted temporal row key");
@@ -401,24 +379,24 @@ impl<'a> CheckedMonitorPlanRef<'a> {
     pub fn clause(&self) -> &'a CheckedNodeId {
         self.id(0)
     }
-    /// Join one independently selected claim occurrence to its admitted
-    /// configured, model-time or trace-time clock and claim name.
-    ///
-    /// The caller supplies a final-emission clause ID and its full occurrence;
-    /// this read neither chooses a claim nor executes the monitor.
-    pub fn clock_for_claim(
+
+    /// Join one claim occurrence to its admitted clock under caller-owned
+    /// bounds and storage. A validation refusal and an execution stop remain
+    /// separate outcomes.
+    #[implements("FR-038-AC-484")]
+    pub fn clock_for_claim_bounded(
         &self,
         clause: &CheckedNodeId,
         occurrence: &CheckedOccurrence,
-        native_budget: &mut NativeJoinBudget,
-    ) -> Result<CheckedMonitorClockRead<'a>, CheckedMonitorClockReadError> {
-        native_budget.begin();
-        let mut budget = ClockBudget {
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<CheckedMonitorClockRead<'a>, CheckedMonitorClockBoundedReadError> {
+        let budget = BoundedClockBudget {
             occurrence,
-            budget: native_budget,
+            bounds,
+            storage,
         };
-        budget.charge()?;
-        budget.charge()?;
+        budget.poll()?;
         if clause != self.clause() {
             return Err(budget.error(CheckedMonitorClockReadErrorCode::WrongClause, clause));
         }
@@ -428,7 +406,7 @@ impl<'a> CheckedMonitorPlanRef<'a> {
         let admitted = self.package.node(clause).expect("admitted monitor clause");
         let mut found = false;
         for candidate in &admitted.occurrences {
-            budget.charge()?;
+            budget.poll()?;
             if candidate == occurrence {
                 found = true;
                 break;
@@ -446,7 +424,7 @@ impl<'a> CheckedMonitorPlanRef<'a> {
                 matches!(laws, [law] if TemporalProfile::from_wire(&law.identity)
                     == Some(TemporalProfile::Timed))));
         let model_time = if timed {
-            super::timed_model::admitted_model_time(self.package, clause, |_| budget.charge())?
+            super::timed_model::admitted_model_time(self.package, clause, |_| budget.poll())?
         } else {
             None
         };
@@ -458,24 +436,24 @@ impl<'a> CheckedMonitorPlanRef<'a> {
                 unit: binding.unit,
             }
         } else {
-            let binding = selected_row(
+            let binding = selected_row_bounded(
                 self.package,
                 self.package.temporal_bindings().unwrap_or_default(),
                 clause,
                 occurrence.ordinal,
                 |row| (&row.declaration, row.occurrence),
-                &mut budget,
+                &budget,
             )?
             .ok_or_else(|| budget.error(CheckedMonitorClockReadErrorCode::MissingClock, clause))?;
             CheckedMonitorClock::Configured(&binding.clock)
         };
-        let name = selected_row(
+        let name = selected_row_bounded(
             self.package,
             self.package.temporal_clause_names().unwrap_or_default(),
             clause,
             occurrence.ordinal,
             |row| (&row.declaration, row.occurrence),
-            &mut budget,
+            &budget,
         )?
         .expect("strict admission requires a name for every claim");
         Ok(CheckedMonitorClockRead {
@@ -486,22 +464,6 @@ impl<'a> CheckedMonitorPlanRef<'a> {
             clock_name: admitted_clock_name(clause_term).expect("admitted clause clock"),
             claim_name: &name.name,
         })
-    }
-
-    /// Join one claim occurrence to its admitted clock under caller-owned
-    /// bounds and storage. A validation refusal and an execution stop remain
-    /// separate outcomes.
-    #[implements("FR-038-AC-484")]
-    pub fn clock_for_claim_bounded(
-        &self,
-        clause: &CheckedNodeId,
-        occurrence: &CheckedOccurrence,
-        bounds: &Bounds,
-        storage: &StorageBudget,
-    ) -> Result<CheckedMonitorClockRead<'a>, CheckedMonitorClockBoundedReadError> {
-        let mut native = NativeJoinBudget::new(u64::MAX, u64::MAX).with_execution(bounds, storage);
-        self.clock_for_claim(clause, occurrence, &mut native)
-            .map_err(bounded_clock_error)
     }
     /// The monitor State record type.
     pub fn state(&self) -> &'a CheckedNodeId {
@@ -579,13 +541,6 @@ impl<'a> CheckedMonitorPlanRef<'a> {
     }
 }
 
-fn bounded_clock_error(error: CheckedMonitorClockReadError) -> CheckedMonitorClockBoundedReadError {
-    match error.stop {
-        Some(stop) => CheckedMonitorClockBoundedReadError::Stopped(stop),
-        None => CheckedMonitorClockBoundedReadError::Refused(error),
-    }
-}
-
 #[cfg(test)]
 mod bounded_clock_tests {
     use super::*;
@@ -601,18 +556,16 @@ mod bounded_clock_tests {
         .bounds;
         bounds.cancel().cancel(CancelCause::Requested);
         let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
-        let mut native =
-            NativeJoinBudget::new(u64::MAX, u64::MAX).with_execution(&bounds, &storage);
         let occurrence = CheckedOccurrence {
             role: CheckedOccurrenceRole::Claim,
             ordinal: 0,
         };
-        let mut clock = ClockBudget {
+        let clock = BoundedClockBudget {
             occurrence: &occurrence,
-            budget: &mut native,
+            bounds: &bounds,
+            storage: &storage,
         };
-        let stopped =
-            bounded_clock_error(clock.charge().expect_err("cancelled before first visit"));
+        let stopped = clock.poll().expect_err("cancelled before first poll");
         assert!(matches!(
             stopped,
             CheckedMonitorClockBoundedReadError::Stopped(Stop::Cancelled {
@@ -620,18 +573,79 @@ mod bounded_clock_tests {
             })
         ));
 
-        let refused = bounded_clock_error(CheckedMonitorClockReadError {
-            code: CheckedMonitorClockReadErrorCode::WrongRole,
-            at: None,
-            occurrence: None,
-            stop: None,
-        });
+        let node = CheckedNodeId {
+            package: "package".into(),
+            path: vec![crate::checked_package::v2::CheckedNodePathSegment::Name(
+                "clause".into(),
+            )],
+            ordinal: 0,
+        };
+        let refusal_bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let refusal_storage = StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let refusal_clock = BoundedClockBudget {
+            occurrence: &occurrence,
+            bounds: &refusal_bounds,
+            storage: &refusal_storage,
+        };
+        let refused = refusal_clock.error(CheckedMonitorClockReadErrorCode::WrongRole, &node);
         assert!(matches!(
             refused,
             CheckedMonitorClockBoundedReadError::Refused(CheckedMonitorClockReadError {
                 code: CheckedMonitorClockReadErrorCode::WrongRole,
+                occurrence: Some(CheckedOccurrence {
+                    role: CheckedOccurrenceRole::Claim,
+                    ordinal: 0
+                }),
                 stop: None,
                 ..
+            })
+        ));
+    }
+
+    #[test]
+    #[trace("FR-358-AC-4", "FR-358-AC-18")]
+    fn bounded_clock_public_api_distinguishes_refusal_from_cancellation() {
+        let package = super::reached_model_read::tests::admitted_monitor_for_closure();
+        let plan = package.monitor_plans().next().expect("monitor plan");
+        let clause = plan.clause().clone();
+        let occurrence = package
+            .node(&clause)
+            .expect("admitted clause")
+            .occurrences
+            .iter()
+            .find(|occurrence| occurrence.role == CheckedOccurrenceRole::Claim)
+            .expect("claim occurrence")
+            .clone();
+        let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let wrong_clause = CheckedNodeId {
+            package: clause.package.clone(),
+            path: vec![crate::checked_package::v2::CheckedNodePathSegment::Name(
+                "other-clause".into(),
+            )],
+            ordinal: 0,
+        };
+        let refusal = plan
+            .clock_for_claim_bounded(&wrong_clause, &occurrence, &bounds, &storage)
+            .expect_err("a different clause cannot use this monitor's clock");
+        assert!(matches!(
+            refusal,
+            CheckedMonitorClockBoundedReadError::Refused(CheckedMonitorClockReadError {
+                code: CheckedMonitorClockReadErrorCode::WrongClause,
+                stop: None,
+                ..
+            })
+        ));
+
+        let cancelled = crate::checked_package::v2::test_unbounded_bounds();
+        cancelled.cancel().cancel(CancelCause::Requested);
+        let stopped = plan
+            .clock_for_claim_bounded(&clause, &occurrence, &cancelled, &storage)
+            .expect_err("pre-cancelled bounds stop the public clock read");
+        assert!(matches!(
+            stopped,
+            CheckedMonitorClockBoundedReadError::Stopped(Stop::Cancelled {
+                cause: CancelCause::Requested
             })
         ));
     }
@@ -655,15 +669,20 @@ impl<'a> CheckedMonitorEntryRef<'a> {
     pub fn body(&self) -> &'a CheckedTerm {
         &self.package.wire.semantic_graph.nodes[self.entry.position].body
     }
-    /// Read this admitted entry's ordered parameter handles and expression body.
-    ///
-    /// The read charges only this entry's body and references. Its handles do
-    /// not claim complete type closure, and no expression is executed.
-    pub fn callable(
+    /// Read this admitted entry's ordered parameter handles and expression body
+    /// under caller-owned kernel bounds and live storage.
+    pub fn callable_bounded(
         &self,
-        work_limit: u64,
-    ) -> Result<super::CheckedCallableRead, super::CheckedCallableReadError> {
-        super::callable::monitor_entry_callable(self.package, self.plan, self.node_id(), work_limit)
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<super::CheckedCallableBoundedRead, super::CheckedCallableBoundedError> {
+        super::callable::monitor_entry_callable_bounded(
+            self.package,
+            self.plan,
+            self.node_id(),
+            bounds,
+            storage,
+        )
     }
     /// Exact parameter types in signature order.
     pub fn parameter_types(&self) -> impl ExactSizeIterator<Item = &'a CheckedNodeId> + 'a {
@@ -1441,7 +1460,8 @@ mod admission_storage_tests {
             .collect::<GraphIndex<'_>>();
         let keys = [Arc::new(nodes[0].node_id.clone())];
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
                 result = Some(validate(
@@ -1451,13 +1471,13 @@ mod admission_storage_tests {
                     &index,
                     &keys,
                     &[],
-                    &mut ReadContext::over(&mut budget),
+                    &mut ReadContext::bounded(&bounds, &storage),
                 ));
             });
             (
                 result.expect("the monitor validator ran"),
                 measured.bytes_total,
-                budget,
+                storage,
             )
         };
         let check = |result| {
@@ -1474,9 +1494,8 @@ mod admission_storage_tests {
         };
         let (result, _, budget) = run(u64::MAX);
         check(result);
-        let storage = budget.storage().clone();
+        assert_eq!(budget.live(), 0, "every lease is released with the read");
         drop(budget);
-        assert_eq!(storage.live(), 0, "every lease is released with the read");
         let (denied, allocated, budget) = run(0);
         assert!(matches!(
             denied,
@@ -1485,7 +1504,7 @@ mod admission_storage_tests {
             )))
         ));
         assert_eq!(allocated, 0, "a denied request allocates nothing");
-        assert_eq!(budget.storage().live(), 0);
+        assert_eq!(budget.live(), 0);
     }
 
     #[trace("TC-472", "FR-038-AC-504")]
@@ -1524,7 +1543,8 @@ mod admission_storage_tests {
                 .map(|(p, n)| (&n.node_id, p))
                 .collect::<GraphIndex<'_>>();
             let keys: Vec<_> = nodes.iter().map(|n| Arc::new(n.node_id.clone())).collect();
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let mut result = None;
             let measured = allocation_counter::measure(|| {
                 result = Some(validate_dependencies(
@@ -1533,20 +1553,19 @@ mod admission_storage_tests {
                     &references,
                     &index,
                     &keys,
-                    &mut ReadContext::over(&mut budget),
+                    &mut ReadContext::bounded(&bounds, &storage),
                 ));
             });
             (
                 result.expect("the dependency join ran"),
                 measured.bytes_total,
-                budget,
+                storage,
             )
         };
         let (result, _, budget) = run(&nodes, u64::MAX);
         assert!(result.is_ok());
-        let storage = budget.storage().clone();
+        assert_eq!(budget.live(), 0, "every lease is released with the read");
         drop(budget);
-        assert_eq!(storage.live(), 0, "every lease is released with the read");
         let (short, allocated, budget) = run(&nodes, 0);
         assert!(matches!(
             short,
@@ -1558,7 +1577,7 @@ mod admission_storage_tests {
             allocated, 0,
             "a denied request cannot allocate an unleased pointer"
         );
-        assert_eq!(budget.storage().live(), 0);
+        assert_eq!(budget.live(), 0);
         for duplicate in [false, true] {
             let mut changed = nodes.clone();
             if duplicate {

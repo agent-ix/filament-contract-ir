@@ -184,7 +184,6 @@ fn generous_limits(nodes: usize, bytes: usize) -> CheckedPackageReadLimits {
         edges: count * 16,
         occurrences: count * 16,
         diagnostics: 1 << 20,
-        work: count * 1024,
     }
 }
 
@@ -204,11 +203,7 @@ fn measure(length: usize) -> Measured {
     let execution = Execution::for_reader(limits);
     let baseline = live();
     PEAK.store(baseline, Ordering::Relaxed);
-    let result = counted(|| {
-        let (result, budget) = execution.read(&bytes, limits, &evidence, limits.work);
-        drop(budget);
-        result
-    });
+    let result = counted(|| execution.read(&bytes, limits, &evidence));
     let peak = above(PEAK.load(Ordering::Relaxed), baseline);
     let retained = above(live(), baseline);
     let leased = execution.storage.live();

@@ -135,10 +135,9 @@ Trigger native type-work exhaustion and compare every retained typed cause
 field and partial row with the owner report. The rest of this step depends on
 the selected FSL owner path. On the composed-lane path, separately trigger
 unfinished admission with no type-work exhaustion and compare its declaration
-handle and partial rows; it is `TypeAdmissionUnfinished`, distinct from
-`TypeWorkExhausted`. On the spine path (FSL FR-514), set a stage limit below
-the unit's need: the outcome is `Incomplete` with `TypeWorkExhausted`, and no
-spine input yields `TypeAdmissionUnfinished`.
+handle and partial rows; it is `TypeAdmissionUnfinished`. On either FSL
+inventory path, a caller stop remains an incomplete inventory and never becomes
+a completeness verdict.
 Verify that no caller-authored rows/count/completion flag or unsupported
 cancellation can produce `Complete` or a fabricated stop.
 
@@ -255,7 +254,7 @@ or a complete four-owner census.
     `IncompleteOwnerInventory` for that owner, with a cause equal to the
     supplied one, and no census. The causes are `EarlyStop` for Quire; both
     `EarlyStop` and `IrV2ReadLimit` with its `CheckedPackageIncomplete` fields
-    for IR V2; both `TypeWorkExhausted` and `TypeAdmissionUnfinished` for FSL;
+    for IR V2; `TypeAdmissionUnfinished` for FSL;
     and `ModuleUnavailable` for `quire-code-rs`.
 
   The same test builds the census with a `Complete` `quire-code-rs` outcome

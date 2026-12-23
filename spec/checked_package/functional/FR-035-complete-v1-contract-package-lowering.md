@@ -28,10 +28,11 @@ consumption. Contract IR emits this wire; codegen consumption remains IR-744.
 ## Inputs
 
 An immutable admitted `filament.checked-package/v2`, its selected admitted
-dependency packages, requested item set, resolved `CompleteLoweringProfileV2`
-and resource limits. The resolved profile owns `reference: LoweringProfileRef`,
-`required_source_selections: Vec<CheckedSelection>`, and its existing
-`supported_tags`, `require_bounds`, and `work_limit`. `CheckedSelection` is the
+dependency packages, requested item set, resolved `CompleteLoweringProfileV2`,
+caller `Bounds`, and caller `StorageBudget`. The resolved profile owns
+`reference: LoweringProfileRef`, `required_source_selections:
+Vec<CheckedSelection>`, and its `supported_tags` and `require_bounds`.
+`CheckedSelection` is the
 existing typed FR-322 `Selection` `{role, definition}`, where `definition` is
 `DefinitionRef` `{authority, identity}`. The producer of the resolved profile
 supplies its declared requirements directly; no lookup from the reference,
@@ -74,17 +75,17 @@ of each refusal. The reader validates exact source correspondence. A valid sourc
 FSpec FR-330's "Typed source-selection compatibility" is the sole owner of
 source-selection matching, its per-request procedure, refusal precedence
 and exact lock preservation. The lowerer SHALL implement that contract using
-its typed `CompleteLoweringProfileV2.required_source_selections` field and
-the lowering stage's discrete visit limit (`work_limit`). The lowerer SHALL NOT introduce a separately
-normalized requirement representation, replacement visit limit or reference-derived
+its typed `CompleteLoweringProfileV2.required_source_selections` field and the
+caller's bounds and storage budget. The lowerer SHALL NOT introduce a separately
+normalized requirement representation, visit counter or reference-derived
 requirement lookup.
 
 The typed adapter SHALL map FR-330's compatibility refusal to the existing
 `CompleteLoweringRecordV2::InvalidInput { node_id }` and its `invalid_input` wire
-projection. A denied visit maps to the existing `Failed` variant for `Work`,
-retaining the specified requested key, limit and visit count; it does not
-convert a work failure into an input refusal. Continued lowering uses that same
-visit limit and count. The output adapter retains `profile.reference` as the sole emitted
+projection. A canonical output-size limit maps to the existing `Failed` variant
+for `Bytes`, retaining the specified requested key and byte limit. Cancellation,
+deadline and storage stops remain typed stops and do not become input refusals.
+The output adapter retains `profile.reference` as the sole emitted
 lowering-profile value and retains the original checked source provenance under
 FR-330, without adding a requirement member, diagnostic payload or vocabulary.
 

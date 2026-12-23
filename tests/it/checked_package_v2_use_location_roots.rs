@@ -10,16 +10,10 @@ use crate::support::checked_package::{
 use filament_contract_model::{
     CheckedPackageReadLimits, CheckedPackageRefusalCause as Cause,
     CheckedPackageRefusalCode as Code, CheckedPackageV2, CheckedPackageV2ReadResult,
-    CheckedUseLocationLocus as Locus, CheckedUseLocationReadError as Error, CheckedUseLocationRoot,
-    NativeJoinBudget,
+    CheckedUseLocationReadError as Error, CheckedUseLocationRoot,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
-
-/// A context admitting `visits` discrete visits over ample live storage.
-fn limited(visits: u64) -> NativeJoinBudget {
-    NativeJoinBudget::new(visits, 1 << 24)
-}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Shape {
@@ -347,8 +341,12 @@ fn own_root_native_authored_shared_and_per_row_cases_keep_every_exact_fact() {
             .unwrap()
         );
         let collect = |root| {
-            let mut budget = limited(100_000);
-            let mut cursor = p.use_locations_with_budget(&root, &mut budget).unwrap();
+            let bounds = filament_contract_model::exact_fixture::bounds();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
+            let mut cursor = p.use_locations_bounded(&root, &bounds, &storage).unwrap();
             let mut selected = Vec::new();
             while let Some(row) = cursor.next_location().unwrap() {
                 selected.push((
@@ -374,13 +372,16 @@ fn own_root_native_authored_shared_and_per_row_cases_keep_every_exact_fact() {
             );
         }
         for ordinal in 0..if shape == Shape::Shared { 3 } else { 2 } {
-            let mut budget = limited(100_000);
+            let bounds = filament_contract_model::exact_fixture::bounds();
+            let storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
             let error = p
-                .use_locations_with_budget(&root(&f.g, ordinal), &mut budget)
+                .use_locations_bounded(&root(&f.g, ordinal), &bounds, &storage)
                 .err()
                 .unwrap();
             assert_eq!(error, Error::MissingRoot);
-            assert!(budget.visits() > 0);
         }
         assert_eq!(
             collect(root(&f.a, 0)),
@@ -388,9 +389,11 @@ fn own_root_native_authored_shared_and_per_row_cases_keep_every_exact_fact() {
             "restart retains the original package"
         );
         let cloned = p.clone();
-        let mut budget = limited(100_000);
+        let bounds = filament_contract_model::exact_fixture::bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         assert!(cloned
-            .use_locations_with_budget(&root(&f.a, 0), &mut budget)
+            .use_locations_bounded(&root(&f.a, 0), &bounds, &storage)
             .unwrap()
             .next_location()
             .unwrap()
@@ -546,34 +549,19 @@ fn own_root_native_empty_roots_distinguish_unavailable_and_non_own_factory_reque
         .is_empty());
     let p = admit(&present);
     for id in [&f.a, &f.b] {
-        let mut measured = limited(100_000);
-        {
-            let mut cursor = p
-                .use_locations_with_budget(&root(id, 0), &mut measured)
-                .unwrap();
-            assert!(cursor.next_location().unwrap().is_none());
-        }
-        let exact = measured.visits();
-        let mut at_limit = limited(exact);
-        {
-            let mut exact_cursor = p
-                .use_locations_with_budget(&root(id, 0), &mut at_limit)
-                .unwrap();
-            assert!(exact_cursor.next_location().unwrap().is_none());
-        }
-        assert_eq!(at_limit.visits(), exact);
-        let mut short = limited(exact - 1);
-        let outcome = p
-            .use_locations_with_budget(&root(id, 0), &mut short)
-            .and_then(|mut cursor| cursor.next_location().map(|row| row.is_some()));
-        assert!(matches!(outcome, Err(Error::VisitLimit { .. })));
-        match p.use_locations_with_budget(&root(id, 0), &mut limited(0)) {
-            Err(error) => assert_eq!(error, Error::VisitLimit { locus: Locus::Root }),
-            Ok(_) => panic!("zero visits cannot inspect the channel"),
-        }
+        let bounds = filament_contract_model::exact_fixture::bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let mut cursor = p
+            .use_locations_bounded(&root(id, 0), &bounds, &storage)
+            .unwrap();
+        assert!(cursor.next_location().unwrap().is_none());
     }
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     assert_eq!(
-        p.use_locations_with_budget(&root(&f.g, 0), &mut limited(100_000))
+        p.use_locations_bounded(&root(&f.g, 0), &bounds, &storage)
             .err(),
         Some(Error::MissingRoot)
     );
@@ -583,75 +571,25 @@ fn own_root_native_empty_roots_distinguish_unavailable_and_non_own_factory_reque
         .remove("use_locations");
     let p = admit(&present);
     for id in [&f.a, &f.g] {
-        let mut budget = limited(100_000);
+        let bounds = filament_contract_model::exact_fixture::bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let error = p
-            .use_locations_with_budget(&root(id, 0), &mut budget)
+            .use_locations_bounded(&root(id, 0), &bounds, &storage)
             .err()
             .unwrap();
         assert_eq!(error, Error::Unavailable);
-        assert_eq!(budget.visits(), 1);
     }
     present.as_object_mut().unwrap().remove("checked_term_data");
     let p = admit(&present);
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     assert_eq!(
-        p.use_locations_with_budget(&root(&f.a, 0), &mut limited(100_000))
+        p.use_locations_bounded(&root(&f.a, 0), &bounds, &storage)
             .err(),
         Some(Error::Unavailable)
     );
-}
-
-#[test]
-#[trace("TC-495", "FR-038-AC-663", "FR-038-AC-664")]
-fn own_root_factory_uses_the_paid_index_instead_of_initializing_the_padded_graph() {
-    let f = fixture_padded(Shape::Distinct, 512);
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = 8_000_000; // Explicit finite admission policy for the larger fixture.
-    let package =
-        match crate::read_and_account(&canonical(&f.value), limits, &evidence_for(&f.value)) {
-            CheckedPackageV2ReadResult::Admitted(package) => package,
-            other => panic!("padded native fixture: {other:?}"),
-        };
-    assert!(package.graph().nodes().len() > 512);
-    // Initializing another graph-sized node/stamp table would alone exceed
-    // this allowance. Reserved borrowed lookup and one exact row fit it.
-    let mut measured = limited(4096);
-    {
-        let mut cursor = package
-            .use_locations_with_budget(&root(&f.a, 0), &mut measured)
-            .expect("the existing admitted index is reused");
-        let row = cursor.next_location().unwrap().unwrap();
-        assert_eq!(
-            (
-                row.row.visit,
-                row.row.occurrence.ordinal,
-                row.row.region.start
-            ),
-            (0, 0, 1010)
-        );
-        assert!(cursor.next_location().unwrap().is_none());
-    }
-    let exact = measured.visits();
-    assert!(exact < 4096);
-    let mut at_limit = limited(exact);
-    {
-        let mut exact_cursor = package
-            .use_locations_with_budget(&root(&f.a, 0), &mut at_limit)
-            .unwrap();
-        assert!(exact_cursor.next_location().unwrap().is_some());
-        assert!(exact_cursor.next_location().unwrap().is_none());
-    }
-    assert_eq!(at_limit.visits(), exact);
-    let mut one_short = limited(exact - 1);
-    {
-        let mut short = package
-            .use_locations_with_budget(&root(&f.a, 0), &mut one_short)
-            .unwrap();
-        assert!(short.next_location().unwrap().is_some());
-        let failure = short.next_location().unwrap_err();
-        assert_eq!(failure, Error::VisitLimit { locus: Locus::Root });
-        assert!(short.next_location().unwrap().is_none());
-    }
-    assert_eq!(one_short.visits(), exact - 1);
 }
 
 #[test]
@@ -717,9 +655,11 @@ fn own_root_order_and_factory_ranges_survive_a_real_graph_permutation() {
             &serde_json::to_value(&row.declaration).unwrap(),
             row.occurrence.ordinal,
         );
-        let mut budget = limited(100_000);
+        let bounds = filament_contract_model::exact_fixture::bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut cursor = changed
-            .use_locations_with_budget(&selected, &mut budget)
+            .use_locations_bounded(&selected, &bounds, &storage)
             .unwrap();
         let mut visits = Vec::new();
         while let Some(row) = cursor.next_location().unwrap() {

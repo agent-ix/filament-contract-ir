@@ -23,7 +23,7 @@ use filament_contract_model::{
     CheckedPackageV2ReadResult, CompleteLoweringProfileV2, CompleteLoweringRecordV2,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 // ---------------------------------------------------------------------------
@@ -518,7 +518,6 @@ fn profile_supporting(tags: &[CheckedNodeTag]) -> CompleteLoweringProfileV2 {
         required_source_selections: Vec::new(),
         supported_tags: tags.iter().copied().collect(),
         require_bounds: false,
-        work_limit: u64::MAX,
     }
 }
 
@@ -592,7 +591,14 @@ fn tc_048_every_temporal_identity_admits_at_its_node_and_lowers_as_data() {
         CheckedNodeTag::Value,
         CheckedNodeTag::Temporal,
     ]);
-    let lowered = reader.lower(std::slice::from_ref(&clause_key), &temporal_only);
+    let lowered = reader
+        .lower(
+            std::slice::from_ref(&clause_key),
+            &temporal_only,
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     assert!(
         matches!(lowered.records[0], CompleteLoweringRecordV2::Lowered { .. }),
         "{:?}",
@@ -600,7 +606,14 @@ fn tc_048_every_temporal_identity_admits_at_its_node_and_lowers_as_data() {
     );
     let mut without = temporal_only.clone();
     without.supported_tags.remove(&CheckedNodeTag::Temporal);
-    let refused = reader.lower(std::slice::from_ref(&clause_key), &without);
+    let refused = reader
+        .lower(
+            std::slice::from_ref(&clause_key),
+            &without,
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     assert!(
         matches!(
             refused.records[0],
@@ -657,8 +670,8 @@ fn tc_048_temporal_members_keep_their_closed_shape_for_population() {
     ] {
         admitted(label, &package);
         let mut with_population = package.clone();
-        with_population["semantic_graph"]["nodes"][position]["body"]["operation"]["member"]
-            ["population"] = node_id(&"a".repeat(64));
+        with_population["semantic_graph"]["nodes"][position]["body"]["operation"]["member"]["population"] =
+            node_id(&"a".repeat(64));
         settle(&mut with_population);
         let mut with_stray = package;
         with_stray["semantic_graph"]["nodes"][position]["body"]["operation"]["member"]["stray"] =
@@ -2078,8 +2091,8 @@ fn tc_048_wrong_declaring_nodes_cannot_name_a_fairness_operation() {
         CheckedPackageV2ReadResult::Admitted(_)
     ));
 
-    package["semantic_graph"]["nodes"][fair]["body"]["operation"]["member"]["target"]
-        ["declaration"] = node_id(&interface_key);
+    package["semantic_graph"]["nodes"][fair]["body"]["operation"]["member"]["target"]["declaration"] =
+        node_id(&interface_key);
     settle(&mut package);
     let CheckedPackageV2ReadResult::Refused(refusal) =
         read_with_model(&package, &document, CheckedPackageReadLimits::bounded())
@@ -2394,8 +2407,8 @@ fn tc_048_each_of_the_five_fr_250_profiles_admits_as_the_clause_profile() {
 pub(super) fn clause_law(identity: &str, lock_row: Option<(&str, &str)>) -> (Value, usize) {
     let mut package = v2_all_families();
     let clause_at = clause(&package);
-    package["semantic_graph"]["nodes"][clause_at]["body"]["operation"]["laws"][0]["definition"]
-        ["identity"] = json!(identity);
+    package["semantic_graph"]["nodes"][clause_at]["body"]["operation"]["laws"][0]["definition"]["identity"] =
+        json!(identity);
     if let Some((role, definition)) = lock_row {
         package["lock"]["profile_selections"]
             .as_array_mut()
@@ -2526,8 +2539,8 @@ fn tc_048_an_unknown_profile_is_checked_first_and_is_not_read_as_bounded() {
     let root = find_identity(&package, &temporal_identity("eventually"));
     package["semantic_graph"]["nodes"][root]["body"]["operation"]["member"] = unbounded();
     let clause_at = clause(&package);
-    package["semantic_graph"]["nodes"][clause_at]["body"]["operation"]["laws"][0]["definition"]
-        ["identity"] = json!("filament.fixture.temporal-profile/v1");
+    package["semantic_graph"]["nodes"][clause_at]["body"]["operation"]["laws"][0]["definition"]["identity"] =
+        json!("filament.fixture.temporal-profile/v1");
     package["semantic_graph"]["nodes"][clause_at]["body"]["arguments"][0] = refer(&aaaa());
     settle(&mut package);
     expect(
@@ -2548,8 +2561,8 @@ fn tc_048_unknown_profile_precedes_temporal_binding_profile_join() {
     let mut package = v2_all_families();
     let mut binding = package["temporal_bindings"][0].clone();
     let clause_at = clause(&package);
-    package["semantic_graph"]["nodes"][clause_at]["body"]["operation"]["laws"][0]["definition"]
-        ["identity"] = json!("filament.fixture.temporal-profile/v1");
+    package["semantic_graph"]["nodes"][clause_at]["body"]["operation"]["laws"][0]["definition"]["identity"] =
+        json!("filament.fixture.temporal-profile/v1");
     settle(&mut package);
 
     let current_clause = clause(&package);
@@ -2638,11 +2651,11 @@ fn tc_048_the_lower_key_clause_is_read_first_whatever_its_defect() {
             let added = second_clause(&mut package, "other", closed("0", "3"), own_is_unknown);
             let own = clause(&package);
             if own_is_unknown {
-                package["semantic_graph"]["nodes"][own]["body"]["operation"]["laws"][0]
-                    ["definition"]["identity"] = json!("filament.fixture.temporal-profile/v1");
+                package["semantic_graph"]["nodes"][own]["body"]["operation"]["laws"][0]["definition"]
+                    ["identity"] = json!("filament.fixture.temporal-profile/v1");
             } else {
-                package["semantic_graph"]["nodes"][added]["body"]["operation"]["laws"][0]
-                    ["definition"]["identity"] = json!("filament.fixture.temporal-profile/v1");
+                package["semantic_graph"]["nodes"][added]["body"]["operation"]["laws"][0]["definition"]
+                    ["identity"] = json!("filament.fixture.temporal-profile/v1");
                 package["semantic_graph"]["nodes"][own]["body"]["arguments"][0] = refer(&aaaa());
             }
             if lower_is_own {
@@ -2936,48 +2949,6 @@ fn tc_048_a_pattern_failure_in_a_later_node_precedes_a_non_reduced_bound() {
     }
 }
 
-/// The smallest work limit at which `package` is decided rather than
-/// `incomplete`.
-fn smallest_deciding_work(package: &Value) -> u64 {
-    let incomplete = |work: u64| {
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = work;
-        matches!(
-            read_limited(package, limits),
-            CheckedPackageV2ReadResult::Incomplete(_)
-        )
-    };
-    let (mut low, mut high) = (0_u64, CheckedPackageReadLimits::bounded().work);
-    assert!(incomplete(low), "a zero work limit is incomplete");
-    assert!(!incomplete(high), "the bounded limit decides the package");
-    while low + 1 < high {
-        let mid = low + (high - low) / 2;
-        if incomplete(mid) {
-            low = mid;
-        } else {
-            high = mid;
-        }
-    }
-    high
-}
-
-/// `package` read with `work`, which must be `incomplete` naming the work limit.
-fn incomplete_work_path(package: &Value, work: u64) -> (u64, Option<String>) {
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = work;
-    match read_limited(package, limits) {
-        CheckedPackageV2ReadResult::Incomplete(incomplete) => {
-            assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-            assert_eq!(incomplete.limit, work);
-            (
-                incomplete.consumed,
-                incomplete.path.map(|path| path.as_str().to_owned()),
-            )
-        }
-        other => panic!("expected incomplete at work {work}, read {other:?}"),
-    }
-}
-
 #[trace("TC-048", "FR-038-AC-121")]
 #[test]
 fn tc_048_a_bound_not_in_lowest_terms_is_refused_at_the_bound_before_the_temporal_step() {
@@ -3144,12 +3115,9 @@ fn tc_048_the_timed_bounds_compare_exactly_and_open_ends_refuse_equal_bounds() {
     );
 }
 
-/// The work limit covers the lowest-terms check and the exact bounds check: a
-/// limit the work goes past is `incomplete` naming `work` at the node's body,
-/// and not a refusal of the interval.
 #[trace("TC-048", "FR-038-AC-121", "FR-038-AC-508")]
 #[test]
-fn tc_048_the_timed_bound_checks_are_charged_to_the_work_limit() {
+fn tc_048_timed_bound_checks_preserve_their_refusal_paths() {
     let (bounds, root) = with_root(
         TIMED,
         "eventually",
@@ -3161,24 +3129,12 @@ fn tc_048_the_timed_bound_checks_are_charged_to_the_work_limit() {
         1,
     );
     let body = at_node(root, "/body");
-    let needed = smallest_deciding_work(&bounds);
-    let mut exact = CheckedPackageReadLimits::bounded();
-    exact.work = needed;
     expect(
-        "the exact work decides the refusal",
+        "the large reversed bounds refuse at the body",
         &bounds,
         Code::InvalidPackage,
         Cause::InvalidValue,
         &body,
-    );
-    assert!(matches!(
-        read_limited(&bounds, exact),
-        CheckedPackageV2ReadResult::Refused(_)
-    ));
-    // One under, the cross-multiplication of the bounds is what the limit stops.
-    assert_eq!(
-        incomplete_work_path(&bounds, needed - 1),
-        (needed, Some(body))
     );
     // Compare arithmetic at the same stopping stage; a valid interval also pays later stages.
     let (small, _) = with_root(
@@ -3206,7 +3162,6 @@ fn tc_048_the_timed_bound_checks_are_charged_to_the_work_limit() {
         Cause::InvalidValue,
         &at_node(root, "/body"),
     );
-    assert!(needed > smallest_deciding_work(&small_invalid));
 
     // The GCD of a non-reduced bound is charged at the body too.
     let (non_reduced, root) = with_root(
@@ -3219,11 +3174,10 @@ fn tc_048_the_timed_bound_checks_are_charged_to_the_work_limit() {
         None,
         1,
     );
-    let needed = smallest_deciding_work(&non_reduced);
-    let mut exact = CheckedPackageReadLimits::bounded();
-    exact.work = needed;
-    let CheckedPackageV2ReadResult::Refused(refusal) = read_limited(&non_reduced, exact) else {
-        panic!("the exact work decides the refusal");
+    let CheckedPackageV2ReadResult::Refused(refusal) =
+        read_limited(&non_reduced, CheckedPackageReadLimits::bounded())
+    else {
+        panic!("non-reduced bounds refuse");
     };
     assert_eq!(refusal.code, Code::InvalidSemanticGraph);
     assert_eq!(
@@ -3232,10 +3186,6 @@ fn tc_048_the_timed_bound_checks_are_charged_to_the_work_limit() {
             .as_ref()
             .map(|path| path.as_str().to_owned()),
         Some(at_node(root, "/body/operation/member/interval/lower"))
-    );
-    assert_eq!(
-        incomplete_work_path(&non_reduced, needed - 1),
-        (needed, Some(at_node(root, "/body")))
     );
 }
 
@@ -3630,11 +3580,13 @@ fn finite_clock_fixture() -> (Value, usize) {
 
 fn finite_clock_fixture_with(variables: &[&str]) -> (Value, usize) {
     let (mut package, at) = finite_hyper(|body| {
-        body["members"][3]["value"]["members"] = json!(variables
-            .iter()
-            .map(|variable| json!({"term": "aggregate", "members": [
+        body["members"][3]["value"]["members"] = json!(
+            variables
+                .iter()
+                .map(|variable| json!({"term": "aggregate", "members": [
                 named("variable", text(variable)), named("quantifier", text("forall"))]}))
-            .collect::<Vec<_>>());
+                .collect::<Vec<_>>()
+        );
     });
     select_profile(&mut package, BOUNDED);
     claim_occurrence(&mut package, at);
@@ -4551,9 +4503,11 @@ fn a_hyper_clauses_body_wrapper_has_no_temporal_name_row_and_its_node_is_named()
     let wrapper = nodes(&package)[clause(&package)]["node_id"].clone();
     let hyper_id = nodes(&package)[hyper]["node_id"].clone();
     // The wrapper carries a claim occurrence and no name row.
-    assert!(!package["temporal_clause_names"]
-        .as_array()
-        .is_some_and(|rows| rows.iter().any(|row| row["declaration"] == wrapper)));
+    assert!(
+        !package["temporal_clause_names"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["declaration"] == wrapper))
+    );
     let named: Vec<_> = package["claim_names"]
         .as_array()
         .expect("claim rows")
@@ -5117,10 +5071,12 @@ fn tc_346_a_finite_domain_hyperproperty_has_no_subjects_alias_or_fairness_and_a_
         .iter()
         .find(|node| node["semantic_form"] == "hyperproperty")
         .expect("hyperproperty node");
-    assert!(claim["dependencies"]
-        .as_array()
-        .expect("dependency list")
-        .contains(&domain["node_id"]));
+    assert!(
+        claim["dependencies"]
+            .as_array()
+            .expect("dependency list")
+            .contains(&domain["node_id"])
+    );
     assert!(admitted_package.graph().nodes().any(|node| {
         node.node_id
             == serde_json::from_value(domain["node_id"].clone()).expect("finite trace node ID")
@@ -5536,9 +5492,11 @@ fn tc_486_a_body_wrapper_over_its_first_subjects_model_root_reads_and_writes() {
     let rows = admitted.temporal_bindings().expect("rows");
     assert_eq!(rows.len(), 2, "one row per quantified trace");
     assert!(rows.iter().all(|row| row.declaration == hyper_id));
-    assert!(admitted.temporal_clause_names().is_none_or(|names| names
-        .iter()
-        .all(|row| row.declaration != typed_node_id_of(&package, wrapper))));
+    assert!(admitted.temporal_clause_names().is_none_or(|names| {
+        names
+            .iter()
+            .all(|row| row.declaration != typed_node_id_of(&package, wrapper))
+    }));
     let encoded = filament_contract_model::encode_checked_package_v2(
         admitted.name(),
         admitted.lock(),
@@ -6520,11 +6478,13 @@ fn a_hyper_claim_names_row_carries_its_locked_source_unit() {
     );
     admitted("a hyper row with its unit", &package);
     // The temporal_bindings rows carry none.
-    assert!(package["temporal_bindings"]
-        .as_array()
-        .expect("rows")
-        .iter()
-        .all(|row| row.get("source_unit").is_none()));
+    assert!(
+        package["temporal_bindings"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .all(|row| row.get("source_unit").is_none())
+    );
 
     // Missing.
     let mut missing = package.clone();
@@ -6746,8 +6706,8 @@ fn hyper_wrapper_duration_resolves_only_in_its_claim_source_unit() {
     admitted("source Time/s/ms and own duration bounds", &package);
     let bound_path = at_node(formula, "/body/arguments/0/members/3/value");
     let mut wrong = package.clone();
-    wrong["semantic_graph"]["nodes"][formula]["body"]["arguments"][0]["members"][3]["value"]
-        ["type"] = hyper_source_unit_id("s", 0);
+    wrong["semantic_graph"]["nodes"][formula]["body"]["arguments"][0]["members"][3]["value"]["type"] =
+        hyper_source_unit_id("s", 0);
     expect(
         "wrong unit in same source",
         &wrong,
@@ -7187,9 +7147,11 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
         occurrence: 0,
         slot: Slot::Formula,
     };
-    let mut use_budget_1 = filament_contract_model::NativeJoinBudget::unlimited();
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let use_storage_1 =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut cursor = read
-        .use_locations_with_budget(&root, &mut use_budget_1)
+        .use_locations_bounded(&root, &bounds, &use_storage_1)
         .unwrap();
     let mut count = 0;
     while let Some(view) = cursor.next_location().unwrap() {
@@ -7197,22 +7159,25 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
         count += 1;
     }
     assert!(count >= 2);
-    assert!(!read
-        .checked_term_data()
-        .unwrap()
-        .use_locations
-        .as_ref()
-        .unwrap()
-        .iter()
-        .any(|row| row.root.declaration == wrapper_id));
+    assert!(
+        !read
+            .checked_term_data()
+            .unwrap()
+            .use_locations
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|row| row.root.declaration == wrapper_id)
+    );
     let wrapper_root = CheckedUseLocationRoot {
         declaration: wrapper_id,
         occurrence: 0,
         slot: Slot::Formula,
     };
-    let mut use_budget_2 = filament_contract_model::NativeJoinBudget::unlimited();
+    let use_storage_2 =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     assert!(matches!(
-        read.use_locations_with_budget(&wrapper_root, &mut use_budget_2),
+        read.use_locations_bounded(&wrapper_root, &bounds, &use_storage_2),
         Err(filament_contract_model::CheckedUseLocationReadError::MissingRoot)
     ));
     let (mut finite, at) = finite_hyper(|_| {});
@@ -7224,9 +7189,10 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
         occurrence: 0,
         slot: Slot::HyperBody,
     };
-    let mut use_budget_3 = filament_contract_model::NativeJoinBudget::unlimited();
+    let use_storage_3 =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut body = finite_read
-        .use_locations_with_budget(&finite_root, &mut use_budget_3)
+        .use_locations_bounded(&finite_root, &bounds, &use_storage_3)
         .unwrap();
     assert!(body.next_location().unwrap().is_none());
     for kind in ["fraction", "sum"] {
@@ -7255,13 +7221,13 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
         let (mut aggregate, formula) = aggregate_package(POSITIONS, terms);
         if kind == "fraction" {
             let rational = push_member_scalar(&mut aggregate, "rational");
-            let threshold = aggregate["semantic_graph"]["nodes"][formula]["body"]["arguments"][0]
-                ["members"]
-                .as_array_mut()
-                .unwrap()
-                .iter_mut()
-                .find(|member| member["name"] == "threshold")
-                .unwrap();
+            let threshold =
+                aggregate["semantic_graph"]["nodes"][formula]["body"]["arguments"][0]["members"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|member| member["name"] == "threshold")
+                    .unwrap();
             threshold["value"]["type"] = node_id(&rational);
             settle(&mut aggregate);
         }
@@ -7340,10 +7306,10 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
                 .iter()
                 .position(|node| node["node_id"] == application)
                 .unwrap();
-            let members = aggregate["semantic_graph"]["nodes"][formula]["body"]["arguments"][0]
-                ["members"]
-                .as_array_mut()
-                .unwrap();
+            let members =
+                aggregate["semantic_graph"]["nodes"][formula]["body"]["arguments"][0]["members"]
+                    .as_array_mut()
+                    .unwrap();
             members
                 .iter_mut()
                 .find(|member| member["name"] == name)
@@ -7394,9 +7360,12 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
             other => panic!("distinct aggregate component associations must admit: {other:?}"),
         };
         for (root, application, region, coordinate) in associations {
-            let mut use_budget_4 = filament_contract_model::NativeJoinBudget::unlimited();
+            let use_storage_4 = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
             let mut cursor = aggregate_read
-                .use_locations_with_budget(&root, &mut use_budget_4)
+                .use_locations_bounded(&root, &bounds, &use_storage_4)
                 .unwrap();
             let selected = cursor.next_location().unwrap().unwrap();
             assert_eq!(
@@ -7424,6 +7393,7 @@ fn tc495_hyper_roots_and_aggregate_slots_use_the_owning_claim() {
 #[test]
 fn tc495_temporal_guard_capture_and_both_hyper_match_domains_have_exact_slots() {
     use filament_contract_model::{CheckedUseLocationRoot, CheckedUseLocationSlot as Slot};
+    let bounds = filament_contract_model::exact_fixture::bounds();
     let (mut package, document, tick) = event_over_fixture();
     let trigger = add_event_trigger(&mut package, tick);
     let guard = crate::checked_package_v2_use_locations::boolean_expression(
@@ -7447,15 +7417,17 @@ fn tc495_temporal_guard_capture_and_both_hyper_match_domains_have_exact_slots() 
     let owner: CheckedNodeId =
         serde_json::from_value(nodes(&package)[at]["node_id"].clone()).unwrap();
     for slot in [Slot::ActivationGuard, Slot::Capture { index: 0 }] {
-        let mut use_budget_5 = filament_contract_model::NativeJoinBudget::unlimited();
+        let use_storage_5 =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut cursor = read
-            .use_locations_with_budget(
+            .use_locations_bounded(
                 &CheckedUseLocationRoot {
                     declaration: owner.clone(),
                     occurrence: 0,
                     slot,
                 },
-                &mut use_budget_5,
+                &bounds,
+                &use_storage_5,
             )
             .unwrap();
         assert!(cursor.next_location().unwrap().is_some());
@@ -7531,15 +7503,20 @@ fn tc495_temporal_guard_capture_and_both_hyper_match_domains_have_exact_slots() 
         for slot in
             std::iter::once(Slot::HyperMatch { index: 0 }).chain(finite.then_some(Slot::HyperBody))
         {
-            let mut use_budget_6 = filament_contract_model::NativeJoinBudget::unlimited();
+            let bounds = filament_contract_model::exact_fixture::bounds();
+            let use_storage_6 = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
             let mut cursor = read
-                .use_locations_with_budget(
+                .use_locations_bounded(
                     &CheckedUseLocationRoot {
                         declaration: owner.clone(),
                         occurrence: 0,
                         slot,
                     },
-                    &mut use_budget_6,
+                    &bounds,
+                    &use_storage_6,
                 )
                 .unwrap();
             assert_eq!(cursor.next_location().unwrap().unwrap().row.visit, 0);

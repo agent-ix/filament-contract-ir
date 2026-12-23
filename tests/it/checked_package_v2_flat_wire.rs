@@ -23,7 +23,7 @@ use filament_contract_model::{
     CompleteLoweringRecordV2,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use CheckedPackageRefusalCode as Code;
 
@@ -594,7 +594,6 @@ fn generous_limits(nodes: usize) -> CheckedPackageReadLimits {
         edges: count * 16,
         occurrences: count * 16,
         diagnostics: 1 << 20,
-        work: count * 1024,
     }
 }
 
@@ -638,9 +637,18 @@ fn tc_048_a_hundred_thousand_node_chain_is_admitted_and_lowered_on_a_small_stack
             required_source_selections: Vec::new(),
             supported_tags: CheckedNodeTag::ALL.iter().copied().collect(),
             require_bounds: false,
-            work_limit: u64::MAX / 2,
         };
-        let lowered = package.lower(std::slice::from_ref(&last), &profile);
+        let lowered = package
+            .lower(
+                std::slice::from_ref(&last),
+                &profile,
+                &filament_contract_model::exact_fixture::bounds(),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    u64::MAX,
+                ),
+            )
+            .expect("unbounded test lowering");
         let [CompleteLoweringRecordV2::Lowered { node }] = lowered.records.as_slice() else {
             panic!("the last node lowers, got {:?}", lowered.records.len());
         };
@@ -696,26 +704,25 @@ fn tc_048_no_read_limit_and_no_limit_kind_names_a_depth() {
         edges,
         occurrences,
         diagnostics,
-        work,
     } = CheckedPackageReadLimits::bounded();
-    assert!([bytes, nodes, edges, occurrences, diagnostics, work]
-        .iter()
-        .all(|limit| *limit > 0));
+    assert!(
+        [bytes, nodes, edges, occurrences, diagnostics]
+            .iter()
+            .all(|limit| *limit > 0)
+    );
     for kind in [
         CheckedPackageLimit::Bytes,
         CheckedPackageLimit::Nodes,
         CheckedPackageLimit::Edges,
         CheckedPackageLimit::Occurrences,
         CheckedPackageLimit::Diagnostics,
-        CheckedPackageLimit::Work,
     ] {
         match kind {
             CheckedPackageLimit::Bytes
             | CheckedPackageLimit::Nodes
             | CheckedPackageLimit::Edges
             | CheckedPackageLimit::Occurrences
-            | CheckedPackageLimit::Diagnostics
-            | CheckedPackageLimit::Work => {}
+            | CheckedPackageLimit::Diagnostics => {}
         }
     }
 }
@@ -833,15 +840,18 @@ fn tc_048_a_document_past_the_nesting_cap_refuses_at_the_cap() {
         Some(cap_pointer.as_str())
     );
 
-    let mut budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, u64::MAX);
-    let budgeted = filament_contract_model::CheckedPackageV2::read_with_budget(
+    let limits = CheckedPackageReadLimits {
+        bytes: 1 << 30,
+        ..CheckedPackageReadLimits::bounded()
+    };
+    let ample_storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+    let budgeted = filament_contract_model::CheckedPackageV2::read_with_budget_bounded(
         &deep,
-        CheckedPackageReadLimits {
-            bytes: 1 << 30,
-            ..CheckedPackageReadLimits::bounded()
-        },
+        limits,
         &evidence,
-        &mut budget,
+        &filament_contract_model::exact_fixture::bounds(),
+        &ample_storage,
     );
     let filament_contract_model::CheckedPackageV2BudgetedReadResult::Refused(refusal) = budgeted
     else {
@@ -853,17 +863,15 @@ fn tc_048_a_document_past_the_nesting_cap_refuses_at_the_cap() {
         Some(cap_pointer.as_str()),
         "budgeted refusal retains the cap pointer"
     );
-    let limits = CheckedPackageReadLimits {
-        bytes: 1 << 30,
-        ..CheckedPackageReadLimits::bounded()
-    };
     let read = |bound: u64| {
-        let mut budget = filament_contract_model::NativeJoinBudget::new(u64::MAX, bound);
-        filament_contract_model::CheckedPackageV2::read_with_budget(
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, bound);
+        filament_contract_model::CheckedPackageV2::read_with_budget_bounded(
             &deep,
             limits,
             &evidence,
-            &mut budget,
+            &filament_contract_model::exact_fixture::bounds(),
+            &storage,
         )
     };
     let refused_at_cap = |result: &filament_contract_model::CheckedPackageV2BudgetedReadResult| {

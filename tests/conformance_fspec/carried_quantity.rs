@@ -11,11 +11,11 @@ use crate::fixture_support::{
 use filament_contract_model::{
     BoundedDomainForm, CheckedNodeId, CheckedNodeKind, CheckedNodeTag, CheckedPackageReadLimits,
     CheckedPackageV2, CheckedPackageV2ReadResult, CheckedTerm, CompleteLoweringProfileV2,
-    CompleteLoweringRecordV2, CompositeTypeForm, ExactTypeProjectionErrorCode, LiteralKind,
-    NativeJoinBudget, ScalarTypeForm, SelectedExactIdentities,
+    CompleteLoweringRecordV2, CompositeTypeForm, ExactTypeProjectionBoundedError,
+    ExactTypeProjectionErrorCode, LiteralKind, ScalarTypeForm, SelectedExactIdentities,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn vectors() -> Value {
@@ -573,7 +573,6 @@ fn published_bounded_quantity_shape_and_bounds_policy() {
                 required_source_selections: Vec::new(),
                 supported_tags: CheckedNodeTag::ALL.iter().copied().collect(),
                 require_bounds: true,
-                work_limit: 100_000,
             };
             let graph_ids = model
                 .resolved_graph()
@@ -584,8 +583,11 @@ fn published_bounded_quantity_shape_and_bounds_policy() {
             let request = resolved_fixture_id(&ids["bounded_parameter"], &graph_ids);
             let bare_request = resolved_fixture_id(&ids["bare_parameter"], &graph_ids);
             let compound_request = resolved_fixture_id(&ids["compound_parameter"], &graph_ids);
+            let bounds = filament_contract_model::exact_fixture::bounds();
+            let storage = filament_contract_model::exact_fixture::storage();
             let records = model
-                .lower(&[request, bare_request, compound_request], &profile)
+                .lower(&[request, bare_request, compound_request], &profile, &bounds, &storage)
+                .expect("bounded fixture lowering")
                 .records;
             assert!(
                 matches!(records[0], CompleteLoweringRecordV2::Lowered { .. }),
@@ -599,8 +601,8 @@ fn published_bounded_quantity_shape_and_bounds_policy() {
                 );
             };
             assert_eq!(
-                *unbounded_type,
-                resolved_fixture_id(&ids["unit_m"], &graph_ids)
+                unbounded_type,
+                &resolved_fixture_id(&ids["unit_m"], &graph_ids)
             );
             let CompleteLoweringRecordV2::RequiresBound { unbounded_type, .. } = &records[2] else {
                 panic!(
@@ -609,8 +611,8 @@ fn published_bounded_quantity_shape_and_bounds_policy() {
                 );
             };
             assert_eq!(
-                *unbounded_type,
-                resolved_fixture_id(&ids["compound_unit"], &graph_ids)
+                unbounded_type,
+                &resolved_fixture_id(&ids["compound_unit"], &graph_ids)
             );
         } else {
             let CheckedPackageV2ReadResult::Refused(refusal) = package.read() else {
@@ -704,10 +706,19 @@ fn admitted_bounded_quantity_is_a_map_scalar_key() {
         admitted.node_kind(target),
         Some(CheckedNodeKind::ScalarType(ScalarTypeForm::BoundedQuantity))
     );
-    let mut budget = NativeJoinBudget::new(100, u64::MAX);
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage = filament_contract_model::exact_fixture::storage();
     let refusal = admitted
-        .project_exact_type(&map.node_id, &SelectedExactIdentities::empty(), &mut budget)
+        .project_exact_type_bounded(
+            &map.node_id,
+            &SelectedExactIdentities::empty(),
+            &bounds,
+            &storage,
+        )
         .expect_err("Exact Map requires a Text key");
+    let ExactTypeProjectionBoundedError::Refused(refusal) = refusal else {
+        panic!("unsupported Exact Map should refuse, not stop: {refusal:?}");
+    };
     assert_eq!(
         refusal.code,
         ExactTypeProjectionErrorCode::UnsupportedExactType
@@ -861,11 +872,13 @@ fn bounded_quantity_add_requires_an_ordinary_unit_result() {
         .iter()
         .find(|form| form["id"] == "BQ-08")
         .expect("BQ-08");
-    assert!(case["operations"]
-        .as_array()
-        .expect("BQ operations")
-        .iter()
-        .any(|operation| operation == "filament.op.quantity.add"));
+    assert!(
+        case["operations"]
+            .as_array()
+            .expect("BQ operations")
+            .iter()
+            .any(|operation| operation == "filament.op.quantity.add")
+    );
     let mut package = Package::new();
     let all = &vectors()["nodes"];
     for name in ["rational", "text", "integer"] {
@@ -1020,9 +1033,16 @@ fn published_carried_quantity_positions_lower_without_covering_a_bare_unit() {
         required_source_selections: Vec::new(),
         supported_tags: CheckedNodeTag::ALL.iter().copied().collect(),
         require_bounds: true,
-        work_limit: 100_000,
     };
-    let records = admitted.lower(&request_ids, &profile).records;
+    let records = admitted
+        .lower(
+            &request_ids,
+            &profile,
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering")
+        .records;
     assert_eq!(records.len(), requests.len());
     for (index, (request, carried, carrier, form)) in [
         (

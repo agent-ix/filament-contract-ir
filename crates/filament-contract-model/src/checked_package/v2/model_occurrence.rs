@@ -133,7 +133,6 @@ pub(super) fn validate(
 
 #[cfg(test)]
 mod tests {
-    use super::super::native_join_budget::NativeJoinBudget;
     use super::super::{test_support::node_id, ModelForm};
     use super::*;
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
@@ -202,19 +201,26 @@ mod tests {
         nodes: &[RawSemanticNodeV2],
         kinds: &[CheckedNodeKind],
         entries: &[CheckedSourceMapEntry],
-        work: u64,
-    ) -> (Result<(), ValidationFailure>, NativeJoinBudget) {
-        let index: GraphIndex<'_> = nodes
-            .iter()
-            .enumerate()
-            .map(|(position, node)| (&node.node_id, position))
-            .collect();
-        let mut budget = NativeJoinBudget::new(work, u64::MAX);
+        storage_limit: u64,
+    ) -> (Result<(), ValidationFailure>, filament_exact::StorageBudget) {
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            storage_limit,
+        );
+        let index_storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let index = GraphIndex::build_bounded(
+            nodes.iter().map(|node| &node.node_id),
+            &bounds,
+            &index_storage,
+        )
+        .expect("index");
+        let mut cx = ReadContext::bounded(&bounds, &storage);
         // The read runs the stage as a validation phase, which releases the
         // phase's tables when it succeeds.
-        let result = ReadContext::over(&mut budget)
-            .with_validation_scratch(|cx| validate(nodes, kinds, entries, &index, cx));
-        (result, budget)
+        let result = cx.with_validation_scratch(|cx| validate(nodes, kinds, entries, &index, cx));
+        (result, storage)
     }
 
     /// A repeated entry of the first root fills no slot of the root table, so
@@ -230,12 +236,9 @@ mod tests {
             entry('c', 0),
             entry('d', 5),
         ];
-        let (result, budget) = run(&nodes, &kinds, &entries, u64::MAX);
+        let (result, storage) = run(&nodes, &kinds, &entries, u64::MAX);
         assert!(result.is_ok(), "{result:?}");
-        // The repeat is neither visited nor tabled: 2 root entries, 2
-        // declaration entries, 2 declaration nodes; one row per model root.
-        assert_eq!(budget.visits(), 6);
-        assert_eq!(budget.storage().live(), 0, "the tables are scratch");
+        assert_eq!(storage.live(), 0, "the tables are scratch");
     }
 
     /// Each root's own first entry selects: a declaration of the second model
@@ -291,33 +294,36 @@ mod tests {
         }
     }
 
-    /// The pass visits once per root entry, per declaration entry and per
-    /// declaration node, and holds its two tables (a root table of one row per
-    /// model root and one flag per graph node) as scratch under the live
-    /// storage bound. One visit less is denied inside the stage.
+    /// The pass holds its root and declaration tables as scratch under the
+    /// live storage bound.
     #[trace("TC-048", "FR-038-AC-582")]
     #[test]
-    fn the_stage_visits_exactly_its_work_and_its_tables_are_bounded_scratch() {
+    fn the_stage_tables_are_bounded_scratch() {
         let (nodes, kinds) = two_models();
         let entries = [entry('a', 0), entry('b', 5), entry('c', 0), entry('d', 5)];
-        let (result, budget) = run(&nodes, &kinds, &entries, u64::MAX);
+        let (result, storage) = run(&nodes, &kinds, &entries, u64::MAX);
         assert!(result.is_ok(), "{result:?}");
-        // 2 root entries, 2 declaration entries, 2 declaration nodes.
-        assert_eq!(budget.visits(), 6);
-        assert_eq!(budget.storage().live(), 0, "the tables are scratch");
+        assert_eq!(storage.live(), 0, "the tables are scratch");
         let needed = smallest_unstopped(|limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
-            let index: GraphIndex<'_> = nodes
-                .iter()
-                .enumerate()
-                .map(|(position, node)| (&node.node_id, position))
-                .collect();
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
+            let index_storage = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                u64::MAX,
+            );
+            let index = GraphIndex::build_bounded(
+                nodes.iter().map(|node| &node.node_id),
+                &bounds,
+                &index_storage,
+            )
+            .expect("index");
             validate(
                 &nodes,
                 &kinds,
                 &entries,
                 &index,
-                &mut ReadContext::over(&mut budget),
+                &mut ReadContext::bounded(&bounds, &storage),
             )
             .as_ref()
             .is_err_and(is_storage_failure)
@@ -325,14 +331,13 @@ mod tests {
         assert!(needed > 0);
         let (short, _) = run(&nodes, &kinds, &entries, 5);
         assert!(
-            matches!(short, Err(ValidationFailure::Incomplete(_))),
+            matches!(short, Err(ValidationFailure::Stopped(_))),
             "{short:?}"
         );
         // A package with no declaration node is not charged at all.
         let (none, none_kinds) = (&nodes[..2], &kinds[..2]);
-        let (result, budget) = run(none, none_kinds, &entries[..2], u64::MAX);
+        let (result, storage) = run(none, none_kinds, &entries[..2], u64::MAX);
         assert!(result.is_ok());
-        assert_eq!(budget.visits(), 0);
-        assert_eq!(budget.storage().live(), 0);
+        assert_eq!(storage.live(), 0);
     }
 }

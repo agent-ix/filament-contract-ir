@@ -5,8 +5,8 @@
 //! Every assertion runs after the measured reader call has returned.
 
 use filament_contract_model::{
-    CheckedModelPopulationCatalogLimits, CheckedNodeTag, CheckedPackageV2,
-    CheckedPackageV2BudgetedReadResult, CompleteLoweringProfileV2, LoweringProfileRef,
+    CheckedNodeTag, CheckedPackageV2, CheckedPackageV2BudgetedReadResult,
+    CompleteLoweringProfileV2, LoweringProfileRef,
 };
 
 /// Core accounting checks the complete retained outcome. Full proof additionally
@@ -100,18 +100,12 @@ pub(crate) fn assert_admitted_views_equal(
         right.selected_model_packages().collect::<Vec<_>>(),
         "{label}: selected models"
     );
-    let model_limits = CheckedModelPopulationCatalogLimits {
-        work: u64::MAX,
-        entries: u64::MAX,
-    };
     assert_eq!(
-        left.selected_model_population_catalog(
-            model_limits,
+        left.selected_model_population_catalog_bounded(
             &filament_contract_model::exact_fixture::bounds(),
             &filament_contract_model::exact_fixture::storage()
         ),
-        right.selected_model_population_catalog(
-            model_limits,
+        right.selected_model_population_catalog_bounded(
             &filament_contract_model::exact_fixture::bounds(),
             &filament_contract_model::exact_fixture::storage()
         ),
@@ -125,7 +119,6 @@ pub(crate) fn assert_admitted_views_equal(
         required_source_selections: Vec::new(),
         supported_tags: CheckedNodeTag::ALL.iter().copied().collect(),
         require_bounds: false,
-        work_limit: u64::MAX,
     };
     assert!(
         !left.resolved_graph().nodes.is_empty(),
@@ -149,9 +142,21 @@ pub(crate) fn assert_admitted_views_equal(
             right.model_object_fields(id),
             "{label}: object fields {id:?}"
         );
+        let left_bounds = filament_contract_model::exact_fixture::bounds();
+        let right_bounds = filament_contract_model::exact_fixture::bounds();
+        let left_storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
+        let right_storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            u64::MAX,
+        );
+        let left_operations = left.model_operations_bounded(id, &left_bounds, &left_storage);
+        let right_operations = right.model_operations_bounded(id, &right_bounds, &right_storage);
         assert_eq!(
-            left.model_operations(id, u64::MAX),
-            right.model_operations(id, u64::MAX),
+            left_operations,
+            right_operations,
             "{label}: retained model operations {id:?}"
         );
         #[cfg(test)]
@@ -162,8 +167,28 @@ pub(crate) fn assert_admitted_views_equal(
             visits.set(value);
         });
         let request = std::slice::from_ref(id);
-        let expected = left.lower(request, &profile);
-        let actual = right.lower(request, &profile);
+        let expected = left
+            .lower(
+                request,
+                &profile,
+                &filament_contract_model::exact_fixture::bounds(),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    u64::MAX,
+                ),
+            )
+            .expect("unbounded test lowering");
+        let actual = right
+            .lower(
+                request,
+                &profile,
+                &filament_contract_model::exact_fixture::bounds(),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    u64::MAX,
+                ),
+            )
+            .expect("unbounded test lowering");
         assert_eq!(
             expected.records.len(),
             1,

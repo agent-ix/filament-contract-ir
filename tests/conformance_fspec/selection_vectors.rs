@@ -12,7 +12,7 @@ use filament_contract_model::{
     ContractPackageWireV1,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const SELECTION_VECTORS: &str = "contract-package-selection-vectors.json";
 
@@ -56,7 +56,7 @@ fn rows(vectors: &Value, labels: &Value) -> Vec<Value> {
         .collect()
 }
 
-fn profile(work_limit: u64) -> CompleteLoweringProfileV2 {
+fn profile() -> CompleteLoweringProfileV2 {
     CompleteLoweringProfileV2 {
         reference: filament_contract_model::LoweringProfileRef {
             authority: "filament".into(),
@@ -81,7 +81,6 @@ fn profile(work_limit: u64) -> CompleteLoweringProfileV2 {
         .into_iter()
         .collect(),
         require_bounds: false,
-        work_limit,
     }
 }
 
@@ -121,8 +120,8 @@ fn missing_node_id() -> CheckedNodeId {
     .expect("valid absent structural id")
 }
 
-fn with_requirements(rows: &[Value], work_limit: u64) -> CompleteLoweringProfileV2 {
-    let mut selected = profile(work_limit);
+fn with_requirements(rows: &[Value]) -> CompleteLoweringProfileV2 {
+    let mut selected = profile();
     selected.required_source_selections = rows
         .iter()
         .cloned()
@@ -144,46 +143,6 @@ fn source_key_ref(wire: &Value, node_id: &CheckedNodeId) -> Value {
         .position(|key| key == &node_id)
         .expect("requested node has a source key");
     json!({"source_key":index})
-}
-
-fn assert_tc_935_failed_work(
-    source: &Value,
-    package: &CheckedPackageV2,
-    request: &CheckedNodeId,
-    requirements: &[Value],
-    limit: u64,
-    consumed: u64,
-) {
-    let result = package.lower(
-        std::slice::from_ref(request),
-        &with_requirements(requirements, limit),
-    );
-    assert_eq!(
-        result.records,
-        vec![CompleteLoweringRecordV2::Failed {
-            node_id: request.clone(),
-            limit_kind: CheckedPackageLimit::Work,
-            limit,
-            consumed,
-        }]
-    );
-    assert!(result.package.lowered().is_empty());
-    assert!(result.package.dependencies().is_empty());
-    let wire = result.package.wire().expect("failed-work accounting wire");
-    let emitted = serde_json::to_value(wire.wire()).expect("wire value");
-    assert!(wire.wire().semantic_graph.nodes.is_empty());
-    assert_eq!(emitted["package"]["source"]["lock"], source["lock"]);
-    assert_eq!(
-        emitted["package"]["lowering_profile"],
-        json!({"authority":"filament","identity":"complete-v1"})
-    );
-    assert_eq!(
-        emitted["feature_accounting"],
-        json!([{
-            "node_id":source_key_ref(&emitted, request), "disposition":"failed", "limit_kind":"work",
-            "limit":limit.to_string(), "consumed":consumed.to_string()
-        }])
-    );
 }
 
 #[trace("TC-935", "FR-035-AC-9")]
@@ -227,7 +186,17 @@ fn tc_935_required_source_rows_match_exactly_without_changing_provenance() {
             serde_json::from_value(source["semantic_graph"]["nodes"][1]["node_id"].clone())
                 .expect("typed second node key");
         let requests = [second, request.clone()];
-        let result = package.lower(&requests, &with_requirements(&required, u64::MAX));
+        let result = package
+            .lower(
+                &requests,
+                &with_requirements(&required),
+                &filament_contract_model::exact_fixture::bounds(),
+                &filament_exact::StorageBudget::new(
+                    filament_exact::StorageClass::Workspace,
+                    u64::MAX,
+                ),
+            )
+            .expect("unbounded test lowering");
         let wire = result
             .package
             .wire()
@@ -295,195 +264,20 @@ fn tc_935_required_source_rows_match_exactly_without_changing_provenance() {
             package
                 .lower(
                     std::slice::from_ref(&missing),
-                    &with_requirements(&required, u64::MAX)
+                    &with_requirements(&required),
+                    &filament_contract_model::exact_fixture::bounds(),
+                    &filament_exact::StorageBudget::new(
+                        filament_exact::StorageClass::Workspace,
+                        u64::MAX,
+                    ),
                 )
+                .expect("unbounded test lowering")
                 .records,
             vec![CompleteLoweringRecordV2::InvalidInput {
                 node_id: missing.clone()
             }]
         );
     }
-}
-
-#[trace("TC-935", "FR-035-AC-9")]
-#[test]
-fn tc_935_compatibility_uses_existing_per_request_work_meter() {
-    let (t, d, _) = tc_935_rows();
-    let (empty_source, empty, request) = selected_nominal(vec![]);
-    let (differing_source, differing, _) = selected_nominal(vec![d]);
-    let failed = |limit, consumed| CompleteLoweringRecordV2::Failed {
-        node_id: request.clone(),
-        limit_kind: CheckedPackageLimit::Work,
-        limit,
-        consumed,
-    };
-    assert_eq!(
-        empty
-            .lower(
-                std::slice::from_ref(&request),
-                &with_requirements(std::slice::from_ref(&t), 2)
-            )
-            .records[0],
-        CompleteLoweringRecordV2::InvalidInput {
-            node_id: request.clone()
-        }
-    );
-    assert_eq!(
-        empty
-            .lower(
-                std::slice::from_ref(&request),
-                &with_requirements(std::slice::from_ref(&t), 1)
-            )
-            .records[0],
-        failed(1, 2)
-    );
-    assert_tc_935_failed_work(
-        &empty_source,
-        &empty,
-        &request,
-        std::slice::from_ref(&t),
-        1,
-        2,
-    );
-    assert_eq!(
-        differing
-            .lower(
-                std::slice::from_ref(&request),
-                &with_requirements(std::slice::from_ref(&t), 3)
-            )
-            .records[0],
-        CompleteLoweringRecordV2::InvalidInput {
-            node_id: request.clone()
-        }
-    );
-    assert_eq!(
-        differing
-            .lower(
-                std::slice::from_ref(&request),
-                &with_requirements(std::slice::from_ref(&t), 2)
-            )
-            .records[0],
-        failed(2, 3)
-    );
-    assert_tc_935_failed_work(
-        &differing_source,
-        &differing,
-        &request,
-        std::slice::from_ref(&t),
-        2,
-        3,
-    );
-    assert_eq!(
-        empty
-            .lower(
-                &[request.clone(), request.clone()],
-                &with_requirements(std::slice::from_ref(&t), 0)
-            )
-            .records,
-        vec![failed(0, 1); 2]
-    );
-    assert_tc_935_failed_work(
-        &empty_source,
-        &empty,
-        &request,
-        std::slice::from_ref(&t),
-        0,
-        1,
-    );
-    let absent = missing_node_id();
-    assert_eq!(
-        empty
-            .lower(
-                std::slice::from_ref(&absent),
-                &with_requirements(std::slice::from_ref(&t), 0)
-            )
-            .records[0],
-        CompleteLoweringRecordV2::Failed {
-            node_id: absent.clone(),
-            limit_kind: CheckedPackageLimit::Work,
-            limit: 0,
-            consumed: 1,
-        }
-    );
-    assert_eq!(
-        empty
-            .lower(
-                std::slice::from_ref(&absent),
-                &with_requirements(std::slice::from_ref(&t), 1)
-            )
-            .records[0],
-        CompleteLoweringRecordV2::InvalidInput { node_id: absent }
-    );
-
-    let (matching_source, admitted, _) = selected_nominal(vec![t.clone()]);
-    let matching_request =
-        serde_json::from_value(matching_source["semantic_graph"]["nodes"][1]["node_id"].clone())
-            .expect("self-typed declaration key");
-    let admits_at = |limit| {
-        matches!(
-            admitted
-                .lower(
-                    std::slice::from_ref(&matching_request),
-                    &with_requirements(std::slice::from_ref(&t), limit),
-                )
-                .records
-                .first(),
-            Some(CompleteLoweringRecordV2::Lowered { .. })
-        )
-    };
-    let mut exact_work = 1_u64;
-    while !admits_at(exact_work) {
-        exact_work = exact_work
-            .checked_mul(2)
-            .expect("finite fixture work bound");
-    }
-    let mut below = exact_work / 2;
-    while below + 1 < exact_work {
-        let middle = below + (exact_work - below) / 2;
-        if admits_at(middle) {
-            exact_work = middle;
-        } else {
-            below = middle;
-        }
-    }
-    assert!(exact_work > 0);
-    let exact = with_requirements(std::slice::from_ref(&t), exact_work);
-    assert_eq!(
-        lowered(
-            &admitted
-                .lower(std::slice::from_ref(&matching_request), &exact)
-                .records[0]
-        )
-        .node
-        .node_id,
-        matching_request
-    );
-    let failed = admitted
-        .lower(
-            std::slice::from_ref(&matching_request),
-            &with_requirements(std::slice::from_ref(&t), exact_work - 1),
-        )
-        .records
-        .remove(0);
-    let CompleteLoweringRecordV2::Failed {
-        limit_kind: CheckedPackageLimit::Work,
-        limit,
-        consumed,
-        ..
-    } = failed
-    else {
-        panic!("one less than the minimum admitting work must fail: {failed:?}");
-    };
-    assert_eq!(limit, exact_work - 1);
-    assert!(consumed > limit, "the first unpaid charge is reported");
-    assert_tc_935_failed_work(
-        &matching_source,
-        &admitted,
-        &matching_request,
-        std::slice::from_ref(&t),
-        limit,
-        consumed,
-    );
 }
 
 const DEPENDENCY_VECTORS: &str = "dependency-selection-vectors.json";
@@ -531,17 +325,17 @@ fn validate_dependency_vectors(value: &Value) -> Result<(), String> {
             }
             match family {
                 "entry_mutations" if !row["entry"].is_object() => {
-                    return Err(format!("{id}: missing entry mutation"))
+                    return Err(format!("{id}: missing entry mutation"));
                 }
                 "order_vectors"
                     if row["dependency_selections"]
                         .as_array()
                         .is_none_or(Vec::is_empty) =>
                 {
-                    return Err(format!("{id}: missing ordered selections"))
+                    return Err(format!("{id}: missing ordered selections"));
                 }
                 "supply_vectors" if row["entries"].as_array().is_none_or(Vec::is_empty) => {
-                    return Err(format!("{id}: missing supplied selections"))
+                    return Err(format!("{id}: missing supplied selections"));
                 }
                 _ => {}
             }
@@ -658,13 +452,15 @@ fn scalar_dependency(base: &Value, name: &str) -> Value {
         .clone();
     let id = scalar["node_id"].clone();
     wire["semantic_graph"]["nodes"] = json!([scalar]);
-    wire["source_map"] = json!(wire["source_map"]
-        .as_array()
-        .expect("source map")
-        .iter()
-        .filter(|source| source["node_id"] == id)
-        .cloned()
-        .collect::<Vec<_>>());
+    wire["source_map"] = json!(
+        wire["source_map"]
+            .as_array()
+            .expect("source map")
+            .iter()
+            .filter(|source| source["node_id"] == id)
+            .cloned()
+            .collect::<Vec<_>>()
+    );
     // Every published checked-term fact belongs to a node this retains none of.
     if let Some(wire) = wire.as_object_mut() {
         wire.remove("checked_term_data");
@@ -771,10 +567,10 @@ fn dependency_outcome(
             }
         }
         CheckedPackageV2ReadResult::Incomplete(incomplete) => {
-            return Err(format!("{id}: unexpected incomplete {incomplete:?}"))
+            return Err(format!("{id}: unexpected incomplete {incomplete:?}"));
         }
         CheckedPackageV2ReadResult::Stopped(stop) => {
-            return Err(format!("{id}: bounded read stopped: {stop:?}"))
+            return Err(format!("{id}: bounded read stopped: {stop:?}"));
         }
         CheckedPackageV2ReadResult::CatalogUnavailable(error) => {
             return Err(format!(
@@ -978,9 +774,11 @@ fn an_imported_function_copy_must_carry_the_selected_check_mode() {
         .iter()
         .position(|node| node["node_id"] == function)
         .expect("declaration-less function");
-    assert!(leaf["semantic_graph"]["nodes"][function_position]
-        .get("declaration")
-        .is_none());
+    assert!(
+        leaf["semantic_graph"]["nodes"][function_position]
+            .get("declaration")
+            .is_none()
+    );
 
     let mut importer = leaf.clone();
     importer["name"] = json!("test/function-importer");
@@ -1183,7 +981,14 @@ fn contract_closure_outcome(
     let request: CheckedNodeId =
         serde_json::from_value(alone["semantic_graph"]["nodes"][0]["node_id"].clone())
             .map_err(|error| error.to_string())?;
-    let lowered = source.lower(std::slice::from_ref(&request), &profile(u64::MAX));
+    let lowered = source
+        .lower(
+            std::slice::from_ref(&request),
+            &profile(),
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let mut contract: Value = serde_json::from_slice(
         lowered
             .package

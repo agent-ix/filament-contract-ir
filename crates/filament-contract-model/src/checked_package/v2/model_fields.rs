@@ -22,8 +22,8 @@ use super::model_members::{
     arc_bytes, arc_str_bytes, check_declaration_node, checked_member_type_bytes, field_decl_bytes,
     member_name, relationship_decl_bytes, units, Budget, CollectionKind, DeclarationForm,
     DomainModel, FieldBearingTypeDecl, FieldDecl, MemberType, MemberTypeTraversalCost,
-    ModelOperationClass, NativeMemberTypeCost, NativeTypeRef, Owner, RelationshipDecl,
-    SelectedTypeRef, SelectedVariantCase, SortedMap, SortedSet,
+    ModelOperationClass, NativeTypeRef, Owner, RelationshipDecl, SelectedTypeRef,
+    SelectedVariantCase, SortedMap, SortedSet, UnboundedMemberTypeCost,
 };
 use super::native_join_storage::{DiagnosticText, Leased, LeasedVec};
 use super::traversal_budget::{self, CheckedTraversalBudget};
@@ -1513,7 +1513,7 @@ impl RetainedModels {
     /// The retained tables of `models` with nothing charged to a read-storage
     /// budget.
     pub(super) fn new(index: DeclarationIndex, models: Vec<DomainModel>) -> Self {
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = ReadContext::new();
         let mut budget = Budget::node(&mut cx, 0);
         Self::build(index, models, &mut budget)
             .unwrap_or_else(|_| unreachable!("an unmetered budget admits every request"))
@@ -1865,7 +1865,7 @@ impl From<CollectionKind> for CheckedCollectionKind {
 
 impl From<&MemberType> for CheckedMemberType {
     fn from(member_type: &MemberType) -> Self {
-        Self::copy_with_cost(member_type, &mut NativeMemberTypeCost::new(None))
+        Self::copy_with_cost(member_type, &mut UnboundedMemberTypeCost)
             .expect("member copy without a native budget cannot be denied")
     }
 }
@@ -1922,7 +1922,7 @@ impl CheckedMemberType {
                     break Self::IntRange {
                         lower: range.lower,
                         upper: range.upper,
-                    }
+                    };
                 }
                 MemberType::RationalRange(bounds) => {
                     break Self::RationalRange {
@@ -1930,7 +1930,7 @@ impl CheckedMemberType {
                         numerator_max: bounds.numerator_max,
                         denominator_min: bounds.denominator_min,
                         denominator_max: bounds.denominator_max,
-                    }
+                    };
                 }
                 MemberType::DecimalRange(bounds) => {
                     break Self::DecimalRange {
@@ -1938,7 +1938,7 @@ impl CheckedMemberType {
                         coefficient_max: bounds.coefficient_max,
                         scale_min: bounds.scale_min,
                         scale_max: bounds.scale_max,
-                    }
+                    };
                 }
                 MemberType::CarriedRational(bounds, unit) => {
                     break Self::CarriedRational {
@@ -1952,14 +1952,14 @@ impl CheckedMemberType {
                             },
                             cost,
                         )?,
-                    }
+                    };
                 }
                 MemberType::TextBounds(bounds) => {
                     break Self::TextBounds {
                         lower: bounds.lower,
                         upper: bounds.upper,
                         profile: bounds.profile,
-                    }
+                    };
                 }
                 MemberType::Reference(node) => break Self::Reference(node),
                 MemberType::Record(node) => break Self::Record(node),
@@ -3124,12 +3124,12 @@ impl CheckedPackageV2 {
                 Some(DeclaringNode::Ambiguous) => {
                     return Err(CheckedModelFieldReadError::AmbiguousDeclaringNode {
                         field_identity: cost.diagnostic(&entry.identity)?,
-                    })
+                    });
                 }
                 None => {
                     return Err(CheckedModelFieldReadError::MissingDeclaringNode {
                         field_identity: cost.diagnostic(&entry.identity)?,
-                    })
+                    });
                 }
             };
             cost.push(

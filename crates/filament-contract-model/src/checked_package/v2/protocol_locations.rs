@@ -17,6 +17,7 @@ use crate::checked_package::shared::{
     CheckedNodeId, CheckedOccurrence, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
     CheckedSourceMapEntry,
 };
+use filament_exact::{Bounds, Stop, StorageBudget};
 use ix_trace_rs::implements;
 
 /// Sorted borrowed node identities, shared with the body walk.
@@ -433,71 +434,56 @@ pub enum CheckedProtocolLocationReadError {
     /// The requested exact application/occurrence/term key has no captured row.
     #[error("the selected protocol term has no captured location")]
     Missing,
-    /// The first uncharged row or child-path entry exceeded the caller limit.
-    #[error("protocol semantic location read exhausted its work allowance")]
-    WorkExhausted {
-        /// Caller-supplied finite work limit.
-        limit: u64,
-        /// Attempted work including the denied charge.
-        consumed: u64,
-        /// Sidecar row where work stopped.
-        row: usize,
-        /// Child-path position when that entry could not be charged.
-        child: Option<usize>,
-    },
+}
+
+/// A bounded protocol-location read refusal or kernel Stop.
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+pub enum CheckedProtocolLocationBoundedError {
+    /// The requested location is absent or checked-term-data is unavailable.
+    #[error(transparent)]
+    Refused(CheckedProtocolLocationReadError),
+    /// Kernel cancellation or value bounds stopped the scan.
+    #[error("protocol semantic location scan stopped: {0:?}")]
+    Stopped(Stop),
 }
 
 impl CheckedPackageV2 {
-    /// Borrow the captured row for one exact local application occurrence and
-    /// semantic term coordinate. An absent mapping is never inferred from a
-    /// source-map region or another term's mapping.
-    pub fn protocol_location(
+    /// Borrow one captured protocol location under kernel bounds. The result
+    /// is an existing row, so this scan needs no additional storage lease.
+    pub fn protocol_location_bounded(
         &self,
         application: &CheckedNodeId,
         occurrence: &CheckedOccurrence,
         term_ordinal: u64,
-        work_limit: u64,
-    ) -> Result<&CheckedProtocolSemanticLocation, CheckedProtocolLocationReadError> {
-        let data = self
-            .wire
-            .checked_term_data
-            .as_ref()
-            .ok_or(CheckedProtocolLocationReadError::Unavailable)?;
-        let mut consumed = 0_u64;
-        for (index, row) in data.protocol_locations.iter().enumerate() {
-            charge(&mut consumed, work_limit, index, None)?;
+        bounds: &Bounds,
+        _storage: &StorageBudget,
+    ) -> Result<&CheckedProtocolSemanticLocation, CheckedProtocolLocationBoundedError> {
+        let data = self.wire.checked_term_data.as_ref().ok_or(
+            CheckedProtocolLocationBoundedError::Refused(
+                CheckedProtocolLocationReadError::Unavailable,
+            ),
+        )?;
+        for row in &data.protocol_locations {
+            bounds
+                .poll()
+                .map_err(CheckedProtocolLocationBoundedError::Stopped)?;
             if &row.application != application
                 || &row.occurrence != occurrence
                 || row.term_ordinal != term_ordinal
             {
                 continue;
             }
-            for child in 0..row.location.path.len() {
-                charge(&mut consumed, work_limit, index, Some(child))?;
+            for _ in &row.location.path {
+                bounds
+                    .poll()
+                    .map_err(CheckedProtocolLocationBoundedError::Stopped)?;
             }
             return Ok(row);
         }
-        Err(CheckedProtocolLocationReadError::Missing)
+        Err(CheckedProtocolLocationBoundedError::Refused(
+            CheckedProtocolLocationReadError::Missing,
+        ))
     }
-}
-
-fn charge(
-    consumed: &mut u64,
-    limit: u64,
-    row: usize,
-    child: Option<usize>,
-) -> Result<(), CheckedProtocolLocationReadError> {
-    let next = consumed.checked_add(1);
-    *consumed = next.unwrap_or(u64::MAX);
-    if next.is_none() || *consumed > limit {
-        return Err(CheckedProtocolLocationReadError::WorkExhausted {
-            limit,
-            consumed: *consumed,
-            row,
-            child,
-        });
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -506,36 +492,6 @@ mod tests {
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;
-
-    #[test]
-    #[trace("TC-491", "FR-038-AC-597")]
-    fn empty_location_rows_build_no_join_indexes_or_work() {
-        let mut cx = ReadContext::new(0);
-        let node: CheckedSemanticNodeV2 = serde_json::from_value(json!({
-            "node_id":{"package":"example","path":["leaf"],"ordinal":0},
-            "schema_version":"filament.checked-semantic-graph/v2",
-            "node_tag":"value","semantic_form":"literal",
-            "semantic_type":{"package":"example","path":["leaf"],"ordinal":0},
-            "dependencies":[],"occurrences":[{"role":"expression","ordinal":0}],
-            "body":{"term":"aggregate","members":[]}
-        }))
-        .unwrap();
-        let nodes = std::slice::from_ref(&node);
-        let (gap, index) = validate_rows::<_, CheckedProtocolSemanticLocation>(
-            "protocol_locations",
-            "example",
-            nodes,
-            &[],
-            &[],
-            &[],
-            &[],
-            &mut cx,
-        )
-        .unwrap();
-        assert!(!gap);
-        assert!(index.is_empty());
-        assert_eq!(cx.consumed(), 0);
-    }
 
     #[test]
     #[trace("TC-048", "FR-038-AC-448")]
@@ -557,6 +513,9 @@ mod tests {
         let term = CheckedTerm::Reference {
             target: node.node_id.clone(),
         };
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         for kind in ValueForm::ALL
             .iter()
             .copied()
@@ -571,7 +530,7 @@ mod tests {
                 std::slice::from_ref(&term),
                 &[],
                 std::slice::from_ref(&row),
-                &mut ReadContext::new(u64::MAX),
+                &mut ReadContext::bounded(&bounds, &storage),
             );
             let Err(ValidationFailure::Refused(refusal)) = result else {
                 panic!("{kind:?} must refuse its location row: {result:?}");

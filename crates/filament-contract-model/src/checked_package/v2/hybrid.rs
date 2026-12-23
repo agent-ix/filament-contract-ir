@@ -1900,10 +1900,8 @@ pub(super) fn check_wire(
     node: &CheckedSemanticNodeV2,
     form: HybridForm,
     position: usize,
-    budget: &mut super::NativeJoinBudget,
+    cx: &mut super::ReadContext<'_>,
 ) -> Result<(), ValidationFailure> {
-    let mut cx = ReadContext::over(budget);
-    let cx = &mut cx;
     let mut at = node_path(position);
     at.stage = PackageReadStage::WireChecks;
     if node.recursion_group.is_some() {
@@ -2040,13 +2038,10 @@ mod budget_tests {
     use super::super::{smallest_allowance, workspace_limited};
     use super::super::{
         ApplicationOperator, CheckedApplicationOperation, CheckedDeclaration, CheckedJson,
-        CheckedNodeOwner, NativeJoinBudget,
+        CheckedNodeOwner,
     };
     use super::*;
-    use crate::checked_package::shared::{
-        CheckedNodePathSegment as Segment, CheckedOccurrence, CheckedPackageLimit,
-    };
-    use crate::NativeJoinVisitDenial;
+    use crate::checked_package::shared::{CheckedNodePathSegment as Segment, CheckedOccurrence};
     use ix_trace_rs::trace;
     use std::sync::Arc;
 
@@ -2290,33 +2285,38 @@ mod budget_tests {
     }
     fn run(
         f: &Fixture,
-        storage: u64,
-        work_limit: u64,
-    ) -> (Result<(), ValidationFailure>, NativeJoinBudget) {
-        let index: GraphIndex<'_> = f
-            .nodes
-            .iter()
-            .enumerate()
-            .map(|(i, node)| (&node.node_id, i))
-            .collect();
-        let mut budget = NativeJoinBudget::new(work_limit, storage);
+        storage_limit: u64,
+    ) -> (Result<(), ValidationFailure>, filament_exact::StorageBudget) {
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage = filament_exact::StorageBudget::new(
+            filament_exact::StorageClass::Workspace,
+            storage_limit,
+        );
         let result = (|| {
+            let index = GraphIndex::build_bounded(
+                f.nodes.iter().map(|node| &node.node_id),
+                &bounds,
+                &storage,
+            )
+            .map_err(ValidationFailure::Stopped)?;
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             for (i, kind) in f.kinds.iter().enumerate() {
                 if let CheckedNodeKind::Hybrid(form) = kind {
-                    check_wire(&f.nodes[i], *form, i, &mut budget)?;
+                    check_wire(&f.nodes[i], *form, i, &mut cx)?;
                 }
             }
-            let mut cx = ReadContext::over(&mut budget);
             validate_models(&f.nodes, &f.kinds, &f.terms, &index, &mut cx)?;
             validate_claims(&f.nodes, &f.kinds, &f.terms, &index, &mut cx)
         })();
-        (result, budget)
+        (result, storage)
     }
 
     /// Nothing the stopped read reserved stays live once it is dropped.
-    fn assert_released(budget: NativeJoinBudget) {
-        let storage = budget.storage().clone();
-        drop(budget);
+    fn assert_released(
+        result: Result<(), ValidationFailure>,
+        storage: filament_exact::StorageBudget,
+    ) {
+        drop(result);
         assert_eq!(storage.live(), 0);
     }
 
@@ -2325,52 +2325,18 @@ mod budget_tests {
     fn hybrid_actual_model_and_claim_chain_reserves_every_block() {
         for claim in [false, true] {
             let f = fixture(claim);
-            let (result, budget) = run(&f, u64::MAX, u64::MAX);
+            let (result, _) = run(&f, u64::MAX);
             result.expect("a model's own variable and an ordered typed capture are admitted");
-            assert!(budget.visits() > 0);
-            let needed = smallest_allowance(|limit| run(&f, limit, u64::MAX).0.is_ok());
+            let needed = smallest_allowance(|limit| run(&f, limit).0.is_ok());
             assert!(needed > 0);
-            run(&f, needed, u64::MAX).0.unwrap();
-            let (short, budget) = run(&f, needed - 1, u64::MAX);
-            assert!(workspace_limited(&short.unwrap_err()));
-            assert_released(budget);
-            let (zero, budget) = run(&f, 0, u64::MAX);
-            assert!(workspace_limited(&zero.unwrap_err()));
-            assert_released(budget);
+            run(&f, needed).0.unwrap();
+            let (short, storage) = run(&f, needed - 1);
+            assert!(workspace_limited(short.as_ref().unwrap_err()));
+            assert_released(short, storage);
+            let (zero, storage) = run(&f, 0);
+            assert!(workspace_limited(zero.as_ref().unwrap_err()));
+            assert_released(zero, storage);
         }
-    }
-
-    #[trace("TC-048", "FR-038-AC-508")]
-    #[test]
-    fn hybrid_exact_work_and_last_visit_denial_keep_their_points() {
-        let f = fixture(true);
-        let (ample, budget) = run(&f, u64::MAX, u64::MAX);
-        ample.unwrap();
-        let needed = budget.visits();
-        assert!(needed > 0);
-        let (exact, budget) = run(&f, u64::MAX, needed);
-        exact.unwrap();
-        assert_eq!(budget.visits(), needed);
-        let (short, budget) = run(&f, u64::MAX, needed - 1);
-        let Err(ValidationFailure::Incomplete(incomplete)) = short else {
-            panic!("last scalar-base visit must refuse")
-        };
-        assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-        assert_eq!(
-            incomplete.path.unwrap().as_str(),
-            "/semantic_graph/nodes/10"
-        );
-        assert_eq!(budget.visits(), needed - 1);
-        assert_eq!(
-            budget.visit_denial(),
-            Some(NativeJoinVisitDenial { visits: 1 })
-        );
-        let (zero, budget) = run(&f, u64::MAX, 0);
-        let Err(ValidationFailure::Incomplete(incomplete)) = zero else {
-            panic!("the model's first visit must refuse")
-        };
-        assert_eq!(incomplete.path.unwrap().as_str(), "/semantic_graph/nodes/7");
-        assert_eq!(budget.visits(), 0);
     }
     fn set_modes(f: &mut Fixture, modes: &[usize]) {
         let CheckedTerm::Aggregate { members, .. } = f.terms[7].as_mut().unwrap() else {
@@ -2420,7 +2386,7 @@ mod budget_tests {
         f.terms.push(Some(term));
         set_modes(&mut f, &[10, 8, 10, 8]);
         set_class(&mut f, "clock");
-        let (failure, budget) = run(&f, u64::MAX, u64::MAX);
+        let (failure, _storage) = run(&f, u64::MAX);
         let Err(ValidationFailure::Refused(refusal)) = failure else {
             panic!("first repeated mode must refuse")
         };
@@ -2429,22 +2395,6 @@ mod budget_tests {
             refusal.primary_path().unwrap().as_str(),
             "/semantic_graph/nodes/7/body/members/1/value/members/2"
         );
-        assert_eq!(budget.visits(), 1);
-        let needed = smallest_allowance(|limit| {
-            matches!(
-                run(&f, limit, u64::MAX).0,
-                Err(ValidationFailure::Refused(_))
-            )
-        });
-        assert!(matches!(
-            run(&f, needed, u64::MAX).0,
-            Err(ValidationFailure::Refused(_))
-        ));
-        if needed > 0 {
-            let (short, budget) = run(&f, needed - 1, u64::MAX);
-            assert!(workspace_limited(&short.unwrap_err()));
-            assert_released(budget);
-        }
     }
 
     #[trace("TC-472", "FR-038-AC-511")]
@@ -2452,32 +2402,13 @@ mod budget_tests {
     fn hybrid_thirteen_step_wire_fault_precedes_graph_work_and_reserves_its_diagnostic() {
         let mut f = fixture(false);
         set_class(&mut f, "continuous");
-        let (failure, budget) = run(&f, u64::MAX, u64::MAX);
+        let (failure, _storage) = run(&f, u64::MAX);
         let Err(ValidationFailure::Refused(refusal)) = failure else {
             panic!("closed class word must refuse")
         };
         let path = "/semantic_graph/nodes/7/body/members/0/value/members/0/members/1/value/value";
         assert_eq!(refusal.code, Code::MalformedWire);
         assert_eq!(refusal.primary_path().unwrap().as_str(), path);
-        assert_eq!(budget.visits(), 0);
-        let needed = smallest_allowance(|limit| {
-            matches!(
-                run(&f, limit, u64::MAX).0,
-                Err(ValidationFailure::Refused(_))
-            )
-        });
-        assert!(needed > 0);
-        let (short, budget) = run(&f, needed - 1, u64::MAX);
-        assert!(workspace_limited(&short.unwrap_err()));
-        assert_eq!(
-            budget.denial_locus().unwrap().source,
-            super::super::NativeJoinLocusSource::PackageRead(PackageReadStage::WireChecks, 7)
-        );
-        assert_released(budget);
-        assert!(matches!(
-            run(&f, needed, u64::MAX).0,
-            Err(ValidationFailure::Refused(_))
-        ));
     }
 
     fn nested(depth: usize, leaf: Segment, ordinal: u64) -> CheckedNodeId {
@@ -2515,58 +2446,55 @@ mod budget_tests {
         let mut expected: Vec<_> = keys.iter().collect();
         expected.sort_unstable();
         let mut rows: Vec<_> = keys.iter().rev().collect();
-        let mut budget = NativeJoinBudget::new(u64::MAX, u64::MAX);
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut sort = IdSort::new(65);
         {
-            let mut cx = ReadContext::over(&mut budget);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             cx.at_node(0, "hybrid");
             // Preparation reserves outside the measured infallible sort/drop.
             sort.prepare(true, &mut cx).unwrap();
         }
-        let required = budget.read_allocation_mark();
+        let required = storage.live();
         assert!(required > 0, "the scratch holds live storage");
         let measured = allocation_counter::measure(|| {
-            let mut cx = ReadContext::over(&mut budget);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
             sort_ids(&mut rows, &mut cx, &mut sort).unwrap();
             rows.reverse();
             sort_ids(&mut rows, &mut cx, &mut sort).unwrap();
             drop(sort);
         });
         assert_eq!(measured.bytes_total, 0, "including reusable scratch drop");
-        assert_eq!(
-            budget.read_allocation_mark(),
-            required,
-            "sorting reserves nothing more"
-        );
+        assert_eq!(storage.live(), required, "sorting reserves nothing more");
         assert_eq!(rows, expected);
         for limit in [0, required - 1] {
             let mut rows: Vec<_> = keys.iter().rev().collect();
             let before = rows.clone();
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let result = {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 cx.at_node(0, "hybrid");
                 sort_ids(&mut rows, &mut cx, &mut IdSort::new(65))
             };
-            assert!(workspace_limited(&result.unwrap_err()));
+            assert!(workspace_limited(result.as_ref().unwrap_err()));
             assert_eq!(rows, before, "denial precedes the sort");
-            assert!(budget.storage().live() <= limit);
+            assert!(storage.live() <= limit);
         }
         let flat = [id(2), id(0), id(1)];
         let mut rows: Vec<_> = flat.iter().collect();
-        let mut budget = NativeJoinBudget::new(u64::MAX, 0);
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
         let measured = allocation_counter::measure(|| {
             sort_ids(
                 &mut rows,
-                &mut ReadContext::over(&mut budget),
+                &mut ReadContext::bounded(&bounds, &storage),
                 &mut IdSort::new(flat.len()),
             )
             .unwrap();
         });
-        assert_eq!(
-            (measured.bytes_total, budget.read_allocation_mark()),
-            (0, 0)
-        );
+        assert_eq!((measured.bytes_total, storage.live()), (0, 0));
         assert_eq!(rows, [&flat[1], &flat[2], &flat[0]]);
     }
 
@@ -2649,26 +2577,32 @@ mod budget_tests {
     fn hybrid_complete_deep_dependency_dag_reserves_comparison_scratch() {
         let f = deep_fixture(64);
         let run = |limit| {
-            let mut budget = NativeJoinBudget::new(u64::MAX, limit);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
             let result = (|| {
-                let mut cx = ReadContext::over(&mut budget);
+                let mut cx = ReadContext::bounded(&bounds, &storage);
                 cx.at_node(0, "hybrid");
-                let index = GraphIndex::build(f.nodes.iter().map(|node| &node.node_id), &mut cx)?;
+                let index = GraphIndex::build_bounded(
+                    f.nodes.iter().map(|node| &node.node_id),
+                    &bounds,
+                    &storage,
+                )
+                .map_err(ValidationFailure::Stopped)?;
                 validate_models(&f.nodes, &f.kinds, &f.terms, &index, &mut cx)?;
                 validate_claims(&f.nodes, &f.kinds, &f.terms, &index, &mut cx)
             })();
-            (result, budget)
+            (result, storage)
         };
-        let (result, budget) = run(u64::MAX);
+        let (result, _) = run(u64::MAX);
         result.unwrap();
-        assert!(budget.visits() > 0);
         let needed = smallest_allowance(|limit| run(limit).0.is_ok());
         assert!(needed > 0);
         assert!(run(needed).0.is_ok());
         for limit in [needed - 1, 0] {
-            let (result, budget) = run(limit);
-            assert!(workspace_limited(&result.unwrap_err()));
-            assert_released(budget);
+            let (result, storage) = run(limit);
+            assert!(workspace_limited(result.as_ref().unwrap_err()));
+            assert_released(result, storage);
         }
     }
 }

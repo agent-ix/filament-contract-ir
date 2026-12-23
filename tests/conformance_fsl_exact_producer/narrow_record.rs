@@ -64,7 +64,6 @@ fn main() {
                     role: occurrence.role.clone(),
                     ordinal: occurrence.ordinal,
                 },
-                100_000,
                 &filament_contract_model::exact_fixture::bounds(),
                 &filament_contract_model::exact_fixture::storage(),
             )

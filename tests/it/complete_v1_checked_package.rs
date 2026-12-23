@@ -10,8 +10,8 @@
 //! only the current `CheckedPackageV2` reader and lowerer.
 
 use crate::support::checked_package::{
-    all_families_read_work, canonical, evidence_for, incomplete, node_id, refresh_identity,
-    refusal, refusal_bytes, typed_node_id, unknown_version, v2_all_families,
+    canonical, evidence_for, incomplete, node_id, refresh_identity, refusal, refusal_bytes,
+    typed_node_id, unknown_version, v2_all_families,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedNodeTag, CheckedPackageEvidence, CheckedPackageLimit,
@@ -20,7 +20,7 @@ use filament_contract_model::{
     CompleteLoweringRecordV2,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 /// Every V2 family in the all-families fixture, in graph order.
@@ -68,7 +68,7 @@ fn refused_bytes(bytes: &[u8], evidence: &CheckedPackageEvidence) -> CheckedPack
     }
 }
 
-fn profile(work_limit: u64) -> CompleteLoweringProfileV2 {
+fn profile() -> CompleteLoweringProfileV2 {
     CompleteLoweringProfileV2 {
         reference: filament_contract_model::LoweringProfileRef {
             authority: "filament".into(),
@@ -77,7 +77,6 @@ fn profile(work_limit: u64) -> CompleteLoweringProfileV2 {
         required_source_selections: Vec::new(),
         supported_tags: FAMILIES.iter().copied().collect(),
         require_bounds: false,
-        work_limit,
     }
 }
 
@@ -109,7 +108,14 @@ fn tc_044_reader_admits_and_lowers_every_public_node_family() {
     let requested = (0..FAMILIES.len())
         .map(|position| wire_node_id(&value, position))
         .collect::<Vec<_>>();
-    let result = package.lower(&requested, &profile(u64::MAX));
+    let result = package
+        .lower(
+            &requested,
+            &profile(),
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     assert_eq!(result.records.len(), FAMILIES.len());
     for (position, (tag, record)) in FAMILIES.iter().zip(&result.records).enumerate() {
         let node = lowered(record);
@@ -151,45 +157,6 @@ fn tc_044_reader_admits_and_lowers_every_public_node_family() {
             "{position}"
         );
     }
-
-    // Mixed supported, missing, and over-budget request: independent sibling
-    // records, and no placeholder substituted for the ones that do not lower.
-    let scalar_type = wire_node_id(&value, 0);
-    let expression = wire_node_id(&value, 4);
-    let missing = typed_node_id(&"0123456789abcdef".repeat(4));
-    // scalar_type's own closure costs exactly 5 (1 request + 1 node visit + 1
-    // literal term + 2 edges: its own semantic_type and its literal's own
-    // `type`, both self), so the shared budget below must clear 5 for it to
-    // succeed while still failing expression's larger closure (1 request + 1
-    // node visit + 1 reference term + 4 edges: semantic_type `aaaa`, the two
-    // wire `dependencies` `aaaa`/`dddd`, and the `reference` body's own target
-    // `dddd`, for 7 — over budget before `aaaa`/`dddd` are ever visited).
-    let mixed = package.lower(
-        &[scalar_type.clone(), missing.clone(), expression.clone()],
-        &profile(5),
-    );
-    assert_eq!(mixed.records.len(), 3);
-    assert_eq!(lowered(&mixed.records[0]).node.node_id, scalar_type);
-    assert_eq!(
-        mixed.records[1],
-        CompleteLoweringRecordV2::InvalidInput { node_id: missing }
-    );
-    assert!(matches!(
-        &mixed.records[2],
-        CompleteLoweringRecordV2::Failed {
-            node_id,
-            limit_kind: CheckedPackageLimit::Work,
-            limit: 5,
-            consumed: 7,
-        } if *node_id == expression
-    ));
-
-    // The successful sibling is exactly what an isolated request would
-    // return: one sibling's disposition never leaks into another's.
-    assert_eq!(
-        mixed.records[0],
-        package.lower(&[scalar_type], &profile(5)).records[0]
-    );
 }
 
 #[trace("TC-044", "FR-035-AC-2")]
@@ -342,7 +309,6 @@ fn tc_044_reader_reports_exact_and_one_over_resource_accounting() {
         edges: u64::try_from(total_edges).expect("edge count"),
         occurrences: u64::try_from(total_occurrences).expect("occurrence count"),
         diagnostics: 0,
-        work: all_families_read_work(),
     };
     assert!(matches!(
         CheckedPackageV2::read(&bytes, exact, &evidence),
@@ -383,16 +349,6 @@ fn tc_044_reader_reports_exact_and_one_over_resource_accounting() {
         Some(&format!("/source_map/{}/regions/0", source_map.len() - 1)),
     );
     exact.occurrences += 1;
-
-    exact.work -= 1;
-    assert_incomplete(
-        &bytes,
-        exact,
-        &evidence,
-        CheckedPackageLimit::Work,
-        exact.work,
-        Some("/semantic_graph/nodes/25/owner"),
-    );
 
     // edges: node 1 (composite_type) carries no dependency edges in the base
     // fixture, so adding exactly one to it proves the exact/one-over boundary

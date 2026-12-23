@@ -57,7 +57,7 @@ Measured at the commits of codegen and IR this AD was written against.
 | Authored-contract projection | `BoundPackage`, `BoundClause`, `ClauseRef`, `ClauseKind`, `Expression`, `ExpressionKind`, `TypedExpression`, `StateObservation`, `DependencyIdentity`, `SourceSpan` and related | IR (FR-011 to FR-023) | `bound.rs`, `bound_coverage.rs`, `bound_strategy/generation.rs`, `oracle.rs`, `harness.rs`, `kani.rs`, `strategy.rs`, `kani_obligations.rs` |
 | Shared Kani contract | `PROFILE` `kani-bounded/1`, `KaniProfile`, `ProfileSelection`, `FiniteInput` family, `DispatchIndex`, `KaniOutcome`, `KaniOutcomeKind` | IR (FR-029 to FR-031) | `bounded_kani_profile.rs`, `bounded_kani_corpus.rs`, `bounded_collections.rs`, `finite_reference_graphs.rs`, `kani_execution.rs` |
 | Former IR Kani family lowerings | `lower_checked_arithmetic`, `lower_query`, `lower_reaches` and their request and result types | absent from IR; arithmetic retired in codegen (FR-015-AC-109), collection and graph lowering owned by codegen | `bounded_collections.rs` and `finite_reference_graphs.rs` own the active lowering paths |
-| Lowering request from codegen | `CompleteLoweringProfileV2` (`supported_tags`, `require_bounds`, `work_limit`), built by each generator (for example `composite_equality.rs:670`) | codegen supplies, IR defines the type | one profile per generator |
+| Lowering request from codegen | `CompleteLoweringProfileV2` (`supported_tags`, `require_bounds`) and caller `Bounds` plus `StorageBudget`, built by each generator | codegen supplies, IR defines the type | one profile per generator |
 
 What does not cross: no runtime type (the two repositories have no edge), and, as a target, no
 replay, witness or terminal-record type (AD-005, AD-001). IR-347 removed the former

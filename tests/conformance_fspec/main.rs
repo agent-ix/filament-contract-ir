@@ -24,23 +24,23 @@
 //! recorded one.
 
 use filament_contract_model::{
-    encode_checked_package_v2, CheckedArtifactRef, CheckedExtensionDefinition, CheckedLiteralValue,
-    CheckedNodeId, CheckedNodeTag, CheckedOperationMember, CheckedPackageEvidence,
+    CheckedArtifactRef, CheckedExtensionDefinition, CheckedLiteralValue, CheckedNodeId,
+    CheckedNodeTag, CheckedOperationMember, CheckedPackageEvidence,
     CheckedPackageEvidenceInsertionError, CheckedPackageReadLimits,
     CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code,
     CheckedPackageSourceCorrespondenceRef, CheckedPackageV2, CheckedPackageV2ReadResult,
     CheckedTerm, CompleteLoweringProfileV2, ContractDependencies, ContractPackageReadResult,
-    ContractPackageWireV1,
+    ContractPackageWireV1, encode_checked_package_v2,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 #[path = "../it/support/fspec_inputs.rs"]
 mod fspec_inputs;
 use fspec_inputs::{
-    positive_document, read_json, read_json_wire, selected_document_assignments,
-    vector_selected_documents, DOMAIN_DOCUMENT, POSITIVE_ALL,
+    DOMAIN_DOCUMENT, POSITIVE_ALL, positive_document, read_json, read_json_wire,
+    selected_document_assignments, vector_selected_documents,
 };
 
 mod body_locations;
@@ -95,8 +95,6 @@ mod model_union_witness;
 mod monitor_plan;
 #[path = "../it/support/monitor_plan.rs"]
 mod monitor_plan_fixtures;
-#[path = "../it/native_join_budget.rs"]
-mod native_join_budget;
 mod node_index;
 mod node_ordinal;
 mod operation_bodies;
@@ -296,7 +294,7 @@ fn reading_of(package: &Value) -> Result<String, String> {
         CheckedPackageV2ReadResult::Admitted(_) => "admitted".to_owned(),
         CheckedPackageV2ReadResult::Incomplete(_) => "incomplete".to_owned(),
         CheckedPackageV2ReadResult::Stopped(stop) => {
-            return Err(format!("bounded read stopped: {stop:?}"))
+            return Err(format!("bounded read stopped: {stop:?}"));
         }
         CheckedPackageV2ReadResult::CatalogUnavailable(error) => {
             return Err(format!(
@@ -1120,9 +1118,15 @@ fn fspec_indexed_operation_member_follows_projected_graph_positions() {
         required_source_selections: Vec::new(),
         supported_tags: CheckedNodeTag::ALL.iter().copied().collect(),
         require_bounds: false,
-        work_limit: u64::MAX,
     };
-    let lowered = admitted.lower(std::slice::from_ref(&source_node.node_id), &profile);
+    let lowered = admitted
+        .lower(
+            std::slice::from_ref(&source_node.node_id),
+            &profile,
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let producer = lowered.package.wire().expect("projected producer package");
     let projected_wire: Value =
         serde_json::from_slice(lowered.package.canonical_bytes().unwrap()).unwrap();

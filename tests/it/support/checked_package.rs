@@ -175,36 +175,6 @@ pub fn add_family_reference_target(package: &mut Value) -> String {
     key
 }
 
-/// The exact minimum `work` `CheckedPackageV2::read` charges to admit
-/// `v2_all_families()`. Measured by binary search directly against the real
-/// reader — the same technique
-/// `tc_048_shipped_default_read_limits_are_exact_and_finite` uses — rather
-/// than hand-derived from the validation stages' documented charges: a
-/// hand-derived figure is exactly the kind of number that silently drifts
-/// from what the reader actually charges the next time this generator's
-/// fixture changes (AGE-1961 exists because the
-/// previous fixture tree could not be regenerated when that happened).
-/// Shared between `complete_v1_checked_package` and `checked_package_v2_reader`
-/// so a change to `build_v2_all_families` cannot silently move the boundary
-/// in only one of them.
-pub fn all_families_read_work() -> u64 {
-    let value = v2_all_families();
-    let bytes = canonical(&value);
-    let evidence = evidence_for(&value);
-    let bounded = CheckedPackageReadLimits::bounded();
-    let (mut lo, mut hi) = (0_u64, bounded.work);
-    while lo + 1 < hi {
-        let mid = lo + (hi - lo) / 2;
-        let mut limits = bounded;
-        limits.work = mid;
-        match super::fixture_read(&bytes, limits, &evidence) {
-            CheckedPackageV2ReadResult::Admitted(_) => hi = mid,
-            _ => lo = mid,
-        }
-    }
-    hi
-}
-
 pub fn v2_all_families() -> Value {
     let mut package = build_v2_all_families();
     let name = &package["temporal_clause_names"][0];
@@ -439,6 +409,33 @@ fn row_entry_segment(entry: &Value) -> Value {
         entry.clone()
     } else {
         json!({"node": entry})
+    }
+}
+
+#[cfg(test)]
+mod operand_row_bounds_tests {
+    use super::resolve_operands;
+    use ix_trace_rs::trace;
+    use serde_json::json;
+
+    #[test]
+    #[trace("FR-038-AC-511")]
+    fn resolving_an_operand_slot_past_a_short_row_keeps_the_unresolved_slot() {
+        let mut package = json!({
+            "contract_version":"filament.checked-package/v2",
+            "semantic_graph":{
+                "nodes":[{"node_id":{"package":"p","path":[{"operand":1}],"ordinal":0}}],
+                "operand_rows":[[0]]
+            }
+        });
+
+        resolve_operands(&mut package);
+
+        assert_eq!(
+            package["semantic_graph"]["nodes"][0]["node_id"]["path"][0],
+            json!({"operand":1})
+        );
+        assert!(package["semantic_graph"].get("operand_rows").is_none());
     }
 }
 
@@ -4368,15 +4365,13 @@ pub fn read_under_storage_steps(
     evidence: &CheckedPackageEvidence,
     limits: CheckedPackageReadLimits,
 ) -> filament_contract_model::CheckedPackageV2BudgetedReadResult {
-    use filament_contract_model::{
-        CheckedPackageV2BudgetedReadResult as Budgeted, NativeJoinBudget,
-    };
+    use filament_contract_model::CheckedPackageV2BudgetedReadResult as Budgeted;
     let read = |bound: u64| {
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, bound);
         let bounds = filament_contract_model::exact_fixture::bounds();
-        let mut budget = NativeJoinBudget::new(u64::MAX, bound).with_execution(&bounds, &storage);
-        let result = CheckedPackageV2::read_with_budget(bytes, limits, evidence, &mut budget);
+        let result =
+            CheckedPackageV2::read_with_budget_bounded(bytes, limits, evidence, &bounds, &storage);
         (result, storage)
     };
     let completes = |result: &Budgeted| !matches!(result, Budgeted::Stopped(_));

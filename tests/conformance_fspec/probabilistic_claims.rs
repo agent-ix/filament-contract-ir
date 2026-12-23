@@ -159,14 +159,12 @@ pub(crate) fn fixture(rows: Vec<Value>, vectors: &Value) -> Value {
     wire
 }
 
-fn read_at(wire: &Value, work: u64) -> CheckedPackageV2ReadResult {
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = work;
-    crate::read_and_account(&canonical(wire), limits, &evidence_for(wire))
-}
-
 fn read(wire: &Value) -> CheckedPackageV2ReadResult {
-    read_at(wire, CheckedPackageReadLimits::bounded().work)
+    crate::read_and_account(
+        &canonical(wire),
+        CheckedPackageReadLimits::bounded(),
+        &evidence_for(wire),
+    )
 }
 
 fn encode_producer(wire: &Value, sidecar: Option<&CheckedTermDataV2>) -> Vec<u8> {
@@ -400,7 +398,7 @@ fn published_probabilistic_claim_vectors_join_and_refuse() {
 
 #[test]
 #[trace("TC-233", "FR-038-AC-391", "FR-038-AC-617")]
-fn claim_row_coverage_and_exact_work_boundary() {
+fn claim_row_coverage_rejects_missing_rows() {
     let all = vectors();
     let rows: Vec<_> = all["positive"]["probabilistic_claims"]
         .as_array()
@@ -417,58 +415,6 @@ fn claim_row_coverage_and_exact_work_boundary() {
         matches!(&full, CheckedPackageV2ReadResult::Admitted(_)),
         "original positive admission: {full:?}"
     );
-    let direct = |work| {
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = work;
-        CheckedPackageV2::read(&bytes, limits, &evidence)
-    };
-    // Raising the work limit to exactly admit each denied visit walks the
-    // read's discrete visits in order: each step is an incomplete at the
-    // value whose visit was denied, until the read admits.
-    let mut limit = 0;
-    let mut steps = Vec::new();
-    let exact = loop {
-        match direct(limit) {
-            CheckedPackageV2ReadResult::Admitted(_) => break limit,
-            CheckedPackageV2ReadResult::Incomplete(stopped) => {
-                assert_eq!(stopped.limit_kind, CheckedPackageLimit::Work);
-                assert_eq!(stopped.limit, limit);
-                assert!(stopped.consumed > limit, "each step advances the limit");
-                steps.push((
-                    limit,
-                    stopped.path.as_ref().map(|path| path.as_str().to_owned()),
-                ));
-                limit = stopped.consumed;
-            }
-            other => panic!("a work limit of {limit} publishes no package: {other:?}"),
-        }
-    };
-    let CheckedPackageV2ReadResult::Incomplete(short) = direct(exact - 1) else {
-        panic!("one short publishes no package")
-    };
-    assert_eq!(short.limit_kind, CheckedPackageLimit::Work);
-    assert_eq!(
-        short.consumed, exact,
-        "the actual denied last amount, not an assumed one-unit fee"
-    );
-    let last = steps.last().expect("the read makes visits");
-    let owner = last.1.as_deref().expect("the final visit has a value");
-    assert!(
-        owner.starts_with("/semantic_graph/nodes/") && owner.ends_with("/owner"),
-        "the final visit is the selected model owner: {owner}"
-    );
-    for row in 0..2 {
-        let path = format!("/checked_term_data/probabilistic_claims/{row}");
-        let (prefix, _) = steps
-            .iter()
-            .find(|(_, step)| step.as_deref() == Some(path.as_str()))
-            .expect("each original claim row is visited");
-        let CheckedPackageV2ReadResult::Incomplete(stopped) = direct(*prefix) else {
-            panic!("unvisited claim row publishes no package")
-        };
-        assert_eq!(stopped.limit_kind, CheckedPackageLimit::Work);
-        assert_eq!(stopped.path.unwrap().as_str(), path);
-    }
     let mut missing = wire.clone();
     missing["checked_term_data"]["probabilistic_claims"]
         .as_array_mut()

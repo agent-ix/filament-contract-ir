@@ -133,18 +133,22 @@ fn published_dependency_call_lowers_and_reads_back_with_selected_callee() {
     let Some(CheckedTerm::Application { arguments, .. }) = importer.term(&request) else {
         panic!("published call must retain typed application body");
     };
-    let [CheckedTerm::DependencyReference { package, node }, CheckedTerm::Literal { .. }] =
-        arguments.as_slice()
+    let [
+        CheckedTerm::DependencyReference { package, node },
+        CheckedTerm::Literal { .. },
+    ] = arguments.as_slice()
     else {
         panic!("published call must retain typed external callee and literal argument");
     };
     assert_eq!(package.as_ref(), library_name);
     assert_eq!(node, &callee);
-    assert!(call["dependencies"]
-        .as_array()
-        .expect("local dependencies")
-        .iter()
-        .all(|id| *id != call["body"]["arguments"][0]["node"]));
+    assert!(
+        call["dependencies"]
+            .as_array()
+            .expect("local dependencies")
+            .iter()
+            .all(|id| *id != call["body"]["arguments"][0]["node"])
+    );
 
     let profile = CompleteLoweringProfileV2 {
         reference: LoweringProfileRef {
@@ -154,9 +158,15 @@ fn published_dependency_call_lowers_and_reads_back_with_selected_callee() {
         required_source_selections: Vec::new(),
         supported_tags: CheckedNodeTag::ALL.iter().copied().collect(),
         require_bounds: false,
-        work_limit: u64::MAX,
     };
-    let result = importer.lower(std::slice::from_ref(&request), &profile);
+    let result = importer
+        .lower(
+            std::slice::from_ref(&request),
+            &profile,
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     assert!(
         matches!(
             result.records.as_slice(),

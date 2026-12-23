@@ -6,13 +6,13 @@
 
 use filament_canonical::{Error, LimitKind, Limits};
 use filament_contract_model::{
-    encode_checked_package_v2, CheckedPackageEvidence, CheckedPackageLimit,
-    CheckedPackageReadLimits, CheckedPackageSourceCorrespondenceRef, CheckedPackageV2,
-    CheckedPackageV2ReadResult, CompleteLoweringProfileV2, CompleteLoweringRecordV2,
-    LoweringProfileRef,
+    CheckedPackageEvidence, CheckedPackageLimit, CheckedPackageReadLimits,
+    CheckedPackageSourceCorrespondenceRef, CheckedPackageV2, CheckedPackageV2ReadResult,
+    CompleteLoweringProfileV2, CompleteLoweringRecordV2, LoweringProfileRef,
+    encode_checked_package_v2,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 use crate::support::checked_package::{index_fixture_node_ids, v2_all_families};
@@ -57,13 +57,15 @@ fn local_package() -> Value {
     let scalar = package["semantic_graph"]["nodes"][0].clone();
     let scalar_id = scalar["node_id"].clone();
     package["semantic_graph"]["nodes"] = json!([scalar]);
-    package["source_map"] = json!(package["source_map"]
-        .as_array()
-        .expect("source map")
-        .iter()
-        .filter(|entry| entry["node_id"] == scalar_id)
-        .cloned()
-        .collect::<Vec<_>>());
+    package["source_map"] = json!(
+        package["source_map"]
+            .as_array()
+            .expect("source map")
+            .iter()
+            .filter(|entry| entry["node_id"] == scalar_id)
+            .cloned()
+            .collect::<Vec<_>>()
+    );
     crate::support::checked_package::refresh_temporal_bindings(&mut package);
     crate::support::checked_package::rebuild_use_locations(&mut package);
     package
@@ -478,9 +480,15 @@ fn multi_request_lowering_preserves_independent_sibling_on_local_byte_failure() 
         required_source_selections: Vec::new(),
         supported_tags: package.node_kinds().iter().map(|kind| kind.tag()).collect(),
         require_bounds: false,
-        work_limit: u64::MAX,
     };
-    let local = package.lower_independent_records(&requests, &profile);
+    let local = package
+        .lower_independent_records(
+            &requests,
+            &profile,
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     assert!(matches!(local[0], CompleteLoweringRecordV2::Lowered { .. }));
     assert!(matches!(
         local[1],
@@ -492,7 +500,14 @@ fn multi_request_lowering_preserves_independent_sibling_on_local_byte_failure() 
         } if limit == limits.bytes && consumed > limit
     ));
 
-    let whole = package.lower(&requests, &profile);
+    let whole = package
+        .lower(
+            &requests,
+            &profile,
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     assert!(whole.records.iter().all(|record| matches!(
         record,
         CompleteLoweringRecordV2::Failed {

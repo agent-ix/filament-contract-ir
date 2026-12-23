@@ -16,7 +16,7 @@ use filament_contract_model::{
     LoweringProfileRef,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn body_at(term: &filament_contract_model::CheckedTerm, path: &str) -> Option<Value> {
     serde_json::to_value(term).ok()?.pointer(path).cloned()
@@ -203,7 +203,6 @@ pub(crate) fn profile() -> CompleteLoweringProfileV2 {
         required_source_selections: Vec::new(),
         supported_tags: CheckedNodeTag::ALL.iter().copied().collect(),
         require_bounds: false,
-        work_limit: u64::MAX,
     }
 }
 
@@ -216,7 +215,14 @@ pub(crate) fn package_with_profile(
     roots: &[CheckedNodeId],
     selected_profile: &CompleteLoweringProfileV2,
 ) -> ContractPackageV1 {
-    let lower = source.lower(roots, selected_profile);
+    let lower = source
+        .lower(
+            roots,
+            selected_profile,
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let bytes = lower
         .package
         .canonical_bytes()
@@ -345,21 +351,26 @@ fn tc_447_context_root_selects_authored_result_interval_without_rewriting_forwar
     assert_eq!(bound.node.semantic_form.as_ref(), "integer_range");
     assert_eq!(bound.node.body, checked_body(bounds_body("0", "10")));
     assert_eq!(bound.sources, sources_for(&contextual, &bound.node.node_id));
-    assert!(bound
-        .sources
-        .iter()
-        .all(|source| source.node_id == bound.node.node_id));
+    assert!(
+        bound
+            .sources
+            .iter()
+            .all(|source| source.node_id == bound.node.node_id)
+    );
     assert_eq!(view.reached.root.node_id, add.node_id);
-    assert!(!view
-        .reached
-        .nodes
-        .iter()
-        .any(|entry| entry.node.node_id == narrow.node_id));
-    assert!(view
-        .reached
-        .nodes
-        .iter()
-        .any(|entry| entry.node.body == checked_body(bounds_body("0", "9"))));
+    assert!(
+        !view
+            .reached
+            .nodes
+            .iter()
+            .any(|entry| entry.node.node_id == narrow.node_id)
+    );
+    assert!(
+        view.reached
+            .nodes
+            .iter()
+            .any(|entry| entry.node.body == checked_body(bounds_body("0", "9")))
+    );
     let expected = contextual
         .result_context(
             &source_key(&add.node_id),
@@ -707,33 +718,10 @@ fn tc_447_represented_wrong_conversion_shapes_refuse_without_a_bound() {
 
 #[trace("TC-447", "FR-049-AC-4")]
 #[test]
-fn tc_447_exhausted_lowering_and_post_admission_edge_return_no_partial_context() {
+fn tc_447_post_admission_edge_returns_no_partial_context() {
     let input = admit(&fixture());
     let add = by_operation(&input, "filament.op.integer.add");
     let narrow = by_operation(&input, "filament.op.numeric.narrow");
-
-    let mut exhausted_profile = profile();
-    exhausted_profile.work_limit = 0;
-    let exhausted = package_with_profile(
-        &input,
-        std::slice::from_ref(&add.node_id),
-        &exhausted_profile,
-    );
-    assert!(matches!(
-        exhausted.wire().feature_accounting.as_slice(),
-        [ContractFeatureRecordV1::Failed { node_id, .. }] if node_id == &add.node_id
-    ));
-    assert!(matches!(
-        exhausted.result_context(
-            &source_key(&add.node_id),
-            &add,
-            None,
-            BoundedDomainForm::IntegerRange,
-        ),
-        Ok(ContractResultViewV1::NonLowered(ContractFeatureRecordV1::Failed {
-            node_id, ..
-        })) if node_id == &add.node_id
-    ));
 
     let mut admitted = package(&input, &[add.node_id.clone(), narrow.node_id.clone()]);
     assert!(matches!(
@@ -1033,30 +1021,35 @@ fn tc_447_shared_expression_uses_each_supplied_occurrence_and_direct_narrow() {
         );
         assert_eq!(bound.node.node_id, converted.semantic_type);
         assert_eq!(bound.sources, sources_for(&combined, &bound.node.node_id));
-        assert!(bound
-            .sources
-            .iter()
-            .all(|source| source.node_id == bound.node.node_id));
+        assert!(
+            bound
+                .sources
+                .iter()
+                .all(|source| source.node_id == bound.node.node_id)
+        );
         (bound.node.node_id.clone(), bound.node.body.clone())
     };
     let first_result = result(&add, &first);
     let second_result = result(&application_one, &second);
     assert_ne!(first_result.0, second_result.0);
     assert_ne!(first_result.1, second_result.1);
-    assert!([first_result.1.clone(), second_result.1.clone()]
-        .contains(&checked_body(bounds_body("0", "10"))));
-    assert!([first_result.1.clone(), second_result.1.clone()]
-        .contains(&checked_body(bounds_body("0", "1000"))));
+    assert!(
+        [first_result.1.clone(), second_result.1.clone()]
+            .contains(&checked_body(bounds_body("0", "10")))
+    );
+    assert!(
+        [first_result.1.clone(), second_result.1.clone()]
+            .contains(&checked_body(bounds_body("0", "1000")))
+    );
     assert_eq!(result(&add, &second), second_result);
     assert_eq!(result(&application_one, &first), first_result);
 }
 
-/// Scalar operands, source map, result context and work boundaries for the admitted fixture with a declared protocol body.
+/// Scalar operands, source map, and result context for an admitted fixture with a declared protocol body.
 #[trace("TC-447", "FR-049-AC-5")]
 #[test]
-fn scalar_and_result_views_and_work_boundaries_hold_on_the_admitted_fixture() {
+fn scalar_and_result_views_hold_on_the_admitted_fixture() {
     let wire = fixture();
-    let bytes = canonical(&wire);
     let checked = admit(&wire);
     let add = by_operation(&checked, "filament.op.integer.add");
     let narrow = by_operation(&checked, "filament.op.numeric.narrow");
@@ -1113,28 +1106,6 @@ fn scalar_and_result_views_and_work_boundaries_hold_on_the_admitted_fixture() {
     let authored_sources: Vec<filament_contract_model::CheckedSourceMapEntry> =
         serde_json::from_value(wire["source_map"].clone()).expect("authored sources");
     assert_eq!(checked.source_map(), authored_sources);
-    let evidence = evidence_for(&wire);
-    let mut low = 0;
-    let mut high = CheckedPackageReadLimits::bounded().work;
-    while low + 1 < high {
-        let middle = low + (high - low) / 2;
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = middle;
-        match crate::read_and_account(&bytes, limits, &evidence) {
-            CheckedPackageV2ReadResult::Admitted(_) => high = middle,
-            CheckedPackageV2ReadResult::Incomplete(_) => low = middle,
-            other => panic!("baseline work: {other:?}"),
-        }
-    }
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = high - 1;
-    let CheckedPackageV2ReadResult::Incomplete(incomplete) =
-        crate::read_and_account(&bytes, limits, &evidence)
-    else {
-        panic!("work boundary");
-    };
-    assert_eq!(incomplete.consumed, high);
-
     let contract = package(&checked, &[add.node_id.clone(), narrow.node_id.clone()]);
     let result = contract.result_context(
         &source_key(&add.node_id),
@@ -1178,25 +1149,4 @@ fn scalar_and_result_views_and_work_boundaries_hold_on_the_admitted_fixture() {
         missing_view.context,
         ContractResultContextV1::IncompleteContext
     );
-    let contract_bytes = canonical(&serde_json::to_value(contract.wire()).expect("wire"));
-    let mut low = 0;
-    let mut high = CheckedPackageReadLimits::bounded().work;
-    while low + 1 < high {
-        let middle = low + (high - low) / 2;
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = middle;
-        match ContractPackageWireV1::read(&contract_bytes, limits, &ContractDependencies::new()) {
-            ContractPackageReadResult::Admitted(_) => high = middle,
-            ContractPackageReadResult::Incomplete(_) => low = middle,
-            other => panic!("baseline contract work: {other:?}"),
-        }
-    }
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = high - 1;
-    let ContractPackageReadResult::Incomplete(incomplete) =
-        ContractPackageWireV1::read(&contract_bytes, limits, &ContractDependencies::new())
-    else {
-        panic!("contract work boundary");
-    };
-    assert_eq!(incomplete.consumed, high);
 }

@@ -154,7 +154,7 @@ fn storage_push<T>(
         let bytes = super::read_charge::allocation_size::<T>(capacity)?;
         stage_storage::reserve_items::<T>(cx, &data_site(row, at), capacity)?;
         // The new block's lease replaces the old block's, released with it.
-        let grown = cx.budget_mut().take_read_allocation(bytes as u64);
+        let grown = cx.take_read_allocation(bytes as u64);
         list.reserve_exact(capacity - list.len());
         *lease = Some(grown);
     }
@@ -506,8 +506,9 @@ pub(super) fn validate<Body>(
         let key = group[0];
         let held = u64::try_from(group.len()).unwrap_or(u64::MAX);
         storage_push(cx, 0, array_path(), &mut counts, (key, held))?;
+        let first_slot = slots.partition_point(|(slot, _)| *slot < key);
         let row_index = slots
-            .get(slots.partition_point(|(slot, _)| *slot < key))
+            .get(first_slot)
             .filter(|(slot, _)| *slot == key)
             .map(|(_, row)| *row)
             .unwrap_or(0);
@@ -524,6 +525,13 @@ pub(super) fn validate<Body>(
             })
             .unwrap_or(0);
         if held > terms_at {
+            let row_index = usize::try_from(terms_at)
+                .ok()
+                .and_then(|offset| first_slot.checked_add(offset))
+                .and_then(|slot| slots.get(slot))
+                .filter(|(slot, _)| *slot == key)
+                .map(|(_, row)| *row)
+                .unwrap_or(row_index);
             return Err(invalid(
                 cx,
                 row_index,
@@ -680,6 +688,13 @@ fn step(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn unbounded_context() -> ReadContext<'static> {
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        ReadContext::bounded(&bounds, &storage)
+    }
     use crate::checked_package::shared::{CheckedOccurrence, CheckedPackageRefusalCause};
     use ix_trace_rs::trace;
 
@@ -782,7 +797,7 @@ mod tests {
             &terms,
             &wire.source_map,
             &rows,
-            &mut ReadContext::new(u64::MAX),
+            &mut unbounded_context(),
         )
         .unwrap();
         assert!(
@@ -800,7 +815,7 @@ mod tests {
                 &terms,
                 &wire.source_map,
                 &duplicate,
-                &mut ReadContext::new(u64::MAX),
+                &mut unbounded_context(),
             )
         else {
             panic!("duplicate ordinals across functions must refuse");
@@ -819,7 +834,7 @@ mod tests {
             &terms,
             &wire.source_map,
             &gap_rows,
-            &mut ReadContext::new(u64::MAX),
+            &mut unbounded_context(),
         )
         .unwrap();
         assert!(gap, "ordinal 2 witnesses a missing ordinal 1");
@@ -871,7 +886,7 @@ mod tests {
             &terms,
             &wire.source_map,
             &rows,
-            &mut ReadContext::new(u64::MAX),
+            &mut unbounded_context(),
         )
         .unwrap();
         assert!(!gap, "assigned ordinals are consecutive from zero");
@@ -945,7 +960,7 @@ mod tests {
             terms: &terms,
             index: &index,
         }
-        .walk(function, 0, &mut ReadContext::new(u64::MAX))
+        .walk(function, 0, &mut unbounded_context())
         .unwrap()
         .counts
         .into_iter()
@@ -1079,11 +1094,11 @@ mod tests {
         );
         let app_value = serde_json::to_value(&app).unwrap();
         let rows = [body_row(&app_value, "caller", 0)];
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = unbounded_context();
         validate(&wire, &kinds, &terms, &rows, &mut cx)
             .expect("the option payload application has its captured row");
 
-        let mut cx = ReadContext::new(u64::MAX);
+        let mut cx = unbounded_context();
         let Err(ValidationFailure::Refused(refusal)) =
             validate(&wire, &kinds, &terms, &[], &mut cx)
         else {

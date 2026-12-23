@@ -16,7 +16,7 @@ use filament_contract_model::{
     ContractPathGuardV1, ContractResultContextV1, ContractResultViewV1, LoweringProfileRef,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn body_at(term: &filament_contract_model::CheckedTerm, path: &str) -> Option<Value> {
     serde_json::to_value(term).ok()?.pointer(path).cloned()
@@ -82,10 +82,12 @@ fn guard_source() -> Value {
     reference_guard["body"]["target"] = node_id(&family_key("a4a4"));
     let mut reference_dependencies = [family_key("aaaa"), family_key("a4a4")];
     reference_dependencies.sort();
-    reference_guard["dependencies"] = json!(reference_dependencies
-        .iter()
-        .map(|key| node_id(key))
-        .collect::<Vec<_>>());
+    reference_guard["dependencies"] = json!(
+        reference_dependencies
+            .iter()
+            .map(|key| node_id(key))
+            .collect::<Vec<_>>()
+    );
     reference_guard["occurrences"] = json!([
         {"role": "expression", "ordinal": 0},
         {"role": "expression", "ordinal": 1},
@@ -217,12 +219,18 @@ fn profile() -> CompleteLoweringProfileV2 {
         required_source_selections: Vec::new(),
         supported_tags: CheckedNodeTag::ALL.iter().copied().collect(),
         require_bounds: false,
-        work_limit: u64::MAX,
     }
 }
 
 fn package(source: &CheckedPackageV2, roots: &[CheckedNodeId]) -> ContractPackageV1 {
-    let lowered = source.lower(roots, &profile());
+    let lowered = source
+        .lower(
+            roots,
+            &profile(),
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     match ContractPackageWireV1::read(
         lowered.package.canonical_bytes().expect("FR-330 bytes"),
         CheckedPackageReadLimits::bounded(),
@@ -322,10 +330,14 @@ fn tc_450_guard_context_preserves_order_polarity_identity_and_root_accounting() 
     unsupported_application_profile
         .supported_tags
         .remove(&CheckedNodeTag::Expression);
-    let unsupported_application_lowering = source.lower(
-        std::slice::from_ref(&app_id),
-        &unsupported_application_profile,
-    );
+    let unsupported_application_lowering = source
+        .lower(
+            std::slice::from_ref(&app_id),
+            &unsupported_application_profile,
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+        )
+        .expect("unbounded test lowering");
     let unsupported_application = match ContractPackageWireV1::read(
         unsupported_application_lowering
             .package
@@ -365,45 +377,16 @@ fn tc_450_guard_context_preserves_order_polarity_identity_and_root_accounting() 
             nested_guard.node_id.clone(),
         ],
     );
-    let first_guard = [path_guard(guard_outer.clone(), true)];
-    let (first_guard_context, first_guard_work) =
-        contextual.guard_context_with_work_for_test(&app_id, &app_first, &first_guard, u64::MAX);
-    assert!(matches!(
-        first_guard_context,
-        Ok(ContractGuardContextViewV1::Lowered(_))
-    ));
-    let second_guard_source_count = contextual
-        .wire()
-        .source_map
-        .nodes
-        .iter()
-        .find(|entry| entry.node_id == guard_inner.node_id)
-        .expect("second distinct guard has admitted source entries")
-        .occurrences
-        .len() as u64;
-    let second_root_budget = first_guard_work + 2 + second_guard_source_count;
     let two_distinct_guards = [
         path_guard(guard_outer.clone(), true),
         path_guard(guard_inner.clone(), false),
     ];
-    let (over_budget, consumed) = contextual.guard_context_with_work_for_test(
-        &app_id,
-        &app_first,
-        &two_distinct_guards,
-        second_root_budget,
-    );
-    let Err(ContractGuardContextErrorV1::Guard(failure)) = over_budget else {
-        panic!("work exhaustion must not return a partial guard context");
+    let Ok(ContractGuardContextViewV1::Lowered(two_guards)) =
+        contextual.guard_context(&app_id, &app_first, &two_distinct_guards)
+    else {
+        panic!("both admitted guards form a complete context");
     };
-    assert_eq!(failure.position, 1);
-    assert!(matches!(
-        failure.cause,
-        ContractGuardContextFailureCauseV1::InvalidBody(
-            filament_contract_model::ContractRootViewError::Incomplete(ref incomplete)
-        ) if incomplete.limit_kind == filament_contract_model::CheckedPackageLimit::Work
-            && incomplete.limit == second_root_budget
-    ));
-    assert_eq!(consumed, second_root_budget);
+    assert_eq!(two_guards.guards.len(), 2);
     assert!(contextual.wire().feature_accounting.iter().any(|record| {
         record.node_id() == &guard_outer.node_id
             && record.disposition() == ContractDispositionV1::Lowered
@@ -482,14 +465,16 @@ fn tc_450_guard_context_preserves_order_polarity_identity_and_root_accounting() 
         .collect::<Vec<_>>();
     let repeated_view = lowered(&contextual, &app_id, &app_first, &repeated_guards);
     assert_eq!(repeated_view.guards.len(), repeated_guards.len());
-    assert!(repeated_view
-        .guards
-        .iter()
-        .zip(&repeated_guards)
-        .all(
-            |(actual, supplied)| actual.occurrence == supplied.occurrence
-                && actual.holds == supplied.holds
-        ));
+    assert!(
+        repeated_view
+            .guards
+            .iter()
+            .zip(&repeated_guards)
+            .all(
+                |(actual, supplied)| actual.occurrence == supplied.occurrence
+                    && actual.holds == supplied.holds
+            )
+    );
     let result_without_guards = match plain_result_roots
         .result_context(
             &source_key(&integer_expression.node_id),
@@ -529,74 +514,6 @@ fn tc_450_guard_context_preserves_order_polarity_identity_and_root_accounting() 
             .expect("same closure"),
         before_closure
     );
-}
-
-#[trace("TC-450", "FR-050-AC-3")]
-#[test]
-fn tc_450_guard_context_charges_source_root_search_before_returning_a_prefix() {
-    let source = admit_source(&guard_source());
-    let app = node_with_operation(&source, "filament.op.boolean.and");
-    let guard = reference_guard_node(&source);
-    let app_id = app.node_id.clone();
-    let app_occurrence = occurrence(&app, 0);
-    let guard_occurrence = occurrence(&guard, 0);
-    let context = package(&source, &[app_id.clone(), guard.node_id.clone()]);
-
-    let (empty_context, empty_work) =
-        context.guard_context_with_work_for_test(&app_id, &app_occurrence, &[], u64::MAX);
-    assert!(matches!(
-        empty_context,
-        Ok(ContractGuardContextViewV1::Lowered(_))
-    ));
-
-    let guard_key = filament_contract_model::ContractSourceKeyV1::from_v2_request(
-        &source,
-        &guard_occurrence.node_id,
-    )
-    .expect("guard has a structural source key");
-    let filament_contract_model::ContractRootViewV1::Lowered(reached) = context
-        .reached_closure(&guard_key)
-        .expect("guard reaches its admitted output root")
-    else {
-        panic!("guard root is lowered");
-    };
-    let mut output_roots = context
-        .wire()
-        .source_map
-        .nodes
-        .iter()
-        .map(|entry| entry.node_id.clone())
-        .collect::<Vec<_>>();
-    output_roots.sort();
-    let candidates = output_roots
-        .iter()
-        .position(|output| output == &reached.root.node_id)
-        .expect("reached output root has a source-map row") as u64
-        + 1;
-
-    // The no-guard query accounts for the shared index/application prefix.
-    // The extra one is the guard-entry charge; charging the first N-1 source
-    // root candidates then reaches exactly this cap before the Nth comparison.
-    let work_limit = empty_work + candidates;
-    let (guard_context, consumed) = context.guard_context_with_work_for_test(
-        &app_id,
-        &app_occurrence,
-        &[path_guard(guard_occurrence, true)],
-        work_limit,
-    );
-    let Err(ContractGuardContextErrorV1::Guard(failure)) = guard_context else {
-        panic!("source-root search exhaustion must return no guard prefix");
-    };
-    assert_eq!(failure.position, 0);
-    assert!(matches!(
-        failure.cause,
-        ContractGuardContextFailureCauseV1::InvalidBody(
-            filament_contract_model::ContractRootViewError::Incomplete(ref incomplete)
-        ) if incomplete.limit_kind == filament_contract_model::CheckedPackageLimit::Work
-            && incomplete.limit == work_limit
-            && incomplete.consumed == work_limit + 1
-    ));
-    assert_eq!(consumed, work_limit);
 }
 
 #[trace("TC-450", "FR-050-AC-3", "FR-050-AC-4")]
@@ -722,7 +639,9 @@ fn tc_450_guard_context_refuses_first_bad_occurrence_without_a_prefix() {
     let unsupported_lowering = source.lower(
         &[app_id.clone(), typed_key(&unsupported_key)],
         &unsupported_profile,
-    );
+        &filament_contract_model::exact_fixture::bounds(),
+        &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
+    ).expect("bounded lowering completes");
     let unsupported_package = match ContractPackageWireV1::read(
         unsupported_lowering
             .package
@@ -773,12 +692,14 @@ fn tc_450_unrepresented_guard_key_cannot_gain_authority_from_its_body_position()
     let app_occurrence = occurrence(&app, 0);
     let guard_occurrence = occurrence(&represented_parameter, 0);
     let application_only = package(&source, std::slice::from_ref(&app_id));
-    assert!(application_only
-        .wire()
-        .semantic_graph
-        .nodes
-        .iter()
-        .any(|node| node.node_id == guard_occurrence.node_id));
+    assert!(
+        application_only
+            .wire()
+            .semantic_graph
+            .nodes
+            .iter()
+            .any(|node| node.node_id == guard_occurrence.node_id)
+    );
     assert!(matches!(
         application_only.guard_context(
             &app_id,

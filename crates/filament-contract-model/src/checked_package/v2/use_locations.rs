@@ -5,15 +5,15 @@ use super::checked_term_data::{
     CheckedKeyOrdinal, CheckedUseLocation, CheckedUseLocationSlot as Slot,
     CheckedUseSemanticLocation,
 };
-use super::dispatch_projection::{conflicting, data_site, invalid};
-use super::stage_storage::{self, Path, Refusal, Site};
+use super::stage_storage::{self, Path, Refusal};
 use super::use_location_walk::{
     self as walk, Charge, CheckedUseLocationLocus as Locus, Graph, Node, Root, RootsError, Step,
     Walk,
 };
 use super::{
-    CheckedNodeKind, CheckedOccurrenceRole, CheckedPackageRefusalCode as Code,
-    CheckedPackageWireV2, CheckedTerm, ClaimForm, ReadContext, StateForm, TemporalForm,
+    CheckedNodeKind, CheckedOccurrenceRole, CheckedPackageRefusalCause,
+    CheckedPackageRefusalCode as Code, CheckedPackageWireV2, CheckedTerm, ClaimForm, StateForm,
+    TemporalForm,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedNodeId, CheckedSourceMapEntry, CheckedSourceRegion};
@@ -90,53 +90,84 @@ pub(super) fn array() -> Path<'static> {
     Path::root().key("checked_term_data").key("use_locations")
 }
 
-pub(super) struct Admission<'a, 'b> {
-    pub(super) cx: &'a mut ReadContext<'b>,
+pub(super) struct Admission<'a> {
+    bounds: &'a filament_exact::Bounds,
+    owner: &'a filament_exact::StorageBudget,
+    storage: filament_exact::StorageLease,
 }
-impl Charge for Admission<'_, '_> {
+impl<'a> Admission<'a> {
+    pub(super) fn new(
+        bounds: &'a filament_exact::Bounds,
+        owner: &'a filament_exact::StorageBudget,
+    ) -> Result<Self, ValidationFailure> {
+        let storage = owner.reserve(0).map_err(ValidationFailure::Stopped)?;
+        Ok(Self {
+            bounds,
+            owner,
+            storage,
+        })
+    }
+
+    fn refuse(&self, refusal: Refusal<'static>) -> ValidationFailure {
+        stage_storage::refuse_bounded(self.bounds, &self.owner, refusal)
+    }
+
+    pub(super) fn invalid(&self, at: Path<'static>) -> ValidationFailure {
+        self.refuse(
+            Refusal::new(Code::InvalidPackage, at)
+                .because(CheckedPackageRefusalCause::InvalidValue),
+        )
+    }
+
+    pub(super) fn conflicting(&self, at: Path<'static>) -> ValidationFailure {
+        self.refuse(
+            Refusal::new(Code::InvalidPackage, at)
+                .because(CheckedPackageRefusalCause::ConflictingDefinition),
+        )
+    }
+
+    pub(super) fn malformed(&self, at: Path<'static>) -> ValidationFailure {
+        self.refuse(Refusal::new(Code::MalformedWire, at))
+    }
+
+    pub(super) fn cycle(&self, position: usize) -> ValidationFailure {
+        let at = Path::root()
+            .key("semantic_graph")
+            .key("nodes")
+            .index(position);
+        self.refuse(Refusal::new(Code::InvalidSemanticGraph, at))
+    }
+}
+impl Charge for Admission<'_> {
     type Error = ValidationFailure;
     #[implements("FR-038-AC-659")]
     #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     fn visit(&mut self, at: Locus, visits: u64) -> Result<(), Self::Error> {
-        stage_storage::work(self.cx, &admission_site(at), visits)
+        let _ = (at, visits);
+        self.bounds.poll().map_err(ValidationFailure::Stopped)
     }
     #[implements("FR-038-AC-659")]
     #[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     fn storage(&mut self, at: Locus, bytes: usize) -> Result<(), Self::Error> {
-        stage_storage::reserve(self.cx, &admission_site(at), bytes)
+        let _ = at;
+        self.bounds.poll().map_err(ValidationFailure::Stopped)?;
+        self.storage
+            .resize(self.storage.bytes().saturating_add(bytes as u64))
+            .map_err(ValidationFailure::Stopped)
     }
     fn release(&mut self, bytes: usize) {
-        self.cx.budget_mut().release_read_allocation(bytes as u64);
+        self.storage
+            .resize(self.storage.bytes().saturating_sub(bytes as u64))
+            .expect("shrinking a use-location lease is admitted");
     }
     fn unavailable(&mut self, bytes: usize) -> Self::Error {
-        stage_storage::unavailable(bytes)
+        ValidationFailure::Stopped(filament_exact::Stop::Physical(
+            filament_exact::PhysicalStop::Allocation {
+                requested_bytes: bytes,
+            },
+        ))
     }
 }
-#[implements("FR-038-AC-678", "FSpec-FR-322-AC-666")]
-fn admission_site(at: Locus) -> Site<'static> {
-    match at {
-        Locus::Source(row) => super::temporal_intervals::source_site(row, locus(at)),
-        Locus::Row(row) | Locus::Path(row) => data_site(row, locus(at)),
-        Locus::Node(node) => Site::new(
-            super::PackageReadStage::Graph,
-            node,
-            "use_locations",
-            locus(at),
-        ),
-        Locus::Root => data_site(0, locus(at)),
-    }
-}
-#[implements("FR-038-AC-659")]
-fn locus(at: Locus) -> Path<'static> {
-    match at {
-        Locus::Root => array(),
-        Locus::Row(row) => array().index(row),
-        Locus::Node(node) => Path::root().key("semantic_graph").key("nodes").index(node),
-        Locus::Source(row) => Path::root().key("source_map").index(row),
-        Locus::Path(row) => array().index(row).key("location"),
-    }
-}
-
 #[implements("FR-038-AC-658")]
 pub(super) fn names<'a, Body>(
     wire: &'a CheckedPackageWireV2<Body>,
@@ -170,44 +201,24 @@ pub(super) fn names<'a, Body>(
         )
 }
 
-#[implements("FR-038-AC-659")]
-pub(super) fn cycle(cx: &mut ReadContext, position: usize) -> ValidationFailure {
-    let at = Path::root()
-        .key("semantic_graph")
-        .key("nodes")
-        .index(position);
-    stage_storage::refuse(
-        cx,
-        &data_site(position, at),
-        Refusal::new(Code::InvalidSemanticGraph, at),
-    )
-}
-
-#[implements("FR-038-AC-656")]
-fn malformed(cx: &mut ReadContext, row: usize, at: Path<'static>) -> ValidationFailure {
-    stage_storage::refuse(
-        cx,
-        &data_site(row, at),
-        Refusal::new(Code::MalformedWire, at),
-    )
-}
-
 #[implements("FR-038-AC-656")]
 #[implements("FR-038-AC-677", "FSpec-FR-322-AC-662")]
 pub(super) fn shape(
     rows: &[CheckedUseSemanticLocation],
-    cx: &mut ReadContext,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<(), ValidationFailure> {
+    let mut admission = Admission::new(bounds, storage)?;
     for (index, row) in rows.iter().enumerate() {
         let at = array().index(index);
-        stage_storage::work(cx, &data_site(index, at), 1)?;
+        admission.visit(Locus::Row(index), 1)?;
         for (value, path) in [
             (row.visit, at.key("visit")),
             (row.term_ordinal, at.key("term_ordinal")),
             (row.location.up, at.key("location").key("up")),
         ] {
             if value > MAX_SAFE {
-                return Err(malformed(cx, index, path));
+                return Err(admission.malformed(path));
             }
         }
         let coordinate = match row.root.slot {
@@ -224,21 +235,21 @@ pub(super) fn shape(
         };
         if let Some((value, field)) = coordinate {
             if value > MAX_SAFE {
-                return Err(malformed(cx, index, at.key("root").key("slot").key(field)));
+                return Err(admission.malformed(at.key("root").key("slot").key(field)));
             }
         }
         if row.occurrence.role != CheckedOccurrenceRole::Expression {
-            return Err(malformed(cx, index, at.key("occurrence").key("role")));
+            return Err(admission.malformed(at.key("occurrence").key("role")));
         }
         for (entry, ordinal) in row.location.down.iter().enumerate() {
             let at = at.key("location").key("down").index(entry);
-            stage_storage::work(cx, &data_site(index, at), 1)?;
+            admission.visit(Locus::Path(index), 1)?;
             let valid = match ordinal {
                 CheckedKeyOrdinal::Safe(value) => *value <= MAX_SAFE,
                 CheckedKeyOrdinal::BeyondSafe(text) => intake_beyond_safe_ordinal(text),
             };
             if !valid {
-                return Err(malformed(cx, index, at));
+                return Err(admission.malformed(at));
             }
         }
     }
@@ -589,7 +600,8 @@ fn has_captured_interval<C: Charge>(
 #[implements("FSpec-FR-341-AC-25")]
 pub(super) fn validate<Body>(
     input: ValidationInput<'_, '_, Body>,
-    cx: &mut ReadContext,
+    bounds: &filament_exact::Bounds,
+    storage: &filament_exact::StorageBudget,
 ) -> Result<Retained, ValidationFailure> {
     let ValidationInput {
         wire,
@@ -601,8 +613,7 @@ pub(super) fn validate<Body>(
         own_claim_rows,
         imported,
     } = input;
-    let scratch_mark = cx.budget_mut().read_allocation_mark();
-    let mut cost = Admission { cx };
+    let mut cost = Admission::new(bounds, storage)?;
     cost.visit(
         Locus::Root,
         walk::count(
@@ -669,11 +680,7 @@ pub(super) fn validate<Body>(
         if let Some(source_index) = source_index {
             let source = &wire.source_map[source_index];
             let [region] = source.regions.as_slice() else {
-                return Err(invalid(
-                    cost.cx,
-                    source_index,
-                    Path::root().key("source_map").index(source_index),
-                ));
+                return Err(cost.invalid(Path::root().key("source_map").index(source_index)));
             };
             walk::push(
                 &mut named,
@@ -725,7 +732,7 @@ pub(super) fn validate<Body>(
     ) {
         Ok(roots) => roots,
         Err(RootsError::Budget(error)) => return Err(error),
-        Err(RootsError::Cycle(at)) => return Err(cycle(cost.cx, at)),
+        Err(RootsError::Cycle(at)) => return Err(cost.cycle(at)),
     };
     let formula_order = walk::sort_indices(rows.len(), &mut cost, |a, b, cost| {
         cost.visit(Locus::Root, 1)?;
@@ -839,40 +846,22 @@ pub(super) fn validate<Body>(
             && graph.local(&row.root.declaration, Locus::Row(row_index), &mut cost)?;
         let owner = match owner {
             Some(owner) if valid_owner => owner,
-            _ => {
-                return Err(invalid(
-                    cost.cx,
-                    row_index,
-                    at.key("root").key("declaration"),
-                ))
-            }
+            _ => return Err(cost.invalid(at.key("root").key("declaration"))),
         };
         let (selected, any_owner) = find_named(&named, owner, row.root.occurrence, &mut cost)?;
         if graph.nodes[owner].kind == CheckedNodeKind::Temporal(TemporalForm::TemporalClause)
             && !any_owner
         {
-            return Err(invalid(
-                cost.cx,
-                row_index,
-                at.key("root").key("declaration"),
-            ));
+            return Err(cost.invalid(at.key("root").key("declaration")));
         }
         let Some(selected) = selected else {
-            return Err(invalid(
-                cost.cx,
-                row_index,
-                at.key("root").key("occurrence"),
-            ));
+            return Err(cost.invalid(at.key("root").key("occurrence")));
         };
         if !selected.eligible {
-            return Err(invalid(
-                cost.cx,
-                row_index,
-                at.key("root").key("declaration"),
-            ));
+            return Err(cost.invalid(at.key("root").key("declaration")));
         }
         let Some(root_index) = find_root(&roots, row, owner, &graph, &mut cost)? else {
-            return Err(invalid(cost.cx, row_index, at.key("root").key("slot")));
+            return Err(cost.invalid(at.key("root").key("slot")));
         };
         let root = &roots[root_index];
         cost.visit(Locus::Row(row_index), 1)?;
@@ -883,28 +872,28 @@ pub(super) fn validate<Body>(
         if let Some(held) = previous {
             let order = (root_index, row.visit).cmp(&held);
             if order == Ordering::Equal {
-                return Err(conflicting(cost.cx, row_index, at));
+                return Err(cost.conflicting(at));
             }
             if order == Ordering::Less {
-                return Err(invalid(cost.cx, row_index, at));
+                return Err(cost.invalid(at));
             }
         }
         previous = Some((root_index, row.visit));
         cost.visit(Locus::Row(row_index), 1)?;
         let Some(application) = resolved[row_index].application else {
-            return Err(invalid(cost.cx, row_index, at.key("application")));
+            return Err(cost.invalid(at.key("application")));
         };
         let node = &graph.nodes[application];
         let local = graph.local(&row.application, Locus::Row(row_index), &mut cost)?;
         let row_bearing = node.kind == CheckedNodeKind::Temporal(TemporalForm::Formula)
             || walk::expression_term(node.kind, node.term, Locus::Row(row_index), &mut cost)?;
         if !local || !row_bearing {
-            return Err(invalid(cost.cx, row_index, at.key("application")));
+            return Err(cost.invalid(at.key("application")));
         }
         let (occurrence, region) =
             source_region(&wire.source_map, indexes.sources, row, &mut cost)?;
         if !occurrence {
-            return Err(invalid(cost.cx, row_index, at.key("occurrence")));
+            return Err(cost.invalid(at.key("occurrence")));
         }
         cost.visit(Locus::Row(row_index), 1)?;
         if !region
@@ -912,7 +901,7 @@ pub(super) fn validate<Body>(
             || row.region.start < root.region.start
             || row.region.end > root.region.end
         {
-            return Err(invalid(cost.cx, row_index, at.key("region")));
+            return Err(cost.invalid(at.key("region")));
         }
         if active
             .as_ref()
@@ -924,7 +913,7 @@ pub(super) fn validate<Body>(
                 match walking.next(&graph, &mut cost)? {
                     Step::Node(_) => missing = true,
                     Step::End => {}
-                    Step::Cycle(node) => return Err(cycle(cost.cx, node)),
+                    Step::Cycle(node) => return Err(cost.cycle(node)),
                 }
             }
             walking.reset(root.start, root.mode, &mut cost)?;
@@ -938,7 +927,7 @@ pub(super) fn validate<Body>(
             ));
         }
         let Some((_, state)) = active.as_mut() else {
-            return Err(invalid(cost.cx, row_index, at));
+            return Err(cost.invalid(at));
         };
         // A missing visit is an array-level coverage defect; an excess visit
         // names the supplied visit. Do not relabel it as a wrong application.
@@ -948,28 +937,28 @@ pub(super) fn validate<Body>(
         while state.visits < row.visit {
             match walking.next(&graph, &mut cost)? {
                 Step::Node(_) => state.visits += 1,
-                Step::End => return Err(invalid(cost.cx, row_index, at.key("visit"))),
-                Step::Cycle(node) => return Err(cycle(cost.cx, node)),
+                Step::End => return Err(cost.invalid(at.key("visit"))),
+                Step::Cycle(node) => return Err(cost.cycle(node)),
             }
         }
         let reached = match walking.next(&graph, &mut cost)? {
             Step::Node(node) => node,
-            Step::End => return Err(invalid(cost.cx, row_index, at.key("visit"))),
-            Step::Cycle(node) => return Err(cycle(cost.cx, node)),
+            Step::End => return Err(cost.invalid(at.key("visit"))),
+            Step::Cycle(node) => return Err(cost.cycle(node)),
         };
         state.visits += 1;
         if reached != application {
-            return Err(invalid(cost.cx, row_index, at.key("application")));
+            return Err(cost.invalid(at.key("application")));
         }
         if matches!(row.root.slot, Slot::TemporalInterval { .. }) {
             if let Some(formula_index) = joins[root_index] {
                 let formula = &rows[formula_index];
                 cost.visit(Locus::Row(row_index), 1)?;
                 if resolved[formula_index].application != Some(application) {
-                    return Err(invalid(cost.cx, row_index, at.key("application")));
+                    return Err(cost.invalid(at.key("application")));
                 }
                 if row.occurrence != formula.occurrence {
-                    return Err(invalid(cost.cx, row_index, at.key("occurrence")));
+                    return Err(cost.invalid(at.key("occurrence")));
                 }
                 let (source, pair) = selected_pair(
                     &wire.source_map,
@@ -984,7 +973,7 @@ pub(super) fn validate<Body>(
                         .index(source)
                         .key("temporal_intervals");
                     let Some(pair) = pair else {
-                        return Err(super::temporal_intervals::invalid(cost.cx, source, pair_at));
+                        return Err(cost.invalid(pair_at));
                     };
                     let captured = &wire.source_map[source]
                         .temporal_intervals
@@ -996,7 +985,7 @@ pub(super) fn validate<Body>(
                         Locus::Row(row_index),
                         &mut cost,
                     )? {
-                        return Err(invalid(cost.cx, row_index, at.key("region")));
+                        return Err(cost.invalid(at.key("region")));
                     }
                     cost.visit(Locus::Source(source), 1)?;
                     let source_ordinal = captured.source_ordinal;
@@ -1018,11 +1007,7 @@ pub(super) fn validate<Body>(
                         .filter(|held| (held.0, held.1, held.2) == key)
                     {
                         if (held.3, held.4) != (source, pair) {
-                            return Err(super::temporal_intervals::invalid(
-                                cost.cx,
-                                source,
-                                pair_at.index(pair).key("source_ordinal"),
-                            ));
+                            return Err(cost.invalid(pair_at.index(pair).key("source_ordinal")));
                         }
                     } else {
                         cost.visit(Locus::Row(row_index), walk::count(sites.len() - low))?;
@@ -1044,10 +1029,10 @@ pub(super) fn validate<Body>(
         }
         cost.visit(Locus::Row(row_index), 1)?;
         if row.term_ordinal != expected[row_index] {
-            return Err(invalid(cost.cx, row_index, at.key("term_ordinal")));
+            return Err(cost.invalid(at.key("term_ordinal")));
         }
         if !delta(&mut state.path, &row.location, row_index, &mut cost)? {
-            return Err(invalid(cost.cx, row_index, at.key("location").key("up")));
+            return Err(cost.invalid(at.key("location").key("up")));
         }
     }
     // Missing coverage is reported only after all supplied rows pass. Only
@@ -1058,7 +1043,7 @@ pub(super) fn validate<Body>(
         match walking.next(&graph, &mut cost)? {
             Step::Node(_) => missing = true,
             Step::End => {}
-            Step::Cycle(node) => return Err(cycle(cost.cx, node)),
+            Step::Cycle(node) => return Err(cost.cycle(node)),
         }
     }
     for (index, root) in roots.iter().enumerate() {
@@ -1070,11 +1055,11 @@ pub(super) fn validate<Body>(
         match walking.next(&graph, &mut cost)? {
             Step::Node(_) => missing = true,
             Step::End => {}
-            Step::Cycle(node) => return Err(cycle(cost.cx, node)),
+            Step::Cycle(node) => return Err(cost.cycle(node)),
         }
     }
     if missing {
-        return Err(invalid(cost.cx, 0, array()));
+        return Err(cost.invalid(array()));
     }
     for root in &mut retained {
         cost.visit(Locus::Root, 1)?;
@@ -1096,13 +1081,12 @@ pub(super) fn validate<Body>(
             intervals.capacity(),
             std::mem::size_of::<Option<(usize, usize)>>(),
         );
-    let budget = cost.cx.budget_mut();
-    budget.release_read_scratch(scratch_mark + kept);
-    let storage = budget.take_read_allocation(kept);
+    let mut lease = cost.storage;
+    lease.resize(kept).map_err(ValidationFailure::Stopped)?;
     Ok(Retained {
         roots,
         intervals,
-        _storage: Some(storage),
+        _storage: Some(lease),
     })
 }
 
@@ -1118,94 +1102,38 @@ mod count_tests {
 
     #[trace("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     #[test]
-    fn interval_admission_native_denials_keep_nonzero_source_row_and_path_sites() {
-        use super::super::CheckedPackageLimit;
-        use super::super::{
-            NativeJoinBudget, NativeJoinLocus, NativeJoinLocusSource, PackageReadStage,
-        };
-        use filament_exact::{PhysicalStop, Stop};
-        for (at, stage, index, form) in [
-            (
-                Locus::Source(7),
-                PackageReadStage::SourceMap,
-                7,
-                "source_map",
-            ),
-            (
-                Locus::Row(9),
-                PackageReadStage::CheckedTermData,
-                9,
-                "checked_term_data",
-            ),
-            (
-                Locus::Path(9),
-                PackageReadStage::CheckedTermData,
-                9,
-                "checked_term_data",
-            ),
-            (Locus::Node(5), PackageReadStage::Graph, 5, "use_locations"),
-            (
-                Locus::Root,
-                PackageReadStage::CheckedTermData,
-                0,
-                "checked_term_data",
-            ),
+    fn interval_admission_stops_on_short_storage_at_each_site() {
+        use filament_exact::{PhysicalStop, Stop, StorageBudget, StorageClass};
+        for at in [
+            Locus::Source(7),
+            Locus::Row(9),
+            Locus::Path(9),
+            Locus::Node(5),
+            Locus::Root,
         ] {
-            let site = NativeJoinLocus {
-                source: NativeJoinLocusSource::PackageRead(stage, index),
-                form,
-            };
-            for storage in [false, true] {
-                for short in [false, true] {
-                    // A caller prefix of 11 visits and 7 live bytes, then one
-                    // step of 3 visits or 64 bytes at `at`.
-                    let mut budget = if storage {
-                        NativeJoinBudget::new(u64::MAX, 71 - u64::from(short))
-                    } else {
-                        NativeJoinBudget::new(14 - u64::from(short), 1 << 20)
+            for short in [false, true] {
+                let bounds = crate::exact_fixture::bounds();
+                let owner = StorageBudget::new(StorageClass::Workspace, 71 - u64::from(short));
+                let prefix = owner.reserve(7).unwrap();
+                let result = {
+                    let mut admission = Admission::new(&bounds, &owner).unwrap();
+                    admission.storage(at, 64)
+                };
+                if short {
+                    let Err(ValidationFailure::Stopped(Stop::Physical(
+                        PhysicalStop::WorkspaceLimit { bound, .. },
+                    ))) = result
+                    else {
+                        panic!("a storage bound below the need is a typed workspace stop")
                     };
-                    assert!(budget.visit(11));
-                    assert!(budget.reserve_read(7));
-                    let owner = budget.storage().clone();
-                    let result = {
-                        let mut cx = ReadContext::over(&mut budget);
-                        let mut admission = Admission { cx: &mut cx };
-                        if storage {
-                            admission.storage(at, 64)
-                        } else {
-                            admission.visit(at, 3)
-                        }
-                    };
-                    if short && storage {
-                        let Err(ValidationFailure::Stopped(Stop::Physical(
-                            PhysicalStop::WorkspaceLimit { bound, .. },
-                        ))) = result
-                        else {
-                            panic!("a storage bound below the need is a typed workspace stop")
-                        };
-                        assert_eq!(bound, 70);
-                        assert_eq!(budget.denial_locus(), Some(site));
-                        assert_eq!(owner.live(), 7, "the denied reservation adds nothing");
-                    } else if short {
-                        let Err(ValidationFailure::Incomplete(incomplete)) = result else {
-                            panic!("a visit limit below the need is the work limit")
-                        };
-                        assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-                        assert_eq!(incomplete.limit, 13);
-                        assert!(incomplete.path.is_some());
-                        assert_eq!(budget.denial_locus(), Some(site));
-                        assert_eq!(budget.visits(), 11);
-                        assert_eq!(owner.live(), 7);
-                    } else {
-                        result.unwrap();
-                        assert_eq!(budget.visits(), if storage { 11 } else { 14 });
-                        assert_eq!(owner.live(), if storage { 71 } else { 7 });
-                        assert_eq!(budget.denial_locus(), None);
-                    }
-                    assert!(budget.visits() <= budget.visit_limit());
-                    drop(budget);
-                    assert_eq!(owner.live(), 0, "dropping the read returns its storage");
+                    assert_eq!(bound, 70);
+                    assert_eq!(owner.live(), 7, "the denied reservation adds nothing");
+                } else {
+                    result.unwrap();
+                    assert_eq!(owner.live(), 71);
                 }
+                drop(prefix);
+                assert_eq!(owner.live(), 0, "dropping the owner releases all storage");
             }
         }
     }
@@ -1213,8 +1141,7 @@ mod count_tests {
     #[trace("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     #[test]
     fn interval_admission_stops_on_cancellation_at_every_site() {
-        use super::super::NativeJoinBudget;
-        use filament_exact::{CancelCause, Stop};
+        use filament_exact::{CancelCause, Stop, StorageBudget, StorageClass};
         for at in [
             Locus::Source(7),
             Locus::Row(9),
@@ -1223,12 +1150,11 @@ mod count_tests {
             Locus::Root,
         ] {
             for storage in [false, true] {
-                let mut budget = NativeJoinBudget::new(u64::MAX, 1 << 20);
-                let owner = budget.storage().clone();
-                budget.bounds().cancel().cancel(CancelCause::Deadline);
+                let bounds = crate::exact_fixture::bounds();
+                let owner = StorageBudget::new(StorageClass::Workspace, 1 << 20);
+                bounds.cancel().cancel(CancelCause::Deadline);
                 let result = {
-                    let mut cx = ReadContext::over(&mut budget);
-                    let mut admission = Admission { cx: &mut cx };
+                    let mut admission = Admission::new(&bounds, &owner).unwrap();
                     if storage {
                         admission.storage(at, 64)
                     } else {
@@ -1244,31 +1170,25 @@ mod count_tests {
                     ),
                     "{at:?} storage={storage}"
                 );
-                assert_eq!(budget.visits(), 0);
                 assert_eq!(owner.live(), 0);
             }
         }
     }
 
-    /// Records the visits, reservations and live storage of a walk and refuses
-    /// the step that would pass its visit limit or its live-storage bound.
+    /// Records reservations and live storage of a walk under a storage bound.
     struct Counted {
-        visits: u128,
         reserved: u128,
         live: u128,
         peak: u128,
-        visit_limit: u128,
         storage_limit: u128,
         denied: bool,
     }
     impl Counted {
         fn unlimited() -> Self {
             Self {
-                visits: 0,
                 reserved: 0,
                 live: 0,
                 peak: 0,
-                visit_limit: u128::MAX,
                 storage_limit: u128::MAX,
                 denied: false,
             }
@@ -1276,12 +1196,7 @@ mod count_tests {
     }
     impl Charge for Counted {
         type Error = &'static Original;
-        fn visit(&mut self, _: Locus, visits: u64) -> Result<(), Self::Error> {
-            if self.denied || u128::from(visits) > self.visit_limit - self.visits {
-                self.denied = true;
-                return Err(&ORIGINAL);
-            }
-            self.visits += u128::from(visits);
+        fn visit(&mut self, _: Locus, _: u64) -> Result<(), Self::Error> {
             Ok(())
         }
         fn storage(&mut self, _: Locus, bytes: usize) -> Result<(), Self::Error> {
@@ -1351,7 +1266,7 @@ mod count_tests {
 
     #[trace("FR-038-AC-657", "FR-038-AC-659", "FR-038-AC-663")]
     #[test]
-    fn count_setup_keeps_unknown_coordinates_as_metadata_and_returns_original_budget_denials() {
+    fn count_setup_keeps_unknown_coordinates_as_metadata_and_returns_storage_denials() {
         let rows = [row(0, Slot::Formula, 0, 0), row(0, Slot::Formula, 0, 1)];
         let resolved = [ResolvedRow {
             owner: None,
@@ -1365,7 +1280,6 @@ mod count_tests {
             "unknown IDs stay metadata until the original validation point"
         );
         let mut exact = Counted {
-            visit_limit: measured.visits,
             storage_limit: measured.peak,
             ..Counted::unlimited()
         };
@@ -1373,34 +1287,22 @@ mod count_tests {
             expected_ordinals(&rows, &resolved, &mut exact).unwrap(),
             expected
         );
-        for storage in [false, true] {
-            let mut short = Counted {
-                visit_limit: if storage {
-                    measured.visits
-                } else {
-                    measured.visits - 1
-                },
-                storage_limit: if storage {
-                    measured.peak - 1
-                } else {
-                    measured.peak
-                },
-                ..Counted::unlimited()
-            };
-            let error = expected_ordinals(&rows, &resolved, &mut short).unwrap_err();
-            assert!(std::ptr::eq(error, &ORIGINAL));
-            let counted = (short.visits, short.reserved);
-            assert!(short.visits <= short.visit_limit && short.live <= short.storage_limit);
-            assert!(std::ptr::eq(
-                expected_ordinals(&rows, &resolved, &mut short).unwrap_err(),
-                &ORIGINAL
-            ));
-            assert_eq!(
-                (short.visits, short.reserved),
-                counted,
-                "a failed setup admits nothing further"
-            );
-        }
+        let mut short = Counted {
+            storage_limit: measured.peak - 1,
+            ..Counted::unlimited()
+        };
+        let error = expected_ordinals(&rows, &resolved, &mut short).unwrap_err();
+        assert!(std::ptr::eq(error, &ORIGINAL));
+        let reserved = short.reserved;
+        assert!(short.live <= short.storage_limit);
+        assert!(std::ptr::eq(
+            expected_ordinals(&rows, &resolved, &mut short).unwrap_err(),
+            &ORIGINAL
+        ));
+        assert_eq!(
+            short.reserved, reserved,
+            "a failed setup admits no more storage"
+        );
     }
 
     #[trace("FR-038-AC-657", "FR-038-AC-659", "FR-038-AC-663")]
@@ -1432,37 +1334,6 @@ mod count_tests {
 
     #[trace("FR-038-AC-678", "FSpec-FR-322-AC-666")]
     #[test]
-    fn every_count_visit_cut_reserves_only_storage_actually_requested() {
-        let rows = [row(0, Slot::Formula, 0, 0), row(0, Slot::Formula, 0, 1)];
-        let resolved = [ResolvedRow {
-            owner: Some(0),
-            application: Some(1),
-        }; 2];
-        let mut measured = Counted::unlimited();
-        expected_ordinals(&rows, &resolved, &mut measured).unwrap();
-        for allowance in 0..=measured.visits {
-            let mut counted = Counted {
-                visit_limit: allowance + 11,
-                visits: 11,
-                reserved: 7,
-                live: 7,
-                ..Counted::unlimited()
-            };
-            let mut result = None;
-            let allocated = allocation_counter::measure(|| {
-                result = Some(expected_ordinals(&rows, &resolved, &mut counted));
-            });
-            assert_eq!(
-                counted.reserved - 7,
-                allocated.bytes_total as u128,
-                "visit allowance {allowance}"
-            );
-            assert_eq!(result.unwrap().is_ok(), allowance == measured.visits);
-        }
-    }
-
-    #[trace("FR-038-AC-678", "FSpec-FR-322-AC-666")]
-    #[test]
     fn every_wide_path_cut_reserves_only_storage_actually_requested() {
         let location = CheckedUseLocation {
             up: 0,
@@ -1474,33 +1345,24 @@ mod count_tests {
         };
         let mut measured = Counted::unlimited();
         delta(&mut Vec::new(), &location, 0, &mut measured).unwrap();
-        for storage in [false, true] {
-            let maximum = if storage {
-                measured.peak
-            } else {
-                measured.visits
+        for allowance in 0..=measured.peak {
+            let mut counted = Counted {
+                reserved: 7,
+                live: 7,
+                storage_limit: allowance + 7,
+                ..Counted::unlimited()
             };
-            for allowance in 0..=maximum {
-                let mut counted = Counted {
-                    visits: 11,
-                    reserved: 7,
-                    live: 7,
-                    visit_limit: if storage { u128::MAX } else { allowance + 11 },
-                    storage_limit: if storage { allowance + 7 } else { u128::MAX },
-                    ..Counted::unlimited()
-                };
-                let mut path = Vec::new();
-                let mut result = None;
-                let allocated = allocation_counter::measure(|| {
-                    result = Some(delta(&mut path, &location, 0, &mut counted));
-                });
-                assert_eq!(
-                    counted.reserved - 7,
-                    allocated.bytes_total as u128,
-                    "storage={storage} allowance={allowance}"
-                );
-                assert_eq!(result.unwrap().is_ok(), allowance == maximum);
-            }
+            let mut path = Vec::new();
+            let mut result = None;
+            let allocated = allocation_counter::measure(|| {
+                result = Some(delta(&mut path, &location, 0, &mut counted));
+            });
+            assert_eq!(
+                counted.reserved - 7,
+                allocated.bytes_total as u128,
+                "storage allowance={allowance}"
+            );
+            assert_eq!(result.unwrap().is_ok(), allowance == measured.peak);
         }
     }
 

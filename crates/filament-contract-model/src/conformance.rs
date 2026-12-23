@@ -17,10 +17,8 @@ use crate::{
 };
 
 pub const CONFORMANCE_PROTOCOL: &str = "filament.contract.conformance-jsonl/v1";
-pub const PACKAGE_SCHEMA_ID: &str =
-    "https://agent-ix.github.io/filament-contract-ir/schemas/contract-package-reference-v1.schema.json";
-pub const CONFORMANCE_SCHEMA_ID: &str =
-    "https://agent-ix.github.io/filament-contract-ir/schemas/contract-conformance-fixture-v1.schema.json";
+pub const PACKAGE_SCHEMA_ID: &str = "https://agent-ix.github.io/filament-contract-ir/schemas/contract-package-reference-v1.schema.json";
+pub const CONFORMANCE_SCHEMA_ID: &str = "https://agent-ix.github.io/filament-contract-ir/schemas/contract-conformance-fixture-v1.schema.json";
 pub const MAX_CONFORMANCE_FILE_BYTES: u64 = 16_777_216;
 pub const MAX_CONFORMANCE_TOTAL_BYTES: u64 = 67_108_864;
 pub const MAX_CONFORMANCE_FIXTURES: u32 = 10_000;

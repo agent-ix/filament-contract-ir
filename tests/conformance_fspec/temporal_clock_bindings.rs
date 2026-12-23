@@ -570,9 +570,10 @@ fn second_clause_retains_the_captured_holds_fact_at_its_own_formula_visit() {
     }
     let admitted = admitted(&package, &published["multi_clause_positive"], 2);
     let root = serde_json::from_value(copied["root"].clone()).expect("own root");
-    let mut budget = filament_contract_model::NativeJoinBudget::unlimited();
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage = filament_contract_model::exact_fixture::storage();
     let mut cursor = admitted
-        .use_locations_with_budget(&root, &mut budget)
+        .use_locations_bounded(&root, &bounds, &storage)
         .expect("own factory");
     let selected = cursor.next_location().unwrap().expect("single Holds visit");
     assert_eq!(serde_json::to_value(selected.row).unwrap(), *copied);
@@ -660,124 +661,6 @@ fn read_temporal_package(package: &Value) -> CheckedPackageV2ReadResult {
     ));
     read_package_with_document(package, "temporal clock package", &document)
         .expect("published package read")
-}
-
-fn read_temporal_at_work(package: &Value, work: u64) -> CheckedPackageV2ReadResult {
-    let proposal = proposal_dir_of(&fixtures_dir());
-    let selected = vector_selected_documents(&proposal).expect("published selected documents");
-    let document = proposal.join(positive_document(
-        "positive-timed-clause-nodes.json",
-        &selected,
-    ));
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = work;
-    read_package_with_document_and_extensions_at_limit(
-        package,
-        "temporal work boundary",
-        &document,
-        true,
-        limits,
-    )
-    .expect("published package read")
-}
-
-fn first_refusal_work(package: &Value) -> u64 {
-    let mut lower = 0;
-    let mut upper = CheckedPackageReadLimits::bounded().work;
-    assert!(matches!(
-        read_temporal_at_work(package, upper),
-        CheckedPackageV2ReadResult::Refused(_)
-    ));
-    while lower < upper {
-        let middle = lower + (upper - lower) / 2;
-        match read_temporal_at_work(package, middle) {
-            CheckedPackageV2ReadResult::Incomplete(_) => lower = middle + 1,
-            CheckedPackageV2ReadResult::Refused(_) => upper = middle,
-            other => panic!("invalid row admitted at work {middle}: {other:?}"),
-        }
-    }
-    lower
-}
-
-/// Trace: FR-038-AC-441, FR-038-AC-447, TC-048.
-#[trace("TC-048", "FR-038-AC-441", "FR-038-AC-447")]
-#[test]
-fn temporal_sidecar_rows_charge_the_first_unavailable_work_visit() {
-    let vectors = occurrence_vectors();
-    let proposal = proposal_dir_of(&fixtures_dir());
-    let mut positive = read_json(&proposal.join(vectors["base"].as_str().expect("base")))
-        .expect("published package");
-    let clause = positive["semantic_graph"]["nodes"][clause_index(&positive)]["node_id"].clone();
-    for patch in vectors["positive"][0]["patch"]
-        .as_array()
-        .expect("twin patches")
-    {
-        apply_occurrence_patch(&mut positive, patch, &clause);
-    }
-    assert!(matches!(
-        read_temporal_package(&positive),
-        CheckedPackageV2ReadResult::Admitted(_)
-    ));
-    for (member, malformed_pointer, visit_pointer) in [
-        (
-            "temporal_bindings",
-            "/temporal_bindings/1/clock_name",
-            "/temporal_bindings/1",
-        ),
-        (
-            "temporal_clause_names",
-            "/temporal_clause_names/1/name",
-            "/temporal_clause_names/1",
-        ),
-    ] {
-        let mut package = positive.clone();
-        let field = if member == "temporal_bindings" {
-            "clock_name"
-        } else {
-            "name"
-        };
-        package[member][1][field] = json!("");
-        let first = first_refusal_work(&package);
-        assert!(first > 0, "{member}: boundary has a predecessor");
-        let CheckedPackageV2ReadResult::Incomplete(incomplete) =
-            read_temporal_at_work(&package, first - 1)
-        else {
-            panic!("{member}: previous work limit must be incomplete");
-        };
-        assert_eq!(
-            incomplete.limit_kind,
-            filament_contract_model::CheckedPackageLimit::Work,
-            "{member}"
-        );
-        assert_eq!(
-            (incomplete.limit, incomplete.consumed),
-            (first - 1, first),
-            "{member}"
-        );
-        assert_eq!(
-            incomplete
-                .path
-                .as_ref()
-                .expect("charged pointer")
-                .to_string(),
-            visit_pointer,
-            "{member}"
-        );
-        let CheckedPackageV2ReadResult::Refused(refusal) = read_temporal_at_work(&package, first)
-        else {
-            panic!("{member}: first fully charged row must refuse");
-        };
-        assert_eq!(refusal.code, Code::MalformedWire, "{member}");
-        assert_eq!(
-            refusal.loci[0]
-                .path
-                .as_ref()
-                .expect("refusal pointer")
-                .to_string(),
-            malformed_pointer,
-            "{member}"
-        );
-    }
 }
 
 fn admitted(package: &Value, case: &Value, expected_rows: usize) -> Box<CheckedPackageV2> {

@@ -9,8 +9,8 @@ use crate::support::checked_package::{
     v2_all_families,
 };
 use filament_contract_model::{
-    CheckedLiteralValue, CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusalCause,
-    CheckedPackageRefusalCode, CheckedPackageV2ReadResult,
+    CheckedLiteralValue, CheckedNodeId, CheckedPackageLimit, CheckedPackageReadLimits,
+    CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageV2ReadResult,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -33,7 +33,6 @@ fn add_node(package: &mut Value, key: &str, tag: &str, form: &str, ty: &str, bod
             node
         });
 }
-
 fn add_linked_check_modes(package: &mut Value) {
     for node in package["semantic_graph"]["nodes"]
         .as_array_mut()
@@ -229,7 +228,6 @@ fn tc_230_repeated_unit_name_refuses_at_later_node() {
         Some(&serde_json::from_value(later["node_id"].clone()).unwrap())
     );
 }
-
 #[trace("TC-230", "FR-038-AC-299", "FR-038-AC-302")]
 #[test]
 fn tc_230_quantity_literal_in_checked_unit_admits() {
@@ -329,6 +327,155 @@ fn admits(package: &Value) {
         "{:?}",
         read(package)
     );
+}
+
+/// Makes the clause-population sidecars complete for a fixture after it adds
+/// or rekeys local clause nodes. Existing population payloads remain attached
+/// to their clause whenever its identity is still present.
+pub(super) fn reconcile_clause_population_rows(package: &mut Value) {
+    if !package["checked_term_data"].is_object() {
+        return;
+    }
+    let clauses: Vec<(Value, Value, bool, bool)> = package["semantic_graph"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|node| {
+            (node["node_tag"] == "temporal" && node["semantic_form"] == "temporal_clause")
+                || (node["node_tag"] == "state" && node["semantic_form"] == "state_clause")
+        })
+        .flat_map(|node| {
+            let temporal = node["node_tag"] == "temporal";
+            let census = temporal || node["body"]["operation"]["member"]["clause"] == "constraint";
+            node["occurrences"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|occurrence| occurrence["role"] == "claim")
+                .map(move |occurrence| {
+                    (
+                        node["node_id"].clone(),
+                        occurrence.clone(),
+                        census,
+                        temporal,
+                    )
+                })
+        })
+        .collect();
+
+    let temporal = |occurrence: &Value| {
+        clauses
+            .iter()
+            .find(|(_, held, _, is_temporal)| *is_temporal && held == occurrence)
+            .map(|(clause, _, _, _)| clause.clone())
+    };
+    for (field, payload) in [
+        ("clause_population_bounds", "bounds"),
+        ("clause_population_domains", "domains"),
+    ] {
+        if !package["checked_term_data"][field].is_array() {
+            package["checked_term_data"][field] = json!([]);
+        }
+        let Some(rows) = package["checked_term_data"][field].as_array_mut() else {
+            continue;
+        };
+        for row in rows.iter_mut() {
+            if clauses.iter().any(|(clause, occurrence, census, _)| {
+                *clause == row["clause"]
+                    && occurrence == &row["occurrence"]
+                    && (payload == "bounds" || *census)
+            }) {
+                continue;
+            }
+            if let Some(current) = temporal(&row["occurrence"]) {
+                row["clause"] = current;
+            }
+        }
+
+        let expected = clauses
+            .iter()
+            .filter(|(_, _, census, _)| payload == "bounds" || *census)
+            .collect::<Vec<_>>();
+        for (clause, occurrence, _, _) in expected {
+            let present = rows
+                .iter()
+                .any(|row| row["clause"] == *clause && row["occurrence"] == *occurrence);
+            if !present {
+                rows.push(json!({
+                    "clause": clause,
+                    "occurrence": occurrence,
+                    (payload): []
+                }));
+            }
+        }
+        rows.sort_by(|left, right| {
+            let left_id: CheckedNodeId =
+                serde_json::from_value(left["clause"].clone()).expect("clause node id");
+            let right_id: CheckedNodeId =
+                serde_json::from_value(right["clause"].clone()).expect("clause node id");
+            left_id.cmp(&right_id).then_with(|| {
+                left["occurrence"]["ordinal"]
+                    .as_u64()
+                    .cmp(&right["occurrence"]["ordinal"].as_u64())
+            })
+        });
+    }
+}
+
+pub(super) fn author_state_clause_population_records(package: &mut Value) {
+    let nodes = package["semantic_graph"]["nodes"]
+        .as_array()
+        .expect("semantic nodes");
+    let mut existing = package["requirement_items"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let clauses = nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| {
+            node["node_tag"] == "state"
+                && node["semantic_form"] == "state_clause"
+                && !matches!(
+                    node["body"]["operation"]["member"]["clause"].as_str(),
+                    Some("precondition" | "postcondition" | "constraint")
+                )
+                && !existing.iter().any(|row| {
+                    row["claim"]["node"] == node["node_id"]
+                        && node["occurrences"].as_array().is_some_and(|occurrences| {
+                            occurrences.contains(&row["claim"]["occurrence"])
+                        })
+                })
+        })
+        .map(|(_, node)| node["node_id"].clone())
+        .collect::<Vec<_>>();
+    if let Some(rows) = package["checked_term_data"]["clause_population_bounds"].as_array_mut() {
+        rows.retain(|row| !clauses.contains(&row["clause"]));
+    }
+    let mut authored = Vec::new();
+    for clause in clauses {
+        let position = package["semantic_graph"]["nodes"]
+            .as_array()
+            .expect("semantic nodes")
+            .iter()
+            .position(|node| node["node_id"] == clause)
+            .expect("current state clause position");
+        let (updated, _) =
+            crate::checked_package_v2_protocol_body::add_state_clause_operation_contract_record(
+                std::mem::take(package),
+                position,
+            );
+        authored.extend(
+            updated["requirement_items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .cloned(),
+        );
+        *package = updated;
+    }
+    existing.extend(authored);
+    package["requirement_items"] = Value::Array(existing);
 }
 
 fn refuses(
@@ -747,80 +894,6 @@ fn native_literal_payloads_are_canonical_after_type_validation() {
     }
 }
 
-#[trace("TC-048", "FR-038-AC-245")]
-#[test]
-fn native_literal_work_limit_precedes_later_payload_defect() {
-    let (mut package, _, native, _) = native_fixture();
-    native_literal(&mut package, &native[2], "timestamp", json!("0"));
-    let mut lower = 0;
-    let mut upper = CheckedPackageReadLimits::bounded().work;
-    while lower + 1 < upper {
-        let middle = lower + (upper - lower) / 2;
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = middle;
-        match crate::read_and_account(&canonical(&package), limits, &evidence_for(&package)) {
-            CheckedPackageV2ReadResult::Admitted(_) => upper = middle,
-            CheckedPackageV2ReadResult::Incomplete(_) => lower = middle,
-            other => panic!("valid native package refused: {other:?}"),
-        }
-    }
-    assert!(upper > 0);
-    let mut malformed = package;
-    let at = malformed["semantic_graph"]["nodes"]
-        .as_array()
-        .expect("nodes")
-        .len()
-        - 1;
-    change_native_literal_value(&mut malformed, at, json!("-0"));
-    let mut low = 0;
-    let mut high = upper;
-    while low + 1 < high {
-        let middle = low + (high - low) / 2;
-        let mut limits = CheckedPackageReadLimits::bounded();
-        limits.work = middle;
-        match crate::read_and_account(&canonical(&malformed), limits, &evidence_for(&malformed)) {
-            CheckedPackageV2ReadResult::Incomplete(_) => low = middle,
-            CheckedPackageV2ReadResult::Refused(_) => high = middle,
-            other => panic!("malformed native package admitted: {other:?}"),
-        }
-    }
-    assert!(high > 0);
-    assert!(
-        high < upper,
-        "the malformed payload must refuse before a valid package finishes"
-    );
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = high - 1;
-    let CheckedPackageV2ReadResult::Incomplete(incomplete) =
-        crate::read_and_account(&canonical(&malformed), limits, &evidence_for(&malformed))
-    else {
-        panic!("malformed native package must exhaust work before its payload refusal");
-    };
-    assert_eq!(incomplete.limit_kind, CheckedPackageLimit::Work);
-    assert_eq!(incomplete.limit, high - 1);
-    assert!(incomplete.consumed > incomplete.limit);
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = high;
-    let CheckedPackageV2ReadResult::Refused(actual) =
-        crate::read_and_account(&canonical(&malformed), limits, &evidence_for(&malformed))
-    else {
-        panic!("malformed native package did not refuse at its payload threshold");
-    };
-    assert_eq!(actual.code, CheckedPackageRefusalCode::InvalidPackage);
-    assert_eq!(actual.cause, Some(CheckedPackageRefusalCause::InvalidValue));
-    assert_eq!(
-        actual.loci[0].path.as_ref().map(ToString::to_string),
-        Some(format!("/semantic_graph/nodes/{at}/body/value"))
-    );
-    native_refuses(
-        &malformed,
-        CheckedPackageRefusalCode::InvalidPackage,
-        CheckedPackageRefusalCause::InvalidValue,
-        &format!("/semantic_graph/nodes/{at}/body/value"),
-        at,
-    );
-}
-
 #[trace("TC-048", "FR-038-AC-244")]
 #[test]
 fn native_comparisons_reject_text_laws_and_modes() {
@@ -1100,7 +1173,43 @@ fn aggregate_arguments_admit_at_clause_positions_and_refuse_at_boolean_position(
     }
     admits(&temporal);
 
-    let (mut state, at) = crate::checked_package_v2_frame_entries::state_operand_fixture();
+    let (mut state, _) = crate::checked_package_v2_frame_entries::state_operand_fixture();
+    let precondition = state["semantic_graph"]["nodes"]
+        .as_array()
+        .expect("state clauses")
+        .iter()
+        .position(|node| {
+            node["node_tag"] == "state"
+                && node["semantic_form"] == "state_clause"
+                && node["body"]["operation"]["member"]["clause"] == "precondition"
+        })
+        .expect("precondition clause");
+    let precondition_id = state["semantic_graph"]["nodes"][precondition]["node_id"].clone();
+    state["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("state clauses")
+        .remove(precondition);
+    if let Some(rows) = state["claim_names"].as_array_mut() {
+        rows.retain(|row| row["declaration"] != precondition_id);
+    }
+    for field in ["clause_population_bounds", "clause_population_domains"] {
+        if let Some(rows) = state["checked_term_data"][field].as_array_mut() {
+            rows.retain(|row| row["clause"] != precondition_id);
+        }
+    }
+    settle(&mut state);
+    let at = state["semantic_graph"]["nodes"]
+        .as_array()
+        .expect("state clauses")
+        .iter()
+        .position(|node| {
+            node["node_tag"] == "state"
+                && node["semantic_form"] == "state_clause"
+                && node["body"]["operation"]["member"]["clause"] == "invariant"
+        })
+        .expect("invariant clause");
+    author_state_clause_population_records(&mut state);
+    reconcile_clause_population_rows(&mut state);
     assert_eq!(
         state["semantic_graph"]["nodes"][at]["body"]["arguments"][0]["term"],
         "aggregate"
@@ -1705,6 +1814,17 @@ fn genuine_monitor_base_fold_is_admitted_without_removing_semantics() {
     // The committed producer fixture predates FR-322 "Model declaration
     // occurrences".
     crate::support::checked_package::align_model_declarations(&mut fixture);
+    reconcile_clause_population_rows(&mut fixture);
+    let temporal_clause = fixture["temporal_clause_names"][0]["declaration"].clone();
+    fixture["checked_term_data"]["clause_population_domains"][0]["domains"] = json!([{
+        "model": "example/config-version",
+        "population": "ix://example/config-version/config_history",
+        "maximum": null
+    }]);
+    assert_eq!(
+        fixture["checked_term_data"]["clause_population_domains"][0]["clause"],
+        temporal_clause
+    );
     let bytes = canonical(&fixture);
     let mut evidence = filament_contract_model::CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
@@ -1721,7 +1841,6 @@ fn genuine_monitor_base_fold_is_admitted_without_removing_semantics() {
         edges: 10_000_000,
         occurrences: 10_000_000,
         diagnostics: 10_000,
-        work: 1_000_000_000,
     };
     let package = match crate::read_and_account(&bytes, limits, &evidence) {
         CheckedPackageV2ReadResult::Admitted(package) => package,
@@ -2087,6 +2206,12 @@ fn monitor_root_location_join_admits_under_one_million_work() {
             .iter()
             .all(|occurrence| published.contains(occurrence)));
     }
+    reconcile_clause_population_rows(&mut fixture);
+    fixture["checked_term_data"]["clause_population_domains"][0]["domains"] = json!([{
+        "model": "example/config-version",
+        "population": "ix://example/config-version/config_history",
+        "maximum": null
+    }]);
     let mut evidence = filament_contract_model::CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
     evidence
@@ -2101,7 +2226,6 @@ fn monitor_root_location_join_admits_under_one_million_work() {
         edges: 10_000_000,
         occurrences: 10_000_000,
         diagnostics: 10_000,
-        work: 1_000_000,
     };
     let result =
         filament_contract_model::CheckedPackageV2::read(&canonical(&fixture), limits, &evidence);
@@ -2117,10 +2241,12 @@ fn monitor_root_location_join_admits_under_one_million_work() {
 }
 
 fn read_fold(fixture: &Value) -> CheckedPackageV2ReadResult {
+    let mut fixture = fixture.clone();
+    reconcile_clause_population_rows(&mut fixture);
     let mut evidence = filament_contract_model::CheckedPackageEvidence::new();
     evidence.support_feature("filament.value.complete/v1");
     crate::read_and_account(
-        &canonical(fixture),
+        &canonical(&fixture),
         CheckedPackageReadLimits::bounded(),
         &evidence,
     )
@@ -2232,7 +2358,7 @@ fn body_location_rows_are_read_and_refused_at_their_own_pointers() {
     });
     assert_eq!(
         body_location_refusal(&extra),
-        expected(format!("{}/application", at(last)))
+        expected(format!("{}/application", at(rows.len())))
     );
     // A row naming an occurrence its node lacks.
     let occurrence =
@@ -2241,42 +2367,13 @@ fn body_location_rows_are_read_and_refused_at_their_own_pointers() {
         body_location_refusal(&occurrence),
         expected(format!("{}/occurrence", at(0)))
     );
-    // Without the carrier, a function body has no row for any term.
+    // Without the body-location rows, a function body has no row for any term.
     let mut carrierless = fixture.clone();
-    carrierless
-        .as_object_mut()
-        .expect("package")
-        .remove("checked_term_data");
+    carrierless["checked_term_data"]["body_locations"] = json!([]);
     assert_eq!(
         body_location_refusal(&carrierless),
         expected("/checked_term_data/body_locations".to_owned())
     );
-}
-
-/// The read of `fixture` under a work limit of `work`.
-fn read_fold_with_work(fixture: &Value, work: u64) -> CheckedPackageV2ReadResult {
-    let mut evidence = filament_contract_model::CheckedPackageEvidence::new();
-    evidence.support_feature("filament.value.complete/v1");
-    let mut limits = CheckedPackageReadLimits::bounded();
-    limits.work = work;
-    filament_contract_model::CheckedPackageV2::read(&canonical(fixture), limits, &evidence)
-}
-
-/// The least work limit under which `fixture` is admitted.
-fn least_admitting_work(fixture: &Value) -> u64 {
-    let (mut low, mut high) = (0_u64, CheckedPackageReadLimits::bounded().work);
-    while low < high {
-        let middle = low + (high - low) / 2;
-        if matches!(
-            read_fold_with_work(fixture, middle),
-            CheckedPackageV2ReadResult::Admitted(_)
-        ) {
-            high = middle;
-        } else {
-            low = middle + 1;
-        }
-    }
-    low
 }
 
 /// FR-322 `body_locations` origin grammar: the schema's `BodyLocationOrigin.name`
@@ -2299,44 +2396,4 @@ fn an_empty_body_location_origin_name_is_malformed_wire() {
             "/checked_term_data/body_locations/0/location/origin/name".to_owned()
         )
     );
-}
-
-/// The origin `name` is one visit at the wire check and one at each
-/// comparison with the function's held name, whatever its length: a name
-/// longer by `extra` bytes needs the same least admitting visit limit, and
-/// one visit below that limit is incomplete.
-#[trace("TC-491", "FR-038-AC-581")]
-#[test]
-fn a_body_location_origin_name_is_visited_once_whatever_its_length() {
-    let short = fold_with_body_rows();
-    let mut long = short.clone();
-    let extra = 4096_usize;
-    for row in long["checked_term_data"]["body_locations"]
-        .as_array_mut()
-        .expect("rows")
-    {
-        let name = row["location"]["origin"]["name"]
-            .as_str()
-            .expect("name")
-            .to_owned();
-        row["location"]["origin"]["name"] = json!(format!("{name}{}", "n".repeat(extra)));
-    }
-    let base = least_admitting_work(&short);
-    let needed = least_admitting_work(&long);
-    assert_eq!(
-        needed, base,
-        "the {extra}-byte longer name needs no more visits"
-    );
-    assert!(matches!(
-        read_fold_with_work(&long, needed),
-        CheckedPackageV2ReadResult::Admitted(_)
-    ));
-    let CheckedPackageV2ReadResult::Incomplete(stopped) = read_fold_with_work(&long, needed - 1)
-    else {
-        panic!("one unit below the requirement is incomplete");
-    };
-    assert_eq!(stopped.limit_kind, CheckedPackageLimit::Work);
-    assert!(stopped.path.as_ref().is_some_and(|path| path
-        .as_str()
-        .starts_with("/checked_term_data/body_locations")));
 }

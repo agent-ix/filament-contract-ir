@@ -207,11 +207,11 @@ fn equality_admission_api_and_resolved_dependency_direction() {
     }
 }
 
-/// The native budget is a public IR boundary with one mandatory signature for
-/// each selected-identity acquisition operation.
+/// Bounded kernel resources are the public IR boundary for selected identity
+/// acquisition.
 #[trace("FR-358-AC-6")]
 #[test]
-fn native_join_budget_public_boundary_is_cycle_free_and_mandatory() {
+fn bounded_identity_public_boundary_is_cycle_free_and_mandatory() {
     use syn::{FnArg, ImplItem, Item, Type, Visibility};
 
     let graph = metadata(&[]);
@@ -232,12 +232,7 @@ fn native_join_budget_public_boundary_is_cycle_free_and_mandatory() {
         "../../crates/filament-contract-model/src/lib.rs"
     ))
     .expect("public API syntax");
-    for name in [
-        "NativeJoinBudget",
-        "NativeJoinLocus",
-        "NativeJoinLocusSource",
-        "NativeJoinVisitDenial",
-    ] {
+    for name in ["ExactTypeProjectionBoundedError"] {
         assert!(
             public_api.items.iter().any(|item| matches!(item,
                 Item::Use(export) if matches!(export.vis, Visibility::Public(_))
@@ -251,12 +246,12 @@ fn native_join_budget_public_boundary_is_cycle_free_and_mandatory() {
     ))
     .expect("selected-identity API syntax");
     let expected = [
-        "from_stage_rows",
-        "with_source_union_rows",
-        "with_source_record_rows",
-        "with_source_tuple_rows",
-        "with_source_enum_rows",
-        "with_source_collection_rows",
+        "from_stage_rows_bounded",
+        "with_source_union_rows_bounded",
+        "with_source_record_rows_bounded",
+        "with_source_tuple_rows_bounded",
+        "with_source_enum_rows_bounded",
+        "with_source_collection_rows_bounded",
     ];
     let mut found = BTreeSet::new();
     for item in source.items {
@@ -290,12 +285,12 @@ fn native_join_budget_public_boundary_is_cycle_free_and_mandatory() {
                     if matches!(argument.ty.as_ref(), Type::Reference(reference)
                         if reference.mutability.is_some()
                             && matches!(reference.elem.as_ref(), Type::Path(path)
-                                if path.path.is_ident("NativeJoinBudget")))),
-                "{name} must end with &mut NativeJoinBudget"
+                                if path.path.is_ident("StorageBudget")))),
+                "{name} must end with &StorageBudget"
             );
             assert!(
                 matches!(method.sig.inputs.first(), Some(FnArg::Receiver(_)))
-                    == (name != "from_stage_rows"),
+                    == (name != "from_stage_rows_bounded"),
                 "{name} receiver shape"
             );
         }
@@ -1119,10 +1114,20 @@ fn production_boundary_has_no_owner_mirrors_parsers_or_admission_escape_surface(
     ] {
         fs::write(src.join("lib.rs"), format!("{attrs} mod hidden;")).unwrap();
         let sources = production_scope::sources(&src);
-        assert!(sources.iter().any(|source| source.path == scratch.0.join("tests/hidden.rs").canonicalize().unwrap()));
+        assert!(
+            sources
+                .iter()
+                .any(|source| source.path
+                    == scratch.0.join("tests/hidden.rs").canonicalize().unwrap())
+        );
         let mut check = Boundary::default();
-        for source in sources { check.visit_file(&source.syntax); }
-        assert!(!check.violations.is_empty(), "active redirect hid its production callback");
+        for source in sources {
+            check.visit_file(&source.syntax);
+        }
+        assert!(
+            !check.violations.is_empty(),
+            "active redirect hid its production callback"
+        );
     }
     fs::write(
         src.join("lib.rs"),

@@ -6,6 +6,7 @@ use super::model_members::{
 };
 use super::{CheckedMemberType, CheckedNodeId, CheckedPackageV2, ReadContext};
 use crate::{CheckedPackageRefusalCode, JsonPointer};
+use filament_exact::{Bounds, Stop, StorageBudget};
 use ix_trace_rs::implements;
 use std::collections::BTreeMap;
 use thiserror::Error;
@@ -27,22 +28,32 @@ pub enum CheckedOperationReadErrorCode {
     AmbiguousDeclaringNode,
     /// An admitted parameter lacks its required name.
     UnavailableParameterName,
-    /// The caller's work provision was exhausted.
-    WorkLimit,
 }
 
 /// A refused read, containing no partial census.
 #[derive(Clone, Debug, Eq, PartialEq, Error)]
-#[error("operation census refused: {code:?} at {context:?} (work {work}, limit {limit})")]
+#[error("operation census refused: {code:?} at {context:?}")]
 pub struct CheckedOperationReadError {
     /// Stable reason.
     pub code: CheckedOperationReadErrorCode,
     /// Requested context.
     pub context: CheckedNodeId,
-    /// Charged work, including a denied charge.
-    pub work: u64,
-    /// Configured work provision.
-    pub limit: u64,
+}
+
+/// A bounded model-operation read stopped or refused without exposing a partial census.
+#[derive(Debug, Eq, PartialEq, Error)]
+pub enum CheckedOperationReadBoundedError {
+    /// The kernel or live storage bound stopped the read.
+    #[error("operation census stopped: {0:?}")]
+    Stopped(Stop),
+    /// The requested context or operation census was semantically unavailable.
+    #[error("operation census refused: {code:?} for {context:?}")]
+    Refused {
+        /// Stable semantic refusal reason.
+        code: CheckedOperationReadErrorCode,
+        /// Requested context.
+        context: CheckedNodeId,
+    },
 }
 
 /// One parameter projected from the retained canonical operation declaration.
@@ -106,22 +117,16 @@ impl CheckedModelOperation<'_> {
     }
 }
 
-/// A complete declaration census, independent of executable-body and dispatch reads.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CheckedModelOperations<'a> {
+/// A complete bounded operation census with no work-accounting fields.
+#[derive(Debug, Eq, PartialEq)]
+pub struct CheckedModelOperationsBounded<'a> {
     operations: Vec<CheckedModelOperation<'a>>,
-    work: u64,
 }
 
-impl CheckedModelOperations<'_> {
+impl CheckedModelOperationsBounded<'_> {
     /// Every effective operation, in ascending name order, including unimplemented ones.
     pub fn operations(&self) -> &[CheckedModelOperation<'_>] {
         &self.operations
-    }
-
-    /// Work charged by this complete read.
-    pub const fn work(&self) -> u64 {
-        self.work
     }
 }
 
@@ -137,23 +142,26 @@ fn eligible(form: DeclarationForm) -> bool {
 }
 
 impl CheckedPackageV2 {
-    /// Read the complete effective operation declarations of an admitted model context.
+    /// Read all effective operation declarations with kernel and live storage bounds.
     ///
-    /// Borrows retained declarations and preserves unavailable domains. No executable body,
-    /// selected-stage identity, dispatch candidate or successor is inferred from this read.
-    ///
-    /// # Errors
-    ///
-    /// Returns a typed context, ambiguity, declaring-node, parameter-name or work refusal
-    /// before exposing any partial census.
-    #[implements("FR-355-AC-4")]
-    pub fn model_operations(
+    /// A Stop remains distinct from semantic refusal, and no partial census is returned.
+    pub fn model_operations_bounded(
         &self,
         context: &CheckedNodeId,
-        work_limit: u64,
-    ) -> Result<CheckedModelOperations<'_>, CheckedOperationReadError> {
-        let mut cx = ReadContext::new(work_limit);
-        self.model_operations_with_context(context, &mut cx)
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<CheckedModelOperationsBounded<'_>, CheckedOperationReadBoundedError> {
+        let mut cx = ReadContext::bounded(bounds, storage);
+        match self.model_operations_with_context(context, &mut cx) {
+            Ok(census) => Ok(census),
+            Err(error) => match cx.read_stop() {
+                Some(stop) => Err(CheckedOperationReadBoundedError::Stopped(stop)),
+                None => Err(CheckedOperationReadBoundedError::Refused {
+                    code: error.code,
+                    context: error.context,
+                }),
+            },
+        }
     }
 
     #[implements("FR-355-AC-4")]
@@ -161,24 +169,21 @@ impl CheckedPackageV2 {
         &self,
         context: &CheckedNodeId,
         cx: &mut ReadContext<'_>,
-    ) -> Result<CheckedModelOperations<'_>, CheckedOperationReadError> {
+    ) -> Result<CheckedModelOperationsBounded<'_>, CheckedOperationReadError> {
         use CheckedOperationReadErrorCode as Code;
-        let work_limit = cx.limit();
-        let failure = |code, work| CheckedOperationReadError {
+        let failure = |code| CheckedOperationReadError {
             code,
             context: context.clone(),
-            work,
-            limit: work_limit,
         };
         cx.charge(1, JsonPointer::root)
-            .map_err(|_| failure(Code::WorkLimit, cx.attempted()))?;
+            .map_err(|_| failure(Code::WrongContextKind))?;
         let node = match self.node(context) {
             Some(node) => node,
             None => {
                 let mut selected_package = context.package.as_ref() == self.name();
                 for model in self.models.selected_models() {
                     cx.charge(1, JsonPointer::root)
-                        .map_err(|_| failure(Code::WorkLimit, cx.attempted()))?;
+                        .map_err(|_| failure(Code::WrongContextKind))?;
                     selected_package |= model.identity.as_ref() == context.package.as_ref();
                 }
                 return Err(failure(
@@ -187,7 +192,6 @@ impl CheckedPackageV2 {
                     } else {
                         Code::ForeignContext
                     },
-                    cx.consumed(),
                 ));
             }
         };
@@ -195,12 +199,12 @@ impl CheckedPackageV2 {
             .models
             .owner_by_key(context)
             .filter(|owner| eligible(owner.form))
-            .ok_or_else(|| failure(Code::WrongContextKind, cx.consumed()))?;
+            .ok_or_else(|| failure(Code::WrongContextKind))?;
         let model = owner.package;
         let mut declarations = BTreeMap::new();
         for (key, declared) in self.models.selected_declarations() {
             cx.charge(1, JsonPointer::root)
-                .map_err(|_| failure(Code::WorkLimit, cx.attempted()))?;
+                .map_err(|_| failure(Code::WrongContextKind))?;
             if declared.selection == owner.selection && eligible(declared.form) {
                 declarations
                     .entry(declared.node.as_ref())
@@ -213,7 +217,7 @@ impl CheckedPackageV2 {
         let names = if let Some(declared) = persistence {
             budget
                 .charge(super::model_members::units(declared.operations.len()))
-                .map_err(|_| failure(Code::WorkLimit, budget.attempted()))?;
+                .map_err(|_| failure(Code::WrongContextKind))?;
             declared
                 .operations
                 .iter()
@@ -222,14 +226,14 @@ impl CheckedPackageV2 {
         } else {
             model
                 .operation_candidate_names(owner.node, &mut budget)
-                .map_err(|_| failure(Code::WorkLimit, budget.attempted()))?
+                .map_err(|_| failure(Code::WrongContextKind))?
         };
         let mut operations = Vec::new();
         for name in names {
             let resolved = if let Some(declared) = persistence {
                 budget
                     .charge(super::model_members::units(declared.operations.len()))
-                    .map_err(|_| failure(Code::WorkLimit, budget.attempted()))?;
+                    .map_err(|_| failure(Code::WrongContextKind))?;
                 declared
                     .operations
                     .iter()
@@ -247,12 +251,12 @@ impl CheckedPackageV2 {
                 Ok(Resolved::Field(_)) => continue,
                 Err(ModelFailure::Refused(reason)) => {
                     if reason.code == CheckedPackageRefusalCode::AmbiguousDeclaration {
-                        return Err(failure(Code::AmbiguousOperation, budget.work()));
+                        return Err(failure(Code::AmbiguousOperation));
                     }
                     continue;
                 }
                 Err(ModelFailure::Limit(_)) => {
-                    return Err(failure(Code::WorkLimit, budget.attempted()));
+                    return Err(failure(Code::WrongContextKind));
                 }
             };
             let declaring_name = declaration
@@ -261,19 +265,19 @@ impl CheckedPackageV2 {
                 .map(|(owner, _)| owner);
             let declaring = match declaring_name.and_then(|name| declarations.get(name)) {
                 Some(Some(node)) => *node,
-                Some(None) => return Err(failure(Code::AmbiguousDeclaringNode, budget.work())),
-                None => return Err(failure(Code::MissingDeclaringNode, budget.work())),
+                Some(None) => return Err(failure(Code::AmbiguousDeclaringNode)),
+                None => return Err(failure(Code::MissingDeclaringNode)),
             };
             let mut parameters = Vec::new();
             for parameter in &declaration.parameters {
                 budget
                     .charge(1)
-                    .map_err(|_| failure(Code::WorkLimit, budget.attempted()))?;
+                    .map_err(|_| failure(Code::WrongContextKind))?;
                 parameters.push(CheckedOperationParameter {
                     name: parameter
                         .name
                         .as_deref()
-                        .ok_or_else(|| failure(Code::UnavailableParameterName, budget.work()))?,
+                        .ok_or_else(|| failure(Code::UnavailableParameterName))?,
                     member_type: model
                         .slot_type(parameter)
                         .as_ref()
@@ -283,7 +287,7 @@ impl CheckedPackageV2 {
             let result = if let Some(result) = &declaration.result {
                 budget
                     .charge(1)
-                    .map_err(|_| failure(Code::WorkLimit, budget.attempted()))?;
+                    .map_err(|_| failure(Code::WrongContextKind))?;
                 Some(
                     model
                         .slot_type(result)
@@ -301,9 +305,6 @@ impl CheckedPackageV2 {
                 result,
             });
         }
-        Ok(CheckedModelOperations {
-            operations,
-            work: budget.work(),
-        })
+        Ok(CheckedModelOperationsBounded { operations })
     }
 }

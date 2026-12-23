@@ -5,8 +5,7 @@
 use super::*;
 use filament_contract_model::{
     CheckedMemberTypeView, CheckedModelFieldReadError, CheckedNativeTraversalBudget,
-    CheckedNodeComparisonError, CheckedTraversalBudget, NativeJoinBudget, NativeJoinLocus,
-    NativeJoinLocusSource,
+    CheckedNodeComparisonError, CheckedTraversalBudget, NativeJoinLocus, NativeJoinLocusSource,
 };
 use filament_exact::{
     Bounds, Cancel, CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass,
@@ -518,7 +517,7 @@ fn funded_field_semantic_refusals_preserve_original_order_and_lease_diagnostic_c
 
 #[trace("FR-038-AC-669", "FR-038-AC-670", "FR-358-AC-2", "FR-358-AC-3")]
 #[test]
-fn funded_field_native_adapter_returns_cancellation_as_the_stop() {
+fn funded_field_bounds_return_cancellation_as_the_stop() {
     let package = object_fixture();
     let node = declaration_id("Leaf");
     let bounds = filament_contract_model::exact_fixture::bounds();
@@ -531,44 +530,31 @@ fn funded_field_native_adapter_returns_cancellation_as_the_stop() {
             at(),
         )
         .unwrap_err();
-    let native = match error {
-        CheckedModelFieldReadError::Budget(native)
-        | CheckedModelFieldReadError::Compare(CheckedNodeComparisonError::Budget(native)) => native,
+    let stop = match error {
+        CheckedModelFieldReadError::Budget(stop)
+        | CheckedModelFieldReadError::Compare(CheckedNodeComparisonError::Budget(stop)) => stop,
         other => panic!("original cancellation required: {other:?}"),
     };
     assert_eq!(
-        native,
+        stop,
         Stop::Cancelled {
             cause: CancelCause::Deadline
         }
     );
     assert_eq!(storage.live(), 0);
-    let mut join = NativeJoinBudget::new(1_000_000, 1_000_000);
-    join.bounds().cancel().cancel(CancelCause::Requested);
-    let error = package
-        .model_object_fields_with_budget(&node, &mut join, at())
-        .unwrap_err();
-    assert_eq!(
-        caller_native(error),
-        Stop::Cancelled {
-            cause: CancelCause::Requested
-        }
-    );
-    assert_eq!(join.visit_denial(), None);
-    assert_eq!(join.storage().live(), 0);
 }
 
-fn caller_native(error: CheckedModelFieldReadError<Stop>) -> Stop {
+fn caller_stop_for_stop(error: CheckedModelFieldReadError<Stop>) -> Stop {
     match error {
         CheckedModelFieldReadError::Budget(stop)
         | CheckedModelFieldReadError::Compare(CheckedNodeComparisonError::Budget(stop)) => stop,
-        other => panic!("original native stop required: {other:?}"),
+        other => panic!("original stop required: {other:?}"),
     }
 }
 
 #[trace("FR-038-AC-669", "FR-038-AC-670", "FR-358-AC-2", "FR-358-AC-3")]
 #[test]
-fn funded_field_native_adapter_stops_on_a_small_storage_bound_and_matches_plain_otherwise() {
+fn funded_field_bounds_stop_on_a_small_storage_bound() {
     let package = object_fixture();
     let node = declaration_id("Leaf");
     let bounds = filament_contract_model::exact_fixture::bounds();
@@ -591,23 +577,9 @@ fn funded_field_native_adapter_stops_on_a_small_storage_bound_and_matches_plain_
                 at(),
             )
             .unwrap_err();
-        assert!(workspace_limit(&caller_native(error), bound));
+        assert!(workspace_limit(&caller_stop_for_stop(error), bound));
         assert_eq!(storage.live(), 0);
     }
-    let mut join = NativeJoinBudget::new(1_000_000, 1_000_000);
-    assert_eq!(
-        package
-            .model_object_fields_with_budget(&node, &mut join, at())
-            .unwrap(),
-        expected
-    );
-    let mut small = NativeJoinBudget::new(1_000_000, held - 1);
-    let error = package
-        .model_object_fields_with_budget(&node, &mut small, at())
-        .unwrap_err();
-    assert!(workspace_limit(&caller_native(error), held - 1));
-    assert_eq!(small.storage().live(), 0);
-    assert_eq!(small.visit_denial(), None);
 }
 
 #[trace("FR-038-AC-669", "FR-038-AC-670")]
@@ -892,24 +864,23 @@ fn funded_native_getters_repeat_plain_results_hold_no_storage_and_stop_on_cancel
 
 #[trace("FR-038-AC-666", "FR-038-AC-669", "FR-358-AC-2", "FR-358-AC-3")]
 #[test]
-fn funded_native_getters_use_the_native_budget_and_return_original_cancellation() {
+fn funded_getters_use_bounds_and_storage_and_return_original_cancellation() {
     let package = getter_fixture();
     let query = declaration_id("Leaf");
-    let run = |budget: &mut NativeJoinBudget| -> Result<_, CheckedNodeComparisonError<Stop>> {
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage = StorageBudget::new(StorageClass::Workspace, 11);
+    let run = |budget: &mut CheckedNativeTraversalBudget<'_>| {
         let kind = package.node_kind_with_budget(&query, budget, at())?;
         let key = package.structural_key_with_budget(&query, budget, at())?;
-        Ok((kind, key))
+        Ok::<_, CheckedNodeComparisonError<Stop>>((kind, key))
     };
-    let mut budget = NativeJoinBudget::new(1_000_000, 11);
+    let mut budget = CheckedNativeTraversalBudget::new(&bounds, &storage);
     let expected = run(&mut budget).unwrap();
     assert_eq!(expected.0, package.node_kind(&query));
     assert_eq!(expected.1, package.structural_key(&query));
-    assert_eq!(budget.storage().live(), 0);
-    assert_eq!(budget.visit_denial(), None);
-    assert_eq!(
-        run(&mut NativeJoinBudget::new(1_000_000, 11)).unwrap(),
-        expected
-    );
+    assert_eq!(storage.live(), 0);
+    let mut repeated = CheckedNativeTraversalBudget::new(&bounds, &storage);
+    assert_eq!(run(&mut repeated).unwrap(), expected);
 
     for structural in [false, true] {
         let cause = if structural {
@@ -931,7 +902,7 @@ fn funded_native_getters_use_the_native_budget_and_return_original_cancellation(
                 .unwrap_err()
         };
         let CheckedNodeComparisonError::Budget(stop) = error else {
-            panic!("original native cancellation")
+            panic!("original bounds cancellation")
         };
         assert_eq!(stop, Stop::Cancelled { cause });
         assert_eq!(storage.live(), 0);

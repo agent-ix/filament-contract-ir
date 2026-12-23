@@ -858,8 +858,8 @@ fn a_message_identity_equality_is_admitted_and_ordering_and_field_applications_r
 fn a_bare_identity_equality_decision_reads_at_its_identity_type_node() {
     use filament_contract_model::{
         AdmittedEqualityReadErrorCode, CheckedOccurrence, CheckedOccurrenceRole,
-        EqualityFactWitness, EqualityOperandTypeRole, NativeJoinBudget,
-        SelectedEqualityApplicationRow, SelectedEqualityFactRow,
+        EqualityFactWitness, EqualityOperandTypeRole, SelectedEqualityApplicationRow,
+        SelectedEqualityFactRow,
     };
     use filament_exact::{PathSegment, ValueType};
 
@@ -949,13 +949,14 @@ fn a_bare_identity_equality_decision_reads_at_its_identity_type_node() {
         [operand(0), operand(1), plan(0), plan(1)]
     };
     let read = |facts: &[SelectedEqualityFactRow]| {
-        admitted.admitted_equality(
+        admitted.admitted_equality_bounded(
             &application,
             &occurrence,
             std::slice::from_ref(&row),
             facts,
             &[],
-            &mut NativeJoinBudget::new(u64::MAX, u64::MAX),
+            &filament_contract_model::exact_fixture::bounds(),
+            &filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX),
         )
     };
     let admitted_decision = read(&facts(&kind)).expect("a bare identity witness is admitted");
@@ -975,14 +976,24 @@ fn a_bare_identity_equality_decision_reads_at_its_identity_type_node() {
     for row in &mut wrong {
         row.value_type = Some(ValueType::Composite(other.clone()).into());
     }
-    let refusal = read(&wrong).expect_err("a mismatched witness refuses");
+    let refusal = match read(&wrong).expect_err("a mismatched witness refuses") {
+        filament_contract_model::AdmittedEqualityBoundedReadError::Refused(error) => error,
+        filament_contract_model::AdmittedEqualityBoundedReadError::Stopped(stop) => {
+            panic!("ample bounds stopped unexpectedly: {stop:?}")
+        }
+    };
     assert_eq!(
         refusal.code,
         AdmittedEqualityReadErrorCode::MismatchedEqualityWitness,
         "{refusal:?}"
     );
     // No witness rows at all: unavailable, not admitted.
-    let refusal = read(&[]).expect_err("an absent witness refuses");
+    let refusal = match read(&[]).expect_err("an absent witness refuses") {
+        filament_contract_model::AdmittedEqualityBoundedReadError::Refused(error) => error,
+        filament_contract_model::AdmittedEqualityBoundedReadError::Stopped(stop) => {
+            panic!("ample bounds stopped unexpectedly: {stop:?}")
+        }
+    };
     assert_eq!(
         refusal.code,
         AdmittedEqualityReadErrorCode::UnavailableEqualityWitness,

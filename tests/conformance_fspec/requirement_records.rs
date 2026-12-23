@@ -13,8 +13,8 @@ use filament_contract_model::{
     encode_checked_package_v2_with_path_condition_frames, CheckedPackageReadLimits,
     CheckedPackageRefusalCause, CheckedPackageRefusalCode, CheckedPackageSidecarsRef,
     CheckedPackageSourceCorrespondenceRef, CheckedPackageV2, CheckedPackageV2BudgetedReadResult,
-    CheckedPackageV2ReadResult, JsonPointer, NativeJoinBudget, RequirementItemRow,
-    RequirementRecord, ValueValidityRecord,
+    CheckedPackageV2ReadResult, JsonPointer, RequirementItemRow, RequirementRecord,
+    ValueValidityRecord,
 };
 use ix_trace_rs::trace;
 use serde_json::{json, Value};
@@ -29,15 +29,9 @@ fn read(value: &Value) -> CheckedPackageV2ReadResult {
     )
 }
 
-fn read_large_with_work_bound(
+fn read_large_with_storage_bound(
     mut package: Value,
-    work_limit: u64,
-) -> (
-    CheckedPackageV2BudgetedReadResult,
-    u64,
-    u64,
-    std::time::Duration,
-) {
+) -> (CheckedPackageV2BudgetedReadResult, u64, std::time::Duration) {
     index_fixture_node_ids(&mut package);
     let evidence = evidence_for(&package);
     let nodes = u64::try_from(
@@ -54,17 +48,14 @@ fn read_large_with_work_bound(
         edges: nodes * 16,
         occurrences: nodes * 4,
         diagnostics: 1,
-        work: work_limit,
     };
-    let mut budget = NativeJoinBudget::new(work_limit, u64::MAX);
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let started = std::time::Instant::now();
-    let result = CheckedPackageV2::read_with_budget(&bytes, limits, &evidence, &mut budget);
-    (
-        result,
-        budget.visits(),
-        budget.storage().live(),
-        started.elapsed(),
-    )
+    let result =
+        CheckedPackageV2::read_with_budget_bounded(&bytes, limits, &evidence, &bounds, &storage);
+    (result, storage.live(), started.elapsed())
 }
 
 fn function_claim(package: &Value) -> Value {
@@ -921,13 +912,9 @@ fn large_shared_frame_requirement_record_package(record_count: usize) -> Value {
 #[trace("TC-488", "FR-376-AC-4")]
 #[test]
 fn tc_488_a_thousand_requirement_records_share_a_thousand_guard_frames_with_linear_storage() {
-    // This fixture pays the complete read, including native ID comparisons;
-    // the frame/record storage oracle below remains independent of its work.
-    const WORK_PER_RECORD: u64 = 4_096;
     let read_and_measure = |record_count: usize| {
         let package = large_shared_frame_requirement_record_package(record_count);
-        let work_limit = u64::try_from(record_count).expect("record count fits") * WORK_PER_RECORD;
-        let (result, work, storage, _) = read_large_with_work_bound(package, work_limit);
+        let (result, storage, _) = read_large_with_storage_bound(package);
         let CheckedPackageV2BudgetedReadResult::Admitted(admitted) = result else {
             panic!("{record_count} records and shared frames admit: {result:?}");
         };
@@ -942,13 +929,7 @@ fn tc_488_a_thousand_requirement_records_share_a_thousand_guard_frames_with_line
             admitted.path_condition(records[0]).iter().count(),
             record_count
         );
-        assert!(
-            work <= work_limit,
-            "reader work {work} exceeded {work_limit}"
-        );
-        println!(
-            "shared frames: records={record_count}, work={work}/{work_limit}, storage={storage}"
-        );
+        println!("shared frames: records={record_count}, storage={storage}");
         storage
     };
 
@@ -966,20 +947,14 @@ fn tc_488_a_thousand_requirement_records_share_a_thousand_guard_frames_with_line
 #[test]
 fn tc_488_a_hundred_thousand_requirement_records_admit_within_fifteen_minutes() {
     const RECORDS: usize = 100_000;
-    const WORK_PER_RECORD: u64 = 256;
     const READ_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
     let package = large_requirement_record_package(RECORDS);
-    let work_limit = u64::try_from(RECORDS).expect("record count fits u64") * WORK_PER_RECORD;
-    let (result, work, _, elapsed) = read_large_with_work_bound(package, work_limit);
+    let (result, _, elapsed) = read_large_with_storage_bound(package);
     let CheckedPackageV2BudgetedReadResult::Admitted(admitted) = result else {
         panic!("100,000 reached requirement records admit within the bounded read: {result:?}");
     };
     assert_eq!(admitted.requirement_items().len(), RECORDS);
-    assert!(
-        work <= work_limit,
-        "reader work {work} exceeded {work_limit}"
-    );
     assert!(
         elapsed < READ_TIME_LIMIT,
         "100,000 requirement records took {elapsed:?}, limit {READ_TIME_LIMIT:?}"
@@ -1642,74 +1617,6 @@ fn canonical_writer_readback_preserves_typed_requirement_rows() {
         panic!("writer output is admitted by the public reader")
     };
     assert_eq!(round_trip.requirement_items(), admitted.requirement_items());
-}
-
-#[trace("TC-488", "FR-376-AC-3")]
-#[test]
-fn public_reader_admits_at_the_exact_work_budget_and_reports_the_last_row_one_short() {
-    let package = value_validity_package(false);
-    let run = |package: &Value, limit: u64| {
-        let mut wire = package.clone();
-        index_fixture_node_ids(&mut wire);
-        let bytes = canonical(&wire);
-        let evidence = evidence_for(&wire);
-        let mut budget = NativeJoinBudget::new(limit, u64::MAX);
-        let result = CheckedPackageV2::read_with_budget(
-            &bytes,
-            CheckedPackageReadLimits::bounded(),
-            &evidence,
-            &mut budget,
-        );
-        (result, budget.visits())
-    };
-
-    // Measure the complete read's accepted work and the prefix before the
-    // requirement rows. The no-row run identifies the boundary immediately
-    // before those two row visits.
-    let mut no_rows = package.clone();
-    no_rows
-        .as_object_mut()
-        .expect("package")
-        .remove("requirement_items");
-    let (missing_rows, before_rows) = run(&no_rows, u64::MAX);
-    let CheckedPackageV2BudgetedReadResult::Refused(refusal) = missing_rows else {
-        panic!("missing rows are refused after the record-node and owner walk")
-    };
-    assert_eq!(
-        refusal.loci[0].path,
-        JsonPointer::parse("/requirement_items")
-    );
-    let (full, required) = run(&package, u64::MAX);
-    assert!(matches!(
-        full,
-        CheckedPackageV2BudgetedReadResult::Admitted(_)
-    ));
-    assert!(required > before_rows);
-
-    let (exact, exact_consumed) = run(&package, required);
-    assert!(matches!(
-        exact,
-        CheckedPackageV2BudgetedReadResult::Admitted(_)
-    ));
-    assert_eq!(exact_consumed, required);
-
-    let requirement_step = before_rows + 2;
-    let (step_exact, step_consumed) = run(&package, requirement_step);
-    let CheckedPackageV2BudgetedReadResult::Incomplete(step_incomplete) = step_exact else {
-        panic!("the exact requirement-step budget stops in a later read stage")
-    };
-    assert_eq!(step_consumed, requirement_step);
-    assert_ne!(
-        step_incomplete.path,
-        JsonPointer::parse("/requirement_items/1")
-    );
-
-    let (short, short_consumed) = run(&package, requirement_step - 1);
-    let CheckedPackageV2BudgetedReadResult::Incomplete(incomplete) = short else {
-        panic!("one work visit short of the requirement step returns incomplete")
-    };
-    assert!(short_consumed < requirement_step);
-    assert_eq!(incomplete.path, JsonPointer::parse("/requirement_items/1"));
 }
 
 #[trace("TC-488", "FR-376-AC-2")]
