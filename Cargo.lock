@@ -319,7 +319,7 @@ dependencies = [
  "allocation-counter",
  "filament-canonical",
  "filament-contract-model",
- "filament-exact 0.3.1 (git+https://github.com/agent-ix/filament-exact?rev=9b7a874b4b83f6e04594a165d8b2353a5705b561)",
+ "filament-exact",
  "filament-verification-contracts",
  "ix-cli-kit",
  "ix-trace-rs",
@@ -338,7 +338,7 @@ version = "0.1.3"
 dependencies = [
  "allocation-counter",
  "filament-canonical",
- "filament-exact 0.3.1 (git+https://github.com/agent-ix/filament-exact?rev=9b7a874b4b83f6e04594a165d8b2353a5705b561)",
+ "filament-exact",
  "filament-semantic-value",
  "filament-verification-contracts",
  "filament-walk",
@@ -355,25 +355,6 @@ dependencies = [
  "stacker",
  "thiserror",
  "unicode-ident",
- "unicode-normalization",
-]
-
-[[package]]
-name = "filament-exact"
-version = "0.3.1"
-source = "git+https://github.com/agent-ix/filament-exact?branch=track%2Fbounded-exec#a6968d9ae4ee0245b0eedb2f31655bf389ef2738"
-dependencies = [
- "allocator-api2",
- "arrayvec",
- "ix-trace-rs",
- "num-bigint",
- "num-integer",
- "num-traits",
- "once_cell",
- "spin",
- "thiserror",
- "triomphe",
- "trybox",
  "unicode-normalization",
 ]
 
@@ -402,10 +383,10 @@ dependencies = [
 [[package]]
 name = "filament-semantic-value"
 version = "0.1.6"
-source = "git+https://github.com/agent-ix/filament-semantic-value?rev=4f24c6e7ae7e95a26eae4eeab723a118b3d65c41#4f24c6e7ae7e95a26eae4eeab723a118b3d65c41"
+source = "git+https://github.com/agent-ix/filament-semantic-value?rev=f4d2c4c3c0b6954e17d096220a4e58abb3cfa22b#f4d2c4c3c0b6954e17d096220a4e58abb3cfa22b"
 dependencies = [
  "filament-canonical",
- "filament-exact 0.3.1 (git+https://github.com/agent-ix/filament-exact?branch=track%2Fbounded-exec)",
+ "filament-exact",
  "ix-trace-rs",
  "thiserror",
  "triomphe",
