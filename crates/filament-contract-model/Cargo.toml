@@ -49,8 +49,9 @@ jsonschema = { version = "=0.17.1", default-features = false }
 # The home of `filament.checked-operation-catalog/v1`. This crate reads the catalog
 # from there rather than carrying its own copy of the bytes; see
 # `checked_package/v2/operation_catalog.rs`.
-# First-party dependencies use release tags; Cargo.lock records the immutable commits.
-filament-verification-contracts = { version = "0.3", git = "https://github.com/agent-ix/filament-verification-contracts", tag = "v0.3.2" }
+# First-party dependencies name a release tag or a commit (`rev`), declared the
+# same way in every manifest so the graph holds one copy of each.
+filament-verification-contracts = { version = "0.3", git = "https://github.com/agent-ix/filament-verification-contracts", rev = "c869730ecc89fcc46516b235e24153883a1f10a9" }
 # The one RFC 8785 encoder every identity digest and the V2 wire types encode
 # through, and the reader's canonical-bytes check; see
 # `checked_package/v2/encode.rs`. The `serde_json` feature is its `Encode` for
@@ -73,10 +74,10 @@ stacker = "=0.1.15"
 # The shared iterative walk (`Walk` and `walk`): every walk of the V2 reader
 # over a term runs on its explicit heap stack, never on the call stack.
 filament-walk = { version = "0.1", git = "https://github.com/agent-ix/filament-walk", rev = "c8d7004ebeaa9344fb22b02cfce5d9224608931e" }
-filament-exact = { version = "0.3", git = "https://github.com/agent-ix/filament-exact", branch = "track/bounded-exec", features = ["json-object"] }
+filament-exact = { version = "0.3", git = "https://github.com/agent-ix/filament-exact", rev = "9b7a874b4b83f6e04594a165d8b2353a5705b561", features = ["json-object"] }
 # Default features off: `std` only turns on node-table sharing in
 # `node_table::scoped`, which this crate does not call.
-filament-semantic-value = { version = "0.1", git = "https://github.com/agent-ix/filament-semantic-value", branch = "track/bounded-exec", default-features = false }
+filament-semantic-value = { version = "0.1", git = "https://github.com/agent-ix/filament-semantic-value", rev = "4f24c6e7ae7e95a26eae4eeab723a118b3d65c41", default-features = false }
 # The Rust identifier syntax of an abstraction relation body (FR-346): the
 # Unicode identifier tables and the NFC check FR-450's "Rust spellings" name.
 unicode-ident = "=1.0.24"
@@ -85,4 +86,4 @@ unicode-normalization = "=0.1.25"
 [dev-dependencies]
 allocation-counter = "0.8"
 # The step-order replay helpers (Exact FR-419) are test-only.
-filament-exact = { version = "0.3", git = "https://github.com/agent-ix/filament-exact", branch = "track/bounded-exec" }
+filament-exact = { version = "0.3", git = "https://github.com/agent-ix/filament-exact", rev = "9b7a874b4b83f6e04594a165d8b2353a5705b561" }

@@ -12,18 +12,18 @@ description = "FR-361 explicit lane: a genuine FSL tick-monitor plan and its adm
 [dev-dependencies]
 ix-trace-rs = { git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.3" }
 filament-contract-model = { path = "../../crates/filament-contract-model" }
-filament-checked = { git = "https://github.com/agent-ix/filament-eval", rev = "212ba64f3a48521347e781b8c9394747525b30f5" }
-filament-exact = { git = "https://github.com/agent-ix/filament-exact", branch = "track/bounded-exec" }
+filament-checked = { git = "https://github.com/agent-ix/filament-eval", rev = "9dbda41b39cfaf2fa0eb6b263a70192a10a6a6e7" }
+filament-exact = { git = "https://github.com/agent-ix/filament-exact", rev = "9b7a874b4b83f6e04594a165d8b2353a5705b561" }
 filament-canonical = { git = "https://github.com/agent-ix/filament-canonical", tag = "filament-canonical-v0.3.3" }
-filament-observation = { git = "https://github.com/agent-ix/filament-observation", branch = "track/bounded-exec" }
+filament-observation = { git = "https://github.com/agent-ix/filament-observation", rev = "d4d6728cd66d37fbcfd040678b7191ed82fd92d7" }
 serde_json = "=1.0.151"
-fsl-analyze = { git = "https://github.com/agent-ix/filament-spec-language", branch = "track/bounded-exec" }
-fsl-package-base = { git = "https://github.com/agent-ix/filament-spec-language", branch = "track/bounded-exec" }
-fsl-foundation = { git = "https://github.com/agent-ix/filament-spec-language", branch = "track/bounded-exec" }
-fsl-model-intake = { git = "https://github.com/agent-ix/filament-spec-language", branch = "track/bounded-exec" }
-fsl-package-read = { git = "https://github.com/agent-ix/filament-spec-language", branch = "track/bounded-exec", features = ["test-support"] }
-fsl-replay = { git = "https://github.com/agent-ix/filament-spec-language", branch = "track/bounded-exec" }
-fsl-semantics = { git = "https://github.com/agent-ix/filament-spec-language", branch = "track/bounded-exec" }
+fsl-analyze = { git = "https://github.com/agent-ix/filament-spec-language", rev = "b4316343e5d2d0861fcb2a9fd29ffc15e81fb5c6" }
+fsl-package-base = { git = "https://github.com/agent-ix/filament-spec-language", rev = "b4316343e5d2d0861fcb2a9fd29ffc15e81fb5c6" }
+fsl-foundation = { git = "https://github.com/agent-ix/filament-spec-language", rev = "b4316343e5d2d0861fcb2a9fd29ffc15e81fb5c6" }
+fsl-model-intake = { git = "https://github.com/agent-ix/filament-spec-language", rev = "b4316343e5d2d0861fcb2a9fd29ffc15e81fb5c6" }
+fsl-package-read = { git = "https://github.com/agent-ix/filament-spec-language", rev = "b4316343e5d2d0861fcb2a9fd29ffc15e81fb5c6", features = ["test-support"] }
+fsl-replay = { git = "https://github.com/agent-ix/filament-spec-language", rev = "b4316343e5d2d0861fcb2a9fd29ffc15e81fb5c6" }
+fsl-semantics = { git = "https://github.com/agent-ix/filament-spec-language", rev = "b4316343e5d2d0861fcb2a9fd29ffc15e81fb5c6" }
 
 [[test]]
 name = "receipt"
