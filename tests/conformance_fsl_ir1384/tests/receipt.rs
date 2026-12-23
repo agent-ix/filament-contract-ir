@@ -53,7 +53,13 @@ const FORMULA: &str =
     "always (holds(c.versionNumber = 2) implies eventually[0 ms, 3 ms] holds(c.versionNumber = 3))";
 
 fn ratio(numerator: i64, denominator: i64) -> Rational {
-    Rational::new(Integer::from(numerator), Integer::from(denominator)).expect("nonzero")
+    Rational::from_parts(
+        &Integer::from(numerator),
+        &Integer::from(denominator),
+        &current_ir::exact_fixture::bounds(),
+        &current_ir::exact_fixture::storage(),
+    )
+    .expect("nonzero")
 }
 
 fn target() -> MonitorTarget {
@@ -98,7 +104,9 @@ fn authored(time_source: &str) -> String {
 
 fn root_of(fsl: &std::path::Path, time_source: &str) -> PlanRoot {
     let document = domain_document(fsl);
-    let packages = fsl_model_intake::package_input([document.as_slice()])
+    let bounds = current_ir::exact_fixture::bounds();
+    let storage = current_ir::exact_fixture::storage();
+    let packages = fsl_model_intake::package_input([document.as_slice()], &bounds, &storage)
         .expect("the FSL model intake admits the domain package");
     let source = SourceIdentity::new("agent-ix", "monitor-root");
     let name = LibraryName::new("fixture").unwrap();
@@ -114,6 +122,8 @@ fn root_of(fsl: &std::path::Path, time_source: &str) -> PlanRoot {
             clause: "C",
             target: &target(),
             settings: &TimingObligationSettings::default(),
+            bounds: &bounds,
+            storage: &storage,
         },
         &Cancel::new(),
     )
@@ -154,6 +164,17 @@ fn node(key: filament_exact::NodeKey) -> progress::NodeIdentity {
     progress::NodeIdentity::from_key(key, authority::Limits::owner_max()).unwrap()
 }
 
+fn decimal(value: &Integer) -> String {
+    value
+        .to_decimal_text(
+            &current_ir::exact_fixture::bounds(),
+            &current_ir::exact_fixture::storage(),
+        )
+        .expect("a tick period renders")
+        .as_str()
+        .to_owned()
+}
+
 fn row(root: &PlanRoot) -> progress::AssociationRow {
     let source = &root
         .checked_unit()
@@ -173,8 +194,8 @@ fn row(root: &PlanRoot) -> progress::AssociationRow {
             TimeSourceKind::Tick { operation, period } => progress::TimeSource::Tick {
                 operation: operation.clone(),
                 operation_node: node(source.tick_operation_anchor.as_ref().unwrap().clone()),
-                period_numerator: period.numerator().to_string(),
-                period_denominator: period.denominator().to_string(),
+                period_numerator: decimal(period.numerator()),
+                period_denominator: decimal(period.denominator()),
             },
         },
         unit: source.unit.clone(),
@@ -249,7 +270,11 @@ fn emit(
     let (progress, subject) = observation::admitted(Some(vec![row(&root)]));
     let expected_progress = progress.association_canonical_bytes().unwrap().to_vec();
     let expected_order = root
-        .model_step_order(caps().order)
+        .model_step_order(
+            caps().order,
+            &current_ir::exact_fixture::bounds(),
+            &mut current_ir::exact_fixture::storage(),
+        )
         .unwrap()
         .bytes()
         .to_vec();
@@ -437,7 +462,7 @@ fn genuine_fsl_authority_binds_dense_and_tick_emissions() {
         let package = authority.admitted_package();
         let row = ir_row(authority);
         let closure = project_default(authority, package, &row)
-            .unwrap_or_else(|error| panic!("{label}: healthy emission binds: {error}"));
+            .unwrap_or_else(|error| panic!("{label}: healthy emission binds: {error:?}"));
         let receipt = closure.authority();
         let plan = package.monitor_plans().next().unwrap();
         assert_eq!(receipt.clause(), plan.clause(), "{label}");
