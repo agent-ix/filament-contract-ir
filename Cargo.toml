@@ -129,7 +129,7 @@ filament-contract-model = { version = "=0.1.3", path = "crates/filament-contract
 # contract-model's identity types aligned until the next release tags.
 filament-canonical = { version = "0.3", git = "https://github.com/agent-ix/filament-canonical", tag = "filament-canonical-v0.3.3" }
 filament-exact = { version = "0.3", git = "https://github.com/agent-ix/filament-exact", branch = "track/bounded-exec" }
-filament-verification-contracts = { version = "0.3", git = "https://github.com/agent-ix/filament-verification-contracts", tag = "v0.3.1" }
+filament-verification-contracts = { version = "0.3", git = "https://github.com/agent-ix/filament-verification-contracts", tag = "v0.3.2" }
 jsonschema = { version = "=0.17.1", default-features = false, features = ["draft202012"] }
 sha2 = "=0.10.9"
 
