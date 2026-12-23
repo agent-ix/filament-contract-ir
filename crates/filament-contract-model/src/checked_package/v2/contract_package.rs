@@ -185,7 +185,7 @@ impl From<&CheckedPackageRefusal> for ContractBodyRefusalV1 {
 }
 
 /// Closed projection of a defensive FR-322 limit stop.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, FixedShape)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContractBodyIncompleteV1 {
     /// Exact limit kind.
@@ -1116,7 +1116,7 @@ impl Encode for ContractBodyRefusalV1 {
         writer.begin_object()?;
         encode_member(writer, "code", &self.code)?;
         if let Some(path) = &self.path {
-            encode_member(writer, "path", path)?;
+            encode_member(writer, "path", path.as_str())?;
         }
         if let Some(cause) = &self.cause {
             encode_member(writer, "cause", cause)?;
@@ -1128,7 +1128,23 @@ impl Encode for ContractBodyRefusalV1 {
             encode_member(writer, "contract_version", version)?;
         }
         if let Some(pointer) = &self.document_pointer {
-            encode_member(writer, "document_pointer", pointer)?;
+            encode_member(writer, "document_pointer", pointer.as_str())?;
+        }
+        writer.end_object()
+    }
+}
+
+impl Encode for ContractBodyIncompleteV1 {
+    fn encode_into<S: Sink + ?Sized>(
+        &self,
+        writer: &mut Writer<'_, S>,
+    ) -> Result<(), CanonicalError> {
+        writer.begin_object()?;
+        encode_member(writer, "limit_kind", &self.limit_kind)?;
+        encode_member(writer, "limit", &self.limit)?;
+        encode_member(writer, "consumed", &self.consumed)?;
+        if let Some(path) = &self.path {
+            encode_member(writer, "path", path.as_str())?;
         }
         writer.end_object()
     }
@@ -1179,7 +1195,7 @@ impl Encode for ContractFeatureRecordV1 {
                 ..
             } => {
                 encoded(writer, "body_node_id", body_node_id)?;
-                encode_member(writer, "incomplete", incomplete)?;
+                encoded(writer, "incomplete", incomplete)?;
             }
         }
         writer.end_object()

@@ -401,10 +401,6 @@ impl std::hash::Hash for JsonPointer {
     }
 }
 
-impl FixedShape for JsonPointer {
-    const DEPTH: usize = 0;
-}
-
 impl Serialize for JsonPointer {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(self.as_str())

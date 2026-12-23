@@ -233,6 +233,8 @@ fn base() -> Value {
     node["occurrences"] = json!([{"role": "declaration", "ordinal": 0}]);
     index_fixture_node_ids(&mut package);
     settle(&mut package);
+    // The live clause carries its own population group.
+    crate::checked_package_v2_operand_families::reconcile_clause_population_rows(&mut package);
     package
 }
 
@@ -1449,6 +1451,8 @@ fn derived_dependency() -> (Value, u64) {
     reassign_node_id(&mut dependency, &node_id(LIVE_CLAUSE), &derived);
     index_fixture_node_ids(&mut dependency);
     settle(&mut dependency);
+    // The derived clause id sorts differently from the label it replaced.
+    crate::checked_package_v2_operand_families::reconcile_clause_population_rows(&mut dependency);
     (dependency, u64::try_from(position).expect("position"))
 }
 

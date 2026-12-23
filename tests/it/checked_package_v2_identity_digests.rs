@@ -52,11 +52,18 @@ pub(crate) fn production_source(text: &str) -> String {
     kept
 }
 
+/// A graph cut down to type nodes holds no clause, so no population group.
+fn drop_clause_populations(package: &mut Value) {
+    package["checked_term_data"]["clause_population_bounds"] = json!([]);
+    package["checked_term_data"]["clause_population_domains"] = json!([]);
+}
+
 fn local_package() -> Value {
     let mut package = v2_all_families();
     let scalar = package["semantic_graph"]["nodes"][0].clone();
     let scalar_id = scalar["node_id"].clone();
     package["semantic_graph"]["nodes"] = json!([scalar]);
+    drop_clause_populations(&mut package);
     package["source_map"] = json!(
         package["source_map"]
             .as_array()
@@ -114,6 +121,7 @@ fn derived_range_package() -> Value {
         .expect("range source");
     range_map["node_id"] = range["node_id"].clone();
     package["semantic_graph"]["nodes"] = json!([boolean, integer, range]);
+    drop_clause_populations(&mut package);
     package["source_map"] = json!(maps);
     index_fixture_node_ids(&mut package);
     crate::support::checked_package::refresh_temporal_bindings(&mut package);

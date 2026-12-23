@@ -8395,14 +8395,8 @@ pub(crate) fn add_state_clause_operation_contract_record_for_occurrence(
         "kind":"operation-contract", "extent":{"classification":"bounded"},
         "record":record_reference
     }]);
-    package["checked_term_data"]["clause_population_bounds"]
-        .as_array_mut()
-        .expect("population-bound groups")
-        .push(json!({
-            "clause":claim["node_id"],
-            "occurrence":occurrence,
-            "bounds":[]
-        }));
+    // The claim may already hold its group; a second one refuses.
+    crate::checked_package_v2_operand_families::reconcile_clause_population_rows(&mut package);
     (package, record_position)
 }
 
