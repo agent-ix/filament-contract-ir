@@ -205,6 +205,8 @@ relationships:
     type: references
   - target: ix://agent-ix/filament-specification/FR-370-AC-18
     type: references
+  - target: ix://agent-ix/filament-specification/FR-370-AC-25
+    type: depends_on
   - target: ix://agent-ix/filament-specification/FR-481
     type: references
   - target: ix://agent-ix/filament-specification/FR-415
@@ -3165,7 +3167,7 @@ reported ahead of a later clause's `over` defect. All precede operation refusals
      refuses `invalid_package` with cause `operation-member-mismatch` at the
      operator's application, and a non-empty fairness argument refuses the same
      way at the clause's application.
-     The event-position profile additionally admits the root `always` with the
+     FSpec FR-370-AC-25 admits the event-position root `always` with the
      standard `{kind: temporal_interval, interval: null}` member and a direct
      `holds` operand when its clause has a validated event-position occurrence
      binding, a record subject, and capture-free `origin` activation.

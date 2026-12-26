@@ -2185,11 +2185,16 @@ fn observed_position_record() -> (Value, usize) {
     push(&mut package, record_node);
     let at = clause(&package);
     let over = package["semantic_graph"]["nodes"][at]["body"]["arguments"][0]["target"].clone();
-    let over = nodes(&package)
+    let mut over = nodes(&package)
         .iter()
-        .position(|node| node["node_id"] == over)
-        .unwrap();
-    package["semantic_graph"]["nodes"][over]["semantic_type"] = node_id(&record);
+        .find(|node| node["node_id"] == over)
+        .expect("fixture subject parameter")
+        .clone();
+    let parameter = fresh();
+    over["node_id"] = node_id(&parameter);
+    over["semantic_type"] = node_id(&record);
+    push(&mut package, over);
+    package["semantic_graph"]["nodes"][at]["body"]["arguments"][0] = refer(&parameter);
     let text = node_label(&package, find_form(&package, "scalar_type", "text"));
     package["semantic_graph"]["nodes"][at]["body"]["arguments"][2] = json!({
         "term": "aggregate", "members": [
@@ -2291,20 +2296,25 @@ fn tc_048_event_position_bare_always_refuses_outside_its_root_shape() {
 #[test]
 fn tc_048_event_position_record_root_requires_its_configured_clock() {
     let (mut package, _) = observed_position_record();
-    let id = package["semantic_graph"]["nodes"][clause(&package)]["node_id"].clone();
-    let rows = package["temporal_bindings"].as_array_mut().expect("rows");
-    let at = rows
+    let clause = clause(&package);
+    let id = package["semantic_graph"]["nodes"][clause]["node_id"].clone();
+    let at = package["temporal_bindings"]
+        .as_array()
+        .expect("rows")
         .iter()
         .position(|row| row["declaration"] == id)
         .expect("clause row");
-    rows[at]["clock"] = json!({"kind": "timestamped_event", "timestamp_unit": "tick"});
-    // Clock bindings are validated independently of the package identity.
+    let mut wrong = package.clone();
+    wrong["temporal_bindings"][at]["clock"] =
+        json!({"kind": "timestamped_event", "timestamp_unit": "tick"});
+    refusal_at_trace(&wrong, &format!("/temporal_bindings/{at}/clock/kind"));
+    package["temporal_bindings"].as_array_mut().expect("rows").remove(at);
     expect(
-        "wrong configured clock kind",
+        "missing configured clock",
         &package,
         Code::InvalidPackage,
         Cause::TimedNodeReference,
-        &format!("/temporal_bindings/{at}/clock/kind"),
+        &at_node(clause, "/body"),
     );
 }
 
