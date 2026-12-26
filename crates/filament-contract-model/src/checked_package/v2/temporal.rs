@@ -38,7 +38,7 @@ use super::stage_storage::ScratchVec;
 use super::structural::typed_admitted_reference as typed_reference;
 use super::{
     member_pointer, ApplicationOperator, BoundedDomainForm, CheckedDiagnosticV2, CheckedNodeKind,
-    CheckedPackageLockV2, CheckedSelectionRole, CheckedTerm, ClockConfiguration,
+    CheckedPackageLockV2, CheckedSelectionRole, CheckedTerm, ClockConfiguration, CompositeTypeForm,
     FairnessGranularity, FairnessKind, HybridForm, IntervalEnd, IntervalFit, LawRole, LiteralKind,
     ModelForm, OperationMemberKind, RawSemanticNodeV2 as CheckedSemanticNodeV2, ReadContext,
     TemporalBinding, TemporalForm, TemporalProfile, TermNode, TermView, ValueForm,
@@ -633,6 +633,7 @@ pub(super) struct TemporalContext<'a> {
     pub(super) lock: &'a CheckedPackageLockV2,
     pub(super) diagnostics: &'a [CheckedDiagnosticV2],
     pub(super) bindings: Option<&'a [TemporalBinding]>,
+    pub(super) bindings_validated: bool,
     pub(super) claim_names: Option<&'a [super::ClaimNameRow]>,
 }
 
@@ -707,6 +708,7 @@ pub(super) fn validate_temporal(
                     ClauseClock {
                         unit,
                         source: Some(source),
+                        event_position: false,
                     },
                 ),
             )?;
@@ -730,6 +732,7 @@ pub(super) fn validate_temporal(
                     .unwrap_or(ClauseClock {
                         unit: None,
                         source: None,
+                        event_position: false,
                     })
             });
             for clock in clocks.chain(own_clock) {
@@ -1706,7 +1709,13 @@ fn check_clause(
     if let Some(profile) = profile {
         let fit = profile.interval_fit();
         for (formula, interval) in &intervals {
-            if !interval_fits(fit, interval) {
+            if !interval_fits(fit, interval)
+                && !(matches!(interval, Interval::Unbounded)
+                    && profile == TemporalProfile::EventPositionFalseExtension
+                    && context.bindings_validated
+                    && clock.event_position
+                    && observed_position_root(arguments, graph, terms) == Some(*formula))
+            {
                 return Err(temporal_fault(
                     cx,
                     *formula,
@@ -1773,6 +1782,84 @@ fn check_clause(
         )?;
     }
     Ok(())
+}
+
+/// The contextual exception applies to the clause's own root formula only.
+#[implements("FR-038-AC-104")]
+#[ix_trace_rs::string_edge]
+fn observed_position_root(
+    arguments: &[CheckedTerm],
+    graph: &StepGraph<'_, '_>,
+    terms: &[Option<CheckedTerm>],
+) -> Option<usize> {
+    let [over, _, CheckedTerm::Aggregate {
+        members: activation,
+        ..
+    }, CheckedTerm::Aggregate {
+        members: captures, ..
+    }, _, root] = arguments
+    else {
+        return None;
+    };
+    let [CheckedTerm::Binding {
+        name,
+        value,
+        binder: None,
+    }] = activation.as_slice()
+    else {
+        return None;
+    };
+    if !captures.is_empty()
+        || name.as_ref() != "kind"
+        || !matches!(value.as_ref(), CheckedTerm::Literal { value_kind: LiteralKind::Text, value, .. }
+            if value.as_str() == Some("origin"))
+    {
+        return None;
+    }
+    let (parameter, CheckedNodeKind::Value(ValueForm::Parameter)) =
+        graph.node(typed_reference(over)?)?
+    else {
+        return None;
+    };
+    let (_, CheckedNodeKind::CompositeType(CompositeTypeForm::Record)) =
+        graph.node(&parameter.semantic_type)?
+    else {
+        return None;
+    };
+    let position = *graph.index.get(typed_reference(root)?)?;
+    let Some(CheckedTerm::Application {
+        operator: ApplicationOperator::TemporalFormula,
+        operation,
+        arguments,
+        ..
+    }) = terms.get(position).and_then(Option::as_ref)
+    else {
+        return None;
+    };
+    let [operand] = arguments.as_slice() else {
+        return None;
+    };
+    if operation.record().identity.as_deref() != Some("filament.op.temporal.always") {
+        return None;
+    }
+    let holds = *graph.index.get(typed_reference(operand)?)?;
+    if graph.kinds.get(holds) != Some(&CheckedNodeKind::Temporal(TemporalForm::Formula)) {
+        return None;
+    }
+    match terms.get(holds).and_then(Option::as_ref) {
+        Some(CheckedTerm::Application {
+            operator: ApplicationOperator::TemporalFormula,
+            operation,
+            arguments,
+            ..
+        }) if operation.record().identity.as_deref() == Some("filament.op.temporal.holds")
+            && operation.record().member.is_none()
+            && arguments.len() == 1 =>
+        {
+            Some(position)
+        }
+        _ => None,
+    }
 }
 
 #[implements("FR-038-AC-104", "FR-038-AC-119", "FR-038-AC-122")]
@@ -2003,6 +2090,8 @@ struct ClauseClock<'b> {
     unit: Option<&'b str>,
     /// The `source_unit` of the clause's first row (FR-322 "Clause source unit").
     source: Option<&'b super::CheckedSourceRef>,
+    /// Every occurrence row configures an event-position clock.
+    event_position: bool,
 }
 
 /// One scan of the occurrence rows records a clock only if every row for a
@@ -2027,6 +2116,7 @@ fn aggregate_clock_units<'b>(
             ClauseClock {
                 unit,
                 source: row.source_unit.as_ref(),
+                event_position: matches!(row.clock, ClockConfiguration::EventPosition { .. }),
             },
             at,
         ));
@@ -2045,6 +2135,7 @@ fn aggregate_clock_units<'b>(
                 if shared.unit != clock.unit {
                     shared.unit = None;
                 }
+                shared.event_position &= clock.event_position;
             }
             _ => units.push((declaration, clock)),
         }
@@ -3802,6 +3893,7 @@ mod tests {
                 lock: &package_lock,
                 diagnostics: &[],
                 bindings: None,
+                bindings_validated: true,
                 claim_names: None,
             },
             &mut unbounded_context(),

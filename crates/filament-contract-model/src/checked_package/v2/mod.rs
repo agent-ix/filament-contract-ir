@@ -5574,6 +5574,7 @@ fn validate_graph<'w>(
         body_table,
         cx,
     );
+    let bindings_validated = binding_result.is_ok();
     if let Err(failure) = binding_result {
         // An absent temporal selection makes this clock-kind reference
         // undecidable. Keep other binding refusals in their original order;
@@ -5764,6 +5765,7 @@ fn validate_graph<'w>(
             lock: &wire.lock,
             diagnostics: &wire.diagnostics.entries,
             bindings: wire.temporal_bindings.as_deref(),
+            bindings_validated,
             claim_names: wire.claim_names.as_deref(),
         },
         cx,
