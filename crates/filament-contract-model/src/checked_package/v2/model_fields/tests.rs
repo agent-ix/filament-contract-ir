@@ -1393,6 +1393,7 @@ fn build_fixture(document: &Value, declared: &[(&str, DeclarationForm)]) -> Fixt
             correlation: Default::default(),
             protocol_requirement_joins: crate::checked_package::v2::retained_vector(Vec::new()),
             schedulability_claim_index: crate::checked_package::v2::retained_vector(Vec::new()),
+            body_rows: crate::checked_package::v2::retained_body_rows(&wire),
             monitor_plan_index: crate::checked_package::v2::retained_vector(Vec::new()),
             terminal_rows: std::sync::Arc::new(Vec::new()),
             probabilistic_claims: std::sync::Arc::new(Vec::new()),

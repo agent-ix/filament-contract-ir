@@ -177,6 +177,16 @@ fn requirement_validation_indexes_are_reserved_before_the_first_invalid_record()
         }];
         let index = [(&id, 0)].into_iter().collect();
         let evidence = super::super::CheckedPackageEvidence::new();
+        let source_storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let sources = super::super::source_map::validate_source_map_entries(
+            std::iter::empty(),
+            &[],
+            &[],
+            super::super::CheckedPackageReadLimits::bounded(),
+            &mut ReadContext::bounded(&bounds, &source_storage),
+        )
+        .expect("no occurrences");
         let storage =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let mut context = ReadContext::bounded(&bounds, &storage);
@@ -190,6 +200,7 @@ fn requirement_validation_indexes_are_reserved_before_the_first_invalid_record()
             &[],
             &[],
             &[],
+            &sources,
             &evidence,
             &mut context,
         );
@@ -215,6 +226,7 @@ fn requirement_validation_indexes_are_reserved_before_the_first_invalid_record()
             &[],
             &[],
             &[],
+            &sources,
             &evidence,
             &mut zero,
         );

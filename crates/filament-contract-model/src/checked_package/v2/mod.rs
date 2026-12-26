@@ -1745,6 +1745,8 @@ pub struct CheckedPackageV2 {
     slot_view: Arc<std::sync::OnceLock<SlotView>>,
     /// Admission-derived position of each exact source occurrence.
     pub(in crate::checked_package) source_index: Arc<PositionIndex>,
+    /// The captured body rows, grouped by function.
+    body_rows: RetainedVector<body_location_read::BodyRow>,
     /// Body terms and resolved lowering edges, retained from graph admission.
     lowering_facts: RetainedVector<lower::LoweringNodeFacts>,
     /// The byte limit this package was read under: the ceiling of every
@@ -1785,6 +1787,7 @@ struct AdmissionBuffers {
     _monitor_plan_index: RetainedVector<monitor_plan::Plan>,
     _timed_model_roots: RetainedVector<usize>,
     _structural_keys: RetainedVector<std::sync::Arc<CheckedNodeId>>,
+    _body_rows: RetainedVector<body_location_read::BodyRow>,
     _lowering_facts: RetainedVector<lower::LoweringNodeFacts>,
     _protocol_requirement_joins: RetainedVector<protocol_requirement_occurrences::RowJoins>,
 }
@@ -1863,6 +1866,7 @@ impl CheckedPackageV2 {
             _monitor_plan_index: self.monitor_plan_index.clone(),
             _timed_model_roots: self.timed_model_roots.clone(),
             _structural_keys: self.structural_keys.clone(),
+            _body_rows: self.body_rows.clone(),
             _lowering_facts: self.lowering_facts.clone(),
             _protocol_requirement_joins: self.protocol_requirement_joins.clone(),
         };
@@ -2787,6 +2791,7 @@ impl CheckedPackageV2 {
         )
         .map_err(ValidationFailure::Stopped)?;
         budget.keep_read_allocation(source_index_lease);
+        let body_rows = body_location_read::index_body_rows(&wire, &node_index, budget)?;
         let terminal_rows = claim_terminal::retain_rows(
             &wire.semantic_graph.nodes,
             &kinds,
@@ -2826,6 +2831,7 @@ impl CheckedPackageV2 {
         let monitor_plan_index = budget.retain_vector(package, monitor_plan_index)?;
         let timed_model_roots = budget.retain_vector(package, timed_model_roots)?;
         let structural_keys = budget.retain_vector(package, structural_keys)?;
+        let body_rows = budget.retain_vector(package, body_rows)?;
         let lowering_facts = budget.retain_vector(package, lowering_facts)?;
         let protocol_requirement_joins =
             budget.retain_vector(package, protocol_requirement_joins)?;
@@ -2848,6 +2854,7 @@ impl CheckedPackageV2 {
             slot_view,
             use_location_roots,
             source_index,
+            body_rows,
             lowering_facts,
             bytes: limits.bytes,
             models,
@@ -3486,6 +3493,7 @@ fn validate<'a, 'wire, 'body, 'budget, 'context>(
             &structural_keys,
             &wire.semantic_graph.operand_rows,
             &wire.source_map,
+            &source_map_index,
             evidence,
             cx,
         )
@@ -7734,6 +7742,7 @@ mod tests {
                     schedulability_claim_index: crate::checked_package::v2::retained_vector(
                         Vec::new(),
                     ),
+                    body_rows: crate::checked_package::v2::retained_body_rows(&wire),
                     monitor_plan_index: crate::checked_package::v2::retained_vector(Vec::new()),
                     terminal_rows: std::sync::Arc::new(Vec::new()),
                     probabilistic_claims: std::sync::Arc::new(Vec::new()),
@@ -8482,7 +8491,9 @@ mod missing_claim_sidecar_tests {
 #[cfg(test)]
 mod retained_fixture;
 #[cfg(test)]
-use retained_fixture::{retained_node_index, retained_source_index, retained_vector};
+use retained_fixture::{
+    retained_body_rows, retained_node_index, retained_source_index, retained_vector,
+};
 
 #[cfg(test)]
 mod namespace_fault_storage_tests {
