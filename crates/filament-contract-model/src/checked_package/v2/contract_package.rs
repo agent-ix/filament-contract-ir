@@ -26,14 +26,15 @@ use super::lower::{
     CompleteContractNodeV2, CompleteLoweringProfileV2, CompleteLoweringRecordV2,
     ContractPackageDependencyV2, LoweringProfileRef, NodeSourceMaps, CONTRACT_PACKAGE_VERSION,
 };
+use super::read_charge::{self, Site};
+use super::stage_storage::{Position, ScratchVec};
 use super::{
     CheckedNodeKind, CheckedNodeTag, CheckedPackageLockV2, CheckedPackageV2, CheckedSelectionRole,
     CheckedTerm, RawSemanticNodeV2 as CheckedSemanticNodeV2,
 };
 use crate::checked_package::common::{
-    read_typed_prefix, strict_parse, Step, Trail, ValidationFailure,
+    read_typed_prefix, strict_parse, Ids, Step, Trail, ValidationFailure,
 };
-use crate::checked_package::shared::CheckedOperandEntry;
 use crate::checked_package::shared::{
     CheckedNodeId, CheckedNodePathSegment, CheckedOccurrenceRole, CheckedPackageIncomplete,
     CheckedPackageLimit, CheckedPackageReadLimits, CheckedPackageRefusal,
@@ -1797,12 +1798,16 @@ impl ContractPackageWireV1 {
             })
             .collect::<BTreeMap<_, _>>();
         let mut context = super::ReadContext::bounded(bounds, storage);
-        let projected_keys = super::node_index::rebuild_graph_keys(
+        let projected_keys = match super::node_index::rebuild_graph_keys(
             &package.wire.semantic_graph.nodes,
             |_| unreachable!("admitted V1 graph was already index-checked"),
             &mut context,
-        )
-        .expect("admitted V1 graph keys");
+        ) {
+            Err(ValidationFailure::Stopped(stop)) => {
+                return Ok(ContractPackageReadResult::Stopped(stop));
+            }
+            result => result.expect("admitted V1 graph keys"),
+        };
         let mut projected_positions = ProjectedPositions::new();
         let mut source_positions = Vec::with_capacity(package.wire.semantic_graph.nodes.len());
         for (position, represented) in package.wire.semantic_graph.nodes.iter().enumerate() {
@@ -1855,6 +1860,7 @@ impl ContractPackageWireV1 {
         Ok(ContractPackageReadResult::Admitted(package))
     }
 
+    #[implements("FR-035-AC-37")]
     fn admit(
         catalog: super::operation_catalog::CatalogRef,
         bytes: &[u8],
@@ -1933,7 +1939,7 @@ impl ContractPackageWireV1 {
             .enumerate()
             .map(|(position, node)| (node.node_id.clone(), position))
             .collect();
-        Ok(ContractPackageV1 {
+        let package = ContractPackageV1 {
             source_index: result_context::source_index(&wire.source_map.nodes),
             wire,
             frames,
@@ -1943,7 +1949,9 @@ impl ContractPackageWireV1 {
             unsupported_tags,
             unsupported_source_kinds: None,
             catalog,
-        })
+        };
+        bounds.poll().map_err(ValidationFailure::Stopped)?;
+        Ok(package)
     }
 }
 
@@ -2798,6 +2806,7 @@ fn valid_node_id(id: &CheckedNodeId) -> bool {
 }
 
 impl ContractPackageWireV1 {
+    #[implements("FR-035-AC-37")]
     fn validate_values(
         &self,
         limits: CheckedPackageReadLimits,
@@ -2950,6 +2959,7 @@ impl ContractPackageWireV1 {
                 .key("semantic_graph")
                 .key("nodes")
                 .index(index);
+            work_cx.charge(0, || at.clone())?;
             if !valid_node_id(&node.node_id) || !seen.insert(structural_tokens[index]) {
                 return Err(malformed(
                     at.key("node_id"),
@@ -2974,17 +2984,19 @@ impl ContractPackageWireV1 {
             ];
             let nominal = super::wire_nominal_body(kind, &node.body, index)?;
             let body = super::TermNode::of(&node.body);
-            let work = crate::checked_package::common::with_unmetered_ids_row(&[], |ids| {
-                super::validate_body(
-                    kind,
-                    body,
-                    body,
-                    &Trail::Base(&steps),
-                    &mut |_, _, _, _, _| Ok(()),
-                    ids,
-                    nominal.as_ref(),
-                )
-            })?;
+            let work = super::validate_body(
+                kind,
+                body,
+                body,
+                &Trail::Base(&steps),
+                &mut |_, _, _, _, _| Ok(()),
+                Ids {
+                    sink: work_cx,
+                    site: Site::new(super::PackageReadStage::Graph, index, "body"),
+                    row: &[],
+                },
+                nominal.as_ref(),
+            )?;
             work_cx.charge(work, || at.clone().key("body"))?;
             edges =
                 edges.saturating_add(u64::try_from(node.dependencies.len()).unwrap_or(u64::MAX));
@@ -3372,6 +3384,7 @@ impl ContractPackageWireV1 {
         )
     }
 
+    #[implements("FR-035-AC-37")]
     fn validate_references(
         &self,
         dependencies: &ContractDependencies<'_>,
@@ -3412,11 +3425,17 @@ impl ContractPackageWireV1 {
         let mut adjacency = Vec::with_capacity(self.semantic_graph.nodes.len());
         let mut kinds = Vec::with_capacity(self.semantic_graph.nodes.len());
         let mut terms = Vec::with_capacity(self.semantic_graph.nodes.len());
+        let mut recorded_paths = read_charge::with_capacity_on(
+            cx,
+            Site::new(super::PackageReadStage::Graph, 0, "reference_paths"),
+            self.semantic_graph.nodes.len(),
+        )?;
         for (index, node) in self.semantic_graph.nodes.iter().enumerate() {
             let at = JsonPointer::root()
                 .key("semantic_graph")
                 .key("nodes")
                 .index(index);
+            cx.charge(0, || at.clone())?;
             if !nodes.contains_key(&node.semantic_type)
                 || node.dependencies.iter().any(|key| !nodes.contains_key(key))
             {
@@ -3435,34 +3454,54 @@ impl ContractPackageWireV1 {
             ];
             let mut missing = None;
             let mut body_references = Vec::new();
+            let mut paths = ScratchVec::default();
             let mut edges = node.dependencies.clone();
             edges.push(node.semantic_type.clone());
             let nominal = super::wire_nominal_body(kind, &node.body, index)?;
             let body = super::TermNode::of(&node.body);
-            crate::checked_package::common::with_unmetered_ids_row(&[], |ids| {
-                super::validate_body(
-                    kind,
-                    body,
-                    body,
-                    &Trail::Base(&steps),
-                    &mut |target, site, pointer, _sink, _charge_site| {
-                        edges.push(target.clone());
-                        body_references.push((target, site));
-                        if missing.is_none()
-                            && !nodes.contains_key(edges.last().expect("just pushed"))
-                        {
-                            missing = Some(pointer.pointer());
-                        }
-                        Ok(())
-                    },
-                    ids,
-                    nominal.as_ref(),
-                )
-            })?;
-            if let Some(pointer) = missing {
-                return Err(malformed(pointer, CheckedPackageRefusalCause::InvalidValue));
+            super::validate_body(
+                kind,
+                body,
+                body,
+                &Trail::Base(&steps),
+                &mut |target, site, pointer, sink, charge_site| {
+                    let position = Position::Trail(*pointer);
+                    sink.reserve(position.pointer_len() as u128, charge_site)
+                        .map_err(|_| sink.denial())?;
+                    read_charge::reserve_on(sink, charge_site, &mut paths, 1)?;
+                    edges.push(target.clone());
+                    if missing.is_none() && !nodes.contains_key(&target) {
+                        missing = Some(paths.len());
+                    }
+                    body_references.push((target, site));
+                    paths.push(position.build());
+                    Ok(())
+                },
+                Ids {
+                    sink: cx,
+                    site: Site::new(super::PackageReadStage::Graph, index, "reference"),
+                    row: &[],
+                },
+                nominal.as_ref(),
+            )?;
+            if let Some(position) = missing {
+                return Err(malformed(
+                    paths
+                        .into_iter()
+                        .nth(position)
+                        .expect("recorded reference path"),
+                    CheckedPackageRefusalCause::InvalidValue,
+                ));
             }
-            terms.push(match decode_admitted_body(nominal, &node.body) {
+            let decoded = match nominal {
+                Some(nominal) => Ok(CheckedTerm::NominalBody(Box::new(nominal))),
+                None => body.decode(
+                    node.body.document(),
+                    cx,
+                    Site::new(super::PackageReadStage::Graph, index, "body"),
+                )?,
+            };
+            terms.push(match decoded {
                 Ok(term) => Some(term),
                 Err(_)
                     if matches!(
@@ -3502,7 +3541,7 @@ impl ContractPackageWireV1 {
             for (reference_index, (target, site)) in body_references.iter().enumerate() {
                 let Some(&target) = positions.get(target) else {
                     return Err(malformed(
-                        body_reference_pointer(node, kind, index, reference_index, &[]),
+                        paths[reference_index].clone(),
                         CheckedPackageRefusalCause::InvalidValue,
                     ));
                 };
@@ -3511,6 +3550,7 @@ impl ContractPackageWireV1 {
                 }
             }
             adjacency.push(successors);
+            recorded_paths.push(paths);
             outgoing.insert(node.node_id.clone(), edges);
             if let Some(term) = terms.last().and_then(Option::as_ref) {
                 DependencyReferences::new(&supplied).walk_admitted(
@@ -3528,6 +3568,7 @@ impl ContractPackageWireV1 {
         // In particular, a reference type cannot acquire a scalar target just
         // because the scalar key exists in this graph.
         for (position, (_node, kind)) in self.semantic_graph.nodes.iter().zip(&kinds).enumerate() {
+            cx.charge(0, JsonPointer::root)?;
             if *kind == super::CheckedNodeKind::CompositeType(super::CompositeTypeForm::Reference) {
                 let target = terms
                     .get(position)
@@ -3581,37 +3622,6 @@ impl ContractPackageWireV1 {
             &terms,
             &mut *cx,
         )?;
-        let reference_pointer = |position: usize, reference: usize| match (
-            self.semantic_graph.nodes.get(position),
-            kinds.get(position),
-        ) {
-            (Some(node), Some(kind)) => {
-                body_reference_pointer(node, *kind, position, reference, &[])
-            }
-            _ => JsonPointer::root()
-                .key("semantic_graph")
-                .key("nodes")
-                .index(position)
-                .key("body"),
-        };
-        let recorded_paths: Vec<Vec<JsonPointer>> = self
-            .semantic_graph
-            .nodes
-            .iter()
-            .enumerate()
-            .map(|(position, _)| {
-                (0..adjacency[position]
-                    .iter()
-                    .filter_map(|(_, site)| match site {
-                        super::EdgeSite::Reference(reference) => Some(reference + 1),
-                        _ => None,
-                    })
-                    .max()
-                    .unwrap_or(0))
-                    .map(|reference| reference_pointer(position, reference))
-                    .collect()
-            })
-            .collect();
         let edge_pointer = |vertex: usize, site: super::EdgeSite| match site {
             super::EdgeSite::SemanticType => super::stage_storage::Path::root()
                 .key("semantic_graph")
@@ -3644,6 +3654,7 @@ impl ContractPackageWireV1 {
             .collect::<BTreeMap<_, _>>();
         let mut queue = VecDeque::new();
         for (index, record) in self.feature_accounting.iter().enumerate() {
+            cx.charge(0, JsonPointer::root)?;
             if record.disposition() != ContractDispositionV1::Lowered {
                 continue;
             }
@@ -3662,12 +3673,17 @@ impl ContractPackageWireV1 {
             queue.push_back((*output).clone());
         }
         while let Some(key) = queue.pop_front() {
+            cx.charge(0, JsonPointer::root)?;
             if reached.insert(key.clone()) {
                 if let Some(edges) = outgoing.get(&key) {
-                    queue.extend(edges.iter().cloned());
+                    for edge in edges {
+                        cx.charge(0, JsonPointer::root)?;
+                        queue.push_back(edge.clone());
+                    }
                 }
             }
         }
+        cx.charge(0, JsonPointer::root)?;
         if reached.len() != nodes.len() {
             return Err(malformed(
                 JsonPointer::root().key("semantic_graph").key("nodes"),
@@ -3676,45 +3692,4 @@ impl ContractPackageWireV1 {
         }
         Ok(terms)
     }
-}
-
-// V1 retains its existing diagnostic replay; V2 records paths during intake.
-fn body_reference_pointer(
-    node: &CheckedSemanticNodeV2,
-    kind: CheckedNodeKind,
-    position: usize,
-    reference: usize,
-    row: &[CheckedOperandEntry],
-) -> JsonPointer {
-    let body_steps = [
-        Step::Key("semantic_graph"),
-        Step::Key("nodes"),
-        Step::Index(position),
-        Step::Key("body"),
-    ];
-    let mut seen = 0_usize;
-    let mut found = None;
-    // The walk already succeeded once; a failure here only means no pointer.
-    let nominal = super::wire_nominal_body(kind, &node.body, position)
-        .ok()
-        .flatten();
-    let body = super::TermNode::of(&node.body);
-    let _ = crate::checked_package::common::with_unmetered_ids_row(row, |ids| {
-        super::validate_body(
-            kind,
-            body,
-            body,
-            &Trail::Base(&body_steps),
-            &mut |_target, _site, target_at, _sink, _charge_site| {
-                if seen == reference && found.is_none() {
-                    found = Some(target_at.pointer());
-                }
-                seen = seen.saturating_add(1);
-                Ok(())
-            },
-            ids,
-            nominal.as_ref(),
-        )
-    });
-    found.unwrap_or_else(|| super::node_pointer(position).key("body"))
 }

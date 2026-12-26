@@ -932,12 +932,20 @@ impl<'a, V: TermSource<'a>> Walk for TermWalk<'a, '_, '_, '_, '_, '_, V> {
     type Frame = ();
     type Stop = ValidationFailure;
 
+    #[implements("FR-035-AC-37")]
     fn enter(
         &mut self,
         node: At<'a, bool, V>,
         children: &mut Children<'_, At<'a, bool, V>>,
     ) -> ControlFlow<ValidationFailure> {
         if let Err(failure) = self.cursor.enter_charged(&node, self.charge) {
+            return ControlFlow::Break(failure);
+        }
+        let visit = self
+            .sink
+            .borrow_mut()
+            .charge_work(0, self.site, &mut || self.cursor.trail().pointer());
+        if let Err(failure) = visit {
             return ControlFlow::Break(failure);
         }
         match validate_one(
