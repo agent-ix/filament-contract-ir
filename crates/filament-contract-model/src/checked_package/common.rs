@@ -932,12 +932,20 @@ impl<'a, V: TermSource<'a>> Walk for TermWalk<'a, '_, '_, '_, '_, '_, V> {
     type Frame = ();
     type Stop = ValidationFailure;
 
+    #[implements("FR-035-AC-37")]
     fn enter(
         &mut self,
         node: At<'a, bool, V>,
         children: &mut Children<'_, At<'a, bool, V>>,
     ) -> ControlFlow<ValidationFailure> {
         if let Err(failure) = self.cursor.enter_charged(&node, self.charge) {
+            return ControlFlow::Break(failure);
+        }
+        let visit = self
+            .sink
+            .borrow_mut()
+            .charge_work(0, self.site, &mut || self.cursor.trail().pointer());
+        if let Err(failure) = visit {
             return ControlFlow::Break(failure);
         }
         match validate_one(
@@ -1933,6 +1941,55 @@ mod tests {
     };
     use ix_trace_rs::trace;
     use serde_json::{json, Number, Value};
+
+    #[trace("TC-047", "FR-035-AC-37")]
+    #[test]
+    fn bounded_v1_term_walk_polls_a_sibling_that_needs_no_growth() {
+        use crate::checked_package::v2::{CheckedJson, PackageReadStage, ReadContext, TermNode};
+        use super::{Ids, Site};
+        use filament_exact::{CancelCause, Stop};
+
+        let body = CheckedJson::from_serializable(&json!({
+            "term":"aggregate",
+            "members":[
+                {"term":"reference", "target":{"package":"test", "path":["first"], "ordinal":0}},
+                {"term":"aggregate", "members":[]}
+            ],
+        }))
+        .expect("canonical body");
+        let bounds = crate::exact_fixture::bounds();
+        let storage = crate::exact_fixture::storage();
+        let mut context = ReadContext::bounded(&bounds, &storage);
+        let mut visits = 0;
+        let outcome = validate_term(
+            TermNode::of(&body),
+            TermGrammar::V2,
+            true,
+            &Trail::Base(&[]),
+            &mut |_, _, _, _, _| {
+                visits += 1;
+                bounds.cancel().cancel(CancelCause::Requested);
+                Ok(())
+            },
+            Ids {
+                sink: &mut context,
+                site: Site::new(PackageReadStage::Graph, 0, "body"),
+                row: &[],
+            },
+        );
+        assert_eq!(visits, 1);
+        // Both siblings fit the already allocated path and walk stacks. The
+        // second is valid, so it does not need to reserve a diagnostic either.
+        assert!(
+            matches!(
+                outcome,
+                Err(ValidationFailure::Stopped(Stop::Cancelled {
+                    cause: CancelCause::Requested,
+                }))
+            ),
+            "sibling walk completed without checking cancellation: {outcome:?}"
+        );
+    }
 
     /// A trail materializes as an RFC 6901 pointer: `~` and `/` escaped in
     /// every member name, array elements by index, the empty pointer for the

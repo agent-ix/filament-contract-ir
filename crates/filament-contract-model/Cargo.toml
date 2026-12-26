@@ -86,4 +86,4 @@ unicode-normalization = "=0.1.25"
 [dev-dependencies]
 allocation-counter = "0.8"
 # The step-order replay helpers (Exact FR-419) are test-only.
-filament-exact = { version = "0.3", git = "https://github.com/agent-ix/filament-exact", rev = "595d0c46d60aa268370336c81f19a2e585ebc460" }
+filament-exact = { version = "0.3", git = "https://github.com/agent-ix/filament-exact", rev = "595d0c46d60aa268370336c81f19a2e585ebc460", features = ["test-support"] }
