@@ -113,6 +113,7 @@ pub(super) fn index_body_rows(
             row,
         })
     }));
+    cx.bounds().poll().map_err(ValidationFailure::Stopped)?;
     rows.sort_unstable();
     Ok(rows)
 }
@@ -384,16 +385,16 @@ impl<'a> State<'a> {
         ) {
             return Err(cost.read(CheckedBodyLocationReadError::MissingFunction));
         }
-        let owner = package.wire.semantic_graph.nodes[position]
-            .node_id
-            .package
-            .as_ref();
+        // The names are held and sorted in the graph's own form of each ID,
+        // which is not the caller's when that names the function by slot.
+        let held_id = &package.wire.semantic_graph.nodes[position].node_id;
+        let owner = held_id.package.as_ref();
         if owner != package.wire.name.as_ref() {
             let names = data.selected_function_names.as_deref().unwrap_or_default();
             let (mut first, mut end) = (0, names.len());
             while first < end {
                 let middle = first + (end - first) / 2;
-                match cost.compare(&names[middle].function, function, at)? {
+                match cost.compare(&names[middle].function, held_id, at)? {
                     std::cmp::Ordering::Less => first = middle + 1,
                     std::cmp::Ordering::Equal => break,
                     std::cmp::Ordering::Greater => end = middle,
@@ -628,6 +629,7 @@ impl<'a> State<'a> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{CheckedNodePathSegment, CheckedOperandEntry};
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;
@@ -644,8 +646,32 @@ mod tests {
         serde_json::from_value(id.clone()).expect("node id")
     }
 
+    /// The own ID of a function in `package` that names its body node, the
+    /// second node of the `triple`th row of [`package_of`], as `segment` spells it.
+    fn holding_body(
+        package: &str,
+        name: &str,
+        triple: usize,
+        segment: impl Fn(usize) -> serde_json::Value,
+    ) -> serde_json::Value {
+        json!({"package":package,"path":[name, segment(3 * triple + 1)],"ordinal":0})
+    }
+
+    fn by_index(node: usize) -> serde_json::Value {
+        json!({ "node": node })
+    }
+
+    fn by_slot(_: usize) -> serde_json::Value {
+        json!({ "operand": 0 })
+    }
+
+    fn by_dependency(node: usize) -> serde_json::Value {
+        json!({ "package": "test", "node": node })
+    }
+
     /// A package holding, for each `[function, option, application]`, a
-    /// function whose body is the option value holding the application.
+    /// function whose body is the option value holding the application. A
+    /// function of another package than the graph's is a selected one.
     fn package_of(functions: &[[serde_json::Value; 3]]) -> CheckedPackageV2 {
         let node = |node_id: &serde_json::Value, tag: &str, form: &str, body| {
             json!({
@@ -693,7 +719,17 @@ mod tests {
                 })
             })
             .collect::<Vec<_>>();
-        let wire = super::super::test_support::private_wire(json!({
+        let mut selected = functions
+            .iter()
+            .map(|[caller, _, _]| caller)
+            .filter(|caller| caller["package"] != "test")
+            .collect::<Vec<_>>();
+        selected.sort_by_key(|caller| node_id(caller));
+        let selected = selected
+            .into_iter()
+            .map(|caller| json!({"function":caller,"name":"caller"}))
+            .collect::<Vec<_>>();
+        let mut wire = super::super::test_support::private_wire(json!({
             "contract_version":"filament.checked-package/v2",
             "name":"test",
             "lock":{
@@ -709,11 +745,25 @@ mod tests {
             "checked_term_data":{
                 "equality_decisions":[],"protocol_locations":[],"dispatch_tables":[],
                 "clause_population_bounds": [], "clause_population_domains": [], "body_locations":rows,
-                "probabilistic_claims":[]
+                "probabilistic_claims":[],"selected_function_names":selected
             },
             "source_map":[],"capability_report":[],
             "diagnostics":{"catalog":{"authority":"test","identity":"diagnostics"},"entries":[]}
         }));
+        let graph = &mut wire.semantic_graph;
+        for (node, row) in graph.nodes.iter().zip(&mut graph.operand_rows) {
+            row.extend(
+                node.node_id
+                    .path
+                    .iter()
+                    .filter_map(|segment| match segment {
+                        CheckedNodePathSegment::Index(node) => {
+                            Some(CheckedOperandEntry::Node(*node))
+                        }
+                        _ => None,
+                    }),
+            );
+        }
         let kinds = wire
             .semantic_graph
             .nodes
@@ -730,6 +780,7 @@ mod tests {
             protocol_requirement_joins: crate::checked_package::v2::retained_vector(Vec::new()),
             schedulability_claim_index: crate::checked_package::v2::retained_vector(Vec::new()),
             body_rows: crate::checked_package::v2::retained_body_rows(&wire),
+            slot_positions: crate::checked_package::v2::retained_slot_positions(&wire),
             monitor_plan_index: crate::checked_package::v2::retained_vector(Vec::new()),
             terminal_rows: std::sync::Arc::new(Vec::new()),
             probabilistic_claims: std::sync::Arc::new(Vec::new()),
@@ -770,13 +821,14 @@ mod tests {
     }
 
     /// Reads the body of every one of `count` functions, whose applications sort
-    /// in the reverse order of the functions. Returns the steps of all reads and
-    /// the most storage any one cursor leased.
-    fn read_every_body(count: usize) -> (usize, u64) {
+    /// in the reverse order of the functions, naming each function's body operand
+    /// as `spelled` does. Returns the steps of all reads and the most storage any
+    /// one cursor leased.
+    fn read_every_body(count: usize, spelled: fn(usize) -> serde_json::Value) -> (usize, u64) {
         let functions = (0..count)
             .map(|index| {
                 [
-                    named(&format!("c{index:05}")),
+                    holding_body("test", &format!("c{index:05}"), index, by_index),
                     named(&format!("o{index:05}")),
                     named(&format!("a{:05}", count - index)),
                 ]
@@ -787,13 +839,14 @@ mod tests {
         let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
         let steps = std::cell::Cell::new(0);
         let mut leased = 0;
-        for [function, _, application] in &functions {
+        for (index, [_, _, application]) in functions.iter().enumerate() {
+            let function = holding_body("test", &format!("c{index:05}"), index, spelled);
             let budget = CountingBudget {
                 inner: CheckedNativeTraversalBudget::new(&bounds, &storage),
                 steps: &steps,
             };
             let mut cursor = package
-                .body_locations_with_budget(&node_id(function), budget)
+                .body_locations_with_budget(&node_id(&function), budget)
                 .expect("function body cursor");
             leased = leased.max(storage.live());
             let row = cursor.next_location().expect("step").expect("own row").row;
@@ -807,15 +860,78 @@ mod tests {
     #[test]
     fn reading_every_body_grows_with_the_rows_and_not_with_their_square() {
         const FUNCTIONS: usize = 64;
-        let (steps, leased) = read_every_body(FUNCTIONS);
-        let (more_steps, more_leased) = read_every_body(4 * FUNCTIONS);
-        // Four times the functions add two levels to each binary search, so the
-        // steps stay well under eight times; a scan of all rows is sixteen.
-        assert!(
-            more_steps < 8 * steps,
-            "{steps} steps for {FUNCTIONS} functions, {more_steps} for four times as many"
-        );
-        assert_eq!(leased, more_leased, "one cursor leases its own rows only");
+        for spelled in [by_index, by_slot, by_dependency] {
+            let form = spelled(0);
+            let (steps, leased) = read_every_body(FUNCTIONS, spelled);
+            let (more_steps, more_leased) = read_every_body(4 * FUNCTIONS, spelled);
+            // Four times the functions add two levels to each binary search, so
+            // the steps stay well under eight times; a scan of all rows or of
+            // all nodes is sixteen.
+            assert!(
+                more_steps < 8 * steps,
+                "{form}: {steps} steps for {FUNCTIONS} functions, {more_steps} for four times as many"
+            );
+            assert_eq!(
+                leased, more_leased,
+                "{form}: one cursor leases its own rows only"
+            );
+        }
+    }
+
+    #[trace("TC-491", "FR-038-AC-687")]
+    #[test]
+    fn every_spelling_of_an_own_and_of_a_selected_function_reads_its_body() {
+        let owners = ["test", "models", "models", "test"];
+        let functions = owners
+            .iter()
+            .enumerate()
+            .map(|(triple, owner)| {
+                [
+                    holding_body(owner, &format!("c{triple}"), triple, by_index),
+                    named(&format!("o{triple}")),
+                    named(&format!("a{triple}")),
+                ]
+            })
+            .collect::<Vec<_>>();
+        let package = package_of(&functions);
+        let bounds = crate::exact_fixture::bounds();
+        let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+        for (triple, owner) in owners.iter().enumerate() {
+            for spelled in [by_index, by_slot, by_dependency] {
+                let function = holding_body(owner, &format!("c{triple}"), triple, spelled);
+                let mut cursor = package
+                    .body_locations_with_native_budget(&node_id(&function), &bounds, &storage)
+                    .unwrap_or_else(|error| panic!("{function}: {error:?}"));
+                let row = cursor.next_location().expect("step").expect("own row").row;
+                assert_eq!(
+                    row.application,
+                    node_id(&functions[triple][2]),
+                    "{function}"
+                );
+            }
+        }
+    }
+
+    #[trace("TC-491", "FR-038-AC-687")]
+    #[test]
+    fn a_slot_spelling_two_functions_share_names_neither() {
+        let functions = [0, 1].map(|triple| {
+            [
+                holding_body("test", "c", triple, by_index),
+                named(&format!("o{triple}")),
+                named(&format!("a{triple}")),
+            ]
+        });
+        let package = package_of(&functions);
+        let bounds = crate::exact_fixture::bounds();
+        let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+        let shared = node_id(&holding_body("test", "c", 0, by_slot));
+        assert!(matches!(
+            package.body_locations_with_native_budget(&shared, &bounds, &storage),
+            Err(CheckedBodyLocationCursorError::Read(
+                CheckedBodyLocationReadError::MissingFunction
+            ))
+        ));
     }
 
     #[trace("FR-322-AC-539", "FR-322-AC-541")]

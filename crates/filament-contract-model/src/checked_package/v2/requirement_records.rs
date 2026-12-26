@@ -630,6 +630,8 @@ fn row_key_order(
 mod order_tests;
 
 #[cfg(test)]
+mod source_lookup_tests;
+#[cfg(test)]
 mod storage_tests;
 
 mod path_check;
@@ -1951,8 +1953,13 @@ fn source_position(
     role: &CheckedOccurrenceRole,
     ordinal: u64,
 ) -> Option<usize> {
-    let Ok(found) = sources
-        .find_using(|key, _| Ok::<_, std::convert::Infallible>(key.cmp(&(node, role, ordinal))));
+    #[cfg(test)]
+    read_probe::read(&read_probe::SOURCE_LOOKUPS);
+    let Ok(found) = sources.find_using(|key, _| {
+        #[cfg(test)]
+        read_probe::read(&read_probe::SOURCE_KEYS);
+        Ok::<_, std::convert::Infallible>(key.cmp(&(node, role, ordinal)))
+    });
     found
 }
 
@@ -1963,7 +1970,7 @@ fn source_position(
 fn next_expression(occurrences: &[CheckedOccurrence], next: &mut usize) -> Option<u64> {
     while let Some(occurrence) = occurrences.get(*next) {
         #[cfg(test)]
-        occurrence_probe::read();
+        read_probe::read(&read_probe::OCCURRENCES);
         if occurrence.role == CheckedOccurrenceRole::Expression {
             return Some(occurrence.ordinal);
         }
@@ -1972,22 +1979,28 @@ fn next_expression(occurrences: &[CheckedOccurrence], next: &mut usize) -> Optio
     None
 }
 
-/// Counts the occurrences the owner walk reads.
+/// Counts the table reads a test bounds, one count for each table.
 #[cfg(test)]
-mod occurrence_probe {
+mod read_probe {
     use std::cell::Cell;
+    use std::thread::LocalKey;
 
     thread_local! {
-        static READS: Cell<u64> = const { Cell::new(0) };
+        /// The occurrences the owner walk reads.
+        pub(super) static OCCURRENCES: Cell<u64> = const { Cell::new(0) };
+        /// The source-map entries the record checks look up.
+        pub(super) static SOURCE_LOOKUPS: Cell<u64> = const { Cell::new(0) };
+        /// The source-map keys those lookups compare.
+        pub(super) static SOURCE_KEYS: Cell<u64> = const { Cell::new(0) };
     }
 
-    pub(super) fn read() {
-        READS.with(|count| count.set(count.get() + 1));
+    pub(super) fn read(table: &'static LocalKey<Cell<u64>>) {
+        table.set(table.get() + 1);
     }
 
-    /// The reads since the last call.
-    pub(super) fn take() -> u64 {
-        READS.with(|count| count.replace(0))
+    /// The reads of `table` since the last call.
+    pub(super) fn take(table: &'static LocalKey<Cell<u64>>) -> u64 {
+        table.replace(0)
     }
 }
 
@@ -3501,7 +3514,7 @@ mod tests {
     /// each behind a claim occurrence, is visited once for each of them.
     fn occurrence_reads(count: u64) -> u64 {
         use super::super::stage_storage::{Path, Site};
-        use super::{occurrence_probe, walk_owner_expression, OwnerWalkTask};
+        use super::{read_probe, walk_owner_expression, OwnerWalkTask};
         use crate::checked_package::shared::{CheckedOccurrence, CheckedOccurrenceRole};
         use crate::checked_package::v2::{
             CheckedJson, GraphIndex, PackageReadStage, RawSemanticNodeV2, ReadContext,
@@ -3568,7 +3581,7 @@ mod tests {
         let site = Site::new(PackageReadStage::Graph, 0, "requirement_items", at);
         let mut next = vec![0_usize; 2];
         let mut pending: Vec<OwnerWalkTask<'_>> = Vec::new();
-        occurrence_probe::take();
+        read_probe::take(&read_probe::OCCURRENCES);
         walk_owner_expression(
             0,
             0,
@@ -3594,7 +3607,7 @@ mod tests {
             nodes[1].occurrences.len(),
             "every visit has its own"
         );
-        occurrence_probe::take()
+        read_probe::take(&read_probe::OCCURRENCES)
     }
 
     #[trace("TC-488", "FR-038-AC-688")]

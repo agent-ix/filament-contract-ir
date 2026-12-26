@@ -1706,12 +1706,8 @@ pub enum CheckedPackageV2ReadResult {
     Stopped(filament_exact::Stop),
 }
 
-/// The graph in its wire form and the positions of the nodes whose own ID
-/// holds an operand slot, by those bytes.
+/// The requirement sidecars with their IDs in the wire form of the graph.
 struct SlotView {
-    /// The positions of the slot-holding nodes, sorted by node ID bytes and
-    /// then position.
-    positions: Vec<usize>,
     requirement_items: Vec<RequirementItemRow>,
     path_condition_frames: Vec<PathConditionFrame>,
     value_validity_record_index: Vec<(CheckedNodeId, Vec<usize>)>,
@@ -1741,12 +1737,15 @@ pub struct CheckedPackageV2 {
     terminal_rows: Arc<Vec<TerminalRow>>,
     /// The admitted probabilistic claim nodes in structural node-key order.
     probabilistic_claims: Arc<Vec<CheckedProbabilisticClaimNode>>,
-    /// Admission-derived ordered row indexes and node positions.
+    /// Admission-derived requirement rows and their owner index.
     slot_view: Arc<std::sync::OnceLock<SlotView>>,
     /// Admission-derived position of each exact source occurrence.
     pub(in crate::checked_package) source_index: Arc<PositionIndex>,
     /// The captured body rows, grouped by function.
     body_rows: RetainedVector<body_location_read::BodyRow>,
+    /// The positions of the nodes whose own ID holds an operand slot, sorted
+    /// by that ID as `graph()` shows it and then position.
+    slot_positions: RetainedVector<usize>,
     /// Body terms and resolved lowering edges, retained from graph admission.
     lowering_facts: RetainedVector<lower::LoweringNodeFacts>,
     /// The byte limit this package was read under: the ceiling of every
@@ -1788,6 +1787,7 @@ struct AdmissionBuffers {
     _timed_model_roots: RetainedVector<usize>,
     _structural_keys: RetainedVector<std::sync::Arc<CheckedNodeId>>,
     _body_rows: RetainedVector<body_location_read::BodyRow>,
+    _slot_positions: RetainedVector<usize>,
     _lowering_facts: RetainedVector<lower::LoweringNodeFacts>,
     _protocol_requirement_joins: RetainedVector<protocol_requirement_occurrences::RowJoins>,
 }
@@ -1867,6 +1867,7 @@ impl CheckedPackageV2 {
             _timed_model_roots: self.timed_model_roots.clone(),
             _structural_keys: self.structural_keys.clone(),
             _body_rows: self.body_rows.clone(),
+            _slot_positions: self.slot_positions.clone(),
             _lowering_facts: self.lowering_facts.clone(),
             _protocol_requirement_joins: self.protocol_requirement_joins.clone(),
         };
@@ -2622,6 +2623,14 @@ impl CheckedPackageV2 {
         let (mut wire, bodies) = intake::decode_borrowed_wire(&document, budget)
             .map_err(|failure| classify_dependency_entry_shape(failure, &document))?;
         intake::check_lossless_source(&document, &wire, budget)?;
+        // The document's own spelling of each ID orders the slot lookups, so
+        // this index is made before the slots are resolved.
+        let nodes = &wire.semantic_graph.nodes;
+        let slot_positions = graph_storage::index_slot_positions(
+            nodes.len(),
+            |position| &nodes[position].node_id,
+            budget,
+        )?;
         // Every later stage compares operands by graph index, so each node-held
         // slot is read through its row once here.
         node_index::resolve_slots(&mut wire, &bodies, budget)?;
@@ -2832,6 +2841,7 @@ impl CheckedPackageV2 {
         let timed_model_roots = budget.retain_vector(package, timed_model_roots)?;
         let structural_keys = budget.retain_vector(package, structural_keys)?;
         let body_rows = budget.retain_vector(package, body_rows)?;
+        let slot_positions = budget.retain_vector(package, slot_positions)?;
         let lowering_facts = budget.retain_vector(package, lowering_facts)?;
         let protocol_requirement_joins =
             budget.retain_vector(package, protocol_requirement_joins)?;
@@ -2855,6 +2865,7 @@ impl CheckedPackageV2 {
             use_location_roots,
             source_index,
             body_rows,
+            slot_positions,
             lowering_facts,
             bytes: limits.bytes,
             models,
@@ -2916,24 +2927,6 @@ impl CheckedPackageV2 {
 
     fn slot_view(&self) -> &SlotView {
         self.slot_view.get_or_init(|| {
-            let graph = &self.wire.semantic_graph;
-            let nodes = &graph.nodes;
-            let mut positions: Vec<usize> = (0..nodes.len())
-                .filter(|&position| {
-                    node_index::holds_slot(&wire_identity(
-                        &nodes[position].node_id,
-                        &graph.operand_rows[position],
-                    ))
-                })
-                .collect();
-            positions.sort_unstable_by(|left, right| {
-                wire_identity(&nodes[*left].node_id, &graph.operand_rows[*left])
-                    .cmp(&wire_identity(
-                        &nodes[*right].node_id,
-                        &graph.operand_rows[*right],
-                    ))
-                    .then(left.cmp(right))
-            });
             let requirement_items = requirement_records::retain_rows(
                 self.wire.requirement_items.as_deref(),
                 &self.wire.semantic_graph.nodes,
@@ -2949,7 +2942,6 @@ impl CheckedPackageV2 {
             );
             let value_validity_record_index = requirement_records::owner_index(&requirement_items);
             SlotView {
-                positions,
                 requirement_items,
                 path_condition_frames,
                 value_validity_record_index,
@@ -3018,9 +3010,9 @@ impl CheckedPackageV2 {
     /// when their rows differ, so such an ID names none.
     fn position_of(&self, id: &CheckedNodeId) -> Option<usize> {
         if node_index::holds_slot(id) {
-            let view = self.slot_view();
+            let positions = self.slot_positions.as_slice();
             let graph = &self.wire.semantic_graph;
-            let first = view.positions.partition_point(|&position| {
+            let first = positions.partition_point(|&position| {
                 wire_identity(
                     &graph.nodes[position].node_id,
                     &graph.operand_rows[position],
@@ -3028,7 +3020,7 @@ impl CheckedPackageV2 {
                 .as_ref()
                     < id
             });
-            let found = view.positions.get(first).filter(|&&position| {
+            let found = positions.get(first).filter(|&&position| {
                 wire_identity(
                     &graph.nodes[position].node_id,
                     &graph.operand_rows[position],
@@ -3037,7 +3029,7 @@ impl CheckedPackageV2 {
                     == id
             })?;
             // Equal bytes in two nodes name none: the rows tell them apart.
-            let unique = view.positions.get(first + 1).is_none_or(|&next| {
+            let unique = positions.get(first + 1).is_none_or(|&next| {
                 wire_identity(&graph.nodes[next].node_id, &graph.operand_rows[next]).as_ref() != id
             });
             return unique.then_some(*found);
@@ -7743,6 +7735,7 @@ mod tests {
                         Vec::new(),
                     ),
                     body_rows: crate::checked_package::v2::retained_body_rows(&wire),
+                    slot_positions: crate::checked_package::v2::retained_slot_positions(&wire),
                     monitor_plan_index: crate::checked_package::v2::retained_vector(Vec::new()),
                     terminal_rows: std::sync::Arc::new(Vec::new()),
                     probabilistic_claims: std::sync::Arc::new(Vec::new()),
@@ -8492,7 +8485,8 @@ mod missing_claim_sidecar_tests {
 mod retained_fixture;
 #[cfg(test)]
 use retained_fixture::{
-    retained_body_rows, retained_node_index, retained_source_index, retained_vector,
+    retained_body_rows, retained_node_index, retained_slot_positions, retained_source_index,
+    retained_vector,
 };
 
 #[cfg(test)]
