@@ -5,11 +5,15 @@ use super::body_locations::{in_body_scope, is_term};
 use super::checked_term_data::{
     CheckedBodyLocationOrigin, CheckedBodySemanticLocation, CheckedKeyOrdinal,
 };
+use super::native_join_budget::PackageReadStage;
+use super::retained_index::PositionIndex;
+use super::stage_storage::ScratchVec;
 use super::traversal_budget::{CheckedNativeTraversalBudget, CheckedTraversalBudget};
 use super::{
-    CheckedBindingNameKind, CheckedNodeId, CheckedNodeKind, CheckedPackageV2, CheckedTerm,
-    NativeJoinLocus, NativeJoinLocusSource,
+    read_charge, CheckedBindingNameKind, CheckedNodeId, CheckedNodeKind, CheckedPackageV2,
+    CheckedPackageWireV2, CheckedTerm, NativeJoinLocus, NativeJoinLocusSource, ReadContext,
 };
+use crate::checked_package::common::ValidationFailure;
 use filament_exact::{Bounds, Needed, PhysicalStop, Stop, StorageBudget, StorageLease};
 use ix_trace_rs::implements;
 use std::cmp::Ordering;
@@ -76,6 +80,44 @@ pub struct CheckedBodyLocationRead<'a> {
     pub path: &'a [CheckedKeyOrdinal],
 }
 
+/// One captured body row by graph positions. The admitted package keeps these
+/// in field order, so the rows of one function are contiguous and, within it,
+/// the rows of one application are in rank order.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) struct BodyRow {
+    function: usize,
+    application: usize,
+    row: usize,
+}
+
+/// The body rows of an admitted package in `BodyRow` order. Admission has
+/// resolved both identities of every row, so none is left out.
+#[implements("FR-038-AC-687", "FR-358-AC-12")]
+pub(super) fn index_body_rows(
+    wire: &CheckedPackageWireV2,
+    positions: &PositionIndex,
+    cx: &mut ReadContext<'_>,
+) -> Result<ScratchVec<BodyRow>, ValidationFailure> {
+    let locations = wire
+        .checked_term_data
+        .as_ref()
+        .map_or(&[][..], |data| &data.body_locations);
+    let site = read_charge::Site::new(PackageReadStage::Retained, 0, "body_rows");
+    let mut rows = read_charge::with_capacity_on(cx, site, locations.len())?;
+    let nodes = &wire.semantic_graph.nodes;
+    rows.extend(locations.iter().enumerate().filter_map(|(row, held)| {
+        let CheckedBodyLocationOrigin::FunctionBody { function, .. } = &held.location.origin;
+        Some(BodyRow {
+            function: positions.node(nodes, function)?,
+            application: positions.node(nodes, &held.application)?,
+            row,
+        })
+    }));
+    cx.bounds().poll().map_err(ValidationFailure::Stopped)?;
+    rows.sort_unstable();
+    Ok(rows)
+}
+
 enum Task<'a> {
     Node(usize),
     Term(&'a CheckedTerm),
@@ -84,7 +126,9 @@ struct State<'a> {
     package: &'a CheckedPackageV2,
     owner: &'a str,
     rows: &'a [CheckedBodySemanticLocation],
-    slots: Vec<(usize, usize)>,
+    /// The function's own rows, in application and then rank order.
+    slots: &'a [BodyRow],
+    /// The visits made to an application, at its first slot.
     visits: Vec<usize>,
     pending: Vec<Task<'a>>,
     path: Vec<CheckedKeyOrdinal>,
@@ -234,24 +278,6 @@ impl<B: CheckedTraversalBudget> Caller<B> {
         super::traversal_budget::node_position(package, id, &mut self.budget, package_at().0)
             .map_err(comparison_failure)
     }
-    /// The slot indices in (application, row) order; the returned block stays
-    /// leased until the caller releases it.
-    #[implements("FR-038-AC-665", "FR-038-AC-669")]
-    fn sort(&mut self, slots: &[(usize, usize)], at: At) -> Result<Vec<usize>, Failure<B>> {
-        let sorted = super::use_location_walk::sort_indices(
-            slots.len(),
-            &mut BoundedSort { cost: self, at },
-            |left, right, _| {
-                Ok(slots[left]
-                    .0
-                    .cmp(&slots[right].0)
-                    .then(slots[left].1.cmp(&slots[right].1)))
-            },
-        )?;
-        // The merge buffer was dropped inside the sort; only the order remains.
-        self.release(slots.len() * std::mem::size_of::<usize>());
-        Ok(sorted)
-    }
 }
 #[implements("FR-038-AC-665", "FR-038-AC-669")]
 fn comparison_failure<E>(
@@ -266,34 +292,6 @@ fn comparison_failure<E>(
         }
     }
 }
-struct BoundedSort<'a, B> {
-    cost: &'a mut Caller<B>,
-    at: At,
-}
-impl<B: CheckedTraversalBudget> super::use_location_walk::Charge for BoundedSort<'_, B> {
-    type Error = Failure<B>;
-    #[implements("FR-038-AC-665", "FR-038-AC-669")]
-    fn visit(&mut self, _: super::CheckedUseLocationLocus, _: u64) -> Result<(), Self::Error> {
-        self.cost.poll()
-    }
-    #[implements("FR-038-AC-665", "FR-038-AC-669")]
-    fn storage(
-        &mut self,
-        _: super::CheckedUseLocationLocus,
-        bytes: usize,
-    ) -> Result<(), Self::Error> {
-        self.cost.reservation(self.at, bytes)
-    }
-    fn release(&mut self, bytes: usize) {
-        self.cost.release(bytes);
-    }
-    fn unavailable(&mut self, bytes: usize) -> Self::Error {
-        Caller::<B>::stopped(Stop::Physical(PhysicalStop::Allocation {
-            requested_bytes: bytes,
-        }))
-    }
-}
-
 impl CheckedPackageV2 {
     /// Rebuild captured paths under the original caller's bounds and storage.
     /// Cancellation and storage refusals return the caller's own error.
@@ -341,8 +339,29 @@ impl<B: CheckedTraversalBudget> CheckedBodyLocationsWithBudget<'_, B> {
         self.state.next(&mut self.cost)
     }
 }
+/// The first of `rows` for which `before` is false, observing the caller's
+/// cancellation at each probe.
+#[implements("FR-038-AC-665", "FR-038-AC-687")]
+fn lower_bound<B: CheckedTraversalBudget>(
+    rows: &[BodyRow],
+    cost: &Caller<B>,
+    before: impl Fn(&BodyRow) -> bool,
+) -> Result<usize, Failure<B>> {
+    let (mut low, mut high) = (0, rows.len());
+    while low < high {
+        cost.poll()?;
+        let middle = low + (high - low) / 2;
+        if before(&rows[middle]) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    Ok(low)
+}
+
 impl<'a> State<'a> {
-    #[implements("FR-038-AC-665", "FR-038-AC-669")]
+    #[implements("FR-038-AC-665", "FR-038-AC-669", "FR-038-AC-687")]
     #[implements("FSpec-FR-322-AC-678")]
     fn new<B: CheckedTraversalBudget>(
         package: &'a CheckedPackageV2,
@@ -366,16 +385,16 @@ impl<'a> State<'a> {
         ) {
             return Err(cost.read(CheckedBodyLocationReadError::MissingFunction));
         }
-        let owner = package.wire.semantic_graph.nodes[position]
-            .node_id
-            .package
-            .as_ref();
+        // The names are held and sorted in the graph's own form of each ID,
+        // which is not the caller's when that names the function by slot.
+        let held_id = &package.wire.semantic_graph.nodes[position].node_id;
+        let owner = held_id.package.as_ref();
         if owner != package.wire.name.as_ref() {
             let names = data.selected_function_names.as_deref().unwrap_or_default();
             let (mut first, mut end) = (0, names.len());
             while first < end {
                 let middle = first + (end - first) / 2;
-                match cost.compare(&names[middle].function, function, at)? {
+                match cost.compare(&names[middle].function, held_id, at)? {
                     std::cmp::Ordering::Less => first = middle + 1,
                     std::cmp::Ordering::Equal => break,
                     std::cmp::Ordering::Greater => end = middle,
@@ -409,7 +428,7 @@ impl<'a> State<'a> {
             package,
             owner,
             rows,
-            slots: Vec::new(),
+            slots: &[],
             visits: Vec::new(),
             pending: Vec::new(),
             path: Vec::new(),
@@ -432,37 +451,12 @@ impl<'a> State<'a> {
         {
             return Ok(state);
         }
-        let nodes = package.wire.semantic_graph.nodes.len();
-        cost.allocate(&mut state.visits, nodes, at)?;
-        state.visits.resize(nodes, 0);
-        cost.allocate(&mut state.slots, rows.len(), at)?;
-        for (row_index, row) in rows.iter().enumerate() {
-            let at = row_at(row_index);
-            cost.poll()?;
-            let CheckedBodyLocationOrigin::FunctionBody {
-                function: owner, ..
-            } = &row.location.origin;
-            if cost.compare(owner, function, at)?.is_eq() {
-                let application = cost
-                    .position(package, &row.application)?
-                    .ok_or_else(|| cost.read(CheckedBodyLocationReadError::MissingRow))?;
-                state.slots.push((application, row_index));
-            }
-        }
-        // Fallible insertion sorting would be quadratic on shared rows. Use
-        // the shared leased index-sort owner, then move scalar slot entries.
-        let order = cost.sort(&state.slots, at)?;
-        let order_bytes = order.capacity() * std::mem::size_of::<usize>();
-        let mut sorted = Vec::new();
-        cost.allocate(&mut sorted, order.len(), at)?;
-        for index in order {
-            cost.poll()?;
-            sorted.push(state.slots[index]);
-        }
-        cost.release(order_bytes);
-        let former_slots = state.slots.capacity() * std::mem::size_of::<(usize, usize)>();
-        state.slots = sorted;
-        cost.release(former_slots);
+        let held = package.body_rows.as_slice();
+        let first = lower_bound(held, cost, |slot| slot.function < position)?;
+        let end = lower_bound(held, cost, |slot| slot.function <= position)?;
+        state.slots = &held[first..end];
+        cost.allocate(&mut state.visits, state.slots.len(), at)?;
+        state.visits.resize(state.slots.len(), 0);
         state.push(Task::Node(start), node_at(start), cost)?;
         Ok(state)
     }
@@ -519,13 +513,13 @@ impl<'a> State<'a> {
         }
     }
     fn release_storage<B: CheckedTraversalBudget>(&mut self, cost: &mut Caller<B>) {
-        self.slots = Vec::new();
+        self.slots = &[];
         self.visits = Vec::new();
         self.pending = Vec::new();
         self.path = Vec::new();
         cost.finish();
     }
-    #[implements("FR-038-AC-665", "FR-038-AC-669")]
+    #[implements("FR-038-AC-665", "FR-038-AC-669", "FR-038-AC-687")]
     #[implements("FSpec-FR-322-AC-678")]
     fn advance<B: CheckedTraversalBudget>(
         &mut self,
@@ -553,19 +547,11 @@ impl<'a> State<'a> {
                         .get(position)
                         .is_some_and(|kind| is_term(*kind, &node.body))
                     {
-                        let (mut low, mut high) = (0, self.slots.len());
-                        while low < high {
-                            cost.poll()?;
-                            let mid = low + (high - low) / 2;
-                            if self.slots[mid].0 < position {
-                                low = mid + 1;
-                            } else {
-                                high = mid;
-                            }
-                        }
+                        let low =
+                            lower_bound(self.slots, cost, |slot| slot.application < position)?;
                         let rank = self
                             .visits
-                            .get_mut(position)
+                            .get_mut(low)
                             .ok_or_else(|| cost.read(CheckedBodyLocationReadError::MissingRow))?;
                         let selected = low
                             .checked_add(*rank)
@@ -573,8 +559,8 @@ impl<'a> State<'a> {
                         let row_index = self
                             .slots
                             .get(selected)
-                            .filter(|(application, _)| *application == position)
-                            .map(|(_, row)| *row)
+                            .filter(|slot| slot.application == position)
+                            .map(|slot| slot.row)
                             .ok_or_else(|| cost.read(CheckedBodyLocationReadError::MissingRow))?;
                         *rank += 1;
                         let row = &self.rows[row_index];
@@ -643,15 +629,51 @@ impl<'a> State<'a> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{CheckedNodePathSegment, CheckedOperandEntry};
     use super::*;
     use ix_trace_rs::trace;
     use serde_json::json;
 
     fn fixture_package() -> CheckedPackageV2 {
-        let caller = super::super::test_support::id('c');
-        let outer = super::super::test_support::id('o');
-        let app = super::super::test_support::id('a');
-        let node = |node_id: serde_json::Value, tag: &str, form: &str, body| {
+        package_of(&[["c", "o", "a"].map(named)])
+    }
+
+    fn named(name: &str) -> serde_json::Value {
+        json!({"package":"test","path":[name],"ordinal":0})
+    }
+
+    fn node_id(id: &serde_json::Value) -> CheckedNodeId {
+        serde_json::from_value(id.clone()).expect("node id")
+    }
+
+    /// The own ID of a function in `package` that names its body node, the
+    /// second node of the `triple`th row of [`package_of`], as `segment` spells it.
+    fn holding_body(
+        package: &str,
+        name: &str,
+        triple: usize,
+        segment: impl Fn(usize) -> serde_json::Value,
+    ) -> serde_json::Value {
+        json!({"package":package,"path":[name, segment(3 * triple + 1)],"ordinal":0})
+    }
+
+    fn by_index(node: usize) -> serde_json::Value {
+        json!({ "node": node })
+    }
+
+    fn by_slot(_: usize) -> serde_json::Value {
+        json!({ "operand": 0 })
+    }
+
+    fn by_dependency(node: usize) -> serde_json::Value {
+        json!({ "package": "test", "node": node })
+    }
+
+    /// A package holding, for each `[function, option, application]`, a
+    /// function whose body is the option value holding the application. A
+    /// function of another package than the graph's is a selected one.
+    fn package_of(functions: &[[serde_json::Value; 3]]) -> CheckedPackageV2 {
+        let node = |node_id: &serde_json::Value, tag: &str, form: &str, body| {
             json!({
                 "node_id":node_id,
                 "schema_version":"filament.checked-semantic-graph/v2",
@@ -663,7 +685,51 @@ mod tests {
                 "body":body
             })
         };
-        let wire = super::super::test_support::private_wire(json!({
+        let holds = |name: &str, target: &serde_json::Value| {
+            json!({
+                "term":"aggregate",
+                "members":[{"term":"binding","name":name,"value":{"term":"reference","target":target}}]
+            })
+        };
+        let nodes = functions
+            .iter()
+            .flat_map(|[caller, outer, app]| {
+                [
+                    node(caller, "function", "pure_function", holds("body", outer)),
+                    node(outer, "value", "option_value", holds("some", app)),
+                    node(app, "expression", "binary", json!({
+                        "term":"application","operator":"binary",
+                        "operation":{"identity":"filament.op.test","laws":[],"mode":null,"member":null,"leaves":[]},
+                        "result_type":app,"arguments":[]
+                    })),
+                ]
+            })
+            .collect::<Vec<_>>();
+        let rows = functions
+            .iter()
+            .map(|[caller, _, app]| {
+                json!({
+                    "application":app,
+                    "occurrence":{"role":"expression","ordinal":0},
+                    "term_ordinal":0,
+                    "location":{
+                        "origin":{"kind":"function_body","function":caller,"name":"caller","index":0},
+                        "up":0,"down":[0]
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut selected = functions
+            .iter()
+            .map(|[caller, _, _]| caller)
+            .filter(|caller| caller["package"] != "test")
+            .collect::<Vec<_>>();
+        selected.sort_by_key(|caller| node_id(caller));
+        let selected = selected
+            .into_iter()
+            .map(|caller| json!({"function":caller,"name":"caller"}))
+            .collect::<Vec<_>>();
+        let mut wire = super::super::test_support::private_wire(json!({
             "contract_version":"filament.checked-package/v2",
             "name":"test",
             "lock":{
@@ -674,38 +740,30 @@ mod tests {
             },
             "semantic_graph":{
                 "graph_version":"filament.checked-semantic-graph/v2",
-                "nodes":[
-                    node(caller.clone(), "function", "pure_function", json!({
-                        "term":"aggregate",
-                        "members":[{"term":"binding","name":"body","value":{"term":"reference","target":outer}}]
-                    })),
-                    node(outer, "value", "option_value", json!({
-                        "term":"aggregate",
-                        "members":[{"term":"binding","name":"some","value":{"term":"reference","target":app}}]
-                    })),
-                    node(app.clone(), "expression", "binary", json!({
-                        "term":"application","operator":"binary",
-                        "operation":{"identity":"filament.op.test","laws":[],"mode":null,"member":null,"leaves":[]},
-                        "result_type":app.clone(),"arguments":[]
-                    }))
-                ]
+                "nodes":nodes
             },
             "checked_term_data":{
                 "equality_decisions":[],"protocol_locations":[],"dispatch_tables":[],
-                "clause_population_bounds": [], "clause_population_domains": [], "body_locations":[{
-                    "application":app,
-                    "occurrence":{"role":"expression","ordinal":0},
-                    "term_ordinal":0,
-                    "location":{
-                        "origin":{"kind":"function_body","function":caller,"name":"caller","index":0},
-                        "up":0,"down":[0]
-                    }
-                }],
-                "probabilistic_claims":[]
+                "clause_population_bounds": [], "clause_population_domains": [], "body_locations":rows,
+                "probabilistic_claims":[],"selected_function_names":selected
             },
             "source_map":[],"capability_report":[],
             "diagnostics":{"catalog":{"authority":"test","identity":"diagnostics"},"entries":[]}
         }));
+        let graph = &mut wire.semantic_graph;
+        for (node, row) in graph.nodes.iter().zip(&mut graph.operand_rows) {
+            row.extend(
+                node.node_id
+                    .path
+                    .iter()
+                    .filter_map(|segment| match segment {
+                        CheckedNodePathSegment::Index(node) => {
+                            Some(CheckedOperandEntry::Node(*node))
+                        }
+                        _ => None,
+                    }),
+            );
+        }
         let kinds = wire
             .semantic_graph
             .nodes
@@ -721,6 +779,8 @@ mod tests {
             correlation: Default::default(),
             protocol_requirement_joins: crate::checked_package::v2::retained_vector(Vec::new()),
             schedulability_claim_index: crate::checked_package::v2::retained_vector(Vec::new()),
+            body_rows: crate::checked_package::v2::retained_body_rows(&wire),
+            slot_positions: crate::checked_package::v2::retained_slot_positions(&wire),
             monitor_plan_index: crate::checked_package::v2::retained_vector(Vec::new()),
             terminal_rows: std::sync::Arc::new(Vec::new()),
             probabilistic_claims: std::sync::Arc::new(Vec::new()),
@@ -743,12 +803,143 @@ mod tests {
         .retain_original_admission()
     }
 
+    /// The caller's context, counting the reads of its bounds. The cursor reads
+    /// them at each step.
+    struct CountingBudget<'a> {
+        inner: CheckedNativeTraversalBudget<'a>,
+        steps: &'a std::cell::Cell<usize>,
+    }
+    impl CheckedTraversalBudget for CountingBudget<'_> {
+        type Error = Stop;
+        fn bounds(&self) -> &Bounds {
+            self.steps.set(self.steps.get() + 1);
+            self.inner.bounds()
+        }
+        fn storage(&self) -> &StorageBudget {
+            self.inner.storage()
+        }
+    }
+
+    /// Reads the body of every one of `count` functions, whose applications sort
+    /// in the reverse order of the functions, naming each function's body operand
+    /// as `spelled` does. Returns the steps of all reads and the most storage any
+    /// one cursor leased.
+    fn read_every_body(count: usize, spelled: fn(usize) -> serde_json::Value) -> (usize, u64) {
+        let functions = (0..count)
+            .map(|index| {
+                [
+                    holding_body("test", &format!("c{index:05}"), index, by_index),
+                    named(&format!("o{index:05}")),
+                    named(&format!("a{:05}", count - index)),
+                ]
+            })
+            .collect::<Vec<_>>();
+        let package = package_of(&functions);
+        let bounds = crate::exact_fixture::bounds();
+        let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+        let steps = std::cell::Cell::new(0);
+        let mut leased = 0;
+        for (index, [_, _, application]) in functions.iter().enumerate() {
+            let function = holding_body("test", &format!("c{index:05}"), index, spelled);
+            let budget = CountingBudget {
+                inner: CheckedNativeTraversalBudget::new(&bounds, &storage),
+                steps: &steps,
+            };
+            let mut cursor = package
+                .body_locations_with_budget(&node_id(&function), budget)
+                .expect("function body cursor");
+            leased = leased.max(storage.live());
+            let row = cursor.next_location().expect("step").expect("own row").row;
+            assert_eq!(row.application, node_id(application));
+            assert!(cursor.next_location().expect("cursor exhaustion").is_none());
+        }
+        (steps.get(), leased)
+    }
+
+    #[trace("TC-491", "FR-038-AC-687")]
+    #[test]
+    fn reading_every_body_grows_with_the_rows_and_not_with_their_square() {
+        const FUNCTIONS: usize = 64;
+        for spelled in [by_index, by_slot, by_dependency] {
+            let form = spelled(0);
+            let (steps, leased) = read_every_body(FUNCTIONS, spelled);
+            let (more_steps, more_leased) = read_every_body(4 * FUNCTIONS, spelled);
+            // Four times the functions add two levels to each binary search, so
+            // the steps stay well under eight times; a scan of all rows or of
+            // all nodes is sixteen.
+            assert!(
+                more_steps < 8 * steps,
+                "{form}: {steps} steps for {FUNCTIONS} functions, {more_steps} for four times as many"
+            );
+            assert_eq!(
+                leased, more_leased,
+                "{form}: one cursor leases its own rows only"
+            );
+        }
+    }
+
+    #[trace("TC-491", "FR-038-AC-687")]
+    #[test]
+    fn every_spelling_of_an_own_and_of_a_selected_function_reads_its_body() {
+        let owners = ["test", "models", "models", "test"];
+        let functions = owners
+            .iter()
+            .enumerate()
+            .map(|(triple, owner)| {
+                [
+                    holding_body(owner, &format!("c{triple}"), triple, by_index),
+                    named(&format!("o{triple}")),
+                    named(&format!("a{triple}")),
+                ]
+            })
+            .collect::<Vec<_>>();
+        let package = package_of(&functions);
+        let bounds = crate::exact_fixture::bounds();
+        let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+        for (triple, owner) in owners.iter().enumerate() {
+            for spelled in [by_index, by_slot, by_dependency] {
+                let function = holding_body(owner, &format!("c{triple}"), triple, spelled);
+                let mut cursor = package
+                    .body_locations_with_native_budget(&node_id(&function), &bounds, &storage)
+                    .unwrap_or_else(|error| panic!("{function}: {error:?}"));
+                let row = cursor.next_location().expect("step").expect("own row").row;
+                assert_eq!(
+                    row.application,
+                    node_id(&functions[triple][2]),
+                    "{function}"
+                );
+            }
+        }
+    }
+
+    #[trace("TC-491", "FR-038-AC-687")]
+    #[test]
+    fn a_slot_spelling_two_functions_share_names_neither() {
+        let functions = [0, 1].map(|triple| {
+            [
+                holding_body("test", "c", triple, by_index),
+                named(&format!("o{triple}")),
+                named(&format!("a{triple}")),
+            ]
+        });
+        let package = package_of(&functions);
+        let bounds = crate::exact_fixture::bounds();
+        let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+        let shared = node_id(&holding_body("test", "c", 0, by_slot));
+        assert!(matches!(
+            package.body_locations_with_native_budget(&shared, &bounds, &storage),
+            Err(CheckedBodyLocationCursorError::Read(
+                CheckedBodyLocationReadError::MissingFunction
+            ))
+        ));
+    }
+
     #[trace("FR-322-AC-539", "FR-322-AC-541")]
     #[test]
     fn body_cursor_pairs_option_payload_row_with_rebuilt_path() {
         let package = fixture_package();
-        let function = super::super::test_support::node_id('c');
-        let expected_application = super::super::test_support::node_id('a');
+        let function = node_id(&named("c"));
+        let expected_application = node_id(&named("a"));
         let bounds = crate::exact_fixture::bounds();
         let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
         let mut cursor = package
@@ -776,7 +967,7 @@ mod tests {
     #[test]
     fn body_cursor_stops_on_cancellation_and_below_the_live_storage_need() {
         let package = fixture_package();
-        let function = super::super::test_support::node_id('c');
+        let function = node_id(&named("c"));
         let bounds = crate::exact_fixture::bounds();
         let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
         drop(

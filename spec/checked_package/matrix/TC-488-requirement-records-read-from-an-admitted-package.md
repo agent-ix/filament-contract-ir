@@ -11,7 +11,7 @@ relationships:
 
 ## Description
 
-Verify [FR-376](../functional/FR-376-admit-the-requirement-records-of-a-checked-package.md):
+Verify [FR-376](../functional/FR-376-admit-the-requirement-records-of-a-checked-package.md) and FR-038-AC-688:
 the reader admits FSpec FR-825's `requirement_items` rows and
 `claim`/`value_validity` and `claim`/`operation_contract` nodes, refuses each defect with FR-825's code, cause
 and pointer in FR-322's check order, and exposes the records through
@@ -68,6 +68,11 @@ Scope: FR-376-AC-1 to FR-376-AC-4.
   refused item; each owner body is traversed once for its records.
 - Step 4: retained storage and reader leases scale with frame rows plus
   records; no record holds a depth-sized guard vector.
+- Step 4 also drives one node through `n` and `2n` visits: each of its
+  occurrences is read once, so the occurrences read double.
+- Step 4 also checks `n` and `2n` records of each kind: each operation contract
+  makes two source-map lookups and each scalar record one, and no lookup
+  compares more keys than a binary search of the entries does.
 - Step 5: the typed record equals FR-825's source record, writer output and
   graph-order permutation retain equal rows and identities.
 - Step 6: every refusal uses the first defect's exact code, cause and pointer;

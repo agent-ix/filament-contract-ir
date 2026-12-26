@@ -804,6 +804,40 @@ impl super::use_location_walk::Charge for IndexSort<'_, '_> {
     }
 }
 
+/// The positions of the nodes whose own ID holds an operand slot, sorted by
+/// that ID and then position. `id_at` lends the ID of each of `count` nodes in
+/// the form the document writes it.
+#[implements("FR-038-AC-687", "FR-358-AC-12")]
+pub(super) fn index_slot_positions<'a>(
+    count: usize,
+    id_at: impl Fn(usize) -> &'a CheckedNodeId,
+    cx: &mut ReadContext<'_>,
+) -> Result<ScratchVec<usize>, ValidationFailure> {
+    let site = Site::new(PackageReadStage::Retained, 0, "slot_positions");
+    let holds = |position: &usize| super::node_index::holds_slot(id_at(*position));
+    let held = (0..count).filter(holds).count();
+    let mut positions = read_charge::with_capacity_on(cx, site, held)?;
+    positions.extend((0..count).filter(holds));
+    let buffer = read_charge::with_capacity_on(cx, site, held)?;
+    // The two blocks have one size, so either lease covers the sorted one.
+    let (positions, lease) = positions.into_parts();
+    let (buffer, _buffer_lease) = buffer.into_parts();
+    let sorted = super::use_location_walk::sort_prepared_values(
+        positions,
+        buffer,
+        &mut IndexSort { cx },
+        |left, right, cost| {
+            cost.cx
+                .compare_ids(id_at(left), id_at(right))
+                .map(|order| order.then(left.cmp(&right)))
+        },
+    )?;
+    Ok(match lease {
+        Some(lease) => ScratchVec::leased(sorted, lease),
+        None => sorted.into(),
+    })
+}
+
 /// The ordered table of the graph: every node's id and position, sorted by id
 /// then position, searched by binary search.
 ///

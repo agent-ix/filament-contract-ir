@@ -208,10 +208,9 @@ fn compare_projected<B: CheckedTraversalBudget + ?Sized>(
 }
 
 /// Same retained-index, foreign-coordinate and unique wire-slot lookup rules
-/// as `position_of`, with no lazy whole-sidecar allocation. Canonical queries
-/// use the already-reserved immutable index. A wire-slot query can use an existing
-/// slot index; otherwise each inspected candidate is reserved by the caller.
-#[implements("FR-038-AC-666", "FR-038-AC-669", "FR-038-AC-670")]
+/// as `position_of`, with no lazy whole-sidecar allocation. Every query is a
+/// binary search of an index the package retains from its admission.
+#[implements("FR-038-AC-666", "FR-038-AC-669", "FR-038-AC-670", "FR-038-AC-687")]
 pub(super) fn node_position<B: CheckedTraversalBudget + ?Sized>(
     package: &super::CheckedPackageV2,
     id: &super::CheckedNodeId,
@@ -248,37 +247,27 @@ pub(super) fn node_position<B: CheckedTraversalBudget + ?Sized>(
                 locus,
             )
         };
-        if let Some(view) = package.slot_view.get() {
-            let (mut low, mut high) = (0, view.positions.len());
-            while low < high {
-                let mid = low + (high - low) / 2;
-                if compare(view.positions[mid])?.is_lt() {
-                    low = mid + 1;
-                } else {
-                    high = mid;
-                }
-            }
-            let Some(&found) = view.positions.get(low) else {
-                return Ok(None);
-            };
-            if !compare(found)?.is_eq() {
-                return Ok(None);
-            }
-            return match view.positions.get(low + 1) {
-                Some(&next) if compare(next)?.is_eq() => Ok(None),
-                _ => Ok(Some(found)),
-            };
-        }
-        let mut found = None;
-        for position in 0..graph.nodes.len() {
-            if compare(position)?.is_eq() {
-                if found.is_some() {
-                    return Ok(None);
-                }
-                found = Some(position);
+        let positions = package.slot_positions.as_slice();
+        let (mut low, mut high) = (0, positions.len());
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if compare(positions[mid])?.is_lt() {
+                low = mid + 1;
+            } else {
+                high = mid;
             }
         }
-        return Ok(found);
+        let Some(&found) = positions.get(low) else {
+            return Ok(None);
+        };
+        if !compare(found)?.is_eq() {
+            return Ok(None);
+        }
+        // Equal bytes in two nodes name none: the rows tell them apart.
+        return match positions.get(low + 1) {
+            Some(&next) if compare(next)?.is_eq() => Ok(None),
+            _ => Ok(Some(found)),
+        };
     }
     if foreign {
         for segment in &id.path {

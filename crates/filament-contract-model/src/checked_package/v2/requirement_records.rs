@@ -3,6 +3,7 @@
 
 //! The requirement records carried by a checked-package V2 envelope.
 
+use super::source_map::ValidatedSources;
 use super::stage_storage::ScratchVec;
 use super::stage_storage::{self, Path, Refusal, Site};
 use super::{
@@ -629,6 +630,8 @@ fn row_key_order(
 mod order_tests;
 
 #[cfg(test)]
+mod source_lookup_tests;
+#[cfg(test)]
 mod storage_tests;
 
 mod path_check;
@@ -648,7 +651,7 @@ fn refuse(
 }
 
 #[allow(clippy::too_many_arguments)] // each argument is a separate admitted table the row checks join
-#[implements("FR-358-AC-12", "FR-358-AC-13")]
+#[implements("FR-358-AC-12", "FR-358-AC-13", "FR-038-AC-688")]
 pub(super) fn validate(
     rows: Option<&[RequirementItemWireRow]>,
     path_condition_frames: Option<&[PathConditionFrameWire]>,
@@ -659,6 +662,7 @@ pub(super) fn validate(
     structural_keys: &[std::sync::Arc<CheckedNodeId>],
     operand_rows: &[Vec<CheckedOperandEntry>],
     source_map: &[CheckedSourceMapEntry],
+    sources: &ValidatedSources<'_>,
     evidence: &super::CheckedPackageEvidence,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
@@ -809,13 +813,13 @@ pub(super) fn validate(
             Some(CheckedTerm::Application { operation, .. })
                 if operation.identity().is_some_and(is_scalar_operation)
         );
-        let occurrence_present = nodes[application_position]
-            .occurrences
-            .iter()
-            .any(|occurrence| {
-                occurrence.role == CheckedOccurrenceRole::Expression
-                    && occurrence.ordinal == record.occurrence
-            });
+        let occurrence_present = source_position(
+            sources,
+            &nodes[application_position].node_id,
+            &CheckedOccurrenceRole::Expression,
+            record.occurrence,
+        )
+        .is_some();
         if !scalar_application || !occurrence_present {
             return Err(refuse(
                 position,
@@ -1205,19 +1209,23 @@ pub(super) fn validate(
                 ));
             }
             let record_occurrence = &nodes[record_position].occurrences[0];
-            let record_regions = source_map.iter().find(|entry| {
-                entry.node_id == *record_id
-                    && entry.role == record_occurrence.role
-                    && entry.ordinal == record_occurrence.ordinal
-            });
-            let claim_regions = source_map.iter().find(|entry| {
-                entry.node_id == row.claim.node
-                    && entry.role == row.claim.occurrence.role
-                    && entry.ordinal == row.claim.occurrence.ordinal
-            });
-            if !record_regions
-                .zip(claim_regions)
-                .is_some_and(|(record, claim)| record.regions == claim.regions)
+            let record_source = source_position(
+                sources,
+                record_id,
+                &record_occurrence.role,
+                record_occurrence.ordinal,
+            );
+            let claim_source = source_position(
+                sources,
+                &row.claim.node,
+                &row.claim.occurrence.role,
+                row.claim.occurrence.ordinal,
+            );
+            if !record_source
+                .zip(claim_source)
+                .is_some_and(|(record, claim)| {
+                    source_map[record].regions == source_map[claim].regions
+                })
             {
                 let source_at = Path::root()
                     .key("semantic_graph")
@@ -1936,6 +1944,66 @@ struct DerivedPath {
     terminal: Option<PathConditionFrameId>,
 }
 
+/// The source-map position of one occurrence in the validated table, which
+/// holds exactly the graph's occurrences.
+#[implements("FR-038-AC-688")]
+fn source_position(
+    sources: &ValidatedSources<'_>,
+    node: &CheckedNodeId,
+    role: &CheckedOccurrenceRole,
+    ordinal: u64,
+) -> Option<usize> {
+    #[cfg(test)]
+    read_probe::read(&read_probe::SOURCE_LOOKUPS);
+    let Ok(found) = sources.find_using(|key, _| {
+        #[cfg(test)]
+        read_probe::read(&read_probe::SOURCE_KEYS);
+        Ok::<_, std::convert::Infallible>(key.cmp(&(node, role, ordinal)))
+    });
+    found
+}
+
+/// The ordinal of a node's next unvisited expression occurrence. `next` is the
+/// node's offset into `occurrences`: it moves forward to that occurrence and
+/// never back, so no visit reads again what an earlier visit consumed.
+#[implements("FR-038-AC-688")]
+fn next_expression(occurrences: &[CheckedOccurrence], next: &mut usize) -> Option<u64> {
+    while let Some(occurrence) = occurrences.get(*next) {
+        #[cfg(test)]
+        read_probe::read(&read_probe::OCCURRENCES);
+        if occurrence.role == CheckedOccurrenceRole::Expression {
+            return Some(occurrence.ordinal);
+        }
+        *next += 1;
+    }
+    None
+}
+
+/// Counts the table reads a test bounds, one count for each table.
+#[cfg(test)]
+mod read_probe {
+    use std::cell::Cell;
+    use std::thread::LocalKey;
+
+    thread_local! {
+        /// The occurrences the owner walk reads.
+        pub(super) static OCCURRENCES: Cell<u64> = const { Cell::new(0) };
+        /// The source-map entries the record checks look up.
+        pub(super) static SOURCE_LOOKUPS: Cell<u64> = const { Cell::new(0) };
+        /// The source-map keys those lookups compare.
+        pub(super) static SOURCE_KEYS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(super) fn read(table: &'static LocalKey<Cell<u64>>) {
+        table.set(table.get() + 1);
+    }
+
+    /// The reads of `table` since the last call.
+    pub(super) fn take(table: &'static LocalKey<Cell<u64>>) -> u64 {
+        table.replace(0)
+    }
+}
+
 /// The terminal a branch carries when its frame is absent from the table: the
 /// emitter prunes a frame no record cites (FR-825), so a branch with no
 /// scalar-operation record has none. No record can cite this id.
@@ -1943,7 +2011,7 @@ const PRUNED_FRAME: PathConditionFrameId = PathConditionFrameId(usize::MAX);
 
 /// Derive the path condition of every scalar-operation occurrence in the
 /// package. Expression occurrences are numbered package-wide (FR-825): the
-/// owners are walked in declaration order, one count of visits per node
+/// owners are walked in declaration order, one occurrence offset per node
 /// carried across them, each owner's body before its measure.
 #[allow(clippy::too_many_arguments)] // the admitted tables the walk joins and the caller's read context
 fn derive_package_path_conditions(
@@ -2028,8 +2096,8 @@ fn derive_package_path_conditions(
     // no path, frame-order, or occurrence index grows with an uncharged map.
     let mut paths =
         stage_storage::vec::<DerivedPath>(cx, &numbering_site, scalar_occurrence_count)?;
-    let mut visit_counts = stage_storage::vec::<usize>(cx, &numbering_site, nodes.len())?;
-    visit_counts.resize(nodes.len(), 0);
+    let mut next_occurrences = stage_storage::vec::<usize>(cx, &numbering_site, nodes.len())?;
+    next_occurrences.resize(nodes.len(), 0);
     let mut charged_owner = stage_storage::vec::<usize>(cx, &numbering_site, nodes.len())?;
     charged_owner.resize(nodes.len(), usize::MAX);
     // The nodes whose bodies a walk is inside. A reference back to one is a
@@ -2060,7 +2128,7 @@ fn derive_package_path_conditions(
             index,
             frame_index,
             record_position,
-            &mut visit_counts,
+            &mut next_occurrences,
             &mut charged_owner,
             &mut active,
             &mut paths,
@@ -2081,7 +2149,7 @@ fn derive_package_path_conditions(
                     index,
                     frame_index,
                     record_position,
-                    &mut visit_counts,
+                    &mut next_occurrences,
                     &mut charged_owner,
                     &mut active,
                     &mut paths,
@@ -2138,7 +2206,7 @@ fn derive_package_path_conditions(
 }
 
 #[allow(clippy::too_many_arguments)] // the walk state is charged and reused across owner bodies
-#[implements("FR-358-AC-12", "FR-358-AC-13")]
+#[implements("FR-358-AC-12", "FR-358-AC-13", "FR-038-AC-688")]
 fn walk_owner_expression<'a>(
     root: usize,
     owner: usize,
@@ -2148,7 +2216,7 @@ fn walk_owner_expression<'a>(
     index: &GraphIndex<'_>,
     frame_index: &[PathConditionFrameIndexEntry],
     record_position: usize,
-    visit_counts: &mut [usize],
+    next_occurrences: &mut [usize],
     charged_owner: &mut [usize],
     active: &mut [u8],
     paths: &mut Vec<DerivedPath>,
@@ -2171,16 +2239,13 @@ fn walk_owner_expression<'a>(
                 if active.get(position).is_none_or(|inside| *inside != 0) {
                     continue;
                 }
-                let Some(visit) = visit_counts.get_mut(position) else {
+                let Some(next) = next_occurrences.get_mut(position) else {
                     continue;
                 };
-                let occurrence = nodes[position]
-                    .occurrences
-                    .iter()
-                    .filter(|occurrence| occurrence.role == CheckedOccurrenceRole::Expression)
-                    .nth(*visit)
-                    .map(|occurrence| occurrence.ordinal);
-                *visit = visit.saturating_add(1);
+                let occurrence = next_expression(&nodes[position].occurrences, next);
+                if occurrence.is_some() {
+                    *next += 1;
+                }
                 if charged_owner[position] != owner {
                     charged_owner[position] = owner;
                     let at = Path::root()
@@ -2231,15 +2296,11 @@ fn walk_owner_expression<'a>(
                     {
                         let guard = reference_ref(&arguments[0]);
                         let Some((guard, occurrence)) = guard.and_then(|guard| {
-                            let position = index.get(guard)?;
-                            let ordinal = nodes[*position]
-                                .occurrences
-                                .iter()
-                                .filter(|occurrence| {
-                                    occurrence.role == CheckedOccurrenceRole::Expression
-                                })
-                                .nth(*visit_counts.get(*position).unwrap_or(&0))?
-                                .ordinal;
+                            let position = *index.get(guard)?;
+                            let ordinal = next_expression(
+                                &nodes[position].occurrences,
+                                next_occurrences.get_mut(position)?,
+                            )?;
                             Some((guard, ordinal))
                         }) else {
                             for argument in arguments.iter().rev() {
@@ -2308,15 +2369,11 @@ fn walk_owner_expression<'a>(
                         let holds = identity != Some("filament.op.boolean.or");
                         let guard = reference_ref(&arguments[0]);
                         let right_frame = guard.and_then(|guard| {
-                            let position = index.get(guard)?;
-                            let occurrence = nodes[*position]
-                                .occurrences
-                                .iter()
-                                .filter(|occurrence| {
-                                    occurrence.role == CheckedOccurrenceRole::Expression
-                                })
-                                .nth(*visit_counts.get(*position).unwrap_or(&0))?
-                                .ordinal;
+                            let position = *index.get(guard)?;
+                            let occurrence = next_expression(
+                                &nodes[position].occurrences,
+                                next_occurrences.get_mut(position)?,
+                            )?;
                             Some((guard, occurrence))
                         });
                         let right_terminal = if let Some((guard, occurrence)) = right_frame {
@@ -3277,11 +3334,14 @@ mod tests {
                 semantic_form: "x".into(),
                 semantic_type: id("t"),
                 dependencies: Vec::new(),
+                // A second occurrence, so a second entry would show.
                 occurrences: if *name == "a" {
-                    vec![CheckedOccurrence {
-                        role: CheckedOccurrenceRole::Expression,
-                        ordinal: 0,
-                    }]
+                    (0..2)
+                        .map(|ordinal| CheckedOccurrence {
+                            role: CheckedOccurrenceRole::Expression,
+                            ordinal,
+                        })
+                        .collect()
                 } else {
                     Vec::new()
                 },
@@ -3384,7 +3444,7 @@ mod tests {
         let nodes: Vec<RawSemanticNodeV2> = names
             .iter()
             .zip(&terms)
-            .zip([expression(1), expression(2), expression(2)])
+            .zip([expression(2), expression(3), expression(3)])
             .map(|((name, term), occurrences)| RawSemanticNodeV2 {
                 node_id: id(name),
                 schema_version: "filament.checked-semantic-graph/v2".into(),
@@ -3448,6 +3508,114 @@ mod tests {
             [1, 2, 2],
             "the shared node and its leaf are walked twice"
         );
+    }
+
+    /// The occurrences read when a node with `count` expression occurrences,
+    /// each behind a claim occurrence, is visited once for each of them.
+    fn occurrence_reads(count: u64) -> u64 {
+        use super::super::stage_storage::{Path, Site};
+        use super::{read_probe, walk_owner_expression, OwnerWalkTask};
+        use crate::checked_package::shared::{CheckedOccurrence, CheckedOccurrenceRole};
+        use crate::checked_package::v2::{
+            CheckedJson, GraphIndex, PackageReadStage, RawSemanticNodeV2, ReadContext,
+        };
+
+        let id = |name: &str| -> CheckedNodeId {
+            serde_json::from_value(json!({"package":"pkg", "path":[name], "ordinal":0}))
+                .expect("node id")
+        };
+        let arguments = (0..count)
+            .map(|_| json!({"term":"reference", "target":id("leaf")}))
+            .collect::<Vec<_>>();
+        let terms: Vec<super::CheckedTerm> = vec![
+            serde_json::from_value(json!({
+                "term":"application", "operator":"call",
+                "operation":{"identity":"filament.op.test.call", "laws":[], "mode":null,
+                    "member":null, "leaves":[]},
+                "result_type":id("t"),
+                "arguments":arguments
+            }))
+            .expect("application"),
+            serde_json::from_value(json!({"term":"aggregate", "members":[]})).expect("leaf"),
+        ];
+        let leaf_occurrences = (0..count)
+            .flat_map(|ordinal| {
+                [
+                    CheckedOccurrenceRole::Claim,
+                    CheckedOccurrenceRole::Expression,
+                ]
+                .map(|role| CheckedOccurrence { role, ordinal })
+            })
+            .collect::<Vec<_>>();
+        let ids = ["root", "leaf"].map(id);
+        let nodes: Vec<RawSemanticNodeV2> = ids
+            .iter()
+            .zip(&terms)
+            .zip([Vec::new(), leaf_occurrences])
+            .map(|((node_id, term), occurrences)| RawSemanticNodeV2 {
+                node_id: node_id.clone(),
+                schema_version: "filament.checked-semantic-graph/v2".into(),
+                node_tag: "expression".into(),
+                semantic_form: "x".into(),
+                semantic_type: id("t"),
+                dependencies: Vec::new(),
+                occurrences,
+                recursion_group: None,
+                declaration: None,
+                owner: None,
+                owner_model: None,
+                check_mode: None,
+                body: CheckedJson::from_serializable(term).expect("body json"),
+            })
+            .collect();
+        let index: GraphIndex<'_> = ids
+            .iter()
+            .enumerate()
+            .map(|(position, id)| (id, position))
+            .collect();
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let mut cx = ReadContext::bounded(&bounds, &storage);
+        let at = Path::root();
+        let site = Site::new(PackageReadStage::Graph, 0, "requirement_items", at);
+        let mut next = vec![0_usize; 2];
+        let mut pending: Vec<OwnerWalkTask<'_>> = Vec::new();
+        read_probe::take(&read_probe::OCCURRENCES);
+        walk_owner_expression(
+            0,
+            0,
+            true,
+            &nodes,
+            &terms,
+            &index,
+            &[],
+            0,
+            &mut next,
+            &mut [usize::MAX; 2],
+            &mut [0_u8; 2],
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut pending,
+            &site,
+            &mut cx,
+        )
+        .expect("the walk ends");
+        assert_eq!(
+            next[1],
+            nodes[1].occurrences.len(),
+            "every visit has its own"
+        );
+        read_probe::take(&read_probe::OCCURRENCES)
+    }
+
+    #[trace("TC-488", "FR-038-AC-688")]
+    #[test]
+    fn repeated_visits_read_each_occurrence_of_a_node_once() {
+        const VISITS: u64 = 200;
+        assert_eq!(occurrence_reads(VISITS), 2 * VISITS);
+        assert_eq!(occurrence_reads(2 * VISITS), 4 * VISITS);
     }
 
     /// FSpec FR-825: only a population's `maximum` is an empty aggregate when
