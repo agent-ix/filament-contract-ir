@@ -2172,6 +2172,155 @@ fn fairness_resolves_the_most_derived_operation_redefinition() {
 // AC-104
 // ---------------------------------------------------------------------------
 
+fn observed_position_record() -> (Value, usize) {
+    let (mut package, root) = with_root(BOUNDED, "always", unbounded(), None, 1);
+    let record = fresh();
+    let mut record_node = node_with_key(
+        &record,
+        "composite_type",
+        "record",
+        json!({"term": "aggregate", "members": []}),
+    );
+    record_node["semantic_type"] = node_id(&record);
+    push(&mut package, record_node);
+    let at = clause(&package);
+    let over = package["semantic_graph"]["nodes"][at]["body"]["arguments"][0]["target"].clone();
+    let mut over = nodes(&package)
+        .iter()
+        .find(|node| node["node_id"] == over)
+        .expect("fixture subject parameter")
+        .clone();
+    let parameter = fresh();
+    over["node_id"] = node_id(&parameter);
+    over["semantic_type"] = node_id(&record);
+    push(&mut package, over);
+    package["semantic_graph"]["nodes"][at]["body"]["arguments"][0] = refer(&parameter);
+    let text = node_label(&package, find_form(&package, "scalar_type", "text"));
+    package["semantic_graph"]["nodes"][at]["body"]["arguments"][2] = json!({
+        "term": "aggregate", "members": [
+            {"term": "binding", "name": "kind", "value": {
+                "term": "literal", "type": node_id(&text), "value_kind": "text", "value": "origin"
+            }}
+        ]
+    });
+    settle(&mut package);
+    (package, root)
+}
+
+#[trace("TC-048", "FR-038-AC-104")]
+#[test]
+fn tc_048_event_position_record_root_admits_bare_always_holds() {
+    let (mut package, root) = observed_position_record();
+    let result = admitted("bare record origin always holds", &package);
+    assert!(result
+        .temporal_bindings()
+        .is_some_and(|rows| rows.iter().any(|row| {
+            matches!(
+                row.clock,
+                filament_contract_model::ClockConfiguration::EventPosition { .. }
+            )
+        })));
+    package["semantic_graph"]["nodes"][root]["body"]["operation"]["member"] = closed("0", "3");
+    settle(&mut package);
+    admitted("the explicit closed interval also admits", &package);
+}
+
+#[trace("TC-048", "FR-038-AC-104")]
+#[test]
+fn tc_048_event_position_bare_always_refuses_outside_its_root_shape() {
+    let (package, root) = observed_position_record();
+    let at = clause(&package);
+    let text = node_label(&package, find_form(&package, "scalar_type", "text"));
+    let root_label = node_label(&package, root);
+    let mut eventually = package.clone();
+    eventually["semantic_graph"]["nodes"][root]["body"]["operation"]["identity"] =
+        json!(temporal_identity("eventually"));
+    let mut nested = package.clone();
+    let parent = push(
+        &mut nested,
+        formula("not", Value::Null, vec![refer(&root_label)]),
+    );
+    let parent = node_label(&nested, parent);
+    nested["semantic_graph"]["nodes"][at]["body"]["arguments"][5] = refer(&parent);
+    let mut other_operand = package.clone();
+    let operand = other_operand["semantic_graph"]["nodes"][root]["body"]["arguments"][0].clone();
+    let child = push(
+        &mut other_operand,
+        formula("not", Value::Null, vec![operand]),
+    );
+    let child = node_label(&other_operand, child);
+    other_operand["semantic_graph"]["nodes"][root]["body"]["arguments"][0] = refer(&child);
+    let mut each = package.clone();
+    let trigger = each["semantic_graph"]["nodes"][at]["body"]["arguments"][0].clone();
+    each["semantic_graph"]["nodes"][at]["body"]["arguments"][2] = json!({
+        "term": "aggregate", "members": [
+            {"term": "binding", "name": "kind", "value": {
+                "term": "literal", "type": node_id(&text), "value_kind": "text", "value": "each"
+            }},
+            {"term": "binding", "name": "trigger", "value": trigger}
+        ]
+    });
+    let mut captured = package.clone();
+    captured["semantic_graph"]["nodes"][at]["body"]["arguments"][3] = json!({
+        "term": "aggregate", "members": [
+            {"term": "binding", "name": "c0", "value": refer(&family_key("dddd"))}
+        ]
+    });
+    let mut scalar = package.clone();
+    let over_id = &package["semantic_graph"]["nodes"][at]["body"]["arguments"][0]["target"];
+    let over = nodes(&package)
+        .iter()
+        .position(|node| &node["node_id"] == over_id)
+        .unwrap();
+    scalar["semantic_graph"]["nodes"][over]["semantic_type"] = node_id(&aaaa());
+    for (case, mut variant) in [
+        ("bare eventually", eventually),
+        ("nested bare always", nested),
+        ("non-holds operand", other_operand),
+        ("each activation", each),
+        ("captured clause", captured),
+        ("scalar subject", scalar),
+    ] {
+        settle(&mut variant);
+        expect(
+            case,
+            &variant,
+            Code::InvalidPackage,
+            Cause::OperationMemberMismatch,
+            &at_node(root, "/body"),
+        );
+    }
+}
+
+#[trace("TC-048", "FR-038-AC-104")]
+#[test]
+fn tc_048_event_position_record_root_requires_its_configured_clock() {
+    let (mut package, _) = observed_position_record();
+    let clause = clause(&package);
+    let id = package["semantic_graph"]["nodes"][clause]["node_id"].clone();
+    let at = package["temporal_bindings"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .position(|row| row["declaration"] == id)
+        .expect("clause row");
+    let mut wrong = package.clone();
+    wrong["temporal_bindings"][at]["clock"] =
+        json!({"kind": "timestamped_event", "timestamp_unit": "tick"});
+    refusal_at_trace(&wrong, &format!("/temporal_bindings/{at}/clock/kind"));
+    package
+        .as_object_mut()
+        .expect("package")
+        .remove("temporal_bindings");
+    expect(
+        "missing configured clock",
+        &package,
+        Code::InvalidPackage,
+        Cause::TimedNodeReference,
+        &at_node(clause, "/body"),
+    );
+}
+
 #[trace("TC-048", "FR-038-AC-104")]
 #[test]
 fn tc_048_the_profile_fit_admits_each_interval_shape_per_profile() {
