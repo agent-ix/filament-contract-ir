@@ -16,7 +16,7 @@ relationships:
 
 ## Description
 
-Verify FR-038-AC-581, FR-038-AC-597, FR-019-AC-29 and FR-051-AC-5 at the public V2 reader and encoder over FSpec's
+Verify FR-038-AC-581, FR-038-AC-597, FR-038-AC-687, FR-019-AC-29 and FR-051-AC-5 at the public V2 reader and encoder over FSpec's
 `checked-term-data-vectors.json` `body_locations` cases, read by reference
 from the `FILAMENT_SPECIFICATION_DIR` checkout: the body walk is computed
 from the admitted graph, a captured path is kept, and each defect refuses at
@@ -47,5 +47,6 @@ its own locus.
 - Step 5: the encoder writes all five arrays in producer order and the strict
   reader returns the same typed rows.
 - Step 6: both deep bodies are admitted with 100,000 rows. Doubling the row count doubles work up to fixed overhead. The exact limit admits and one unit short is incomplete. The lazy typed cursor returns each kth rebuilt path with linear state; its exact work limit completes, one unit short exhausts without a partial view and further calls are fused.
+- Step 6 also reads every function of packages with `n` and `4n` functions: the steps grow in proportion to the functions up to a logarithmic factor, and one cursor leases the same storage in both.
 
 - Step 7: admitted visit counts persist without a reset; a denied step is not counted and no denied setup/cursor step returns a partial value; live storage returns to its prior level when a cursor drops. Cursors under a storage bound and under a visit limit lend identical captured rows and reconstructed paths.
