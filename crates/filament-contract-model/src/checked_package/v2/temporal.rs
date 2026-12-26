@@ -1495,6 +1495,7 @@ fn formula_reads_slot_parameter(
 /// resolution, profile fit, interval bounds, aggregate arguments. A part of the clause the
 /// operation step refuses (an unreadable `operation`, a missing law, a
 /// missing argument) is skipped here.
+#[implements("FR-038-AC-104")]
 #[ix_trace_rs::string_edge]
 fn check_clause(
     context: &TemporalContext<'_>,

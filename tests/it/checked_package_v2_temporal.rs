@@ -2308,7 +2308,10 @@ fn tc_048_event_position_record_root_requires_its_configured_clock() {
     wrong["temporal_bindings"][at]["clock"] =
         json!({"kind": "timestamped_event", "timestamp_unit": "tick"});
     refusal_at_trace(&wrong, &format!("/temporal_bindings/{at}/clock/kind"));
-    package["temporal_bindings"].as_array_mut().expect("rows").remove(at);
+    package
+        .as_object_mut()
+        .expect("package")
+        .remove("temporal_bindings");
     expect(
         "missing configured clock",
         &package,
