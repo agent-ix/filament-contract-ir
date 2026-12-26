@@ -1765,6 +1765,7 @@ impl ContractPackageWireV1 {
 
     /// Reads and authenticates a V1 package using caller-owned bounds for both
     /// strict admission and the subsequent source handoff.
+    #[implements("FR-035-AC-37")]
     pub fn read_with_source_bounded(
         bytes: &[u8],
         limits: CheckedPackageReadLimits,
@@ -1783,20 +1784,16 @@ impl ContractPackageWireV1 {
         if package.wire.package.source.lock != *source.lock() {
             return Err(ContractSourceHandoffError::SourceLock);
         }
-        let source_nodes = source
-            .resolved_graph()
-            .nodes
-            .iter()
-            .enumerate()
-            .map(|(position, _)| {
-                (
-                    source
-                        .structural_key_at(position)
-                        .expect("admitted source graph key"),
-                    position,
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
+        let mut source_nodes = BTreeMap::new();
+        for position in 0..source.resolved_graph().nodes.len() {
+            if let Err(stop) = bounds.poll() {
+                return Ok(ContractPackageReadResult::Stopped(stop));
+            }
+            let key = source
+                .structural_key_at(position)
+                .expect("admitted source graph key");
+            source_nodes.insert(key, position);
+        }
         let mut context = super::ReadContext::bounded(bounds, storage);
         let projected_keys = match super::node_index::rebuild_graph_keys(
             &package.wire.semantic_graph.nodes,
@@ -1811,6 +1808,9 @@ impl ContractPackageWireV1 {
         let mut projected_positions = ProjectedPositions::new();
         let mut source_positions = Vec::with_capacity(package.wire.semantic_graph.nodes.len());
         for (position, represented) in package.wire.semantic_graph.nodes.iter().enumerate() {
+            if let Err(stop) = bounds.poll() {
+                return Ok(ContractPackageReadResult::Stopped(stop));
+            }
             let key = &represented.node_id;
             let &source_position = source_nodes
                 .get(projected_keys[position].as_ref())
@@ -1819,6 +1819,9 @@ impl ContractPackageWireV1 {
             projected_positions.insert(source_position, position);
         }
         for (position, represented) in package.wire.semantic_graph.nodes.iter().enumerate() {
+            if let Err(stop) = bounds.poll() {
+                return Ok(ContractPackageReadResult::Stopped(stop));
+            }
             let key = &represented.node_id;
             let source_position = source_positions[position].expect("matched source position");
             let node = &source.resolved_graph().nodes[source_position];
@@ -1840,11 +1843,13 @@ impl ContractPackageWireV1 {
                     .map_err(|()| ContractSourceHandoffError::NodeMismatch(key.clone()))?;
             }
         }
-        let unsupported_source_kinds = package
-            .wire
-            .feature_accounting
-            .iter()
-            .map(|record| match record {
+        let mut unsupported_source_kinds =
+            Vec::with_capacity(package.wire.feature_accounting.len());
+        for record in &package.wire.feature_accounting {
+            if let Err(stop) = bounds.poll() {
+                return Ok(ContractPackageReadResult::Stopped(stop));
+            }
+            unsupported_source_kinds.push(match record {
                 ContractFeatureRecordV1::Unsupported { node_id, .. } => package
                     .frames
                     .source(node_id)
@@ -1854,8 +1859,11 @@ impl ContractPackageWireV1 {
                     .map(Some)
                     .ok_or_else(|| ContractSourceHandoffError::MissingNode(node_id.clone())),
                 _ => Ok(None),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+            }?);
+        }
+        if let Err(stop) = bounds.poll() {
+            return Ok(ContractPackageReadResult::Stopped(stop));
+        }
         package.unsupported_source_kinds = Some(unsupported_source_kinds);
         Ok(ContractPackageReadResult::Admitted(package))
     }

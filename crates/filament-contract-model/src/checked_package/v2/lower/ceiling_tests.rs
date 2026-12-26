@@ -297,45 +297,78 @@ fn bounded_v1_reader_stops_inside_valid_and_malformed_bodies() {
         );
     }
 
-    // Arm the source-authenticated read at its first poll after strict admission.
+    let authenticate = |bounds: &Bounds, storage: &StorageBudget| {
+        ContractPackageWireV1::read_with_source_bounded(
+            valid,
+            CheckedPackageReadLimits::bounded(),
+            &ContractDependencies::new(),
+            &source,
+            bounds,
+            storage,
+        )
+    };
+    // Measure the full authenticated route as well as the strict read.
     let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = Arc::clone(&polls);
     let count = Cancel::observing(move || {
         counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     });
     let bounds = Bounds::new(*unbounded_bounds().limits(), count);
-    assert!(matches!(
-        read(valid, &bounds, &crate::exact_fixture::storage()),
-        ContractPackageReadResult::Admitted(_)
-    ));
+    let ContractPackageReadResult::Admitted(admitted) =
+        read(valid, &bounds, &crate::exact_fixture::storage())
+    else {
+        panic!("strict admission must complete before source authentication");
+    };
     let after_admission = polls.swap(0, std::sync::atomic::Ordering::Relaxed);
-    let handle = Arc::new(OnceLock::<Cancel>::new());
-    let observer = Arc::downgrade(&handle);
-    let cancel = Cancel::observing(move || {
-        if polls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == after_admission {
-            observer
-                .upgrade()
-                .unwrap()
-                .get()
-                .unwrap()
-                .cancel(CancelCause::Deadline);
-        }
-    });
-    handle.set(cancel.clone()).expect("source observer handle");
-    let bounds = Bounds::new(*unbounded_bounds().limits(), cancel);
+    let wire = admitted.wire();
+    let rebuild_storage = crate::exact_fixture::storage();
+    super::super::node_index::rebuild_graph_keys(
+        &wire.semantic_graph.nodes,
+        |_| panic!("strictly admitted keys must rebuild"),
+        &mut super::super::ReadContext::bounded(&bounds, &rebuild_storage),
+    )
+    .expect("output graph keys");
+    let rebuild_polls = polls.swap(0, std::sync::atomic::Ordering::Relaxed);
+    let key_rebuild_poll = after_admission + source.resolved_graph().nodes.len();
+    // Publication follows two visits to each represented row and one accounting visit.
+    let publication_poll = key_rebuild_poll
+        + rebuild_polls
+        + 2 * wire.semantic_graph.nodes.len()
+        + wire.feature_accounting.len();
     assert!(matches!(
-        ContractPackageWireV1::read_with_source_bounded(
-            valid,
-            CheckedPackageReadLimits::bounded(),
-            &ContractDependencies::new(),
-            &source,
-            &bounds,
-            &crate::exact_fixture::storage(),
-        ),
-        Ok(ContractPackageReadResult::Stopped(Stop::Cancelled {
-            cause: CancelCause::Deadline
-        }))
+        authenticate(&bounds, &crate::exact_fixture::storage()),
+        Ok(ContractPackageReadResult::Admitted(_))
     ));
+    assert_eq!(
+        polls.load(std::sync::atomic::Ordering::Relaxed),
+        publication_poll + 1
+    );
+    for target in [key_rebuild_poll, publication_poll] {
+        polls.store(0, std::sync::atomic::Ordering::Relaxed);
+        let counted = Arc::clone(&polls);
+        let handle = Arc::new(OnceLock::<Cancel>::new());
+        let observer = Arc::downgrade(&handle);
+        let cancel = Cancel::observing(move || {
+            if counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == target {
+                observer
+                    .upgrade()
+                    .unwrap()
+                    .get()
+                    .unwrap()
+                    .cancel(CancelCause::Deadline);
+            }
+        });
+        handle.set(cancel.clone()).expect("source observer handle");
+        let bounds = Bounds::new(*unbounded_bounds().limits(), cancel);
+        let storage = crate::exact_fixture::storage();
+        assert!(matches!(
+            authenticate(&bounds, &storage),
+            Ok(ContractPackageReadResult::Stopped(Stop::Cancelled {
+                cause: CancelCause::Deadline
+            }))
+        ));
+        assert_eq!(storage.live(), 0);
+    }
 }
 
 #[trace("FR-035-AC-1")]
