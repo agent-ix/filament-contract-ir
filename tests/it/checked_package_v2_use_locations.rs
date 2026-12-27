@@ -690,7 +690,7 @@ fn tc495_repeated_expression_edges_have_distinct_visits_and_per_occurrence_ordin
 }
 
 #[test]
-#[trace("FSpec-FR-322-AC-684")]
+#[trace("FSpec-FR-322-AC-684", "FSpec-FR-322-AC-685")]
 fn protocol_reference_use_location_keeps_the_exact_holds_visit_and_region() {
     use crate::support::checked_package::{family_key, node_id};
 
