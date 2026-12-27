@@ -33,7 +33,7 @@ fn public_term_deserialization_retains_node_ids_from_text_and_buffered_values() 
         let text: CheckedTerm = serde_json::from_str(&wire.to_string()).expect("text term decodes");
         assert_eq!(text, buffered);
         assert_eq!(serde_json::to_value(&buffered).unwrap(), wire);
-        if let CheckedTerm::Application { operation, .. } = buffered {
+        if let CheckedTerm::Application { operation, .. } = &buffered {
             assert_eq!(
                 operation.projection_field(),
                 Err(CheckedOperationViewError::NotAdmitted)
