@@ -972,8 +972,9 @@ stages retain their existing precedence, and the independent graph and body chec
 Read admitted packages containing integer add, subtract, multiply, negate,
 division, remainder and modulo applications. For each, call
 `scalar_application_operands` with its node id and an actual occurrence key.
-Query each division-family application through the reader-admitted
-`ContractPackageV1` view as well. Supply, across the applications, references to two
+Exercise division and remainder with each admitted law (Euclidean, Floor and
+Truncating) and modulo without a law. Query both argument orders through the
+reader-admitted `ContractPackageV1` and checked package views. Supply, across the applications, references to two
 distinct `value`/`parameter` nodes of the same type, a reference to a nested
 application result, a reference to a graph literal, and inline integer
 literals. Include two occurrences of one application and two inline literal

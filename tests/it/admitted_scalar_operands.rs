@@ -34,17 +34,16 @@ fn add_body_mut(wire: &mut Value) -> &mut Value {
 #[trace("TC-048", "FR-038-AC-159", "FR-038-AC-163", "FR-054-AC-1")]
 #[test]
 fn tc_048_division_operands_keep_positions_in_both_admitted_views() {
-    for (identity, law) in [
-        (
-            "filament.op.integer.div",
-            Some("filament.value.integer-division.floor/v1"),
-        ),
-        (
-            "filament.op.integer.rem",
-            Some("filament.value.integer-division.truncating/v1"),
-        ),
-        ("filament.op.integer.mod", None),
-    ] {
+    const DIVISION_LAWS: [&str; 3] = [
+        "filament.value.integer-division.euclidean/v1",
+        "filament.value.integer-division.floor/v1",
+        "filament.value.integer-division.truncating/v1",
+    ];
+    let division_family = ["filament.op.integer.div", "filament.op.integer.rem"]
+        .into_iter()
+        .flat_map(|identity| DIVISION_LAWS.map(|law| (identity, Some(law))))
+        .chain([("filament.op.integer.mod", None)]);
+    for (identity, law) in division_family {
         for swap in [false, true] {
             let wire = revised(fixture(), |wire| {
                 let laws = law.map_or_else(Vec::new, |law| {
