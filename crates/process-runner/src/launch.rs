@@ -738,11 +738,16 @@ fn run_monitored_with(
                 Ok(scope)
             };
             let authorized = if root_scope.is_some() {
-                gate.authorize_root(confirmation, confirm)
-                    .map(|(scope, gate)| {
-                        root_gate = Some(gate);
-                        scope
-                    })
+                let authorization =
+                    if let Some(worker) = proof.and_then(|proof| proof.root_worker.as_ref()) {
+                        gate.authorize_worker(confirmation, worker, confirm)
+                    } else {
+                        gate.authorize_root(confirmation, confirm)
+                    };
+                authorization.map(|(scope, gate)| {
+                    root_gate = Some(gate);
+                    scope
+                })
             } else {
                 gate.authorize(confirmation, confirm)
             };
@@ -1252,6 +1257,18 @@ fn wait_until(
             );
             return Ok(WaitResult {
                 conclusion: interruption.into(),
+                memory_peak_bytes,
+                memory_cleanup_error: None,
+            });
+        }
+        if proof
+            .and_then(|proof| proof.root_worker.as_ref())
+            .is_some_and(|worker| worker.abort.requested())
+        {
+            return Ok(WaitResult {
+                conclusion: WaitConclusion::MemoryObservationFailed {
+                    detail: "proof root worker supervisor requested teardown".to_owned(),
+                },
                 memory_peak_bytes,
                 memory_cleanup_error: None,
             });

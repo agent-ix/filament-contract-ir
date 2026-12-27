@@ -1,0 +1,335 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Candidate worker transport. Possession of this endpoint grants no proof credit.
+
+use std::{
+    io::{self, Write},
+    num::NonZeroU64,
+    os::unix::net::UnixStream,
+    process::Command,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+
+use filament_exact::{StopRecord, StorageBudget, StorageClass, StorageLease};
+
+use crate::{
+    memory::{ManagerStop, PreflightError},
+    proof::ProofBudget,
+    scope_gate_wire::{WORKER_ABI, WORKER_FD_ENV, WORKER_START},
+};
+
+/// Name set on the single worker exec. The private worker entry must set
+/// close-on-exec on this descriptor before reading or spawning descendants.
+pub const ROOT_WORKER_FD_ENV: &str = WORKER_FD_ENV;
+
+/// Selects a same-binary entry that adopts the private worker endpoint before doing work.
+pub struct RootWorkerCommand(pub(super) Command);
+
+impl RootWorkerCommand {
+    /// Identify a command whose selected internal entry takes the inherited endpoint.
+    ///
+    /// # Safety
+    /// The arguments must select the caller's trusted private worker entry. That entry must
+    /// adopt the endpoint and set close-on-exec before consuming input or spawning processes.
+    #[allow(unsafe_code)] // Only the binary that owns the private dispatch can assert this contract.
+    pub const unsafe fn for_private_entry(command: Command) -> Self {
+        Self(command)
+    }
+}
+
+/// Consume the inherited worker FD at private process entry and mark it close-on-exec.
+/// Call before reading the command or starting any descendant. The returned stream
+/// must remain private to the worker's transport.
+///
+/// # Safety
+/// The descriptor must be the open, uniquely owned endpoint inherited from this
+/// runner's gated worker exec. No other Rust owner may exist for the descriptor.
+///
+/// # Errors
+/// Returns an error for a reserved FD, a failed close-on-exec change, or an
+/// endpoint that is not a connected Unix stream.
+#[allow(unsafe_code)] // The private entry transfers a raw inherited descriptor into Rust ownership.
+pub unsafe fn adopt_root_worker_endpoint(fd: std::os::fd::RawFd) -> io::Result<UnixStream> {
+    use rustix::{
+        io::{fcntl_getfd, fcntl_setfd, FdFlags},
+        net::{getpeername, sockopt::socket_type, AddressFamily, SocketType},
+    };
+    use std::os::fd::{FromRawFd, OwnedFd};
+
+    if fd < 3 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "root worker endpoint is reserved",
+        ));
+    }
+    // SAFETY: the private worker entry guarantees the inherited FD is open and uniquely owned.
+    let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+    fcntl_setfd(&owned, fcntl_getfd(&owned)? | FdFlags::CLOEXEC)?;
+    if socket_type(&owned)? != SocketType::STREAM
+        || !getpeername(&owned)?.is_some_and(|peer| peer.address_family() == AddressFamily::UNIX)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "root worker endpoint is not a connected Unix stream",
+        ));
+    }
+    Ok(UnixStream::from(owned))
+}
+
+/// A reserved one-shot handoff tied to its original proof budget.
+pub struct RootWorkerHandoff<'a> {
+    pub(super) budget: &'a ProofBudget,
+    pub(super) control: RootWorkerControl,
+}
+
+/// Wait for the sole supervisor endpoint without borrowing the launch loop.
+pub struct RootWorkerActivation<'a> {
+    budget: &'a ProofBudget,
+    receiver: mpsc::Receiver<RootWorkerPeer>,
+    abort: RootWorkerAbort,
+}
+
+/// A protocol failure requests cleanup without overwriting caller cancellation.
+#[derive(Clone, Debug)]
+pub struct RootWorkerAbort(Arc<AtomicBool>);
+
+impl RootWorkerAbort {
+    /// Ask the root monitor to tear down this candidate.
+    pub fn request(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub(super) fn requested(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+/// The sole supervisor endpoint and the original budget's reserved host headroom.
+#[derive(Debug)]
+pub struct RootWorkerPeer {
+    stream: UnixStream,
+    headroom: RootWorkerHeadroom,
+}
+
+/// Keep this with any live transport buffers or packets charged to its storage.
+#[derive(Debug)]
+pub struct RootWorkerHeadroom {
+    storage: StorageBudget,
+    _reserved: StorageLease,
+}
+
+impl RootWorkerHeadroom {
+    /// The host-only transport account covered by the original proof lease.
+    pub const fn storage(&self) -> &StorageBudget {
+        &self.storage
+    }
+}
+
+impl RootWorkerPeer {
+    /// Transfer ownership to the supervisor transport. Keep the headroom
+    /// alive through decoding and use of all retained transport data.
+    pub fn into_parts(self) -> (UnixStream, RootWorkerHeadroom) {
+        (self.stream, self.headroom)
+    }
+}
+
+/// Why a candidate channel could not be reserved or activated.
+#[derive(Debug)]
+pub enum RootWorkerActivationError<'a> {
+    /// Original cancellation, deadline or storage denial.
+    Stopped(&'a StopRecord),
+    /// The launch ended before it granted the worker endpoint.
+    NotGranted,
+    /// The channel owner requested abort.
+    Aborted,
+    /// Socket or platform setup failed.
+    Channel(io::Error),
+}
+
+impl<'a> RootWorkerActivation<'a> {
+    /// An independent handle for a protocol failure before or after activation.
+    pub fn abort_handle(&self) -> RootWorkerAbort {
+        self.abort.clone()
+    }
+
+    /// Wait without rebasing the proof deadline. Run this outside the launcher.
+    ///
+    /// # Errors
+    /// Returns the first proof stop or a typed failure to activate the endpoint.
+    pub fn wait(self) -> Result<RootWorkerPeer, RootWorkerActivationError<'a>> {
+        loop {
+            self.budget
+                .poll()
+                .map_err(RootWorkerActivationError::Stopped)?;
+            if self.abort.requested() {
+                return Err(RootWorkerActivationError::Aborted);
+            }
+            let wait = self
+                .budget
+                .deadline()
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(20));
+            let received = self.receiver.recv_timeout(wait);
+            self.budget
+                .poll()
+                .map_err(RootWorkerActivationError::Stopped)?;
+            if self.abort.requested() {
+                return Err(RootWorkerActivationError::Aborted);
+            }
+            match received {
+                Ok(peer) => return Ok(peer),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(RootWorkerActivationError::NotGranted)
+                }
+            }
+        }
+    }
+}
+
+impl ProofBudget {
+    /// Reserve host transport memory before the candidate takes its hard child share.
+    ///
+    /// # Errors
+    /// Before allocating the pair, returns the original proof stop or an unsupported-platform
+    /// error. Socket setup errors preserve their operating-system source.
+    pub fn prepare_root_worker(
+        &self,
+        host_bytes: NonZeroU64,
+    ) -> Result<(RootWorkerHandoff<'_>, RootWorkerActivation<'_>), RootWorkerActivationError<'_>>
+    {
+        self.poll().map_err(RootWorkerActivationError::Stopped)?;
+        if !WORKER_ABI {
+            return Err(RootWorkerActivationError::Channel(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "root worker endpoint ABI is unavailable",
+            )));
+        }
+        let reserve = self
+            .retain(host_bytes.get())
+            .map_err(RootWorkerActivationError::Stopped)?;
+        let (supervisor, worker) =
+            UnixStream::pair().map_err(RootWorkerActivationError::Channel)?;
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let abort = RootWorkerAbort(Arc::new(AtomicBool::new(false)));
+        Ok((
+            RootWorkerHandoff {
+                budget: self,
+                control: RootWorkerControl {
+                    pending: Mutex::new(Some(Pending {
+                        supervisor: RootWorkerPeer {
+                            stream: supervisor,
+                            headroom: RootWorkerHeadroom {
+                                storage: StorageBudget::new(
+                                    StorageClass::Workspace,
+                                    host_bytes.get(),
+                                ),
+                                _reserved: reserve,
+                            },
+                        },
+                        worker,
+                        sender,
+                    })),
+                    abort: abort.clone(),
+                },
+            },
+            RootWorkerActivation {
+                budget: self,
+                receiver,
+                abort,
+            },
+        ))
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct RootWorkerControl {
+    pending: Mutex<Option<Pending>>,
+    pub(super) abort: RootWorkerAbort,
+}
+
+#[derive(Debug)]
+struct Pending {
+    supervisor: RootWorkerPeer,
+    worker: UnixStream,
+    sender: mpsc::SyncSender<RootWorkerPeer>,
+}
+
+impl RootWorkerControl {
+    pub(super) fn grant(
+        &self,
+        mut gate: &UnixStream,
+        stop: ManagerStop<'_>,
+    ) -> Result<(), PreflightError> {
+        let Pending {
+            supervisor,
+            worker,
+            sender,
+        } = self.pending.lock().unwrap().take().ok_or_else(|| {
+            PreflightError::Host(io::Error::other("root worker endpoint already consumed"))
+        })?;
+        stop.check().map_err(PreflightError::Stop)?;
+        self.check_abort()?;
+        send_endpoint(gate, &worker).map_err(PreflightError::Host)?;
+        drop(worker);
+        stop.check().map_err(PreflightError::Stop)?;
+        self.check_abort()?;
+        sender.try_send(supervisor).map_err(|_| {
+            PreflightError::Host(io::Error::other(
+                "root worker supervisor declined activation",
+            ))
+        })?;
+        stop.check().map_err(PreflightError::Stop)?;
+        self.check_abort()?;
+        gate.write_all(&[WORKER_START])
+            .map_err(PreflightError::Host)
+    }
+
+    fn check_abort(&self) -> Result<(), PreflightError> {
+        if self.abort.requested() {
+            return Err(PreflightError::Host(io::Error::other(
+                "root worker handoff aborted",
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn send_endpoint(gate: &UnixStream, worker: &UnixStream) -> io::Result<()> {
+    use crate::scope_gate_wire::WORKER_ENDPOINT;
+    use rustix::net::{sendmsg, SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
+    use std::{io::IoSlice, mem::MaybeUninit, os::fd::AsFd};
+
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = SendAncillaryBuffer::new(&mut space);
+    let rights = [worker.as_fd()];
+    if !control.push(SendAncillaryMessage::ScmRights(&rights)) {
+        return Err(io::Error::other(
+            "root worker ancillary buffer is insufficient",
+        ));
+    }
+    let count = sendmsg(
+        gate,
+        &[IoSlice::new(&[WORKER_ENDPOINT])],
+        &mut control,
+        SendFlags::NOSIGNAL,
+    )?;
+    if count != 1 {
+        return Err(io::Error::other(
+            "root worker endpoint grant was incomplete",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn send_endpoint(_: &UnixStream, _: &UnixStream) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "root worker endpoint ABI is unavailable",
+    ))
+}

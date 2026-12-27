@@ -7,3 +7,14 @@ pub(super) const ROOT_GRANT: u8 = 3;
 pub(super) const TARGET_STATUS: u8 = 4;
 pub(super) const RELEASE: u8 = 5;
 pub(super) const TARGET_STATUS_LEN: usize = 1 + std::mem::size_of::<i32>();
+pub(super) const ROOT_WORKER_GRANT: u8 = 6;
+pub(super) const WORKER_ENDPOINT: u8 = 7;
+pub(super) const WORKER_START: u8 = 8;
+pub(super) const WORKER_ABI: bool = cfg!(all(
+    target_os = "linux",
+    target_env = "gnu",
+    target_pointer_width = "64",
+    target_endian = "little",
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+));
+pub(super) const WORKER_FD_ENV: &str = "FILAMENT_ROOT_WORKER_FD";

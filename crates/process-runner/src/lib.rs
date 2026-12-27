@@ -17,6 +17,8 @@ pub mod process;
 #[cfg(feature = "unix-launch")]
 pub mod root_scope;
 #[cfg(feature = "unix-launch")]
+pub mod root_worker;
+#[cfg(feature = "unix-launch")]
 mod scope_gate;
 #[cfg(feature = "unix-launch")]
 mod scope_gate_wire;

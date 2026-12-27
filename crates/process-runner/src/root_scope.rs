@@ -22,6 +22,7 @@ use crate::{
     memory::{scope_identity, MemoryScope, ProofMemoryCeiling},
     owners::LaunchOwners,
     proof::ProofBudget,
+    root_worker::{RootWorkerCommand, RootWorkerControl, RootWorkerHandoff},
 };
 
 /// Deltas in the hierarchical cgroup `memory.events` counters.
@@ -90,6 +91,30 @@ impl RootScopeLaunch {
     }
 }
 
+/// Candidate worker launch and the original proof's disposition after cleanup.
+pub struct RootWorkerCandidate<'a> {
+    root: RootScopeLaunch,
+    first_stop: Option<&'a StopRecord>,
+    worker_aborted: bool,
+}
+
+impl<'a> RootWorkerCandidate<'a> {
+    /// Root status and cleanup diagnostics, regardless of worker transport success.
+    pub const fn root(&self) -> &RootScopeLaunch {
+        &self.root
+    }
+
+    /// The first stop on the original budget takes precedence over protocol abort.
+    pub const fn first_stop(&self) -> Option<&'a StopRecord> {
+        self.first_stop
+    }
+
+    /// Whether the worker protocol requested explicit candidate teardown.
+    pub const fn worker_aborted(&self) -> bool {
+        self.worker_aborted
+    }
+}
+
 /// A stop or launcher failure before a candidate result could be returned.
 #[derive(Debug)]
 pub enum RootScopeLaunchError<'a> {
@@ -97,6 +122,8 @@ pub enum RootScopeLaunchError<'a> {
     Stopped(&'a StopRecord),
     /// Mechanism failure with the original operating-system diagnostic.
     Launch(io::Error),
+    /// The worker protocol aborted before launch.
+    WorkerAborted,
 }
 
 impl ProofBudget {
@@ -112,6 +139,61 @@ impl ProofBudget {
         output_bytes: NonZeroUsize,
         owners: &LaunchOwners,
     ) -> Result<RootScopeLaunch, RootScopeLaunchError<'_>> {
+        self.launch_root(command, output_bytes, owners, None)
+    }
+
+    /// Launch a candidate root that grants a separate worker endpoint only after scope activation.
+    /// The supplied handoff must originate from this proof budget and the command must select
+    /// the running executable. This operation never waits for the supervisor's application
+    /// protocol or joins a supervisor thread.
+    ///
+    /// # Errors
+    /// Returns the original proof stop, an early worker abort or an underlying launcher failure.
+    pub fn launch_root_worker_candidate(
+        &self,
+        command: RootWorkerCommand,
+        output_bytes: NonZeroUsize,
+        owners: &LaunchOwners,
+        handoff: RootWorkerHandoff<'_>,
+    ) -> Result<RootWorkerCandidate<'_>, RootScopeLaunchError<'_>> {
+        self.poll().map_err(RootScopeLaunchError::Stopped)?;
+        if !std::ptr::eq(self, handoff.budget) {
+            return Err(RootScopeLaunchError::Launch(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "root worker handoff belongs to a different proof",
+            )));
+        }
+        if handoff.control.abort.requested() {
+            self.poll().map_err(RootScopeLaunchError::Stopped)?;
+            return Err(RootScopeLaunchError::WorkerAborted);
+        }
+        let command = same_binary_worker_command(command.0).map_err(|error| {
+            self.stopped().map_or(
+                RootScopeLaunchError::Launch(error),
+                RootScopeLaunchError::Stopped,
+            )
+        })?;
+        let abort = handoff.control.abort.clone();
+        let mut root = self.launch_root(command, output_bytes, owners, Some(handoff.control))?;
+        let first_stop = self.poll().err();
+        let worker_aborted = abort.requested();
+        if (first_stop.is_some() || worker_aborted) && root.telemetry.is_ok() {
+            root.telemetry = Err(RootScopeTelemetryError::MissingObservation);
+        }
+        Ok(RootWorkerCandidate {
+            root,
+            first_stop,
+            worker_aborted,
+        })
+    }
+
+    fn launch_root(
+        &self,
+        command: Command,
+        output_bytes: NonZeroUsize,
+        owners: &LaunchOwners,
+        worker: Option<RootWorkerControl>,
+    ) -> Result<RootScopeLaunch, RootScopeLaunchError<'_>> {
         let capture = self
             .retain(output_bytes.get() as u64)
             .map_err(RootScopeLaunchError::Stopped)?;
@@ -124,6 +206,7 @@ impl ProofBudget {
             .with_complete_capture();
         let probe = Arc::new(RootScopeProbe::default());
         child.root_scope = Some(Arc::clone(&probe));
+        child.root_worker = worker;
         let launch = child
             .launch(
                 command,
@@ -165,6 +248,30 @@ impl ProofBudget {
             _capture: capture,
         })
     }
+}
+
+fn same_binary_worker_command(command: Command) -> io::Result<Command> {
+    if command.get_program() != std::env::current_exe()?.as_os_str() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "root worker must select the running executable",
+        ));
+    }
+    if command.get_envs().next().is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "root worker command must use the cleared environment",
+        ));
+    }
+    // Resolve the live supervisor's executed inode, not a pathname that may
+    // have been replaced since the supervisor started. This call keeps that
+    // supervisor alive through the target exec and cleanup.
+    let mut worker = Command::new(format!("/proc/{}/exe", std::process::id()));
+    worker.args(command.get_args());
+    if let Some(directory) = command.get_current_dir() {
+        worker.current_dir(directory);
+    }
+    Ok(worker)
 }
 
 #[derive(Debug, Default)]
@@ -670,5 +777,126 @@ mod tests {
         assert_eq!(telemetry.events.oom, 0);
         assert_eq!(telemetry.events.oom_kill, 0);
         assert_eq!(telemetry.events.oom_group_kill, 0);
+    }
+
+    #[test]
+    #[ignore = "requires a delegated Linux GNU systemd cgroup with hierarchical memory.peak"]
+    #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
+    #[allow(unsafe_code)]
+    fn root_worker_live_delegated_cgroup() {
+        use crate::{launch::CAPTURE_SCRATCH_BYTES, proof::ProofCeilings};
+        use filament_exact::Cancel;
+        use std::{io::Write, num::NonZeroU64, time::Instant};
+
+        let enclosing = 128 * 1024 * 1024;
+        let host = NonZeroU64::new(16 * 1024).unwrap();
+        let output = NonZeroUsize::new(4096).unwrap();
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            Some(enclosing),
+            &Cancel::new(),
+        );
+        let (handoff, activation) = budget.prepare_root_worker(host).unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args([
+            "--ignored",
+            "--exact",
+            "scope_gate::tests::root_worker_target_fixture",
+        ]);
+        // SAFETY: this private fixture adopts the worker FD before reading or spawning.
+        let command = unsafe { RootWorkerCommand::for_private_entry(command) };
+        let result = std::thread::scope(|scope| {
+            let transport = scope.spawn(move || {
+                let (mut peer, headroom) = activation.wait().unwrap().into_parts();
+                let _test_buffer = headroom.storage().reserve(64).unwrap();
+                peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                peer.set_write_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                peer.write_all(b"private endpoint\n").unwrap();
+                peer.shutdown(std::net::Shutdown::Write).unwrap();
+                let mut received = [0; 16];
+                peer.read_exact(&mut received).unwrap();
+                assert_eq!(&received, b"private endpoint");
+                assert_eq!(peer.read(&mut [0u8; 1]).unwrap(), 0);
+            });
+            let result = budget.launch_root_worker_candidate(
+                command,
+                output,
+                &LaunchOwners::real(),
+                handoff,
+            );
+            transport.join().unwrap();
+            result.unwrap()
+        });
+        assert!(result.first_stop().is_none());
+        assert!(!result.worker_aborted());
+        assert_eq!(result.root().raw_target_status(), Some(0));
+        let telemetry = result.root().telemetry().unwrap();
+        assert_eq!(
+            telemetry.ceiling.requested_bytes().get(),
+            enclosing - host.get() - output.get() as u64 - CAPTURE_SCRATCH_BYTES
+        );
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
+    #[allow(unsafe_code)]
+    fn root_worker_early_abort_preserves_the_original_stop_and_releases_headroom() {
+        use crate::{proof::ProofCeilings, root_worker::RootWorkerActivationError};
+        use filament_exact::{Cancel, CancelCause, StopCause};
+        use std::{num::NonZeroU64, time::Instant};
+
+        if !crate::scope_gate_wire::WORKER_ABI {
+            return;
+        }
+        for cancelled in [false, true] {
+            let cancel = Cancel::new();
+            let budget = ProofBudget::new(
+                Instant::now(),
+                ProofCeilings::default(),
+                None,
+                None,
+                &cancel,
+            );
+            let (handoff, activation) = budget
+                .prepare_root_worker(NonZeroU64::new(4096).unwrap())
+                .unwrap();
+            activation.abort_handle().request();
+            if cancelled {
+                cancel.cancel(CancelCause::Requested);
+            }
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command.args([
+                "--ignored",
+                "--exact",
+                "scope_gate::tests::root_worker_target_fixture",
+            ]);
+            // SAFETY: the selected worker fixture takes the FD before any child or I/O.
+            let command = unsafe { RootWorkerCommand::for_private_entry(command) };
+            let result = budget.launch_root_worker_candidate(
+                command,
+                NonZeroUsize::MIN,
+                &LaunchOwners::real(),
+                handoff,
+            );
+            if cancelled {
+                assert!(matches!(result, Err(RootScopeLaunchError::Stopped(stop))
+                    if stop.cause == StopCause::Cancelled && std::ptr::eq(stop, budget.stopped().unwrap())));
+                assert!(matches!(
+                    activation.wait(),
+                    Err(RootWorkerActivationError::Stopped(_))
+                ));
+            } else {
+                assert!(matches!(result, Err(RootScopeLaunchError::WorkerAborted)));
+                assert!(matches!(
+                    activation.wait(),
+                    Err(RootWorkerActivationError::Aborted)
+                ));
+                assert!(budget.stopped().is_none());
+            }
+            assert_eq!(budget.memory().live(), 0);
+        }
     }
 }

@@ -18,7 +18,11 @@ use std::{
 };
 
 mod scope_gate_wire;
-use scope_gate_wire::{GRANT, READY, RELEASE, ROOT_GRANT, TARGET_STATUS, TARGET_STATUS_LEN};
+mod scope_waiter_fd;
+use scope_gate_wire::{
+    GRANT, READY, RELEASE, ROOT_GRANT, ROOT_WORKER_GRANT, TARGET_STATUS, TARGET_STATUS_LEN,
+    WORKER_ABI,
+};
 
 fn main() -> ExitCode {
     match wait_and_exec() {
@@ -69,11 +73,14 @@ fn wait_and_exec() -> io::Result<ExitCode> {
         Ok(()) if token == [GRANT] => None,
         // On Linux `try_clone` duplicates with close-on-exec. Drop the
         // originally inherited descriptor before spawning the target.
-        Ok(()) if token == [ROOT_GRANT] => Some(socket.try_clone()?),
+        Ok(()) if token == [ROOT_GRANT] || (WORKER_ABI && token == [ROOT_WORKER_GRANT]) => {
+            Some(socket.try_clone()?)
+        }
         Ok(()) => return Err(io::Error::other("invalid memory scope grant")),
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(ExitCode::FAILURE),
         Err(error) => return Err(error),
     };
+    let worker = token == [ROOT_WORKER_GRANT];
     drop(socket);
 
     let mut payload = Vec::new();
@@ -111,7 +118,11 @@ fn wait_and_exec() -> io::Result<ExitCode> {
     let Some(socket) = supervisor.as_mut() else {
         return Err(command.exec());
     };
-    let status = command.status()?;
+    let status = if worker {
+        scope_waiter_fd::with_worker_endpoint(socket, &mut command)?
+    } else {
+        command.status()?
+    };
     let mut report = [0; TARGET_STATUS_LEN];
     report[0] = TARGET_STATUS;
     report[1..].copy_from_slice(&status.into_raw().to_le_bytes());

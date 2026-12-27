@@ -12,8 +12,10 @@ use ix_trace_rs::implements;
 
 use crate::{
     memory::{ManagerStop, PreflightError},
+    root_worker::RootWorkerControl,
     scope_gate_wire::{
-        GRANT, READY, READY_MESSAGE_LEN, RELEASE, ROOT_GRANT, TARGET_STATUS, TARGET_STATUS_LEN,
+        GRANT, READY, READY_MESSAGE_LEN, RELEASE, ROOT_GRANT, ROOT_WORKER_GRANT, TARGET_STATUS,
+        TARGET_STATUS_LEN,
     },
 };
 
@@ -35,19 +37,18 @@ impl ScopeGate {
         confirm: impl FnOnce(u32) -> Result<T, PreflightError>,
     ) -> Result<(T, RootGate), PreflightError> {
         self.grant(stop, ROOT_GRANT, confirm)
-            .map(|(scope, waiter, socket)| {
-                (
-                    scope,
-                    RootGate {
-                        waiter,
-                        socket,
-                        message: [0; TARGET_STATUS_LEN],
-                        received: 0,
-                        status: None,
-                        released: false,
-                    },
-                )
-            })
+            .map(|(scope, waiter, socket)| (scope, RootGate::new(waiter, socket)))
+    }
+
+    pub(super) fn authorize_worker<T>(
+        self,
+        stop: ManagerStop<'_>,
+        worker: &RootWorkerControl,
+        confirm: impl FnOnce(u32) -> Result<T, PreflightError>,
+    ) -> Result<(T, RootGate), PreflightError> {
+        let (scope, waiter, socket) = self.grant(stop, ROOT_WORKER_GRANT, confirm)?;
+        worker.grant(&socket, stop)?;
+        Ok((scope, RootGate::new(waiter, socket)))
     }
 
     fn grant<T>(
@@ -111,6 +112,17 @@ pub(super) struct RootGate {
 }
 
 impl RootGate {
+    fn new(waiter: u32, socket: UnixStream) -> Self {
+        Self {
+            waiter,
+            socket,
+            message: [0; TARGET_STATUS_LEN],
+            received: 0,
+            status: None,
+            released: false,
+        }
+    }
+
     pub(super) fn is_released(&self) -> bool {
         self.released
     }
@@ -469,6 +481,139 @@ mod tests {
                 assert!(gate.poll_status().is_err());
             }
         }
+    }
+
+    #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
+    #[test]
+    fn root_worker_gate_transfers_a_real_socket_and_waiter_does_not_hold_it_open() {
+        use crate::proof::{ProofBudget, ProofCeilings};
+        use std::num::NonZeroU64;
+
+        if !crate::scope_gate_wire::WORKER_ABI {
+            return;
+        }
+        let cancel = Cancel::new();
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            deadline(),
+            None,
+            &cancel,
+        );
+        let (handoff, activation) = budget
+            .prepare_root_worker(NonZeroU64::new(4096).unwrap())
+            .unwrap();
+        let mut target = Command::new(std::env::current_exe().unwrap());
+        target.args([
+            "--ignored",
+            "--exact",
+            "scope_gate::tests::root_worker_target_fixture",
+        ]);
+        let (mut command, gate) = prepare(None, &target, true).unwrap();
+        let mut waiter = command.stdout(Stdio::null()).spawn().unwrap();
+        let stop = ManagerStop::outside_proof(&cancel, Some(budget.deadline()));
+        let expected = waiter.id();
+        let (_, mut gate) = gate
+            .authorize_worker(stop, &handoff.control, |pid| {
+                assert_eq!(pid, expected);
+                assert_eq!(budget.memory().live(), 4096);
+                Ok(())
+            })
+            .unwrap();
+        let (mut peer, headroom) = activation.wait().unwrap().into_parts();
+        assert_eq!(headroom.storage().bound(), 4096);
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        peer.set_write_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        peer.write_all(b"private endpoint\n").unwrap();
+        peer.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut received = [0; 16];
+        peer.read_exact(&mut received).unwrap();
+        assert_eq!(&received, b"private endpoint");
+        assert_eq!(peer.read(&mut [0u8; 1]).unwrap(), 0);
+        while !gate.poll_status().unwrap() {
+            stop.check().unwrap();
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(waiter.try_wait().unwrap().is_none());
+        gate.release().unwrap();
+        assert!(waiter.wait().unwrap().success());
+        assert_eq!(gate.completed_status().unwrap().code(), Some(0));
+        drop(headroom);
+        assert_eq!(budget.memory().live(), 0);
+    }
+
+    #[test]
+    #[ignore = "private exec fixture invoked by root worker gate tests"]
+    #[allow(unsafe_code)]
+    fn root_worker_target_fixture() {
+        let fd = std::env::var(crate::root_worker::ROOT_WORKER_FD_ENV)
+            .unwrap()
+            .parse()
+            .unwrap();
+        // SAFETY: the test invokes this fixture only as the gated worker, before it spawns a child.
+        let mut stream = unsafe { crate::root_worker::adopt_root_worker_endpoint(fd) }.unwrap();
+        let path = format!("/proc/self/fd/{fd}");
+        let endpoint = fs::read_link(&path).unwrap();
+        let descendant = Command::new("/usr/bin/readlink")
+            .arg(&path)
+            .output()
+            .unwrap();
+        if descendant.status.success() {
+            assert_ne!(
+                descendant.stdout.strip_suffix(b"\n").unwrap(),
+                endpoint.as_os_str().as_bytes()
+            );
+        }
+        let mut request = [0; 17];
+        stream.read_exact(&mut request).unwrap();
+        assert_eq!(&request, b"private endpoint\n");
+        stream.write_all(&request[..16]).unwrap();
+    }
+
+    #[trace("FSpec-FR-833-AC-27")]
+    #[test]
+    fn root_worker_gate_closes_both_peers_when_scope_confirmation_is_refused() {
+        use crate::{
+            proof::{ProofBudget, ProofCeilings},
+            root_worker::RootWorkerActivationError,
+        };
+        use std::num::NonZeroU64;
+
+        if !crate::scope_gate_wire::WORKER_ABI {
+            return;
+        }
+        let cancel = Cancel::new();
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            deadline(),
+            None,
+            &cancel,
+        );
+        let (handoff, activation) = budget
+            .prepare_root_worker(NonZeroU64::new(4096).unwrap())
+            .unwrap();
+        let marker = std::env::temp_dir().join(fresh_memory_unit());
+        let mut target = Command::new("/usr/bin/touch");
+        target.arg(&marker);
+        let (mut command, gate) = prepare(None, &target, true).unwrap();
+        let mut waiter = command.spawn().unwrap();
+        let stop = ManagerStop::outside_proof(&cancel, Some(budget.deadline()));
+        let denied = gate.authorize_worker(stop, &handoff.control, |_| {
+            Err::<(), _>(PreflightError::Host(io::Error::other("scope refused")))
+        });
+        assert!(
+            matches!(denied, Err(PreflightError::Host(error)) if error.to_string() == "scope refused")
+        );
+        drop(handoff);
+        assert!(matches!(
+            activation.wait(),
+            Err(RootWorkerActivationError::NotGranted)
+        ));
+        assert!(!waiter.wait().unwrap().success());
+        assert!(!marker.exists());
+        assert_eq!(budget.memory().live(), 0);
     }
 
     #[trace("FR-028-AC-21", "FR-045-AC-3", "TC-039", "TC-059")]

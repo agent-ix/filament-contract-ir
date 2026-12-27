@@ -286,6 +286,7 @@ impl ProofBudget {
             memory,
             complete_capture: false,
             root_scope: None,
+            root_worker: None,
         })
     }
 }
@@ -298,6 +299,7 @@ pub struct ProofChild<'a> {
     memory: StorageLease,
     complete_capture: bool,
     pub(super) root_scope: Option<Arc<crate::root_scope::RootScopeProbe>>,
+    pub(super) root_worker: Option<crate::root_worker::RootWorkerControl>,
 }
 
 impl ProofChild<'_> {
