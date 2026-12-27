@@ -778,6 +778,7 @@ fn node_id(key: &str) -> Value {
                 json!(dmin),
                 json!("denominator_max"),
                 json!(dmax),
+                node_id("scalar_type/rational"),
             ],
             0,
         );
@@ -8283,16 +8284,16 @@ fn declare_model_unit(selected: &mut Value, wire: &mut Value, name: &str) {
     settle(wire);
 }
 
-/// A bounded Rational value type (numerator -3..7, denominator 1..12), declared
+/// A bounded Rational value type (numerator -3..7, denominator starting at 1), declared
 /// with `unit` when it is a carried quantity.
-fn rational_value_type(short: &str, unit: Option<String>) -> Value {
+fn rational_value_type(short: &str, max_denominator: i64, unit: Option<String>) -> Value {
     let mut declared = value_type(short, "rational", None);
     let identity = orders(short);
     declared["constraints"] = json!([
         ("minNumerator", -3),
         ("maxNumerator", 7),
         ("minDenominator", 1),
-        ("maxDenominator", 12)
+        ("maxDenominator", max_denominator)
     ]
     .map(|(keyword, value)| json!({
         "identity": format!("{identity}/constraint/{keyword}"),
@@ -8305,6 +8306,75 @@ fn rational_value_type(short: &str, unit: Option<String>) -> Value {
         declared["unit"] = json!(unit);
     }
     declared
+}
+
+#[trace("FR-038-AC-487", "FSpec-FR-322-AC-380", "FSpec-FR-322-AC-385")]
+#[test]
+fn rational_model_field_projections_use_the_full_range_identity() {
+    for max_denominator in [1, 12] {
+        let document = document(vec![
+            rational_value_type("Ratio", max_denominator, None),
+            thousand(),
+            object(
+                ORDER,
+                &[],
+                &[
+                    field("rate", &orders("Ratio")),
+                    field("count", &orders("Thousand")),
+                ],
+            ),
+        ]);
+        let reads = [
+            Read {
+                owner: ORDER,
+                field: "rate",
+                ty: Ty::RationalRange(-3, 7, 1, max_denominator.into()),
+            },
+            Read {
+                owner: ORDER,
+                field: "count",
+                ty: Ty::Range(0, 1000),
+            },
+        ];
+        let admitted = admit(&document, &[(ORDER, OBJECT)], &reads);
+        let fields = fields_of(&admitted, ORDER);
+        assert_eq!(
+            fields.field("rate").and_then(|field| field.member_type()),
+            Some(&CheckedMemberType::RationalRange {
+                numerator_min: -3,
+                numerator_max: 7,
+                denominator_min: 1,
+                denominator_max: max_denominator.into(),
+            })
+        );
+        assert_eq!(
+            fields.field("count").and_then(|field| field.member_type()),
+            Some(&range(0, 1000))
+        );
+
+        let wrong = Read {
+            owner: ORDER,
+            field: "rate",
+            ty: Ty::RationalRange(-3, 7, 1, i128::from(max_denominator) + 1),
+        };
+        let (wire, evidence, positions) = self::package(&document, &[(ORDER, OBJECT)], &[wrong]);
+        let result = read_with(&wire, &evidence, CheckedPackageReadLimits::bounded());
+        let CheckedPackageV2ReadResult::Refused(refusal) = result else {
+            panic!("a different Rational result domain must refuse: {result:?}");
+        };
+        assert_eq!(refusal.code, CheckedPackageRefusalCode::IllTyped);
+        assert_eq!(
+            refusal.cause,
+            Some(CheckedPackageRefusalCause::OperatorIneligible)
+        );
+        assert_eq!(
+            refusal.loci[0].path.as_ref().map(ToString::to_string),
+            Some(format!(
+                "/semantic_graph/nodes/{}/body/result_type",
+                positions[0]
+            ))
+        );
+    }
 }
 
 /// The model-owned declaration identity of the unit `name`.
@@ -9075,7 +9145,7 @@ fn a_carried_quantity_record_field_needs_the_declared_unit_identity_row() {
             .expect("an interval")
     };
     let mut selected = document(vec![
-        rational_value_type("Dist", Some(public_unit("second"))),
+        rational_value_type("Dist", 12, Some(public_unit("second"))),
         typed_object(
             "Receipt",
             "record",

@@ -1282,22 +1282,17 @@ fn matches_scalar_type(expected: &CheckedNodeId, actual: CheckedNodeKind) -> boo
     )
 }
 
-// The selected model names the four bounds. A lowered range also
-// carries its scalar semantic type as a final structural operand.
+// The selected bounds and the exact scalar semantic type identify the range.
 #[implements("FR-451-AC-10", "FR-322-AC-380")]
 fn rational_range_matches(
     expected: &CheckedNodeId,
     actual: &CheckedNodeId,
     base: &CheckedNodeId,
 ) -> bool {
-    let Some((CheckedNodePathSegment::Node(last), bounds)) = actual.path.split_last() else {
+    let Some(CheckedNodePathSegment::Node(last)) = actual.path.last() else {
         return false;
     };
-    matches!(expected.path.as_slice(), [CheckedNodePathSegment::Name(tag), CheckedNodePathSegment::Name(form), ..]
-        if tag.as_ref() == "bounded_domain" && form.as_ref() == "rational_range")
-        && actual.package == expected.package
-        && actual.ordinal == expected.ordinal
-        && bounds == expected.path.as_slice()
+    actual == expected
         && last.as_ref() == base
         && matches_scalar_type(base, CheckedNodeKind::ScalarType(ScalarTypeForm::Rational))
 }
@@ -1322,13 +1317,17 @@ fn value_view_type_matches<Body: super::model_members::EmptyAggregateBody>(
     let scalar_matches =
         node.is_some_and(|(_, kind)| expected.is_some_and(|id| matches_scalar_type(id, kind)));
     Ok(expected.is_some_and(|id| {
-        Some(id) == resolved_semantic_type.as_ref()
-            || Some(id) == resolved_view.as_ref()
-            || scalar_matches
-            || matches!((node, resolved_view.as_ref(), resolved_semantic_type.as_ref()),
-                (Some((decl, CheckedNodeKind::BoundedDomain(BoundedDomainForm::RationalRange))), Some(actual), Some(base))
-                if matches!(graph.node(&decl.semantic_type), Some((_, CheckedNodeKind::ScalarType(ScalarTypeForm::Rational))))
-                    && rational_range_matches(id, actual, base))
+        let rational_range = matches!(id.path.as_slice(), [CheckedNodePathSegment::Name(tag), CheckedNodePathSegment::Name(form), ..]
+            if tag.as_ref() == "bounded_domain" && form.as_ref() == "rational_range");
+        match (node, rational_range) {
+            (Some((decl, CheckedNodeKind::BoundedDomain(BoundedDomainForm::RationalRange))), true) =>
+                matches!((resolved_view.as_ref(), resolved_semantic_type.as_ref()), (Some(actual), Some(base))
+                    if matches!(graph.node(&decl.semantic_type), Some((_, CheckedNodeKind::ScalarType(ScalarTypeForm::Rational))))
+                        && rational_range_matches(id, actual, base)),
+            _ => Some(id) == resolved_semantic_type.as_ref()
+                || Some(id) == resolved_view.as_ref()
+                || scalar_matches,
+        }
     }))
 }
 
@@ -2402,16 +2401,23 @@ mod document_storage_tests {
         expected
             .path
             .insert(3, Node(std::sync::Arc::new(integer.clone())));
+        expected
+            .path
+            .push(Node(std::sync::Arc::new(rational.clone())));
         let mut actual = expected.clone();
+        assert!(rational_range_matches(&expected, &actual, &rational));
+        assert!(!rational_range_matches(&expected, &actual, &integer));
+        assert!(!rational_range_matches(&integer, &actual, &rational));
+        let mut wrong_bounds = expected.clone();
+        wrong_bounds.path[10] = Name("13".into());
+        assert!(!rational_range_matches(&wrong_bounds, &actual, &rational));
         actual
             .path
             .push(Node(std::sync::Arc::new(rational.clone())));
-        assert!(rational_range_matches(&expected, &actual, &rational));
-        assert!(!rational_range_matches(&expected, &actual, &integer));
-        let mut wrong_bounds = expected.clone();
-        *wrong_bounds.path.last_mut().unwrap() = Name("13".into());
-        assert!(!rational_range_matches(&wrong_bounds, &actual, &rational));
+        assert!(!rational_range_matches(&expected, &actual, &rational));
         actual.path.pop();
+        actual.path.pop();
+        assert!(!rational_range_matches(&expected, &actual, &rational));
         actual.path.push(Node(std::sync::Arc::new(integer.clone())));
         assert!(!rational_range_matches(&expected, &actual, &integer));
         assert!(!rational_range_matches(&expected, &actual, &rational));
