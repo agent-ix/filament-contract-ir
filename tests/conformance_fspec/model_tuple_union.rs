@@ -398,7 +398,8 @@ fn tk36_rational_shape(package: &mut Value, row: &Value, integer_node: &Value) -
         "denominator_min",
         bounds[2],
         "denominator_max",
-        bounds[3]
+        bounds[3],
+        {"node":integer_index + 1}
     ]);
     let range_id = range_node["node_id"].clone();
     range_node["node_tag"] = json!("bounded_domain");

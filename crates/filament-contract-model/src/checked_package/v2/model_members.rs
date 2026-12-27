@@ -1059,6 +1059,7 @@ impl MemberType {
 
     /// Builds the selected member type's structural identity, reserving every
     /// owned path, text, wrapper and shared-node block before construction.
+    #[implements("FR-038-AC-487", "FSpec-FR-322-AC-380", "FSpec-FR-322-AC-385")]
     pub(super) fn node_id_in<A: NodeAlloc>(
         &self,
         package: &str,
@@ -1153,6 +1154,7 @@ impl MemberType {
                 number(bounds.denominator_min, b)?,
                 name("denominator_max", b)?,
                 number(bounds.denominator_max, b)?,
+                node(derived(package, "scalar_type", "rational", [], b)?, b)?,
             ];
             derived(package, "bounded_domain", "rational_range", extra, b)
         }
@@ -1356,6 +1358,12 @@ impl MemberType {
                         CheckedNodePathSegment::Name(bounds.denominator_min.to_string().into()),
                         CheckedNodePathSegment::Name("denominator_max".into()),
                         CheckedNodePathSegment::Name(bounds.denominator_max.to_string().into()),
+                        CheckedNodePathSegment::Node(std::sync::Arc::new(derived_id(
+                            package,
+                            "scalar_type",
+                            "rational",
+                            Vec::new(),
+                        ))),
                     ],
                 )),
                 Task::Read(Self::DecimalRange(bounds)) => {
@@ -7931,7 +7939,7 @@ mod structural_member_type_tests {
     #[ix_trace_rs::trace("TC-472", "FR-038-AC-504")]
     #[test]
     fn member_type_identity_allocates_only_reserved_storage() {
-        use super::{Budget, RationalBounds, TextBounds};
+        use super::{Budget, DecimalBounds, RationalBounds, TextBounds};
         use crate::checked_package::v2::ReadContext;
         let target = declaration_id("model", DeclarationForm::ObjectType, "Thing");
         let bounds = RationalBounds {
@@ -7949,6 +7957,16 @@ mod structural_member_type_tests {
                 upper: i128::MAX,
             }),
             MemberType::RationalRange(bounds),
+            MemberType::RationalRange(RationalBounds {
+                denominator_max: bounds.denominator_min,
+                ..bounds
+            }),
+            MemberType::DecimalRange(DecimalBounds {
+                coefficient_min: -3,
+                coefficient_max: 7,
+                scale_min: 2,
+                scale_max: 2,
+            }),
             MemberType::CarriedRational(bounds, target),
             MemberType::TextBounds(TextBounds {
                 lower: 0,
@@ -8179,7 +8197,8 @@ mod structural_member_type_tests {
             serde_json::to_value(&id).expect("encode rational range")["path"],
             json!(["bounded_domain","rational_range","numerator_min",
                 {"package":"example","path":["scalar_type","integer"],"ordinal":0},
-                "-3","numerator_max","7","denominator_min","1","denominator_max","12"])
+                "-3","numerator_max","7","denominator_min","1","denominator_max","12",
+                {"package":"example","path":["scalar_type","rational"],"ordinal":0}])
         );
         let unit = super::derived_id("example", "scalar_type", "unit", Vec::new());
         let mut refs = std::collections::BTreeMap::new();
