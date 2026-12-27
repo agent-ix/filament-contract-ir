@@ -2381,6 +2381,9 @@ pub(super) use literal_read::decode as decode_literal;
 pub use literal_read::CheckedLiteralBytes;
 
 /// A body term in an admitted checked-package V2 node.
+///
+/// Destruction releases nested terms iteratively. To extract an owned field,
+/// match a mutable reference and use `std::mem::take` or `std::mem::replace`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "term", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CheckedTerm {
@@ -2571,6 +2574,8 @@ pub enum CheckedTerm {
     #[serde(untagged, skip_deserializing)]
     OperationAnchorBody(Box<CheckedOperationAnchorBody>),
 }
+
+mod release;
 
 #[cfg(test)]
 mod drop_tests;
@@ -5419,9 +5424,8 @@ mod tests {
                 )
             };
             let (result, allocated, charged) = run(u64::MAX);
-            let CheckedTerm::Application { operation, .. } =
-                result.expect("sufficient budget").expect("closed term")
-            else {
+            let term = result.expect("sufficient budget").expect("closed term");
+            let CheckedTerm::Application { operation, .. } = &term else {
                 panic!("application");
             };
             assert_eq!(operation.identity(), Some(identity));
@@ -5508,11 +5512,11 @@ mod tests {
             operation,
             result_type,
             ..
-        } = term
+        } = &term
         else {
             panic!("application changed form");
         };
-        assert_eq!(result_type, replacement);
+        assert_eq!(result_type, &replacement);
         assert_eq!(operation.member_declaration(), Ok(Some(&replacement)));
         assert_eq!(
             operation.projection_field(),
@@ -5521,7 +5525,7 @@ mod tests {
         assert!(matches!(operation.read().expect("admitted view").member,
             Some(CheckedOperationMember::Field { declaration, .. }) if declaration == &replacement));
         assert_eq!(
-            serde_json::to_value(&operation).expect("operation wire")["member"]["declaration"],
+            serde_json::to_value(operation).expect("operation wire")["member"]["declaration"],
             serde_json::to_value(&replacement).expect("node ID wire")
         );
     }
@@ -5594,7 +5598,7 @@ mod tests {
             operation,
             result_type,
             ..
-        } = term
+        } = &term
         else {
             panic!("application changed form");
         };
@@ -5629,7 +5633,7 @@ mod tests {
         );
         assert_eq!(operation.member_declaration(), Ok(Some(declaration)));
         assert_eq!(name.as_ref(), "original");
-        let wire = serde_json::to_value(&operation).expect("operation wire");
+        let wire = serde_json::to_value(operation).expect("operation wire");
         for (field, id) in [
             ("declaration", declaration),
             ("destination_type", destination_type),
@@ -5937,21 +5941,6 @@ mod tests {
             NESTING,
             "every nested aggregate is present in the encoded bytes"
         );
-        drop_deep_aggregate(term);
-    }
-
-    fn drop_deep_aggregate(mut term: CheckedTerm) {
-        loop {
-            match term {
-                CheckedTerm::Aggregate { mut members, .. } if members.len() == 1 => {
-                    term = members.pop().expect("one nested member");
-                }
-                leaf => {
-                    drop(leaf);
-                    return;
-                }
-            }
-        }
     }
 
     #[trace("FR-349-AC-1")]
@@ -6209,11 +6198,11 @@ mod tests {
                 operation,
                 result_type,
                 ..
-            } = term
+            } = &term
             else {
                 panic!("application")
             };
-            assert_eq!(result_type, replacement);
+            assert_eq!(result_type, &replacement);
             assert_eq!(
                 operation.member_declaration().unwrap(),
                 declares.then_some(&replacement)

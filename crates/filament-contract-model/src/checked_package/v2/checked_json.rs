@@ -921,8 +921,8 @@ mod tests {
             path: vec![CheckedNodePathSegment::Name("Integer".into())],
             ordinal: 0,
         };
-        let term = CheckedTerm::literal_integer(type_id, 9_007_199_254_740_993);
-        let CheckedTerm::Literal { mut value, .. } = term else {
+        let mut term = CheckedTerm::literal_integer(type_id, 9_007_199_254_740_993);
+        let CheckedTerm::Literal { value, .. } = &mut term else {
             panic!("an integer constructor produces a literal");
         };
         assert_eq!(value.number_text(), Some("9007199254740993"));
@@ -935,14 +935,14 @@ mod tests {
             &source,
             &mut ReadContext::bounded(&bounds, &storage),
             read_charge::Site::new(crate::PackageReadStage::Retained, 0, "json_payload"),
-            &mut |budget, visit| visit(budget, &mut value),
+            &mut |budget, visit| visit(budget, value),
         )
         .expect("an unlimited budget pays");
         assert!(!Arc::ptr_eq(&source, value.document()));
         assert_eq!(value.number_text(), Some("9007199254740993"));
         assert_eq!(value.as_u64(), Some(9_007_199_254_740_993));
         assert!(matches!(
-            filament_canonical::to_vec(&value, Limits::new(u64::MAX)),
+            filament_canonical::to_vec(value, Limits::new(u64::MAX)),
             Err(CanonicalError::IntegerMagnitudeAboveMaximum(
                 9_007_199_254_740_993
             ))

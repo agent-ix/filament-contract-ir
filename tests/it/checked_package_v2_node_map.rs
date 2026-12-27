@@ -858,9 +858,6 @@ fn nested_term_mapping_uses_a_constant_call_stack() {
         None
     });
     assert_eq!(calls, 1);
-    // Recursive `Drop` for the preexisting boxed term shape is independent of
-    // the iterative mapper and would overflow the test thread's call stack.
-    std::mem::forget(term);
 }
 
 #[trace("FR-048-AC-8")]
