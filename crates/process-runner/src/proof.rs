@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The elapsed time and live memory shared by every phase of one proof.
+
+use std::{
+    num::NonZeroU64,
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
+
+use filament_exact::{
+    Cancel, CancelCause, Needed, PhysicalStop, Stop, StopRecord, StorageBudget, StorageClass,
+    StorageLease,
+};
+use ix_trace_rs::implements;
+use serde::{Deserialize, Serialize};
+
+/// The absolute product memory ceiling for a proof, in bytes.
+pub const PROOF_MEMORY_BYTES: NonZeroU64 = NonZeroU64::new(16_000_000_000).unwrap();
+
+/// The absolute product wall-clock ceiling for a proof.
+pub const PROOF_WALL_CLOCK: Duration = Duration::from_secs(300);
+
+/// Item limits recorded with generated proof artifacts (Codegen FR-028).
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProofCeilings {
+    /// Maximum live memory of the proof, including retained data and children.
+    pub memory_bytes: NonZeroU64,
+    /// Maximum elapsed time of the proof.
+    pub wall_clock: Duration,
+}
+
+impl Default for ProofCeilings {
+    fn default() -> Self {
+        Self {
+            memory_bytes: PROOF_MEMORY_BYTES,
+            wall_clock: PROOF_WALL_CLOCK,
+        }
+    }
+}
+
+/// Whether the effective deadline is an item ceiling or an enclosing deadline.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProofDeadlineOwner {
+    /// The item's selected or product wall-clock ceiling.
+    Item,
+    /// The earlier request or provider deadline.
+    Enclosing,
+}
+
+/// The sole resource owner of one proof. Retained host allocations and hard child
+/// scopes draw on the same live memory account.
+#[derive(Debug)]
+pub struct ProofBudget {
+    deadline: Instant,
+    deadline_owner: ProofDeadlineOwner,
+    cancel: Cancel,
+    memory: StorageBudget,
+    stopped: OnceLock<StopRecord>,
+}
+
+impl ProofBudget {
+    /// Start one proof budget before preparation. `started` is the proof start,
+    /// and the enclosing allowance is the capacity still available to this item.
+    #[must_use]
+    #[implements("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
+    pub fn new(
+        started: Instant,
+        item: ProofCeilings,
+        enclosing_deadline: Option<Instant>,
+        enclosing_memory_bytes: Option<u64>,
+        cancel: &Cancel,
+    ) -> Self {
+        let wall_clock = item.wall_clock.min(PROOF_WALL_CLOCK);
+        let item_deadline = started.checked_add(wall_clock).unwrap_or(started);
+        let (deadline, deadline_owner) = match enclosing_deadline {
+            Some(enclosing) if enclosing <= item_deadline => {
+                (enclosing, ProofDeadlineOwner::Enclosing)
+            }
+            _ => (item_deadline, ProofDeadlineOwner::Item),
+        };
+        let memory_bytes = item
+            .memory_bytes
+            .min(PROOF_MEMORY_BYTES)
+            .get()
+            .min(enclosing_memory_bytes.unwrap_or(u64::MAX));
+        Self {
+            deadline,
+            deadline_owner,
+            cancel: cancel.clone(),
+            memory: StorageBudget::new(StorageClass::Workspace, memory_bytes),
+            stopped: OnceLock::new(),
+        }
+    }
+
+    /// The same absolute deadline used at each phase.
+    pub const fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    /// Which ceiling supplied the deadline, for the terminal disposition.
+    pub const fn deadline_owner(&self) -> ProofDeadlineOwner {
+        self.deadline_owner
+    }
+
+    /// The original caller cancellation handle, shared with the proof.
+    pub const fn cancel(&self) -> &Cancel {
+        &self.cancel
+    }
+
+    /// The live account used by the retained evaluator and host allocations.
+    pub const fn memory(&self) -> &StorageBudget {
+        &self.memory
+    }
+
+    /// The original stop, if already observed. Late results cannot replace it.
+    pub fn stopped(&self) -> Option<&StopRecord> {
+        self.stopped.get()
+    }
+
+    /// Retain the first authoritative stop recorded by any proof phase.
+    pub fn stop(&self, record: StopRecord) -> &StopRecord {
+        self.stopped.get_or_init(|| record)
+    }
+
+    /// Stop before entering another phase if the caller cancelled or time ran out.
+    ///
+    /// # Errors
+    /// Returns the first authoritative stop for the proof.
+    pub fn poll(&self) -> Result<(), &StopRecord> {
+        self.poll_at(Instant::now())
+    }
+
+    fn poll_at(&self, now: Instant) -> Result<(), &StopRecord> {
+        if let Some(stop) = self.stopped() {
+            return Err(stop);
+        }
+        if let Some(cause) = self.cancel.cause() {
+            return Err(self.stop(StopRecord::interruption(cause)));
+        }
+        if now >= self.deadline {
+            return Err(self.stop(StopRecord::interruption(CancelCause::Deadline)));
+        }
+        Ok(())
+    }
+
+    /// Reserve host memory before retaining proof data. The lease follows the data.
+    ///
+    /// # Errors
+    /// Returns the first stop, including the aggregate memory limit when exhausted.
+    pub fn retain(&self, bytes: u64) -> Result<StorageLease, &StopRecord> {
+        self.poll()?;
+        self.memory.reserve(bytes).map_err(|error| {
+            let Ok(record) = StopRecord::from_kernel(error, "storage.workspace_bytes") else {
+                unreachable!("reserving live storage can only reach its byte limit")
+            };
+            self.stop(record)
+        })
+    }
+
+    /// Reserve an enforceable portion of the aggregate memory budget for one
+    /// child scope. Keep the permit until the entire scope is gone.
+    ///
+    /// # Errors
+    /// Returns the first stop, or a memory stop if no capacity remains.
+    #[implements("FSpec-FR-833-AC-27")]
+    pub fn child(&self, ceiling: Option<NonZeroU64>) -> Result<ProofChild<'_>, &StopRecord> {
+        self.poll()?;
+        let available = self.memory.bound().saturating_sub(self.memory.live());
+        let bytes = available.min(ceiling.map_or(u64::MAX, NonZeroU64::get));
+        let Some(bytes) = NonZeroU64::new(bytes) else {
+            let failure = Stop::Physical(PhysicalStop::WorkspaceLimit {
+                class: StorageClass::Workspace,
+                bound: self.memory.bound(),
+                requested: Needed::from_size(u128::from(self.memory.bound()) + 1),
+            });
+            let Ok(record) = StopRecord::from_kernel(failure, "storage.workspace_bytes") else {
+                unreachable!("a workspace byte limit is a common stop")
+            };
+            return Err(self.stop(record));
+        };
+        let memory = self.retain(bytes.get())?;
+        Ok(ProofChild {
+            budget: self,
+            bytes,
+            _memory: memory,
+        })
+    }
+}
+
+/// A reservation for one hard child scope within the shared proof budget.
+#[derive(Debug)]
+pub struct ProofChild<'a> {
+    budget: &'a ProofBudget,
+    bytes: NonZeroU64,
+    _memory: StorageLease,
+}
+
+impl ProofChild<'_> {
+    /// The required hard memory cap of the entire child process scope.
+    pub const fn memory_bytes(&self) -> NonZeroU64 {
+        self.bytes
+    }
+
+    /// The original proof controlling this child, including its deadline and cancellation.
+    pub const fn budget(&self) -> &ProofBudget {
+        self.budget
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use filament_exact::StopCause;
+    use ix_trace_rs::trace;
+
+    use super::*;
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-27")]
+    fn the_product_ceilings_apply_before_preparation() {
+        let started = Instant::now();
+        let cancel = Cancel::new();
+        let item = ProofCeilings {
+            memory_bytes: NonZeroU64::new(17_179_869_184).unwrap(),
+            wall_clock: Duration::from_secs(1800),
+        };
+        for item in [item, ProofCeilings::default()] {
+            let budget = ProofBudget::new(started, item, None, None, &cancel);
+            assert_eq!(budget.deadline(), started + Duration::from_secs(300));
+            assert_eq!(budget.memory().bound(), 16_000_000_000);
+            assert_eq!(budget.cancel(), &cancel);
+        }
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
+    fn a_lower_item_or_enclosing_ceiling_applies_for_all_members() {
+        let started = Instant::now();
+        let cancel = Cancel::new();
+        let item = ProofCeilings {
+            memory_bytes: NonZeroU64::new(700).unwrap(),
+            wall_clock: Duration::from_secs(4),
+        };
+        let enclosing = started + Duration::from_secs(3);
+        let budget = ProofBudget::new(started, item, Some(enclosing), Some(500), &cancel);
+        assert_eq!(budget.deadline(), enclosing);
+        assert_eq!(budget.deadline_owner(), ProofDeadlineOwner::Enclosing);
+        assert_eq!(budget.memory().bound(), 500);
+        budget.poll_at(started).unwrap();
+        let stop = budget.poll_at(enclosing).unwrap_err();
+        assert_eq!(budget.poll_at(started).unwrap_err(), stop);
+        assert_eq!(stop.cause, StopCause::Deadline);
+
+        let budget = ProofBudget::new(started, item, None, None, &cancel);
+        assert_eq!(budget.deadline(), started + Duration::from_secs(4));
+        assert_eq!(budget.deadline_owner(), ProofDeadlineOwner::Item);
+        assert_eq!(budget.memory().bound(), 700);
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
+    fn retained_memory_and_competing_scopes_use_the_same_allowance() {
+        let cancel = Cancel::new();
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            Some(100),
+            &cancel,
+        );
+        let retained = budget.retain(20).unwrap();
+        let first = budget.child(NonZeroU64::new(50)).unwrap();
+        let second = budget.child(NonZeroU64::new(50)).unwrap();
+        assert_eq!(first.memory_bytes().get(), 50);
+        assert_eq!(second.memory_bytes().get(), 30);
+        let stop = budget.child(None).unwrap_err();
+        assert_eq!(stop.cause, StopCause::StorageLimit);
+        assert_eq!(stop.bound, Some(100));
+        drop((retained, first, second));
+        cancel.cancel(CancelCause::Requested);
+        assert_eq!(budget.poll().unwrap_err(), stop);
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-27")]
+    fn an_exhausted_enclosing_allowance_cannot_admit_a_child() {
+        let cancel = Cancel::new();
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            Some(0),
+            &cancel,
+        );
+        assert_eq!(budget.child(None).unwrap_err().bound, Some(0));
+    }
+
+    #[cfg(feature = "unix-launch")]
+    #[test]
+    #[trace("FSpec-FR-833-AC-28")]
+    fn the_real_process_entry_observes_the_original_cancellation() {
+        use std::num::NonZeroUsize;
+
+        use crate::process::{ProcessLimits, ProcessOutcome, ProcessRequest};
+
+        let cancel = Cancel::new();
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            None,
+            &cancel,
+        );
+        let child = budget.child(None).unwrap();
+        cancel.cancel(CancelCause::Requested);
+        let request = ProcessRequest {
+            executable: std::env::current_exe().unwrap(),
+            arguments: Vec::new(),
+            stdin: Vec::new(),
+            limits: ProcessLimits {
+                input_bytes: NonZeroUsize::MIN,
+                wall_clock: Duration::from_secs(1),
+                output_bytes: NonZeroUsize::MIN,
+                memory_bytes: None,
+            },
+            cancel: Cancel::new(),
+        };
+        let run = child.run_process(request, &[]).unwrap();
+        assert!(!run.started);
+        assert!(matches!(
+            run.outcome,
+            ProcessOutcome::Cancelled {
+                source: CancelCause::Requested
+            }
+        ));
+        assert_eq!(budget.poll().unwrap_err().cause, StopCause::Cancelled);
+    }
+}

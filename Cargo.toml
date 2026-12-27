@@ -1,6 +1,9 @@
 [workspace]
-members = [".", "crates/filament-contract-model"]
+members = [".", "crates/filament-contract-model", "crates/process-runner"]
 resolver = "2"
+
+[workspace.dependencies]
+filament-exact = { version = "0.3", git = "https://github.com/agent-ix/filament-exact", rev = "b9f306dda90c72c3a036344a6d766248bc85231b" }
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"
@@ -127,7 +130,7 @@ filament-contract-model = { version = "=0.1.3", path = "crates/filament-contract
 # First-party dependencies name a release tag or a commit (`rev`), declared the
 # same way in every manifest so the graph holds one copy of each.
 filament-canonical = { version = "0.3", git = "https://github.com/agent-ix/filament-canonical", tag = "filament-canonical-v0.3.3" }
-filament-exact = { version = "0.3", git = "https://github.com/agent-ix/filament-exact", rev = "b9f306dda90c72c3a036344a6d766248bc85231b" }
+filament-exact = { workspace = true }
 filament-verification-contracts = { version = "0.3", git = "https://github.com/agent-ix/filament-verification-contracts", rev = "a936642c3edb3592dcd3a929f26cb3490a3fe0eb" }
 jsonschema = { version = "=0.17.1", default-features = false, features = ["draft202012"] }
 sha2 = "=0.10.9"

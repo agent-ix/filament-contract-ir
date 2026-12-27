@@ -1,0 +1,19 @@
+#![deny(unsafe_code)]
+//! Bounded child execution for proof tools and provider hosts.
+
+pub mod managed;
+pub mod proof;
+pub mod version;
+
+#[cfg(feature = "unix-launch")]
+pub mod launch;
+#[cfg(feature = "unix-launch")]
+pub mod memory;
+#[cfg(feature = "unix-launch")]
+pub mod owners;
+#[cfg(feature = "unix-launch")]
+pub mod process;
+#[cfg(feature = "unix-launch")]
+mod scope_gate;
+#[cfg(feature = "unix-launch")]
+mod scope_gate_wire;
