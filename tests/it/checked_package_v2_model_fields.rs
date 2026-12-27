@@ -8862,7 +8862,7 @@ fn every_strict_admitted_non_scalar_payload_form_joins_and_each_wrong_witness_is
         ),
         (
             "carried_quantity",
-            vec![rational_decl("Dist", Some(public_unit("second")))],
+            vec![rational_decl("Dist", 12, Some(public_unit("second")))],
             orders("Dist"),
             Ty::CarriedRational(
                 unit_key("second"),
