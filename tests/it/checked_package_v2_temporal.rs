@@ -18,13 +18,34 @@ use crate::support::checked_package::{
     source_owner, v2_all_families,
 };
 use filament_contract_model::{
-    CheckedNodeId, CheckedNodeTag, CheckedPackageLimit, CheckedPackageReadLimits,
+    admits_timed_profile, CheckedNodeId, CheckedNodeTag, CheckedPackageLimit, CheckedPackageReadLimits,
     CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code, CheckedPackageV2,
     CheckedPackageV2ReadResult, CompleteLoweringProfileV2, CompleteLoweringRecordV2,
 };
 use ix_trace_rs::trace;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+#[test]
+#[trace("TC-048", "FR-038-AC-689")]
+fn timed_monitor_admission_uses_the_closed_temporal_profile_vocabulary() {
+    for identity in [
+        "filament.temporal.event-position.false-extension/v1",
+        "filament.temporal.fixed-sample.false-extension/v1",
+        "filament.temporal.timestamped-event.finite-window/v1",
+        "filament.temporal.timed/v1",
+    ] {
+        assert!(admits_timed_profile(identity), "{identity} must admit");
+    }
+
+    for identity in [
+        "filament.temporal.infinite-trace/v1",
+        "filament.temporal.unknown/v1",
+        "",
+    ] {
+        assert!(!admits_timed_profile(identity), "{identity} must not admit");
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Reading

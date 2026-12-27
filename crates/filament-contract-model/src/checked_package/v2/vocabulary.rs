@@ -628,6 +628,17 @@ impl TemporalProfile {
     }
 }
 
+/// Whether a closed temporal profile admits timed protocol monitors.
+///
+/// The profile identity is resolved through the checked-package temporal
+/// profile vocabulary. Unknown identities are not eligible. Finite and timed
+/// profiles admit timed monitors; the infinite-trace profile does not.
+#[implements("FR-038-AC-689")]
+pub fn admits_timed_profile(identity: &str) -> bool {
+    TemporalProfile::from_wire(identity)
+        .is_some_and(|profile| profile != TemporalProfile::InfiniteTrace)
+}
+
 impl LawRole {
     /// The lock selection role that selects a clause/profile law, or `None`
     /// for a value role, which is closed over the catalog's `law_roles`.
