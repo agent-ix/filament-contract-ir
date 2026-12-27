@@ -705,14 +705,22 @@ fn protocol_reference_use_location_keeps_the_exact_holds_visit_and_region() {
         "occurrences": [{"role": "expression", "ordinal": 0}],
         "body": {"term": "reference", "target": target},
     }));
-    nodes
+    let operand = json!({"term": "reference", "target": carrier});
+    let repeated = boolean_expression(
+        &mut value,
+        "filament.op.boolean.and",
+        vec![operand.clone(), operand],
+    );
+    value["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
         .iter_mut()
         .find(|node| node["body"]["operation"]["identity"] == "filament.op.temporal.holds")
-        .unwrap()["body"]["arguments"][0] = json!({"term": "reference", "target": carrier});
+        .unwrap()["body"]["arguments"][0] = json!({"term": "reference", "target": repeated});
     settle(&mut value);
     let captured = rows(&value)
         .iter()
-        .position(|row| row["root"]["slot"]["kind"] == "holds")
+        .position(|row| row["root"]["slot"]["kind"] == "holds" && row["visit"] == 1)
         .unwrap();
     let root = serde_json::from_value(rows(&value)[captured]["root"].clone()).unwrap();
     let package = admitted(&value);
@@ -722,11 +730,17 @@ fn protocol_reference_use_location_keeps_the_exact_holds_visit_and_region() {
     let mut cursor = package
         .use_locations_bounded(&root, &bounds, &storage)
         .unwrap();
-    let visit = cursor.next_location().unwrap().unwrap();
-    assert_eq!(json!(visit.row.application), carrier);
-    assert_eq!(visit.row.visit, 0);
-    assert_eq!(visit.row.term_ordinal, 0);
-    assert_eq!(json!(visit.row.region), rows(&value)[captured]["region"]);
+    assert_eq!(cursor.next_location().unwrap().unwrap().row.visit, 0);
+    for ordinal in 0..2 {
+        let visit = cursor.next_location().unwrap().unwrap();
+        assert_eq!(json!(visit.row.application), carrier);
+        assert_eq!(visit.row.visit, ordinal + 1);
+        assert_eq!(visit.row.term_ordinal, ordinal);
+        assert_eq!(
+            json!(visit.row.region),
+            rows(&value)[captured + ordinal as usize]["region"]
+        );
+    }
     assert!(cursor.next_location().unwrap().is_none());
 
     let wrong = mutate(&value, captured, |row| row["application"] = target);
@@ -735,6 +749,17 @@ fn protocol_reference_use_location_keeps_the_exact_holds_visit_and_region() {
         Code::InvalidPackage,
         Some(Cause::InvalidValue),
         &format!("/checked_term_data/use_locations/{captured}/application"),
+    );
+    let mut missing = value;
+    missing["checked_term_data"]["use_locations"]
+        .as_array_mut()
+        .unwrap()
+        .remove(captured + 1);
+    refusal(
+        &missing,
+        Code::InvalidPackage,
+        Some(Cause::InvalidValue),
+        "/checked_term_data/use_locations",
     );
 }
 

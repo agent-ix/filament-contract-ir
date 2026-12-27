@@ -265,6 +265,86 @@ fn protocol_reference_body_walk_refuses_missing_duplicate_and_wrong_rank() {
     }
 }
 
+#[trace("FSpec-FR-322-AC-684", "FSpec-FR-322-AC-685")]
+#[test]
+fn protocol_reference_body_rank_uses_structural_owner_order_across_functions() {
+    let (mut package, carrier) = interleaved_protocol_body();
+    let boolean = family_key("aaaa");
+    function(
+        &mut package,
+        "before",
+        &boolean,
+        json!({"term": "reference", "target": carrier}),
+        vec![],
+        "pure_function",
+        None,
+    );
+    settle(&mut package);
+    rebuild_complete_source_map(&mut package);
+    let first = function_id(&package, "before");
+    let later = function_id(&package, "interleaved");
+    assert!(
+        first < later,
+        "full function identity orders the inserted owner first"
+    );
+    let rows = package["checked_term_data"]["body_locations"]
+        .as_array_mut()
+        .unwrap();
+    for row in rows.iter_mut() {
+        row["term_ordinal"] = json!(row["term_ordinal"].as_u64().unwrap() + 1);
+    }
+    rows.insert(0, json!({
+        "application": carrier,
+        "occurrence": {"role": "expression", "ordinal": 0},
+        "term_ordinal": 0,
+        "location": {
+            "origin": {"kind": "function_body", "function": first, "name": "before", "index": 1},
+            "up": 0, "down": [9]
+        }
+    }));
+    refresh_identity(&mut package);
+
+    let admitted = admitted(&package);
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage = workspace(1 << 20);
+    for (owner, expected) in [
+        (first, &[(0, 0, 9)][..]),
+        (later, &[(1, 0, 0), (2, 1, 1), (3, 0, 2)][..]),
+    ] {
+        let mut cursor = admitted
+            .body_locations_with_native_budget(&owner, &bounds, &storage)
+            .unwrap();
+        for &(rank, occurrence, path) in expected {
+            let row = cursor.next_location().unwrap().unwrap();
+            assert_eq!(json!(row.row.application), carrier);
+            assert_eq!(row.row.term_ordinal, rank);
+            assert_eq!(row.row.occurrence.ordinal, occurrence);
+            assert_eq!(json!(row.path), json!([path]));
+        }
+        assert!(cursor.next_location().unwrap().is_none());
+    }
+
+    let rows = package["checked_term_data"]["body_locations"]
+        .as_array_mut()
+        .unwrap();
+    for row in &mut rows[1..] {
+        row["term_ordinal"] = json!(row["term_ordinal"].as_u64().unwrap() + 1);
+    }
+    refresh_identity(&mut package);
+    let CheckedPackageV2ReadResult::Refused(refusal) = read(&package) else {
+        panic!("a gap after the first owner must refuse");
+    };
+    assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
+    assert_eq!(
+        refusal.cause,
+        Some(CheckedPackageRefusalCause::InvalidValue)
+    );
+    assert_eq!(
+        refusal.loci[0].path.as_ref().map(|path| path.as_str()),
+        Some("/checked_term_data/body_locations/1/term_ordinal"),
+    );
+}
+
 fn sidecar_rows(package: &Value, function: &CheckedNodeId) -> Vec<(CheckedNodeId, u64)> {
     package["checked_term_data"]["body_locations"]
         .as_array()
