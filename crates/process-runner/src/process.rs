@@ -498,6 +498,7 @@ mod tests {
             &self,
             _command: std::process::Command,
             _memory_limit_bytes: u64,
+            _clear_environment: bool,
         ) -> io::Result<crate::memory::ScopedCommand> {
             unreachable!("an unavailable host must be refused before wrapping")
         }
