@@ -810,7 +810,7 @@ mod tests {
         let result = std::thread::scope(|scope| {
             let transport = scope.spawn(move || {
                 let (mut peer, headroom) = activation.wait().unwrap().into_parts();
-                let _test_buffer = headroom.storage().reserve(64).unwrap();
+                let _test_buffer = headroom.reserve(64).unwrap();
                 peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                 peer.set_write_timeout(Some(Duration::from_secs(2)))
                     .unwrap();

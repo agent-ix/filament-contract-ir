@@ -137,6 +137,8 @@ pub enum PreflightStop {
     TimedOut,
     /// A sibling phase established a non-clock stop on the same proof.
     ProofStopped,
+    /// The private worker supervisor refused to continue this candidate.
+    WorkerAborted,
 }
 
 /// The original stop authority for a manager operation or scope gate.
@@ -152,6 +154,13 @@ impl ManagerStop<'_> {
     pub(super) fn check(self) -> Result<(), PreflightStop> {
         if let Some(proof) = self.proof {
             return match proof.interruption(self.deadline) {
+                None if proof
+                    .root_worker
+                    .as_ref()
+                    .is_some_and(|worker| worker.abort.requested()) =>
+                {
+                    Err(PreflightStop::WorkerAborted)
+                }
                 None => Ok(()),
                 Some(ProofInterruption::TimedOut) => Err(PreflightStop::TimedOut),
                 Some(ProofInterruption::Cancelled(source)) => Err(PreflightStop::Cancelled(source)),
@@ -1324,6 +1333,7 @@ mod tests {
         for stop in [
             PreflightStop::Cancelled(filament_exact::CancelCause::Requested),
             PreflightStop::TimedOut,
+            PreflightStop::WorkerAborted,
         ] {
             let error = settle_preflight_cleanup(
                 stop.clone(),

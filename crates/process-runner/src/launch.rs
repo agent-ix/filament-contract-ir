@@ -556,6 +556,11 @@ fn preflight_outcome(stop: PreflightStop) -> io::Result<LaunchOutcome> {
         PreflightStop::Cancelled(source) => LaunchOutcome::Cancelled { source },
         PreflightStop::TimedOut => LaunchOutcome::TimedOut,
         PreflightStop::ProofStopped => return Err(io::Error::from(io::ErrorKind::Interrupted)),
+        PreflightStop::WorkerAborted => LaunchOutcome::MemoryObservationFailed {
+            detail: "proof root worker supervisor requested teardown before grant".to_owned(),
+            terminating_signal: None,
+            streams: CapturedStreams::default(),
+        },
     })
 }
 
@@ -1623,7 +1628,7 @@ impl CaptureAllowance {
             Self::Shared(remaining) | Self::Complete(remaining) => {
                 // Reserve before appending to either retained stream.
                 let before = remaining
-                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
                         Some(left.saturating_sub(read))
                     })
                     .expect("capture reservation updates even when empty");
@@ -2770,6 +2775,8 @@ mod tests {
         confirmation_error: AtomicBool,
         confirm_proof_ceiling: AtomicBool,
         cancel_on_confirm: AtomicBool,
+        wait_at_confirmation: Mutex<Option<std::sync::mpsc::SyncSender<()>>>,
+        cleaned_unconfirmed: AtomicBool,
         unconfirmed_cleanup_error: Mutex<Option<&'static str>>,
         applied_limit: std::sync::atomic::AtomicU64,
         launch_arguments: Mutex<Vec<String>>,
@@ -2817,6 +2824,13 @@ mod tests {
             _waiter: u32,
             stop: ManagerStop<'_>,
         ) -> Result<crate::memory::MemoryScope, crate::memory::PreflightError> {
+            if let Some(entered) = self.wait_at_confirmation.lock().unwrap().take() {
+                entered.try_send(()).unwrap();
+                loop {
+                    stop.check().map_err(PreflightError::Stop)?;
+                    thread::sleep(LAUNCHER_POLL_INTERVAL);
+                }
+            }
             if self.cancel_on_confirm.load(Ordering::Relaxed) {
                 stop.cancel.cancel(CancelCause::Requested);
             }
@@ -2858,6 +2872,7 @@ mod tests {
         }
 
         fn cleanup_unconfirmed(&self, _unit: &str) -> io::Result<()> {
+            self.cleaned_unconfirmed.store(true, Ordering::Relaxed);
             match *self.unconfirmed_cleanup_error.lock().unwrap() {
                 Some(error) => Err(io::Error::other(error)),
                 None => Ok(()),
@@ -2892,6 +2907,8 @@ mod tests {
             confirmation_error: AtomicBool::new(false),
             confirm_proof_ceiling: AtomicBool::new(false),
             cancel_on_confirm: AtomicBool::new(false),
+            wait_at_confirmation: Mutex::new(None),
+            cleaned_unconfirmed: AtomicBool::new(false),
             unconfirmed_cleanup_error: Mutex::new(None),
             applied_limit: std::sync::atomic::AtomicU64::new(0),
             launch_arguments: Mutex::new(Vec::new()),
@@ -2900,6 +2917,60 @@ mod tests {
             Arc::clone(&control) as Arc<dyn crate::memory::MemoryScopeControl>
         );
         (owners, control)
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
+    #[allow(unsafe_code)]
+    fn root_worker_abort_interrupts_slow_pregrant_confirmation_and_cleans_up() {
+        use crate::{
+            proof::{ProofBudget, ProofCeilings},
+            root_worker::{RootWorkerActivationError, RootWorkerCommand},
+        };
+        if !crate::scope_gate_wire::WORKER_ABI {
+            return;
+        }
+        let cancel = Cancel::new();
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            Some(Instant::now() + Duration::from_secs(5)),
+            None,
+            &cancel,
+        );
+        let (handoff, activation) = budget
+            .prepare_root_worker(NonZeroU64::new(4096).unwrap())
+            .unwrap();
+        let abort = activation.abort_handle();
+        let (owners, control) = owners_with_deterministic_memory_scope(Ok(false));
+        let (entered, await_entered) = std::sync::mpsc::sync_channel(1);
+        *control.wait_at_confirmation.lock().unwrap() = Some(entered);
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args([
+            "--ignored",
+            "--exact",
+            "scope_gate::tests::root_worker_target_fixture",
+        ]);
+        // SAFETY: this private fixture adopts the endpoint before reading or spawning.
+        let command = unsafe { RootWorkerCommand::for_private_entry(command) };
+        let result = thread::scope(|scope| {
+            let run = scope.spawn(|| {
+                budget.launch_root_worker_candidate(command, NonZeroUsize::MIN, &owners, handoff)
+            });
+            await_entered.recv_timeout(Duration::from_secs(3)).unwrap();
+            abort.request();
+            run.join().unwrap().unwrap()
+        });
+        assert!(result.worker_aborted());
+        assert!(result.first_stop().is_none());
+        assert!(budget.stopped().is_none());
+        assert!(!result.root().launch().started);
+        assert!(result.root().launch().memory.enforcement_error.is_none());
+        assert!(control.cleaned_unconfirmed.load(Ordering::Relaxed));
+        assert!(matches!(
+            activation.wait(),
+            Err(RootWorkerActivationError::Aborted)
+        ));
     }
 
     fn version_process(release: &str) -> crate::process::ProcessRequest {

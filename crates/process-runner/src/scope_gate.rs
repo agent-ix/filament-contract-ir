@@ -435,6 +435,7 @@ mod tests {
             target.args(["-c", script]);
             let (mut command, gate) = prepare(None, &target, true).unwrap();
             let mut waiter = command.spawn().unwrap();
+            drop(command);
             let cancel = Cancel::new();
             let clock = ManagerStop::outside_proof(&cancel, deadline());
             let expected_pid = waiter.id();
@@ -511,6 +512,7 @@ mod tests {
         ]);
         let (mut command, gate) = prepare(None, &target, true).unwrap();
         let mut waiter = command.stdout(Stdio::null()).spawn().unwrap();
+        drop(command);
         let stop = ManagerStop::outside_proof(&cancel, Some(budget.deadline()));
         let expected = waiter.id();
         let (_, mut gate) = gate
@@ -521,7 +523,9 @@ mod tests {
             })
             .unwrap();
         let (mut peer, headroom) = activation.wait().unwrap().into_parts();
-        assert_eq!(headroom.storage().bound(), 4096);
+        assert_eq!(headroom.bound(), 4096);
+        let packet = headroom.reserve(4096).unwrap();
+        assert!(headroom.reserve(1).is_err());
         peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         peer.set_write_timeout(Some(Duration::from_secs(2)))
             .unwrap();
@@ -540,6 +544,9 @@ mod tests {
         assert!(waiter.wait().unwrap().success());
         assert_eq!(gate.completed_status().unwrap().code(), Some(0));
         drop(headroom);
+        drop(peer);
+        assert_eq!(budget.memory().live(), 4096);
+        drop(packet);
         assert_eq!(budget.memory().live(), 0);
     }
 
@@ -599,6 +606,7 @@ mod tests {
         target.arg(&marker);
         let (mut command, gate) = prepare(None, &target, true).unwrap();
         let mut waiter = command.spawn().unwrap();
+        drop(command);
         let stop = ManagerStop::outside_proof(&cancel, Some(budget.deadline()));
         let denied = gate.authorize_worker(stop, &handoff.control, |_| {
             Err::<(), _>(PreflightError::Host(io::Error::other("scope refused")))

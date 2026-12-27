@@ -13,10 +13,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use filament_exact::{StopRecord, StorageBudget, StorageClass, StorageLease};
+use filament_exact::{Stop, StopRecord, StorageBudget, StorageClass, StorageLease};
 
 use crate::{
-    memory::{ManagerStop, PreflightError},
+    memory::{ManagerStop, PreflightError, PreflightStop},
     proof::ProofBudget,
     scope_gate_wire::{WORKER_ABI, WORKER_FD_ENV, WORKER_START},
 };
@@ -117,14 +117,39 @@ pub struct RootWorkerPeer {
 /// Keep this with any live transport buffers or packets charged to its storage.
 #[derive(Debug)]
 pub struct RootWorkerHeadroom {
+    shared: Arc<ReservedHeadroom>,
+}
+
+#[derive(Debug)]
+struct ReservedHeadroom {
     storage: StorageBudget,
     _reserved: StorageLease,
 }
 
+/// One host allocation backed by the parent proof lease until it is dropped.
+#[derive(Debug)]
+#[must_use]
+pub struct RootWorkerPacketLease {
+    _packet: StorageLease,
+    _headroom: Arc<ReservedHeadroom>,
+}
+
 impl RootWorkerHeadroom {
-    /// The host-only transport account covered by the original proof lease.
-    pub const fn storage(&self) -> &StorageBudget {
-        &self.storage
+    /// Maximum simultaneous bytes assigned to this host transport.
+    pub fn bound(&self) -> u64 {
+        self.shared.storage.bound()
+    }
+
+    /// Reserve space before retaining a host buffer. Hold the returned lease
+    /// with the buffer, including after the endpoint or headroom is dropped.
+    ///
+    /// # Errors
+    /// Returns the storage denial when the host account has insufficient capacity.
+    pub fn reserve(&self, bytes: u64) -> Result<RootWorkerPacketLease, Stop> {
+        Ok(RootWorkerPacketLease {
+            _packet: self.shared.storage.reserve(bytes)?,
+            _headroom: Arc::clone(&self.shared),
+        })
     }
 }
 
@@ -223,11 +248,13 @@ impl ProofBudget {
                         supervisor: RootWorkerPeer {
                             stream: supervisor,
                             headroom: RootWorkerHeadroom {
-                                storage: StorageBudget::new(
-                                    StorageClass::Workspace,
-                                    host_bytes.get(),
-                                ),
-                                _reserved: reserve,
+                                shared: Arc::new(ReservedHeadroom {
+                                    storage: StorageBudget::new(
+                                        StorageClass::Workspace,
+                                        host_bytes.get(),
+                                    ),
+                                    _reserved: reserve,
+                                }),
                             },
                         },
                         worker,
@@ -290,9 +317,7 @@ impl RootWorkerControl {
 
     fn check_abort(&self) -> Result<(), PreflightError> {
         if self.abort.requested() {
-            return Err(PreflightError::Host(io::Error::other(
-                "root worker handoff aborted",
-            )));
+            return Err(PreflightError::Stop(PreflightStop::WorkerAborted));
         }
         Ok(())
     }
