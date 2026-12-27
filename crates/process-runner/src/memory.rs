@@ -55,14 +55,6 @@ pub(super) trait MemoryScopeControl: Debug + Send + Sync {
         sample_during_teardown: &mut dyn FnMut(),
     ) -> MemoryScopeSettlement;
     fn cleanup_scope(&self, scope: &MemoryScope) -> io::Result<()>;
-    fn cleanup_observed_scope(
-        &self,
-        scope: &MemoryScope,
-        observe: &mut dyn FnMut(),
-    ) -> io::Result<()> {
-        observe();
-        self.cleanup_scope(scope)
-    }
     fn cleanup_unconfirmed(&self, unit: &str) -> io::Result<()>;
 }
 
@@ -118,14 +110,6 @@ impl MemoryScopeControl for SystemMemoryScopeControl {
 
     fn cleanup_scope(&self, scope: &MemoryScope) -> io::Result<()> {
         kill_memory_scope(scope)
-    }
-
-    fn cleanup_observed_scope(
-        &self,
-        scope: &MemoryScope,
-        observe: &mut dyn FnMut(),
-    ) -> io::Result<()> {
-        kill_memory_scope_with(scope, observe)
     }
 
     fn cleanup_unconfirmed(&self, unit: &str) -> io::Result<()> {
@@ -392,6 +376,12 @@ pub(super) fn scope_identity(path: &Path) -> io::Result<(u64, u64)> {
 
 impl MemoryScope {
     pub(super) fn observe_oom_kill_count(&self) {
+        // An OOM kill alone need not come from the candidate's hard ceiling.
+        // Root telemetry uses local event deltas, or the manager's terminal
+        // OOM result if whole-group teardown ended the private exchange.
+        if self.root_identity.is_some() {
+            return;
+        }
         if let Ok(count) = cgroup_counter(&self.path, "oom_kill") {
             self.observed_oom_kills.fetch_max(count, Ordering::Relaxed);
         }

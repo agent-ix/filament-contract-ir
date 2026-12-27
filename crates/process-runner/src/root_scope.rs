@@ -18,7 +18,7 @@ use ix_trace_rs::implements;
 use rustix::fs::{openat, Mode, OFlags};
 
 use crate::{
-    launch::{BoundedLaunch, MemoryStop, ProofLaunchOptions, CAPTURE_SCRATCH_BYTES},
+    launch::{BoundedLaunch, LaunchOutcome, MemoryStop, ProofLaunchOptions, CAPTURE_SCRATCH_BYTES},
     memory::{scope_identity, MemoryScope, ProofMemoryCeiling},
     owners::LaunchOwners,
     proof::ProofBudget,
@@ -61,8 +61,6 @@ pub struct RootScopeTelemetry {
 pub enum RootScopeTelemetryError {
     /// The confirmed original cgroup was not observable at the required boundary.
     MissingObservation,
-    /// A read, format, identity or consistency check failed.
-    Observation(io::Error),
     /// The launcher did not establish authoritative terminal cleanup.
     UnconfirmedCleanup,
 }
@@ -71,6 +69,7 @@ pub enum RootScopeTelemetryError {
 pub struct RootScopeLaunch {
     launch: BoundedLaunch,
     telemetry: Result<RootScopeTelemetry, RootScopeTelemetryError>,
+    raw_target_status: Option<i32>,
     _capture: StorageLease,
 }
 
@@ -83,6 +82,11 @@ impl RootScopeLaunch {
     /// Independently observed cgroup telemetry. This alone provides no proof authority.
     pub fn telemetry(&self) -> Result<&RootScopeTelemetry, &RootScopeTelemetryError> {
         self.telemetry.as_ref()
+    }
+
+    /// Unix wait status reported by the authenticated waiter for the target itself.
+    pub const fn raw_target_status(&self) -> Option<i32> {
+        self.raw_target_status
     }
 }
 
@@ -149,12 +153,15 @@ impl ProofBudget {
                 )
             ) {
             Err(RootScopeTelemetryError::UnconfirmedCleanup)
-        } else {
+        } else if matches!(launch.outcome, LaunchOutcome::Completed { .. }) {
             probe.finish(self.started.elapsed())
+        } else {
+            Err(RootScopeTelemetryError::MissingObservation)
         };
         Ok(RootScopeLaunch {
             launch,
             telemetry,
+            raw_target_status: probe.raw_target_status(),
             _capture: capture,
         })
     }
@@ -166,7 +173,8 @@ pub(super) struct RootScopeProbe(Mutex<Observation>);
 #[derive(Debug, Default)]
 struct Observation {
     baseline: Option<Baseline>,
-    terminal: Option<io::Result<Terminal>>,
+    terminal: Option<Terminal>,
+    raw_target_status: Option<i32>,
 }
 
 #[derive(Debug)]
@@ -183,7 +191,22 @@ struct Terminal {
     events: RootMemoryEvents,
 }
 
+pub(super) enum RootObservation {
+    Pending,
+    Complete,
+    LocalOom { limit: u64, peak: u64 },
+    UnattributedOom,
+}
+
 impl RootScopeProbe {
+    pub(super) fn complete_status(&self, status: i32) {
+        self.0.lock().unwrap().raw_target_status = Some(status);
+    }
+
+    fn raw_target_status(&self) -> Option<i32> {
+        self.0.lock().unwrap().raw_target_status
+    }
+
     pub(super) fn begin(&self, scope: &MemoryScope) -> io::Result<()> {
         let ceiling = scope
             .proof_ceiling
@@ -207,17 +230,38 @@ impl RootScopeProbe {
         Ok(())
     }
 
-    pub(super) fn observe_empty(&self, scope: &MemoryScope) {
+    pub(super) fn observe_sentinel(
+        &self,
+        scope: &MemoryScope,
+        waiter: u32,
+    ) -> io::Result<RootObservation> {
         let mut observation = self.0.lock().unwrap();
-        if observation.terminal.is_none() {
-            if let Some(baseline) = &observation.baseline {
-                observation.terminal = baseline.read_terminal(&scope.path).transpose();
+        let baseline = observation
+            .baseline
+            .as_ref()
+            .ok_or_else(|| invalid("missing proof root baseline"))?;
+        let Some(terminal) = baseline.read_terminal(&scope.path, waiter)? else {
+            return Ok(RootObservation::Pending);
+        };
+        let outcome = if terminal.events.oom > 0 || terminal.events.oom_group_kill > 0 {
+            RootObservation::LocalOom {
+                limit: baseline.ceiling.effective_bytes().get(),
+                peak: terminal.peak,
             }
-        }
+        } else if terminal.events.oom_kill > 0 {
+            RootObservation::UnattributedOom
+        } else {
+            RootObservation::Complete
+        };
+        observation.terminal = Some(terminal);
+        Ok(outcome)
     }
 
     fn finish(&self, elapsed: Duration) -> Result<RootScopeTelemetry, RootScopeTelemetryError> {
         let mut observation = self.0.lock().unwrap();
+        if observation.raw_target_status.is_none() {
+            return Err(RootScopeTelemetryError::MissingObservation);
+        }
         let baseline = observation
             .baseline
             .take()
@@ -225,8 +269,7 @@ impl RootScopeProbe {
         let terminal = observation
             .terminal
             .take()
-            .ok_or(RootScopeTelemetryError::MissingObservation)?
-            .map_err(RootScopeTelemetryError::Observation)?;
+            .ok_or(RootScopeTelemetryError::MissingObservation)?;
         Ok(RootScopeTelemetry {
             ceiling: baseline.ceiling,
             pre_grant_current_bytes: baseline.current,
@@ -260,9 +303,28 @@ impl Baseline {
         }
     }
 
-    fn read_terminal(&self, path: &Path) -> io::Result<Option<Terminal>> {
+    fn sole_sentinel(&self, waiter: u32) -> io::Result<bool> {
+        let alone = |name| -> io::Result<bool> {
+            let text = read_file(&self.directory, name)?;
+            let mut pids = text.lines().map(decimal_counter);
+            let Some(pid) = pids.next().transpose()? else {
+                return Ok(false);
+            };
+            Ok(pid == u64::from(waiter) && pids.next().is_none())
+        };
+        Ok(alone("cgroup.procs")?
+            && alone("cgroup.threads")?
+            && read_named(
+                &self.directory,
+                "cgroup.stat",
+                ["nr_descendants", "nr_dying_descendants"],
+            )? == [0, 0]
+            && self.populated()?)
+    }
+
+    fn read_terminal(&self, path: &Path, waiter: u32) -> io::Result<Option<Terminal>> {
         self.check_scope(path)?;
-        if self.populated()? {
+        if !self.sole_sentinel(waiter)? {
             return Ok(None);
         }
         let peak = read_counter(&self.directory, "memory.peak")?;
@@ -271,9 +333,9 @@ impl Baseline {
         }
         let events = read_events(&self.directory)?.delta(&self.events)?;
         self.check_scope(path)?;
-        if self.populated()? {
+        if !self.sole_sentinel(waiter)? {
             return Err(invalid(
-                "confirmed cgroup was repopulated during terminal observation",
+                "confirmed cgroup membership changed during terminal observation",
             ));
         }
         Ok(Some(Terminal { peak, events }))
@@ -384,7 +446,8 @@ mod tests {
     use crate::memory::{fresh_memory_unit, proof_memory_ceiling};
 
     const INITIAL: &str = "low 0\nhigh 1\nmax 2\noom 0\noom_kill 0\noom_group_kill 0\n";
-    const FINAL: &str = "low 0\nhigh 2\nmax 5\noom 1\noom_kill 1\noom_group_kill 1\n";
+    const FINAL: &str = "low 0\nhigh 2\nmax 5\noom 0\noom_kill 0\noom_group_kill 0\n";
+    const WAITER: u32 = 42;
 
     struct Fixture {
         directory: PathBuf,
@@ -414,6 +477,9 @@ mod tests {
             fixture.write("memory.current", "4096\n");
             fixture.write("memory.events", INITIAL);
             fixture.write("cgroup.events", "populated 1\nfrozen 0\n");
+            fixture.write("cgroup.procs", "42\n");
+            fixture.write("cgroup.threads", "42\n");
+            fixture.write("cgroup.stat", "nr_descendants 0\nnr_dying_descendants 0\n");
             fixture
         }
 
@@ -424,7 +490,6 @@ mod tests {
         fn complete(&self) {
             self.write("memory.peak", "98304\n");
             self.write("memory.events", FINAL);
-            self.write("cgroup.events", "populated 0\nfrozen 0\n");
         }
     }
 
@@ -440,10 +505,37 @@ mod tests {
         let fixture = Fixture::new();
         let probe = RootScopeProbe::default();
         probe.begin(&fixture.scope).unwrap();
-        probe.observe_empty(&fixture.scope);
-        assert!(probe.0.lock().unwrap().terminal.is_none());
         fixture.complete();
-        probe.observe_empty(&fixture.scope);
+        for (file, changed, original) in [
+            ("cgroup.procs", "42\n99\n", "42\n"),
+            ("cgroup.threads", "42\n99\n", "42\n"),
+            (
+                "cgroup.stat",
+                "nr_descendants 1\nnr_dying_descendants 0\n",
+                "nr_descendants 0\nnr_dying_descendants 0\n",
+            ),
+            (
+                "cgroup.stat",
+                "nr_descendants 0\nnr_dying_descendants 1\n",
+                "nr_descendants 0\nnr_dying_descendants 0\n",
+            ),
+        ] {
+            fixture.write(file, changed);
+            assert!(matches!(
+                probe.observe_sentinel(&fixture.scope, WAITER).unwrap(),
+                RootObservation::Pending
+            ));
+            fixture.write(file, original);
+        }
+        assert!(matches!(
+            probe.observe_sentinel(&fixture.scope, WAITER).unwrap(),
+            RootObservation::Complete
+        ));
+        assert!(matches!(
+            probe.finish(Duration::ZERO),
+            Err(RootScopeTelemetryError::MissingObservation)
+        ));
+        probe.complete_status(0);
         fs::rename(&fixture.scope.path, fixture.directory.join("removed")).unwrap();
         let elapsed = Duration::from_millis(250);
         let evidence = probe.finish(elapsed).unwrap();
@@ -457,9 +549,9 @@ mod tests {
                 low: 0,
                 high: 1,
                 max: 3,
-                oom: 1,
-                oom_kill: 1,
-                oom_group_kill: 1,
+                oom: 0,
+                oom_kill: 0,
+                oom_group_kill: 0,
             }
         );
     }
@@ -502,9 +594,7 @@ mod tests {
                 }
                 _ => fixture.write(file, content),
             }
-            probe.observe_empty(&fixture.scope);
-            let Err(RootScopeTelemetryError::Observation(error)) = probe.finish(Duration::ZERO)
-            else {
+            let Err(error) = probe.observe_sentinel(&fixture.scope, WAITER) else {
                 panic!("{name}: terminal evidence must be unconfirmed");
             };
             if name == "missing" {
@@ -513,5 +603,72 @@ mod tests {
                 assert!(error.to_string().contains(message), "{name}: {error}");
             }
         }
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-27")]
+    fn root_scope_telemetry_distinguishes_local_oom_from_unattributed_kill() {
+        for local in [false, true] {
+            let fixture = Fixture::new();
+            let probe = RootScopeProbe::default();
+            probe.begin(&fixture.scope).unwrap();
+            fixture.complete();
+            fixture.write(
+                "memory.events",
+                format!(
+                    "low 0\nhigh 1\nmax 3\noom {}\noom_kill 1\noom_group_kill 0\n",
+                    u8::from(local)
+                ),
+            );
+            let result = probe.observe_sentinel(&fixture.scope, WAITER).unwrap();
+            assert!(matches!(
+                (local, result),
+                (true, RootObservation::LocalOom { peak: 98304, .. })
+                    | (false, RootObservation::UnattributedOom)
+            ));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a delegated user systemd cgroup with hierarchical memory.peak"]
+    #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
+    fn root_scope_telemetry_live_delegated_cgroup() {
+        use crate::proof::ProofCeilings;
+        use filament_exact::Cancel;
+
+        let budget = ProofBudget::new(
+            std::time::Instant::now(),
+            ProofCeilings::default(),
+            None,
+            Some(128 * 1024 * 1024),
+            &Cancel::new(),
+        );
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "printf 'root telemetry'; exit 23"]);
+        let launch = budget
+            .launch_root_candidate(
+                command,
+                NonZeroUsize::new(64).unwrap(),
+                &LaunchOwners::real(),
+            )
+            .unwrap();
+        let LaunchOutcome::Completed {
+            exit_code: Some(23),
+            streams,
+            ..
+        } = &launch.launch().outcome
+        else {
+            panic!(
+                "delegated candidate did not complete: {:?}",
+                launch.launch().outcome
+            );
+        };
+        assert_eq!(streams.stdout, b"root telemetry");
+        assert_eq!(launch.raw_target_status(), Some(23 << 8));
+        let telemetry = launch.telemetry().unwrap();
+        assert!(telemetry.peak_bytes >= telemetry.pre_grant_current_bytes);
+        assert_eq!(telemetry.events.oom, 0);
+        assert_eq!(telemetry.events.oom_kill, 0);
+        assert_eq!(telemetry.events.oom_group_kill, 0);
     }
 }

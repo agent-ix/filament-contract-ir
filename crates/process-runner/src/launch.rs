@@ -23,6 +23,7 @@ use super::{
 use crate::managed::spawn_process_group;
 use crate::memory::{ManagerStop, PreflightError, PreflightStop};
 use crate::proof::{ProofChild, ProofInterruption};
+use crate::{root_scope::RootObservation, scope_gate::RootGate};
 
 use filament_exact::{Cancel, CancelCause};
 use ix_trace_rs::implements;
@@ -719,13 +720,14 @@ fn run_monitored_with(
         .map_err(|error| staged_error(LaunchFailurePhase::Spawn, error, shared_process))?;
     let launcher = child.id();
     let root_scope = proof.and_then(|child| child.root_scope.as_deref());
+    let mut root_gate = None;
     let memory_scope = match pending_scope {
         Some((unit, gate, limit)) => {
             let confirmation = ManagerStop {
                 deadline: deadline.or_else(|| Instant::now().checked_add(Duration::from_secs(5))),
                 ..manager_stop
             };
-            match gate.authorize(confirmation, |waiter| {
+            let confirm = |waiter| {
                 let scope =
                     owners
                         .memory_scope_control
@@ -734,7 +736,17 @@ fn run_monitored_with(
                     root.begin(&scope).map_err(PreflightError::Host)?;
                 }
                 Ok(scope)
-            }) {
+            };
+            let authorized = if root_scope.is_some() {
+                gate.authorize_root(confirmation, confirm)
+                    .map(|(scope, gate)| {
+                        root_gate = Some(gate);
+                        scope
+                    })
+            } else {
+                gate.authorize(confirmation, confirm)
+            };
+            match authorized {
                 Ok(scope) => Some(scope),
                 Err(error) => {
                     let (outcome, prior_cleanup) = match error {
@@ -854,17 +866,14 @@ fn run_monitored_with(
         owners.memory_scope_control.as_ref(),
         memory_scope.as_ref(),
         proof,
+        root_gate.as_mut(),
     );
     input_stop.store(true, Ordering::Release);
     // The group is signalled while the launcher is still unreaped, so the unreaped launcher
     // reserves the group id (FR-017-AC-68).
-    let scope_teardown_error = memory_scope.as_ref().and_then(|scope| match root_scope {
-        Some(root) => owners
-            .memory_scope_control
-            .cleanup_observed_scope(scope, &mut || root.observe_empty(scope))
-            .err(),
-        None => owners.memory_scope_control.cleanup_scope(scope).err(),
-    });
+    let scope_teardown_error = memory_scope
+        .as_ref()
+        .and_then(|scope| owners.memory_scope_control.cleanup_scope(scope).err());
     owners.teardown.signal_group(child.as_mut());
     let reaped = owners.teardown.reap(child.as_mut());
     flags.stop.store(true, Ordering::Release);
@@ -1066,19 +1075,37 @@ fn run_monitored_with(
     }
 
     let outcome = match exited {
-        WaitConclusion::Completed => LaunchOutcome::Completed {
-            exited_successfully: reaped.success(),
-            exit_code: reaped.code(),
-            terminating_signal: reaped.signal(),
-            streams: CapturedStreams {
-                stdout: partial_stdout
-                    .take()
-                    .ok_or_else(|| io::Error::other("stdout capture missing"))?,
-                stderr: partial_stderr
-                    .take()
-                    .ok_or_else(|| io::Error::other("stderr capture missing"))?,
-            },
-        },
+        WaitConclusion::Completed => {
+            let status = if let Some(gate) = root_gate.as_mut() {
+                let status = if reaped.success() {
+                    gate.completed_status()
+                } else {
+                    Err(io::Error::other("proof root waiter exit was unsuccessful"))
+                };
+                let status = status.map_err(|error| {
+                    staged_error(LaunchFailurePhase::Wait, error, shared_process)
+                })?;
+                root_scope
+                    .expect("root gate belongs to root scope")
+                    .complete_status(status.into_raw());
+                status
+            } else {
+                reaped
+            };
+            LaunchOutcome::Completed {
+                exited_successfully: status.success(),
+                exit_code: status.code(),
+                terminating_signal: status.signal(),
+                streams: CapturedStreams {
+                    stdout: partial_stdout
+                        .take()
+                        .ok_or_else(|| io::Error::other("stdout capture missing"))?,
+                    stderr: partial_stderr
+                        .take()
+                        .ok_or_else(|| io::Error::other("stderr capture missing"))?,
+                },
+            }
+        }
         WaitConclusion::TimedOut => LaunchOutcome::TimedOut,
         WaitConclusion::Cancelled { source } => LaunchOutcome::Cancelled { source },
         WaitConclusion::MemoryLimitExceeded { .. } => LaunchOutcome::MemoryLimitExceeded,
@@ -1198,12 +1225,14 @@ fn wait_until(
     memory_control: &dyn crate::memory::MemoryScopeControl,
     memory_scope: Option<&crate::memory::MemoryScope>,
     proof: Option<&ProofChild<'_>>,
+    mut root_gate: Option<&mut RootGate>,
 ) -> io::Result<WaitResult> {
     let pid = i32::try_from(child.id())
         .ok()
         .and_then(Pid::from_raw)
         .ok_or_else(|| io::Error::other("the launcher's process id is not a valid pid"))?;
     let mut memory_peak_bytes = None;
+    let mut root_failure = None;
     loop {
         if proof.is_some() && flags.output_exhausted.load(Ordering::Acquire) {
             note_output_limit(proof, output_limit);
@@ -1259,6 +1288,49 @@ fn wait_until(
                 memory_cleanup_error: None,
             });
         }
+        if let (Some(gate), Some(scope), Some(proof)) =
+            (root_gate.as_deref_mut(), memory_scope, proof)
+        {
+            if !gate.is_released() && root_failure.is_none() {
+                let root = proof
+                    .root_scope
+                    .as_deref()
+                    .expect("root gate belongs to root scope");
+                let observation = gate.poll_status().and_then(|reported| {
+                    if reported {
+                        root.observe_sentinel(scope, gate.waiter)
+                    } else {
+                        Ok(RootObservation::Pending)
+                    }
+                });
+                match observation {
+                    Ok(RootObservation::Pending) => {}
+                    Ok(RootObservation::Complete) => {
+                        if let Some(interruption) = proof.interruption(deadline) {
+                            return Ok(WaitResult { conclusion: interruption.into(), memory_peak_bytes, memory_cleanup_error: None });
+                        }
+                        if let Err(error) = gate.release() {
+                            root_failure = Some(error);
+                        }
+                    }
+                    Ok(RootObservation::LocalOom { limit, peak }) => {
+                        let conclusion = latch_root_oom(proof, deadline, limit, peak);
+                        return Ok(WaitResult { conclusion, memory_peak_bytes, memory_cleanup_error: None });
+                    }
+                    Ok(RootObservation::UnattributedOom) => return Ok(WaitResult {
+                        conclusion: WaitConclusion::MemoryObservationFailed { detail: "proof root reported an OOM kill without local memory-exhaustion evidence".to_owned() },
+                        memory_peak_bytes,
+                        memory_cleanup_error: None,
+                    }),
+                    Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => root_failure = Some(error),
+                    Err(error) => return Ok(WaitResult {
+                        conclusion: WaitConclusion::MemoryObservationFailed { detail: error.to_string() },
+                        memory_peak_bytes,
+                        memory_cleanup_error: None,
+                    }),
+                }
+            }
+        }
         match waitid(
             WaitId::Pid(pid),
             WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
@@ -1271,12 +1343,10 @@ fn wait_until(
                     &mut memory_peak_bytes,
                 );
                 let mut memory_cleanup_error = None;
-                if let Some(scope) = memory_scope.filter(|_| !status.exited()) {
+                let incomplete_root = root_gate.as_ref().is_some_and(|gate| !gate.is_released());
+                if let Some(scope) = memory_scope.filter(|_| !status.exited() || incomplete_root) {
                     scope.observe_oom_kill_count();
                     let mut sample = || {
-                        if let Some(root) = proof.and_then(|child| child.root_scope.as_deref()) {
-                            root.observe_empty(scope);
-                        }
                         scope.observe_oom_kill_count();
                         sample_scope_peak(
                             child.id(),
@@ -1316,6 +1386,18 @@ fn wait_until(
                         }
                     }
                 }
+                if incomplete_root {
+                    return Ok(WaitResult {
+                        conclusion: WaitConclusion::MemoryObservationFailed {
+                            detail: root_failure.take().map_or_else(
+                                || "proof root waiter exited before release".to_owned(),
+                                |error| error.to_string(),
+                            ),
+                        },
+                        memory_peak_bytes,
+                        memory_cleanup_error,
+                    });
+                }
                 if (status.killed() || status.dumped()) && memory_scope.is_some() {
                     return Ok(WaitResult {
                         conclusion: WaitConclusion::MemoryObservationFailed {
@@ -1350,6 +1432,31 @@ fn wait_until(
             Err(errno) => return Err(errno.into()),
         }
         thread::sleep(LAUNCHER_POLL_INTERVAL);
+    }
+}
+
+fn latch_root_oom(
+    proof: &ProofChild<'_>,
+    deadline: Option<Instant>,
+    limit: u64,
+    peak: u64,
+) -> WaitConclusion {
+    if let Some(interruption) = proof.interruption(deadline) {
+        return interruption.into();
+    }
+    proof.note_limit("storage.workspace_bytes", limit, peak);
+    if proof.budget().stopped().is_some_and(|stop| {
+        stop.cause == filament_exact::StopCause::StorageLimit
+            && stop.setting == Some("storage.workspace_bytes")
+    }) {
+        WaitConclusion::MemoryLimitExceeded {
+            resident_bytes: peak,
+        }
+    } else {
+        proof
+            .recorded_interruption()
+            .expect("the original proof stop is retained")
+            .into()
     }
 }
 
@@ -1665,6 +1772,7 @@ mod tests {
             None,
             owners.process_group_memory.as_ref(),
             owners.memory_scope_control.as_ref(),
+            None,
             None,
             None,
         )
@@ -2966,6 +3074,40 @@ mod tests {
                 && stop.setting == Some("storage.workspace_bytes")));
         assert_eq!(control.applied_limit.load(Ordering::Relaxed), 0);
         assert_eq!(budget.memory().live(), 0);
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
+    fn root_scope_telemetry_latches_local_oom_and_preserves_an_earlier_stop() {
+        use crate::proof::{ProofBudget, ProofCeilings};
+        use filament_exact::{StopCause, StopRecord};
+
+        let budget = || {
+            ProofBudget::new(
+                Instant::now(),
+                ProofCeilings::default(),
+                None,
+                None,
+                &Cancel::new(),
+            )
+        };
+        let proof = budget();
+        let child = proof.child(None).unwrap();
+        assert!(matches!(
+            latch_root_oom(&child, None, 4096, 4096),
+            WaitConclusion::MemoryLimitExceeded { .. }
+        ));
+        let stop = proof.stopped().unwrap();
+        assert_eq!(stop.cause, StopCause::StorageLimit);
+        assert_eq!(stop.setting, Some("storage.workspace_bytes"));
+        let proof = budget();
+        let child = proof.child(None).unwrap();
+        let original = proof.stop(StopRecord::search_limit("proof.checks", 10, 11));
+        assert!(matches!(
+            latch_root_oom(&child, None, 4096, 4096),
+            WaitConclusion::ProofStopped
+        ));
+        assert!(std::ptr::eq(original, proof.stopped().unwrap()));
     }
 
     #[test]

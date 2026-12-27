@@ -2,7 +2,8 @@
 
 use std::{
     io::{self, Read, Write},
-    os::unix::net::UnixStream,
+    os::unix::{net::UnixStream, process::ExitStatusExt},
+    process::ExitStatus,
     thread,
     time::Duration,
 };
@@ -11,7 +12,9 @@ use ix_trace_rs::implements;
 
 use crate::{
     memory::{ManagerStop, PreflightError},
-    scope_gate_wire::{GRANT, READY, READY_MESSAGE_LEN},
+    scope_gate_wire::{
+        GRANT, READY, READY_MESSAGE_LEN, RELEASE, ROOT_GRANT, TARGET_STATUS, TARGET_STATUS_LEN,
+    },
 };
 
 pub(super) struct ScopeGate(UnixStream);
@@ -19,10 +22,40 @@ pub(super) struct ScopeGate(UnixStream);
 impl ScopeGate {
     #[implements("FR-028-AC-21", "FR-045-AC-3")]
     pub(super) fn authorize<T>(
-        mut self,
+        self,
         stop: ManagerStop<'_>,
         confirm: impl FnOnce(u32) -> Result<T, PreflightError>,
     ) -> Result<T, PreflightError> {
+        self.grant(stop, GRANT, confirm).map(|(scope, _, _)| scope)
+    }
+
+    pub(super) fn authorize_root<T>(
+        self,
+        stop: ManagerStop<'_>,
+        confirm: impl FnOnce(u32) -> Result<T, PreflightError>,
+    ) -> Result<(T, RootGate), PreflightError> {
+        self.grant(stop, ROOT_GRANT, confirm)
+            .map(|(scope, waiter, socket)| {
+                (
+                    scope,
+                    RootGate {
+                        waiter,
+                        socket,
+                        message: [0; TARGET_STATUS_LEN],
+                        received: 0,
+                        status: None,
+                        released: false,
+                    },
+                )
+            })
+    }
+
+    fn grant<T>(
+        mut self,
+        stop: ManagerStop<'_>,
+        grant: u8,
+        confirm: impl FnOnce(u32) -> Result<T, PreflightError>,
+    ) -> Result<(T, u32, UnixStream), PreflightError> {
         self.0.set_nonblocking(true).map_err(PreflightError::Host)?;
         let mut message = [0; READY_MESSAGE_LEN];
         let mut received = 0;
@@ -49,8 +82,8 @@ impl ScopeGate {
                         }
                         let scope = confirm(waiter)?;
                         stop.check().map_err(PreflightError::Stop)?;
-                        self.0.write_all(&[GRANT]).map_err(PreflightError::Host)?;
-                        return Ok(scope);
+                        self.0.write_all(&[grant]).map_err(PreflightError::Host)?;
+                        return Ok((scope, waiter, self.0));
                     }
                 }
                 Ok(_) => {
@@ -64,6 +97,84 @@ impl ScopeGate {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(PreflightError::Host(error)),
             }
+        }
+    }
+}
+
+pub(super) struct RootGate {
+    pub(super) waiter: u32,
+    socket: UnixStream,
+    message: [u8; TARGET_STATUS_LEN],
+    received: usize,
+    status: Option<ExitStatus>,
+    released: bool,
+}
+
+impl RootGate {
+    pub(super) fn is_released(&self) -> bool {
+        self.released
+    }
+
+    pub(super) fn poll_status(&mut self) -> io::Result<bool> {
+        if self.status.is_some() {
+            return Ok(true);
+        }
+        match self.socket.read(&mut self.message[self.received..]) {
+            Ok(0) => Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "proof root waiter did not report target status",
+            )),
+            Ok(count) => {
+                self.received += count;
+                if self.received < self.message.len() {
+                    return Ok(false);
+                }
+                let raw =
+                    i32::from_le_bytes(self.message[1..].try_into().expect("fixed status frame"));
+                let status = ExitStatus::from_raw(raw);
+                let signalled = raw & 0xff00 == 0
+                    && status
+                        .signal()
+                        .is_some_and(|signal| (1..=64).contains(&signal));
+                if self.message[0] != TARGET_STATUS
+                    || raw & !0xffff != 0
+                    || !(raw & 0xff == 0 || signalled)
+                {
+                    return Err(io::Error::other("invalid proof root target status"));
+                }
+                self.status = Some(status);
+                Ok(true)
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(super) fn release(&mut self) -> io::Result<()> {
+        self.socket.write_all(&[RELEASE])?;
+        self.released = true;
+        Ok(())
+    }
+
+    pub(super) fn completed_status(&mut self) -> io::Result<ExitStatus> {
+        let Some(status) = self.status.filter(|_| self.released) else {
+            return Err(io::Error::other(
+                "proof root waiter did not complete its exchange",
+            ));
+        };
+        match self.socket.read(&mut [0_u8; 1]) {
+            Ok(0) => Ok(status),
+            Ok(_) => Err(io::Error::other(
+                "proof root waiter sent trailing status data",
+            )),
+            Err(error) => Err(error),
         }
     }
 }
@@ -292,6 +403,72 @@ mod tests {
         drop(gate);
         assert!(!waiter.wait().unwrap().success());
         assert!(!marker.exists());
+    }
+
+    #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
+    #[test]
+    fn root_scope_gate_holds_the_sentinel_and_does_not_inherit_the_channel() {
+        for (script, code, signal) in [
+            (
+                r#"for fd in /proc/self/fd/*; do
+                       case "$fd" in */0|*/1|*/2) ;; *) test ! -e "$fd" || exit 90 ;; esac
+                   done
+                   exit 23"#,
+                Some(23),
+                None,
+            ),
+            ("kill -TERM $$", None, Some(15)),
+        ] {
+            let mut target = Command::new("/bin/sh");
+            target.args(["-c", script]);
+            let (mut command, gate) = prepare(None, &target, true).unwrap();
+            let mut waiter = command.spawn().unwrap();
+            let cancel = Cancel::new();
+            let clock = ManagerStop::outside_proof(&cancel, deadline());
+            let expected_pid = waiter.id();
+            let (_, mut gate) = gate
+                .authorize_root(clock, |pid| {
+                    assert_eq!(pid, expected_pid);
+                    Ok(())
+                })
+                .unwrap();
+            while !gate.poll_status().unwrap() {
+                clock.check().unwrap();
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert!(waiter.try_wait().unwrap().is_none());
+            assert!(gate.completed_status().is_err());
+            gate.release().unwrap();
+            assert!(waiter.wait().unwrap().success());
+            let status = gate.completed_status().unwrap();
+            assert_eq!(status.code(), code);
+            assert_eq!(status.signal(), signal);
+        }
+    }
+
+    #[trace("FSpec-FR-833-AC-27")]
+    #[test]
+    fn root_scope_gate_refuses_malformed_or_trailing_status_frames() {
+        for (tag, trailing) in [(0, false), (TARGET_STATUS, true)] {
+            let (parent, mut peer) = UnixStream::pair().unwrap();
+            let mut gate = RootGate {
+                waiter: 42,
+                socket: parent,
+                message: [0; TARGET_STATUS_LEN],
+                received: 0,
+                status: None,
+                released: false,
+            };
+            peer.write_all(&[tag, 0, 0, 0, 0]).unwrap();
+            if trailing {
+                peer.write_all(&[0]).unwrap();
+                assert!(gate.poll_status().unwrap());
+                gate.release().unwrap();
+                assert!(gate.completed_status().is_err());
+            } else {
+                assert!(gate.poll_status().is_err());
+            }
+        }
     }
 
     #[trace("FR-028-AC-21", "FR-045-AC-3", "TC-039", "TC-059")]

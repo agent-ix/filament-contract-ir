@@ -1,4 +1,5 @@
-//! The initial process in a memory scope. It execs the target only with the parent's grant.
+//! The initial process in a memory scope. It waits for the parent's grant
+//! before executing or supervising the target.
 
 use std::{
     env,
@@ -7,17 +8,21 @@ use std::{
     io::{self, Read, Write},
     os::{
         fd::{FromRawFd, OwnedFd, RawFd},
-        unix::{ffi::OsStrExt, net::UnixStream, process::CommandExt},
+        unix::{
+            ffi::OsStrExt,
+            net::UnixStream,
+            process::{CommandExt, ExitStatusExt},
+        },
     },
     process::{Command, ExitCode},
 };
 
 mod scope_gate_wire;
-use scope_gate_wire::{GRANT, READY};
+use scope_gate_wire::{GRANT, READY, RELEASE, ROOT_GRANT, TARGET_STATUS, TARGET_STATUS_LEN};
 
 fn main() -> ExitCode {
     match wait_and_exec() {
-        Ok(()) => ExitCode::FAILURE,
+        Ok(status) => status,
         Err(error) => {
             eprintln!("memory scope waiter: {error}");
             ExitCode::FAILURE
@@ -25,7 +30,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn wait_and_exec() -> io::Result<()> {
+fn wait_and_exec() -> io::Result<ExitCode> {
     let mut input = env::args().skip(1);
     let mut descriptor = || {
         input
@@ -60,12 +65,16 @@ fn wait_and_exec() -> io::Result<()> {
     socket.write_all(&[READY])?;
     socket.write_all(&std::process::id().to_le_bytes())?;
     let mut token = [0];
-    match socket.read_exact(&mut token) {
-        Ok(()) if token == [GRANT] => drop(socket),
+    let mut supervisor = match socket.read_exact(&mut token) {
+        Ok(()) if token == [GRANT] => None,
+        // On Linux `try_clone` duplicates with close-on-exec. Drop the
+        // originally inherited descriptor before spawning the target.
+        Ok(()) if token == [ROOT_GRANT] => Some(socket.try_clone()?),
         Ok(()) => return Err(io::Error::other("invalid memory scope grant")),
-        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(ExitCode::FAILURE),
         Err(error) => return Err(error),
-    }
+    };
+    drop(socket);
 
     let mut payload = Vec::new();
     io::BufReader::new(args).read_to_end(&mut payload)?;
@@ -99,5 +108,17 @@ fn wait_and_exec() -> io::Result<()> {
             command.env_remove(entry);
         }
     }
-    Err(command.exec())
+    let Some(socket) = supervisor.as_mut() else {
+        return Err(command.exec());
+    };
+    let status = command.status()?;
+    let mut report = [0; TARGET_STATUS_LEN];
+    report[0] = TARGET_STATUS;
+    report[1..].copy_from_slice(&status.into_raw().to_le_bytes());
+    socket.write_all(&report)?;
+    socket.read_exact(&mut token)?;
+    if token != [RELEASE] {
+        return Err(io::Error::other("invalid proof root release"));
+    }
+    Ok(ExitCode::SUCCESS)
 }
