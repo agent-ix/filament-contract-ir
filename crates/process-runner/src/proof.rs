@@ -133,6 +133,13 @@ impl ProofBudget {
         self.stopped.get().map(|stop| &stop.record)
     }
 
+    /// Whether the first stop came from an elapsed proof or phase clock.
+    /// Poll the budget before reading this predicate at a phase boundary.
+    #[implements("FSpec-FR-833-AC-28")]
+    pub fn timed_out(&self) -> bool {
+        self.stopped.get().is_some_and(|stop| stop.elapsed)
+    }
+
     /// Retain the first authoritative stop recorded by any proof phase.
     pub fn stop(&self, record: StopRecord) -> &StopRecord {
         &self
@@ -268,19 +275,16 @@ impl ProofChild<'_> {
     pub(super) fn recorded_interruption(&self) -> Option<ProofInterruption> {
         use filament_exact::StopCause;
 
-        self.budget
-            .stopped
-            .get()
-            .map(|stop| match stop.record.cause {
-                StopCause::Deadline if stop.elapsed => ProofInterruption::TimedOut,
-                StopCause::Deadline => ProofInterruption::Cancelled(CancelCause::Deadline),
-                StopCause::Cancelled => ProofInterruption::Cancelled(CancelCause::Requested),
-                StopCause::StorageLimit
-                | StopCause::ValueLimit
-                | StopCause::SearchLimit
-                | StopCause::LiveFrames
-                | StopCause::InputLimit => ProofInterruption::Stopped,
-            })
+        self.budget.stopped().map(|stop| match stop.cause {
+            StopCause::Deadline if self.budget.timed_out() => ProofInterruption::TimedOut,
+            StopCause::Deadline => ProofInterruption::Cancelled(CancelCause::Deadline),
+            StopCause::Cancelled => ProofInterruption::Cancelled(CancelCause::Requested),
+            StopCause::StorageLimit
+            | StopCause::ValueLimit
+            | StopCause::SearchLimit
+            | StopCause::LiveFrames
+            | StopCause::InputLimit => ProofInterruption::Stopped,
+        })
     }
 
     #[cfg(feature = "unix-launch")]
@@ -369,6 +373,7 @@ mod tests {
         let stop = budget.poll_at(enclosing).unwrap_err();
         assert_eq!(budget.poll_at(started).unwrap_err(), stop);
         assert_eq!(stop.cause, StopCause::Deadline);
+        assert!(!budget.timed_out());
 
         let budget = ProofBudget::new(started, item, None, None, &cancel);
         assert_eq!(budget.deadline(), started + Duration::from_secs(4));
@@ -395,9 +400,29 @@ mod tests {
             .poll_until(enclosing + Duration::from_secs(1), Some(phase))
             .unwrap_err();
         cancel.cancel(CancelCause::Deadline);
+        assert!(budget.timed_out());
         assert!(matches!(
             child.recorded_interruption(),
             Some(ProofInterruption::TimedOut)
+        ));
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-28")]
+    fn a_caller_deadline_remains_cancelled_after_the_item_clock_expires() {
+        let started = Instant::now();
+        let cancel = Cancel::new();
+        let budget = ProofBudget::new(started, ProofCeilings::default(), None, None, &cancel);
+        let child = budget.child(None).unwrap();
+        assert!(!budget.timed_out());
+        cancel.cancel(CancelCause::Deadline);
+        let stop = budget.poll_at(started).unwrap_err();
+        assert_eq!(stop.cause, StopCause::Deadline);
+        assert_eq!(budget.poll_at(budget.deadline()).unwrap_err(), stop);
+        assert!(!budget.timed_out());
+        assert!(matches!(
+            child.recorded_interruption(),
+            Some(ProofInterruption::Cancelled(CancelCause::Deadline))
         ));
     }
 
