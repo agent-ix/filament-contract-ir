@@ -3,6 +3,7 @@
 
 use std::{
     num::NonZeroU64,
+    panic::AssertUnwindSafe,
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -101,7 +102,9 @@ impl ProofBudget {
             .min(enclosing_memory_bytes.unwrap_or(u64::MAX));
         let stopped = Arc::new(OnceLock::new());
         let work_cancel = cancel.with_deadline({
-            let stopped = Arc::clone(&stopped);
+            // This callback reads only whether the cell was set. It never accesses
+            // the stop record's retained identities or enters its storage owners.
+            let stopped = AssertUnwindSafe(Arc::clone(&stopped));
             move || stopped.get().is_some() || Instant::now() >= deadline
         });
         Self {
