@@ -161,6 +161,7 @@ pub use certificate_identity::{
 };
 pub use certificate_member::CertificateMember;
 pub use checked_package::clock_predicate_part_order;
+pub use checked_package::admits_timed_profile;
 pub use checked_package::CheckedInduction;
 pub use checked_package::NominalReadBoundedError;
 pub use checked_package::{
