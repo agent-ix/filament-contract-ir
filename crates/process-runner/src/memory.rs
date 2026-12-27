@@ -16,7 +16,10 @@ use std::{
 use ix_trace_rs::implements;
 use serde::Serialize;
 
-use crate::scope_gate::{self, ScopeGate};
+use crate::{
+    proof::{ProofChild, ProofInterruption},
+    scope_gate::{self, ScopeGate},
+};
 
 /// Samples the resident bytes of one owned process group for a caller-selected ceiling.
 pub(super) trait ProcessGroupMemorySource: Debug + Send + Sync {
@@ -31,19 +34,14 @@ pub(super) struct SystemProcessGroupMemory;
 /// Host operations for the launch-time scope, separated so the public bounded-run path can be
 /// exercised deterministically without inducing a real cgroup OOM.
 pub(super) trait MemoryScopeControl: Debug + Send + Sync {
-    fn require_support(
-        &self,
-        cancel: &filament_exact::Cancel,
-        deadline: Option<Instant>,
-    ) -> Result<(), PreflightError>;
+    fn require_support(&self, stop: ManagerStop<'_>) -> Result<(), PreflightError>;
     fn wrap(&self, command: Command, memory_limit_bytes: u64) -> io::Result<ScopedCommand>;
     fn confirm(
         &self,
         unit: &str,
         limit: u64,
         waiter: u32,
-        cancel: &filament_exact::Cancel,
-        deadline: Option<Instant>,
+        stop: ManagerStop<'_>,
     ) -> Result<MemoryScope, PreflightError>;
     fn settle(
         &self,
@@ -73,12 +71,8 @@ pub(super) struct MemoryScopeSettlement {
 }
 
 impl MemoryScopeControl for SystemMemoryScopeControl {
-    fn require_support(
-        &self,
-        cancel: &filament_exact::Cancel,
-        deadline: Option<Instant>,
-    ) -> Result<(), PreflightError> {
-        require_memory_support_before(cancel, deadline)
+    fn require_support(&self, stop: ManagerStop<'_>) -> Result<(), PreflightError> {
+        require_memory_support(stop)
     }
 
     fn wrap(&self, command: Command, memory_limit_bytes: u64) -> io::Result<ScopedCommand> {
@@ -90,10 +84,9 @@ impl MemoryScopeControl for SystemMemoryScopeControl {
         unit: &str,
         limit: u64,
         waiter: u32,
-        cancel: &filament_exact::Cancel,
-        deadline: Option<Instant>,
+        stop: ManagerStop<'_>,
     ) -> Result<MemoryScope, PreflightError> {
-        confirm_memory_scope(unit, limit, waiter, cancel, deadline)
+        confirm_memory_scope(unit, limit, waiter, stop)
     }
 
     fn settle(
@@ -131,6 +124,50 @@ pub enum PreflightStop {
     Cancelled(filament_exact::CancelCause),
     /// Caller deadline elapsed.
     TimedOut,
+    /// A sibling phase established a non-clock stop on the same proof.
+    ProofStopped,
+}
+
+/// The original stop authority for a manager operation or scope gate.
+#[derive(Clone, Copy)]
+pub(super) struct ManagerStop<'a> {
+    pub(super) cancel: &'a filament_exact::Cancel,
+    pub(super) deadline: Option<Instant>,
+    pub(super) proof: Option<&'a ProofChild<'a>>,
+}
+
+impl ManagerStop<'_> {
+    #[implements("FSpec-FR-833-AC-28")]
+    pub(super) fn check(self) -> Result<(), PreflightStop> {
+        if let Some(proof) = self.proof {
+            return match proof.interruption(self.deadline) {
+                None => Ok(()),
+                Some(ProofInterruption::TimedOut) => Err(PreflightStop::TimedOut),
+                Some(ProofInterruption::Cancelled(source)) => Err(PreflightStop::Cancelled(source)),
+                Some(ProofInterruption::Stopped) => Err(PreflightStop::ProofStopped),
+            };
+        }
+        if let Some(source) = self.cancel.cause() {
+            return Err(PreflightStop::Cancelled(source));
+        }
+        if self.deadline.is_some_and(|until| Instant::now() >= until) {
+            return Err(PreflightStop::TimedOut);
+        }
+        Ok(())
+    }
+}
+
+impl<'a> ManagerStop<'a> {
+    pub(super) const fn outside_proof(
+        cancel: &'a filament_exact::Cancel,
+        deadline: Option<Instant>,
+    ) -> Self {
+        Self {
+            cancel,
+            deadline,
+            proof: None,
+        }
+    }
 }
 
 /// Checks host scope capability while bounding each manager process by the caller's stop.
@@ -138,9 +175,17 @@ pub fn require_memory_support_before(
     cancel: &filament_exact::Cancel,
     deadline: Option<Instant>,
 ) -> Result<(), PreflightError> {
+    require_memory_support(ManagerStop {
+        cancel,
+        deadline,
+        proof: None,
+    })
+}
+
+fn require_memory_support(stop: ManagerStop<'_>) -> Result<(), PreflightError> {
     let manager = match bounded_status(
         Command::new("systemctl").args(["--user", "show-environment"]),
-        Some((cancel, deadline)),
+        Some(stop),
     ) {
         Ok(status) => status,
         Err(PreflightError::Host(error)) if error.kind() == io::ErrorKind::NotFound => {
@@ -171,7 +216,7 @@ pub fn require_memory_support_before(
         "--",
         "/bin/true",
     ]);
-    let status = match bounded_status(&mut command, Some((cancel, deadline))) {
+    let status = match bounded_status(&mut command, Some(stop)) {
         Ok(status) => status,
         Err(error) => {
             let cleanup = kill_memory_scope_by_unit(&unit);
@@ -239,78 +284,53 @@ pub enum PreflightError {
 
 fn bounded_status(
     command: &mut Command,
-    stop: Option<(&filament_exact::Cancel, Option<Instant>)>,
+    stop: Option<ManagerStop<'_>>,
 ) -> Result<ExitStatus, PreflightError> {
     let fallback_cancel = filament_exact::Cancel::new();
     let fallback_deadline = Instant::now().checked_add(Duration::from_secs(5));
-    let effective = stop.unwrap_or((&fallback_cancel, fallback_deadline));
-    check_manager_stop(effective)?;
+    let effective = stop.unwrap_or(ManagerStop {
+        cancel: &fallback_cancel,
+        deadline: fallback_deadline,
+        proof: None,
+    });
+    effective.check().map_err(PreflightError::Stop)?;
     command.stdout(Stdio::null()).stderr(Stdio::null());
     let mut child = command.spawn().map_err(PreflightError::Host)?;
-    wait_manager(&mut child, Some(effective))
+    wait_manager(&mut child, effective, stop_manager)
 }
 
 fn bounded_output(
     command: &mut Command,
-    stop: Option<(&filament_exact::Cancel, Option<Instant>)>,
+    stop: Option<ManagerStop<'_>>,
 ) -> Result<std::process::Output, PreflightError> {
     let fallback_cancel = filament_exact::Cancel::new();
     let fallback_deadline = Instant::now().checked_add(Duration::from_secs(5));
-    let effective = stop.unwrap_or((&fallback_cancel, fallback_deadline));
-    check_manager_stop(effective)?;
+    let effective = stop.unwrap_or(ManagerStop {
+        cancel: &fallback_cancel,
+        deadline: fallback_deadline,
+        proof: None,
+    });
+    effective.check().map_err(PreflightError::Stop)?;
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().map_err(PreflightError::Host)?;
-    wait_manager(&mut child, Some(effective))?;
+    wait_manager(&mut child, effective, stop_manager)?;
     child.wait_with_output().map_err(PreflightError::Host)
-}
-
-pub(super) fn check_manager_stop(
-    (cancel, deadline): (&filament_exact::Cancel, Option<Instant>),
-) -> Result<(), PreflightError> {
-    if let Some(source) = cancel.cause() {
-        return Err(PreflightError::Stop(PreflightStop::Cancelled(source)));
-    }
-    if deadline.is_some_and(|until| Instant::now() >= until) {
-        return Err(PreflightError::Stop(PreflightStop::TimedOut));
-    }
-    Ok(())
 }
 
 fn wait_manager(
     child: &mut Child,
-    stop: Option<(&filament_exact::Cancel, Option<Instant>)>,
+    stop: ManagerStop<'_>,
+    cleanup: impl FnOnce(&mut Child) -> io::Result<()>,
 ) -> Result<ExitStatus, PreflightError> {
-    let fallback_cancel = filament_exact::Cancel::new();
-    let fallback_deadline = Instant::now().checked_add(Duration::from_secs(5));
-    let (cancel, deadline) = stop.unwrap_or((&fallback_cancel, fallback_deadline));
-    if let Some(source) = cancel.cause() {
-        return Err(stop_manager_preserving(
-            child,
-            PreflightStop::Cancelled(source),
-        ));
-    }
-    if deadline.is_some_and(|until| Instant::now() >= until) {
-        return Err(stop_manager_preserving(child, PreflightStop::TimedOut));
-    }
     loop {
-        if let Some(source) = cancel.cause() {
-            return Err(stop_manager_preserving(
-                child,
-                PreflightStop::Cancelled(source),
-            ));
-        }
-        if deadline.is_some_and(|until| Instant::now() >= until) {
-            return Err(stop_manager_preserving(child, PreflightStop::TimedOut));
+        if let Err(observed) = stop.check() {
+            return Err(settle_preflight_cleanup(observed, cleanup(child)));
         }
         if let Some(status) = child.try_wait().map_err(PreflightError::Host)? {
             return Ok(status);
         }
         thread::sleep(Duration::from_millis(20));
     }
-}
-
-fn stop_manager_preserving(child: &mut Child, stop: PreflightStop) -> PreflightError {
-    settle_preflight_cleanup(stop, stop_manager(child))
 }
 
 fn settle_preflight_cleanup(stop: PreflightStop, cleanup: io::Result<()>) -> PreflightError {
@@ -344,8 +364,7 @@ fn confirm_memory_scope(
     unit: &str,
     limit: u64,
     waiter: u32,
-    cancel: &filament_exact::Cancel,
-    deadline: Option<Instant>,
+    stop: ManagerStop<'_>,
 ) -> Result<MemoryScope, PreflightError> {
     let output = bounded_output(
         Command::new("systemctl").args([
@@ -354,7 +373,7 @@ fn confirm_memory_scope(
             "--property=LoadState,ControlGroup,MemoryMax,MemorySwapMax,OOMPolicy,ActiveState,Result",
             unit,
         ]),
-        Some((cancel, deadline)),
+        Some(stop),
     )?;
     confirm_memory_scope_output(unit, limit, waiter, Path::new("/sys/fs/cgroup"), &output)
 }
@@ -657,7 +676,7 @@ pub(super) fn kill_memory_scope_by_unit(unit: &str) -> io::Result<()> {
                 "--signal=SIGKILL",
                 unit,
             ]),
-            Some((&cleanup_cancel, deadline)),
+            Some(ManagerStop::outside_proof(&cleanup_cancel, deadline)),
         )
         .map_err(preflight_io)?;
         if !killed.status.success() && path.exists() {
@@ -945,7 +964,7 @@ mod tests {
 
             let cancel = filament_exact::Cancel::new();
             let deadline = Some(Instant::now() + Duration::from_secs(5));
-            let result = gate.authorize(&cancel, deadline, |waiter| {
+            let result = gate.authorize(ManagerStop::outside_proof(&cancel, deadline), |waiter| {
                 confirm_memory_scope_output(
                     "wrong.scope", limit, waiter, &root,
                         &std::process::Output {
@@ -981,20 +1000,23 @@ mod tests {
             let mut child = command.spawn().unwrap();
             let cancel = filament_exact::Cancel::new();
             let deadline = Instant::now() + Duration::from_secs(5);
-            let result = gate.authorize(&cancel, Some(deadline), |waiter| {
-                confirm_memory_scope_output(
-                    "removed.scope",
-                    64 * 1024 * 1024,
-                    waiter,
-                    Path::new("/sys/fs/cgroup"),
-                    &std::process::Output {
-                        status,
-                        stdout: b"LoadState=not-found\nActiveState=inactive\nControlGroup=\n"
-                            .to_vec(),
-                        stderr: Vec::new(),
-                    },
-                )
-            });
+            let result = gate.authorize(
+                ManagerStop::outside_proof(&cancel, Some(deadline)),
+                |waiter| {
+                    confirm_memory_scope_output(
+                        "removed.scope",
+                        64 * 1024 * 1024,
+                        waiter,
+                        Path::new("/sys/fs/cgroup"),
+                        &std::process::Output {
+                            status,
+                            stdout: b"LoadState=not-found\nActiveState=inactive\nControlGroup=\n"
+                                .to_vec(),
+                            stderr: Vec::new(),
+                        },
+                    )
+                },
+            );
             assert!(matches!(
                 result,
                 Err(PreflightError::Host(error)) if error.kind() == io::ErrorKind::NotFound
@@ -1079,7 +1101,10 @@ mod tests {
         manager.arg("10");
         let result = bounded_status(
             &mut manager,
-            Some((&cancel, Instant::now().checked_add(Duration::from_secs(2)))),
+            Some(ManagerStop::outside_proof(
+                &cancel,
+                Instant::now().checked_add(Duration::from_secs(2)),
+            )),
         );
         canceller.join().unwrap();
         assert!(matches!(
@@ -1087,6 +1112,47 @@ mod tests {
             Err(PreflightError::Stop(PreflightStop::Cancelled(
                 filament_exact::CancelCause::Requested
             )))
+        ));
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-28")]
+    fn proof_manager_latches_the_phase_deadline_before_cleanup() {
+        use crate::proof::{ProofBudget, ProofCeilings};
+        use filament_exact::{Cancel, CancelCause, StopCause, StopRecord};
+
+        let cancel = Cancel::new();
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            None,
+            &cancel,
+        );
+        let proof = budget.child(None).unwrap();
+        let mut process = Command::new("/bin/sleep").arg("10").spawn().unwrap();
+        let watch = ManagerStop {
+            cancel: &cancel,
+            deadline: Some(Instant::now()),
+            proof: Some(&proof),
+        };
+        let result = wait_manager(&mut process, watch, |process| {
+            let first = budget
+                .stopped()
+                .expect("the manager observed the stop before cleanup");
+            cancel.cancel(CancelCause::Requested);
+            let later = budget.stop(StopRecord::interruption(CancelCause::Requested));
+            assert_eq!(first, later);
+            assert_eq!(first.cause, StopCause::Deadline);
+            stop_manager(process)?;
+            Err(io::Error::other("scope terminal state unavailable"))
+        });
+        assert!(matches!(
+            result,
+            Err(PreflightError::StopWithCleanup {
+                stop: PreflightStop::TimedOut,
+                ..
+            })
         ));
     }
 

@@ -4,13 +4,13 @@ use std::{
     io::{self, Read, Write},
     os::unix::net::UnixStream,
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use ix_trace_rs::implements;
 
 use crate::{
-    memory::{check_manager_stop, PreflightError},
+    memory::{ManagerStop, PreflightError},
     scope_gate_wire::{GRANT, READY, READY_MESSAGE_LEN},
 };
 
@@ -20,15 +20,14 @@ impl ScopeGate {
     #[implements("FR-028-AC-21", "FR-045-AC-3")]
     pub(super) fn authorize<T>(
         mut self,
-        cancel: &filament_exact::Cancel,
-        deadline: Option<Instant>,
+        stop: ManagerStop<'_>,
         confirm: impl FnOnce(u32) -> Result<T, PreflightError>,
     ) -> Result<T, PreflightError> {
         self.0.set_nonblocking(true).map_err(PreflightError::Host)?;
         let mut message = [0; READY_MESSAGE_LEN];
         let mut received = 0;
         loop {
-            check_manager_stop((cancel, deadline))?;
+            stop.check().map_err(PreflightError::Stop)?;
             match self.0.read(&mut message[received..]) {
                 Ok(count) if count > 0 => {
                     received += count;
@@ -49,7 +48,7 @@ impl ScopeGate {
                             )));
                         }
                         let scope = confirm(waiter)?;
-                        check_manager_stop((cancel, deadline))?;
+                        stop.check().map_err(PreflightError::Stop)?;
                         self.0.write_all(&[GRANT]).map_err(PreflightError::Host)?;
                         return Ok(scope);
                     }
@@ -212,7 +211,7 @@ mod tests {
         fs,
         os::unix::ffi::OsStrExt,
         process::{Command, Stdio},
-        time::Duration,
+        time::{Duration, Instant},
     };
 
     use filament_exact::{Cancel, CancelCause};
@@ -231,9 +230,10 @@ mod tests {
         let (parent, mut waiter) = UnixStream::pair().unwrap();
         let cancel = Cancel::new();
         cancel.cancel(CancelCause::Requested);
-        let result = ScopeGate(parent).authorize(&cancel, deadline(), |_| {
-            panic!("cancellation before READY must prevent policy confirmation")
-        });
+        let result = ScopeGate(parent)
+            .authorize(ManagerStop::outside_proof(&cancel, deadline()), |_| {
+                panic!("cancellation before READY must prevent policy confirmation")
+            });
         assert!(matches!(
             result,
             Err::<(), _>(PreflightError::Stop(PreflightStop::Cancelled(
@@ -253,12 +253,15 @@ mod tests {
         let mut launcher = command.spawn().unwrap();
         let expected_waiter_pid = launcher.id();
         let cancel = Cancel::new();
-        let result = gate.authorize(&cancel, deadline(), |waiter_pid| {
-            // This closure runs only after the real waiter sends READY.
-            assert_eq!(waiter_pid, expected_waiter_pid);
-            cancel.cancel(CancelCause::Requested);
-            Ok(())
-        });
+        let result = gate.authorize(
+            ManagerStop::outside_proof(&cancel, deadline()),
+            |waiter_pid| {
+                // This closure runs only after the real waiter sends READY.
+                assert_eq!(waiter_pid, expected_waiter_pid);
+                cancel.cancel(CancelCause::Requested);
+                Ok(())
+            },
+        );
         assert!(matches!(
             result,
             Err(PreflightError::Stop(PreflightStop::Cancelled(
@@ -300,8 +303,11 @@ mod tests {
         ]);
         let (mut command, gate) = prepare(None, &target).unwrap();
         let child = command.stdout(Stdio::piped()).spawn().unwrap();
-        gate.authorize(&Cancel::new(), deadline(), |_| Ok(()))
-            .unwrap();
+        gate.authorize(
+            ManagerStop::outside_proof(&Cancel::new(), deadline()),
+            |_| Ok(()),
+        )
+        .unwrap();
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success());
         assert_eq!(output.stdout, [b"<", raw as &[u8], b"><>"].concat());
@@ -312,8 +318,11 @@ mod tests {
             .env_remove("PATH");
         let (mut command, gate) = prepare(None, &target).unwrap();
         let child = command.stdout(Stdio::piped()).spawn().unwrap();
-        gate.authorize(&Cancel::new(), deadline(), |_| Ok(()))
-            .unwrap();
+        gate.authorize(
+            ManagerStop::outside_proof(&Cancel::new(), deadline()),
+            |_| Ok(()),
+        )
+        .unwrap();
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success());
         let mut lines = output.stdout.split(|&byte| byte == b'\n');
@@ -331,8 +340,11 @@ mod tests {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        gate.authorize(&Cancel::new(), deadline(), |_| Ok(()))
-            .unwrap();
+        gate.authorize(
+            ManagerStop::outside_proof(&Cancel::new(), deadline()),
+            |_| Ok(()),
+        )
+        .unwrap();
         child.stdin.take().unwrap().write_all(b"stdin").unwrap();
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success());

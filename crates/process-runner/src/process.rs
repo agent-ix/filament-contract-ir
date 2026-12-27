@@ -248,7 +248,11 @@ impl ProofChild<'_> {
         let cleanup_unconfirmed = match &result {
             Ok(run) => {
                 run.memory_enforcement_error.is_some()
-                    || matches!(run.outcome, ProcessOutcome::MemoryObservationFailed { .. })
+                    || matches!(
+                        run.outcome,
+                        ProcessOutcome::MemoryObservationFailed { .. }
+                            | ProcessOutcome::MemoryEnforcementUnavailable { .. }
+                    )
             }
             Err(ProcessError::Io { phase, .. }) => !matches!(
                 phase,
@@ -482,8 +486,7 @@ mod tests {
     impl crate::memory::MemoryScopeControl for UnavailableMemoryScope {
         fn require_support(
             &self,
-            _cancel: &Cancel,
-            _deadline: Option<Instant>,
+            _stop: crate::memory::ManagerStop<'_>,
         ) -> Result<(), crate::memory::PreflightError> {
             Err(crate::memory::PreflightError::Host(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -504,8 +507,7 @@ mod tests {
             _unit: &str,
             _limit: u64,
             _waiter: u32,
-            _cancel: &Cancel,
-            _deadline: Option<Instant>,
+            _stop: crate::memory::ManagerStop<'_>,
         ) -> Result<crate::memory::MemoryScope, crate::memory::PreflightError> {
             unreachable!("an unavailable host must be refused before launch")
         }

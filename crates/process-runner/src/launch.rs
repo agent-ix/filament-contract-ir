@@ -21,6 +21,7 @@ use super::{
     owners::{LaunchOwners, PollOperation},
 };
 use crate::managed::spawn_process_group;
+use crate::memory::{ManagerStop, PreflightError, PreflightStop};
 use crate::proof::{ProofChild, ProofInterruption};
 
 use filament_exact::{Cancel, CancelCause};
@@ -481,6 +482,7 @@ impl ProofChild<'_> {
                     || matches!(
                         launch.outcome,
                         LaunchOutcome::MemoryObservationFailed { .. }
+                            | LaunchOutcome::MemoryEnforcementUnavailable { .. }
                     )
             }
             Err(_) => true,
@@ -511,6 +513,16 @@ fn note_proof_interruption(
 ) {
     if let Some(proof) = proof {
         proof.note_interruption(interrupt, deadline);
+    }
+}
+
+fn preflight_outcome(stop: PreflightStop) -> LaunchOutcome {
+    match stop {
+        PreflightStop::Cancelled(source) => LaunchOutcome::Cancelled { source },
+        PreflightStop::TimedOut => LaunchOutcome::TimedOut,
+        PreflightStop::ProofStopped => LaunchOutcome::MemoryEnforcementUnavailable {
+            detail: "proof stopped before the child was authorized".into(),
+        },
     }
 }
 
@@ -557,6 +569,11 @@ fn run_monitored_with(
     };
     let shared_process = input.is_some();
     let deadline = supplied_deadline.or_else(|| Instant::now().checked_add(timeout));
+    let manager_stop = ManagerStop {
+        cancel,
+        deadline,
+        proof,
+    };
     if let Some(outcome) = proof_prelaunch(proof, deadline)? {
         return Ok(SharedLaunch::not_started(outcome));
     }
@@ -572,45 +589,17 @@ fn run_monitored_with(
     }
     let (mut command, pending_scope) = match memory_limit_bytes {
         Some(limit) => {
-            match owners
-                .memory_scope_control
-                .require_support(cancel, deadline)
-            {
+            match owners.memory_scope_control.require_support(manager_stop) {
                 Ok(()) => {}
-                Err(crate::memory::PreflightError::Stop(
-                    crate::memory::PreflightStop::Cancelled(source),
-                )) => {
-                    note_proof_interruption(proof, ProofInterruption::Cancelled(source), deadline);
-                    return Ok(SharedLaunch::not_started(LaunchOutcome::Cancelled {
-                        source,
-                    }));
+                Err(PreflightError::Stop(stop)) => {
+                    return Ok(SharedLaunch::not_started(preflight_outcome(stop)));
                 }
-                Err(crate::memory::PreflightError::Stop(
-                    crate::memory::PreflightStop::TimedOut,
-                )) => {
-                    note_proof_interruption(proof, ProofInterruption::TimedOut, deadline);
-                    return Ok(SharedLaunch::not_started(LaunchOutcome::TimedOut));
-                }
-                Err(crate::memory::PreflightError::StopWithCleanup { stop, cleanup }) => {
-                    let outcome = match stop {
-                        crate::memory::PreflightStop::Cancelled(source) => {
-                            note_proof_interruption(
-                                proof,
-                                ProofInterruption::Cancelled(source),
-                                deadline,
-                            );
-                            LaunchOutcome::Cancelled { source }
-                        }
-                        crate::memory::PreflightStop::TimedOut => {
-                            note_proof_interruption(proof, ProofInterruption::TimedOut, deadline);
-                            LaunchOutcome::TimedOut
-                        }
-                    };
-                    let mut launch = SharedLaunch::not_started(outcome);
+                Err(PreflightError::StopWithCleanup { stop, cleanup }) => {
+                    let mut launch = SharedLaunch::not_started(preflight_outcome(stop));
                     launch.memory_enforcement_error = Some(cleanup.to_string());
                     return Ok(launch);
                 }
-                Err(crate::memory::PreflightError::Host(error)) => {
+                Err(PreflightError::Host(error)) => {
                     return Ok(SharedLaunch::not_started(
                         LaunchOutcome::MemoryEnforcementUnavailable {
                             detail: error.to_string(),
@@ -674,21 +663,19 @@ fn run_monitored_with(
     let launcher = child.id();
     let memory_scope = match pending_scope {
         Some((unit, gate, limit)) => {
-            let confirmation_deadline =
-                deadline.or_else(|| Instant::now().checked_add(Duration::from_secs(5)));
-            match gate.authorize(cancel, confirmation_deadline, |waiter| {
-                owners.memory_scope_control.confirm(
-                    &unit,
-                    limit,
-                    waiter,
-                    cancel,
-                    confirmation_deadline,
-                )
+            let confirmation = ManagerStop {
+                deadline: deadline.or_else(|| Instant::now().checked_add(Duration::from_secs(5))),
+                ..manager_stop
+            };
+            match gate.authorize(confirmation, |waiter| {
+                owners
+                    .memory_scope_control
+                    .confirm(&unit, limit, waiter, confirmation)
             }) {
                 Ok(scope) => Some(scope),
                 Err(error) => {
                     let (outcome, prior_cleanup) = match error {
-                        crate::memory::PreflightError::Host(error) => (
+                        PreflightError::Host(error) => (
                             LaunchOutcome::MemoryEnforcementUnavailable {
                                 detail: format!(
                                     "could not confirm active launch-time memory scope: {error}"
@@ -696,33 +683,11 @@ fn run_monitored_with(
                             },
                             None,
                         ),
-                        crate::memory::PreflightError::StopWithCleanup { stop, cleanup } => {
-                            let outcome = match stop {
-                                crate::memory::PreflightStop::Cancelled(source) => {
-                                    LaunchOutcome::Cancelled { source }
-                                }
-                                crate::memory::PreflightStop::TimedOut => LaunchOutcome::TimedOut,
-                            };
-                            (outcome, Some(cleanup.to_string()))
+                        PreflightError::StopWithCleanup { stop, cleanup } => {
+                            (preflight_outcome(stop), Some(cleanup.to_string()))
                         }
-                        crate::memory::PreflightError::Stop(
-                            crate::memory::PreflightStop::Cancelled(source),
-                        ) => (LaunchOutcome::Cancelled { source }, None),
-                        crate::memory::PreflightError::Stop(
-                            crate::memory::PreflightStop::TimedOut,
-                        ) => (LaunchOutcome::TimedOut, None),
+                        PreflightError::Stop(stop) => (preflight_outcome(stop), None),
                     };
-                    match &outcome {
-                        LaunchOutcome::TimedOut => {
-                            note_proof_interruption(proof, ProofInterruption::TimedOut, deadline)
-                        }
-                        LaunchOutcome::Cancelled { source } => note_proof_interruption(
-                            proof,
-                            ProofInterruption::Cancelled(*source),
-                            deadline,
-                        ),
-                        _ => {}
-                    }
                     owners.teardown.signal_group(child.as_mut());
                     let reap = owners.teardown.reap(child.as_mut()).err();
                     let cleanup = owners
@@ -2566,8 +2531,7 @@ mod tests {
     impl crate::memory::MemoryScopeControl for DeterministicMemoryScope {
         fn require_support(
             &self,
-            _cancel: &Cancel,
-            _deadline: Option<Instant>,
+            _stop: ManagerStop<'_>,
         ) -> Result<(), crate::memory::PreflightError> {
             Ok(())
         }
@@ -2598,11 +2562,10 @@ mod tests {
             unit: &str,
             _limit: u64,
             _waiter: u32,
-            cancel: &Cancel,
-            _deadline: Option<Instant>,
+            stop: ManagerStop<'_>,
         ) -> Result<crate::memory::MemoryScope, crate::memory::PreflightError> {
             if self.cancel_on_confirm.load(Ordering::Relaxed) {
-                cancel.cancel(CancelCause::Requested);
+                stop.cancel.cancel(CancelCause::Requested);
             }
             if self.confirmation_error.load(Ordering::Relaxed) {
                 return Err(crate::memory::PreflightError::Host(io::Error::other(
