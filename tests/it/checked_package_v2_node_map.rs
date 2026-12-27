@@ -171,7 +171,7 @@ fn public_node_and_term_mapping_visits_original_slots_once_in_order() {
         Some(replacement)
     });
     assert_eq!(next, 3);
-    let CheckedTerm::Aggregate { members, .. } = independent else {
+    let CheckedTerm::Aggregate { members, .. } = &independent else {
         panic!("aggregate changed form");
     };
     assert!(matches!(&members[0], CheckedTerm::Reference { target } if target.ordinal == 1));
@@ -597,7 +597,7 @@ fn frame_maps_only_typed_ids() {
         creates,
         deletes,
         deletes_scoped,
-    } = frame
+    } = &frame
     else {
         panic!("frame changed form");
     };
@@ -605,11 +605,11 @@ fn frame_maps_only_typed_ids() {
         matches!(&modifies[0], filament_contract_model::CheckedFrameModification::Relationship { declaration }
         if declaration == &replacement)
     );
-    assert_eq!(creates, vec![replacement.clone()]);
-    assert_eq!(deletes, vec![replacement]);
+    assert_eq!(creates.as_slice(), std::slice::from_ref(&replacement));
+    assert_eq!(deletes.as_slice(), std::slice::from_ref(&replacement));
     assert_eq!(
-        deletes_scoped,
-        vec![filament_contract_model::CheckedScopedDeletion::Parameter {
+        deletes_scoped.as_slice(),
+        &[filament_contract_model::CheckedScopedDeletion::Parameter {
             name: "original".into()
         }]
     );

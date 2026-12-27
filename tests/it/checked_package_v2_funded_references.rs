@@ -407,8 +407,8 @@ fn funded_reference_walk_is_iterative_and_revisits_repeated_shared_identity_edge
     // Drain the deep fixture iteratively too; the test does not depend on
     // Rust's recursive destructor stack to dispose of its authored input.
     loop {
-        match term {
-            CheckedTerm::Aggregate { mut members, .. } if members.len() == 1 => {
+        match &mut term {
+            CheckedTerm::Aggregate { members, .. } if members.len() == 1 => {
                 term = members.pop().unwrap()
             }
             _ => break,
