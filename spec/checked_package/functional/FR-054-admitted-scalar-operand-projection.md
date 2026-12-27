@@ -71,7 +71,8 @@ Contract IR SHALL validate the exact lowered feature-accounting record,
 represented application node and matching `expression` source-map occurrence
 before reading positions. It SHALL use the admitted application's operation
 identity to admit the scalar integer arithmetic family and its validated
-argument terms. For every graph reference it SHALL require the represented
+argument terms, including admitted `div`, `rem` and `mod` as specified by
+[FR-038](FR-038-consume-checked-package-v2.md) AC-159. For every graph reference it SHALL require the represented
 child and source-map correspondence. For every inline integer it SHALL read the
 canonical literal through IR-owned typed parsing. It SHALL preserve two
 positions even when their referenced child keys are equal. Contract IR SHALL
@@ -93,7 +94,7 @@ lowering product, checked-graph fallback or compatibility alias is introduced.
 
 | ID | Criteria | Verification |
 | --- | --- | --- |
-| FR-054-AC-1 | For a reader-admitted positive scalar application with a graph reference followed by an inline integer literal, a public typed `ContractPackageV1` query returns positions 0 and 1 in that order, the exact child key and admitted sources at 0, and the exact signed literal value qualified by the application occurrence and position at 1, with no fabricated literal node. | Test (TC-458) |
+| FR-054-AC-1 | For a reader-admitted positive scalar application with a graph reference followed by an inline integer literal, a public typed `ContractPackageV1` query returns positions 0 and 1 in that order, the exact child key and admitted sources at 0, and the exact signed literal value qualified by the application occurrence and position at 1, with no fabricated literal node. The same ordered view applies to admitted integer `div`, `rem` and `mod` applications. | Test (TC-458, TC-048) |
 | FR-054-AC-2 | For an admitted application whose two argument positions reference the same represented child, the query returns two distinct ordered entries with positions 0 and 1 and the same authentic child key and sources; reached-closure set order and deduplication do not alter them. | Test (TC-458) |
 | FR-054-AC-3 | For admitted applications with unbounded or outside-native-range own facts, the query still returns the complete positional identity vector and distinguishes those facts from finite ranges. It supplies no inferred or result-fallback interval and does not change the interval selected by an existing consumer. | Test (TC-458) |
 | FR-054-AC-4 | A missing, foreign, non-lowered or non-application key, invalid role/ordinal/source correspondence, ineligible operation or inconsistent represented child returns typed absence, disposition, refusal or error with no selected operand list; an independently valid represented occurrence of the same node remains structurally valid and does not prove unique-original-expression ownership. | Test (TC-458) |
