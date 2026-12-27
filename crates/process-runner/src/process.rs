@@ -12,6 +12,7 @@ use crate::launch::{
     failure_phase, proof_prelaunch, run_bounded_process_internal, CaptureLimit, CaptureStream,
     LaunchFailurePhase, LaunchOutcome, MemoryStop,
 };
+use crate::memory::ProofMemoryCeiling;
 use crate::proof::{ProofChild, ProofInterruption};
 use filament_exact::{Cancel, CancelCause};
 use ix_trace_rs::implements;
@@ -116,6 +117,8 @@ pub struct ProcessRun {
     pub stderr: Option<Vec<u8>>,
     /// Host-scope cleanup failure retained without replacing a caller cancellation/deadline.
     pub memory_enforcement_error: Option<String>,
+    /// Requested and effective limits of a confirmed proof child scope.
+    pub proof_memory_ceiling: Option<ProofMemoryCeiling>,
     /// Typed completion or refusal.
     pub outcome: ProcessOutcome,
 }
@@ -297,6 +300,7 @@ fn run_bounded_process_with_owners_and_env_removed(
         stderr,
         outcome,
         memory_enforcement_error: None,
+        proof_memory_ceiling: None,
     };
     match proof_prelaunch(proof, absolute_deadline).map_err(|source| ProcessError::Io {
         phase: ProcessFailurePhase::Selection,
@@ -466,6 +470,10 @@ fn run_bounded_process_with_owners_and_env_removed(
     };
     let mut result = finish(run.started, outcome, stdout, stderr);
     result.memory_enforcement_error = run.memory_enforcement_error;
+    result.proof_memory_ceiling = run.proof_memory_ceiling;
+    if let Some(ceiling) = run.proof_memory_ceiling {
+        result.limits.memory_bytes = Some(ceiling.effective_bytes());
+    }
     Ok(result)
 }
 
