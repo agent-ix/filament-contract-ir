@@ -419,7 +419,7 @@ dependencies = [
 [[package]]
 name = "filament-exact"
 version = "0.3.1"
-source = "git+https://github.com/agent-ix/filament-exact?rev=b9f306dda90c72c3a036344a6d766248bc85231b#b9f306dda90c72c3a036344a6d766248bc85231b"
+source = "git+https://github.com/agent-ix/filament-exact?rev=5aaea304a7a86393af10a3cdfde79a024e888659#5aaea304a7a86393af10a3cdfde79a024e888659"
 dependencies = [
  "allocator-api2",
  "arrayvec",
@@ -453,7 +453,7 @@ dependencies = [
 [[package]]
 name = "filament-semantic-value"
 version = "0.1.6"
-source = "git+https://github.com/agent-ix/filament-semantic-value?rev=3cdcd0c948e016e38dfb6c3a13772bb85bcff5d2#3cdcd0c948e016e38dfb6c3a13772bb85bcff5d2"
+source = "git+https://github.com/agent-ix/filament-semantic-value?rev=7a19c3cb5911c4724c40b6d6b19c1c26752c8cd2#7a19c3cb5911c4724c40b6d6b19c1c26752c8cd2"
 dependencies = [
  "filament-canonical",
  "filament-exact",
@@ -466,7 +466,7 @@ dependencies = [
 [[package]]
 name = "filament-specification-qualification"
 version = "0.2.2"
-source = "git+https://github.com/agent-ix/filament-specification?rev=a204d7d00338904ef3b81ed2a778341b4e3dea64#a204d7d00338904ef3b81ed2a778341b4e3dea64"
+source = "git+https://github.com/agent-ix/filament-specification?rev=be182ea885637e6cea5152fb66f8a3693a717bc7#be182ea885637e6cea5152fb66f8a3693a717bc7"
 dependencies = [
  "ix-trace-rs",
  "serde_json",
@@ -475,7 +475,7 @@ dependencies = [
 [[package]]
 name = "filament-verification-contracts"
 version = "0.3.2"
-source = "git+https://github.com/agent-ix/filament-verification-contracts?rev=e0ce4ffcb2f9e04d857ed0d664ae712216e7aab4#e0ce4ffcb2f9e04d857ed0d664ae712216e7aab4"
+source = "git+https://github.com/agent-ix/filament-verification-contracts?rev=29389d6335599f8eabb20b78009e0fa4e31899fd#29389d6335599f8eabb20b78009e0fa4e31899fd"
 dependencies = [
  "filament-canonical",
  "filament-specification-qualification",
