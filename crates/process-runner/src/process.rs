@@ -227,11 +227,21 @@ impl ProofChild<'_> {
 
     pub(super) fn run_process_with_owners(
         self,
-        mut request: ProcessRequest,
+        request: ProcessRequest,
         env_remove: &[&OsStr],
         owners: std::sync::Arc<crate::owners::LaunchOwners>,
     ) -> Result<ProcessRun, ProcessError> {
         let deadline = self.phase_deadline(request.limits.wall_clock);
+        self.run_process_with_owners_until(request, env_remove, owners, deadline)
+    }
+
+    pub(super) fn run_process_with_owners_until(
+        self,
+        mut request: ProcessRequest,
+        env_remove: &[&OsStr],
+        owners: std::sync::Arc<crate::owners::LaunchOwners>,
+        deadline: Instant,
+    ) -> Result<ProcessRun, ProcessError> {
         request.cancel = self.budget().cancel().clone();
         request.limits.wall_clock = deadline.saturating_duration_since(Instant::now());
         let reserved = self.memory_bytes();

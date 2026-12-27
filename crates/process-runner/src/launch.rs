@@ -798,6 +798,9 @@ fn run_monitored_with(
     };
     let allowance = match capture_limit {
         CaptureLimit::Separate(limit) => CaptureAllowance::Separate(limit),
+        CaptureLimit::Shared(limit) if proof.is_some_and(ProofChild::requires_complete_capture) => {
+            CaptureAllowance::Complete(Arc::new(AtomicUsize::new(limit)))
+        }
         CaptureLimit::Shared(limit) => CaptureAllowance::Shared(Arc::new(AtomicUsize::new(limit))),
     };
     let stdout_reader = spawn_capture(
@@ -1462,6 +1465,7 @@ pub(super) enum CaptureLimit {
 enum CaptureAllowance {
     Separate(usize),
     Shared(Arc<AtomicUsize>),
+    Complete(Arc<AtomicUsize>),
 }
 
 impl From<usize> for CaptureAllowance {
@@ -1475,7 +1479,7 @@ impl CaptureAllowance {
     fn retain(&self, kept: usize, read: usize) -> usize {
         match self {
             Self::Separate(limit) => read.min(limit.saturating_sub(kept)),
-            Self::Shared(remaining) => {
+            Self::Shared(remaining) | Self::Complete(remaining) => {
                 // Reserve before appending to either retained stream.
                 let before = remaining
                     .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
@@ -1502,6 +1506,7 @@ fn capture<R: Read + AsFd>(
     mut poll_pipe: impl FnMut(&mut [PollFd<'_>], Option<&Timespec>) -> Result<usize, Errno>,
 ) -> Captured {
     let allowance = allowance.into();
+    let require_eof = matches!(&allowance, CaptureAllowance::Complete(_));
     let mut kept = Vec::new();
     let mut chunk = [0_u8; 64 * 1024];
     let interval = Timespec::try_from(LAUNCHER_POLL_INTERVAL).unwrap_or_default();
@@ -1515,16 +1520,21 @@ fn capture<R: Read + AsFd>(
             }
         }
         if drain_until.is_some_and(|until| Instant::now() >= until) {
+            if require_eof {
+                return Err(CaptureFailure::Unread {
+                    detail: "capture did not reach EOF after scope teardown".to_owned(),
+                });
+            }
             break;
         }
-        let wait = if drain_until.is_some() {
+        let wait = if drain_until.is_some() && !require_eof {
             &no_wait
         } else {
             &interval
         };
         let mut fds = [PollFd::new(&pipe, PollFlags::IN)];
         match poll_pipe(&mut fds, Some(wait)) {
-            Ok(0) if drain_until.is_some() => break,
+            Ok(0) if drain_until.is_some() && !require_eof => break,
             Ok(0) => continue,
             Ok(_) => {}
             Err(Errno::INTR) => continue,
@@ -1538,6 +1548,12 @@ fn capture<R: Read + AsFd>(
             Ok(0) => break,
             Ok(read) => {
                 let admitted = allowance.retain(kept.len(), read);
+                if require_eof {
+                    kept.try_reserve_exact(admitted)
+                        .map_err(|error| CaptureFailure::Unread {
+                            detail: format!("capture allocation failed: {error}"),
+                        })?;
+                }
                 kept.extend_from_slice(&chunk[..admitted]);
                 if read > admitted {
                     return Err(CaptureFailure::OverLimit { prefix: kept });
@@ -1971,6 +1987,22 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(true));
         let kept = capture_within(reader, &stop, STOP_DRAIN_LIMIT, Duration::from_secs(10));
         assert_eq!(kept.as_deref(), Some(&b"written before stop"[..]));
+        drop(writer);
+    }
+
+    #[test]
+    #[trace("FR-331-AC-93")]
+    fn installed_version_probe_capture_requires_eof() {
+        let (reader, mut writer) = io::pipe().unwrap();
+        writer.write_all(b"1.2.3").unwrap();
+        let result = capture(
+            reader,
+            &AtomicBool::new(true),
+            CaptureAllowance::Complete(Arc::new(AtomicUsize::new(64))),
+            STOP_DRAIN_LIMIT,
+            poll,
+        );
+        assert!(matches!(result, Err(CaptureFailure::Unread { .. })));
         drop(writer);
     }
 
@@ -2594,6 +2626,7 @@ mod tests {
         final_cleanup_error: Option<&'static str>,
         stop_during_preflight: AtomicBool,
         confirmation_error: AtomicBool,
+        confirm_proof_ceiling: AtomicBool,
         cancel_on_confirm: AtomicBool,
         unconfirmed_cleanup_error: Mutex<Option<&'static str>>,
         applied_limit: std::sync::atomic::AtomicU64,
@@ -2638,7 +2671,7 @@ mod tests {
         fn confirm(
             &self,
             unit: &str,
-            _limit: u64,
+            limit: u64,
             _waiter: u32,
             stop: ManagerStop<'_>,
         ) -> Result<crate::memory::MemoryScope, crate::memory::PreflightError> {
@@ -2654,7 +2687,11 @@ mod tests {
                 unit: unit.to_owned(),
                 path: std::env::temp_dir().join("unused-kani-memory-scope"),
                 observed_oom_kills: Arc::new(AtomicU64::new(0)),
-                proof_ceiling: None,
+                proof_ceiling: self
+                    .confirm_proof_ceiling
+                    .load(Ordering::Relaxed)
+                    .then(|| crate::memory::proof_memory_ceiling(limit))
+                    .transpose()?,
             })
         }
 
@@ -2710,6 +2747,7 @@ mod tests {
             final_cleanup_error,
             stop_during_preflight: AtomicBool::new(false),
             confirmation_error: AtomicBool::new(false),
+            confirm_proof_ceiling: AtomicBool::new(false),
             cancel_on_confirm: AtomicBool::new(false),
             unconfirmed_cleanup_error: Mutex::new(None),
             applied_limit: std::sync::atomic::AtomicU64::new(0),
@@ -2719,6 +2757,166 @@ mod tests {
             Arc::clone(&control) as Arc<dyn crate::memory::MemoryScopeControl>
         );
         (owners, control)
+    }
+
+    fn version_process(release: &str) -> crate::process::ProcessRequest {
+        use crate::process::{ProcessLimits, ProcessRequest};
+
+        ProcessRequest {
+            executable: "/usr/bin/printf".into(),
+            arguments: vec!["%s".into(), release.into()],
+            stdin: Vec::new(),
+            limits: ProcessLimits {
+                input_bytes: NonZeroUsize::MIN,
+                wall_clock: Duration::from_secs(2),
+                output_bytes: NonZeroUsize::new(64).unwrap(),
+                memory_bytes: NonZeroU64::new(64 * 1024 * 1024),
+            },
+            cancel: Cancel::new(),
+        }
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28", "FR-331-AC-93")]
+    fn installed_version_probe_compares_fresh_observations() {
+        use crate::{
+            proof::{ProofBudget, ProofCeilings},
+            version::{
+                confirm_selected_version, probe_installed_version_with_owners,
+                select_supported_version, ToolVersion, ToolVersionSet, VersionCheckError,
+            },
+        };
+
+        let (owners, control) = owners_with_deterministic_memory_scope(Ok(false));
+        control.confirm_proof_ceiling.store(true, Ordering::Relaxed);
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            None,
+            &Cancel::new(),
+        );
+        let version = |release: &str| ToolVersionSet::new([ToolVersion::new("probe", release)]);
+        let probe = |release| {
+            probe_installed_version_with_owners(
+                &budget,
+                version_process(release),
+                &[],
+                Arc::clone(&owners),
+                |stdout, stderr| {
+                    assert!(stderr.is_empty());
+                    assert_eq!(budget.memory().live(), 64);
+                    std::str::from_utf8(stdout).map(version)
+                },
+            )
+        };
+        let tested = [version("1.2.3"), version("1.2.4")];
+        let selected = select_supported_version(&tested, probe("1.2.3")).unwrap();
+        assert_eq!(
+            confirm_selected_version(selected.clone(), probe("1.2.3")).unwrap(),
+            tested[0]
+        );
+        assert!(matches!(
+            confirm_selected_version(selected, probe("1.2.4")),
+            Err(VersionCheckError::Disagree { selected, final_observation, .. })
+                if selected == tested[0] && final_observation == tested[1]
+        ));
+        assert_eq!(
+            control.applied_limit.load(Ordering::Relaxed),
+            64 * 1024 * 1024
+        );
+        assert_eq!(budget.memory().live(), 0);
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
+    fn installed_version_probe_refuses_before_launch_and_after_parser_cancellation() {
+        use crate::{
+            proof::{ProofBudget, ProofCeilings},
+            version::{probe_installed_version_with_owners, InstalledVersionError},
+        };
+
+        let (owners, control) = owners_with_deterministic_memory_scope(Ok(false));
+        control.confirm_proof_ceiling.store(true, Ordering::Relaxed);
+        let cancel = Cancel::new();
+        let denied = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            Some(63),
+            &cancel,
+        );
+        let result = probe_installed_version_with_owners(
+            &denied,
+            version_process("1.2.3"),
+            &[],
+            Arc::clone(&owners),
+            |_, _| -> Result<_, ()> { panic!("denied capture must never reach the parser") },
+        );
+        assert!(matches!(result, Err(InstalledVersionError::Stopped(stop))
+            if std::ptr::eq(stop, denied.stopped().unwrap())
+                && stop.setting == Some("storage.workspace_bytes")));
+        assert_eq!(control.applied_limit.load(Ordering::Relaxed), 0);
+        assert_eq!(denied.memory().live(), 0);
+
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            None,
+            &cancel,
+        );
+        let result = probe_installed_version_with_owners(
+            &budget,
+            version_process("1.2.3"),
+            &[],
+            owners,
+            |_, _| {
+                cancel.cancel(CancelCause::Requested);
+                Err("late parser refusal")
+            },
+        );
+        assert!(matches!(result, Err(InstalledVersionError::Stopped(stop))
+            if std::ptr::eq(stop, budget.stopped().unwrap())
+                && stop.cause == filament_exact::StopCause::Cancelled));
+        assert_eq!(budget.memory().live(), 0);
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-27", "FR-331-AC-93")]
+    fn installed_version_probe_refuses_unconfirmed_cleanup() {
+        use crate::{
+            process::ProcessOutcome,
+            proof::{ProofBudget, ProofCeilings},
+            version::{probe_installed_version_with_owners, InstalledVersionError},
+        };
+
+        let (owners, control) = owners_with_deterministic_memory_scope_with_final_cleanup(
+            Ok(false),
+            None,
+            Some("scope is still populated"),
+        );
+        control.confirm_proof_ceiling.store(true, Ordering::Relaxed);
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            None,
+            &Cancel::new(),
+        );
+        let result = probe_installed_version_with_owners(
+            &budget,
+            version_process("1.2.3"),
+            &[],
+            owners,
+            |_, _| -> Result<_, ()> { panic!("unconfirmed cleanup must refuse the observation") },
+        );
+        assert!(matches!(
+            result,
+            Err(InstalledVersionError::Outcome(ProcessOutcome::MemoryObservationFailed { detail }))
+                if detail.contains("scope is still populated")
+        ));
+        assert_eq!(budget.memory().live(), 64 * 1024 * 1024);
     }
 
     #[test]

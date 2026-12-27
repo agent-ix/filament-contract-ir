@@ -397,7 +397,7 @@ impl ProofMemoryCeiling {
     }
 }
 
-fn proof_memory_ceiling(requested: u64) -> Result<ProofMemoryCeiling, PreflightError> {
+pub(super) fn proof_memory_ceiling(requested: u64) -> Result<ProofMemoryCeiling, PreflightError> {
     use nix::unistd::{sysconf, SysconfVar};
 
     let page_size = sysconf(SysconfVar::PAGE_SIZE)

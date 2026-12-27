@@ -210,7 +210,17 @@ impl ProofBudget {
         }
     }
 
-    fn poll_until(&self, now: Instant, phase: Option<Instant>) -> Result<(), &StopRecord> {
+    pub(super) fn phase_deadline(&self, clock: Duration) -> Instant {
+        Instant::now()
+            .checked_add(clock)
+            .map_or(self.deadline, |phase| phase.min(self.deadline))
+    }
+
+    pub(super) fn poll_until(
+        &self,
+        now: Instant,
+        phase: Option<Instant>,
+    ) -> Result<(), &StopRecord> {
         if let Some(stop) = self.stopped() {
             return Err(stop);
         }
@@ -272,6 +282,7 @@ impl ProofBudget {
             budget: self,
             bytes,
             memory,
+            complete_capture: false,
         })
     }
 }
@@ -282,6 +293,7 @@ pub struct ProofChild<'a> {
     budget: &'a ProofBudget,
     bytes: NonZeroU64,
     memory: StorageLease,
+    complete_capture: bool,
 }
 
 impl ProofChild<'_> {
@@ -295,12 +307,18 @@ impl ProofChild<'_> {
         self.budget
     }
 
+    pub(super) fn with_complete_capture(mut self) -> Self {
+        self.complete_capture = true;
+        self
+    }
+
+    pub(super) const fn requires_complete_capture(&self) -> bool {
+        self.complete_capture
+    }
+
     #[cfg(feature = "unix-launch")]
     pub(super) fn phase_deadline(&self, clock: Duration) -> Instant {
-        let deadline = self.budget.deadline;
-        Instant::now()
-            .checked_add(clock)
-            .map_or(deadline, |phase| phase.min(deadline))
+        self.budget.phase_deadline(clock)
     }
 
     #[cfg(feature = "unix-launch")]
