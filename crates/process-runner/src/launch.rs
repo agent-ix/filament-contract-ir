@@ -2803,11 +2803,17 @@ mod tests {
 
         let (owners, control) = owners_with_deterministic_memory_scope(Ok(false));
         control.confirm_proof_ceiling.store(true, Ordering::Relaxed);
+        let enclosing_memory = 64 * 1024 * 1024;
+        let request = version_process("1.2.3");
+        let capture_bytes = request.limits.output_bytes.get() as u64;
+        let child_request = enclosing_memory - capture_bytes - 1;
+        let ceiling = crate::memory::proof_memory_ceiling(child_request).unwrap();
+        assert!(ceiling.effective_bytes() < ceiling.requested_bytes());
         let budget = ProofBudget::new(
             Instant::now(),
             ProofCeilings::default(),
             None,
-            None,
+            Some(enclosing_memory - 1),
             &Cancel::new(),
         );
         let version = |release: &str| ToolVersionSet::new([ToolVersion::new("probe", release)]);
@@ -2819,7 +2825,7 @@ mod tests {
                 Arc::clone(&owners),
                 |stdout, stderr| {
                     assert!(stderr.is_empty());
-                    assert_eq!(budget.memory().live(), 64);
+                    assert_eq!(budget.memory().live(), capture_bytes);
                     std::str::from_utf8(stdout).map(version)
                 },
             )
@@ -2835,10 +2841,7 @@ mod tests {
             Err(VersionCheckError::Disagree { selected, final_observation, .. })
                 if selected == tested[0] && final_observation == tested[1]
         ));
-        assert_eq!(
-            control.applied_limit.load(Ordering::Relaxed),
-            64 * 1024 * 1024
-        );
+        assert_eq!(control.applied_limit.load(Ordering::Relaxed), child_request);
         assert_eq!(budget.memory().live(), 0);
     }
 

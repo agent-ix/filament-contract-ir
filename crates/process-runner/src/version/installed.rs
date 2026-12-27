@@ -70,6 +70,7 @@ pub(crate) fn probe_installed_version_with_owners<'a, E>(
     let child = budget
         .child(request.limits.memory_bytes)
         .map_err(InstalledVersionError::Stopped)?;
+    let requested_ceiling = child.memory_bytes();
     let run = child
         .with_complete_capture()
         .run_process_with_owners_until(request, env_remove, owners, deadline);
@@ -82,8 +83,9 @@ pub(crate) fn probe_installed_version_with_owners<'a, E>(
         return Err(InstalledVersionError::Outcome(run.outcome));
     }
     if !run.proof_memory_ceiling.is_some_and(|ceiling| {
-        Some(ceiling.requested_bytes()) == run.limits.memory_bytes
-            && ceiling.effective_bytes() <= ceiling.requested_bytes()
+        ceiling.requested_bytes() == requested_ceiling
+            && Some(ceiling.effective_bytes()) == run.limits.memory_bytes
+            && ceiling.effective_bytes() <= requested_ceiling
     }) {
         return Err(InstalledVersionError::UnconfirmedMemory);
     }
