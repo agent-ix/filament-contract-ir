@@ -28,8 +28,18 @@ pub(super) fn retained_body_rows(
     let bounds = crate::exact_fixture::bounds();
     let storage = crate::exact_fixture::storage();
     let mut cx = ReadContext::bounded(&bounds, &storage);
-    let rows = body_location_read::index_body_rows(wire, &retained_node_index(wire), &mut cx)
-        .expect("unbounded fixture storage");
+    let kinds = wire
+        .semantic_graph
+        .nodes
+        .iter()
+        .map(|node| {
+            let tag = CheckedNodeTag::from_wire(&node.node_tag).expect("fixture node tag");
+            CheckedNodeKind::decode(tag, &node.semantic_form).expect("fixture node kind")
+        })
+        .collect::<Vec<_>>();
+    let rows =
+        body_location_read::index_body_rows(wire, &retained_node_index(wire), &kinds, &mut cx)
+            .expect("unbounded fixture storage");
     retained_vector(rows.iter().copied().collect())
 }
 

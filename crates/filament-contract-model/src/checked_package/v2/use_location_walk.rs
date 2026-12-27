@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! One root extractor and multiplicity-preserving walk for use locations.
 
-use super::body_locations::is_term;
+use super::body_locations::{follows_location_node, is_protocol_reference, is_term};
 use super::{
     CheckedBindingNameKind, CheckedNodeId, CheckedNodeKind, CheckedSourceRegion, CheckedTerm,
     CheckedUseLocationSlot as Slot, ClaimForm, StateForm, TemporalForm,
@@ -389,6 +389,7 @@ impl<'a> Walk<'a> {
                         Mode::Interval(_) => true,
                     };
                     let stop = matches!(self.mode, Mode::Interval(_))
+                        || is_protocol_reference(node.kind)
                         || self.mode == Mode::Formula
                             && (operation(node.term, "filament.op.temporal.holds", cost)?
                                 || operation(node.term, "filament.op.temporal.aggregate", cost)?);
@@ -412,7 +413,7 @@ impl<'a> Walk<'a> {
                                     Mode::Formula => {
                                         kind == CheckedNodeKind::Temporal(TemporalForm::Formula)
                                     }
-                                    Mode::Expression => kind.is_body_walk_node(),
+                                    Mode::Expression => follows_location_node(kind),
                                     Mode::Interval(_) => false,
                                 };
                                 if follows {

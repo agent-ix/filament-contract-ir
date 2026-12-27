@@ -38,6 +38,10 @@ pub(super) trait LocationRow {
     fn allows_foreign_application(&self) -> bool {
         false
     }
+    /// Whether this location owner includes a checked protocol-reference term.
+    fn allows_protocol_reference(&self) -> bool {
+        false
+    }
     /// The occurrence of that application.
     fn occurrence(&self) -> &CheckedOccurrence;
     /// The term coordinate within the occurrence.
@@ -86,6 +90,9 @@ impl LocationRow for CheckedBodySemanticLocation {
         &self.application
     }
     fn allows_foreign_application(&self) -> bool {
+        true
+    }
+    fn allows_protocol_reference(&self) -> bool {
         true
     }
     fn occurrence(&self) -> &CheckedOccurrence {
@@ -275,11 +282,15 @@ pub(super) fn validate_rows<'a, Body, Row: LocationRow>(
             return Err(invalid(cx, index, here.key("application")));
         };
         let position = *position;
-        // A leaf owns its location on its graph node. Its occurrence and a
-        // matching enclosing application location cannot make a row valid.
+        let carrier = kinds
+            .get(position)
+            .copied()
+            .is_some_and(super::body_locations::is_protocol_reference);
         match (kinds.get(position), terms.get(position)) {
             (Some(CheckedNodeKind::Expression(form)), Some(CheckedTerm::Application { .. }))
                 if *form != ExpressionForm::Reference => {}
+            (_, Some(CheckedTerm::Reference { .. }))
+                if carrier && row.allows_protocol_reference() => {}
             _ => return Err(invalid(cx, index, here.key("application"))),
         }
         work(cx, index, here.key("occurrence"), 1)?;
@@ -300,7 +311,9 @@ pub(super) fn validate_rows<'a, Body, Row: LocationRow>(
             return Err(invalid(cx, index, here.key("occurrence")));
         }
         intake_location_value(row, array, index, cx)?;
-        ordinal_rows.push((row.application(), row.occurrence(), term_ordinal));
+        if !carrier {
+            ordinal_rows.push((row.application(), row.occurrence(), term_ordinal));
+        }
     }
     stage_storage::work(
         cx,

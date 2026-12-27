@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Bounded, lazy reconstruction of admitted function-body locations.
 
-use super::body_locations::{in_body_scope, is_term};
+use super::body_locations::{
+    follows_location_node, in_body_scope, is_protocol_reference, is_term, row_rank,
+};
 use super::checked_term_data::{
     CheckedBodyLocationOrigin, CheckedBodySemanticLocation, CheckedKeyOrdinal,
 };
@@ -96,6 +98,7 @@ pub(super) struct BodyRow {
 pub(super) fn index_body_rows(
     wire: &CheckedPackageWireV2,
     positions: &PositionIndex,
+    kinds: &[CheckedNodeKind],
     cx: &mut ReadContext<'_>,
 ) -> Result<ScratchVec<BodyRow>, ValidationFailure> {
     let locations = wire
@@ -114,7 +117,18 @@ pub(super) fn index_body_rows(
         })
     }));
     cx.bounds().poll().map_err(ValidationFailure::Stopped)?;
-    rows.sort_unstable();
+    rows.sort_unstable_by_key(|slot| {
+        (
+            slot.function,
+            slot.application,
+            row_rank(
+                kinds[slot.application],
+                slot.row,
+                locations[slot.row].term_ordinal,
+            ),
+            slot.row,
+        )
+    });
     Ok(rows)
 }
 
@@ -447,7 +461,7 @@ impl<'a> State<'a> {
             .kinds
             .get(start)
             .copied()
-            .is_some_and(CheckedNodeKind::is_body_walk_node)
+            .is_some_and(follows_location_node)
         {
             return Ok(state);
         }
@@ -540,13 +554,13 @@ impl<'a> State<'a> {
                         .nodes
                         .get(position)
                         .ok_or_else(|| cost.read(CheckedBodyLocationReadError::MissingRow))?;
-                    self.push(Task::Term(&node.body), at, cost)?;
-                    if self
-                        .package
-                        .kinds
-                        .get(position)
-                        .is_some_and(|kind| is_term(*kind, &node.body))
-                    {
+                    let Some(kind) = self.package.kinds.get(position).copied() else {
+                        return Err(cost.read(CheckedBodyLocationReadError::MissingRow));
+                    };
+                    if !is_protocol_reference(kind) {
+                        self.push(Task::Term(&node.body), at, cost)?;
+                    }
+                    if is_term(kind, &node.body) {
                         let low =
                             lower_bound(self.slots, cost, |slot| slot.application < position)?;
                         let rank = self
@@ -601,7 +615,7 @@ impl<'a> State<'a> {
                                     .kinds
                                     .get(position)
                                     .copied()
-                                    .is_some_and(CheckedNodeKind::is_body_walk_node)
+                                    .is_some_and(follows_location_node)
                                 {
                                     self.push(Task::Node(position), node_at(position), cost)?;
                                 }

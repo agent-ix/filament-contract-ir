@@ -690,6 +690,55 @@ fn tc495_repeated_expression_edges_have_distinct_visits_and_per_occurrence_ordin
 }
 
 #[test]
+#[trace("FSpec-FR-322-AC-684")]
+fn protocol_reference_use_location_keeps_the_exact_holds_visit_and_region() {
+    use crate::support::checked_package::{family_key, node_id};
+
+    let mut value = v2_all_families();
+    let target = node_id(&family_key("5050"));
+    let carrier = node_id("fixture/protocol-use-visit");
+    let nodes = value["semantic_graph"]["nodes"].as_array_mut().unwrap();
+    nodes.push(json!({
+        "node_id": carrier, "schema_version": "filament.checked-semantic-graph/v2",
+        "node_tag": "protocol", "semantic_form": "protocol_reference",
+        "semantic_type": node_id(&family_key("aaaa")), "dependencies": [target],
+        "occurrences": [{"role": "expression", "ordinal": 0}],
+        "body": {"term": "reference", "target": target},
+    }));
+    nodes
+        .iter_mut()
+        .find(|node| node["body"]["operation"]["identity"] == "filament.op.temporal.holds")
+        .unwrap()["body"]["arguments"][0] = json!({"term": "reference", "target": carrier});
+    settle(&mut value);
+    let captured = rows(&value)
+        .iter()
+        .position(|row| row["root"]["slot"]["kind"] == "holds")
+        .unwrap();
+    let root = serde_json::from_value(rows(&value)[captured]["root"].clone()).unwrap();
+    let package = admitted(&value);
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+    let mut cursor = package
+        .use_locations_bounded(&root, &bounds, &storage)
+        .unwrap();
+    let visit = cursor.next_location().unwrap().unwrap();
+    assert_eq!(json!(visit.row.application), carrier);
+    assert_eq!(visit.row.visit, 0);
+    assert_eq!(visit.row.term_ordinal, 0);
+    assert_eq!(json!(visit.row.region), rows(&value)[captured]["region"]);
+    assert!(cursor.next_location().unwrap().is_none());
+
+    let wrong = mutate(&value, captured, |row| row["application"] = target);
+    refusal(
+        &wrong,
+        Code::InvalidPackage,
+        Some(Cause::InvalidValue),
+        &format!("/checked_term_data/use_locations/{captured}/application"),
+    );
+}
+
+#[test]
 #[trace("TC-495", "FR-038-AC-659")]
 fn tc495_a_deep_expression_walk_is_iterative_and_keeps_only_its_current_path() {
     let mut value = v2_all_families();
