@@ -53,6 +53,7 @@ pub enum ProofDeadlineOwner {
 /// scopes draw on the same live memory account.
 #[derive(Debug)]
 pub struct ProofBudget {
+    pub(super) started: Instant,
     deadline: Instant,
     deadline_owner: ProofDeadlineOwner,
     cancel: Cancel,
@@ -108,6 +109,7 @@ impl ProofBudget {
             move || stopped.get().is_some() || Instant::now() >= deadline
         });
         Self {
+            started,
             deadline,
             deadline_owner,
             cancel: cancel.clone(),
@@ -283,6 +285,7 @@ impl ProofBudget {
             bytes,
             memory,
             complete_capture: false,
+            root_scope: None,
         })
     }
 }
@@ -294,6 +297,7 @@ pub struct ProofChild<'a> {
     bytes: NonZeroU64,
     memory: StorageLease,
     complete_capture: bool,
+    pub(super) root_scope: Option<Arc<crate::root_scope::RootScopeProbe>>,
 }
 
 impl ProofChild<'_> {

@@ -714,6 +714,7 @@ fn run_monitored_with(
     let mut child = spawn_process_group(command)
         .map_err(|error| staged_error(LaunchFailurePhase::Spawn, error, shared_process))?;
     let launcher = child.id();
+    let root_scope = proof.and_then(|child| child.root_scope.as_deref());
     let memory_scope = match pending_scope {
         Some((unit, gate, limit)) => {
             let confirmation = ManagerStop {
@@ -721,9 +722,14 @@ fn run_monitored_with(
                 ..manager_stop
             };
             match gate.authorize(confirmation, |waiter| {
-                owners
-                    .memory_scope_control
-                    .confirm(&unit, limit, waiter, confirmation)
+                let scope =
+                    owners
+                        .memory_scope_control
+                        .confirm(&unit, limit, waiter, confirmation)?;
+                if let Some(root) = root_scope {
+                    root.begin(&scope).map_err(PreflightError::Host)?;
+                }
+                Ok(scope)
             }) {
                 Ok(scope) => Some(scope),
                 Err(error) => {
@@ -848,9 +854,13 @@ fn run_monitored_with(
     input_stop.store(true, Ordering::Release);
     // The group is signalled while the launcher is still unreaped, so the unreaped launcher
     // reserves the group id (FR-017-AC-68).
-    let scope_teardown_error = memory_scope
-        .as_ref()
-        .and_then(|scope| owners.memory_scope_control.cleanup_scope(scope).err());
+    let scope_teardown_error = memory_scope.as_ref().and_then(|scope| match root_scope {
+        Some(root) => owners
+            .memory_scope_control
+            .cleanup_observed_scope(scope, &mut || root.observe_empty(scope))
+            .err(),
+        None => owners.memory_scope_control.cleanup_scope(scope).err(),
+    });
     owners.teardown.signal_group(child.as_mut());
     let reaped = owners.teardown.reap(child.as_mut());
     flags.stop.store(true, Ordering::Release);
@@ -1260,6 +1270,9 @@ fn wait_until(
                 if let Some(scope) = memory_scope.filter(|_| !status.exited()) {
                     scope.observe_oom_kill_count();
                     let mut sample = || {
+                        if let Some(root) = proof.and_then(|child| child.root_scope.as_deref()) {
+                            root.observe_empty(scope);
+                        }
                         scope.observe_oom_kill_count();
                         sample_scope_peak(
                             child.id(),
@@ -2692,6 +2705,7 @@ mod tests {
                     .load(Ordering::Relaxed)
                     .then(|| crate::memory::proof_memory_ceiling(limit))
                     .transpose()?,
+                root_identity: None,
             })
         }
 
@@ -2917,6 +2931,41 @@ mod tests {
                 if detail.contains("scope is still populated")
         ));
         assert_eq!(budget.memory().live(), 64 * 1024 * 1024);
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-27")]
+    fn root_scope_telemetry_refuses_target_grant_without_controller_identity() {
+        use crate::{
+            proof::{ProofBudget, ProofCeilings},
+            root_scope::RootScopeTelemetryError,
+        };
+
+        let (owners, control) = owners_with_deterministic_memory_scope(Ok(false));
+        control.confirm_proof_ceiling.store(true, Ordering::Relaxed);
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            None,
+            &Cancel::new(),
+        );
+        let marker = std::env::temp_dir().join(crate::memory::fresh_memory_unit());
+        let mut command = Command::new("/usr/bin/touch");
+        command.arg(&marker);
+        let result = budget
+            .launch_root_candidate(command, NonZeroUsize::new(64).unwrap(), &owners)
+            .unwrap();
+        assert!(!result.launch().started);
+        assert!(matches!(
+            result.launch().outcome,
+            LaunchOutcome::MemoryEnforcementUnavailable { .. }
+        ));
+        assert!(matches!(
+            result.telemetry(),
+            Err(RootScopeTelemetryError::MissingObservation)
+        ));
+        assert!(!marker.exists());
     }
 
     #[test]

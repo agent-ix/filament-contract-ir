@@ -55,6 +55,14 @@ pub(super) trait MemoryScopeControl: Debug + Send + Sync {
         sample_during_teardown: &mut dyn FnMut(),
     ) -> MemoryScopeSettlement;
     fn cleanup_scope(&self, scope: &MemoryScope) -> io::Result<()>;
+    fn cleanup_observed_scope(
+        &self,
+        scope: &MemoryScope,
+        observe: &mut dyn FnMut(),
+    ) -> io::Result<()> {
+        observe();
+        self.cleanup_scope(scope)
+    }
     fn cleanup_unconfirmed(&self, unit: &str) -> io::Result<()>;
 }
 
@@ -110,6 +118,14 @@ impl MemoryScopeControl for SystemMemoryScopeControl {
 
     fn cleanup_scope(&self, scope: &MemoryScope) -> io::Result<()> {
         kill_memory_scope(scope)
+    }
+
+    fn cleanup_observed_scope(
+        &self,
+        scope: &MemoryScope,
+        observe: &mut dyn FnMut(),
+    ) -> io::Result<()> {
+        kill_memory_scope_with(scope, observe)
     }
 
     fn cleanup_unconfirmed(&self, unit: &str) -> io::Result<()> {
@@ -361,6 +377,17 @@ pub(super) struct MemoryScope {
     /// Latest counter observed while the cgroup was available.
     pub(super) observed_oom_kills: Arc<AtomicU64>,
     pub(super) proof_ceiling: Option<ProofMemoryCeiling>,
+    pub(super) root_identity: Option<(u64, u64)>,
+}
+
+pub(super) fn scope_identity(path: &Path) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() {
+        return Err(io::Error::other("memory scope is not a cgroup directory"));
+    }
+    Ok((metadata.dev(), metadata.ino()))
 }
 
 impl MemoryScope {
@@ -441,6 +468,7 @@ fn confirm_memory_scope(
         waiter,
         Path::new("/sys/fs/cgroup"),
         &output,
+        stop.proof.is_some_and(|child| child.root_scope.is_some()),
     )
 }
 
@@ -452,6 +480,7 @@ fn confirm_memory_scope_output(
     waiter: u32,
     cgroup_mount: &Path,
     output: &std::process::Output,
+    root_candidate: bool,
 ) -> Result<MemoryScope, PreflightError> {
     let properties = String::from_utf8_lossy(&output.stdout);
     let property = |key: &str| {
@@ -500,6 +529,10 @@ fn confirm_memory_scope_output(
         )));
     }
     let path = cgroup_mount.join(cgroup.trim_start_matches('/'));
+    let root_identity = root_candidate
+        .then(|| scope_identity(&path))
+        .transpose()
+        .map_err(PreflightError::Host)?;
     let read = |file: &str| {
         fs::read_to_string(path.join(file)).map_err(|error| {
             PreflightError::Host(io::Error::new(error.kind(), format!("{file}: {error}")))
@@ -529,11 +562,19 @@ fn confirm_memory_scope_output(
             "readiness waiter is not in the confirmed cgroup",
         )));
     }
+    if let Some(identity) = root_identity {
+        if scope_identity(&path).map_err(PreflightError::Host)? != identity {
+            return Err(PreflightError::Host(io::Error::other(
+                "cgroup identity changed during root scope confirmation",
+            )));
+        }
+    }
     Ok(MemoryScope {
         unit: unit.to_owned(),
         path,
         observed_oom_kills: Arc::new(AtomicU64::new(0)),
         proof_ceiling,
+        root_identity,
     })
 }
 
@@ -759,6 +800,7 @@ pub(super) fn kill_memory_scope_by_unit(unit: &str) -> io::Result<()> {
                 path: path.clone(),
                 observed_oom_kills: Arc::new(AtomicU64::new(0)),
                 proof_ceiling: None,
+                root_identity: None,
             };
             if confirm_terminal_memory_scope(&scope).is_ok() {
                 return Ok(());
@@ -1049,6 +1091,7 @@ mod tests {
                             ).into_bytes(),
                             stderr: Vec::new(),
                         },
+                        false,
                 )
             });
             assert!(matches!(
@@ -1097,6 +1140,7 @@ mod tests {
                 42,
                 &root,
                 &output,
+                false,
             );
             if controller_limit == effective {
                 assert_eq!(observed.unwrap().proof_ceiling, Some(ceiling));
@@ -1136,6 +1180,7 @@ mod tests {
                                 .to_vec(),
                             stderr: Vec::new(),
                         },
+                        false,
                     )
                 },
             );
@@ -1162,6 +1207,7 @@ mod tests {
             path: PathBuf::new(),
             observed_oom_kills: Arc::new(AtomicU64::new(0)),
             proof_ceiling: None,
+            root_identity: None,
         };
         let settlement = memory_scope_oom_killed_with(
             &scope,
@@ -1180,6 +1226,7 @@ mod tests {
             path: PathBuf::new(),
             observed_oom_kills: Arc::new(AtomicU64::new(1)),
             proof_ceiling: None,
+            root_identity: None,
         };
         let settlement = memory_scope_oom_killed_with(
             &scope,
@@ -1202,6 +1249,7 @@ mod tests {
             path: PathBuf::new(),
             observed_oom_kills: Arc::new(AtomicU64::new(0)),
             proof_ceiling: None,
+            root_identity: None,
         };
         let settlement = memory_scope_oom_killed_with(
             &scope,
