@@ -310,6 +310,17 @@ impl SharedLaunch {
             memory_enforcement_error: None,
         }
     }
+
+    fn with_proof_interruption(mut self, proof: Option<&ProofChild<'_>>) -> Self {
+        if matches!(self.outcome, LaunchOutcome::TimedOut) {
+            if let Some(ProofInterruption::Cancelled(source)) =
+                proof.and_then(ProofChild::recorded_interruption)
+            {
+                self.outcome = LaunchOutcome::Cancelled { source };
+            }
+        }
+        self
+    }
 }
 
 /// Run a direct selected executable through the bounded group-owned runner.
@@ -345,6 +356,7 @@ pub(super) fn run_bounded_process_internal(
         memory_limit_bytes,
         proof,
     )
+    .map(|run| run.with_proof_interruption(proof))
 }
 
 /// Run a backend within `wall_clock`, retaining the peak memory the environment provides.
@@ -406,7 +418,8 @@ fn launch_with_memory_limit(
         harnesses,
         memory_limit_bytes.map(NonZeroU64::get),
         proof,
-    )?;
+    )?
+    .with_proof_interruption(proof);
     let mut memory = if memory_limit_bytes.is_some() {
         run.memory_peak_bytes
             .map_or_else(MemoryObservation::default, |peak_resident_bytes| {
@@ -491,9 +504,13 @@ pub(super) fn proof_prelaunch(
     }
 }
 
-fn note_proof_interruption(proof: Option<&ProofChild<'_>>, interrupt: ProofInterruption) {
+fn note_proof_interruption(
+    proof: Option<&ProofChild<'_>>,
+    interrupt: ProofInterruption,
+    deadline: Option<Instant>,
+) {
     if let Some(proof) = proof {
-        proof.note_interruption(interrupt);
+        proof.note_interruption(interrupt, deadline);
     }
 }
 
@@ -544,11 +561,11 @@ fn run_monitored_with(
         return Ok(SharedLaunch::not_started(outcome));
     }
     if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-        note_proof_interruption(proof, ProofInterruption::TimedOut);
+        note_proof_interruption(proof, ProofInterruption::TimedOut, deadline);
         return Ok(SharedLaunch::not_started(LaunchOutcome::TimedOut));
     }
     if let Some(source) = observed_cancellation(cancel) {
-        note_proof_interruption(proof, ProofInterruption::Cancelled(source));
+        note_proof_interruption(proof, ProofInterruption::Cancelled(source), deadline);
         return Ok(SharedLaunch::not_started(LaunchOutcome::Cancelled {
             source,
         }));
@@ -563,7 +580,7 @@ fn run_monitored_with(
                 Err(crate::memory::PreflightError::Stop(
                     crate::memory::PreflightStop::Cancelled(source),
                 )) => {
-                    note_proof_interruption(proof, ProofInterruption::Cancelled(source));
+                    note_proof_interruption(proof, ProofInterruption::Cancelled(source), deadline);
                     return Ok(SharedLaunch::not_started(LaunchOutcome::Cancelled {
                         source,
                     }));
@@ -571,17 +588,21 @@ fn run_monitored_with(
                 Err(crate::memory::PreflightError::Stop(
                     crate::memory::PreflightStop::TimedOut,
                 )) => {
-                    note_proof_interruption(proof, ProofInterruption::TimedOut);
+                    note_proof_interruption(proof, ProofInterruption::TimedOut, deadline);
                     return Ok(SharedLaunch::not_started(LaunchOutcome::TimedOut));
                 }
                 Err(crate::memory::PreflightError::StopWithCleanup { stop, cleanup }) => {
                     let outcome = match stop {
                         crate::memory::PreflightStop::Cancelled(source) => {
-                            note_proof_interruption(proof, ProofInterruption::Cancelled(source));
+                            note_proof_interruption(
+                                proof,
+                                ProofInterruption::Cancelled(source),
+                                deadline,
+                            );
                             LaunchOutcome::Cancelled { source }
                         }
                         crate::memory::PreflightStop::TimedOut => {
-                            note_proof_interruption(proof, ProofInterruption::TimedOut);
+                            note_proof_interruption(proof, ProofInterruption::TimedOut, deadline);
                             LaunchOutcome::TimedOut
                         }
                     };
@@ -598,13 +619,13 @@ fn run_monitored_with(
                 }
             }
             if let Some(source) = observed_cancellation(cancel) {
-                note_proof_interruption(proof, ProofInterruption::Cancelled(source));
+                note_proof_interruption(proof, ProofInterruption::Cancelled(source), deadline);
                 return Ok(SharedLaunch::not_started(LaunchOutcome::Cancelled {
                     source,
                 }));
             }
             if deadline.is_some_and(|until| Instant::now() >= until) {
-                note_proof_interruption(proof, ProofInterruption::TimedOut);
+                note_proof_interruption(proof, ProofInterruption::TimedOut, deadline);
                 return Ok(SharedLaunch::not_started(LaunchOutcome::TimedOut));
             }
             let scoped = match owners.memory_scope_control.wrap(command, limit) {
@@ -638,13 +659,13 @@ fn run_monitored_with(
     }
     if matches!(capture_limit, CaptureLimit::Shared(_)) {
         if let Some(source) = observed_cancellation(cancel) {
-            note_proof_interruption(proof, ProofInterruption::Cancelled(source));
+            note_proof_interruption(proof, ProofInterruption::Cancelled(source), deadline);
             return Ok(SharedLaunch::not_started(LaunchOutcome::Cancelled {
                 source,
             }));
         }
         if deadline.is_some_and(|until| Instant::now() >= until) {
-            note_proof_interruption(proof, ProofInterruption::TimedOut);
+            note_proof_interruption(proof, ProofInterruption::TimedOut, deadline);
             return Ok(SharedLaunch::not_started(LaunchOutcome::TimedOut));
         }
     }
@@ -693,11 +714,13 @@ fn run_monitored_with(
                     };
                     match &outcome {
                         LaunchOutcome::TimedOut => {
-                            note_proof_interruption(proof, ProofInterruption::TimedOut)
+                            note_proof_interruption(proof, ProofInterruption::TimedOut, deadline)
                         }
-                        LaunchOutcome::Cancelled { source } => {
-                            note_proof_interruption(proof, ProofInterruption::Cancelled(*source))
-                        }
+                        LaunchOutcome::Cancelled { source } => note_proof_interruption(
+                            proof,
+                            ProofInterruption::Cancelled(*source),
+                            deadline,
+                        ),
                         _ => {}
                     }
                     owners.teardown.signal_group(child.as_mut());
@@ -831,11 +854,19 @@ fn run_monitored_with(
         memory_peak_bytes,
         memory_cleanup_error,
     } = exited;
-    if flags.output_exhausted.load(Ordering::Acquire) {
+    let output_exhausted = flags.output_exhausted.load(Ordering::Acquire);
+    if output_exhausted {
         note_output_limit(proof, limit);
     }
     if let (WaitConclusion::Completed, Some(proof)) = (&exited, proof) {
-        if let Some(interruption) = proof.interruption(deadline) {
+        let output_stopped = output_exhausted
+            && proof
+                .budget()
+                .stopped()
+                .is_some_and(|stop| stop.setting == Some("proof.output_bytes"));
+        if output_stopped {
+            exited = WaitConclusion::OutputLimited;
+        } else if let Some(interruption) = proof.interruption(deadline) {
             exited = interruption.into();
         }
     }
@@ -856,7 +887,8 @@ fn run_monitored_with(
         WaitConclusion::Completed
         | WaitConclusion::TimedOut
         | WaitConclusion::Cancelled { .. }
-        | WaitConclusion::ProofStopped => None,
+        | WaitConclusion::ProofStopped
+        | WaitConclusion::OutputLimited => None,
     };
     let mut memory_enforcement_error = None;
     let scope_teardown_error = match (memory_cleanup_error, scope_teardown_error) {
@@ -892,7 +924,9 @@ fn run_monitored_with(
             }),
             None if matches!(
                 &exited,
-                WaitConclusion::TimedOut | WaitConclusion::Cancelled { .. }
+                WaitConclusion::TimedOut
+                    | WaitConclusion::Cancelled { .. }
+                    | WaitConclusion::OutputLimited
             ) =>
             {
                 memory_enforcement_error = Some(format!(
@@ -974,7 +1008,7 @@ fn run_monitored_with(
                 partial_stderr,
                 memory_stop,
                 memory_peak_bytes,
-                memory_enforcement_error: None,
+                memory_enforcement_error,
             });
         }
     }
@@ -1004,6 +1038,9 @@ fn run_monitored_with(
             }
         }
         WaitConclusion::ProofStopped => unreachable!("a proof stop returned before classification"),
+        WaitConclusion::OutputLimited => {
+            return Err(io::Error::other("an output stop had no capture refusal"))
+        }
     };
     Ok(SharedLaunch {
         outcome,
@@ -1068,6 +1105,7 @@ fn note_output_limit(proof: Option<&ProofChild<'_>>, limit: usize) {
 enum WaitConclusion {
     Completed,
     ProofStopped,
+    OutputLimited,
     TimedOut,
     Cancelled { source: CancelCause },
     MemoryLimitExceeded { resident_bytes: u64 },
@@ -1118,7 +1156,7 @@ fn wait_until(
             note_output_limit(proof, output_limit);
             // The capture result carries the offending stream after teardown.
             return Ok(WaitResult {
-                conclusion: WaitConclusion::TimedOut,
+                conclusion: WaitConclusion::OutputLimited,
                 memory_peak_bytes,
                 memory_cleanup_error: None,
             });
@@ -1140,7 +1178,7 @@ fn wait_until(
         let expired = deadline.is_some_and(|deadline| Instant::now() >= deadline);
         if flags.failed.load(Ordering::Acquire) || expired {
             if expired {
-                note_proof_interruption(proof, ProofInterruption::TimedOut);
+                note_proof_interruption(proof, ProofInterruption::TimedOut, deadline);
             }
             sample_scope_peak(
                 child.id(),
@@ -1155,7 +1193,7 @@ fn wait_until(
             });
         }
         if let Some(source) = observed_cancellation(cancel) {
-            note_proof_interruption(proof, ProofInterruption::Cancelled(source));
+            note_proof_interruption(proof, ProofInterruption::Cancelled(source), deadline);
             sample_scope_peak(
                 child.id(),
                 memory_scope,
@@ -2694,6 +2732,42 @@ mod tests {
     }
 
     #[test]
+    #[trace("FSpec-FR-833-AC-28")]
+    fn proof_launch_keeps_the_enclosing_deadline_before_the_caller_token_is_set() {
+        use crate::proof::{ProofBudget, ProofCeilings};
+
+        let cancel = Cancel::new();
+        let (owners, _) = owners_with_deterministic_memory_scope(Ok(false));
+        let now = Instant::now();
+        let proof = ProofBudget::new(
+            now,
+            ProofCeilings::default(),
+            Some(now + Duration::from_millis(250)),
+            None,
+            &cancel,
+        );
+        let mut command = Command::new("/bin/sleep");
+        command.arg("2");
+        let launch = proof
+            .child(None)
+            .unwrap()
+            .launch(command, Duration::from_secs(3), NonZeroUsize::MIN, &owners)
+            .unwrap();
+        assert!(launch.started);
+        assert!(matches!(
+            launch.outcome,
+            LaunchOutcome::Cancelled {
+                source: CancelCause::Deadline
+            }
+        ));
+        assert_eq!(cancel.cause(), None);
+        assert_eq!(
+            proof.stopped().unwrap().cause,
+            filament_exact::StopCause::Deadline
+        );
+    }
+
+    #[test]
     #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
     fn proof_process_uses_the_lower_cap_and_keeps_an_unconfirmed_reservation() {
         use crate::{
@@ -2768,6 +2842,59 @@ mod tests {
         ));
         assert_eq!(proof.memory().live(), parent);
         assert!(proof.child(None).is_err());
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
+    fn proof_process_preserves_output_exhaustion_and_retains_an_unconfirmed_scope() {
+        use crate::{
+            process::{ProcessLimits, ProcessOutcome, ProcessRequest},
+            proof::{ProofBudget, ProofCeilings},
+        };
+
+        let parent = 128 * 1024 * 1024;
+        let cancel = Cancel::new();
+        let (owners, _) = owners_with_deterministic_memory_scope_with_final_cleanup(
+            Ok(false),
+            None,
+            Some("scope is still populated"),
+        );
+        let proof = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            Some(parent),
+            &cancel,
+        );
+        let run = proof
+            .child(None)
+            .unwrap()
+            .run_process_with_owners(
+                ProcessRequest {
+                    executable: "/usr/bin/printf".into(),
+                    arguments: vec!["excess".into()],
+                    stdin: Vec::new(),
+                    limits: ProcessLimits {
+                        input_bytes: NonZeroUsize::MIN,
+                        wall_clock: Duration::from_secs(2),
+                        output_bytes: NonZeroUsize::MIN,
+                        memory_bytes: None,
+                    },
+                    cancel: Cancel::new(),
+                },
+                &[],
+                owners,
+            )
+            .unwrap();
+        assert!(matches!(
+            run.outcome,
+            ProcessOutcome::OutputOverLimit {
+                stream: CaptureStream::Stdout
+            }
+        ));
+        assert!(run.memory_enforcement_error.is_some());
+        assert_eq!(proof.memory().live(), parent);
+        assert_eq!(proof.stopped().unwrap().setting, Some("proof.output_bytes"));
     }
 
     #[test]

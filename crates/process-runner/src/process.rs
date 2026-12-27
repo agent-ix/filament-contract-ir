@@ -315,7 +315,7 @@ fn run_bounded_process_with_owners_and_env_removed(
     if let Some(deadline) = absolute_deadline {
         if let Some(source) = cancel.cause() {
             if let Some(proof) = proof {
-                proof.note_interruption(ProofInterruption::Cancelled(source));
+                proof.note_interruption(ProofInterruption::Cancelled(source), Some(deadline));
             }
             return Ok(finish(
                 false,
@@ -325,10 +325,18 @@ fn run_bounded_process_with_owners_and_env_removed(
             ));
         }
         if Instant::now() >= deadline {
-            if let Some(proof) = proof {
-                proof.note_interruption(ProofInterruption::TimedOut);
-            }
-            return Ok(finish(false, ProcessOutcome::TimedOut, None, None));
+            let outcome = if let Some(proof) = proof {
+                proof.note_interruption(ProofInterruption::TimedOut, Some(deadline));
+                match proof.recorded_interruption() {
+                    Some(ProofInterruption::Cancelled(source)) => {
+                        ProcessOutcome::Cancelled { source }
+                    }
+                    _ => ProcessOutcome::TimedOut,
+                }
+            } else {
+                ProcessOutcome::TimedOut
+            };
+            return Ok(finish(false, outcome, None, None));
         }
     }
     if stdin.len() > limits.input_bytes.get() {

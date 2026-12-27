@@ -153,6 +153,17 @@ impl ProofBudget {
     }
 
     fn poll_at(&self, now: Instant) -> Result<(), &StopRecord> {
+        self.poll_until(now, None)
+    }
+
+    fn earlier_deadline(&self, phase: Option<Instant>) -> (Instant, ProofDeadlineOwner) {
+        match phase {
+            Some(phase) if phase < self.deadline => (phase, ProofDeadlineOwner::Item),
+            _ => (self.deadline, self.deadline_owner),
+        }
+    }
+
+    fn poll_until(&self, now: Instant, phase: Option<Instant>) -> Result<(), &StopRecord> {
         if let Some(stop) = self.stopped() {
             return Err(stop);
         }
@@ -160,18 +171,19 @@ impl ProofBudget {
         if let Some(cause) = self.cancel.cause() {
             return Err(self.stop(StopRecord::interruption(cause)));
         }
-        if now >= self.deadline {
-            return Err(self.note_elapsed());
+        let (deadline, owner) = self.earlier_deadline(phase);
+        if now >= deadline {
+            return Err(self.note_elapsed(owner));
         }
         Ok(())
     }
 
-    fn note_elapsed(&self) -> &StopRecord {
+    fn note_elapsed(&self, owner: ProofDeadlineOwner) -> &StopRecord {
         &self
             .stopped
             .get_or_init(|| RecordedStop {
                 record: StopRecord::interruption(CancelCause::Deadline),
-                elapsed: true,
+                elapsed: owner == ProofDeadlineOwner::Item,
             })
             .record
     }
@@ -249,12 +261,13 @@ impl ProofChild<'_> {
 
     #[cfg(feature = "unix-launch")]
     pub(super) fn interruption(&self, deadline: Option<Instant>) -> Option<ProofInterruption> {
+        let _ = self.budget.poll_until(Instant::now(), deadline);
+        self.recorded_interruption()
+    }
+
+    pub(super) fn recorded_interruption(&self) -> Option<ProofInterruption> {
         use filament_exact::StopCause;
 
-        let now = Instant::now();
-        if self.budget.poll_at(now).is_ok() && deadline.is_some_and(|deadline| now >= deadline) {
-            self.budget.note_elapsed();
-        }
         self.budget
             .stopped
             .get()
@@ -271,10 +284,15 @@ impl ProofChild<'_> {
     }
 
     #[cfg(feature = "unix-launch")]
-    pub(super) fn note_interruption(&self, interruption: ProofInterruption) {
+    pub(super) fn note_interruption(
+        &self,
+        interruption: ProofInterruption,
+        deadline: Option<Instant>,
+    ) {
         match interruption {
             ProofInterruption::TimedOut => {
-                self.budget.note_elapsed();
+                let (_, owner) = self.budget.earlier_deadline(deadline);
+                self.budget.note_elapsed(owner);
             }
             ProofInterruption::Cancelled(source) => {
                 self.budget.stop(StopRecord::interruption(source));
@@ -356,6 +374,31 @@ mod tests {
         assert_eq!(budget.deadline(), started + Duration::from_secs(4));
         assert_eq!(budget.deadline_owner(), ProofDeadlineOwner::Item);
         assert_eq!(budget.memory().bound(), 700);
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-28")]
+    fn an_earlier_proof_phase_remains_timed_out_after_the_enclosing_deadline() {
+        let now = Instant::now();
+        let enclosing = now + Duration::from_secs(2);
+        let phase = now + Duration::from_secs(1);
+        let cancel = Cancel::new();
+        let budget = ProofBudget::new(
+            now,
+            ProofCeilings::default(),
+            Some(enclosing),
+            None,
+            &cancel,
+        );
+        let child = budget.child(None).unwrap();
+        budget
+            .poll_until(enclosing + Duration::from_secs(1), Some(phase))
+            .unwrap_err();
+        cancel.cancel(CancelCause::Deadline);
+        assert!(matches!(
+            child.recorded_interruption(),
+            Some(ProofInterruption::TimedOut)
+        ));
     }
 
     #[test]
