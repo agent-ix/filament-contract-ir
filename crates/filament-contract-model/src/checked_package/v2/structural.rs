@@ -3534,8 +3534,8 @@ mod tests {
     }
 
     fn reference_selector(term: &Value) -> Option<CheckedNodeId> {
-        match CheckedTerm::decode_admitted(term).ok()? {
-            CheckedTerm::Reference { target } => Some(target),
+        match &CheckedTerm::decode_admitted(term).ok()? {
+            CheckedTerm::Reference { target } => Some(target.clone()),
             _ => None,
         }
     }
