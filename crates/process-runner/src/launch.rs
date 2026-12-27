@@ -21,6 +21,7 @@ use super::{
     owners::{LaunchOwners, PollOperation},
 };
 use crate::managed::spawn_process_group;
+use crate::proof::{ProofChild, ProofInterruption};
 
 use filament_exact::{Cancel, CancelCause};
 use ix_trace_rs::implements;
@@ -325,6 +326,7 @@ pub(super) fn run_bounded_process_internal(
     memory_limit_bytes: Option<u64>,
     owners: &LaunchOwners,
     env_remove: &[&std::ffi::OsStr],
+    proof: Option<&ProofChild<'_>>,
 ) -> io::Result<SharedLaunch> {
     let mut command = Command::new(executable);
     command.args(arguments);
@@ -341,6 +343,7 @@ pub(super) fn run_bounded_process_internal(
         output_limit,
         NonZeroUsize::MIN,
         memory_limit_bytes,
+        proof,
     )
 }
 
@@ -369,6 +372,29 @@ pub fn run_bounded_launcher_with_memory_limit(
     owners: &LaunchOwners,
     memory_limit_bytes: Option<NonZeroU64>,
 ) -> io::Result<BoundedLaunch> {
+    launch_with_memory_limit(
+        command,
+        wall_clock,
+        harnesses,
+        deadline,
+        cancel,
+        owners,
+        memory_limit_bytes,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)] // The proof borrow is an optional owner of the existing launch.
+fn launch_with_memory_limit(
+    command: Command,
+    wall_clock: Duration,
+    harnesses: NonZeroUsize,
+    deadline: Option<Instant>,
+    cancel: &Cancel,
+    owners: &LaunchOwners,
+    memory_limit_bytes: Option<NonZeroU64>,
+    proof: Option<&ProofChild<'_>>,
+) -> io::Result<BoundedLaunch> {
     let run = run_monitored_with(
         command,
         wall_clock,
@@ -379,6 +405,7 @@ pub fn run_bounded_launcher_with_memory_limit(
         CaptureLimit::Separate(CAPTURE_LIMIT.saturating_mul(harnesses.get())),
         harnesses,
         memory_limit_bytes.map(NonZeroU64::get),
+        proof,
     )?;
     let mut memory = if memory_limit_bytes.is_some() {
         run.memory_peak_bytes
@@ -405,7 +432,7 @@ pub fn run_bounded_launcher_with_memory_limit(
     })
 }
 
-impl crate::proof::ProofChild<'_> {
+impl ProofChild<'_> {
     /// Run a configured command in this child's required hard scope. The
     /// command keeps its existing working directory, environment and sandbox.
     /// `phase_limit` can shorten a tool probe or replay, while the original
@@ -424,15 +451,49 @@ impl crate::proof::ProofChild<'_> {
         if self.budget().stopped().is_some() {
             return Err(io::Error::from(io::ErrorKind::Interrupted));
         }
-        run_bounded_launcher_with_memory_limit(
+        let deadline = self.phase_deadline(phase_limit);
+        let result = launch_with_memory_limit(
             command,
             phase_limit,
             harnesses,
-            Some(self.budget().deadline()),
+            Some(deadline),
             self.budget().cancel(),
             owners,
             Some(self.memory_bytes()),
-        )
+            Some(&self),
+        );
+        let cleanup_unconfirmed = match &result {
+            Ok(launch) => {
+                launch.memory.enforcement_error.is_some()
+                    || matches!(
+                        launch.outcome,
+                        LaunchOutcome::MemoryObservationFailed { .. }
+                    )
+            }
+            Err(_) => true,
+        };
+        if cleanup_unconfirmed {
+            self.retain_unconfirmed();
+        }
+        result
+    }
+}
+
+pub(super) fn proof_prelaunch(
+    proof: Option<&ProofChild<'_>>,
+    deadline: Option<Instant>,
+) -> io::Result<Option<LaunchOutcome>> {
+    match proof.and_then(|proof| proof.interruption(deadline)) {
+        None => Ok(None),
+        Some(ProofInterruption::TimedOut) => Ok(Some(LaunchOutcome::TimedOut)),
+        Some(ProofInterruption::Cancelled(source)) => Ok(Some(LaunchOutcome::Cancelled { source })),
+        Some(ProofInterruption::Stopped) => Err(io::Error::from(io::ErrorKind::Interrupted)),
+    }
+}
+
+fn note_proof_interruption(proof: Option<&ProofChild<'_>>, interrupt: ProofInterruption) {
+    if let Some(proof) = proof {
+        proof.note_interruption(interrupt);
     }
 }
 
@@ -455,6 +516,7 @@ fn run_monitored(
         CaptureLimit::Separate(CAPTURE_LIMIT.saturating_mul(harnesses.get())),
         harnesses,
         None,
+        None,
     )
     .map(|run| run.outcome)
 }
@@ -471,16 +533,22 @@ fn run_monitored_with(
     capture_limit: CaptureLimit,
     harnesses: NonZeroUsize,
     memory_limit_bytes: Option<u64>,
+    proof: Option<&ProofChild<'_>>,
 ) -> io::Result<SharedLaunch> {
     let limit = match capture_limit {
         CaptureLimit::Separate(limit) | CaptureLimit::Shared(limit) => limit,
     };
     let shared_process = input.is_some();
     let deadline = supplied_deadline.or_else(|| Instant::now().checked_add(timeout));
+    if let Some(outcome) = proof_prelaunch(proof, deadline)? {
+        return Ok(SharedLaunch::not_started(outcome));
+    }
     if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        note_proof_interruption(proof, ProofInterruption::TimedOut);
         return Ok(SharedLaunch::not_started(LaunchOutcome::TimedOut));
     }
     if let Some(source) = observed_cancellation(cancel) {
+        note_proof_interruption(proof, ProofInterruption::Cancelled(source));
         return Ok(SharedLaunch::not_started(LaunchOutcome::Cancelled {
             source,
         }));
@@ -495,6 +563,7 @@ fn run_monitored_with(
                 Err(crate::memory::PreflightError::Stop(
                     crate::memory::PreflightStop::Cancelled(source),
                 )) => {
+                    note_proof_interruption(proof, ProofInterruption::Cancelled(source));
                     return Ok(SharedLaunch::not_started(LaunchOutcome::Cancelled {
                         source,
                     }));
@@ -502,14 +571,19 @@ fn run_monitored_with(
                 Err(crate::memory::PreflightError::Stop(
                     crate::memory::PreflightStop::TimedOut,
                 )) => {
+                    note_proof_interruption(proof, ProofInterruption::TimedOut);
                     return Ok(SharedLaunch::not_started(LaunchOutcome::TimedOut));
                 }
                 Err(crate::memory::PreflightError::StopWithCleanup { stop, cleanup }) => {
                     let outcome = match stop {
                         crate::memory::PreflightStop::Cancelled(source) => {
+                            note_proof_interruption(proof, ProofInterruption::Cancelled(source));
                             LaunchOutcome::Cancelled { source }
                         }
-                        crate::memory::PreflightStop::TimedOut => LaunchOutcome::TimedOut,
+                        crate::memory::PreflightStop::TimedOut => {
+                            note_proof_interruption(proof, ProofInterruption::TimedOut);
+                            LaunchOutcome::TimedOut
+                        }
                     };
                     let mut launch = SharedLaunch::not_started(outcome);
                     launch.memory_enforcement_error = Some(cleanup.to_string());
@@ -524,11 +598,13 @@ fn run_monitored_with(
                 }
             }
             if let Some(source) = observed_cancellation(cancel) {
+                note_proof_interruption(proof, ProofInterruption::Cancelled(source));
                 return Ok(SharedLaunch::not_started(LaunchOutcome::Cancelled {
                     source,
                 }));
             }
             if deadline.is_some_and(|until| Instant::now() >= until) {
+                note_proof_interruption(proof, ProofInterruption::TimedOut);
                 return Ok(SharedLaunch::not_started(LaunchOutcome::TimedOut));
             }
             let scoped = match owners.memory_scope_control.wrap(command, limit) {
@@ -557,13 +633,18 @@ fn run_monitored_with(
     if input.is_some() {
         command.stdin(Stdio::piped());
     }
+    if let Some(outcome) = proof_prelaunch(proof, deadline)? {
+        return Ok(SharedLaunch::not_started(outcome));
+    }
     if matches!(capture_limit, CaptureLimit::Shared(_)) {
         if let Some(source) = observed_cancellation(cancel) {
+            note_proof_interruption(proof, ProofInterruption::Cancelled(source));
             return Ok(SharedLaunch::not_started(LaunchOutcome::Cancelled {
                 source,
             }));
         }
         if deadline.is_some_and(|until| Instant::now() >= until) {
+            note_proof_interruption(proof, ProofInterruption::TimedOut);
             return Ok(SharedLaunch::not_started(LaunchOutcome::TimedOut));
         }
     }
@@ -610,18 +691,28 @@ fn run_monitored_with(
                             crate::memory::PreflightStop::TimedOut,
                         ) => (LaunchOutcome::TimedOut, None),
                     };
+                    match &outcome {
+                        LaunchOutcome::TimedOut => {
+                            note_proof_interruption(proof, ProofInterruption::TimedOut)
+                        }
+                        LaunchOutcome::Cancelled { source } => {
+                            note_proof_interruption(proof, ProofInterruption::Cancelled(*source))
+                        }
+                        _ => {}
+                    }
                     owners.teardown.signal_group(child.as_mut());
-                    let _ = owners.teardown.reap(child.as_mut());
+                    let reap = owners.teardown.reap(child.as_mut()).err();
                     let cleanup = owners
                         .memory_scope_control
                         .cleanup_unconfirmed(&unit)
                         .err()
                         .map(|error| format!("scope teardown could not be confirmed: {error}"));
-                    let memory_enforcement_error = match (prior_cleanup, cleanup) {
-                        (Some(prior), Some(final_error)) => Some(format!("{prior}; {final_error}")),
-                        (Some(error), None) | (None, Some(error)) => Some(error),
-                        (None, None) => None,
-                    };
+                    let cleanup = [prior_cleanup, cleanup, reap.map(|error| error.to_string())]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>();
+                    let memory_enforcement_error =
+                        (!cleanup.is_empty()).then(|| cleanup.join("; "));
                     let mut launch = SharedLaunch::not_started(outcome);
                     // The process-group leader existed, but the user target was never granted.
                     launch.launcher = Some(launcher);
@@ -633,6 +724,9 @@ fn run_monitored_with(
         _ => None,
     };
     let (Some(stdout), Some(stderr)) = (child.stdout().take(), child.stderr().take()) else {
+        if let Some(scope) = &memory_scope {
+            let _ = owners.memory_scope_control.cleanup_scope(scope);
+        }
         owners.teardown.signal_group(child.as_mut());
         let _ = owners.teardown.reap(child.as_mut());
         return Err(staged_error(
@@ -644,6 +738,7 @@ fn run_monitored_with(
     let flags = CaptureFlags {
         stop: Arc::new(AtomicBool::new(false)),
         failed: Arc::new(AtomicBool::new(false)),
+        output_exhausted: Arc::new(AtomicBool::new(false)),
     };
     let allowance = match capture_limit {
         CaptureLimit::Separate(limit) => CaptureAllowance::Separate(limit),
@@ -682,12 +777,14 @@ fn run_monitored_with(
     let exited = wait_until(
         child.as_ref(),
         deadline,
-        &flags.failed,
+        &flags,
+        limit,
         cancel,
         memory_limit_bytes,
         owners.process_group_memory.as_ref(),
         owners.memory_scope_control.as_ref(),
         memory_scope.as_ref(),
+        proof,
     );
     input_stop.store(true, Ordering::Release);
     // The group is signalled while the launcher is still unreaped, so the unreaped launcher
@@ -730,10 +827,25 @@ fn run_monitored_with(
     let exited =
         exited.map_err(|error| staged_error(LaunchFailurePhase::Wait, error, shared_process))?;
     let WaitResult {
-        conclusion: exited,
+        conclusion: mut exited,
         memory_peak_bytes,
         memory_cleanup_error,
     } = exited;
+    if flags.output_exhausted.load(Ordering::Acquire) {
+        note_output_limit(proof, limit);
+    }
+    if let (WaitConclusion::Completed, Some(proof)) = (&exited, proof) {
+        if let Some(interruption) = proof.interruption(deadline) {
+            exited = interruption.into();
+        }
+    }
+    if matches!(exited, WaitConclusion::ProofStopped) {
+        return Err(staged_error(
+            LaunchFailurePhase::Wait,
+            io::Error::from(io::ErrorKind::Interrupted),
+            shared_process,
+        ));
+    }
     let mut memory_stop = match &exited {
         WaitConclusion::MemoryLimitExceeded { resident_bytes } => Some(MemoryStop::Exceeded {
             resident_bytes: *resident_bytes,
@@ -741,9 +853,10 @@ fn run_monitored_with(
         WaitConclusion::MemoryObservationFailed { detail } => Some(MemoryStop::ObservationFailed {
             detail: detail.clone(),
         }),
-        WaitConclusion::Completed | WaitConclusion::TimedOut | WaitConclusion::Cancelled { .. } => {
-            None
-        }
+        WaitConclusion::Completed
+        | WaitConclusion::TimedOut
+        | WaitConclusion::Cancelled { .. }
+        | WaitConclusion::ProofStopped => None,
     };
     let mut memory_enforcement_error = None;
     let scope_teardown_error = match (memory_cleanup_error, scope_teardown_error) {
@@ -840,6 +953,17 @@ fn run_monitored_with(
         (CaptureStream::Stdout, stdout_failure),
         (CaptureStream::Stderr, stderr_failure),
     ] {
+        if proof
+            .and_then(|proof| proof.budget().stopped())
+            .is_some_and(|stop| {
+                matches!(
+                    stop.cause,
+                    filament_exact::StopCause::Deadline | filament_exact::StopCause::Cancelled
+                )
+            })
+        {
+            break;
+        }
         if let Some(failure) = failure {
             return Ok(SharedLaunch {
                 outcome: capture_failure_outcome(stream, failure, limit, harnesses),
@@ -879,6 +1003,7 @@ fn run_monitored_with(
                 streams: CapturedStreams::default(),
             }
         }
+        WaitConclusion::ProofStopped => unreachable!("a proof stop returned before classification"),
     };
     Ok(SharedLaunch {
         outcome,
@@ -927,16 +1052,36 @@ struct CaptureFlags {
     stop: Arc<AtomicBool>,
     /// Set by a capture thread that failed: the run can no longer be trusted, stop waiting.
     failed: Arc<AtomicBool>,
+    /// A capture stopped after crossing its output allowance.
+    output_exhausted: Arc<AtomicBool>,
+}
+
+fn note_output_limit(proof: Option<&ProofChild<'_>>, limit: usize) {
+    if let Some(proof) = proof {
+        let limit = u64::try_from(limit).unwrap_or(u64::MAX);
+        proof.note_limit("proof.output_bytes", limit, limit);
+    }
 }
 
 /// The settled reason for stopping the unreaped launcher.
 #[derive(Debug)]
 enum WaitConclusion {
     Completed,
+    ProofStopped,
     TimedOut,
     Cancelled { source: CancelCause },
     MemoryLimitExceeded { resident_bytes: u64 },
     MemoryObservationFailed { detail: String },
+}
+
+impl From<ProofInterruption> for WaitConclusion {
+    fn from(interruption: ProofInterruption) -> Self {
+        match interruption {
+            ProofInterruption::TimedOut => Self::TimedOut,
+            ProofInterruption::Cancelled(source) => Self::Cancelled { source },
+            ProofInterruption::Stopped => Self::ProofStopped,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -954,12 +1099,14 @@ struct WaitResult {
 fn wait_until(
     child: &dyn ChildWrapper,
     deadline: Option<Instant>,
-    failed: &AtomicBool,
+    flags: &CaptureFlags,
+    output_limit: usize,
     cancel: &Cancel,
     memory_limit_bytes: Option<u64>,
     memory_source: &dyn ProcessGroupMemorySource,
     memory_control: &dyn crate::memory::MemoryScopeControl,
     memory_scope: Option<&crate::memory::MemoryScope>,
+    proof: Option<&ProofChild<'_>>,
 ) -> io::Result<WaitResult> {
     let pid = i32::try_from(child.id())
         .ok()
@@ -967,10 +1114,34 @@ fn wait_until(
         .ok_or_else(|| io::Error::other("the launcher's process id is not a valid pid"))?;
     let mut memory_peak_bytes = None;
     loop {
+        if proof.is_some() && flags.output_exhausted.load(Ordering::Acquire) {
+            note_output_limit(proof, output_limit);
+            // The capture result carries the offending stream after teardown.
+            return Ok(WaitResult {
+                conclusion: WaitConclusion::TimedOut,
+                memory_peak_bytes,
+                memory_cleanup_error: None,
+            });
+        }
+        if let Some(interruption) = proof.and_then(|proof| proof.interruption(deadline)) {
+            sample_scope_peak(
+                child.id(),
+                memory_scope,
+                memory_source,
+                &mut memory_peak_bytes,
+            );
+            return Ok(WaitResult {
+                conclusion: interruption.into(),
+                memory_peak_bytes,
+                memory_cleanup_error: None,
+            });
+        }
         // An exited launcher cannot turn an already elapsed ceiling into completion.
-        if failed.load(Ordering::Acquire)
-            || deadline.is_some_and(|deadline| Instant::now() >= deadline)
-        {
+        let expired = deadline.is_some_and(|deadline| Instant::now() >= deadline);
+        if flags.failed.load(Ordering::Acquire) || expired {
+            if expired {
+                note_proof_interruption(proof, ProofInterruption::TimedOut);
+            }
             sample_scope_peak(
                 child.id(),
                 memory_scope,
@@ -984,6 +1155,7 @@ fn wait_until(
             });
         }
         if let Some(source) = observed_cancellation(cancel) {
+            note_proof_interruption(proof, ProofInterruption::Cancelled(source));
             sample_scope_peak(
                 child.id(),
                 memory_scope,
@@ -1023,6 +1195,13 @@ fn wait_until(
                     memory_cleanup_error = settlement.cleanup_error.map(|error| error.to_string());
                     match settlement.memory_exceeded {
                         Ok(true) => {
+                            if let (Some(proof), Some(limit)) = (proof, memory_limit_bytes) {
+                                proof.note_limit(
+                                    "storage.workspace_bytes",
+                                    limit,
+                                    memory_peak_bytes.unwrap_or_default(),
+                                );
+                            }
                             return Ok(WaitResult {
                                 conclusion: WaitConclusion::MemoryLimitExceeded {
                                     resident_bytes: memory_peak_bytes.unwrap_or_default(),
@@ -1109,6 +1288,7 @@ where
 {
     let allowance = allowance.into();
     let stop = Arc::clone(&flags.stop);
+    let output_exhausted = Arc::clone(&flags.output_exhausted);
     let failure = FlagOnFailure {
         flag: Arc::clone(&flags.failed),
         failed: true,
@@ -1120,6 +1300,9 @@ where
         let captured = capture(pipe, &stop, allowance, STOP_DRAIN_LIMIT, |fds, timeout| {
             poller.poll(fds, timeout)
         });
+        if matches!(captured, Err(CaptureFailure::OverLimit { .. })) {
+            output_exhausted.store(true, Ordering::Release);
+        }
         failure.failed = captured.is_err();
         captured
     })
@@ -1365,11 +1548,17 @@ mod tests {
         let conclusion = wait_until(
             &child,
             Some(deadline),
-            &AtomicBool::new(false),
+            &CaptureFlags {
+                stop: Arc::new(AtomicBool::new(false)),
+                failed: Arc::new(AtomicBool::new(false)),
+                output_exhausted: Arc::new(AtomicBool::new(false)),
+            },
+            CAPTURE_LIMIT,
             &Cancel::new(),
             None,
             owners.process_group_memory.as_ref(),
             owners.memory_scope_control.as_ref(),
+            None,
             None,
         )
         .unwrap();
@@ -1958,6 +2147,7 @@ mod tests {
         let flags = CaptureFlags {
             stop: Arc::new(AtomicBool::new(false)),
             failed: Arc::new(AtomicBool::new(false)),
+            output_exhausted: Arc::new(AtomicBool::new(false)),
         };
 
         let (reader, _writer) = waiting();
@@ -2448,6 +2638,183 @@ mod tests {
             Arc::clone(&control) as Arc<dyn crate::memory::MemoryScopeControl>
         );
         (owners, control)
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-28")]
+    fn proof_launch_applies_the_earlier_deadline_and_retains_it() {
+        use crate::proof::{ProofBudget, ProofCeilings};
+
+        let cancel = Cancel::new();
+        let (owners, control) = owners_with_deterministic_memory_scope(Ok(false));
+        let proof = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            None,
+            &cancel,
+        );
+        let permit = proof.child(None).unwrap();
+        let launch = permit
+            .launch(
+                Command::new("/bin/true"),
+                Duration::ZERO,
+                NonZeroUsize::MIN,
+                &owners,
+            )
+            .unwrap();
+        assert!(matches!(launch.outcome, LaunchOutcome::TimedOut));
+        assert!(!launch.started);
+        assert_eq!(control.applied_limit.load(Ordering::Relaxed), 0);
+
+        let proof = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings {
+                wall_clock: Duration::from_millis(150),
+                ..ProofCeilings::default()
+            },
+            None,
+            None,
+            &cancel,
+        );
+        let permit = proof.child(None).unwrap();
+        let mut command = Command::new("/bin/sleep");
+        command.arg("2");
+        let launch = permit
+            .launch(command, Duration::from_secs(3), NonZeroUsize::MIN, &owners)
+            .unwrap();
+        assert!(matches!(launch.outcome, LaunchOutcome::TimedOut));
+        assert!(launch.started, "control must observe a live proof child");
+        let stopped = proof
+            .stopped()
+            .expect("deadline is latched at the launcher");
+        assert_eq!(stopped.cause, filament_exact::StopCause::Deadline);
+        cancel.cancel(CancelCause::Requested);
+        assert_eq!(proof.poll().unwrap_err(), stopped);
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
+    fn proof_process_uses_the_lower_cap_and_keeps_an_unconfirmed_reservation() {
+        use crate::{
+            process::{ProcessLimits, ProcessOutcome, ProcessRequest},
+            proof::{ProofBudget, ProofCeilings},
+        };
+
+        let parent = 128 * 1024 * 1024;
+        let limit = NonZeroU64::new(64 * 1024 * 1024).unwrap();
+        let cancel = Cancel::new();
+        let (owners, control) = owners_with_deterministic_memory_scope_with_final_cleanup(
+            Ok(false),
+            None,
+            Some("scope is still populated"),
+        );
+        let proof = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            Some(parent),
+            &cancel,
+        );
+        let run = proof
+            .child(None)
+            .unwrap()
+            .run_process_with_owners(
+                ProcessRequest {
+                    executable: "/bin/true".into(),
+                    arguments: Vec::new(),
+                    stdin: Vec::new(),
+                    limits: ProcessLimits {
+                        input_bytes: NonZeroUsize::MIN,
+                        wall_clock: Duration::from_secs(2),
+                        output_bytes: NonZeroUsize::MIN,
+                        memory_bytes: Some(limit),
+                    },
+                    cancel: Cancel::new(),
+                },
+                &[],
+                owners.clone(),
+            )
+            .unwrap();
+        assert!(matches!(
+            run.outcome,
+            ProcessOutcome::MemoryObservationFailed { .. }
+        ));
+        assert_eq!(control.applied_limit.load(Ordering::Relaxed), limit.get());
+        assert_eq!(run.limits.memory_bytes, Some(limit));
+        assert_eq!(proof.memory().live(), parent);
+        assert!(proof.child(None).is_err());
+
+        let proof = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            Some(parent),
+            &cancel,
+        );
+        let launch = proof
+            .child(None)
+            .unwrap()
+            .launch(
+                Command::new("/bin/true"),
+                Duration::from_secs(2),
+                NonZeroUsize::MIN,
+                &owners,
+            )
+            .unwrap();
+        assert!(matches!(
+            launch.outcome,
+            LaunchOutcome::MemoryObservationFailed { .. }
+        ));
+        assert_eq!(proof.memory().live(), parent);
+        assert!(proof.child(None).is_err());
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-28")]
+    fn proof_launch_reaps_a_live_child_when_a_sibling_stops_the_proof() {
+        use crate::proof::{ProofBudget, ProofCeilings};
+        use filament_exact::StopRecord;
+
+        #[derive(Debug)]
+        struct StopOnSample(Arc<ProofBudget>);
+
+        impl ProcessGroupMemorySource for StopOnSample {
+            fn resident_bytes(&self, _pid: u32, _scope: &Path) -> io::Result<u64> {
+                self.0.stop(StopRecord::search_limit("proof.checks", 1, 2));
+                Ok(1)
+            }
+        }
+
+        let cancel = Cancel::new();
+        let proof = Arc::new(ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            None,
+            &cancel,
+        ));
+        let (owners, _) = owners_with_deterministic_memory_scope(Ok(false));
+        let owners = LaunchOwners {
+            stdout: Arc::clone(&owners.stdout),
+            stderr: Arc::clone(&owners.stderr),
+            teardown: Arc::clone(&owners.teardown),
+            peak: Arc::clone(&owners.peak),
+            process_group_memory: Arc::new(StopOnSample(Arc::clone(&proof))),
+            memory_scope_control: Arc::clone(&owners.memory_scope_control),
+        };
+        let mut command = Command::new("/bin/sleep");
+        command.arg("2");
+        let Err(error) = proof.child(None).unwrap().launch(
+            command,
+            Duration::from_secs(3),
+            NonZeroUsize::MIN,
+            &owners,
+        ) else {
+            panic!("live child returned a completion after another phase stopped")
+        };
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(proof.stopped().unwrap().setting, Some("proof.checks"));
     }
 
     #[trace("FR-028-AC-3", "FR-028-AC-21", "TC-039")]

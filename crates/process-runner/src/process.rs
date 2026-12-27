@@ -9,10 +9,10 @@ use std::{
 };
 
 use crate::launch::{
-    failure_phase, run_bounded_process_internal, CaptureLimit, CaptureStream, LaunchFailurePhase,
-    LaunchOutcome, MemoryStop,
+    failure_phase, proof_prelaunch, run_bounded_process_internal, CaptureLimit, CaptureStream,
+    LaunchFailurePhase, LaunchOutcome, MemoryStop,
 };
-use crate::proof::ProofChild;
+use crate::proof::{ProofChild, ProofInterruption};
 use filament_exact::{Cancel, CancelCause};
 use ix_trace_rs::implements;
 
@@ -183,6 +183,7 @@ pub fn run_bounded_process_until(
         crate::owners::LaunchOwners::real(),
         &[],
         Some(deadline),
+        None,
     )
 }
 
@@ -200,6 +201,7 @@ pub fn run_bounded_process_with_env_removed(
         crate::owners::LaunchOwners::real(),
         variables,
         None,
+        None,
     )
 }
 
@@ -214,28 +216,49 @@ impl ProofChild<'_> {
     #[implements("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
     pub fn run_process(
         self,
-        mut request: ProcessRequest,
+        request: ProcessRequest,
         env_remove: &[&OsStr],
     ) -> Result<ProcessRun, ProcessError> {
-        if self.budget().stopped().is_some() {
-            return Err(ProcessError::Io {
-                phase: ProcessFailurePhase::Selection,
-                source: io::Error::from(io::ErrorKind::Interrupted),
-            });
-        }
-        let now = Instant::now();
-        let deadline = self.budget().deadline();
-        let phase_deadline = now.checked_add(request.limits.wall_clock).unwrap_or(deadline);
-        let deadline = deadline.min(phase_deadline);
+        self.run_process_with_owners(request, env_remove, crate::owners::LaunchOwners::real())
+    }
+
+    pub(super) fn run_process_with_owners(
+        self,
+        mut request: ProcessRequest,
+        env_remove: &[&OsStr],
+        owners: std::sync::Arc<crate::owners::LaunchOwners>,
+    ) -> Result<ProcessRun, ProcessError> {
+        let deadline = self.phase_deadline(request.limits.wall_clock);
         request.cancel = self.budget().cancel().clone();
-        request.limits.wall_clock = deadline.saturating_duration_since(now);
-        request.limits.memory_bytes = Some(self.memory_bytes());
-        run_bounded_process_with_owners_and_env_removed(
+        request.limits.wall_clock = deadline.saturating_duration_since(Instant::now());
+        let reserved = self.memory_bytes();
+        request.limits.memory_bytes = Some(
+            request
+                .limits
+                .memory_bytes
+                .map_or(reserved, |limit| limit.min(reserved)),
+        );
+        let result = run_bounded_process_with_owners_and_env_removed(
             request,
-            crate::owners::LaunchOwners::real(),
+            owners,
             env_remove,
             Some(deadline),
-        )
+            Some(&self),
+        );
+        let cleanup_unconfirmed = match &result {
+            Ok(run) => {
+                run.memory_enforcement_error.is_some()
+                    || matches!(run.outcome, ProcessOutcome::MemoryObservationFailed { .. })
+            }
+            Err(ProcessError::Io { phase, .. }) => !matches!(
+                phase,
+                ProcessFailurePhase::Selection | ProcessFailurePhase::Spawn
+            ),
+        };
+        if cleanup_unconfirmed {
+            self.retain_unconfirmed();
+        }
+        result
     }
 }
 
@@ -244,7 +267,7 @@ fn run_bounded_process_with_owners(
     request: ProcessRequest,
     owners: std::sync::Arc<crate::owners::LaunchOwners>,
 ) -> Result<ProcessRun, ProcessError> {
-    run_bounded_process_with_owners_and_env_removed(request, owners, &[], None)
+    run_bounded_process_with_owners_and_env_removed(request, owners, &[], None, None)
 }
 
 fn run_bounded_process_with_owners_and_env_removed(
@@ -252,6 +275,7 @@ fn run_bounded_process_with_owners_and_env_removed(
     owners: std::sync::Arc<crate::owners::LaunchOwners>,
     env_remove: &[&OsStr],
     absolute_deadline: Option<Instant>,
+    proof: Option<&ProofChild<'_>>,
 ) -> Result<ProcessRun, ProcessError> {
     let ProcessRequest {
         executable,
@@ -270,8 +294,29 @@ fn run_bounded_process_with_owners_and_env_removed(
         outcome,
         memory_enforcement_error: None,
     };
+    match proof_prelaunch(proof, absolute_deadline).map_err(|source| ProcessError::Io {
+        phase: ProcessFailurePhase::Selection,
+        source,
+    })? {
+        None => {}
+        Some(LaunchOutcome::TimedOut) => {
+            return Ok(finish(false, ProcessOutcome::TimedOut, None, None))
+        }
+        Some(LaunchOutcome::Cancelled { source }) => {
+            return Ok(finish(
+                false,
+                ProcessOutcome::Cancelled { source },
+                None,
+                None,
+            ))
+        }
+        Some(_) => unreachable!("proof prelaunch only observes the current interruption"),
+    }
     if let Some(deadline) = absolute_deadline {
         if let Some(source) = cancel.cause() {
+            if let Some(proof) = proof {
+                proof.note_interruption(ProofInterruption::Cancelled(source));
+            }
             return Ok(finish(
                 false,
                 ProcessOutcome::Cancelled { source },
@@ -280,6 +325,9 @@ fn run_bounded_process_with_owners_and_env_removed(
             ));
         }
         if Instant::now() >= deadline {
+            if let Some(proof) = proof {
+                proof.note_interruption(ProofInterruption::TimedOut);
+            }
             return Ok(finish(false, ProcessOutcome::TimedOut, None, None));
         }
     }
@@ -338,6 +386,7 @@ fn run_bounded_process_with_owners_and_env_removed(
         limits.memory_bytes.map(NonZeroU64::get),
         &owners,
         env_remove,
+        proof,
     )
     .map_err(|error| ProcessError::Io {
         phase: match failure_phase(&error) {

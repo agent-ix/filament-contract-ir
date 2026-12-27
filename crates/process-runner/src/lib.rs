@@ -2,6 +2,7 @@
 //! Bounded child execution for proof tools and provider hosts.
 
 pub mod managed;
+#[cfg(feature = "unix-launch")]
 pub mod proof;
 pub mod version;
 

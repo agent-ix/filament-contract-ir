@@ -3,7 +3,7 @@
 
 use std::{
     num::NonZeroU64,
-    sync::OnceLock,
+    sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -56,7 +56,21 @@ pub struct ProofBudget {
     deadline_owner: ProofDeadlineOwner,
     cancel: Cancel,
     memory: StorageBudget,
-    stopped: OnceLock<StopRecord>,
+    stopped: OnceLock<RecordedStop>,
+    unconfirmed: Mutex<Vec<StorageLease>>,
+}
+
+#[derive(Debug)]
+struct RecordedStop {
+    record: StopRecord,
+    elapsed: bool,
+}
+
+#[cfg(feature = "unix-launch")]
+pub(super) enum ProofInterruption {
+    TimedOut,
+    Cancelled(CancelCause),
+    Stopped,
 }
 
 impl ProofBudget {
@@ -90,6 +104,7 @@ impl ProofBudget {
             cancel: cancel.clone(),
             memory: StorageBudget::new(StorageClass::Workspace, memory_bytes),
             stopped: OnceLock::new(),
+            unconfirmed: Mutex::new(Vec::new()),
         }
     }
 
@@ -115,12 +130,18 @@ impl ProofBudget {
 
     /// The original stop, if already observed. Late results cannot replace it.
     pub fn stopped(&self) -> Option<&StopRecord> {
-        self.stopped.get()
+        self.stopped.get().map(|stop| &stop.record)
     }
 
     /// Retain the first authoritative stop recorded by any proof phase.
     pub fn stop(&self, record: StopRecord) -> &StopRecord {
-        self.stopped.get_or_init(|| record)
+        &self
+            .stopped
+            .get_or_init(|| RecordedStop {
+                record,
+                elapsed: false,
+            })
+            .record
     }
 
     /// Stop before entering another phase if the caller cancelled or time ran out.
@@ -135,13 +156,24 @@ impl ProofBudget {
         if let Some(stop) = self.stopped() {
             return Err(stop);
         }
+        self.cancel.poll();
         if let Some(cause) = self.cancel.cause() {
             return Err(self.stop(StopRecord::interruption(cause)));
         }
         if now >= self.deadline {
-            return Err(self.stop(StopRecord::interruption(CancelCause::Deadline)));
+            return Err(self.note_elapsed());
         }
         Ok(())
+    }
+
+    fn note_elapsed(&self) -> &StopRecord {
+        &self
+            .stopped
+            .get_or_init(|| RecordedStop {
+                record: StopRecord::interruption(CancelCause::Deadline),
+                elapsed: true,
+            })
+            .record
     }
 
     /// Reserve host memory before retaining proof data. The lease follows the data.
@@ -183,7 +215,7 @@ impl ProofBudget {
         Ok(ProofChild {
             budget: self,
             bytes,
-            _memory: memory,
+            memory,
         })
     }
 }
@@ -193,7 +225,7 @@ impl ProofBudget {
 pub struct ProofChild<'a> {
     budget: &'a ProofBudget,
     bytes: NonZeroU64,
-    _memory: StorageLease,
+    memory: StorageLease,
 }
 
 impl ProofChild<'_> {
@@ -205,6 +237,75 @@ impl ProofChild<'_> {
     /// The original proof controlling this child, including its deadline and cancellation.
     pub const fn budget(&self) -> &ProofBudget {
         self.budget
+    }
+
+    #[cfg(feature = "unix-launch")]
+    pub(super) fn phase_deadline(&self, clock: Duration) -> Instant {
+        let deadline = self.budget.deadline;
+        Instant::now()
+            .checked_add(clock)
+            .map_or(deadline, |phase| phase.min(deadline))
+    }
+
+    #[cfg(feature = "unix-launch")]
+    pub(super) fn interruption(&self, deadline: Option<Instant>) -> Option<ProofInterruption> {
+        use filament_exact::StopCause;
+
+        let now = Instant::now();
+        if self.budget.poll_at(now).is_ok() && deadline.is_some_and(|deadline| now >= deadline) {
+            self.budget.note_elapsed();
+        }
+        self.budget
+            .stopped
+            .get()
+            .map(|stop| match stop.record.cause {
+                StopCause::Deadline if stop.elapsed => ProofInterruption::TimedOut,
+                StopCause::Deadline => ProofInterruption::Cancelled(CancelCause::Deadline),
+                StopCause::Cancelled => ProofInterruption::Cancelled(CancelCause::Requested),
+                StopCause::StorageLimit
+                | StopCause::ValueLimit
+                | StopCause::SearchLimit
+                | StopCause::LiveFrames
+                | StopCause::InputLimit => ProofInterruption::Stopped,
+            })
+    }
+
+    #[cfg(feature = "unix-launch")]
+    pub(super) fn note_interruption(&self, interruption: ProofInterruption) {
+        match interruption {
+            ProofInterruption::TimedOut => {
+                self.budget.note_elapsed();
+            }
+            ProofInterruption::Cancelled(source) => {
+                self.budget.stop(StopRecord::interruption(source));
+            }
+            ProofInterruption::Stopped => {}
+        }
+    }
+
+    #[cfg(feature = "unix-launch")]
+    pub(super) fn note_limit(&self, setting: &'static str, limit: u64, observed: u64) {
+        let Ok(stop) = StopRecord::limit(
+            filament_exact::StopCause::StorageLimit,
+            setting,
+            limit,
+            filament_exact::StopNeeded {
+                amount: Needed::AtLeast(observed.max(limit.saturating_add(1))),
+                unit: filament_exact::StopUnit::Bytes,
+            },
+        ) else {
+            unreachable!("a named byte ceiling is a common stop")
+        };
+        self.budget.stop(stop);
+    }
+
+    #[cfg(feature = "unix-launch")]
+    pub(super) fn retain_unconfirmed(self) {
+        self.budget
+            .unconfirmed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(self.memory);
     }
 }
 
