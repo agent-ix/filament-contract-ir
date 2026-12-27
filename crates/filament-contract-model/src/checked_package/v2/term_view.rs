@@ -2009,7 +2009,7 @@ mod tests {
             .decode_anchor_in(handle.document(), &mut budget, site, &[])
             .expect("unlimited budget")
             .expect("closed anchor body");
-        let CheckedTerm::OperationAnchorBody(anchor) = decoded else {
+        let CheckedTerm::OperationAnchorBody(anchor) = &decoded else {
             panic!("four-member anchor body keeps its bare execution point");
         };
         assert_eq!(
@@ -2038,7 +2038,7 @@ mod tests {
             )
             .expect("unlimited budget")
             .expect("closed anchor body");
-        let CheckedTerm::OperationAnchorBody(anchor) = decoded else {
+        let CheckedTerm::OperationAnchorBody(anchor) = &decoded else {
             panic!("three-member anchor body uses its dedicated representation");
         };
         assert_eq!(anchor.execution_point, None);

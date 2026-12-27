@@ -206,7 +206,12 @@ pub(super) fn scalar_arguments<'a, Body: ScalarBody>(
         Cow::Borrowed(CheckedTerm::Application { arguments, .. }) => {
             Cow::Borrowed(arguments.as_slice())
         }
-        Cow::Owned(CheckedTerm::Application { arguments, .. }) => Cow::Owned(arguments),
+        Cow::Owned(mut term) => {
+            let CheckedTerm::Application { arguments, .. } = &mut term else {
+                return Err(Error::NotApplication);
+            };
+            Cow::Owned(std::mem::take(arguments))
+        }
         _ => return Err(Error::NotApplication),
     };
     Ok(ScalarArguments {

@@ -1914,7 +1914,7 @@ mod nested_box_storage_tests {
             abstract_key,
             class_catalog: Some(catalog),
             ..
-        } = term
+        } = &term
         else {
             panic!("a refinement body");
         };
@@ -1923,7 +1923,7 @@ mod nested_box_storage_tests {
                 Some(CheckedNodePathSegment::Dependency { package, .. })
                     if Arc::ptr_eq(package, &shared))
         };
-        assert!(matches!(&*abstract_key, RefinementKey::Local(node) if shares(node)));
+        assert!(matches!(abstract_key.as_ref(), RefinementKey::Local(node) if shares(node)));
         assert!(matches!(
             catalog.concrete.first(),
             Some(RefinementConcreteClass::Declared { node, .. }) if shares(node)

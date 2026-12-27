@@ -261,15 +261,15 @@ fn literal_cancellation_precedes_size_and_storage_denial() {
 #[test]
 fn bounded_model_correspondence_member_uses_the_same_decoder() {
     let (bounds, storage) = literal_execution();
-    let CheckedTerm::Literal { type_id, value, .. } = literal(LiteralKind::Rational, json!("-5/7"))
-    else {
+    let literal = literal(LiteralKind::Rational, json!("-5/7"));
+    let CheckedTerm::Literal { type_id, value, .. } = &literal else {
         unreachable!()
     };
     let term = CheckedTerm::ModelCorrespondence {
-        literal_types: vec![type_id],
+        literal_types: vec![type_id.clone()],
         members: vec![filament_contract_model::CheckedModelCorrespondenceMember {
             type_ref: 0,
-            value,
+            value: value.clone(),
         }],
     };
     let read = term

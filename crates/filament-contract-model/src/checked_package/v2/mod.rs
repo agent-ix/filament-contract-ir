@@ -8847,9 +8847,5 @@ mod imported_body_document_tests {
                 .join()
                 .expect("a deep body encodes and reads without recursion");
         });
-        // Dropping a chain this deep recurses; unwind it by hand.
-        while let CheckedTerm::Binding { value, .. } = body {
-            body = *value;
-        }
     }
 }
