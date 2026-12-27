@@ -35,7 +35,12 @@ pub(super) struct SystemProcessGroupMemory;
 /// exercised deterministically without inducing a real cgroup OOM.
 pub(super) trait MemoryScopeControl: Debug + Send + Sync {
     fn require_support(&self, stop: ManagerStop<'_>) -> Result<(), PreflightError>;
-    fn wrap(&self, command: Command, memory_limit_bytes: u64) -> io::Result<ScopedCommand>;
+    fn wrap(
+        &self,
+        command: Command,
+        memory_limit_bytes: u64,
+        clear_environment: bool,
+    ) -> io::Result<ScopedCommand>;
     fn confirm(
         &self,
         unit: &str,
@@ -75,8 +80,13 @@ impl MemoryScopeControl for SystemMemoryScopeControl {
         require_memory_support(stop)
     }
 
-    fn wrap(&self, command: Command, memory_limit_bytes: u64) -> io::Result<ScopedCommand> {
-        memory_limited_command(command, memory_limit_bytes)
+    fn wrap(
+        &self,
+        command: Command,
+        memory_limit_bytes: u64,
+        clear_environment: bool,
+    ) -> io::Result<ScopedCommand> {
+        memory_limited_command(command, memory_limit_bytes, clear_environment)
     }
 
     fn confirm(
@@ -746,10 +756,11 @@ pub(super) fn fresh_memory_unit() -> String {
 pub(super) fn memory_limited_command(
     command: Command,
     memory_limit_bytes: u64,
+    clear_environment: bool,
 ) -> io::Result<ScopedCommand> {
     let unit = fresh_memory_unit();
     let wrapper = scope_command(&unit, memory_limit_bytes);
-    let (command, gate) = scope_gate::prepare(Some(wrapper), &command)?;
+    let (command, gate) = scope_gate::prepare(Some(wrapper), &command, clear_environment)?;
     Ok(ScopedCommand {
         command,
         unit,
@@ -949,7 +960,7 @@ mod tests {
         ] {
             let mut target = Command::new("/usr/bin/touch");
             target.arg(&marker);
-            let (mut command, gate) = scope_gate::prepare(None, &target).unwrap();
+            let (mut command, gate) = scope_gate::prepare(None, &target, false).unwrap();
             let mut child = command.spawn().unwrap();
             fs::write(root.join("memory.max"), controller_limit.to_string()).unwrap();
             fs::write(root.join("memory.swap.max"), "0\n").unwrap();
@@ -996,7 +1007,7 @@ mod tests {
         for status in [ExitStatus::from_raw(0), ExitStatus::from_raw(1 << 8)] {
             let mut target = Command::new("/usr/bin/touch");
             target.arg(&marker);
-            let (mut command, gate) = scope_gate::prepare(None, &target).unwrap();
+            let (mut command, gate) = scope_gate::prepare(None, &target, false).unwrap();
             let mut child = command.spawn().unwrap();
             let cancel = filament_exact::Cancel::new();
             let deadline = Instant::now() + Duration::from_secs(5);

@@ -95,6 +95,7 @@ mod linux {
     pub(crate) fn prepare(
         scope: Option<Command>,
         target: &Command,
+        clear_environment: bool,
     ) -> io::Result<(Command, ScopeGate)> {
         let mut image = memfd(c"scope-waiter", true)?;
         image.write_all(include_bytes!(concat!(env!("OUT_DIR"), "/scope-waiter")))?;
@@ -151,6 +152,7 @@ mod linux {
             arguments.as_raw_fd().to_string(),
             child.as_raw_fd().to_string(),
             argument_count.to_string(),
+            clear_environment.to_string(),
         ]);
         if let Some(directory) = target.get_current_dir() {
             command.current_dir(directory);
@@ -196,6 +198,7 @@ mod linux {
 pub(super) fn prepare(
     _scope: Option<std::process::Command>,
     _target: &std::process::Command,
+    _clear_environment: bool,
 ) -> io::Result<(std::process::Command, ScopeGate)> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
@@ -249,7 +252,7 @@ mod tests {
         let marker = std::env::temp_dir().join(fresh_memory_unit());
         let mut target = Command::new("/usr/bin/touch");
         target.arg(&marker);
-        let (mut command, gate) = prepare(None, &target).unwrap();
+        let (mut command, gate) = prepare(None, &target, false).unwrap();
         let mut launcher = command.spawn().unwrap();
         let expected_waiter_pid = launcher.id();
         let cancel = Cancel::new();
@@ -278,7 +281,7 @@ mod tests {
         let marker = std::env::temp_dir().join(fresh_memory_unit());
         let mut target = Command::new("/usr/bin/touch");
         target.arg(&marker);
-        let (mut command, mut gate) = prepare(None, &target).unwrap();
+        let (mut command, mut gate) = prepare(None, &target, false).unwrap();
         let mut waiter = command.spawn().unwrap();
         gate.0
             .set_read_timeout(Some(Duration::from_secs(5)))
@@ -301,7 +304,7 @@ mod tests {
             OsStr::from_bytes(raw),
             OsStr::new(""),
         ]);
-        let (mut command, gate) = prepare(None, &target).unwrap();
+        let (mut command, gate) = prepare(None, &target, false).unwrap();
         let child = command.stdout(Stdio::piped()).spawn().unwrap();
         gate.authorize(
             ManagerStop::outside_proof(&Cancel::new(), deadline()),
@@ -316,7 +319,7 @@ mod tests {
         target
             .env("SCOPE_GATE_VALUE", OsStr::from_bytes(raw))
             .env_remove("PATH");
-        let (mut command, gate) = prepare(None, &target).unwrap();
+        let (mut command, gate) = prepare(None, &target, false).unwrap();
         let child = command.stdout(Stdio::piped()).spawn().unwrap();
         gate.authorize(
             ManagerStop::outside_proof(&Cancel::new(), deadline()),
@@ -334,7 +337,7 @@ mod tests {
         fs::write(dir.join("relative"), b"cwd ").unwrap();
         let mut target = Command::new("/bin/cat");
         target.args(["relative", "-"]).current_dir(&dir);
-        let (mut command, gate) = prepare(None, &target).unwrap();
+        let (mut command, gate) = prepare(None, &target, false).unwrap();
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

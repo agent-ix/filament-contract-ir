@@ -100,7 +100,7 @@ pub enum LaunchOutcome {
     OutputOverLimit {
         /// The stream that carried too much.
         stream: CaptureStream,
-        /// The most it may carry: 8 MiB times `harnesses`.
+        /// The selected cap, measured over the stream or both streams combined.
         limit: usize,
         /// How many harnesses the process ran.
         harnesses: usize,
@@ -356,6 +356,7 @@ pub(super) fn run_bounded_process_internal(
         NonZeroUsize::MIN,
         memory_limit_bytes,
         proof,
+        ProofLaunchOptions::default(),
     )
     .map(|run| run.with_proof_interruption(proof))
 }
@@ -394,6 +395,7 @@ pub fn run_bounded_launcher_with_memory_limit(
         owners,
         memory_limit_bytes,
         None,
+        ProofLaunchOptions::default(),
     )
 }
 
@@ -407,7 +409,12 @@ fn launch_with_memory_limit(
     owners: &LaunchOwners,
     memory_limit_bytes: Option<NonZeroU64>,
     proof: Option<&ProofChild<'_>>,
+    options: ProofLaunchOptions,
 ) -> io::Result<BoundedLaunch> {
+    let output = options.combined_output_bytes.map_or_else(
+        || CaptureLimit::Separate(CAPTURE_LIMIT.saturating_mul(harnesses.get())),
+        |limit| CaptureLimit::Shared(limit.get()),
+    );
     let run = run_monitored_with(
         command,
         wall_clock,
@@ -415,10 +422,11 @@ fn launch_with_memory_limit(
         cancel,
         owners,
         None,
-        CaptureLimit::Separate(CAPTURE_LIMIT.saturating_mul(harnesses.get())),
+        output,
         harnesses,
         memory_limit_bytes.map(NonZeroU64::get),
         proof,
+        options,
     )?
     .with_proof_interruption(proof);
     let mut memory = if memory_limit_bytes.is_some() {
@@ -446,11 +454,27 @@ fn launch_with_memory_limit(
     })
 }
 
+/// Stream and target setup for a proof child running a configured command.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ProofLaunchOptions {
+    /// One live output ceiling shared by stdout and stderr. Without one, each
+    /// stream has the usual per-harness capture allowance.
+    pub combined_output_bytes: Option<NonZeroUsize>,
+    /// Clear the target's inherited environment before applying the command's
+    /// explicit environment changes. The scope manager keeps its own environment.
+    pub clear_environment: bool,
+    /// Give the target EOF on standard input.
+    pub null_stdin: bool,
+}
+
 impl ProofChild<'_> {
     /// Run a configured command in this child's required hard scope. The
-    /// command keeps its existing working directory, environment and sandbox.
+    /// command keeps its working directory and explicit environment changes.
+    /// Select cleared environment or null stdin through `options` so the
+    /// same setup applies through the scope wrapper.
     /// `phase_limit` can shorten a tool probe or replay, while the original
-    /// proof deadline continues across all phases.
+    /// proof deadline continues across all phases. The caller holds its
+    /// capture storage reservation until it releases the returned streams.
     ///
     /// # Errors
     /// Returns the underlying launch or teardown failure.
@@ -460,6 +484,7 @@ impl ProofChild<'_> {
         command: Command,
         phase_limit: Duration,
         harnesses: NonZeroUsize,
+        options: ProofLaunchOptions,
         owners: &LaunchOwners,
     ) -> io::Result<BoundedLaunch> {
         if self.budget().stopped().is_some() {
@@ -475,6 +500,7 @@ impl ProofChild<'_> {
             owners,
             Some(self.memory_bytes()),
             Some(&self),
+            options,
         );
         let cleanup_unconfirmed = match &result {
             Ok(launch) => {
@@ -544,6 +570,7 @@ fn run_monitored(
         harnesses,
         None,
         None,
+        ProofLaunchOptions::default(),
     )
     .map(|run| run.outcome)
 }
@@ -561,6 +588,7 @@ fn run_monitored_with(
     harnesses: NonZeroUsize,
     memory_limit_bytes: Option<u64>,
     proof: Option<&ProofChild<'_>>,
+    options: ProofLaunchOptions,
 ) -> io::Result<SharedLaunch> {
     let limit = match capture_limit {
         CaptureLimit::Separate(limit) | CaptureLimit::Shared(limit) => limit,
@@ -630,23 +658,29 @@ fn run_monitored_with(
                 note_proof_interruption(proof, ProofInterruption::TimedOut, deadline);
                 return Ok(SharedLaunch::not_started(LaunchOutcome::TimedOut));
             }
-            let scoped = match owners.memory_scope_control.wrap(command, limit) {
-                Ok(scoped) => scoped,
-                Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
-                    return Err(staged_error(
-                        LaunchFailurePhase::Spawn,
-                        error,
-                        shared_process,
-                    ));
-                }
-                Err(error) => {
-                    return Ok(SharedLaunch::not_started(
-                        LaunchOutcome::MemoryEnforcementUnavailable {
-                            detail: format!("could not prepare the launch memory scope: {error}"),
-                        },
-                    ));
-                }
-            };
+            let scoped =
+                match owners
+                    .memory_scope_control
+                    .wrap(command, limit, options.clear_environment)
+                {
+                    Ok(scoped) => scoped,
+                    Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
+                        return Err(staged_error(
+                            LaunchFailurePhase::Spawn,
+                            error,
+                            shared_process,
+                        ));
+                    }
+                    Err(error) => {
+                        return Ok(SharedLaunch::not_started(
+                            LaunchOutcome::MemoryEnforcementUnavailable {
+                                detail: format!(
+                                    "could not prepare the launch memory scope: {error}"
+                                ),
+                            },
+                        ));
+                    }
+                };
             (scoped.command, Some((scoped.unit, scoped.gate, limit)))
         }
         None => (command, None),
@@ -655,6 +689,8 @@ fn run_monitored_with(
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     if input.is_some() {
         command.stdin(Stdio::piped());
+    } else if options.null_stdin {
+        command.stdin(Stdio::null());
     }
     if let Some(outcome) = proof_prelaunch(proof, deadline)? {
         return Ok(SharedLaunch::not_started(outcome));
@@ -2570,6 +2606,7 @@ mod tests {
             &self,
             command: Command,
             memory_limit_bytes: u64,
+            clear_environment: bool,
         ) -> io::Result<crate::memory::ScopedCommand> {
             self.applied_limit
                 .store(memory_limit_bytes, Ordering::Relaxed);
@@ -2579,7 +2616,7 @@ mod tests {
                 .map(|argument| argument.to_string_lossy().into_owned())
                 .collect();
             *self.launch_arguments.lock().unwrap() = arguments;
-            let (command, gate) = crate::scope_gate::prepare(None, &command)?;
+            let (command, gate) = crate::scope_gate::prepare(None, &command, clear_environment)?;
             Ok(crate::memory::ScopedCommand {
                 command,
                 gate,
@@ -2673,6 +2710,115 @@ mod tests {
     }
 
     #[test]
+    #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
+    fn proof_launch_keeps_working_directory_and_isolates_target_io() {
+        use crate::proof::{ProofBudget, ProofCeilings};
+
+        let cancel = Cancel::new();
+        let (owners, _) = owners_with_deterministic_memory_scope(Ok(false));
+        let proof = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            None,
+            &cancel,
+        );
+        let options = ProofLaunchOptions {
+            combined_output_bytes: NonZeroUsize::new(128),
+            clear_environment: true,
+            null_stdin: true,
+        };
+        let launch = |command| {
+            let result = proof
+                .child(None)
+                .unwrap()
+                .launch(
+                    command,
+                    Duration::from_secs(2),
+                    NonZeroUsize::MIN,
+                    options,
+                    &owners,
+                )
+                .unwrap();
+            let LaunchOutcome::Completed {
+                exited_successfully: true,
+                streams,
+                ..
+            } = result.outcome
+            else {
+                panic!("the configured proof command did not exit successfully");
+            };
+            streams
+        };
+        let mut pwd = Command::new("/bin/pwd");
+        pwd.current_dir("/");
+        assert_eq!(launch(pwd).stdout, b"/\n");
+
+        let mut env = Command::new("/usr/bin/env");
+        env.env("FILAMENT_PROOF_TEST", "only-explicit");
+        let environment = launch(env).stdout;
+        assert!(
+            environment == b"FILAMENT_PROOF_TEST=only-explicit\n",
+            "the proof command did not receive exactly its explicit environment"
+        );
+
+        let mut stdin = Command::new("/usr/bin/readlink");
+        stdin.arg("/proc/self/fd/0");
+        assert_eq!(launch(stdin).stdout, b"/dev/null\n");
+        assert_eq!(proof.memory().live(), 0);
+        assert!(proof.stopped().is_none());
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
+    fn proof_launch_combines_live_capture_before_publishing_output() {
+        use crate::proof::{ProofBudget, ProofCeilings};
+
+        let cancel = Cancel::new();
+        let (owners, _) = owners_with_deterministic_memory_scope(Ok(false));
+        let proof = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            None,
+            &cancel,
+        );
+        let run = |combined_output_bytes| {
+            let mut command = Command::new("/bin/ls");
+            command
+                .current_dir("/")
+                .args(["-d", "--", ".", "/proc/self/fd/999999"]);
+            proof
+                .child(None)
+                .unwrap()
+                .launch(
+                    command,
+                    Duration::from_secs(2),
+                    NonZeroUsize::MIN,
+                    ProofLaunchOptions {
+                        combined_output_bytes,
+                        clear_environment: true,
+                        null_stdin: true,
+                    },
+                    &owners,
+                )
+                .unwrap()
+                .outcome
+        };
+        let LaunchOutcome::Completed { streams, .. } = run(None) else {
+            panic!("the uncapped control did not exit normally");
+        };
+        assert!(!streams.stdout.is_empty() && !streams.stderr.is_empty());
+        let each = streams.stdout.len().max(streams.stderr.len());
+        assert!(matches!(
+            run(NonZeroUsize::new(each)),
+            LaunchOutcome::OutputOverLimit { limit, .. } if limit == each
+        ));
+        assert_eq!(proof.stopped().unwrap().setting, Some("proof.output_bytes"));
+        assert_eq!(proof.memory().live(), 0);
+    }
+
+    #[test]
     #[trace("FSpec-FR-833-AC-28")]
     fn proof_launch_applies_the_earlier_deadline_and_retains_it() {
         use crate::proof::{ProofBudget, ProofCeilings};
@@ -2692,6 +2838,7 @@ mod tests {
                 Command::new("/bin/true"),
                 Duration::ZERO,
                 NonZeroUsize::MIN,
+                ProofLaunchOptions::default(),
                 &owners,
             )
             .unwrap();
@@ -2713,7 +2860,13 @@ mod tests {
         let mut command = Command::new("/bin/sleep");
         command.arg("2");
         let launch = permit
-            .launch(command, Duration::from_secs(3), NonZeroUsize::MIN, &owners)
+            .launch(
+                command,
+                Duration::from_secs(3),
+                NonZeroUsize::MIN,
+                ProofLaunchOptions::default(),
+                &owners,
+            )
             .unwrap();
         assert!(matches!(launch.outcome, LaunchOutcome::TimedOut));
         assert!(launch.started, "control must observe a live proof child");
@@ -2745,7 +2898,13 @@ mod tests {
         let launch = proof
             .child(None)
             .unwrap()
-            .launch(command, Duration::from_secs(3), NonZeroUsize::MIN, &owners)
+            .launch(
+                command,
+                Duration::from_secs(3),
+                NonZeroUsize::MIN,
+                ProofLaunchOptions::default(),
+                &owners,
+            )
             .unwrap();
         assert!(launch.started);
         assert!(matches!(
@@ -2780,6 +2939,7 @@ mod tests {
             Command::new("/bin/true"),
             Duration::from_secs(1),
             NonZeroUsize::MIN,
+            ProofLaunchOptions::default(),
             &owners,
         );
         let Err(error) = result else {
@@ -2857,6 +3017,7 @@ mod tests {
                 Command::new("/bin/true"),
                 Duration::from_secs(2),
                 NonZeroUsize::MIN,
+                ProofLaunchOptions::default(),
                 &owners,
             )
             .unwrap();
@@ -2960,6 +3121,7 @@ mod tests {
             command,
             Duration::from_secs(3),
             NonZeroUsize::MIN,
+            ProofLaunchOptions::default(),
             &owners,
         ) else {
             panic!("live child returned a completion after another phase stopped")

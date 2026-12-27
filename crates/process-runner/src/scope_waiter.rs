@@ -41,6 +41,10 @@ fn wait_and_exec() -> io::Result<()> {
         .next()
         .and_then(|arg| arg.parse::<usize>().ok())
         .ok_or_else(|| io::Error::other("scope waiter did not receive an argument count"))?;
+    let clear_environment = input
+        .next()
+        .and_then(|arg| arg.parse::<bool>().ok())
+        .ok_or_else(|| io::Error::other("scope waiter did not receive an environment policy"))?;
 
     // SAFETY: the launcher gives this private entry point three distinct, open descriptors:
     // its embedded image, its sealed payload and its gate socket. Each is adopted once.
@@ -74,6 +78,9 @@ fn wait_and_exec() -> io::Result<()> {
         .next()
         .ok_or_else(|| io::Error::other("missing memory scope target"))?;
     let mut command = Command::new(program);
+    if clear_environment {
+        command.env_clear();
+    }
     for _ in 0..arg_count {
         command.arg(
             fields
