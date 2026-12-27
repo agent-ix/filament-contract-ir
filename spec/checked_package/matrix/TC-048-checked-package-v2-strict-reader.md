@@ -3,6 +3,8 @@ id: TC-048
 title: "CheckedPackage V2 strict reader validates structural identities"
 type: TC
 relationships:
+  - target: ix://agent-ix/filament-contract-ir/FR-054-AC-1
+    type: verifies
   - target: ix://agent-ix/filament-contract-ir/FR-038-AC-686
     type: verifies
   - target: ix://agent-ix/filament-contract-ir/FR-038-AC-685
@@ -967,9 +969,12 @@ stages retain their existing precedence, and the independent graph and body chec
 
 ## Typed scalar application operands (FR-038-AC-159 through FR-038-AC-164)
 
-Read an admitted package containing integer add, subtract, multiply and negate
-applications. For each, call `scalar_application_operands` with its node id and
-an actual occurrence key. Supply, across the applications, references to two
+Read admitted packages containing integer add, subtract, multiply, negate,
+division, remainder and modulo applications. For each, call
+`scalar_application_operands` with its node id and an actual occurrence key.
+Exercise division and remainder with each admitted law (Euclidean, Floor and
+Truncating) and modulo without a law. Query both argument orders through the
+reader-admitted `ContractPackageV1` and checked package views. Supply, across the applications, references to two
 distinct `value`/`parameter` nodes of the same type, a reference to a nested
 application result, a reference to a graph literal, and inline integer
 literals. Include two occurrences of one application and two inline literal

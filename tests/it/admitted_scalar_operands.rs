@@ -8,7 +8,8 @@ use crate::admitted_result_context::{
 };
 use crate::support::checked_package::{family_key, node_id, refresh_identity, settle, source_key};
 use filament_contract_model::{
-    BoundedDomainForm, CheckedOccurrenceRole, CheckedScalarOperandError, ContractOccurrenceKeyV1,
+    BoundedDomainForm, CheckedOccurrence, CheckedOccurrenceRole, CheckedScalarOperandChild,
+    CheckedScalarOperandError, CheckedScalarOperandRange, CheckedTerm, ContractOccurrenceKeyV1,
     ContractRootViewError, ContractScalarOperandChildV1, ContractScalarOperandErrorV1,
     ContractScalarOperandViewV1, ContractScalarOwnRangeV1,
 };
@@ -28,6 +29,133 @@ fn add_body_mut(wire: &mut Value) -> &mut Value {
         .iter_mut()
         .find(|node| node["body"]["operation"]["identity"] == "filament.op.integer.add")
         .expect("add node")["body"]
+}
+
+#[trace("TC-048", "FR-038-AC-159", "FR-038-AC-163", "FR-054-AC-1")]
+#[test]
+fn tc_048_division_operands_keep_positions_in_both_admitted_views() {
+    const DIVISION_LAWS: [&str; 3] = [
+        "filament.value.integer-division.euclidean/v1",
+        "filament.value.integer-division.floor/v1",
+        "filament.value.integer-division.truncating/v1",
+    ];
+    let division_family = ["filament.op.integer.div", "filament.op.integer.rem"]
+        .into_iter()
+        .flat_map(|identity| DIVISION_LAWS.map(|law| (identity, Some(law))))
+        .chain([("filament.op.integer.mod", None)]);
+    for (identity, law) in division_family {
+        for swap in [false, true] {
+            let wire = revised(fixture(), |wire| {
+                let laws = law.map_or_else(Vec::new, |law| {
+                    let definition = json!({"authority":"agent-ix", "identity":law});
+                    wire["lock"]["definition_selections"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(definition.clone());
+                    vec![json!({"role":"integer_division", "definition":definition})]
+                });
+                let body = add_body_mut(wire);
+                body["operation"]["identity"] = json!(identity);
+                body["operation"]["laws"] = json!(laws);
+                if swap {
+                    body["arguments"].as_array_mut().unwrap().swap(0, 1);
+                }
+            });
+            let checked = admit(&wire);
+            let selected = by_operation(&checked, identity);
+            let occurrence = CheckedOccurrence {
+                role: selected.role.clone(),
+                ordinal: selected.ordinal,
+            };
+            let reference_position = usize::from(swap);
+            let literal_position = 1 - reference_position;
+            let Some(CheckedTerm::Application { arguments, .. }) = checked.term(&selected.node_id)
+            else {
+                panic!("the selected integer operator is an application")
+            };
+            let CheckedTerm::Reference { target } = &arguments[reference_position] else {
+                panic!("the selected source argument is a graph reference")
+            };
+            let operands = checked
+                .scalar_application_operands(&selected.node_id, &occurrence)
+                .unwrap();
+            assert_eq!(
+                operands
+                    .iter()
+                    .map(|operand| operand.ordinal)
+                    .collect::<Vec<_>>(),
+                [0, 1]
+            );
+            assert_eq!(
+                operands[reference_position].child,
+                CheckedScalarOperandChild::GraphChild(target.clone())
+            );
+            assert_eq!(
+                operands[reference_position].range,
+                CheckedScalarOperandRange { lower: 0, upper: 9 }
+            );
+            assert_eq!(
+                operands[literal_position].child,
+                CheckedScalarOperandChild::InlineLiteral {
+                    application: selected.node_id.clone(),
+                    occurrence,
+                    ordinal: literal_position as u64,
+                }
+            );
+            assert_eq!(
+                operands[literal_position].range,
+                CheckedScalarOperandRange { lower: 1, upper: 1 }
+            );
+            let narrow = by_operation(&checked, "filament.op.numeric.narrow");
+            let lowered = package(
+                &checked,
+                &[selected.node_id.clone(), narrow.node_id.clone()],
+            );
+            let ContractScalarOperandViewV1::Lowered(view) = lowered
+                .scalar_operands(&selected.node_id, &selected)
+                .unwrap()
+            else {
+                panic!("the selected division-family operation is lowered")
+            };
+            assert_eq!(
+                view.arguments
+                    .iter()
+                    .map(|operand| operand.ordinal)
+                    .collect::<Vec<_>>(),
+                [0, 1]
+            );
+            assert!(matches!(&view.arguments[reference_position].child,
+                ContractScalarOperandChildV1::GraphReference { node_id, sources }
+                if *node_id == target && *sources == sources_for(&lowered, target)));
+            assert_eq!(
+                view.arguments[reference_position].own_range,
+                ContractScalarOwnRangeV1::Finite { lower: 0, upper: 9 }
+            );
+            assert!(matches!(&view.arguments[literal_position].child,
+                ContractScalarOperandChildV1::InlineInteger { value, occurrence }
+                if value.to_string() == "1" && occurrence == &selected));
+            assert_eq!(
+                view.arguments[literal_position].own_range,
+                ContractScalarOwnRangeV1::Finite { lower: 1, upper: 1 }
+            );
+            assert_eq!(
+                checked.scalar_application_operands(
+                    &narrow.node_id,
+                    &CheckedOccurrence {
+                        role: narrow.role.clone(),
+                        ordinal: narrow.ordinal
+                    },
+                ),
+                Err(CheckedScalarOperandError::IneligibleOperator)
+            );
+            assert_eq!(
+                lowered.scalar_operands(&narrow.node_id, &narrow),
+                Err(ContractScalarOperandErrorV1::Projection(
+                    CheckedScalarOperandError::IneligibleOperator
+                ))
+            );
+        }
+    }
 }
 
 #[trace("TC-458", "FR-054-AC-1", "FR-054-AC-5")]

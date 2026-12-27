@@ -6,6 +6,7 @@ use super::{
     CheckedNodeId, CheckedNodeKind, CheckedOccurrence, CheckedPackageV2, CheckedSemanticNodeV2,
     CheckedTerm, LiteralKind, ValueForm,
 };
+use ix_trace_rs::implements;
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
 #[cfg(test)]
@@ -161,6 +162,7 @@ fn graph_node<'a, Body>(
 /// the admitted-package view retains each position when an own range is absent.
 /// Per-position laziness preserves the checked view's first-error order when
 /// an early range is absent and a later argument is malformed.
+#[implements("FR-038-AC-159", "FR-038-AC-163", "FR-054-AC-1")]
 pub(super) fn scalar_arguments<'a, Body: ScalarBody>(
     catalog: &OperationCatalog,
     nodes: &'a [CheckedSemanticNodeV2<Body>],
@@ -194,6 +196,9 @@ pub(super) fn scalar_arguments<'a, Body: ScalarBody>(
             | "filament.op.integer.sub"
             | "filament.op.integer.mul"
             | "filament.op.integer.negate"
+            | "filament.op.integer.div"
+            | "filament.op.integer.rem"
+            | "filament.op.integer.mod"
     ) {
         return Err(Error::IneligibleOperator);
     }
@@ -290,7 +295,7 @@ impl<'a, Body: ScalarBody> ScalarArguments<'a, Body> {
 impl CheckedPackageV2 {
     /// Reads an admitted integer application's operands in wire argument order.
     ///
-    /// Only `add`, `sub`, `mul` and `negate` are eligible. Every
+    /// Integer `add`, `sub`, `mul`, `negate`, `div`, `rem` and `mod` are eligible. Every
     /// operand must have an exact finite `i128` range; on failure this returns
     /// one typed error and no partial list.
     pub fn scalar_application_operands(
