@@ -7,6 +7,7 @@ use ix_trace_rs::implements;
 
 use super::ToolVersionSet;
 use crate::{
+    launch::CAPTURE_SCRATCH_BYTES,
     owners::LaunchOwners,
     process::{ProcessError, ProcessOutcome, ProcessRequest},
     proof::ProofBudget,
@@ -67,6 +68,9 @@ pub(crate) fn probe_installed_version_with_owners<'a, E>(
     let _capture = budget
         .retain(request.limits.output_bytes.get() as u64)
         .map_err(InstalledVersionError::Stopped)?;
+    let scratch = budget
+        .retain(CAPTURE_SCRATCH_BYTES)
+        .map_err(InstalledVersionError::Stopped)?;
     let child = budget
         .child(request.limits.memory_bytes)
         .map_err(InstalledVersionError::Stopped)?;
@@ -74,6 +78,7 @@ pub(crate) fn probe_installed_version_with_owners<'a, E>(
     let run = child
         .with_complete_capture()
         .run_process_with_owners_until(request, env_remove, owners, deadline);
+    drop(scratch);
     poll()?;
     let run = run.map_err(InstalledVersionError::Process)?;
     if let Some(detail) = run.memory_enforcement_error {

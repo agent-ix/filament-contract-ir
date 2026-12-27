@@ -18,7 +18,7 @@ use ix_trace_rs::implements;
 use rustix::fs::{openat, Mode, OFlags};
 
 use crate::{
-    launch::{BoundedLaunch, MemoryStop, ProofLaunchOptions},
+    launch::{BoundedLaunch, MemoryStop, ProofLaunchOptions, CAPTURE_SCRATCH_BYTES},
     memory::{scope_identity, MemoryScope, ProofMemoryCeiling},
     owners::LaunchOwners,
     proof::ProofBudget,
@@ -111,6 +111,9 @@ impl ProofBudget {
         let capture = self
             .retain(output_bytes.get() as u64)
             .map_err(RootScopeLaunchError::Stopped)?;
+        let scratch = self
+            .retain(CAPTURE_SCRATCH_BYTES)
+            .map_err(RootScopeLaunchError::Stopped)?;
         let mut child = self
             .child(None)
             .map_err(RootScopeLaunchError::Stopped)?
@@ -136,6 +139,7 @@ impl ProofBudget {
                     RootScopeLaunchError::Stopped,
                 )
             })?;
+        drop(scratch);
         let telemetry = if launch.memory.enforcement_error.is_some()
             || matches!(
                 launch.memory_stop,

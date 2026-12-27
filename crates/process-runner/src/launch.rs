@@ -154,6 +154,10 @@ const LAUNCHER_POLL_INTERVAL: Duration = Duration::from_millis(20);
 /// Default maximum bytes each of a child process's stdout and stderr may carry.
 pub const CAPTURE_LIMIT: usize = 8 * 1024 * 1024;
 
+const CAPTURE_CHUNK_BYTES: usize = 64 * 1024;
+/// Two live read buffers, one for each captured stream.
+pub(super) const CAPTURE_SCRATCH_BYTES: u64 = 2 * CAPTURE_CHUNK_BYTES as u64;
+
 /// Longest a capture thread keeps reading after it is told to stop. Whatever the launcher wrote
 /// before it ended is already in the pipe and is read in microseconds; the limit only bounds a
 /// straggler that keeps writing.
@@ -1521,7 +1525,7 @@ fn capture<R: Read + AsFd>(
     let allowance = allowance.into();
     let require_eof = matches!(&allowance, CaptureAllowance::Complete(_));
     let mut kept = Vec::new();
-    let mut chunk = [0_u8; 64 * 1024];
+    let mut chunk = [0_u8; CAPTURE_CHUNK_BYTES];
     let interval = Timespec::try_from(LAUNCHER_POLL_INTERVAL).unwrap_or_default();
     let no_wait = Timespec::default();
     let mut drain_until: Option<Instant> = None;
@@ -2806,7 +2810,7 @@ mod tests {
         let enclosing_memory = 64 * 1024 * 1024;
         let request = version_process("1.2.3");
         let capture_bytes = request.limits.output_bytes.get() as u64;
-        let child_request = enclosing_memory - capture_bytes - 1;
+        let child_request = enclosing_memory - capture_bytes - CAPTURE_SCRATCH_BYTES - 1;
         let ceiling = crate::memory::proof_memory_ceiling(child_request).unwrap();
         assert!(ceiling.effective_bytes() < ceiling.requested_bytes());
         let budget = ProofBudget::new(
@@ -2860,7 +2864,7 @@ mod tests {
             Instant::now(),
             ProofCeilings::default(),
             None,
-            Some(63),
+            Some(64 + CAPTURE_SCRATCH_BYTES - 1),
             &cancel,
         );
         let result = probe_installed_version_with_owners(
@@ -2868,7 +2872,7 @@ mod tests {
             version_process("1.2.3"),
             &[],
             Arc::clone(&owners),
-            |_, _| -> Result<_, ()> { panic!("denied capture must never reach the parser") },
+            |_, _| -> Result<_, ()> { panic!("denied scratch must never reach the parser") },
         );
         assert!(matches!(result, Err(InstalledVersionError::Stopped(stop))
             if std::ptr::eq(stop, denied.stopped().unwrap())
@@ -2934,6 +2938,34 @@ mod tests {
                 if detail.contains("scope is still populated")
         ));
         assert_eq!(budget.memory().live(), 64 * 1024 * 1024);
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-27")]
+    fn root_scope_telemetry_refuses_short_capture_scratch_before_launch() {
+        use crate::{
+            proof::{ProofBudget, ProofCeilings},
+            root_scope::RootScopeLaunchError,
+        };
+
+        let (owners, control) = owners_with_deterministic_memory_scope(Ok(false));
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            Some(64 + CAPTURE_SCRATCH_BYTES - 1),
+            &Cancel::new(),
+        );
+        let result = budget.launch_root_candidate(
+            Command::new("/bin/true"),
+            NonZeroUsize::new(64).unwrap(),
+            &owners,
+        );
+        assert!(matches!(result, Err(RootScopeLaunchError::Stopped(stop))
+            if std::ptr::eq(stop, budget.stopped().unwrap())
+                && stop.setting == Some("storage.workspace_bytes")));
+        assert_eq!(control.applied_limit.load(Ordering::Relaxed), 0);
+        assert_eq!(budget.memory().live(), 0);
     }
 
     #[test]
