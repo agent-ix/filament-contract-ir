@@ -34,8 +34,9 @@ For the legacy bounded backend boundary, FSL's `fsl-replay` crate owns the
 `WitnessEnvelope`, `ReplayRequest`, `ReplayResult` and facade
 `fsl_replay::replay` (FSL ADR-011 E9, FR-098). For the accepted proof spine,
 the Driver invokes that facade after receiving typed provider evidence and
-the retained replay need from Codegen. The old Codegen direct-call adapter is
-not a permitted proof-spine route.
+the retained replay need from Codegen. FSL reads the result and owns terminal
+settlement. The old Codegen direct-call adapter is not a permitted
+proof-spine route.
 
 ## Inputs
 

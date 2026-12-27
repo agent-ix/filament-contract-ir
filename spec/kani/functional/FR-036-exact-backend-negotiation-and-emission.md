@@ -58,7 +58,8 @@ borrowed job to Codegen. Codegen consumes that checked selection and one
 prepared member for Kani or Verus; it does not renegotiate, reconstruct a
 claim from package-wide scanning, or select a family-specific replacement.
 Contract IR remains the owner of the checked operation catalog and its
-existing facts, not the job, provider request, shared limits, or terminal
+existing facts. It consumes the shared proof-budget interface assigned by
+the step-0 contract owner and does not define a parallel request or terminal
 record.
 
 ## Acceptance Criteria
