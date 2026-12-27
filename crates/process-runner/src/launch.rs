@@ -17,7 +17,7 @@ use std::{
 };
 
 use super::{
-    memory::{MemoryObservation, ProcessGroupMemorySource},
+    memory::{MemoryObservation, ProcessGroupMemorySource, ProofMemoryCeiling},
     owners::{LaunchOwners, PollOperation},
 };
 use crate::managed::spawn_process_group;
@@ -295,6 +295,7 @@ pub(crate) struct SharedLaunch {
     pub(crate) memory_peak_bytes: Option<u64>,
     /// Cleanup uncertainty retained while preserving caller cancellation/deadline.
     pub(crate) memory_enforcement_error: Option<String>,
+    pub(crate) proof_memory_ceiling: Option<ProofMemoryCeiling>,
 }
 
 impl SharedLaunch {
@@ -309,6 +310,7 @@ impl SharedLaunch {
             memory_stop: None,
             memory_peak_bytes: None,
             memory_enforcement_error: None,
+            proof_memory_ceiling: None,
         }
     }
 
@@ -436,6 +438,7 @@ fn launch_with_memory_limit(
                     source: Some("process_group_rss".to_owned()),
                     peak_resident_bytes: Some(peak_resident_bytes),
                     enforcement_error: None,
+                    proof_ceiling: None,
                 }
             })
     } else {
@@ -445,6 +448,7 @@ fn launch_with_memory_limit(
         }
     };
     memory.enforcement_error = run.memory_enforcement_error;
+    memory.proof_ceiling = run.proof_memory_ceiling;
     Ok(BoundedLaunch {
         started: run.started,
         launcher: run.launcher,
@@ -771,6 +775,10 @@ fn run_monitored_with(
         }
         _ => None,
     };
+    let proof_memory_ceiling = memory_scope.as_ref().and_then(|scope| scope.proof_ceiling);
+    let enforced_memory_limit = proof_memory_ceiling
+        .map(|ceiling| ceiling.effective_bytes().get())
+        .or(memory_limit_bytes);
     let (Some(stdout), Some(stderr)) = (child.stdout().take(), child.stderr().take()) else {
         if let Some(scope) = &memory_scope {
             let _ = owners.memory_scope_control.cleanup_scope(scope);
@@ -828,7 +836,7 @@ fn run_monitored_with(
         &flags,
         limit,
         cancel,
-        memory_limit_bytes,
+        enforced_memory_limit,
         owners.process_group_memory.as_ref(),
         owners.memory_scope_control.as_ref(),
         memory_scope.as_ref(),
@@ -1005,6 +1013,7 @@ fn run_monitored_with(
             memory_stop: Some(memory_stop.clone()),
             memory_peak_bytes,
             memory_enforcement_error: None,
+            proof_memory_ceiling,
         });
     }
 
@@ -1034,6 +1043,7 @@ fn run_monitored_with(
                 memory_stop,
                 memory_peak_bytes,
                 memory_enforcement_error,
+                proof_memory_ceiling,
             });
         }
     }
@@ -1077,6 +1087,7 @@ fn run_monitored_with(
         memory_stop,
         memory_peak_bytes,
         memory_enforcement_error,
+        proof_memory_ceiling,
     })
 }
 
@@ -2643,6 +2654,7 @@ mod tests {
                 unit: unit.to_owned(),
                 path: std::env::temp_dir().join("unused-kani-memory-scope"),
                 observed_oom_kills: Arc::new(AtomicU64::new(0)),
+                proof_ceiling: None,
             })
         }
 

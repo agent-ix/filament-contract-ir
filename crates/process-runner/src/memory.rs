@@ -3,6 +3,7 @@
 use std::{
     fmt::Debug,
     fs, io,
+    num::NonZeroU64,
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
@@ -359,6 +360,7 @@ pub(super) struct MemoryScope {
     pub path: PathBuf,
     /// Latest counter observed while the cgroup was available.
     pub(super) observed_oom_kills: Arc<AtomicU64>,
+    pub(super) proof_ceiling: Option<ProofMemoryCeiling>,
 }
 
 impl MemoryScope {
@@ -369,7 +371,50 @@ impl MemoryScope {
     }
 }
 
-/// Confirm that the launched run has the exact requested controller and whole-unit policy.
+/// A confirmed proof child's requested and enforced memory ceilings.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProofMemoryCeiling {
+    requested: NonZeroU64,
+    effective: NonZeroU64,
+}
+
+impl ProofMemoryCeiling {
+    fn for_pages(requested: u64, page_size: NonZeroU64) -> Option<Self> {
+        Some(Self {
+            requested: NonZeroU64::new(requested)?,
+            effective: NonZeroU64::new(requested - requested % page_size.get())?,
+        })
+    }
+
+    /// The admitted request passed to the scope manager, in bytes.
+    pub const fn requested_bytes(self) -> NonZeroU64 {
+        self.requested
+    }
+
+    /// The confirmed controller ceiling after rounding down to system pages.
+    pub const fn effective_bytes(self) -> NonZeroU64 {
+        self.effective
+    }
+}
+
+fn proof_memory_ceiling(requested: u64) -> Result<ProofMemoryCeiling, PreflightError> {
+    use nix::unistd::{sysconf, SysconfVar};
+
+    let page_size = sysconf(SysconfVar::PAGE_SIZE)
+        .map_err(|error| PreflightError::Host(error.into()))?
+        .and_then(|bytes| u64::try_from(bytes).ok())
+        .and_then(NonZeroU64::new)
+        .ok_or_else(|| {
+            PreflightError::Host(io::Error::other("host did not report its page size"))
+        })?;
+    ProofMemoryCeiling::for_pages(requested, page_size).ok_or_else(|| {
+        PreflightError::Host(io::Error::other(
+            "proof memory ceiling is smaller than one host page",
+        ))
+    })
+}
+
+/// Confirm the launched scope's controller ceiling and whole-unit policy.
 fn confirm_memory_scope(
     unit: &str,
     limit: u64,
@@ -385,13 +430,25 @@ fn confirm_memory_scope(
         ]),
         Some(stop),
     )?;
-    confirm_memory_scope_output(unit, limit, waiter, Path::new("/sys/fs/cgroup"), &output)
+    let proof_ceiling = stop
+        .proof
+        .map(|_| proof_memory_ceiling(limit))
+        .transpose()?;
+    confirm_memory_scope_output(
+        unit,
+        limit,
+        proof_ceiling,
+        waiter,
+        Path::new("/sys/fs/cgroup"),
+        &output,
+    )
 }
 
 #[implements("FR-028-AC-21", "FR-045-AC-3")]
 fn confirm_memory_scope_output(
     unit: &str,
     limit: u64,
+    proof_ceiling: Option<ProofMemoryCeiling>,
     waiter: u32,
     cgroup_mount: &Path,
     output: &std::process::Output,
@@ -450,7 +507,8 @@ fn confirm_memory_scope_output(
     };
     let cgroup_max = read("memory.max")?;
     let cgroup_swap = read("memory.swap.max")?;
-    if cgroup_max.trim().parse::<u64>().ok() != Some(limit) || cgroup_swap.trim() != "0" {
+    let effective = proof_ceiling.map_or(limit, |ceiling| ceiling.effective_bytes().get());
+    if cgroup_max.trim().parse::<u64>().ok() != Some(effective) || cgroup_swap.trim() != "0" {
         return Err(PreflightError::Host(io::Error::other(
             "launched cgroup does not enforce the exact memory and swap ceilings",
         )));
@@ -475,6 +533,7 @@ fn confirm_memory_scope_output(
         unit: unit.to_owned(),
         path,
         observed_oom_kills: Arc::new(AtomicU64::new(0)),
+        proof_ceiling,
     })
 }
 
@@ -699,6 +758,7 @@ pub(super) fn kill_memory_scope_by_unit(unit: &str) -> io::Result<()> {
                 unit: unit.to_owned(),
                 path: path.clone(),
                 observed_oom_kills: Arc::new(AtomicU64::new(0)),
+                proof_ceiling: None,
             };
             if confirm_terminal_memory_scope(&scope).is_ok() {
                 return Ok(());
@@ -903,6 +963,9 @@ pub struct MemoryObservation {
     /// Host cleanup uncertainty retained alongside a caller cancellation or deadline.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enforcement_error: Option<String>,
+    /// The confirmed proof ceiling's requested and effective byte counts.
+    #[serde(skip)]
+    pub proof_ceiling: Option<ProofMemoryCeiling>,
 }
 
 impl MemoryObservation {
@@ -913,6 +976,7 @@ impl MemoryObservation {
                 source: Some(source.name().to_owned()),
                 peak_resident_bytes: Some(bytes),
                 enforcement_error: None,
+                proof_ceiling: None,
             },
             None => Self::default(),
         }
@@ -977,7 +1041,7 @@ mod tests {
             let deadline = Some(Instant::now() + Duration::from_secs(5));
             let result = gate.authorize(ManagerStop::outside_proof(&cancel, deadline), |waiter| {
                 confirm_memory_scope_output(
-                    "wrong.scope", limit, waiter, &root,
+                    "wrong.scope", limit, None, waiter, &root,
                         &std::process::Output {
                             status: ExitStatus::from_raw(0),
                             stdout: format!(
@@ -1000,6 +1064,52 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[trace("FSpec-FR-833-AC-27", "FR-045-AC-3")]
+    #[test]
+    fn proof_scope_confirms_only_the_exact_page_floor() {
+        let requested = 5_000_000_000;
+        let effective = 4_999_999_488;
+        let ceiling = ProofMemoryCeiling::for_pages(requested, NonZeroU64::new(4096).unwrap())
+            .expect("a usable page-rounded proof ceiling");
+        assert_eq!(ceiling.requested_bytes().get(), requested);
+        assert_eq!(ceiling.effective_bytes().get(), effective);
+
+        let root = std::env::temp_dir().join(fresh_memory_unit());
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("memory.swap.max"), "0\n").unwrap();
+        fs::write(root.join("memory.oom.group"), "1\n").unwrap();
+        fs::write(root.join("cgroup.events"), "populated 1\n").unwrap();
+        fs::write(root.join("cgroup.procs"), "42\n").unwrap();
+        let output = std::process::Output {
+            status: ExitStatus::from_raw(0),
+            stdout: format!(
+                "LoadState=loaded\nActiveState=active\nControlGroup=/\nMemoryMax={requested}\nMemorySwapMax=0\nOOMPolicy=kill\n"
+            ).into_bytes(),
+            stderr: Vec::new(),
+        };
+
+        for controller_limit in [effective - 4096, effective, requested, effective + 4096] {
+            fs::write(root.join("memory.max"), controller_limit.to_string()).unwrap();
+            let observed = confirm_memory_scope_output(
+                "proof.scope",
+                requested,
+                Some(ceiling),
+                42,
+                &root,
+                &output,
+            );
+            if controller_limit == effective {
+                assert_eq!(observed.unwrap().proof_ceiling, Some(ceiling));
+            } else {
+                assert!(
+                    matches!(observed, Err(PreflightError::Host(error)) if error.to_string().contains("exact memory and swap ceilings"))
+                );
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
     #[trace("FR-028-AC-21", "FR-045-AC-3", "TC-039", "TC-059")]
     #[test]
     fn scope_gate_refuses_a_removed_unit_on_the_first_manager_read() {
@@ -1017,6 +1127,7 @@ mod tests {
                     confirm_memory_scope_output(
                         "removed.scope",
                         64 * 1024 * 1024,
+                        None,
                         waiter,
                         Path::new("/sys/fs/cgroup"),
                         &std::process::Output {
@@ -1050,6 +1161,7 @@ mod tests {
             unit: "fresh.scope".to_owned(),
             path: PathBuf::new(),
             observed_oom_kills: Arc::new(AtomicU64::new(0)),
+            proof_ceiling: None,
         };
         let settlement = memory_scope_oom_killed_with(
             &scope,
@@ -1067,6 +1179,7 @@ mod tests {
             unit: "fresh.scope".to_owned(),
             path: PathBuf::new(),
             observed_oom_kills: Arc::new(AtomicU64::new(1)),
+            proof_ceiling: None,
         };
         let settlement = memory_scope_oom_killed_with(
             &scope,
@@ -1088,6 +1201,7 @@ mod tests {
             unit: "fresh.scope".to_owned(),
             path: PathBuf::new(),
             observed_oom_kills: Arc::new(AtomicU64::new(0)),
+            proof_ceiling: None,
         };
         let settlement = memory_scope_oom_killed_with(
             &scope,
