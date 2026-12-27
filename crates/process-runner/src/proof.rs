@@ -8,8 +8,8 @@ use std::{
 };
 
 use filament_exact::{
-    Cancel, CancelCause, Needed, PhysicalStop, Stop, StopRecord, StorageBudget, StorageClass,
-    StorageLease,
+    Bounds, Cancel, CancelCause, Needed, PhysicalStop, Stop, StopRecord, StorageBudget,
+    StorageClass, StorageLease,
 };
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
@@ -55,6 +55,7 @@ pub struct ProofBudget {
     deadline: Instant,
     deadline_owner: ProofDeadlineOwner,
     cancel: Cancel,
+    work_cancel: Cancel,
     memory: StorageBudget,
     stopped: OnceLock<RecordedStop>,
     unconfirmed: Mutex<Vec<StorageLease>>,
@@ -102,6 +103,7 @@ impl ProofBudget {
             deadline,
             deadline_owner,
             cancel: cancel.clone(),
+            work_cancel: cancel.with_deadline(move || Instant::now() >= deadline),
             memory: StorageBudget::new(StorageClass::Workspace, memory_bytes),
             stopped: OnceLock::new(),
             unconfirmed: Mutex::new(Vec::new()),
@@ -123,6 +125,14 @@ impl ProofBudget {
         &self.cancel
     }
 
+    /// Borrow the caller's value limits for cooperative proof work at this item's deadline.
+    /// The derived bounds share the caller's cancellation and the proof's first scoped denial.
+    #[must_use]
+    #[implements("FSpec-FR-833-AC-28")]
+    pub fn scoped_bounds(&self, caller: &Bounds) -> Bounds {
+        Bounds::new(*caller.limits(), self.work_cancel.clone())
+    }
+
     /// The live account used by the retained evaluator and host allocations.
     pub const fn memory(&self) -> &StorageBudget {
         &self.memory
@@ -130,7 +140,11 @@ impl ProofBudget {
 
     /// The original stop, if already observed. Late results cannot replace it.
     pub fn stopped(&self) -> Option<&StopRecord> {
-        self.stopped.get().map(|stop| &stop.record)
+        if let Some(stop) = self.stopped.get() {
+            return Some(&stop.record);
+        }
+        self.scoped_stop()
+            .map(|stop| &self.stopped.get_or_init(|| stop).record)
     }
 
     /// Whether the first stop came from an elapsed proof or phase clock.
@@ -142,11 +156,28 @@ impl ProofBudget {
 
     /// Retain the first authoritative stop recorded by any proof phase.
     pub fn stop(&self, record: StopRecord) -> &StopRecord {
+        self.record_stop(record, false)
+    }
+
+    fn scoped_stop(&self) -> Option<RecordedStop> {
+        let cause = self.work_cancel.tripped()?;
+        Some(RecordedStop {
+            record: StopRecord::interruption(cause),
+            elapsed: self.work_cancel.local_deadline_tripped()
+                && self.deadline_owner == ProofDeadlineOwner::Item,
+        })
+    }
+
+    fn record_stop(&self, record: StopRecord, elapsed: bool) -> &StopRecord {
         &self
             .stopped
-            .get_or_init(|| RecordedStop {
-                record,
-                elapsed: false,
+            .get_or_init(|| match self.scoped_stop() {
+                Some(observed) if observed.record.cause == record.cause => RecordedStop {
+                    record,
+                    elapsed: observed.elapsed,
+                },
+                Some(observed) => observed,
+                None => RecordedStop { record, elapsed },
             })
             .record
     }
@@ -186,13 +217,10 @@ impl ProofBudget {
     }
 
     fn note_elapsed(&self, owner: ProofDeadlineOwner) -> &StopRecord {
-        &self
-            .stopped
-            .get_or_init(|| RecordedStop {
-                record: StopRecord::interruption(CancelCause::Deadline),
-                elapsed: owner == ProofDeadlineOwner::Item,
-            })
-            .record
+        self.record_stop(
+            StopRecord::interruption(CancelCause::Deadline),
+            owner == ProofDeadlineOwner::Item,
+        )
     }
 
     /// Reserve host memory before retaining proof data. The lease follows the data.
@@ -333,10 +361,88 @@ impl ProofChild<'_> {
 
 #[cfg(test)]
 mod tests {
-    use filament_exact::StopCause;
+    use filament_exact::{StopCause, ValueLimits};
     use ix_trace_rs::trace;
 
     use super::*;
+
+    fn caller_bounds(cancel: &Cancel) -> Bounds {
+        Bounds::new(
+            ValueLimits {
+                integer_bits: 64,
+                decimal_digits: 64,
+                scale_expansion: 64,
+                text_input_bytes: 64,
+                text_scalars: 64,
+                normalized_scalars: 64,
+                unit_edges: 64,
+                value_occurrences: 64,
+            },
+            cancel.clone(),
+        )
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-28")]
+    fn cooperative_item_deadline_is_first_and_does_not_cancel_the_caller() {
+        let cancel = Cancel::new();
+        let caller = caller_bounds(&cancel);
+        let item = ProofCeilings {
+            wall_clock: Duration::ZERO,
+            ..ProofCeilings::default()
+        };
+        let budget = ProofBudget::new(Instant::now(), item, None, None, &cancel);
+        let bounds = budget.scoped_bounds(&caller);
+        assert_eq!(bounds.limits(), caller.limits());
+        assert_eq!(
+            bounds.poll(),
+            Err(Stop::Cancelled {
+                cause: CancelCause::Deadline
+            })
+        );
+        assert_eq!(caller.poll(), Ok(()));
+
+        cancel.cancel(CancelCause::Requested);
+        assert_eq!(
+            budget
+                .stop(StopRecord::interruption(CancelCause::Requested))
+                .cause,
+            StopCause::Deadline
+        );
+        assert!(budget.timed_out());
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-28")]
+    fn cooperative_caller_and_enclosing_deadlines_keep_cancellation_origin() {
+        for caller_sets_deadline in [true, false] {
+            let cancel = Cancel::new();
+            let caller = caller_bounds(&cancel);
+            let enclosing = (!caller_sets_deadline).then(Instant::now);
+            let budget = ProofBudget::new(
+                Instant::now(),
+                ProofCeilings::default(),
+                enclosing,
+                None,
+                &cancel,
+            );
+            if caller_sets_deadline {
+                cancel.cancel(CancelCause::Deadline);
+            }
+            assert_eq!(
+                budget.scoped_bounds(&caller).poll(),
+                Err(Stop::Cancelled {
+                    cause: CancelCause::Deadline
+                })
+            );
+            assert_eq!(budget.poll().unwrap_err().cause, StopCause::Deadline);
+            assert!(!budget.timed_out());
+            assert_eq!(
+                cancel.cause(),
+                caller_sets_deadline.then_some(CancelCause::Deadline)
+            );
+        }
+    }
 
     #[test]
     #[trace("FSpec-FR-833-AC-27")]
