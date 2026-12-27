@@ -457,7 +457,14 @@ pub(super) fn validate_checked_term_data<Body>(
         }
     }
     validate_probabilistic_claims(data, wire, kinds, &index, &source_occurrences, cx)?;
-    super::body_locations::validate(wire, kinds, terms, &data.body_locations, cx)?;
+    super::body_locations::validate(
+        wire,
+        kinds,
+        terms,
+        &data.body_locations,
+        |position| indexes.graph.rank_at(position).expect("ranked graph"),
+        cx,
+    )?;
     super::use_locations::validate(
         super::use_locations::ValidationInput {
             wire,

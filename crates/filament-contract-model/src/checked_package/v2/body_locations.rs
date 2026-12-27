@@ -19,7 +19,7 @@ use super::protocol_locations::{refuse_missing_predecessor, validate_rows};
 use super::stage_storage::{self, Path, ScratchVec};
 use super::{
     CheckedBindingNameKind, CheckedNodeKind, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
-    CheckedPackageWireV2, CheckedTerm, ExpressionForm, ReadContext,
+    CheckedPackageWireV2, CheckedTerm, ExpressionForm, ProtocolForm, ReadContext,
 };
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::CheckedNodeId;
@@ -29,6 +29,23 @@ use std::collections::BTreeMap;
 
 const ARRAY: &str = "body_locations";
 const NAMES: &str = "selected_function_names";
+
+pub(super) fn is_protocol_reference(kind: CheckedNodeKind) -> bool {
+    kind == CheckedNodeKind::Protocol(ProtocolForm::ProtocolReference)
+}
+
+pub(super) fn follows_location_node(kind: CheckedNodeKind) -> bool {
+    kind.is_body_walk_node() || is_protocol_reference(kind)
+}
+
+/// A carrier's rank is independent of its captured occurrence order.
+pub(super) fn row_rank(kind: CheckedNodeKind, row_index: usize, term_ordinal: u64) -> u64 {
+    if is_protocol_reference(kind) {
+        term_ordinal
+    } else {
+        super::use_location_walk::count(row_index)
+    }
+}
 
 /// The body root and every descendant have the same package scope.
 pub(super) fn in_body_scope(target: &CheckedNodeId, emitting: &str, owner: &str) -> bool {
@@ -191,6 +208,10 @@ pub(super) fn body_binding(term: &CheckedTerm) -> Option<Option<&CheckedNodeId>>
 #[implements("FR-038-AC-658")]
 pub(super) fn is_term(kind: CheckedNodeKind, term: &CheckedTerm) -> bool {
     match (kind, term) {
+        (
+            CheckedNodeKind::Protocol(ProtocolForm::ProtocolReference),
+            CheckedTerm::Reference { .. },
+        ) => true,
         (CheckedNodeKind::Expression(ExpressionForm::Reference), _) => false,
         (CheckedNodeKind::Expression(_), CheckedTerm::Application { operation, .. }) => !operation
             .identity()
@@ -232,7 +253,7 @@ impl<Body> Graph<'_, '_, Body> {
                                 .kinds
                                 .get(position)
                                 .copied()
-                                .is_some_and(CheckedNodeKind::is_body_walk_node)
+                                .is_some_and(follows_location_node)
                             {
                                 storage_push(cx, row, array_path(), &mut found, position)?;
                             }
@@ -291,7 +312,7 @@ impl<Body> Graph<'_, '_, Body> {
             .kinds
             .get(start)
             .copied()
-            .is_some_and(CheckedNodeKind::is_body_walk_node)
+            .is_some_and(follows_location_node)
         {
             return Ok(walk);
         }
@@ -305,6 +326,9 @@ impl<Body> Graph<'_, '_, Body> {
             };
             if is_term(*kind, term) {
                 storage_push(cx, row, array_path(), &mut walk.order, position)?;
+            }
+            if is_protocol_reference(*kind) {
+                continue;
             }
             let mut next = self.expression_references(term, owner, row, cx)?;
             charge_many(cx, row, next.len())?;
@@ -347,12 +371,14 @@ fn charge_many(cx: &mut ReadContext, row: usize, count: usize) -> Result<(), Val
 #[implements("FR-322-AC-541")]
 #[implements("FR-322-AC-542")]
 #[implements("FSpec-FR-322-AC-678")]
+#[implements("FSpec-FR-322-AC-684", "FSpec-FR-322-AC-685")]
 #[implements("FR-038-AC-511", "FR-358-AC-12")]
 pub(super) fn validate<Body>(
     wire: &CheckedPackageWireV2<Body>,
     kinds: &[CheckedNodeKind],
     terms: &[CheckedTerm],
     rows: &[CheckedBodySemanticLocation],
+    function_rank: impl Fn(usize) -> usize,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
     let names_index = if wire.checked_term_data.is_some() {
@@ -389,11 +415,9 @@ pub(super) fn validate<Body>(
     let mut count_keys: ScratchVec<(usize, usize)> = storage_vec(cx, 0, array_path(), 0)?;
     let mut walks: ScratchVec<Option<Walk>> = storage_vec(cx, 0, array_path(), terms.len())?;
     walks.resize_with(terms.len(), || None);
-    // The rows of each function and application, in array order, which is rank
-    // order: rows are stored in (`application`, `occurrence`, `term_ordinal`)
-    // order. Ordinals themselves are shared across functions for each
-    // (`application`, `occurrence`) key.
-    let mut slots: ScratchVec<((usize, usize), usize)> = storage_vec(cx, 0, array_path(), 0)?;
+    // Coverage checks start from canonical array order. Carrier visit
+    // pairing uses the carrier rank after coverage has been established.
+    let mut slots: ScratchVec<Slot> = storage_vec(cx, 0, array_path(), 0)?;
     for (row_index, row) in rows.iter().enumerate() {
         let here = array_path().index(row_index);
         let origin = here.key("location").key("origin");
@@ -587,6 +611,14 @@ pub(super) fn validate<Body>(
         }
         storage_push(cx, 0, array_path(), &mut functions, position)?;
     }
+    slots.sort_unstable_by_key(|(key, row)| {
+        (
+            *key,
+            row_rank(kinds[key.1], *row, rows[*row].term_ordinal),
+            *row,
+        )
+    });
+    validate_carrier_ranks(&functions, &walks, &slots, rows, kinds, function_rank, cx)?;
     // Every row-level and missing-row check has passed: rebuild the paths in
     // walk order. Each row pairs with exactly one visit, so the work is linear
     // in the walk and the entries the rows hold.
@@ -646,6 +678,104 @@ pub(super) fn validate<Body>(
         }
     }
     Ok(())
+}
+
+type Slot = ((usize, usize), usize);
+
+#[derive(Clone, Copy)]
+struct CarrierRank {
+    application: usize,
+    owner: Option<usize>,
+    expected: u64,
+    local: usize,
+}
+
+#[implements("FSpec-FR-322-AC-684", "FSpec-FR-322-AC-685")]
+fn validate_carrier_ranks(
+    functions: &[usize],
+    walks: &[Option<Walk>],
+    slots: &[Slot],
+    rows: &[CheckedBodySemanticLocation],
+    kinds: &[CheckedNodeKind],
+    function_rank: impl Fn(usize) -> usize,
+    cx: &mut ReadContext,
+) -> Result<(), ValidationFailure> {
+    let mut by_rank = storage_vec(cx, 0, array_path(), 0)?;
+    for &((_, application), row) in slots {
+        if is_protocol_reference(kinds[application]) {
+            charge(cx, row, rank_path(row))?;
+            storage_push(
+                cx,
+                row,
+                array_path(),
+                &mut by_rank,
+                (application, rows[row].term_ordinal, row),
+            )?;
+        }
+    }
+    if by_rank.is_empty() {
+        return Ok(());
+    }
+    by_rank.sort_unstable();
+    let repeated = by_rank
+        .chunk_by(|left, right| (left.0, left.1) == (right.0, right.1))
+        .filter_map(|group| group.get(1).map(|&(_, _, row)| row))
+        .min();
+    if let Some(row) = repeated {
+        return Err(invalid(cx, row, rank_path(row)));
+    }
+    let mut ranks = storage_vec(cx, 0, array_path(), 0)?;
+    for group in by_rank.chunk_by(|left, right| left.0 == right.0) {
+        storage_push(
+            cx,
+            0,
+            array_path(),
+            &mut ranks,
+            CarrierRank {
+                application: group[0].0,
+                owner: None,
+                expected: 0,
+                local: 0,
+            },
+        )?;
+    }
+    let mut owners = storage_vec(cx, 0, array_path(), functions.len())?;
+    owners.extend_from_slice(functions);
+    owners.sort_unstable_by_key(|position| function_rank(*position));
+    for owner in owners {
+        let Some(walk) = &walks[owner] else {
+            continue;
+        };
+        for &application in &walk.order {
+            charge(cx, 0, array_path())?;
+            let Ok(index) = ranks.binary_search_by_key(&application, |rank| rank.application)
+            else {
+                continue;
+            };
+            let rank = &mut ranks[index];
+            if rank.owner != Some(owner) {
+                rank.owner = Some(owner);
+                rank.local = 0;
+            }
+            let first = slots.partition_point(|(key, _)| *key < (owner, application));
+            let row = slots
+                .get(first + rank.local)
+                .filter(|(key, _)| *key == (owner, application))
+                .map(|(_, row)| *row)
+                .ok_or_else(|| invalid(cx, 0, array_path()))?;
+            charge(cx, row, rank_path(row))?;
+            if rows[row].term_ordinal != rank.expected {
+                return Err(invalid(cx, row, rank_path(row)));
+            }
+            rank.expected += 1;
+            rank.local += 1;
+        }
+    }
+    Ok(())
+}
+
+fn rank_path(row: usize) -> Path<'static> {
+    array_path().index(row).key("term_ordinal")
 }
 
 /// Replace `previous` with the path `{up, down}` writes after it. `Ok(false)`
@@ -1095,12 +1225,12 @@ mod tests {
         let app_value = serde_json::to_value(&app).unwrap();
         let rows = [body_row(&app_value, "caller", 0)];
         let mut cx = unbounded_context();
-        validate(&wire, &kinds, &terms, &rows, &mut cx)
+        validate(&wire, &kinds, &terms, &rows, |position| position, &mut cx)
             .expect("the option payload application has its captured row");
 
         let mut cx = unbounded_context();
         let Err(ValidationFailure::Refused(refusal)) =
-            validate(&wire, &kinds, &terms, &[], &mut cx)
+            validate(&wire, &kinds, &terms, &[], |position| position, &mut cx)
         else {
             panic!("a missing option payload row must refuse");
         };

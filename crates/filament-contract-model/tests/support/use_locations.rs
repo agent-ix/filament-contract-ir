@@ -52,10 +52,13 @@ fn walk(
             continue;
         }
         let node = &nodes[at];
+        let carrier =
+            node["node_tag"] == "protocol" && node["semantic_form"] == "protocol_reference";
         let follows = if formula {
             node["node_tag"] == "temporal" && node["semantic_form"] == "formula"
         } else {
-            node["node_tag"] == "expression"
+            carrier
+                || node["node_tag"] == "expression"
                 || (node["node_tag"] == "value"
                     && matches!(
                         node["semantic_form"].as_str(),
@@ -72,18 +75,20 @@ fn walk(
             operation,
             Some("filament.op.control.let" | "filament.op.control.if" | "filament.op.control.case")
         );
-        if formula
+        if carrier
+            || formula
             || (node["node_tag"] == "expression"
                 && node["semantic_form"] != "reference"
                 && !control)
         {
             result.push(at);
         }
-        if formula
-            && matches!(
-                operation,
-                Some("filament.op.temporal.holds" | "filament.op.temporal.aggregate")
-            )
+        if carrier
+            || formula
+                && matches!(
+                    operation,
+                    Some("filament.op.temporal.holds" | "filament.op.temporal.aggregate")
+                )
         {
             continue;
         }

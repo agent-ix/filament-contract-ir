@@ -5,7 +5,8 @@
 
 use crate::support::checked_package::{
     application_key_in_group, application_node_key, canonical, evidence_for, family_key, node_id,
-    reassign_node_id, rebuild_body_locations, refresh_identity, settle, v2_all_families,
+    reassign_node_id, rebuild_body_locations, rebuild_complete_source_map, refresh_identity,
+    settle, v2_all_families,
 };
 use filament_contract_model::{
     CheckedBodyLocationOrigin, CheckedNodeId, CheckedPackageReadLimits, CheckedPackageRefusalCause,
@@ -152,6 +153,196 @@ fn cursor_rows(package: &CheckedPackageV2, function: &CheckedNodeId) -> Vec<(Che
         result.push((location.row.application.clone(), location.row.term_ordinal));
     }
     result
+}
+
+fn interleaved_protocol_body() -> (Value, Value) {
+    let mut package = v2_all_families();
+    let boolean = family_key("aaaa");
+    let target = node_id(&family_key("5050"));
+    let carrier = node_id("fixture/protocol-visit");
+    package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "node_id": carrier, "schema_version": "filament.checked-semantic-graph/v2",
+            "node_tag": "protocol", "semantic_form": "protocol_reference",
+            "semantic_type": node_id(&boolean), "dependencies": [target],
+            "occurrences": [
+                {"role": "expression", "ordinal": 0},
+                {"role": "expression", "ordinal": 1}
+            ],
+            "body": {"term": "reference", "target": target},
+        }));
+    let body = expression_application(
+        &mut package,
+        "conditional",
+        "conditional",
+        "filament.op.control.if",
+        &boolean,
+        vec![json!({"term": "reference", "target": carrier}); 3],
+    );
+    function(
+        &mut package,
+        "interleaved",
+        &boolean,
+        json!({"term": "reference", "target": body}),
+        vec![],
+        "pure_function",
+        None,
+    );
+    settle(&mut package);
+    rebuild_complete_source_map(&mut package);
+    let owner = function_id(&package, "interleaved");
+    package["checked_term_data"]["body_locations"] = json!([
+        (0, 0), (0, 2), (1, 1)
+    ].map(|(occurrence, rank)| json!({
+        "application": carrier,
+        "occurrence": {"role": "expression", "ordinal": occurrence},
+        "term_ordinal": rank,
+        "location": {
+            "origin": {"kind": "function_body", "function": owner, "name": "interleaved", "index": 0},
+            "up": if rank == 0 { 0 } else { 1 },
+            "down": [rank]
+        }
+    })));
+    refresh_identity(&mut package);
+    (package, carrier)
+}
+
+#[trace("FSpec-FR-322-AC-684", "FSpec-FR-322-AC-685")]
+#[test]
+fn protocol_reference_body_walk_preserves_interleaved_visits_and_paths() {
+    let (package, carrier) = interleaved_protocol_body();
+    let function = function_id(&package, "interleaved");
+    let admitted = admitted(&package);
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage = workspace(1 << 20);
+    let mut cursor = admitted
+        .body_locations_with_native_budget(&function, &bounds, &storage)
+        .unwrap();
+    for (rank, occurrence) in [0, 1, 0].into_iter().enumerate() {
+        let visit = cursor.next_location().unwrap().unwrap();
+        assert_eq!(json!(visit.row.application), carrier);
+        assert_eq!(visit.row.occurrence.ordinal, occurrence);
+        assert_eq!(visit.row.term_ordinal, rank as u64);
+        assert_eq!(json!(visit.path), json!([rank]));
+    }
+    assert!(cursor.next_location().unwrap().is_none());
+}
+
+#[trace("FSpec-FR-322-AC-685")]
+#[test]
+fn protocol_reference_body_walk_refuses_missing_duplicate_and_wrong_rank() {
+    let (package, _) = interleaved_protocol_body();
+    let mutations = [
+        (None, "/checked_term_data/body_locations"),
+        (Some(0), "/checked_term_data/body_locations/2/term_ordinal"),
+        (Some(3), "/checked_term_data/body_locations/1/term_ordinal"),
+    ];
+    for (rank, path) in mutations {
+        let mut changed = package.clone();
+        let rows = changed["checked_term_data"]["body_locations"]
+            .as_array_mut()
+            .unwrap();
+        if let Some(rank) = rank {
+            rows[2]["term_ordinal"] = json!(rank);
+        } else {
+            rows.remove(2);
+        }
+        refresh_identity(&mut changed);
+        let CheckedPackageV2ReadResult::Refused(refusal) = read(&changed) else {
+            panic!("invalid carrier rank admitted at {path}");
+        };
+        assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
+        assert_eq!(
+            refusal.cause,
+            Some(CheckedPackageRefusalCause::InvalidValue)
+        );
+        assert_eq!(
+            refusal.loci[0].path.as_ref().map(|p| p.as_str()),
+            Some(path)
+        );
+    }
+}
+
+#[trace("FSpec-FR-322-AC-684", "FSpec-FR-322-AC-685")]
+#[test]
+fn protocol_reference_body_rank_uses_structural_owner_order_across_functions() {
+    let (mut package, carrier) = interleaved_protocol_body();
+    let boolean = family_key("aaaa");
+    function(
+        &mut package,
+        "before",
+        &boolean,
+        json!({"term": "reference", "target": carrier}),
+        vec![],
+        "pure_function",
+        None,
+    );
+    settle(&mut package);
+    rebuild_complete_source_map(&mut package);
+    let first = function_id(&package, "before");
+    let later = function_id(&package, "interleaved");
+    assert!(
+        first < later,
+        "full function identity orders the inserted owner first"
+    );
+    let rows = package["checked_term_data"]["body_locations"]
+        .as_array_mut()
+        .unwrap();
+    for row in rows.iter_mut() {
+        row["term_ordinal"] = json!(row["term_ordinal"].as_u64().unwrap() + 1);
+    }
+    rows.insert(0, json!({
+        "application": carrier,
+        "occurrence": {"role": "expression", "ordinal": 0},
+        "term_ordinal": 0,
+        "location": {
+            "origin": {"kind": "function_body", "function": first, "name": "before", "index": 1},
+            "up": 0, "down": [9]
+        }
+    }));
+    refresh_identity(&mut package);
+
+    let admitted = admitted(&package);
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage = workspace(1 << 20);
+    for (owner, expected) in [
+        (first, &[(0, 0, 9)][..]),
+        (later, &[(1, 0, 0), (2, 1, 1), (3, 0, 2)][..]),
+    ] {
+        let mut cursor = admitted
+            .body_locations_with_native_budget(&owner, &bounds, &storage)
+            .unwrap();
+        for &(rank, occurrence, path) in expected {
+            let row = cursor.next_location().unwrap().unwrap();
+            assert_eq!(json!(row.row.application), carrier);
+            assert_eq!(row.row.term_ordinal, rank);
+            assert_eq!(row.row.occurrence.ordinal, occurrence);
+            assert_eq!(json!(row.path), json!([path]));
+        }
+        assert!(cursor.next_location().unwrap().is_none());
+    }
+
+    let rows = package["checked_term_data"]["body_locations"]
+        .as_array_mut()
+        .unwrap();
+    for row in &mut rows[1..] {
+        row["term_ordinal"] = json!(row["term_ordinal"].as_u64().unwrap() + 1);
+    }
+    refresh_identity(&mut package);
+    let CheckedPackageV2ReadResult::Refused(refusal) = read(&package) else {
+        panic!("a gap after the first owner must refuse");
+    };
+    assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
+    assert_eq!(
+        refusal.cause,
+        Some(CheckedPackageRefusalCause::InvalidValue)
+    );
+    assert_eq!(
+        refusal.loci[0].path.as_ref().map(|path| path.as_str()),
+        Some("/checked_term_data/body_locations/1/term_ordinal"),
+    );
 }
 
 fn sidecar_rows(package: &Value, function: &CheckedNodeId) -> Vec<(CheckedNodeId, u64)> {

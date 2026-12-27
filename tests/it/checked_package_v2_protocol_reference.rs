@@ -104,7 +104,7 @@ fn retarget(package: &mut Value, position: usize, target: &Value) {
     refresh_identity(package);
 }
 
-fn role_target(package: &mut Value) -> Value {
+pub(super) fn role_target(package: &mut Value) -> Value {
     let role = protocol_role_node();
     let target = role["node_id"].clone();
     package["semantic_graph"]["nodes"]

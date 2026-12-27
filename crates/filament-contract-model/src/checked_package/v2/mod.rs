@@ -2800,7 +2800,7 @@ impl CheckedPackageV2 {
         )
         .map_err(ValidationFailure::Stopped)?;
         budget.keep_read_allocation(source_index_lease);
-        let body_rows = body_location_read::index_body_rows(&wire, &node_index, budget)?;
+        let body_rows = body_location_read::index_body_rows(&wire, &node_index, &kinds, budget)?;
         let terminal_rows = claim_terminal::retain_rows(
             &wire.semantic_graph.nodes,
             &kinds,
@@ -3524,7 +3524,14 @@ fn validate<'a, 'wire, 'body, 'budget, 'context>(
     } else {
         budget.with_validation_scratch(|cx| require_probabilistic_sidecar(&kinds, cx))?;
         budget.with_validation_scratch(|cx| {
-            body_locations::validate(wire, &kinds, &terms, &[], cx)
+            body_locations::validate(
+                wire,
+                &kinds,
+                &terms,
+                &[],
+                |position| graph_index.rank_at(position).expect("ranked graph"),
+                cx,
+            )
         })?;
         use_locations::validate(
             use_locations::ValidationInput {

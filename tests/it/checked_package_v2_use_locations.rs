@@ -690,6 +690,91 @@ fn tc495_repeated_expression_edges_have_distinct_visits_and_per_occurrence_ordin
 }
 
 #[test]
+#[trace("FSpec-FR-322-AC-684", "FSpec-FR-322-AC-685")]
+fn protocol_reference_use_location_keeps_the_exact_holds_visit_and_region() {
+    use crate::support::checked_package::{family_key, node_id};
+
+    let mut value = v2_all_families();
+    let target = node_id(&family_key("5050"));
+    let carrier = node_id("fixture/protocol-use-visit");
+    let other_target = super::checked_package_v2_protocol_reference::role_target(&mut value);
+    let other_carrier = node_id("fixture/wrong-protocol-use-visit");
+    let nodes = value["semantic_graph"]["nodes"].as_array_mut().unwrap();
+    for (id, selected) in [(&carrier, target), (&other_carrier, other_target)] {
+        nodes.push(json!({
+            "node_id": id, "schema_version": "filament.checked-semantic-graph/v2",
+            "node_tag": "protocol", "semantic_form": "protocol_reference",
+            "semantic_type": node_id(&family_key("aaaa")), "dependencies": [selected],
+            "occurrences": [{"role": "expression", "ordinal": 0}],
+            "body": {"term": "reference", "target": selected},
+        }));
+    }
+    let operand = json!({"term": "reference", "target": carrier});
+    let repeated = boolean_expression(
+        &mut value,
+        "filament.op.boolean.and",
+        vec![operand.clone(), operand],
+    );
+    value["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|node| node["body"]["operation"]["identity"] == "filament.op.temporal.holds")
+        .unwrap()["body"]["arguments"][0] = json!({"term": "reference", "target": repeated});
+    settle(&mut value);
+    let captured = rows(&value)
+        .iter()
+        .position(|row| row["root"]["slot"]["kind"] == "holds" && row["visit"] == 1)
+        .unwrap();
+    let region = rows(&value)[captured]["region"].clone();
+    value["source_map"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["node_id"] == other_carrier)
+        .unwrap()["regions"] = json!([region]);
+    let root = serde_json::from_value(rows(&value)[captured]["root"].clone()).unwrap();
+    let package = admitted(&value);
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 1 << 20);
+    let mut cursor = package
+        .use_locations_bounded(&root, &bounds, &storage)
+        .unwrap();
+    assert_eq!(cursor.next_location().unwrap().unwrap().row.visit, 0);
+    for ordinal in 0..2 {
+        let visit = cursor.next_location().unwrap().unwrap();
+        assert_eq!(json!(visit.row.application), carrier);
+        assert_eq!(visit.row.visit, ordinal + 1);
+        assert_eq!(visit.row.term_ordinal, ordinal);
+        assert_eq!(
+            json!(visit.row.region),
+            rows(&value)[captured + ordinal as usize]["region"]
+        );
+    }
+    assert!(cursor.next_location().unwrap().is_none());
+
+    let wrong = mutate(&value, captured, |row| row["application"] = other_carrier);
+    refusal(
+        &wrong,
+        Code::InvalidPackage,
+        Some(Cause::InvalidValue),
+        &format!("/checked_term_data/use_locations/{captured}/application"),
+    );
+    let mut missing = value;
+    missing["checked_term_data"]["use_locations"]
+        .as_array_mut()
+        .unwrap()
+        .remove(captured + 1);
+    refusal(
+        &missing,
+        Code::InvalidPackage,
+        Some(Cause::InvalidValue),
+        "/checked_term_data/use_locations",
+    );
+}
+
+#[test]
 #[trace("TC-495", "FR-038-AC-659")]
 fn tc495_a_deep_expression_walk_is_iterative_and_keeps_only_its_current_path() {
     let mut value = v2_all_families();
