@@ -697,14 +697,18 @@ fn protocol_reference_use_location_keeps_the_exact_holds_visit_and_region() {
     let mut value = v2_all_families();
     let target = node_id(&family_key("5050"));
     let carrier = node_id("fixture/protocol-use-visit");
+    let other_target = super::checked_package_v2_protocol_reference::role_target(&mut value);
+    let other_carrier = node_id("fixture/wrong-protocol-use-visit");
     let nodes = value["semantic_graph"]["nodes"].as_array_mut().unwrap();
-    nodes.push(json!({
-        "node_id": carrier, "schema_version": "filament.checked-semantic-graph/v2",
-        "node_tag": "protocol", "semantic_form": "protocol_reference",
-        "semantic_type": node_id(&family_key("aaaa")), "dependencies": [target],
-        "occurrences": [{"role": "expression", "ordinal": 0}],
-        "body": {"term": "reference", "target": target},
-    }));
+    for (id, selected) in [(&carrier, target), (&other_carrier, other_target)] {
+        nodes.push(json!({
+            "node_id": id, "schema_version": "filament.checked-semantic-graph/v2",
+            "node_tag": "protocol", "semantic_form": "protocol_reference",
+            "semantic_type": node_id(&family_key("aaaa")), "dependencies": [selected],
+            "occurrences": [{"role": "expression", "ordinal": 0}],
+            "body": {"term": "reference", "target": selected},
+        }));
+    }
     let operand = json!({"term": "reference", "target": carrier});
     let repeated = boolean_expression(
         &mut value,
@@ -722,6 +726,13 @@ fn protocol_reference_use_location_keeps_the_exact_holds_visit_and_region() {
         .iter()
         .position(|row| row["root"]["slot"]["kind"] == "holds" && row["visit"] == 1)
         .unwrap();
+    let region = rows(&value)[captured]["region"].clone();
+    value["source_map"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["node_id"] == other_carrier)
+        .unwrap()["regions"] = json!([region]);
     let root = serde_json::from_value(rows(&value)[captured]["root"].clone()).unwrap();
     let package = admitted(&value);
     let bounds = filament_contract_model::exact_fixture::bounds();
@@ -743,7 +754,7 @@ fn protocol_reference_use_location_keeps_the_exact_holds_visit_and_region() {
     }
     assert!(cursor.next_location().unwrap().is_none());
 
-    let wrong = mutate(&value, captured, |row| row["application"] = target);
+    let wrong = mutate(&value, captured, |row| row["application"] = other_carrier);
     refusal(
         &wrong,
         Code::InvalidPackage,
