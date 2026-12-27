@@ -21,27 +21,30 @@ relationships:
 
 ## System Boundary
 
-This boundary consumes already checked native clauses and exact finite model inputs. It chooses a bounded Kani profile, validates its input ABI, routes each construct through the dispatch index to a versioned family module, and interprets Kani results as typed outcomes (FR-030). The map from an outcome to a FSL `fsl_replay::TerminalValue` is owned by `agent-ix/filament-contract-codegen` (tracked there under Linear IR-358), and Contract IR exposes only its own Kani outcome types. A construct the profile has no qualified interpretation for settles `unsupported` at negotiation, with a warning naming the item's capability kind from the closed `filament.capability-kind/v1` vocabulary (FSpec FR-290), and produces no artifact or outcome (FR-029). Contract IR holds the profile, input ABI, dispatch index and outcome; the active collection and finite-reference-graph lowerings and harness emission are codegen's. Codegen retired its checked-arithmetic lowerer and corpus arm under FR-015-AC-109; collection and graph remain under FR-015-AC-110 and AC-111 (CG `bec3f380`, `spec/assurance/AD-004-cg-crate-layout.md:327`, `src/kani/generate/collection.rs:1-12`, `src/kani/generate/lower/finite_reference_graphs.rs:1-15`). The counterexample envelope, witness and replay source are FSL's `fsl-replay` types; the codegen backend adapter parses the Kani transcript, and the codegen replay adapter currently calls `fsl_replay::replay` with its request (CG `bec3f380`, `src/replay/function.rs:180-197,809-817`). FSL ADR-011 E9 assigns that call to the orchestrating driver and request construction to CG (FSL `adde683e`, `spec/decisions/ADR-011-stage-dag-and-dependency-architecture.md:264-266`); IR-492 tracks the current CG call as a transition residual. This boundary does not parse source or transcripts, define Quire semantics, execute a foreign runtime, or turn any bounded result into an unqualified claim about an unbounded domain.
+This description records the legacy `kani-bounded/1` capability profile and its outcome vocabulary. It does not define a second route for the accepted proof spine. For proof jobs, the accepted architecture in `qsl-proof-system-handoff-2026-12-26.md` controls: FSL owns the borrowed request and one negotiation; Codegen owns one checked preparation shared by Kani and Verus; the Driver owns execution, replay invocation and terminal settlement; `filament-exact` owns the Exact operation and agreement evidence. The dispatch index and family modules below are profile history and cannot select a family-specific proof route or introduce a family-specific result.
+
+For a proof job, Contract IR supplies only its owned catalog and typed operation facts. It does not construct or copy `ProofJob`, `Target`, `Invocation`, `PreparedMember`, `Encoding`, `Event`, `ReplayNeed`, a second limits type, or a parallel terminal record. Qualification rows and their private constructor/evidence rules are owned by Codegen and Exact as assigned by the accepted architecture; no row is implied by this document. The current direct CG replay call and the IR-492 transition note are historical: the Driver invokes the FSL replay entry after receiving typed evidence from CG.
 
 ## Views
 
 ```text
-checked clause + exact profile + finite ABI input
+legacy checked clause + exact profile + finite ABI input
   -> profile/matrix selection -> input validation -> dispatch index
-  -> family module -> oracle/strategy/harness artifacts -> Kani
-  -> typed outcome
-counterexample (codegen) -> fsl_replay::WitnessEnvelope -> CG request -> FSL replay facade -> ReplayResult
-current caller: CG replay adapter; E9 owner: orchestrating driver (IR-492 transition)
+  -> family module -> legacy harness artifact -> Kani -> typed KaniOutcome
+
+accepted proof spine:
+FSL borrowed ProofJob -> one Codegen prepared member -> Kani or Verus evidence
+  -> Driver replay invocation when owed -> FSL result reader and settlement
 ```
 
-The dispatch index is shared; the active codegen lowerers are separate for finite reference graphs and collections. Checked arithmetic remains a profile family, but its former codegen lowerer and corpus arm are retired. Validation runs before any Kani `assume`; assumptions restrict only a previously validated finite model. The output envelope is shared and no non-success kind has a Boolean value.
+The dispatch index is shared by this legacy profile; its active codegen lowerers are separate for finite reference graphs and collections. Checked arithmetic remains a profile family, but its former codegen lowerer and corpus arm are retired. These modules do not define proof-spine lowering. In the proof spine, one checked preparation handles all target kinds and uses `Exact` unless the exact operation has a current qualified agreement row. Validation runs before any Kani `assume`; assumptions restrict only a previously validated finite model. The output envelope is shared and no non-success kind has a Boolean value.
 
 ## Decisions
 
 - Version profile, ABI, support matrix, and generators together.
 - Make finite universes, snapshots, completeness, identities, and resource bounds explicit.
 - Preserve invalid, incomplete, unavailable, and exhausted inputs as results rather than assumptions.
-- Map every outcome to its one FSL terminal value; FSL owns the counterexample and replay types, CG builds the request, and E9 assigns the facade call to the driver. Track CG's current direct call as IR-492.
+- For the legacy profile, map each outcome to its one FSL terminal value. For the proof spine, CG supplies typed evidence and replay inputs; the Driver calls FSL replay and FSL alone settles the terminal record.
 - Keep the shared vocabulary and dispatch index in Contract IR; keep active collection and graph lowerings in codegen's separate modules. Do not count the retired arithmetic lowerer as a current backend path.
 
 ## Risks

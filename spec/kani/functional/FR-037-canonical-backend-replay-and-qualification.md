@@ -30,10 +30,12 @@ Contract IR shall define no replay envelope, replay request, replay result,
 parity verdict or minimization lineage of its own. When a backend reports a
 counterexample for a ContractPackage item, Contract IR shall not invoke a
 replay executor.
-Replay of that counterexample is FSL's and codegen's: FSL's `fsl-replay` crate
-owns the `WitnessEnvelope`, `ReplayRequest`, `ReplayResult` and the facade
-`fsl_replay::replay` (FSL ADR-011 E9, FR-098), and the codegen replay adapter
-builds the envelope and calls the facade.
+For the legacy bounded backend boundary, FSL's `fsl-replay` crate owns the
+`WitnessEnvelope`, `ReplayRequest`, `ReplayResult` and facade
+`fsl_replay::replay` (FSL ADR-011 E9, FR-098). For the accepted proof spine,
+the Driver invokes that facade after receiving typed provider evidence and
+the retained replay need from Codegen. The old Codegen direct-call adapter is
+not a permitted proof-spine route.
 
 ## Inputs
 
@@ -50,14 +52,16 @@ None of Contract IR's own. The replay result is FSL's `ReplayResult`.
 Canonical round-trip, backend-result digest verification, exact value and
 IEEE width preservation, verdict parity and minimization lineage are
 properties of the FSL envelope and replay executor (FSL FR-070 through
-FR-073, FR-098) and of the codegen replay adapter, not of Contract IR.
+FR-073, FR-098), not of Contract IR. In the proof spine, the Driver is the
+only replay caller; Codegen parses provider output and supplies typed replay
+inputs, but does not invoke the FSL executor.
 Contract IR's part in a counterexample ends at the typed `KaniOutcome`
 ([FR-030](../../kani/functional/FR-030-bounded-kani-domain-and-outcomes.md)); the map to a FSL
-`TerminalValue` is codegen's (tracked in agent-ix/filament-contract-codegen under
-Linear IR-358).
+`TerminalValue` belongs to the FSL result reader and settlement in the proof
+spine; the historical Codegen map tracked under IR-358 is not this route.
 The root crate has no `replay` or `witness` module: the witness and replay
 types are FSL's `fsl-replay` types, and the Kani transcript parser is the
-codegen backend adapter's.
+Codegen provider adapter's.
 
 ## Acceptance Criteria
 

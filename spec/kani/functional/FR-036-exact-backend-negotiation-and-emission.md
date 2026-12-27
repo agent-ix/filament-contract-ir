@@ -51,6 +51,16 @@ capability for a requested claim, the provider shall settle that claim
 provider shall generate Rust-only artifacts with `publish = false`. The provider shall identify package, claim,
 domain, and bounds in each emitted artifact.
 
+This requirement's legacy ContractPackage provider negotiation does not add
+a second selection to the accepted linked Rust proof spine. For that route,
+FSL's request layer settles the requested proof item once and hands the
+borrowed job to Codegen. Codegen consumes that checked selection and one
+prepared member for Kani or Verus; it does not renegotiate, reconstruct a
+claim from package-wide scanning, or select a family-specific replacement.
+Contract IR remains the owner of the checked operation catalog and its
+existing facts, not the job, provider request, shared limits, or terminal
+record.
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
