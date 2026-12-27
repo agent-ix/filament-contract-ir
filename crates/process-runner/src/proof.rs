@@ -9,7 +9,7 @@ use std::{
 
 use filament_exact::{
     Bounds, Cancel, CancelCause, Needed, PhysicalStop, Stop, StopRecord, StorageBudget,
-    StorageClass, StorageLease,
+    StorageClass, StorageLease, ValueLimits,
 };
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
@@ -125,12 +125,12 @@ impl ProofBudget {
         &self.cancel
     }
 
-    /// Borrow the caller's value limits for cooperative proof work at this item's deadline.
-    /// The derived bounds share the caller's cancellation and the proof's first scoped denial.
+    /// Apply the proof deadline and the admitted caller cancellation to these value limits.
+    /// Construct the proof budget with the enclosing route's actual cancellation view.
     #[must_use]
     #[implements("FSpec-FR-833-AC-28")]
-    pub fn scoped_bounds(&self, caller: &Bounds) -> Bounds {
-        Bounds::new(*caller.limits(), self.work_cancel.clone())
+    pub fn scoped_bounds(&self, limits: ValueLimits) -> Bounds {
+        Bounds::new(limits, self.work_cancel.clone())
     }
 
     /// The live account used by the retained evaluator and host allocations.
@@ -361,38 +361,35 @@ impl ProofChild<'_> {
 
 #[cfg(test)]
 mod tests {
-    use filament_exact::{StopCause, ValueLimits};
+    use filament_exact::StopCause;
     use ix_trace_rs::trace;
 
     use super::*;
 
-    fn caller_bounds(cancel: &Cancel) -> Bounds {
-        Bounds::new(
-            ValueLimits {
-                integer_bits: 64,
-                decimal_digits: 64,
-                scale_expansion: 64,
-                text_input_bytes: 64,
-                text_scalars: 64,
-                normalized_scalars: 64,
-                unit_edges: 64,
-                value_occurrences: 64,
-            },
-            cancel.clone(),
-        )
+    fn value_limits() -> ValueLimits {
+        ValueLimits {
+            integer_bits: 64,
+            decimal_digits: 64,
+            scale_expansion: 64,
+            text_input_bytes: 64,
+            text_scalars: 64,
+            normalized_scalars: 64,
+            unit_edges: 64,
+            value_occurrences: 64,
+        }
     }
 
     #[test]
     #[trace("FSpec-FR-833-AC-28")]
     fn cooperative_item_deadline_is_first_and_does_not_cancel_the_caller() {
         let cancel = Cancel::new();
-        let caller = caller_bounds(&cancel);
+        let caller = Bounds::new(value_limits(), cancel.clone());
         let item = ProofCeilings {
             wall_clock: Duration::ZERO,
             ..ProofCeilings::default()
         };
         let budget = ProofBudget::new(Instant::now(), item, None, None, &cancel);
-        let bounds = budget.scoped_bounds(&caller);
+        let bounds = budget.scoped_bounds(*caller.limits());
         assert_eq!(bounds.limits(), caller.limits());
         assert_eq!(
             bounds.poll(),
@@ -417,7 +414,6 @@ mod tests {
     fn cooperative_caller_and_enclosing_deadlines_keep_cancellation_origin() {
         for caller_sets_deadline in [true, false] {
             let cancel = Cancel::new();
-            let caller = caller_bounds(&cancel);
             let enclosing = (!caller_sets_deadline).then(Instant::now);
             let budget = ProofBudget::new(
                 Instant::now(),
@@ -430,7 +426,7 @@ mod tests {
                 cancel.cancel(CancelCause::Deadline);
             }
             assert_eq!(
-                budget.scoped_bounds(&caller).poll(),
+                budget.scoped_bounds(value_limits()).poll(),
                 Err(Stop::Cancelled {
                     cause: CancelCause::Deadline
                 })
@@ -442,6 +438,29 @@ mod tests {
                 caller_sets_deadline.then_some(CancelCause::Deadline)
             );
         }
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-28")]
+    fn cooperative_proof_preserves_the_enclosing_bounds_view() {
+        let caller = Cancel::new();
+        let enclosing = Bounds::new(value_limits(), caller.with_deadline(|| true));
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            None,
+            enclosing.cancel(),
+        );
+        assert_eq!(
+            budget.scoped_bounds(*enclosing.limits()).poll(),
+            Err(Stop::Cancelled {
+                cause: CancelCause::Deadline
+            }),
+        );
+        assert_eq!(budget.poll().unwrap_err().cause, StopCause::Deadline);
+        assert!(!budget.timed_out());
+        assert_eq!(caller.cause(), None);
     }
 
     #[test]
