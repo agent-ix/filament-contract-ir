@@ -485,7 +485,7 @@ impl ProofChild<'_> {
                             | LaunchOutcome::MemoryEnforcementUnavailable { .. }
                     )
             }
-            Err(_) => true,
+            Err(error) => failure_phase(error) != Some(LaunchFailurePhase::Spawn),
         };
         if cleanup_unconfirmed {
             self.retain_unconfirmed();
@@ -516,14 +516,12 @@ fn note_proof_interruption(
     }
 }
 
-fn preflight_outcome(stop: PreflightStop) -> LaunchOutcome {
-    match stop {
+fn preflight_outcome(stop: PreflightStop) -> io::Result<LaunchOutcome> {
+    Ok(match stop {
         PreflightStop::Cancelled(source) => LaunchOutcome::Cancelled { source },
         PreflightStop::TimedOut => LaunchOutcome::TimedOut,
-        PreflightStop::ProofStopped => LaunchOutcome::MemoryEnforcementUnavailable {
-            detail: "proof stopped before the child was authorized".into(),
-        },
-    }
+        PreflightStop::ProofStopped => return Err(io::Error::from(io::ErrorKind::Interrupted)),
+    })
 }
 
 #[cfg(test)]
@@ -592,11 +590,26 @@ fn run_monitored_with(
             match owners.memory_scope_control.require_support(manager_stop) {
                 Ok(()) => {}
                 Err(PreflightError::Stop(stop)) => {
-                    return Ok(SharedLaunch::not_started(preflight_outcome(stop)));
+                    let outcome = preflight_outcome(stop).map_err(|error| {
+                        staged_error(
+                            LaunchFailurePhase::Spawn,
+                            error,
+                            shared_process || proof.is_some(),
+                        )
+                    })?;
+                    return Ok(SharedLaunch::not_started(outcome));
                 }
                 Err(PreflightError::StopWithCleanup { stop, cleanup }) => {
-                    let mut launch = SharedLaunch::not_started(preflight_outcome(stop));
-                    launch.memory_enforcement_error = Some(cleanup.to_string());
+                    let cleanup = cleanup.to_string();
+                    let outcome = preflight_outcome(stop).map_err(|error| {
+                        staged_error(
+                            LaunchFailurePhase::Wait,
+                            io::Error::new(error.kind(), cleanup.clone()),
+                            shared_process || proof.is_some(),
+                        )
+                    })?;
+                    let mut launch = SharedLaunch::not_started(outcome);
+                    launch.memory_enforcement_error = Some(cleanup);
                     return Ok(launch);
                 }
                 Err(PreflightError::Host(error)) => {
@@ -676,11 +689,11 @@ fn run_monitored_with(
                 Err(error) => {
                     let (outcome, prior_cleanup) = match error {
                         PreflightError::Host(error) => (
-                            LaunchOutcome::MemoryEnforcementUnavailable {
+                            Ok(LaunchOutcome::MemoryEnforcementUnavailable {
                                 detail: format!(
                                     "could not confirm active launch-time memory scope: {error}"
                                 ),
-                            },
+                            }),
                             None,
                         ),
                         PreflightError::StopWithCleanup { stop, cleanup } => {
@@ -701,6 +714,17 @@ fn run_monitored_with(
                         .collect::<Vec<_>>();
                     let memory_enforcement_error =
                         (!cleanup.is_empty()).then(|| cleanup.join("; "));
+                    let outcome = outcome.map_err(|error| {
+                        let (phase, error) = if let Some(detail) = &memory_enforcement_error {
+                            (
+                                LaunchFailurePhase::Wait,
+                                io::Error::new(error.kind(), detail.clone()),
+                            )
+                        } else {
+                            (LaunchFailurePhase::Spawn, error)
+                        };
+                        staged_error(phase, error, shared_process || proof.is_some())
+                    })?;
                     let mut launch = SharedLaunch::not_started(outcome);
                     // The process-group leader existed, but the user target was never granted.
                     launch.launcher = Some(launcher);
@@ -2521,6 +2545,7 @@ mod tests {
         result: Result<bool, &'static str>,
         cleanup_error: Option<&'static str>,
         final_cleanup_error: Option<&'static str>,
+        stop_during_preflight: AtomicBool,
         confirmation_error: AtomicBool,
         cancel_on_confirm: AtomicBool,
         unconfirmed_cleanup_error: Mutex<Option<&'static str>>,
@@ -2531,9 +2556,14 @@ mod tests {
     impl crate::memory::MemoryScopeControl for DeterministicMemoryScope {
         fn require_support(
             &self,
-            _stop: ManagerStop<'_>,
+            stop: ManagerStop<'_>,
         ) -> Result<(), crate::memory::PreflightError> {
-            Ok(())
+            if self.stop_during_preflight.load(Ordering::Relaxed) {
+                stop.proof.expect("proof launch control").budget().stop(
+                    filament_exact::StopRecord::search_limit("proof.checks", 1, 2),
+                );
+            }
+            stop.check().map_err(PreflightError::Stop)
         }
 
         fn wrap(
@@ -2629,6 +2659,7 @@ mod tests {
             result,
             cleanup_error,
             final_cleanup_error,
+            stop_during_preflight: AtomicBool::new(false),
             confirmation_error: AtomicBool::new(false),
             cancel_on_confirm: AtomicBool::new(false),
             unconfirmed_cleanup_error: Mutex::new(None),
@@ -2728,6 +2759,36 @@ mod tests {
             proof.stopped().unwrap().cause,
             filament_exact::StopCause::Deadline
         );
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-28")]
+    fn proof_preflight_reports_a_nonclock_sibling_stop_as_interrupted() {
+        use crate::proof::{ProofBudget, ProofCeilings};
+
+        let cancel = Cancel::new();
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            None,
+            &cancel,
+        );
+        let (owners, control) = owners_with_deterministic_memory_scope(Ok(false));
+        control.stop_during_preflight.store(true, Ordering::Relaxed);
+        let result = budget.child(None).unwrap().launch(
+            Command::new("/bin/true"),
+            Duration::from_secs(1),
+            NonZeroUsize::MIN,
+            &owners,
+        );
+        let Err(error) = result else {
+            panic!("a sibling stop must interrupt the launch")
+        };
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(control.applied_limit.load(Ordering::Relaxed), 0);
+        assert_eq!(budget.memory().live(), 0);
+        assert_eq!(budget.stopped().unwrap().setting, Some("proof.checks"));
     }
 
     #[test]
