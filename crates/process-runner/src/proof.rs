@@ -3,7 +3,7 @@
 
 use std::{
     num::NonZeroU64,
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -57,7 +57,7 @@ pub struct ProofBudget {
     cancel: Cancel,
     work_cancel: Cancel,
     memory: StorageBudget,
-    stopped: OnceLock<RecordedStop>,
+    stopped: Arc<OnceLock<RecordedStop>>,
     unconfirmed: Mutex<Vec<StorageLease>>,
 }
 
@@ -99,13 +99,18 @@ impl ProofBudget {
             .min(PROOF_MEMORY_BYTES)
             .get()
             .min(enclosing_memory_bytes.unwrap_or(u64::MAX));
+        let stopped = Arc::new(OnceLock::new());
+        let work_cancel = cancel.with_deadline({
+            let stopped = Arc::clone(&stopped);
+            move || stopped.get().is_some() || Instant::now() >= deadline
+        });
         Self {
             deadline,
             deadline_owner,
             cancel: cancel.clone(),
-            work_cancel: cancel.with_deadline(move || Instant::now() >= deadline),
+            work_cancel,
             memory: StorageBudget::new(StorageClass::Workspace, memory_bytes),
-            stopped: OnceLock::new(),
+            stopped,
             unconfirmed: Mutex::new(Vec::new()),
         }
     }
@@ -127,6 +132,7 @@ impl ProofBudget {
 
     /// Apply the proof deadline and the admitted caller cancellation to these value limits.
     /// Construct the proof budget with the enclosing route's actual cancellation view.
+    /// On denial, read or retain the canonical stop on this budget before settling the work.
     #[must_use]
     #[implements("FSpec-FR-833-AC-28")]
     pub fn scoped_bounds(&self, limits: ValueLimits) -> Bounds {
@@ -459,6 +465,32 @@ mod tests {
             }),
         );
         assert_eq!(budget.poll().unwrap_err().cause, StopCause::Deadline);
+        assert!(!budget.timed_out());
+        assert_eq!(caller.cause(), None);
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-28")]
+    fn a_stopped_sibling_ends_cooperative_work_with_the_original_bound() {
+        let caller = Cancel::new();
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            None,
+            &caller,
+        );
+        let bounds = budget.scoped_bounds(value_limits());
+        assert_eq!(bounds.poll(), Ok(()));
+        let first = StopRecord::search_limit("solver.max_work", 12, 13);
+        budget.stop(first.clone());
+
+        assert!(bounds.poll().is_err());
+        assert_eq!(budget.poll(), Err(&first));
+        assert_eq!(
+            budget.stop(StopRecord::interruption(CancelCause::Deadline)),
+            &first
+        );
         assert!(!budget.timed_out());
         assert_eq!(caller.cause(), None);
     }
