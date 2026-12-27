@@ -2572,6 +2572,9 @@ pub enum CheckedTerm {
     OperationAnchorBody(Box<CheckedOperationAnchorBody>),
 }
 
+#[cfg(test)]
+mod drop_tests;
+
 enum NodeMapWork<'a> {
     Term(&'a mut CheckedTerm),
     Id(&'a mut CheckedNodeId),
