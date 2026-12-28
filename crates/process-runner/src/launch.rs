@@ -707,6 +707,11 @@ fn run_monitored_with(
         }
         None => (command, None),
     };
+    let root_scope = proof.and_then(|child| child.root_scope.as_deref());
+    if pending_scope.is_some() && root_scope.is_some() {
+        // The trusted proof waiter retains terminal counters before it exits.
+        command.env("IX_BUILD_SCOPE_SINGLE_MEMBER", "1");
+    }
     // The child leads a new process group: one group signal reaches every descendant.
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     if input.is_some() {
@@ -735,7 +740,6 @@ fn run_monitored_with(
     let mut child = spawn_process_group(command)
         .map_err(|error| staged_error(LaunchFailurePhase::Spawn, error, shared_process))?;
     let launcher = child.id();
-    let root_scope = proof.and_then(|child| child.root_scope.as_deref());
     let mut root_gate = None;
     let memory_scope = match pending_scope {
         Some((unit, gate, limit)) => {
