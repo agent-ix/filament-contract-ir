@@ -335,7 +335,8 @@ pub use checked_package::{
 pub use checked_package::{resolve_held_id, HeldIdRefusal, HeldIn};
 pub use checked_package::{
     term_ordinals, ApplicationOperator, CheckedAbstractionConstructor,
-    CheckedAbstractionConversion, CheckedAbstractionField, CheckedAbstractionFrame,
+    CheckedAbstractionConversion, CheckedAbstractionField, CheckedAbstractionFieldSelector,
+    CheckedAbstractionFrame,
     CheckedAbstractionIdentity, CheckedAbstractionObject, CheckedAbstractionOutcome,
     CheckedAbstractionParameter, CheckedAbstractionPopulation, CheckedAbstractionRelationship,
     CheckedApplicationOperation, CheckedApplicationOperationForm, CheckedBindingName,
