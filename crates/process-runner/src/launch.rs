@@ -870,6 +870,9 @@ fn run_monitored_with(
         proof,
         root_gate.as_mut(),
     );
+    if let Some(gate) = root_gate.as_mut() {
+        gate.discard_pending_activation();
+    }
     input_stop.store(true, Ordering::Release);
     // The group is signalled while the launcher is still unreaped, so the unreaped launcher
     // reserves the group id (FR-017-AC-68).
@@ -1310,7 +1313,18 @@ fn wait_until(
                     .root_scope
                     .as_deref()
                     .expect("root gate belongs to root scope");
-                let reported = gate.poll_status();
+                let reported = match gate.poll_worker_status(ManagerStop {
+                    cancel,
+                    deadline,
+                    proof: Some(proof),
+                }) {
+                    Ok(reported) => Ok(reported),
+                    Err(PreflightError::Stop(_)) => continue,
+                    Err(
+                        PreflightError::Host(error)
+                        | PreflightError::StopWithCleanup { cleanup: error, .. },
+                    ) => Err(error),
+                };
                 if let Some(failure) = gate.confinement_failure() {
                     root.mark_confinement_failure(failure);
                 }

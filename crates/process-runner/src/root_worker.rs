@@ -224,6 +224,8 @@ impl<'a> RootWorkerActivation<'a> {
     }
 
     /// Wait without rebasing the proof deadline. Run this outside the launcher.
+    /// A confined launch grants its peer only after the trusted waiter confirms kernel
+    /// confinement and exec. An unconfined launch grants its peer after scope confirmation.
     ///
     /// # Errors
     /// Returns the first proof stop or a typed failure to activate the endpoint.
@@ -255,6 +257,11 @@ impl<'a> RootWorkerActivation<'a> {
                 }
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_waiting(&self) -> bool {
+        matches!(self.receiver.try_recv(), Err(mpsc::TryRecvError::Empty))
     }
 }
 
@@ -288,20 +295,23 @@ impl ProofBudget {
                 budget: self,
                 control: RootWorkerControl {
                     pending: Mutex::new(Some(Pending {
-                        supervisor: RootWorkerPeer {
-                            stream: supervisor,
-                            headroom: RootWorkerHeadroom {
-                                shared: Arc::new(ReservedHeadroom {
-                                    storage: StorageBudget::new(
-                                        StorageClass::Workspace,
-                                        host_bytes.get(),
-                                    ),
-                                    _reserved: reserve,
-                                }),
+                        activation: PendingWorkerActivation {
+                            supervisor: RootWorkerPeer {
+                                stream: supervisor,
+                                headroom: RootWorkerHeadroom {
+                                    shared: Arc::new(ReservedHeadroom {
+                                        storage: StorageBudget::new(
+                                            StorageClass::Workspace,
+                                            host_bytes.get(),
+                                        ),
+                                        _reserved: reserve,
+                                    }),
+                                },
                             },
+                            sender,
+                            abort: abort.clone(),
                         },
                         worker,
-                        sender,
                     })),
                     abort: abort.clone(),
                     confined: false,
@@ -329,9 +339,35 @@ pub(super) struct RootWorkerControl {
 
 #[derive(Debug)]
 struct Pending {
-    supervisor: RootWorkerPeer,
+    activation: PendingWorkerActivation,
     worker: UnixStream,
+}
+
+#[derive(Debug)]
+pub(super) struct PendingWorkerActivation {
+    supervisor: RootWorkerPeer,
     sender: mpsc::SyncSender<RootWorkerPeer>,
+    abort: RootWorkerAbort,
+}
+
+impl PendingWorkerActivation {
+    fn send(self) -> io::Result<()> {
+        self.sender
+            .try_send(self.supervisor)
+            .map_err(|_| io::Error::other("root worker supervisor declined activation"))
+    }
+
+    pub(super) fn publish_confined(self, stop: ManagerStop<'_>) -> Result<(), PreflightError> {
+        stop.check().map_err(PreflightError::Stop)?;
+        if self.abort.requested() {
+            return Err(PreflightError::Stop(PreflightStop::WorkerAborted));
+        }
+        let abort = self.abort.clone();
+        self.send().map_err(|_| {
+            abort.request();
+            PreflightError::Stop(PreflightStop::WorkerAborted)
+        })
+    }
 }
 
 impl RootWorkerControl {
@@ -339,14 +375,11 @@ impl RootWorkerControl {
         &self,
         mut gate: &UnixStream,
         stop: ManagerStop<'_>,
-    ) -> Result<(), PreflightError> {
-        let Pending {
-            supervisor,
-            worker,
-            sender,
-        } = self.pending.lock().unwrap().take().ok_or_else(|| {
-            PreflightError::Host(io::Error::other("root worker endpoint already consumed"))
-        })?;
+    ) -> Result<Option<PendingWorkerActivation>, PreflightError> {
+        let Pending { activation, worker } =
+            self.pending.lock().unwrap().take().ok_or_else(|| {
+                PreflightError::Host(io::Error::other("root worker endpoint already consumed"))
+            })?;
         stop.check().map_err(PreflightError::Stop)?;
         self.check_abort()?;
         if self.confined != self.output.is_some() {
@@ -362,15 +395,17 @@ impl RootWorkerControl {
         }
         stop.check().map_err(PreflightError::Stop)?;
         self.check_abort()?;
-        sender.try_send(supervisor).map_err(|_| {
-            PreflightError::Host(io::Error::other(
-                "root worker supervisor declined activation",
-            ))
-        })?;
+        let activation = if self.confined {
+            Some(activation)
+        } else {
+            activation.send().map_err(PreflightError::Host)?;
+            None
+        };
         stop.check().map_err(PreflightError::Stop)?;
         self.check_abort()?;
         gate.write_all(&[WORKER_START])
-            .map_err(PreflightError::Host)
+            .map_err(PreflightError::Host)?;
+        Ok(activation)
     }
 
     fn check_abort(&self) -> Result<(), PreflightError> {

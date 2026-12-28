@@ -12,7 +12,7 @@ use ix_trace_rs::implements;
 
 use crate::{
     memory::{ManagerStop, PreflightError},
-    root_worker::RootWorkerControl,
+    root_worker::{PendingWorkerActivation, RootWorkerControl},
     scope_gate_wire::{
         BootstrapFailure, CONFINED_READY, CONFINEMENT_FAILURE, GRANT, READY, READY_MESSAGE_LEN,
         RELEASE, ROOT_CONFINED_GRANT, ROOT_CONFINED_STDIO_GRANT, ROOT_GRANT, ROOT_WORKER_GRANT,
@@ -58,8 +58,10 @@ impl ScopeGate {
             }
         };
         let (scope, waiter, socket) = self.grant(stop, grant, confirm)?;
-        worker.grant(&socket, stop)?;
-        Ok((scope, RootGate::new(waiter, socket, worker.confined)))
+        let activation = worker.grant(&socket, stop)?;
+        let mut gate = RootGate::new(waiter, socket, worker.confined);
+        gate.activation = activation;
+        Ok((scope, gate))
     }
 
     fn grant<T>(
@@ -123,6 +125,7 @@ pub(super) struct RootGate {
     confined: bool,
     confined_ready: bool,
     confinement_failure: Option<BootstrapFailure>,
+    activation: Option<PendingWorkerActivation>,
 }
 
 impl RootGate {
@@ -137,6 +140,7 @@ impl RootGate {
             confined,
             confined_ready: false,
             confinement_failure: None,
+            activation: None,
         }
     }
 
@@ -150,6 +154,26 @@ impl RootGate {
 
     pub(super) fn confinement_failure(&self) -> Option<BootstrapFailure> {
         self.confinement_failure
+    }
+
+    pub(super) fn discard_pending_activation(&mut self) {
+        self.activation.take();
+    }
+
+    pub(super) fn poll_worker_status(
+        &mut self,
+        stop: ManagerStop<'_>,
+    ) -> Result<bool, PreflightError> {
+        let reported = self.poll_status().map_err(|error| {
+            self.discard_pending_activation();
+            PreflightError::Host(error)
+        })?;
+        if self.confined_ready {
+            if let Some(activation) = self.activation.take() {
+                activation.publish_confined(stop)?;
+            }
+        }
+        Ok(reported)
     }
 
     /// Recheck the pre-readiness frame after waitid observes the waiter exit.
@@ -532,6 +556,7 @@ mod tests {
                 confined: false,
                 confined_ready: false,
                 confinement_failure: None,
+                activation: None,
             };
             peer.write_all(&[tag, 0, 0, 0, 0]).unwrap();
             if trailing {
@@ -561,6 +586,7 @@ mod tests {
             confined: true,
             confined_ready: false,
             confinement_failure: None,
+            activation: None,
         };
         assert!(!gate.poll_status().unwrap());
         peer.write_all(&[CONFINEMENT_FAILURE]).unwrap();
@@ -589,6 +615,159 @@ mod tests {
         assert_eq!(decoded.error().raw_os_error(), None);
         assert!(BootstrapFailure::decode([0, wire[1], 0, 0]).is_none());
         assert!(BootstrapFailure::decode([wire[0], wire[1], 1, 0]).is_none());
+    }
+
+    fn bootstrapping_worker_gate(
+        mut handoff: crate::root_worker::RootWorkerHandoff<'_>,
+        stop: ManagerStop<'_>,
+    ) -> (RootGate, UnixStream, ConfinedFixture) {
+        let fixture = ConfinedFixture::new();
+        let confinement = fixture.confinement();
+        handoff.control.confined = true;
+        handoff.control.output = Some(confinement.output.claim().unwrap());
+        let (supervisor, mut waiter) = UnixStream::pair().unwrap();
+        let mut ready = [0; READY_MESSAGE_LEN];
+        ready[0] = READY;
+        ready[1..].copy_from_slice(&42_u32.to_le_bytes());
+        waiter.write_all(&ready).unwrap();
+        let (_, gate) = ScopeGate(supervisor)
+            .authorize_worker(stop, &handoff.control, |_| Ok(()))
+            .unwrap();
+        (gate, waiter, fixture)
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
+    fn confined_worker_activation_waits_for_complete_trusted_readiness() {
+        use crate::proof::{ProofBudget, ProofCeilings};
+        use std::num::NonZeroU64;
+
+        if !crate::scope_gate_wire::WORKER_ABI {
+            return;
+        }
+        let cancel = Cancel::new();
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            deadline(),
+            None,
+            &cancel,
+        );
+        let (handoff, activation) = budget
+            .prepare_root_worker(NonZeroU64::new(4096).unwrap())
+            .unwrap();
+        let stop = ManagerStop::outside_proof(&cancel, Some(budget.deadline()));
+        let (mut gate, mut waiter, _fixture) = bootstrapping_worker_gate(handoff, stop);
+        assert!(activation.is_waiting());
+        assert!(!gate.poll_worker_status(stop).unwrap());
+        waiter.write_all(&[CONFINED_READY, 0]).unwrap();
+        assert!(!gate.poll_worker_status(stop).unwrap());
+        assert!(activation.is_waiting());
+        waiter.write_all(&[0; 3]).unwrap();
+        assert!(!gate.poll_worker_status(stop).unwrap());
+        assert!(gate.confined_ready());
+        let peer = activation.wait().unwrap();
+        assert!(!gate.poll_worker_status(stop).unwrap());
+        drop(peer);
+        assert_eq!(budget.memory().live(), 0);
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
+    fn confined_worker_activation_refuses_failed_stopped_and_abandoned_bootstraps() {
+        use crate::{
+            proof::{ProofBudget, ProofCeilings},
+            root_worker::RootWorkerActivationError,
+            scope_gate_wire::BootstrapStage,
+        };
+        use std::num::NonZeroU64;
+
+        if !crate::scope_gate_wire::WORKER_ABI {
+            return;
+        }
+        enum Case {
+            Failure,
+            Aborted,
+            Cancelled,
+            Abandoned,
+        }
+        for case in [
+            Case::Failure,
+            Case::Aborted,
+            Case::Cancelled,
+            Case::Abandoned,
+        ] {
+            let cancel = Cancel::new();
+            let budget = ProofBudget::new(
+                Instant::now(),
+                ProofCeilings::default(),
+                deadline(),
+                None,
+                &cancel,
+            );
+            let (handoff, activation) = budget
+                .prepare_root_worker(NonZeroU64::new(4096).unwrap())
+                .unwrap();
+            let abort = activation.abort_handle();
+            let stop = ManagerStop::outside_proof(&cancel, Some(budget.deadline()));
+            let (mut gate, mut waiter, _fixture) = bootstrapping_worker_gate(handoff, stop);
+            assert!(activation.is_waiting());
+            if matches!(case, Case::Failure) {
+                let failure = BootstrapFailure::at(
+                    BootstrapStage::Namespaces,
+                    &io::Error::from_raw_os_error(1),
+                );
+                let mut frame = [CONFINEMENT_FAILURE; TARGET_STATUS_LEN];
+                frame[1..].copy_from_slice(&failure.encode());
+                waiter.write_all(&frame).unwrap();
+                assert!(matches!(
+                    gate.poll_worker_status(stop),
+                    Err(PreflightError::Host(_))
+                ));
+                assert!(matches!(
+                    activation.wait(),
+                    Err(RootWorkerActivationError::NotGranted)
+                ));
+            } else {
+                waiter.write_all(&[CONFINED_READY, 0, 0, 0, 0]).unwrap();
+                match case {
+                    Case::Aborted => {
+                        abort.request();
+                        assert!(matches!(
+                            gate.poll_worker_status(stop),
+                            Err(PreflightError::Stop(PreflightStop::WorkerAborted))
+                        ));
+                        assert!(matches!(
+                            activation.wait(),
+                            Err(RootWorkerActivationError::Aborted)
+                        ));
+                    }
+                    Case::Cancelled => {
+                        abort.request();
+                        cancel.cancel(CancelCause::Requested);
+                        assert!(matches!(
+                            gate.poll_worker_status(stop),
+                            Err(PreflightError::Stop(PreflightStop::Cancelled(
+                                CancelCause::Requested
+                            )))
+                        ));
+                        assert!(
+                            matches!(activation.wait(), Err(RootWorkerActivationError::Stopped(stop)) if std::ptr::eq(stop, budget.stopped().unwrap()))
+                        );
+                    }
+                    Case::Abandoned => {
+                        drop(activation);
+                        assert!(matches!(
+                            gate.poll_worker_status(stop),
+                            Err(PreflightError::Stop(PreflightStop::WorkerAborted))
+                        ));
+                        assert!(abort.requested());
+                    }
+                    Case::Failure => unreachable!(),
+                }
+            }
+            assert_eq!(budget.memory().live(), 0);
+        }
     }
 
     #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
@@ -880,7 +1059,8 @@ mod tests {
         let (_, mut gate) = gate
             .authorize_worker(stop, &handoff.control, |_| Ok(()))
             .unwrap();
-        while !gate.poll_status().unwrap() {
+        assert!(activation.is_waiting());
+        while !gate.poll_worker_status(stop).unwrap() {
             stop.check().unwrap();
             thread::sleep(Duration::from_millis(10));
         }
@@ -940,8 +1120,9 @@ mod tests {
         let (_, mut gate) = gate
             .authorize_worker(stop, &handoff.control, |_| Ok(()))
             .unwrap();
+        assert!(activation.is_waiting());
         while !gate.confined_ready() {
-            gate.poll_status().unwrap();
+            gate.poll_worker_status(stop).unwrap();
             stop.check().unwrap();
             thread::sleep(Duration::from_millis(10));
         }
@@ -953,7 +1134,7 @@ mod tests {
         peer.read_exact(&mut response).unwrap();
         assert_eq!(&response, b"pong");
         assert_eq!(peer.read(&mut [0]).unwrap(), 0);
-        while !gate.poll_status().unwrap() {
+        while !gate.poll_worker_status(stop).unwrap() {
             stop.check().unwrap();
             thread::sleep(Duration::from_millis(10));
         }

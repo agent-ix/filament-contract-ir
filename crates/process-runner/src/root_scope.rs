@@ -223,8 +223,9 @@ impl ProofBudget {
         self.launch_worker(command, output_bytes, owners, handoff, None)
     }
 
-    /// Launch the worker with the Linux confinement bootstrap. The early supervisor endpoint
-    /// grants transport only. Accepting a result requires separate verified confinement.
+    /// Launch the worker with the Linux confinement bootstrap. The supervisor endpoint
+    /// becomes available after the trusted waiter confirms confined exec. Accepting a
+    /// result also requires verified root teardown.
     ///
     /// # Errors
     /// Returns an original stop or launch failure. An unavailable bootstrap cannot become
