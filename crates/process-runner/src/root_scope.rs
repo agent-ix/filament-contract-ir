@@ -152,7 +152,8 @@ pub struct RootWorkerConfinement {
 impl RootWorkerConfinement {
     /// Create an empty private output directory under a supervisor-controlled staging parent.
     /// Supply the read-only source and toolchain roots in addition to the working directory.
-    /// The supervisor owns the resulting artifact directory and its eventual cleanup.
+    /// The supervisor must exclusively control the staging entries. It owns the resulting
+    /// artifact directory and its eventual cleanup. Each output directory admits one launch.
     ///
     /// # Errors
     /// Returns an error if staging overlaps protected inputs or its identity cannot be verified.
@@ -253,11 +254,10 @@ impl ProofBudget {
             return Err(RootScopeLaunchError::WorkerAborted);
         }
         handoff.control.confined = confinement.is_some();
-        handoff.control.output = confinement.map(|value| Arc::clone(&value.output));
         let command = same_binary_worker_command(command.0)
             .and_then(|mut command| {
                 if let Some(confinement) = confinement {
-                    confinement.output.empty_descriptor()?;
+                    handoff.control.output = Some(confinement.output.claim()?);
                     command.current_dir(&confinement.working_directory);
                 }
                 Ok(command)

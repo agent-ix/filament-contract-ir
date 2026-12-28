@@ -18,7 +18,7 @@ use filament_exact::{Stop, StopRecord, StorageBudget, StorageClass, StorageLease
 use crate::{
     memory::{ManagerStop, PreflightError, PreflightStop},
     proof::ProofBudget,
-    root_worker_output::ProofOutputRoot,
+    root_worker_output::ProofOutputGrant,
     scope_gate_wire::{OUTPUT_ENDPOINT, WORKER_ABI, WORKER_ENDPOINT, WORKER_FD_ENV, WORKER_START},
 };
 
@@ -280,7 +280,7 @@ pub(super) struct RootWorkerControl {
     pending: Mutex<Option<Pending>>,
     pub(super) abort: RootWorkerAbort,
     pub(super) confined: bool,
-    pub(super) output: Option<Arc<ProofOutputRoot>>,
+    pub(super) output: Option<ProofOutputGrant>,
 }
 
 #[derive(Debug)]

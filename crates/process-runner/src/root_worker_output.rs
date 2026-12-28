@@ -4,11 +4,16 @@ use std::{
     fs::File,
     io,
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 
 #[derive(Debug)]
 pub(super) struct ProofOutputRoot {
     path: PathBuf,
+    claimed: AtomicBool,
     #[cfg(target_os = "linux")]
     parent: File,
     #[cfg(target_os = "linux")]
@@ -19,12 +24,36 @@ impl ProofOutputRoot {
     pub(super) fn path(&self) -> &Path {
         &self.path
     }
+
+    pub(super) fn claim(self: &Arc<Self>) -> io::Result<ProofOutputGrant> {
+        self.claimed
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "proof output was already granted",
+                )
+            })?;
+        self.empty_descriptor()?;
+        Ok(ProofOutputGrant(Arc::clone(self)))
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct ProofOutputGrant(Arc<ProofOutputRoot>);
+
+impl ProofOutputGrant {
+    pub(super) fn empty_descriptor(&self) -> io::Result<&File> {
+        self.0.empty_descriptor()
+    }
 }
 
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
-    use rustix::fs::{mkdirat, open, openat, Mode, OFlags};
+    use rustix::fs::{
+        mkdirat, open, openat, statat, unlinkat, AtFlags, FileType, Mode, OFlags, Stat,
+    };
     use std::{
         fs,
         io::Read,
@@ -43,6 +72,18 @@ mod linux {
     fn identity(directory: &File) -> io::Result<(u64, u64)> {
         let status = directory.metadata()?;
         Ok((status.dev(), status.ino()))
+    }
+
+    fn cleanup_failed_create(parent: &File, name: &str, created: &Stat) {
+        if let Ok(entry) = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+            if FileType::from_raw_mode(entry.st_mode) == FileType::Directory
+                && (entry.st_dev, entry.st_ino) == (created.st_dev, created.st_ino)
+            {
+                // The staging parent is supervisor-controlled. Remove only the same empty
+                // directory entry, without following links or removing any contents.
+                let _ = unlinkat(parent, name, AtFlags::REMOVEDIR);
+            }
+        }
     }
 
     fn check_mount(directory: &File) -> io::Result<()> {
@@ -109,14 +150,25 @@ mod linux {
             File::open("/dev/urandom")?.read_exact(&mut random)?;
             let name = format!("filament-proof-{:032x}", u128::from_ne_bytes(random));
             mkdirat(&parent, name.as_str(), Mode::RUSR | Mode::WUSR | Mode::XUSR)?;
-            let directory = File::from(openat(&parent, name.as_str(), FLAGS, Mode::empty())?);
-            let result = Self {
-                path: staging.join(name),
-                parent,
-                directory,
-            };
-            result.empty_descriptor()?;
-            Ok(result)
+            let created = statat(&parent, name.as_str(), AtFlags::SYMLINK_NOFOLLOW)?;
+            let result = (|| {
+                let directory = File::from(openat(&parent, name.as_str(), FLAGS, Mode::empty())?);
+                if identity(&directory)? != (created.st_dev, created.st_ino) {
+                    return Err(invalid("proof output directory changed at creation"));
+                }
+                let root = Self {
+                    path: staging.join(&name),
+                    claimed: AtomicBool::new(false),
+                    parent: parent.try_clone()?,
+                    directory,
+                };
+                root.empty_descriptor()?;
+                Ok(root)
+            })();
+            if result.is_err() {
+                cleanup_failed_create(&parent, &name, &created);
+            }
+            result
         }
 
         pub(super) fn verify(&self) -> io::Result<()> {

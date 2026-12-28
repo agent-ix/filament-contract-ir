@@ -795,6 +795,24 @@ mod tests {
     }
 
     #[test]
+    #[trace("FSpec-FR-833-AC-28")]
+    fn confined_worker_output_authority_is_consumed_once() {
+        let fixture = ConfinedFixture::new();
+        let confinement = fixture.confinement();
+        thread::scope(|scope| {
+            let first = scope.spawn(|| confinement.output.claim());
+            let second = scope.spawn(|| confinement.output.claim());
+            let results = [first.join().unwrap(), second.join().unwrap()];
+            assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+            assert_eq!(
+                results.into_iter().find_map(Result::err).unwrap().kind(),
+                io::ErrorKind::AlreadyExists,
+            );
+        });
+        assert!(confinement.output_path().unwrap().is_dir());
+    }
+
+    #[test]
     #[ignore = "requires Linux user, mount and PID namespaces, Landlock and seccomp"]
     #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
     fn confined_root_worker_namespace_live() {
@@ -816,7 +834,7 @@ mod tests {
             .unwrap();
         handoff.control.confined = true;
         let confinement = fixture.confinement();
-        handoff.control.output = Some(std::sync::Arc::clone(&confinement.output));
+        handoff.control.output = Some(confinement.output.claim().unwrap());
         let target = fixture.command();
         let (mut command, gate) = prepare(None, &target, true).unwrap();
         let mut waiter = command.spawn().unwrap();
