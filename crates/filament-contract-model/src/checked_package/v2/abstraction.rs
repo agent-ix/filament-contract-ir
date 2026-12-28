@@ -57,6 +57,10 @@ use super::rust_spelling::{is_rust_field, is_rust_identifier, is_rust_path, is_r
 use super::stage_storage::{self, Path, Refusal, Site as ChargeSite};
 use super::state::resolve_operation;
 use super::term_view::TermNode;
+use super::typed_terms::{
+    CheckedAbstractionConstructor, CheckedAbstractionConversion,
+    CheckedAbstractionFieldSelector as FieldSelector, CheckedAbstractionOutcome,
+};
 use super::{
     BodyTerm, BoundedDomainForm, CheckedNodeKind, CheckedSemanticNodeV2, CorrespondenceForm,
     ModelForm, ReadContext, RelationForm, ScalarTypeForm,
@@ -71,12 +75,19 @@ use crate::checked_package::shared::{
 use crate::checked_package::terms::TermSource;
 use ix_trace_rs::implements;
 
-/// One `{name, rust_*}` binding: a `fields` entry (`rust_field`) or a
-/// `parameters` entry (`rust_parameter`).
+/// One named parameter and its checked view.
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Binding {
     name: Box<str>,
     rust: Box<str>,
+    view: ValueView,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct FieldEntry {
+    name: Box<str>,
+    selector: FieldSelector,
+    conversion: Option<CheckedAbstractionConversion>,
     view: ValueView,
 }
 
@@ -99,7 +110,8 @@ struct ObjectEntry {
     type_id: CheckedNodeId,
     rust_type: Vec<Box<str>>,
     identity_field: Option<Box<str>>,
-    fields: Vec<Binding>,
+    constructor: Option<CheckedAbstractionConstructor>,
+    fields: Vec<FieldEntry>,
 }
 
 /// A `populations` entry.
@@ -129,6 +141,10 @@ struct FrameEntry {
     receiver: Box<str>,
     parameters: Vec<Binding>,
     result_view: Option<ValueView>,
+    outcomes: Option<Vec<CheckedAbstractionOutcome>>,
+    type_arguments: Option<Vec<Vec<Box<str>>>>,
+    effects: Option<Vec<Box<str>>>,
+    executor: Option<Vec<Box<str>>>,
 }
 
 /// An abstraction relation body as the wire carries it, entries in wire
@@ -379,7 +395,11 @@ pub(super) fn identifier(object: TermNode<'_>, key: &str, ctx: &Parse<'_, '_>) -
     text(object, key, ctx).filter(|name| is_identifier(name))
 }
 pub(super) fn path(object: TermNode<'_>, key: &str, ctx: &Parse<'_, '_>) -> Option<Vec<Box<str>>> {
-    let items = object.get(key)?.items()?;
+    rust_path(object.get(key)?, ctx)
+}
+
+fn rust_path(value: TermNode<'_>, ctx: &Parse<'_, '_>) -> Option<Vec<Box<str>>> {
+    let items = value.items()?;
     items.clone().next()?;
     let mut result = match ctx.vec(items.clone().count()) {
         Ok(v) => v,
@@ -389,6 +409,70 @@ pub(super) fn path(object: TermNode<'_>, key: &str, ctx: &Parse<'_, '_>) -> Opti
         result.push(ctx.copy(item.as_str().filter(|text| !text.is_empty())?)?);
     }
     Some(result)
+}
+
+fn with_optional_members<'d>(
+    value: TermNode<'d>,
+    required: &[&str],
+    optional: &[&str],
+    at: &Path<'static>,
+    ctx: &Parse<'_, '_>,
+) -> Result<TermNode<'d>, Defect> {
+    let members = value.members().ok_or_else(|| ctx.invalid(at))?;
+    // The document reader has already checked uniqueness of object keys.
+    for (name, _) in members {
+        if !required.contains(&name) && !optional.contains(&name) {
+            let base = Trail::Base(at.steps());
+            return Err(ctx.invalid_trail(&base.key(name)));
+        }
+    }
+    if required.iter().all(|member| value.get(member).is_some()) {
+        Ok(value)
+    } else {
+        Err(ctx.invalid(at))
+    }
+}
+
+fn optional_path(
+    object: TermNode<'_>,
+    key: &'static str,
+    at: &Path<'static>,
+    ctx: &Parse<'_, '_>,
+) -> Result<Option<Vec<Box<str>>>, Defect> {
+    object
+        .get(key)
+        .map(|value| rust_path(value, ctx).ok_or_else(|| ctx.invalid(&at.key(key))))
+        .transpose()
+}
+
+fn read_identifier(
+    value: TermNode<'_>,
+    at: &Path<'static>,
+    ctx: &Parse<'_, '_>,
+) -> Result<Box<str>, Defect> {
+    value
+        .as_str()
+        .filter(|name| is_identifier(name))
+        .and_then(|name| ctx.copy(name))
+        .ok_or_else(|| ctx.invalid(at))
+}
+
+fn optional_entries<'d, T>(
+    object: TermNode<'d>,
+    key: &'static str,
+    at: &Path<'static>,
+    read: impl Fn(TermNode<'d>, &Path<'static>, &Parse<'_, '_>) -> Result<T, Defect>,
+    allow_empty: bool,
+    ctx: &Parse<'_, '_>,
+) -> Result<Option<Vec<T>>, Defect> {
+    let Some(value) = object.get(key) else {
+        return Ok(None);
+    };
+    let items = value.items().ok_or_else(|| ctx.invalid(&at.key(key)))?;
+    if !allow_empty && items.len() == 0 {
+        return Err(ctx.invalid(&at.key(key)));
+    }
+    entries(object, key, at, read, ctx).map(Some)
 }
 pub(super) fn closed<'d>(
     value: TermNode<'d>,
@@ -450,6 +534,50 @@ fn read_binding(
         }),
         _ => Err(ctx.invalid(at)),
     }
+}
+
+#[implements("FR-451-AC-13")]
+fn read_field(
+    value: TermNode<'_>,
+    at: &Path<'static>,
+    ctx: &Parse<'_, '_>,
+) -> Result<FieldEntry, Defect> {
+    let object = with_optional_members(
+        value,
+        &["name", "view"],
+        &["rust_field", "getter", "conversion"],
+        at,
+        ctx,
+    )?;
+    let selector = match (object.get("rust_field"), object.get("getter")) {
+        (Some(_), None) => FieldSelector::Field(
+            text(object, "rust_field", ctx).ok_or_else(|| ctx.invalid(&at.key("rust_field")))?,
+        ),
+        (None, Some(getter)) => FieldSelector::Getter(
+            rust_path(getter, ctx).ok_or_else(|| ctx.invalid(&at.key("getter")))?,
+        ),
+        _ => return Err(ctx.invalid(at)),
+    };
+    let conversion = if let Some(conversion) = object.get("conversion") {
+        let at = at.key("conversion");
+        let conversion = with_optional_members(conversion, &["forward", "inverse"], &[], &at, ctx)?;
+        Some(CheckedAbstractionConversion {
+            forward: path(conversion, "forward", ctx)
+                .ok_or_else(|| ctx.invalid(&at.key("forward")))?,
+            inverse: path(conversion, "inverse", ctx)
+                .ok_or_else(|| ctx.invalid(&at.key("inverse")))?,
+        })
+    } else {
+        None
+    };
+    let view = object.get("view").ok_or_else(|| ctx.invalid(at))?;
+    let base = Trail::Base(at.steps());
+    Ok(FieldEntry {
+        name: identifier(object, "name", ctx).ok_or_else(|| ctx.invalid(&at.key("name")))?,
+        selector,
+        conversion,
+        view: read_value_view(view, &base.key("view"), ctx)?,
+    })
 }
 
 fn closed_trail<'d>(
@@ -558,12 +686,13 @@ fn read_object(
     at: &Path<'static>,
     ctx: &Parse<'_, '_>,
 ) -> Result<ObjectEntry, Defect> {
-    if !value.exact_members(&["type", "rust_type", "fields"])
-        && !value.exact_members(&["type", "rust_type", "identity", "fields"])
-    {
-        return Err(ctx.invalid(at));
-    }
-    let object = value;
+    let object = with_optional_members(
+        value,
+        &["type", "rust_type", "fields"],
+        &["identity", "constructor"],
+        at,
+        ctx,
+    )?;
     let fail = || ctx.invalid(at);
     let identity_field = match object.get("identity") {
         None => None,
@@ -574,17 +703,27 @@ fn read_object(
             Some(text(identity, "field", ctx).ok_or_else(|| ctx.invalid_trail(&identity_at))?)
         }
     };
+    let constructor = if let Some(constructor) = object.get("constructor") {
+        let at = at.key("constructor");
+        let constructor =
+            with_optional_members(constructor, &["path", "arguments"], &[], &at, ctx)?;
+        let arguments = entries(constructor, "arguments", &at, read_identifier, ctx)?;
+        if arguments.is_empty() {
+            return Err(ctx.invalid(&at.key("arguments")));
+        }
+        Some(CheckedAbstractionConstructor {
+            path: path(constructor, "path", ctx).ok_or_else(|| ctx.invalid(&at.key("path")))?,
+            arguments,
+        })
+    } else {
+        None
+    };
     Ok(ObjectEntry {
         type_id: node_key(object, "type", at, ctx)?,
         rust_type: path(object, "rust_type", ctx).ok_or_else(fail)?,
         identity_field,
-        fields: entries(
-            object,
-            "fields",
-            at,
-            |field, field_at, ctx| read_binding(field, "rust_field", field_at, ctx),
-            ctx,
-        )?,
+        constructor,
+        fields: entries(object, "fields", at, read_field, ctx)?,
     })
 }
 
@@ -647,7 +786,7 @@ fn read_frame(
     at: &Path<'static>,
     ctx: &Parse<'_, '_>,
 ) -> Result<FrameEntry, Defect> {
-    let object = closed(
+    let object = with_optional_members(
         value,
         &[
             "context",
@@ -657,6 +796,7 @@ fn read_frame(
             "parameters",
             "result_view",
         ],
+        &["outcomes", "type_arguments", "effects", "executor"],
         at,
         ctx,
     )?;
@@ -687,6 +827,29 @@ fn read_frame(
                 Some(read_value_view(value, &result_at, ctx)?)
             }
         },
+        outcomes: optional_entries(object, "outcomes", at, read_outcome, false, ctx)?,
+        type_arguments: optional_entries(
+            object,
+            "type_arguments",
+            at,
+            |value, at, ctx| rust_path(value, ctx).ok_or_else(|| ctx.invalid(at)),
+            false,
+            ctx,
+        )?,
+        effects: optional_entries(object, "effects", at, read_identifier, true, ctx)?,
+        executor: optional_path(object, "executor", at, ctx)?,
+    })
+}
+
+fn read_outcome(
+    value: TermNode<'_>,
+    at: &Path<'static>,
+    ctx: &Parse<'_, '_>,
+) -> Result<CheckedAbstractionOutcome, Defect> {
+    let object = with_optional_members(value, &["path", "tag"], &[], at, ctx)?;
+    Ok(CheckedAbstractionOutcome {
+        path: path(object, "path", ctx).ok_or_else(|| ctx.invalid(&at.key("path")))?,
+        tag: identifier(object, "tag", ctx).ok_or_else(|| ctx.invalid(&at.key("tag")))?,
     })
 }
 
@@ -998,6 +1161,20 @@ fn check_order<Body>(
         return out_of_order(frames_at, cx);
     }
     for (index, entry) in body.frames.iter().enumerate() {
+        let at = frames_at.index(index);
+        if let Some(outcomes) = &entry.outcomes {
+            if let Some(offset) = outcomes
+                .windows(2)
+                .position(|pair| (&pair[0].path, &pair[0].tag) > (&pair[1].path, &pair[1].tag))
+            {
+                return out_of_order(at.key("outcomes").index(offset + 1), cx);
+            }
+        }
+        if let Some(effects) = &entry.effects {
+            if let Some(offset) = effects.windows(2).position(|pair| pair[0] > pair[1]) {
+                return out_of_order(at.key("effects").index(offset + 1), cx);
+            }
+        }
         if !ascending(
             entry
                 .parameters
@@ -1835,14 +2012,59 @@ fn check_object<Body: super::model_members::EmptyAggregateBody>(
     {
         return Err(malformed(at.key("identity").key("field"), cx));
     }
-    match entry
-        .fields
-        .iter()
-        .position(|field| !is_rust_field(&field.rust))
-    {
-        Some(index) => Err(malformed(fields_at.index(index), cx)),
-        None => Ok(()),
+    for (index, field) in entry.fields.iter().enumerate() {
+        let at = fields_at.index(index);
+        match &field.selector {
+            FieldSelector::Field(field) if !is_rust_field(field) => {
+                return Err(malformed(at, cx));
+            }
+            FieldSelector::Getter(getter) if !is_rust_path(getter) => {
+                return Err(malformed(at.key("getter"), cx));
+            }
+            _ => {}
+        }
+        if let Some(conversion) = &field.conversion {
+            for (component, path) in [
+                ("forward", &conversion.forward),
+                ("inverse", &conversion.inverse),
+            ] {
+                if !is_rust_path(path) {
+                    return Err(malformed(at.key("conversion").key(component), cx));
+                }
+            }
+        }
     }
+    if let Some(constructor) = &entry.constructor {
+        let constructor_at = at.key("constructor");
+        let arguments_at = constructor_at.key("arguments");
+        let invalid = |at, cx: &mut ReadContext| adapter_failure(at, &entry.type_id, cx);
+        let repeat = super::graph_storage::first_repeat(constructor.arguments.iter(), cx)?;
+        for (index, argument) in constructor.arguments.iter().enumerate() {
+            if repeat == Some(index)
+                || entry
+                    .fields
+                    .binary_search_by(|field| field.name.cmp(argument))
+                    .is_err()
+            {
+                return Err(invalid(arguments_at.index(index), cx));
+            }
+        }
+        let expected = graph.owners.refinement_object_fields(&entry.type_id);
+        if constructor.arguments.len() != entry.fields.len()
+            || !expected.is_some_and(|names| {
+                names
+                    .iter()
+                    .map(Box::as_ref)
+                    .eq(entry.fields.iter().map(|field| field.name.as_ref()))
+            })
+        {
+            return Err(invalid(arguments_at, cx));
+        }
+        if !is_rust_path(&constructor.path) {
+            return Err(malformed(constructor_at.key("path"), cx));
+        }
+    }
+    Ok(())
 }
 
 /// A frame entry: the operation's resolution, its parameter list, the
@@ -1953,14 +2175,112 @@ fn check_frame<Body: super::model_members::EmptyAggregateBody>(
     if !is_rust_path(&entry.function) || !is_rust_receiver(&entry.receiver) {
         return Err(malformed(*at, cx));
     }
-    match entry
+    if let Some(index) = entry
         .parameters
         .iter()
         .position(|parameter| !is_rust_identifier(&parameter.rust))
     {
-        Some(index) => Err(malformed(parameters_at.index(index), cx)),
-        None => Ok(()),
+        return Err(malformed(parameters_at.index(index), cx));
     }
+    check_frame_adapters(entry, at, graph, cx)
+}
+
+#[implements("FR-451-AC-13")]
+fn check_frame_adapters<Body: super::model_members::EmptyAggregateBody>(
+    entry: &FrameEntry,
+    at: &Path<'static>,
+    graph: &StepGraph<'_, '_, Body>,
+    cx: &mut ReadContext,
+) -> Result<(), ValidationFailure> {
+    let malformed =
+        |at: Path<'static>, cx: &mut ReadContext| adapter_failure(at, &entry.context, cx);
+    if let Some(outcomes) = &entry.outcomes {
+        let at = at.key("outcomes");
+        let Some(view) = &entry.result_view else {
+            return Err(malformed(at, cx));
+        };
+        let Some(owner) = graph.owners.owner_by_key(&view.type_id) else {
+            return Err(malformed(at, cx));
+        };
+        let Some(cases) = owner.package.variant_types.get(owner.node) else {
+            return Err(malformed(at, cx));
+        };
+        if graph.owners.variant_family(&view.type_id) != Some("union") {
+            return Err(malformed(at, cx));
+        }
+        let repeat = super::graph_storage::first_repeat(outcomes.iter().map(|item| &item.tag), cx)?;
+        let mut previous: Option<&[Box<str>]> = None;
+        for (index, outcome) in outcomes.iter().enumerate() {
+            let path_at = at.index(index).key("path");
+            if !is_rust_path(&outcome.path)
+                || previous.is_some_and(|path| outcome.path.starts_with(path))
+            {
+                return Err(malformed(path_at, cx));
+            }
+            previous = Some(&outcome.path);
+            if repeat == Some(index) {
+                return Err(malformed(at.index(index).key("tag"), cx));
+            }
+            let Some(case) = cases.get(&outcome.tag) else {
+                return Err(malformed(at.index(index).key("tag"), cx));
+            };
+            let Some(arm) = view
+                .members
+                .binary_search_by(|member| member.name.cmp(&outcome.tag))
+                .ok()
+            else {
+                return Err(malformed(at.index(index).key("tag"), cx));
+            };
+            // The regular recursive view pass checks each arm's admitted
+            // payload type. A nullary arm can only carry an empty child view.
+            if case.payload.is_none() && !view.members[arm].view.members.is_empty() {
+                return Err(malformed(at.index(index).key("tag"), cx));
+            }
+        }
+        if outcomes.len() != cases.len() || outcomes.len() != view.members.len() {
+            return Err(malformed(at, cx));
+        }
+    }
+    if let Some(arguments) = &entry.type_arguments {
+        for (index, path) in arguments.iter().enumerate() {
+            if !is_rust_path(path) {
+                return Err(malformed(at.key("type_arguments").index(index), cx));
+            }
+        }
+    }
+    if let Some(effects) = &entry.effects {
+        // The checked context supplies receiver fields. No checked carrier
+        // maps this operation's effects to declared environment channels.
+        let fields = graph.owners.refinement_object_fields(&entry.context);
+        for (index, effect) in effects.iter().enumerate() {
+            let repeated = index != 0 && effects[index - 1] == *effect;
+            if repeated || !fields.is_some_and(|fields| fields.binary_search(effect).is_ok()) {
+                return Err(malformed(at.key("effects").index(index), cx));
+            }
+        }
+    }
+    if entry
+        .executor
+        .as_ref()
+        .is_some_and(|path| !is_rust_path(path))
+    {
+        return Err(malformed(at.key("executor"), cx));
+    }
+    Ok(())
+}
+
+fn adapter_failure(
+    at: Path<'static>,
+    locus: &CheckedNodeId,
+    cx: &mut ReadContext,
+) -> ValidationFailure {
+    failure(
+        cx,
+        CheckedPackageRefusalCode::InvalidModelBinding,
+        at,
+        Some(CheckedPackageRefusalCause::UnpreservedModelMeaning),
+        locus,
+    )
 }
 
 /// Package-wide key uniqueness over every admitted node, in ascending
@@ -2215,6 +2535,279 @@ mod document_storage_tests {
             Err(_) => panic!("numeric tuple position passes value-view wire parsing"),
         };
         assert_eq!(body.objects[0].fields[0].view.members[0].name.as_ref(), "0");
+    }
+
+    #[trace("FR-451-AC-13")]
+    #[test]
+    fn binding_suffixes_are_retained_and_encoded_canonically() {
+        let body = json!({
+            "term": "abstraction_relation",
+            "objects": [{
+                "type": node_id('a'),
+                "rust_type": ["Wallet"],
+                "constructor": {"path": ["Wallet", "new"], "arguments": ["balance", "account"]},
+                "fields": [
+                    {"name": "account", "rust_field": "account", "view": {"type": node_id('b'), "members": []}},
+                    {
+                        "name": "balance", "getter": ["Wallet", "balance"],
+                        "conversion": {"forward": ["into_model"], "inverse": ["from_model"]},
+                        "view": {"type": node_id('b'), "members": []}
+                    }
+                ]
+            }],
+            "populations": [],
+            "frames": [{
+                "context": node_id('a'), "operation": "debit",
+                "function": ["Wallet", "debit"], "receiver": "self",
+                "parameters": [], "result_view": {"type": node_id('c'), "members": []},
+                "outcomes": [{"path": ["Err", "Short"], "tag": "short"}, {"path": ["Ok"], "tag": "success"}],
+                "type_arguments": [["Currency"], ["Unit"]],
+                "effects": ["account", "balance"],
+                "executor": ["run"]
+            }]
+        });
+        let limits = filament_canonical::Limits::new(4096);
+        let typed: super::super::typed_terms::CheckedTerm =
+            serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&typed).unwrap(), body);
+        assert_eq!(
+            filament_canonical::to_vec(&typed, limits).unwrap(),
+            filament_canonical::to_vec(&body, limits).unwrap()
+        );
+        let mut permutation = body.clone();
+        permutation["objects"][0]["constructor"]["arguments"]
+            .as_array_mut()
+            .unwrap()
+            .swap(0, 1);
+        let permuted: super::super::typed_terms::CheckedTerm =
+            serde_json::from_value(permutation).unwrap();
+        assert_ne!(
+            filament_canonical::to_vec(&typed, limits).unwrap(),
+            filament_canonical::to_vec(&permuted, limits).unwrap(),
+        );
+
+        let parse = |wire: serde_json::Value| {
+            let node = node(wire);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
+            let ctx = Parse::new(&mut cx, &[], 0, &node.node_id);
+            let site = Site {
+                node: &node,
+                position: 0,
+            };
+            read_body(TermNode::of(&node.body), &site.body_at(), &ctx)
+                .map_err(|defect| ctx.finish(defect))
+        };
+        let parsed = parse(body.clone()).unwrap_or_else(|_| panic!("valid binding suffix wire"));
+        let constructor = parsed.objects[0].constructor.as_ref().unwrap();
+        assert_eq!(constructor.arguments[0].as_ref(), "balance");
+        assert!(
+            matches!(&parsed.objects[0].fields[1].selector, FieldSelector::Getter(path) if path[1].as_ref() == "balance")
+        );
+        assert_eq!(parsed.frames[0].effects.as_ref().unwrap().len(), 2);
+        assert_eq!(
+            parsed.frames[0].outcomes.as_ref().unwrap()[0].tag.as_ref(),
+            "short"
+        );
+
+        let mut both = body.clone();
+        both["objects"][0]["fields"][1]["rust_field"] = json!("balance");
+        let mut neither = body.clone();
+        neither["objects"][0]["fields"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("getter");
+        let mut null_executor = body.clone();
+        null_executor["frames"][0]["executor"] = serde_json::Value::Null;
+        for invalid in [both, neither, null_executor] {
+            assert!(
+                serde_json::from_value::<super::super::typed_terms::CheckedTerm>(invalid.clone())
+                    .is_err()
+            );
+            assert!(parse(invalid).is_err());
+        }
+
+        let mut unordered = body;
+        unordered["frames"][0]["effects"] = json!(["balance", "account"]);
+        let node = node(unordered.clone());
+        let site = Site {
+            node: &node,
+            position: 0,
+        };
+        let bounds = crate::checked_package::v2::test_unbounded_bounds();
+        let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+        let mut cx = ReadContext::bounded(&bounds, &storage);
+        let parsed = parse(unordered).unwrap_or_else(|_| panic!("order is checked after shape"));
+        let Err(ValidationFailure::Refused(refusal)) = check_order(&site, &parsed, &mut cx) else {
+            panic!("noncanonical effects must refuse");
+        };
+        assert_eq!(
+            refusal.loci[0].path.as_ref().unwrap().as_str(),
+            "/semantic_graph/nodes/0/body/frames/0/effects/1"
+        );
+    }
+
+    #[trace("FR-451-AC-13")]
+    #[test]
+    fn binding_outcomes_refuse_a_repeated_path_with_distinct_model_tags() {
+        use super::super::model_members::tests::{document, object_type, read, WIDGET};
+        use super::super::model_members::{declaration_id, DeclarationForm};
+
+        const RESULT: &str = "ix://acme/orders/Result";
+        let mut context = object_type(WIDGET, &[], vec![]);
+        context["operations"] = json!([{
+            "identity": format!("{WIDGET}/act"),
+            "name": "act",
+            "params": [],
+            "returns": {
+                "typeRef": RESULT,
+                "multiplicity": {"lower": 1, "upper": 1, "ordered": false, "unique": true}
+            }
+        }]);
+        let result = json!({
+            "identity": RESULT,
+            "kind": {"module": "acme/orders", "name": "variant"},
+            "variants": [
+                {"identity": format!("{RESULT}/Success"), "name": "Success", "payloadType": "ix://filament/native/Integer"},
+                {"identity": format!("{RESULT}/Short"), "name": "Short"}
+            ]
+        });
+        let mut selected = document(vec![context, result]);
+        selected["constructs"].as_array_mut().unwrap().push(json!({
+            "kind": {"module": "acme/orders", "name": "variant"},
+            "construct": {"meaning": "filament.meaning.model.variant-type/v1"}
+        }));
+        let models = [read(&selected).expect("selected object, operation and result union")];
+        let owned = |semantic_form: &str, form: DeclarationForm, declaration: &str| {
+            let mut owned = node(json!({"term": "aggregate", "members": []}));
+            owned.node_tag = "model".into();
+            owned.semantic_form = semantic_form.into();
+            owned.node_id = declaration_id("acme/orders", form, declaration);
+            owned.semantic_type = owned.node_id.clone();
+            owned.owner = Some(CheckedNodeOwner::Model {
+                identity: "acme/orders".into(),
+                node: declaration.into(),
+            });
+            owned
+        };
+        let context = owned("object_type", DeclarationForm::ObjectType, WIDGET);
+        let result = owned("variant_type", DeclarationForm::VariantType, RESULT);
+        let mut integer = node(json!({"term": "aggregate", "members": []}));
+        integer.node_tag = "scalar_type".into();
+        integer.semantic_form = "integer".into();
+        integer.node_id = CheckedNodeId {
+            package: "fixture".into(),
+            path: vec![
+                CheckedNodePathSegment::Name("scalar_type".into()),
+                CheckedNodePathSegment::Name("integer".into()),
+            ],
+            ordinal: 0,
+        };
+        integer.semantic_type = integer.node_id.clone();
+
+        let verify = |objects: serde_json::Value, outcomes: serde_json::Value| {
+            let mut relation = node(json!({
+                "term": "abstraction_relation",
+                "objects": objects, "populations": [],
+                "frames": [{
+                    "context": context.node_id, "operation": "act",
+                    "function": ["Widget", "act"], "receiver": "self", "parameters": [],
+                    "result_view": {"type": result.node_id, "members": [
+                        {"name": "Short", "rust_name": "Short", "view": {"type": result.node_id, "members": []}},
+                        {"name": "Success", "rust_name": "Ok", "view": {"type": integer.node_id, "members": []}}
+                    ]},
+                    "outcomes": outcomes
+                }]
+            }));
+            relation.dependencies = vec![
+                context.node_id.clone(),
+                result.node_id.clone(),
+                integer.node_id.clone(),
+            ];
+            relation.dependencies.sort_unstable();
+            let nodes = [relation, context.clone(), result.clone(), integer.clone()];
+            let kinds = [
+                CheckedNodeKind::Correspondence(CorrespondenceForm::AbstractionRelation),
+                CheckedNodeKind::Model(ModelForm::ObjectType),
+                CheckedNodeKind::Model(ModelForm::VariantType),
+                CheckedNodeKind::ScalarType(ScalarTypeForm::Integer),
+            ];
+            let owners = ModelOwners::new(&models, &nodes, |_| Ok(())).unwrap();
+            let index = nodes
+                .iter()
+                .enumerate()
+                .map(|(p, n)| (&n.node_id, p))
+                .collect::<GraphIndex<'_>>();
+            let structural_keys = nodes
+                .iter()
+                .map(|node| std::sync::Arc::new(node.node_id.clone()))
+                .collect::<Vec<_>>();
+            let handles = nodes.each_ref().map(|node| node.body.clone());
+            let rows = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+            let body_table = super::super::graph_storage::BodyTable::new(&handles, &rows);
+            let bounds = crate::checked_package::v2::test_unbounded_bounds();
+            let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
+            let mut cx = ReadContext::bounded(&bounds, &storage);
+            cx.attach_bodies(&handles, &rows);
+            validate_abstraction(
+                &nodes,
+                &kinds,
+                &structural_keys,
+                &index,
+                &owners,
+                &body_table,
+                &mut cx,
+            )
+        };
+        let outcomes =
+            json!([{"path": ["Err", "Short"], "tag": "Short"}, {"path": ["Ok"], "tag": "Success"}]);
+        verify(json!([]), outcomes.clone()).expect("the complete mapping of the admitted union");
+        let mut duplicate_path = outcomes.clone();
+        duplicate_path[1]["path"] = duplicate_path[0]["path"].clone();
+        let Err(ValidationFailure::Refused(refusal)) = verify(json!([]), duplicate_path) else {
+            panic!("repeated constructor path must refuse");
+        };
+        assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidModelBinding);
+        assert_eq!(
+            refusal.cause,
+            Some(CheckedPackageRefusalCause::UnpreservedModelMeaning)
+        );
+        assert_eq!(
+            refusal.loci[0].path.as_ref().unwrap().as_str(),
+            "/semantic_graph/nodes/0/body/frames/0/outcomes/1/path"
+        );
+
+        let duplicate_tag_with_later_foreign_tag = json!([
+            {"path": ["Err", "Short"], "tag": "Short"},
+            {"path": ["Ok"], "tag": "Short"},
+            {"path": ["Outside"], "tag": "Unlisted"}
+        ]);
+        let Err(ValidationFailure::Refused(refusal)) =
+            verify(json!([]), duplicate_tag_with_later_foreign_tag)
+        else {
+            panic!("repeated and undeclared tags must refuse");
+        };
+        assert_eq!(
+            refusal.loci[0].path.as_ref().unwrap().as_str(),
+            "/semantic_graph/nodes/0/body/frames/0/outcomes/1/tag"
+        );
+
+        let constructor_with_earlier_foreign_argument = json!([{
+            "type": context.node_id,
+            "rust_type": ["Widget"],
+            "constructor": {"path": ["Widget", "new"], "arguments": ["unknown", "repeat", "repeat"]},
+            "fields": []
+        }]);
+        let Err(ValidationFailure::Refused(refusal)) =
+            verify(constructor_with_earlier_foreign_argument, outcomes)
+        else {
+            panic!("undeclared and repeated constructor arguments must refuse");
+        };
+        assert_eq!(
+            refusal.loci[0].path.as_ref().unwrap().as_str(),
+            "/semantic_graph/nodes/0/body/objects/0/constructor/arguments/0"
+        );
     }
 
     #[trace("FR-346-AC-10", "FR-451-AC-1")]
@@ -2637,9 +3230,11 @@ mod document_storage_tests {
             type_id: nodes[0].node_id.clone(),
             rust_type: vec!["Widget".into()],
             identity_field: None,
-            fields: vec![Binding {
+            constructor: None,
+            fields: vec![FieldEntry {
                 name: "absent".into(),
-                rust: "field".into(),
+                selector: FieldSelector::Field("field".into()),
+                conversion: None,
                 view: ValueView {
                     type_id: nodes[0].node_id.clone(),
                     members: Vec::new(),
