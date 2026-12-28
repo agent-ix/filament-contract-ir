@@ -1182,7 +1182,7 @@ fn check_targets<Body: super::model_members::EmptyAggregateBody>(
 }
 
 #[implements("FR-346-AC-10", "FR-451-AC-1")]
-fn is_value_type(kind: CheckedNodeKind) -> bool {
+pub(super) fn is_value_type(kind: CheckedNodeKind) -> bool {
     matches!(
         kind,
         CheckedNodeKind::ScalarType(_)

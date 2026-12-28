@@ -30,6 +30,7 @@ use serde_json::{json, Value};
 pub(crate) mod clock;
 pub(crate) mod parameters;
 pub(crate) mod probabilistic;
+pub(crate) mod results;
 
 type EffectCase = (
     &'static str,
@@ -2185,6 +2186,7 @@ fn row(
         operations: vec![SelectedSourceObjectOperation {
             identity: format!("{name}::deposit").into(),
             query: false,
+            result: None,
             clock_parameters: vec!["t".into()],
             parameters: vec![SelectedSourceObjectMember::clock(
                 "t",
@@ -2242,6 +2244,7 @@ fn a_complete_row_set_exposes_every_source_type_through_a_typed_read() {
         [SelectedSourceObjectOperation {
             identity: "Order::deposit".into(),
             query: false,
+            result: None,
             clock_parameters: vec!["t".into()],
             parameters: vec![SelectedSourceObjectMember::clock(
                 "t",
@@ -2594,6 +2597,7 @@ fn source_operation_signature_census_does_not_require_a_body() {
     .expect("the selected source operation");
     let mut source = row("Order", vec![], &[]);
     source.operations[0].query = false;
+    source.operations[0].result = Some(None);
     source.operations[0].clock_parameters = vec!["t".into()];
     source.operations[0].parameters = vec![
         SelectedSourceObjectMember::clock("t", "ix://filament/native/Clock"),
@@ -2604,6 +2608,11 @@ fn source_operation_signature_census_does_not_require_a_body() {
         query: true,
         clock_parameters: Vec::new(),
         parameters: Vec::new(),
+        result: Some(Some(SelectedSourceObjectMember::data(
+            "result",
+            id(&family_key("a3a3")),
+            false,
+        ))),
     });
     let selected_objects = SelectedSourceObjects::from_stage_rows_bounded(
         &package,
@@ -2626,7 +2635,8 @@ fn source_operation_signature_census_does_not_require_a_body() {
     assert_eq!(census.operations().len(), 2);
     let operation = &census.operations()[0];
     assert_eq!(operation.identity(), "Order::deposit");
-    assert!(!operation.has_result());
+    assert!(!operation.is_query());
+    assert_eq!(operation.result(), Some(None));
     assert_eq!(operation.anchor(), &anchor_of(&package));
     assert_eq!(
         operation
@@ -2651,7 +2661,14 @@ fn source_operation_signature_census_does_not_require_a_body() {
     assert!(amount.collections.is_empty());
     let query = &census.operations()[1];
     assert_eq!(query.identity(), "Order::quote");
-    assert!(query.has_result());
+    assert!(query.is_query());
+    assert_eq!(
+        query
+            .result()
+            .flatten()
+            .and_then(|result| result.type_node.as_ref()),
+        Some(&id(&family_key("a3a3"))),
+    );
     assert_eq!(query.anchor(), &quote_anchor);
     assert!(query.parameters().is_empty());
 

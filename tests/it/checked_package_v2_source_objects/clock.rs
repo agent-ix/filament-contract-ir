@@ -59,6 +59,7 @@ fn object_row(package: &Value) -> SelectedSourceObjectRow {
             query: false,
             clock_parameters: vec![],
             parameters: vec![],
+            result: None,
         }],
     }
 }
@@ -321,6 +322,7 @@ fn coverage_rows() -> Vec<SelectedSourceObjectRow> {
         query: true,
         clock_parameters: vec![],
         parameters: vec![],
+        result: None,
     });
     vec![order, row("Sub", vec![id("qualified:Order")], &[])]
 }
@@ -536,6 +538,7 @@ fn tuple_union_object(package: &Value, name: &str) -> SelectedSourceObjectRow {
                     SelectedSourceObjectMember::clock("x", CLOCK),
                     SelectedSourceObjectMember::data("k", integer_node(package), false),
                 ],
+                result: None,
             }];
             members
         }

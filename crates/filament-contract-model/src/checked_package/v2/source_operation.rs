@@ -11,8 +11,8 @@ use super::callable::{
 use super::source_object::is_source_declared_object_type;
 use super::structural::typed_anchor_body;
 use super::{
-    CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2, CheckedTerm,
-    SelectedOperationMemberError, SelectedOperationMemberErrorCode as Code,
+    CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedPackageV2, CheckedSemanticNodeV2,
+    CheckedTerm, SelectedOperationMemberError, SelectedOperationMemberErrorCode as Code,
     SelectedSourceObjectOperation, SelectedSourceObjects, StateForm,
 };
 use filament_exact::{Bounds, Stop, StorageBudget, StorageLease};
@@ -125,9 +125,14 @@ impl CheckedSourceOperation<'_> {
         &self.declaration.identity
     }
 
-    /// Whether the operation is a query and therefore has a result.
-    pub const fn has_result(&self) -> bool {
+    /// The operation's authored query classification.
+    pub const fn is_query(&self) -> bool {
         self.declaration.query
+    }
+
+    /// The explicit result fact, with outer absence for an older omitted entry.
+    pub fn result(&self) -> Option<Option<&super::SelectedSourceObjectMember>> {
+        self.declaration.result.as_ref().map(Option::as_ref)
     }
 
     /// The operation's parameters in declaration order.
@@ -138,6 +143,92 @@ impl CheckedSourceOperation<'_> {
     /// The admitted operation anchor selected for this signature.
     pub fn anchor(&self) -> &CheckedNodeId {
         &self.witness.anchor_id
+    }
+}
+
+/// The exact body function belonging to a source declaration and operation.
+/// A precondition, a postcondition, or another source owner's function does
+/// not supply a checked body or its return signature.
+#[ix_trace_rs::string_edge]
+pub(super) fn checked_source_operation_body<'p>(
+    package: &'p CheckedPackageV2,
+    declaring: &CheckedNodeId,
+    operation: &str,
+    bounds: Option<&Bounds>,
+) -> Result<Option<&'p CheckedSemanticNodeV2>, Stop> {
+    let Some(context) = package.node(declaring) else {
+        return Ok(None);
+    };
+    let Some(owner @ CheckedNodeOwner::Source { .. }) = context.owner.as_ref() else {
+        return Ok(None);
+    };
+    let Some(type_name) = context
+        .declaration
+        .as_ref()
+        .and_then(|declaration| declaration.qualified_name.last())
+    else {
+        return Ok(None);
+    };
+    for (node, kind) in package.resolved_graph().nodes.iter().zip(&package.kinds) {
+        if let Some(bounds) = bounds {
+            bounds.poll()?;
+        }
+        if node.owner.as_ref() == Some(owner)
+            && matches!(kind, CheckedNodeKind::Function(_))
+            && node.declaration.as_ref().is_some_and(|declaration| {
+                matches!(
+                    declaration.qualified_name.as_slice(),
+                    [declaring, name, clause]
+                        if declaring == type_name
+                            && name.as_ref() == operation
+                            && clause.as_ref() == "body"
+                )
+            })
+        {
+            return Ok(Some(node));
+        }
+    }
+    Ok(None)
+}
+
+impl SelectedSourceObjects<'_> {
+    /// Read the return type of this selected declaration's checked body.
+    /// Returns no evidence for a different package instance, a different
+    /// declaring member, or an operation without a checked body function.
+    #[implements("FSpec-FR-610-AC-12", "FSpec-FR-610-AC-14")]
+    #[ix_trace_rs::string_edge]
+    pub fn checked_operation_result_type_bounded(
+        &self,
+        package: &CheckedPackageV2,
+        declaring: &CheckedNodeId,
+        operation: &SelectedSourceObjectOperation,
+        bounds: &Bounds,
+    ) -> Result<Option<&CheckedNodeId>, Stop> {
+        bounds.poll()?;
+        let Some(row) = self.read(package, declaring) else {
+            return Ok(None);
+        };
+        for selected in &row.operations {
+            bounds.poll()?;
+            if !std::ptr::eq(selected, operation) {
+                continue;
+            }
+            let Some(name) = operation
+                .identity
+                .strip_prefix(row.source_identity.as_ref())
+                .and_then(|rest| rest.strip_prefix("::"))
+            else {
+                return Ok(None);
+            };
+            return Ok(checked_source_operation_body(
+                self.package(),
+                declaring,
+                name,
+                Some(bounds),
+            )?
+            .map(|function| &function.semantic_type));
+        }
+        Ok(None)
     }
 }
 
@@ -459,39 +550,11 @@ impl CheckedPackageV2 {
             .term(anchor)
             .and_then(typed_anchor_body)
             .ok_or_else(|| refused(CallableCode::MalformedBody))?;
-        let context = self.node(body.context);
-        let owner = context
-            .and_then(|context| context.owner.as_ref())
-            .ok_or_else(|| refused(CallableCode::MalformedBody))?;
-        let type_name = context
-            .and_then(|context| context.declaration.as_ref())
-            .and_then(|declaration| declaration.qualified_name.last())
-            .ok_or_else(|| refused(CallableCode::MalformedBody))?;
-        let mut function = None;
-        for node in &self.resolved_graph().nodes {
-            bounds
-                .poll()
-                .map_err(CheckedSourceOperationCallableBoundedError::Stopped)?;
-            if node.owner.as_ref() == Some(owner)
-                && matches!(
-                    self.node_kind(&node.node_id),
-                    Some(CheckedNodeKind::Function(_))
-                )
-                && node.declaration.as_ref().is_some_and(|declaration| {
-                    matches!(
-                        declaration.qualified_name.as_slice(),
-                        [declaring, name, clause]
-                            if declaring == type_name
-                                && name.as_ref() == body.operation
-                                && clause.as_ref() == "body"
-                    )
-                })
-            {
-                function = Some(&node.node_id);
-                break;
-            }
-        }
-        let function = function.ok_or_else(|| refused(CallableCode::MissingSelectedJoin))?;
+        let function =
+            checked_source_operation_body(self, body.context, body.operation, Some(bounds))
+                .map_err(CheckedSourceOperationCallableBoundedError::Stopped)?
+                .map(|function| &function.node_id)
+                .ok_or_else(|| refused(CallableCode::MissingSelectedJoin))?;
         let parsed = super::callable::parse_function_bounded(self, function, bounds, storage)
             .map_err(|error| match error {
                 super::callable::CheckedCallableBoundedError::Refused(error) => {
