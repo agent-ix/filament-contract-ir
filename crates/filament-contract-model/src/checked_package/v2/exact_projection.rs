@@ -1175,6 +1175,8 @@ fn map_key_type(kind: Option<CheckedNodeKind>) -> Option<ValueType> {
         }
         CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean) => Some(ValueType::Boolean),
         CheckedNodeKind::ScalarType(ScalarTypeForm::Integer) => Some(ValueType::Integer),
+        CheckedNodeKind::ScalarType(ScalarTypeForm::Bytes) => Some(ValueType::Bytes),
+        CheckedNodeKind::ScalarType(ScalarTypeForm::JsonObject) => Some(ValueType::JsonObject),
         CheckedNodeKind::ScalarType(ScalarTypeForm::Uuid) => Some(ValueType::Uuid),
         CheckedNodeKind::ScalarType(ScalarTypeForm::Timestamp) => Some(ValueType::Timestamp),
         _ => None,
@@ -5466,6 +5468,20 @@ mod tests {
 
     fn fixture() -> CheckedPackageV2 {
         let empty = json!({"term":"aggregate","members":[]});
+        let map = |path: &str, key: &str| {
+            node(
+                path,
+                "composite_type",
+                "map",
+                path,
+                json!({
+                    "term":"aggregate","members":[
+                        {"term":"binding","name":"key","value":{"term":"reference","target":id(key)}},
+                        {"term":"binding","name":"value","value":{"term":"reference","target":id("boolean")}}
+                    ]
+                }),
+            )
+        };
         let range = |path: &str, lower: &str, upper: &str| {
             node(
                 path,
@@ -5488,6 +5504,10 @@ mod tests {
                 node("boolean","scalar_type","boolean","boolean",empty.clone()),
                 node("integer","scalar_type","integer","integer",empty.clone()),
                 node("string","scalar_type","string","string",empty.clone()),
+                node("bytes","scalar_type","bytes","bytes",empty.clone()),
+                node("json_object","scalar_type","json_object","json_object",empty.clone()),
+                map("bytes-map","bytes"),
+                map("json-map","json_object"),
                 node("uuid","scalar_type","uuid","uuid",empty.clone()),
                 node("timestamp","scalar_type","timestamp","timestamp",empty.clone()),
                 range("range1000","0","1000"),
@@ -5554,6 +5574,69 @@ mod tests {
 
     fn checked_id(path: &str) -> CheckedNodeId {
         serde_json::from_value(id(path)).expect("fixture identity")
+    }
+
+    #[test]
+    #[trace("TC-473", "FR-357-AC-24")]
+    fn byte_and_json_map_keys_keep_their_original_domains() {
+        let package = fixture();
+        let identities = SelectedExactIdentities::empty();
+        let bounds = crate::exact_fixture::bounds();
+        let storage = crate::exact_fixture::storage();
+        for (path, key_node, expected, wrong) in [
+            (
+                "bytes-map",
+                "bytes",
+                ValueType::Bytes,
+                ValueType::JsonObject,
+            ),
+            (
+                "json-map",
+                "json_object",
+                ValueType::JsonObject,
+                ValueType::Bytes,
+            ),
+        ] {
+            let map_node = checked_id(path);
+            let projection = package
+                .project_exact_type_bounded(&map_node, &identities, &bounds, &storage)
+                .expect("the original map key projects");
+            let ValueType::Map(map) = projection.value_type() else {
+                panic!("projected map type");
+            };
+            assert_eq!(map.key(), &expected);
+            assert_eq!(map.values(), &ValueType::Boolean);
+            assert_eq!(map.bound(), None);
+
+            let row = |key| SelectedSourceCollectionRow {
+                structural_node: map_node.clone(),
+                base_node: map_node.clone(),
+                key_node: Some(checked_id(key_node)),
+                element_node: checked_id("boolean"),
+                value_type: crate::exact_fixture::map(
+                    MapType::new(key, ValueType::Boolean, None).expect("leaf key"),
+                )
+                .into(),
+            };
+            identities
+                .with_source_collection_rows_bounded(&package, [row(expected)], &bounds, &storage)
+                .expect("the matching row joins");
+            let wrong = identities.with_source_collection_rows_bounded(
+                &package,
+                [row(wrong)],
+                &bounds,
+                &storage,
+            );
+            assert!(matches!(
+                wrong,
+                Err(ExactTypeProjectionBoundedError::Refused(
+                    ExactTypeProjectionError {
+                        code: ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
+                        ..
+                    }
+                ))
+            ));
+        }
     }
 
     #[test]
