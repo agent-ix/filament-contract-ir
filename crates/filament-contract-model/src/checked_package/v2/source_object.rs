@@ -580,7 +580,7 @@ impl<'a> SelectedSourceObjects<'a> {
                     stop: None,
                 });
             }
-            check_operation_results(package, row, row_index, position, Some(bounds))?;
+            check_operation_results(package, row, row_index, position, Some((bounds, storage)))?;
             if positions.len() == positions.capacity() {
                 let next = positions.capacity().saturating_mul(2).max(4);
                 retain_bounded_storage(
@@ -1061,31 +1061,52 @@ fn check_operation_results(
     row: &SelectedSourceObjectRow,
     row_index: usize,
     declaring: usize,
-    bounds: Option<&filament_exact::Bounds>,
+    context: Option<(&filament_exact::Bounds, &filament_exact::StorageBudget)>,
 ) -> Result<(), SelectedSourceObjectError> {
     let declaring = &package.resolved_graph().nodes[declaring].node_id;
-    for (operation_index, operation) in row.operations.iter().enumerate() {
-        if let Some(bounds) = bounds {
-            bounds.poll().map_err(bounded_stop)?;
+    let bounds = context.map(|(bounds, _)| bounds);
+    let poll = || bounds.map_or(Ok(()), |bounds| bounds.poll().map_err(bounded_stop));
+    let refused = |operation_index, member| SelectedSourceObjectError {
+        code: SelectedSourceObjectErrorCode::InvalidValue,
+        locus: Some(CheckedPackageRefusalLocation {
+            path: Some(
+                JsonPointer::root()
+                    .key("source_objects")
+                    .index(row_index)
+                    .key("operations")
+                    .index(operation_index)
+                    .key(member),
+            ),
+            source_region: None,
+        }),
+        stop: None,
+    };
+    poll()?;
+    {
+        let _scratch = context
+            .map(|(_, storage)| {
+                let bytes = row
+                    .operations
+                    .len()
+                    .saturating_mul(4 * std::mem::size_of::<usize>());
+                storage.reserve(filament_exact::length_amount(bytes))
+            })
+            .transpose()
+            .map_err(bounded_stop)?;
+        let mut identities = std::collections::BTreeSet::new();
+        for (index, operation) in row.operations.iter().enumerate() {
+            poll()?;
+            if !identities.insert(operation.identity.as_ref()) {
+                return Err(refused(index, "identity"));
+            }
         }
+    }
+    for (operation_index, operation) in row.operations.iter().enumerate() {
+        poll()?;
         let Some(result) = &operation.result else {
             continue;
         };
-        let refuse = || SelectedSourceObjectError {
-            code: SelectedSourceObjectErrorCode::InvalidValue,
-            locus: Some(CheckedPackageRefusalLocation {
-                path: Some(
-                    JsonPointer::root()
-                        .key("source_objects")
-                        .index(row_index)
-                        .key("operations")
-                        .index(operation_index)
-                        .key("result"),
-                ),
-                source_region: None,
-            }),
-            stop: None,
-        };
+        let refuse = || refused(operation_index, "result");
         let name = operation
             .identity
             .strip_prefix(row.source_identity.as_ref())
@@ -1100,11 +1121,15 @@ fn check_operation_results(
                         .node_kind(node)
                         .is_some_and(super::abstraction::is_value_type)
                 })
-                || entry.member_type.as_deref().is_some_and(|rendering| {
-                    !super::source_rendering::well_formed(rendering) || !clock_terminal(rendering)
-                })
         }) {
             return Err(refuse());
+        }
+        if let Some(entry) = result.as_ref() {
+            if let Some(rendering) = entry.member_type.as_deref() {
+                if !clock_result_shape_holds(rendering, entry, &poll)? {
+                    return Err(refuse());
+                }
+            }
         }
         let body = super::source_operation::checked_source_operation_body(
             package, declaring, name, bounds,
@@ -1124,6 +1149,36 @@ fn check_operation_results(
         }
     }
     Ok(())
+}
+
+#[ix_trace_rs::string_edge]
+fn clock_result_shape_holds(
+    mut rendering: &str,
+    result: &SelectedSourceObjectMember,
+    poll: &impl Fn() -> Result<(), SelectedSourceObjectError>,
+) -> Result<bool, SelectedSourceObjectError> {
+    use super::protocol_body::canonical_natural;
+    if result.optional && !rendering.starts_with("Option<") {
+        return Ok(false);
+    }
+    let mut layers = result.collections.iter();
+    while let Some((inner, kind)) = super::source_rendering::peel_wrapper(rendering) {
+        poll()?;
+        rendering = inner;
+        let Some(kind) = kind else { continue };
+        let Some(layer) = layers.next().filter(|layer| layer.kind.as_ref() == kind) else {
+            return Ok(false);
+        };
+        let Some(minimum) = canonical_natural(&layer.minimum) else {
+            return Ok(false);
+        };
+        if layer.maximum.as_ref() != "unbounded"
+            && !canonical_natural(&layer.maximum).is_some_and(|maximum| minimum <= maximum)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(rendering == NATIVE_CLOCK && layers.next().is_none())
 }
 
 /// Whether the supertype relation of the supplied rows has a cycle.

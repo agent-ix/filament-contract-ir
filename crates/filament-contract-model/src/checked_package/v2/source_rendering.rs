@@ -338,34 +338,32 @@ pub(super) fn collection_layer<G: TypeGraph + ?Sized>(
 #[ix_trace_rs::string_edge]
 pub(super) fn well_formed(text: &str) -> bool {
     let mut rest = text;
-    loop {
-        let mut stripped = false;
-        for prefix in ["Option<", "Sequence<", "Set<", "Bag<", "OrderedSet<"] {
-            if let Some(inner) = rest
-                .strip_prefix(prefix)
-                .and_then(|inner| inner.strip_suffix('>'))
-            {
-                rest = inner;
-                stripped = true;
-                break;
-            }
-        }
-        if let Some(inner) = rest
-            .strip_prefix("Map<")
-            .and_then(|inner| inner.strip_suffix('>'))
-        {
-            let Some((_, value)) = inner.split_once(", ") else {
-                return false;
-            };
-            rest = value;
-            stripped = true;
-        }
-        if !stripped {
-            break;
-        }
+    while let Some((inner, _)) = peel_wrapper(rest) {
+        rest = inner;
     }
     (rest.starts_with("ix://") && rest.len() > "ix://".len() && !rest.contains(char::is_whitespace))
         || (rest.starts_with('(') && rest.ends_with(')'))
+}
+
+/// Read one rendered wrapper and its collection kind, if it carries slots.
+#[ix_trace_rs::string_edge]
+pub(super) fn peel_wrapper(text: &str) -> Option<(&str, Option<&'static str>)> {
+    let (wrapper, inner) = text.strip_suffix('>')?.split_once('<')?;
+    Some(match wrapper {
+        "Option" => (inner, None),
+        "Sequence" => (inner, Some("sequence")),
+        "Set" => (inner, Some("set")),
+        "Bag" => (inner, Some("bag")),
+        "OrderedSet" => (inner, Some("ordered_set")),
+        "Map" => {
+            let (key, value) = inner.split_once(", ")?;
+            if key.is_empty() {
+                return None;
+            }
+            (value, Some("map"))
+        }
+        _ => return None,
+    })
 }
 
 /// The source type node `ix://<identity>/<name>` names: a node of the
