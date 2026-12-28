@@ -343,6 +343,192 @@ fn read(package: &Value) -> CheckedPackageV2ReadResult {
         &evidence_for(&wire),
     )
 }
+
+#[trace("TC-048", "FR-038-AC-690")]
+#[test]
+fn bounded_map_size_and_contains_read_the_original_key_and_result() {
+    use crate::support::checked_package::{bounds_body, reassign_node_id};
+
+    fn bounded_text(f: &mut Fixture, profile: &str, limit: &str) -> String {
+        let key = format!("checked-text/{profile}/{limit}");
+        let mut body = bounds_body("0", limit);
+        for member in body["members"].as_array_mut().expect("bounds members") {
+            member["value"]["type"] = node_id(&f.integer);
+        }
+        body["members"].as_array_mut().expect("bounds members").push(
+            json!({"term":"binding", "name":"text_profile",
+                "value":{"term":"literal", "type":node_id(&f.text), "value_kind":"text", "value":profile}}),
+        );
+        node(
+            &mut f.package,
+            &key,
+            "bounded_domain",
+            "text_bounds",
+            &f.text,
+            body,
+        );
+        f.package["semantic_graph"]["nodes"]
+            .as_array_mut()
+            .expect("nodes")
+            .last_mut()
+            .expect("text bound")["dependencies"] = json!([node_id(&f.text)]);
+        key
+    }
+
+    fn structural_type(f: &mut Fixture, key: &str, path: Value) {
+        let id = json!({"package":f.package["name"], "path":path, "ordinal":0});
+        reassign_node_id(&mut f.package, &node_id(key), &id);
+    }
+
+    const CONTAINS: &str = "filament.op.collection.contains";
+    const SIZE: &str = "filament.op.collection.size";
+    let mut f = fixture();
+    let key = bounded_text(&mut f, "nfc", "8");
+    let value = bounded_text(&mut f, "nfd", "12");
+    let wider_key = bounded_text(&mut f, "nfc", "12");
+    let map = "checked-map";
+    node(
+        &mut f.package,
+        map,
+        "composite_type",
+        "map",
+        map,
+        json!({"term":"aggregate", "members":[
+             {"term":"binding", "name":"key", "value":reference(&key)},
+             {"term":"binding", "name":"value", "value":reference(&value)}]}),
+    );
+    let mut key_and_value = [node_id(&key), node_id(&value)];
+    key_and_value.sort_by_key(structural_fixture_id);
+    f.package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .last_mut()
+        .expect("Map type")["dependencies"] = json!(key_and_value);
+    let bounded = "checked-map-with-two-entries";
+    let mut map_bounds = bounds_body("0", "2");
+    for member in map_bounds["members"]
+        .as_array_mut()
+        .expect("bounds members")
+    {
+        member["value"]["type"] = node_id(&f.integer);
+    }
+    node(
+        &mut f.package,
+        bounded,
+        "bounded_domain",
+        "collection_bounds",
+        map,
+        map_bounds,
+    );
+    f.package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .last_mut()
+        .expect("bounded Map")["dependencies"] = json!([node_id(map)]);
+    let map_value = parameter(&mut f, bounded, "entries");
+    let probe = parameter(&mut f, &key, "key_probe");
+    let value_probe = parameter(&mut f, &value, "value_probe");
+    let wider_probe = parameter(&mut f, &wider_key, "wider_key_probe");
+
+    let boolean = f.boolean.clone();
+    let integer = f.integer.clone();
+    let text = f.text.clone();
+    let contains = application_with_member(
+        &mut f,
+        "collection",
+        "collection",
+        CONTAINS,
+        Value::Null,
+        Value::Null,
+        &boolean,
+        vec![reference(&map_value), reference(&probe)],
+    );
+    let size = application(
+        &mut f,
+        "collection",
+        "collection",
+        SIZE,
+        Value::Null,
+        &integer,
+        &integer,
+        vec![reference(&map_value)],
+    );
+    let catalog: Value = serde_json::from_str(
+        filament_verification_contracts::operation_catalog::CHECKED_OPERATION_CATALOG_V1,
+    )
+    .expect("reader catalog");
+    let law = catalog["law_roles"]["text_profile"][0].clone();
+    f.package["lock"]["definition_selections"]
+        .as_array_mut()
+        .expect("selections")
+        .push(law.clone());
+    f.package["semantic_graph"]["nodes"][contains]["body"]["operation"]["leaves"] = json!([{"path":[], "laws":[{"role":"text_profile", "definition":law}],
+                "mode":{"kind":"text_profile", "value":"nfc"}}]);
+
+    structural_type(
+        &mut f,
+        bounded,
+        json!([
+            "bounded_domain",
+            "collection_bounds",
+            "min",
+            node_id(&integer),
+            "0",
+            "max",
+            node_id(&integer),
+            "2",
+            node_id(map)
+        ]),
+    );
+    structural_type(
+        &mut f,
+        map,
+        json!(["composite_type", "map", node_id(&key), node_id(&value)]),
+    );
+    for (id, profile, limit) in [
+        (&key, "nfc", "8"),
+        (&value, "nfd", "12"),
+        (&wider_key, "nfc", "12"),
+    ] {
+        structural_type(
+            &mut f,
+            id,
+            json!([
+                "bounded_domain",
+                "text_bounds",
+                "min",
+                node_id(&integer),
+                "0",
+                "max",
+                node_id(&integer),
+                limit,
+                "text_profile",
+                node_id(&text),
+                profile,
+                node_id(&text)
+            ]),
+        );
+    }
+    settle(&mut f.package);
+    assert_catalogue_application_round_trip(&f.package);
+
+    for wrong_probe in [value_probe, wider_probe] {
+        let mut wrong = f.package.clone();
+        wrong["semantic_graph"]["nodes"][contains]["body"]["arguments"][1] =
+            reference(&wrong_probe);
+        settle(&mut wrong);
+        assert_operand_refusal(&wrong, contains, 1, CONTAINS);
+    }
+    for (position, identity, wrong_type) in [(contains, CONTAINS, integer), (size, SIZE, boolean)] {
+        let mut wrong = f.package.clone();
+        let node = &mut wrong["semantic_graph"]["nodes"][position];
+        node["semantic_type"] = node_id(&wrong_type);
+        node["body"]["result_type"] = node_id(&wrong_type);
+        settle(&mut wrong);
+        assert_result_refusal(&wrong, position, identity);
+    }
+}
+
 fn read_with_evidence(
     package: &Value,
     evidence: &CheckedPackageEvidence,
