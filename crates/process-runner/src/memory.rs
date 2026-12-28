@@ -2,9 +2,11 @@
 
 use std::{
     fmt::Debug,
-    fs, io,
+    fs::{self, File},
+    io::{self, Read, Write},
     num::NonZeroU64,
-    path::{Path, PathBuf},
+    os::unix::fs::MetadataExt,
+    path::{Component, Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -15,6 +17,7 @@ use std::{
 };
 
 use ix_trace_rs::implements;
+use rustix::fs::{openat, Mode, OFlags};
 use serde::Serialize;
 
 use crate::{
@@ -147,6 +150,7 @@ pub(super) struct ManagerStop<'a> {
     pub(super) cancel: &'a filament_exact::Cancel,
     pub(super) deadline: Option<Instant>,
     pub(super) proof: Option<&'a ProofChild<'a>>,
+    pub(super) probe_deadline: Option<Instant>,
 }
 
 impl ManagerStop<'_> {
@@ -175,6 +179,21 @@ impl ManagerStop<'_> {
         }
         Ok(())
     }
+
+    pub(super) fn check_preflight(self) -> Result<(), PreflightError> {
+        // The probe clock is host-local and must never latch a proof deadline.
+        self.check().map_err(PreflightError::Stop)?;
+        if self
+            .probe_deadline
+            .is_some_and(|until| Instant::now() >= until)
+        {
+            return Err(PreflightError::Host(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "host memory scope probe exceeded its local five-second wait",
+            )));
+        }
+        Ok(())
+    }
 }
 
 impl<'a> ManagerStop<'a> {
@@ -186,6 +205,7 @@ impl<'a> ManagerStop<'a> {
             cancel,
             deadline,
             proof: None,
+            probe_deadline: None,
         }
     }
 }
@@ -195,11 +215,7 @@ pub fn require_memory_support_before(
     cancel: &filament_exact::Cancel,
     deadline: Option<Instant>,
 ) -> Result<(), PreflightError> {
-    require_memory_support(ManagerStop {
-        cancel,
-        deadline,
-        proof: None,
-    })
+    require_memory_support(ManagerStop::outside_proof(cancel, deadline))
 }
 
 fn require_memory_support(stop: ManagerStop<'_>) -> Result<(), PreflightError> {
@@ -223,53 +239,11 @@ fn require_memory_support(stop: ManagerStop<'_>) -> Result<(), PreflightError> {
         )));
     }
     let unit = fresh_memory_unit();
-    let mut command = Command::new("systemd-run");
-    command.args([
-        "--user",
-        "--scope",
-        "--quiet",
-        "--unit",
-        &unit,
-        "--property=MemoryMax=16G",
-        "--property=MemorySwapMax=0",
-        "--property=OOMPolicy=kill",
-        "--",
-        "/bin/true",
-    ]);
-    let status = match bounded_status(&mut command, Some(stop)) {
+    let status = match probe_memory_scope(&unit, stop) {
         Ok(status) => status,
         Err(error) => {
             let cleanup = kill_memory_scope_by_unit(&unit);
-            return match (error, cleanup) {
-                (PreflightError::Stop(stop), Ok(())) => Err(PreflightError::Stop(stop)),
-                (PreflightError::Stop(stop), Err(cleanup)) => {
-                    Err(PreflightError::StopWithCleanup { stop, cleanup })
-                }
-                (
-                    PreflightError::StopWithCleanup {
-                        stop,
-                        cleanup: prior,
-                    },
-                    Ok(()),
-                ) => Err(PreflightError::StopWithCleanup {
-                    stop,
-                    cleanup: prior,
-                }),
-                (
-                    PreflightError::StopWithCleanup {
-                        stop,
-                        cleanup: prior,
-                    },
-                    Err(cleanup),
-                ) => Err(PreflightError::StopWithCleanup {
-                    stop,
-                    cleanup: io::Error::other(format!("{prior}; scope cleanup failed: {cleanup}")),
-                }),
-                (PreflightError::Host(error), Ok(())) => Err(PreflightError::Host(error)),
-                (PreflightError::Host(error), Err(cleanup)) => Err(PreflightError::Host(
-                    io::Error::other(format!("{error}; scope cleanup failed: {cleanup}")),
-                )),
-            };
+            return Err(settle_preflight_cleanup(error, cleanup, "scope cleanup"));
         }
     };
     if status.success() {
@@ -291,6 +265,42 @@ fn require_memory_support(stop: ManagerStop<'_>) -> Result<(), PreflightError> {
     }
 }
 
+fn probe_memory_scope(unit: &str, stop: ManagerStop<'_>) -> Result<ExitStatus, PreflightError> {
+    const LIMIT: u64 = 16 * 1024 * 1024 * 1024;
+    let mut stop = stop;
+    if stop.deadline.is_none() {
+        stop.probe_deadline = Some(
+            Instant::now()
+                .checked_add(Duration::from_secs(5))
+                .ok_or_else(|| {
+                    PreflightError::Host(io::Error::other(
+                        "host memory scope probe wait is unrepresentable",
+                    ))
+                })?,
+        );
+    }
+    stop.check_preflight()?;
+    let (mut command, gate) = scope_gate::prepare(
+        Some(scope_command(unit, LIMIT)),
+        &Command::new("/bin/true"),
+        false,
+    )
+    .map_err(PreflightError::Host)?;
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = command.spawn().map_err(PreflightError::Host)?;
+    if let Err(error) = gate.authorize(stop, |waiter| {
+        confirm_memory_scope(unit, LIMIT, waiter, stop)
+    }) {
+        let cleanup = stop_manager(&mut child);
+        return Err(settle_preflight_cleanup(
+            error,
+            cleanup,
+            "scope probe process cleanup",
+        ));
+    }
+    wait_manager(&mut child, stop, stop_manager)
+}
+
 #[derive(Debug)]
 pub enum PreflightError {
     Stop(PreflightStop),
@@ -308,12 +318,11 @@ fn bounded_status(
 ) -> Result<ExitStatus, PreflightError> {
     let fallback_cancel = filament_exact::Cancel::new();
     let fallback_deadline = Instant::now().checked_add(Duration::from_secs(5));
-    let effective = stop.unwrap_or(ManagerStop {
-        cancel: &fallback_cancel,
-        deadline: fallback_deadline,
-        proof: None,
-    });
-    effective.check().map_err(PreflightError::Stop)?;
+    let effective = stop.unwrap_or(ManagerStop::outside_proof(
+        &fallback_cancel,
+        fallback_deadline,
+    ));
+    effective.check_preflight()?;
     command.stdout(Stdio::null()).stderr(Stdio::null());
     let mut child = command.spawn().map_err(PreflightError::Host)?;
     wait_manager(&mut child, effective, stop_manager)
@@ -325,12 +334,11 @@ fn bounded_output(
 ) -> Result<std::process::Output, PreflightError> {
     let fallback_cancel = filament_exact::Cancel::new();
     let fallback_deadline = Instant::now().checked_add(Duration::from_secs(5));
-    let effective = stop.unwrap_or(ManagerStop {
-        cancel: &fallback_cancel,
-        deadline: fallback_deadline,
-        proof: None,
-    });
-    effective.check().map_err(PreflightError::Stop)?;
+    let effective = stop.unwrap_or(ManagerStop::outside_proof(
+        &fallback_cancel,
+        fallback_deadline,
+    ));
+    effective.check_preflight()?;
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().map_err(PreflightError::Host)?;
     wait_manager(&mut child, effective, stop_manager)?;
@@ -343,8 +351,12 @@ fn wait_manager(
     cleanup: impl FnOnce(&mut Child) -> io::Result<()>,
 ) -> Result<ExitStatus, PreflightError> {
     loop {
-        if let Err(observed) = stop.check() {
-            return Err(settle_preflight_cleanup(observed, cleanup(child)));
+        if let Err(observed) = stop.check_preflight() {
+            return Err(settle_preflight_cleanup(
+                observed,
+                cleanup(child),
+                "manager process cleanup",
+            ));
         }
         if let Some(status) = child.try_wait().map_err(PreflightError::Host)? {
             return Ok(status);
@@ -353,10 +365,30 @@ fn wait_manager(
     }
 }
 
-fn settle_preflight_cleanup(stop: PreflightStop, cleanup: io::Result<()>) -> PreflightError {
-    match cleanup {
-        Ok(()) => PreflightError::Stop(stop),
-        Err(cleanup) => PreflightError::StopWithCleanup { stop, cleanup },
+fn settle_preflight_cleanup(
+    error: PreflightError,
+    cleanup: io::Result<()>,
+    action: &str,
+) -> PreflightError {
+    match (error, cleanup) {
+        (error, Ok(())) => error,
+        (PreflightError::Stop(stop), Err(cleanup)) => {
+            PreflightError::StopWithCleanup { stop, cleanup }
+        }
+        (
+            PreflightError::StopWithCleanup {
+                stop,
+                cleanup: prior,
+            },
+            Err(cleanup),
+        ) => PreflightError::StopWithCleanup {
+            stop,
+            cleanup: io::Error::other(format!("{prior}; {action} failed: {cleanup}")),
+        },
+        (PreflightError::Host(error), Err(cleanup)) => PreflightError::Host(io::Error::new(
+            error.kind(),
+            format!("{error}; {action} failed: {cleanup}"),
+        )),
     }
 }
 
@@ -374,8 +406,6 @@ pub(super) struct MemoryScope {
 }
 
 pub(super) fn scope_identity(path: &Path) -> io::Result<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_dir() {
         return Err(io::Error::other("memory scope is not a cgroup directory"));
@@ -451,7 +481,7 @@ fn confirm_memory_scope(
         Command::new("systemctl").args([
             "--user",
             "show",
-            "--property=LoadState,ControlGroup,MemoryMax,MemorySwapMax,OOMPolicy,ActiveState,Result",
+            "--property=LoadState,ControlGroup,MemoryMax,MemorySwapMax,ActiveState,Result",
             unit,
         ]),
         Some(stop),
@@ -510,30 +540,36 @@ fn confirm_memory_scope_output(
             "active launch memory scope did not report a cgroup",
         )));
     };
-    if !Path::new(cgroup).is_absolute()
-        || Path::new(cgroup)
-            .components()
-            .any(|component| matches!(component, std::path::Component::ParentDir))
-    {
+    let cgroup_path = Path::new(cgroup);
+    let relative = cgroup_path.strip_prefix("/").ok().filter(|path| {
+        path.file_name().is_some_and(|name| name == unit)
+            && path
+                .components()
+                .all(|component| matches!(component, Component::Normal(_)))
+    });
+    let Some(relative) = relative else {
         return Err(PreflightError::Host(io::Error::other(format!(
             "host returned an invalid cgroup path for the memory scope: {cgroup:?}"
         ))));
-    }
+    };
     if property("MemoryMax").and_then(|value| value.parse::<u64>().ok()) != Some(limit)
         || property("MemorySwapMax") != Some("0")
-        || property("OOMPolicy") != Some("kill")
     {
         return Err(PreflightError::Host(io::Error::other(
-            "launched scope does not have the requested memory and OOM policy",
+            "launched scope does not have the requested memory and swap policy",
         )));
     }
-    let path = cgroup_mount.join(cgroup.trim_start_matches('/'));
-    let root_identity = root_candidate
-        .then(|| scope_identity(&path))
-        .transpose()
-        .map_err(PreflightError::Host)?;
-    let read = |file: &str| {
-        fs::read_to_string(path.join(file)).map_err(|error| {
+    let path = cgroup_mount.join(relative);
+    let directory = open_scope_directory(cgroup_mount, relative).map_err(PreflightError::Host)?;
+    let metadata = directory.metadata().map_err(PreflightError::Host)?;
+    let identity = (metadata.dev(), metadata.ino());
+    let read = |file: &str| -> Result<String, PreflightError> {
+        let read = || -> io::Result<String> {
+            let mut contents = String::new();
+            open_scope_file(&directory, file, OFlags::RDONLY)?.read_to_string(&mut contents)?;
+            Ok(contents)
+        };
+        read().map_err(|error| {
             PreflightError::Host(io::Error::new(error.kind(), format!("{file}: {error}")))
         })
     };
@@ -543,11 +579,6 @@ fn confirm_memory_scope_output(
     if cgroup_max.trim().parse::<u64>().ok() != Some(effective) || cgroup_swap.trim() != "0" {
         return Err(PreflightError::Host(io::Error::other(
             "launched cgroup does not enforce the exact memory and swap ceilings",
-        )));
-    }
-    if read("memory.oom.group")?.trim() != "1" {
-        return Err(PreflightError::Host(io::Error::other(
-            "launched cgroup does not enable whole-group OOM killing",
         )));
     }
     if !read("cgroup.procs")?
@@ -561,20 +592,61 @@ fn confirm_memory_scope_output(
             "readiness waiter is not in the confirmed cgroup",
         )));
     }
-    if let Some(identity) = root_identity {
-        if scope_identity(&path).map_err(PreflightError::Host)? != identity {
-            return Err(PreflightError::Host(io::Error::other(
-                "cgroup identity changed during root scope confirmation",
-            )));
-        }
+    if scope_identity(&path).map_err(PreflightError::Host)? != identity {
+        return Err(PreflightError::Host(io::Error::other(
+            "cgroup identity changed during scope confirmation",
+        )));
+    }
+    // The parked waiter has established membership. Only the trusted parent
+    // writes the fixed controller file, through this already-verified directory.
+    open_scope_file(&directory, "memory.oom.group", OFlags::WRONLY)
+        .and_then(|mut control| control.write_all(b"1\n"))
+        .map_err(|error| {
+            PreflightError::Host(io::Error::new(
+                error.kind(),
+                format!("memory.oom.group: {error}"),
+            ))
+        })?;
+    if read("memory.oom.group")?.trim() != "1" {
+        return Err(PreflightError::Host(io::Error::other(
+            "launched cgroup did not retain whole-group OOM killing",
+        )));
+    }
+    if scope_identity(&path).map_err(PreflightError::Host)? != identity {
+        return Err(PreflightError::Host(io::Error::other(
+            "cgroup identity changed while setting whole-group OOM killing",
+        )));
     }
     Ok(MemoryScope {
         unit: unit.to_owned(),
         path,
         observed_oom_kills: Arc::new(AtomicU64::new(0)),
         proof_ceiling,
-        root_identity,
+        root_identity: root_candidate.then_some(identity),
     })
+}
+
+fn open_scope_directory(mount: &Path, relative: &Path) -> io::Result<File> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut directory = File::from(rustix::fs::open(mount, flags, Mode::empty())?);
+    for component in relative.components() {
+        directory = File::from(openat(
+            &directory,
+            component.as_os_str(),
+            flags,
+            Mode::empty(),
+        )?);
+    }
+    Ok(directory)
+}
+
+fn open_scope_file(directory: &File, name: &str, access: OFlags) -> io::Result<File> {
+    let flags = access | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let file = File::from(openat(directory, name, flags, Mode::empty())?);
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("expected a cgroup controller file"));
+    }
+    Ok(file)
 }
 
 fn cgroup_counter(path: &Path, counter: &str) -> io::Result<u64> {
@@ -879,7 +951,6 @@ pub(super) fn scope_command(unit: &str, memory_limit_bytes: u64) -> Command {
         unit,
         &format!("--property=MemoryMax={memory_limit_bytes}"),
         "--property=MemorySwapMax=0",
-        "--property=OOMPolicy=kill",
         "--",
     ]);
     scoped
@@ -1035,7 +1106,7 @@ mod tests {
 
     #[trace("FR-028-AC-21", "TC-039")]
     #[test]
-    fn launch_scope_carries_exact_limit_and_group_oom_policy() {
+    fn launch_scope_carries_exact_limit_and_swap_policy() {
         let unit = fresh_memory_unit();
         let command = scope_command(&unit, 67_108_864);
         let args: Vec<String> = command
@@ -1047,36 +1118,63 @@ mod tests {
             .iter()
             .any(|arg| arg == "--property=MemoryMax=67108864"));
         assert!(args.iter().any(|arg| arg == "--property=MemorySwapMax=0"));
-        assert!(args.iter().any(|arg| arg == "--property=OOMPolicy=kill"));
+        assert!(!args
+            .iter()
+            .any(|arg| arg.starts_with("--property=OOMPolicy=")));
     }
 
     #[cfg(target_os = "linux")]
     #[trace("FR-028-AC-21", "FR-045-AC-3", "TC-039", "TC-059")]
     #[test]
-    fn scope_gate_refuses_wrong_limit_or_missing_membership_before_target_exec() {
+    fn scope_gate_refuses_unconfirmed_memory_controls_before_target_exec() {
         let root = std::env::temp_dir().join(fresh_memory_unit());
-        fs::create_dir(&root).unwrap();
+        let scope = root.join("wrong.scope");
+        fs::create_dir_all(&scope).unwrap();
         let marker = root.join("target-ran");
+        let oom_group = scope.join("memory.oom.group");
         let limit = 64 * 1024 * 1024;
-        for (manager_limit, controller_limit, member_is_waiter, expected) in [
-            (limit + 4096, limit, true, "requested memory and OOM policy"),
-            (limit, limit + 4096, true, "exact memory and swap ceilings"),
-            (limit, limit, false, "waiter is not in the confirmed cgroup"),
+        for (manager_limit, controller_limit, member_is_waiter, has_oom_group, expected) in [
+            (
+                limit + 4096,
+                limit,
+                true,
+                true,
+                "requested memory and swap policy",
+            ),
+            (
+                limit,
+                limit + 4096,
+                true,
+                true,
+                "exact memory and swap ceilings",
+            ),
+            (
+                limit,
+                limit,
+                false,
+                true,
+                "waiter is not in the confirmed cgroup",
+            ),
+            (limit, limit, true, false, "memory.oom.group"),
         ] {
             let mut target = Command::new("/usr/bin/touch");
             target.arg(&marker);
             let (mut command, gate) = scope_gate::prepare(None, &target, false).unwrap();
             let mut child = command.spawn().unwrap();
-            fs::write(root.join("memory.max"), controller_limit.to_string()).unwrap();
-            fs::write(root.join("memory.swap.max"), "0\n").unwrap();
-            fs::write(root.join("memory.oom.group"), "1\n").unwrap();
-            fs::write(root.join("cgroup.events"), "populated 1\n").unwrap();
+            fs::write(scope.join("memory.max"), controller_limit.to_string()).unwrap();
+            fs::write(scope.join("memory.swap.max"), "0\n").unwrap();
+            if has_oom_group {
+                fs::write(&oom_group, "0\n").unwrap();
+            } else {
+                fs::remove_file(&oom_group).unwrap();
+            }
+            fs::write(scope.join("cgroup.events"), "populated 1\n").unwrap();
             let member = if member_is_waiter {
                 child.id()
             } else {
                 child.id() + 1
             };
-            fs::write(root.join("cgroup.procs"), member.to_string()).unwrap();
+            fs::write(scope.join("cgroup.procs"), member.to_string()).unwrap();
 
             let cancel = filament_exact::Cancel::new();
             let deadline = Some(Instant::now() + Duration::from_secs(5));
@@ -1086,7 +1184,7 @@ mod tests {
                         &std::process::Output {
                             status: ExitStatus::from_raw(0),
                             stdout: format!(
-                                "LoadState=loaded\nActiveState=active\nControlGroup=/\nMemoryMax={manager_limit}\nMemorySwapMax=0\nOOMPolicy=kill\n"
+                                "LoadState=loaded\nActiveState=active\nControlGroup=/wrong.scope\nMemoryMax={manager_limit}\nMemorySwapMax=0\n"
                             ).into_bytes(),
                             stderr: Vec::new(),
                         },
@@ -1097,6 +1195,11 @@ mod tests {
                 result, Err(PreflightError::Host(error)) if error.to_string().contains(expected)
             ));
             assert!(!child.wait().unwrap().success());
+            if has_oom_group {
+                assert_eq!(fs::read_to_string(&oom_group).unwrap(), "0\n");
+            } else {
+                assert!(!oom_group.exists());
+            }
             assert!(
                 !marker.exists(),
                 "target executed despite refused scope: {expected}"
@@ -1117,21 +1220,23 @@ mod tests {
         assert_eq!(ceiling.effective_bytes().get(), effective);
 
         let root = std::env::temp_dir().join(fresh_memory_unit());
-        fs::create_dir(&root).unwrap();
-        fs::write(root.join("memory.swap.max"), "0\n").unwrap();
-        fs::write(root.join("memory.oom.group"), "1\n").unwrap();
-        fs::write(root.join("cgroup.events"), "populated 1\n").unwrap();
-        fs::write(root.join("cgroup.procs"), "42\n").unwrap();
+        let scope = root.join("proof.scope");
+        fs::create_dir_all(&scope).unwrap();
+        let oom_group = scope.join("memory.oom.group");
+        fs::write(scope.join("memory.swap.max"), "0\n").unwrap();
+        fs::write(scope.join("cgroup.events"), "populated 1\n").unwrap();
+        fs::write(scope.join("cgroup.procs"), "42\n").unwrap();
         let output = std::process::Output {
             status: ExitStatus::from_raw(0),
             stdout: format!(
-                "LoadState=loaded\nActiveState=active\nControlGroup=/\nMemoryMax={requested}\nMemorySwapMax=0\nOOMPolicy=kill\n"
+                "LoadState=loaded\nActiveState=active\nControlGroup=/proof.scope\nMemoryMax={requested}\nMemorySwapMax=0\n"
             ).into_bytes(),
             stderr: Vec::new(),
         };
 
         for controller_limit in [effective - 4096, effective, requested, effective + 4096] {
-            fs::write(root.join("memory.max"), controller_limit.to_string()).unwrap();
+            fs::write(scope.join("memory.max"), controller_limit.to_string()).unwrap();
+            fs::write(&oom_group, "0\n").unwrap();
             let observed = confirm_memory_scope_output(
                 "proof.scope",
                 requested,
@@ -1139,14 +1244,21 @@ mod tests {
                 42,
                 &root,
                 &output,
-                false,
+                true,
             );
             if controller_limit == effective {
-                assert_eq!(observed.unwrap().proof_ceiling, Some(ceiling));
+                let confirmed = observed.unwrap();
+                assert_eq!(confirmed.proof_ceiling, Some(ceiling));
+                assert_eq!(
+                    confirmed.root_identity,
+                    Some(scope_identity(&scope).unwrap())
+                );
+                assert_eq!(fs::read_to_string(&oom_group).unwrap(), "1\n");
             } else {
                 assert!(
                     matches!(observed, Err(PreflightError::Host(error)) if error.to_string().contains("exact memory and swap ceilings"))
                 );
+                assert_eq!(fs::read_to_string(&oom_group).unwrap(), "0\n");
             }
         }
         fs::remove_dir_all(root).unwrap();
@@ -1307,6 +1419,7 @@ mod tests {
             cancel: &cancel,
             deadline: Some(Instant::now()),
             proof: Some(&proof),
+            probe_deadline: None,
         };
         let result = wait_manager(&mut process, watch, |process| {
             let first = budget
@@ -1329,6 +1442,74 @@ mod tests {
     }
 
     #[test]
+    #[trace("FSpec-FR-833-AC-28")]
+    fn scope_probe_timeout_is_host_failure_without_latching_the_proof() {
+        use crate::proof::{ProofBudget, ProofCeilings};
+
+        let cancel = filament_exact::Cancel::new();
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            None,
+            &cancel,
+        );
+        let proof = budget.child(None).unwrap();
+        let mut process = Command::new("/bin/sleep").arg("10").spawn().unwrap();
+        let watch = ManagerStop {
+            cancel: &cancel,
+            deadline: None,
+            proof: Some(&proof),
+            probe_deadline: Some(Instant::now()),
+        };
+        let result = wait_manager(&mut process, watch, |process| {
+            stop_manager(process)?;
+            Err(io::Error::other("probe cleanup evidence unavailable"))
+        });
+        assert!(matches!(result, Err(PreflightError::Host(error))
+            if error.kind() == io::ErrorKind::TimedOut
+                && error.to_string().contains("host memory scope probe exceeded its local five-second wait")
+                && error.to_string().contains("probe cleanup evidence unavailable")
+        ));
+        assert!(process.try_wait().unwrap().is_some());
+        assert!(budget.stopped().is_none());
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-28")]
+    fn scope_probe_keeps_earlier_caller_deadline_or_cancellation() {
+        use crate::proof::{ProofBudget, ProofCeilings};
+        use filament_exact::{Cancel, CancelCause, StopCause};
+
+        for (cancelled, expected, cause) in [
+            (false, PreflightStop::TimedOut, StopCause::Deadline),
+            (
+                true,
+                PreflightStop::Cancelled(CancelCause::Requested),
+                StopCause::Cancelled,
+            ),
+        ] {
+            let cancel = Cancel::new();
+            let now = Instant::now();
+            let budget = ProofBudget::new(now, ProofCeilings::default(), None, None, &cancel);
+            let proof = budget.child(None).unwrap();
+            if cancelled {
+                cancel.cancel(CancelCause::Requested);
+            }
+            let watch = ManagerStop {
+                cancel: &cancel,
+                deadline: (!cancelled).then_some(now),
+                proof: Some(&proof),
+                probe_deadline: Some(now),
+            };
+            assert!(
+                matches!(watch.check_preflight(), Err(PreflightError::Stop(stop)) if stop == expected)
+            );
+            assert_eq!(budget.stopped().unwrap().cause, cause);
+        }
+    }
+
+    #[test]
     fn preflight_settlement_retains_requested_and_deadline_when_cleanup_fails() {
         for stop in [
             PreflightStop::Cancelled(filament_exact::CancelCause::Requested),
@@ -1336,8 +1517,9 @@ mod tests {
             PreflightStop::WorkerAborted,
         ] {
             let error = settle_preflight_cleanup(
-                stop.clone(),
+                PreflightError::Stop(stop.clone()),
                 Err(io::Error::other("scope terminal state unavailable")),
+                "scope cleanup",
             );
             assert!(matches!(
                 error,
