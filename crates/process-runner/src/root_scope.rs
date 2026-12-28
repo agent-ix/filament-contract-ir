@@ -71,6 +71,8 @@ pub struct RootScopeLaunch {
     launch: BoundedLaunch,
     telemetry: Result<RootScopeTelemetry, RootScopeTelemetryError>,
     raw_target_status: Option<i32>,
+    confined_ready: bool,
+    confinement_failure: Option<i32>,
     _capture: StorageLease,
 }
 
@@ -88,6 +90,16 @@ impl RootScopeLaunch {
     /// Unix wait status reported by the authenticated waiter for the target itself.
     pub const fn raw_target_status(&self) -> Option<i32> {
         self.raw_target_status
+    }
+
+    /// The trusted waiter observed a confined exec and verified root teardown.
+    pub fn confinement_verified(&self) -> bool {
+        self.confined_ready && self.telemetry.is_ok()
+    }
+
+    /// Kernel error reported by the trusted bootstrap before a confined exec.
+    pub fn confinement_failure(&self) -> Option<io::Error> {
+        self.confinement_failure.map(io::Error::from_raw_os_error)
     }
 }
 
@@ -126,6 +138,13 @@ pub enum RootScopeLaunchError<'a> {
     WorkerAborted,
 }
 
+/// Filesystem authority for one confined worker. The working directory is read-only.
+/// The existing output directories are the only host locations writable by the worker.
+pub struct RootWorkerConfinement {
+    pub working_directory: std::path::PathBuf,
+    pub output_directories: Vec<std::path::PathBuf>,
+}
+
 impl ProofBudget {
     /// Launch a candidate root with an admitted shared capture allowance and a hard memory scope.
     ///
@@ -156,6 +175,34 @@ impl ProofBudget {
         owners: &LaunchOwners,
         handoff: RootWorkerHandoff<'_>,
     ) -> Result<RootWorkerCandidate<'_>, RootScopeLaunchError<'_>> {
+        self.launch_worker(command, output_bytes, owners, handoff, None)
+    }
+
+    /// Launch the worker with the Linux confinement bootstrap. The early supervisor endpoint
+    /// grants transport only. Accepting a result requires separate verified confinement.
+    ///
+    /// # Errors
+    /// Returns an original stop or launch failure. An unavailable bootstrap cannot become
+    /// a confined target result.
+    pub fn launch_confined_root_worker_candidate(
+        &self,
+        command: RootWorkerCommand,
+        confinement: RootWorkerConfinement,
+        output_bytes: NonZeroUsize,
+        owners: &LaunchOwners,
+        handoff: RootWorkerHandoff<'_>,
+    ) -> Result<RootWorkerCandidate<'_>, RootScopeLaunchError<'_>> {
+        self.launch_worker(command, output_bytes, owners, handoff, Some(confinement))
+    }
+
+    fn launch_worker(
+        &self,
+        command: RootWorkerCommand,
+        output_bytes: NonZeroUsize,
+        owners: &LaunchOwners,
+        mut handoff: RootWorkerHandoff<'_>,
+        confinement: Option<RootWorkerConfinement>,
+    ) -> Result<RootWorkerCandidate<'_>, RootScopeLaunchError<'_>> {
         self.poll().map_err(RootScopeLaunchError::Stopped)?;
         if !std::ptr::eq(self, handoff.budget) {
             return Err(RootScopeLaunchError::Launch(io::Error::new(
@@ -167,12 +214,20 @@ impl ProofBudget {
             self.poll().map_err(RootScopeLaunchError::Stopped)?;
             return Err(RootScopeLaunchError::WorkerAborted);
         }
-        let command = same_binary_worker_command(command.0).map_err(|error| {
-            self.stopped().map_or(
-                RootScopeLaunchError::Launch(error),
-                RootScopeLaunchError::Stopped,
-            )
-        })?;
+        handoff.control.confined = confinement.is_some();
+        let command = same_binary_worker_command(command.0)
+            .and_then(|mut command| {
+                if let Some(confinement) = confinement {
+                    configure_confinement(&mut command, confinement)?;
+                }
+                Ok(command)
+            })
+            .map_err(|error| {
+                self.stopped().map_or(
+                    RootScopeLaunchError::Launch(error),
+                    RootScopeLaunchError::Stopped,
+                )
+            })?;
         let abort = handoff.control.abort.clone();
         let mut root = self.launch_root(command, output_bytes, owners, Some(handoff.control))?;
         let first_stop = self.poll().err();
@@ -245,9 +300,41 @@ impl ProofBudget {
             launch,
             telemetry,
             raw_target_status: probe.raw_target_status(),
+            confined_ready: probe.confined_ready(),
+            confinement_failure: probe.confinement_failure(),
             _capture: capture,
         })
     }
+}
+
+fn configure_confinement(
+    command: &mut Command,
+    confinement: RootWorkerConfinement,
+) -> io::Result<()> {
+    let cwd = std::fs::canonicalize(confinement.working_directory)?;
+    if !cwd.is_dir() {
+        return Err(invalid("proof working directory is not a directory"));
+    }
+    command.current_dir(&cwd);
+    let mut outputs = Vec::new();
+    for path in confinement.output_directories {
+        let path = std::fs::canonicalize(path)?;
+        if !path.is_dir()
+            || cwd.starts_with(&path)
+            || path.starts_with(&cwd)
+            || outputs.iter().any(|prior: &std::path::PathBuf| {
+                prior.starts_with(&path) || path.starts_with(prior)
+            })
+        {
+            return Err(invalid("proof output roots overlap or are not directories"));
+        }
+        command.env(
+            format!("{}{}", crate::scope_gate_wire::OUTPUT_PREFIX, outputs.len()),
+            &path,
+        );
+        outputs.push(path);
+    }
+    Ok(())
 }
 
 fn same_binary_worker_command(command: Command) -> io::Result<Command> {
@@ -282,6 +369,8 @@ struct Observation {
     baseline: Option<Baseline>,
     terminal: Option<Terminal>,
     raw_target_status: Option<i32>,
+    confined_ready: bool,
+    confinement_failure: Option<i32>,
 }
 
 #[derive(Debug)]
@@ -306,6 +395,21 @@ pub(super) enum RootObservation {
 }
 
 impl RootScopeProbe {
+    pub(super) fn mark_confined_ready(&self) {
+        self.0.lock().unwrap().confined_ready = true;
+    }
+
+    fn confined_ready(&self) -> bool {
+        self.0.lock().unwrap().confined_ready
+    }
+
+    pub(super) fn mark_confinement_failure(&self, code: i32) {
+        self.0.lock().unwrap().confinement_failure = Some(code);
+    }
+
+    fn confinement_failure(&self) -> Option<i32> {
+        self.0.lock().unwrap().confinement_failure
+    }
     pub(super) fn complete_status(&self, status: i32) {
         self.0.lock().unwrap().raw_target_status = Some(status);
     }

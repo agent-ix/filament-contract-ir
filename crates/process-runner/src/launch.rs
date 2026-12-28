@@ -1310,7 +1310,14 @@ fn wait_until(
                     .root_scope
                     .as_deref()
                     .expect("root gate belongs to root scope");
-                let observation = gate.poll_status().and_then(|reported| {
+                let reported = gate.poll_status();
+                if let Some(code) = gate.confinement_failure() {
+                    root.mark_confinement_failure(code);
+                }
+                let observation = reported.and_then(|reported| {
+                    if gate.confined_ready() {
+                        root.mark_confined_ready();
+                    }
                     if reported {
                         root.observe_sentinel(scope, gate.waiter)
                     } else {

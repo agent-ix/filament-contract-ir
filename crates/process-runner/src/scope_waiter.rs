@@ -18,10 +18,18 @@ use std::{
 };
 
 mod scope_gate_wire;
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    target_pointer_width = "64",
+    target_endian = "little",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod scope_waiter_confinement;
 mod scope_waiter_fd;
 use scope_gate_wire::{
-    GRANT, READY, RELEASE, ROOT_GRANT, ROOT_WORKER_GRANT, TARGET_STATUS, TARGET_STATUS_LEN,
-    WORKER_ABI,
+    CONFINEMENT_FAILURE, GRANT, OUTPUT_PREFIX, READY, RELEASE, ROOT_CONFINED_GRANT, ROOT_GRANT,
+    ROOT_WORKER_GRANT, TARGET_STATUS, TARGET_STATUS_LEN, WORKER_ABI,
 };
 
 fn main() -> ExitCode {
@@ -73,14 +81,18 @@ fn wait_and_exec() -> io::Result<ExitCode> {
         Ok(()) if token == [GRANT] => None,
         // On Linux `try_clone` duplicates with close-on-exec. Drop the
         // originally inherited descriptor before spawning the target.
-        Ok(()) if token == [ROOT_GRANT] || (WORKER_ABI && token == [ROOT_WORKER_GRANT]) => {
+        Ok(())
+            if token == [ROOT_GRANT]
+                || (WORKER_ABI && matches!(token[0], ROOT_WORKER_GRANT | ROOT_CONFINED_GRANT)) =>
+        {
             Some(socket.try_clone()?)
         }
         Ok(()) => return Err(io::Error::other("invalid memory scope grant")),
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(ExitCode::FAILURE),
         Err(error) => return Err(error),
     };
-    let worker = token == [ROOT_WORKER_GRANT];
+    let confined = token == [ROOT_CONFINED_GRANT];
+    let worker = confined || token == [ROOT_WORKER_GRANT];
     drop(socket);
 
     let mut payload = Vec::new();
@@ -104,9 +116,16 @@ fn wait_and_exec() -> io::Result<ExitCode> {
                 .ok_or_else(|| io::Error::other("missing memory scope target argument"))?,
         );
     }
+    let mut output = Vec::new();
     for entry in fields {
         let bytes = entry.as_bytes();
         if let Some(equals) = bytes.iter().position(|&byte| byte == b'=') {
+            if confined && bytes[..equals].starts_with(OUTPUT_PREFIX.as_bytes()) {
+                output.push(std::path::PathBuf::from(OsStr::from_bytes(
+                    &bytes[equals + 1..],
+                )));
+                continue;
+            }
             command.env(
                 OsStr::from_bytes(&bytes[..equals]),
                 OsStr::from_bytes(&bytes[equals + 1..]),
@@ -119,7 +138,21 @@ fn wait_and_exec() -> io::Result<ExitCode> {
         return Err(command.exec());
     };
     let status = if worker {
-        scope_waiter_fd::with_worker_endpoint(socket, &mut command)?
+        match scope_waiter_fd::with_worker_endpoint(
+            socket,
+            &mut command,
+            confined.then_some(output.as_slice()),
+        ) {
+            Ok(status) => status,
+            Err(error) if confined => {
+                let mut report = [0; TARGET_STATUS_LEN];
+                report[0] = CONFINEMENT_FAILURE;
+                report[1..].copy_from_slice(&error.raw_os_error().unwrap_or(22).to_le_bytes());
+                socket.write_all(&report)?;
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        }
     } else {
         command.status()?
     };

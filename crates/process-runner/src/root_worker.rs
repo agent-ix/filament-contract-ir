@@ -261,6 +261,7 @@ impl ProofBudget {
                         sender,
                     })),
                     abort: abort.clone(),
+                    confined: false,
                 },
             },
             RootWorkerActivation {
@@ -276,6 +277,7 @@ impl ProofBudget {
 pub(super) struct RootWorkerControl {
     pending: Mutex<Option<Pending>>,
     pub(super) abort: RootWorkerAbort,
+    pub(super) confined: bool,
 }
 
 #[derive(Debug)]

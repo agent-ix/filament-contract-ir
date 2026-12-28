@@ -23,6 +23,7 @@ pub(super) use linux::with_worker_endpoint;
 pub(super) fn with_worker_endpoint(
     _: &UnixStream,
     _: &mut Command,
+    _: Option<&[std::path::PathBuf]>,
 ) -> io::Result<std::process::ExitStatus> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
@@ -40,7 +41,7 @@ pub(super) fn with_worker_endpoint(
 mod linux {
     use std::{
         ffi::{c_int, c_uint, c_void},
-        io::Read,
+        io::{Read, Write},
         mem::{offset_of, size_of},
         os::{
             fd::{AsRawFd, FromRawFd, OwnedFd},
@@ -51,7 +52,9 @@ mod linux {
     };
 
     use super::{io, Command, UnixStream};
-    use crate::scope_gate_wire::{WORKER_ENDPOINT, WORKER_FD_ENV, WORKER_START};
+    use crate::scope_gate_wire::{
+        CONFINED_READY, TARGET_STATUS_LEN, WORKER_ENDPOINT, WORKER_FD_ENV, WORKER_START,
+    };
 
     const SOL_SOCKET: c_int = 1;
     const SCM_RIGHTS: c_int = 1;
@@ -183,6 +186,7 @@ mod linux {
     pub(crate) fn with_worker_endpoint(
         mut socket: &UnixStream,
         command: &mut Command,
+        outputs: Option<&[std::path::PathBuf]>,
     ) -> io::Result<ExitStatus> {
         let endpoint = receive(socket)?;
         let mut start = [0];
@@ -193,6 +197,13 @@ mod linux {
             ));
         }
         let fd = endpoint.as_raw_fd();
+        let mut confined_command;
+        let command = if let Some(outputs) = outputs {
+            confined_command = crate::scope_waiter_confinement::prepare(command, outputs)?;
+            &mut confined_command
+        } else {
+            command
+        };
         command.env(WORKER_FD_ENV, fd.to_string());
         // SAFETY: this hook runs in the target child only. fcntl is async-signal
         // safe and changes flags on the one descriptor owned through spawn.
@@ -206,6 +217,12 @@ mod linux {
         }
         let target = command.spawn();
         drop(endpoint);
-        target?.wait()
+        let mut target = target?;
+        if outputs.is_some() {
+            let mut ready = [0; TARGET_STATUS_LEN];
+            ready[0] = CONFINED_READY;
+            socket.write_all(&ready)?;
+        }
+        target.wait()
     }
 }
