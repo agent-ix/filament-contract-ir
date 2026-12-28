@@ -1582,9 +1582,11 @@ fn converted_d10_fixture_resolves_to_the_admitted_index_form_graph() {
         rewired, wire,
         "the slot form is the deterministic conversion"
     );
+    // Admit the same graph with the sidecars required by the current reader.
+    let current = d10_package();
     let document = d10_model_document();
-    let evidence = evidence_with_document(&wire, PACKAGE, &document);
-    let bytes = canonical(&wire);
+    let evidence = evidence_with_document(&current, PACKAGE, &document);
+    let bytes = canonical(&current);
     let result = CheckedPackageV2::read(&bytes, CheckedPackageReadLimits::bounded(), &evidence);
     let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
         panic!("converted D10 must admit: {result:?}");

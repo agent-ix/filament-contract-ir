@@ -444,10 +444,15 @@ fn model_enum_runtime_full_view_matches_direct_field_and_literal_types_under_bou
             assert_eq!(field.value_type(), literal.value_type());
         }
     }
-    assert_eq!(ample_storage.live(), 0);
+    assert!(ample_storage.live() > 0, "live projections retain their storage");
     let repeated_storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
-    assert_eq!(read(&package, &repeated_storage), (types, literal));
+    let repeated = read(&package, &repeated_storage);
+    let original = (types, literal);
+    assert_eq!(repeated, original);
+    assert_eq!(repeated_storage.live(), ample_storage.live());
+    drop((original, repeated));
+    assert_eq!(ample_storage.live(), 0);
     assert_eq!(repeated_storage.live(), 0);
 }
 
@@ -983,12 +988,7 @@ fn model_enum_runtime_field_copies_reserve_and_release_live_storage() {
             .collect::<Vec<_>>()
     );
     assert_eq!(live, 0);
-    let needed = crate::checked_package::v2::smallest_allowance(|limit| {
-        read(limit)
-            .0
-            .as_ref()
-            .is_err_and(|error| error.stop.is_some())
-    });
+    let needed = crate::checked_package::v2::smallest_allowance(|limit| read(limit).0.is_ok());
     assert!(needed > 0, "enum field copy reserves live variant storage");
     assert_eq!(read(needed).0.unwrap(), values);
     let (short, stopped, live) = read(needed - 1);
