@@ -444,10 +444,15 @@ fn model_enum_runtime_full_view_matches_direct_field_and_literal_types_under_bou
             assert_eq!(field.value_type(), literal.value_type());
         }
     }
-    assert_eq!(ample_storage.live(), 0);
+    assert!(ample_storage.live() > 0, "live projections retain their storage");
     let repeated_storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
-    assert_eq!(read(&package, &repeated_storage), (types, literal));
+    let repeated = read(&package, &repeated_storage);
+    let original = (types, literal);
+    assert_eq!(repeated, original);
+    assert_eq!(repeated_storage.live(), ample_storage.live());
+    drop((original, repeated));
+    assert_eq!(ample_storage.live(), 0);
     assert_eq!(repeated_storage.live(), 0);
 }
 
@@ -941,7 +946,7 @@ fn model_enum_runtime_authenticates_case_order_against_selected_declaration() {
     "FR-358-AC-21"
 )]
 #[test]
-fn model_enum_runtime_field_copies_reserve_and_release_live_storage() {
+fn model_enum_runtime_fields_share_admitted_storage_and_obey_value_bounds() {
     let (package, row, declarations, members) = runtime_fixture();
     let bounds = crate::checked_package::v2::test_unbounded_bounds();
     let setup_storage =
@@ -955,11 +960,17 @@ fn model_enum_runtime_field_copies_reserve_and_release_live_storage() {
         &setup_storage,
     )
     .unwrap();
-    let read = |limit| {
-        let storage =
-            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
+    let storage = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
+    let read = |text_input_bytes| {
+        let bounds = filament_exact::Bounds::new(
+            filament_exact::ValueLimits {
+                text_input_bytes,
+                ..*bounds.limits()
+            },
+            bounds.cancel().clone(),
+        );
         let mut budget = super::ProjectionBudget::new(&bounds, &storage);
-        let result = (0..3)
+        (0..3)
             .map(|_| {
                 super::project_record_field_type_bounded_core(
                     &package,
@@ -969,30 +980,28 @@ fn model_enum_runtime_field_copies_reserve_and_release_live_storage() {
                     &mut budget,
                 )
             })
-            .collect::<Result<Vec<_>, _>>();
-        let stopped = result.as_ref().is_err_and(|error| error.stop.is_some());
-        drop(budget);
-        (result, stopped, storage.live())
+            .collect::<Result<Vec<_>, _>>()
     };
-    let (values, _, live) = read(u64::MAX);
-    let values = values.unwrap();
+    let needed = row
+        .shape
+        .variants()
+        .map(|variant| variant.case().len() as u64)
+        .max()
+        .expect("selected enum cases");
+    let values = read(needed).expect("shares the admitted enum at the exact text limit");
     assert_eq!(
         values,
         (0..3)
             .map(|_| ValueType::Enum(row.shape.clone()))
             .collect::<Vec<_>>()
     );
-    assert_eq!(live, 0);
-    let needed = crate::checked_package::v2::smallest_allowance(|limit| {
-        read(limit)
-            .0
-            .as_ref()
-            .is_err_and(|error| error.stop.is_some())
-    });
-    assert!(needed > 0, "enum field copy reserves live variant storage");
-    assert_eq!(read(needed).0.unwrap(), values);
-    let (short, stopped, live) = read(needed - 1);
-    assert!(short.unwrap_err().stop.is_some());
-    assert!(stopped);
-    assert_eq!(live, 0);
+    assert!(matches!(
+        read(needed - 1).unwrap_err().stop,
+        Some(filament_exact::Stop::ValueLimit {
+            limit: filament_exact::LimitKind::TextInputBytes,
+            bound,
+            ..
+        }) if bound == needed - 1
+    ));
+    assert_eq!(storage.live(), 0);
 }

@@ -1784,10 +1784,7 @@ mod tests {
         });
         let error = expected(&refused).expect_err("no faithful Exact type");
         assert_eq!(error.code.as_str(), "unsupported_exact_type", "{refused:?}");
-        assert_eq!(
-            error.form.as_deref(),
-            Some("/model_unions/0/cases/0/payload/node")
-        );
+        assert_eq!(error.form.as_deref(), Some("model/record_value_type"));
         assert_eq!(
             expected(&MemberType::ClockReference).unwrap(),
             ValueType::ClockReference
