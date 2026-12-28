@@ -137,6 +137,8 @@ pub enum PreflightStop {
     TimedOut,
     /// A sibling phase established a non-clock stop on the same proof.
     ProofStopped,
+    /// The private worker supervisor refused to continue this candidate.
+    WorkerAborted,
 }
 
 /// The original stop authority for a manager operation or scope gate.
@@ -152,6 +154,13 @@ impl ManagerStop<'_> {
     pub(super) fn check(self) -> Result<(), PreflightStop> {
         if let Some(proof) = self.proof {
             return match proof.interruption(self.deadline) {
+                None if proof
+                    .root_worker
+                    .as_ref()
+                    .is_some_and(|worker| worker.abort.requested()) =>
+                {
+                    Err(PreflightStop::WorkerAborted)
+                }
                 None => Ok(()),
                 Some(ProofInterruption::TimedOut) => Err(PreflightStop::TimedOut),
                 Some(ProofInterruption::Cancelled(source)) => Err(PreflightStop::Cancelled(source)),
@@ -361,10 +370,27 @@ pub(super) struct MemoryScope {
     /// Latest counter observed while the cgroup was available.
     pub(super) observed_oom_kills: Arc<AtomicU64>,
     pub(super) proof_ceiling: Option<ProofMemoryCeiling>,
+    pub(super) root_identity: Option<(u64, u64)>,
+}
+
+pub(super) fn scope_identity(path: &Path) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() {
+        return Err(io::Error::other("memory scope is not a cgroup directory"));
+    }
+    Ok((metadata.dev(), metadata.ino()))
 }
 
 impl MemoryScope {
     pub(super) fn observe_oom_kill_count(&self) {
+        // An OOM kill alone need not come from the candidate's hard ceiling.
+        // Root telemetry uses local event deltas, or the manager's terminal
+        // OOM result if whole-group teardown ended the private exchange.
+        if self.root_identity.is_some() {
+            return;
+        }
         if let Ok(count) = cgroup_counter(&self.path, "oom_kill") {
             self.observed_oom_kills.fetch_max(count, Ordering::Relaxed);
         }
@@ -397,7 +423,7 @@ impl ProofMemoryCeiling {
     }
 }
 
-fn proof_memory_ceiling(requested: u64) -> Result<ProofMemoryCeiling, PreflightError> {
+pub(super) fn proof_memory_ceiling(requested: u64) -> Result<ProofMemoryCeiling, PreflightError> {
     use nix::unistd::{sysconf, SysconfVar};
 
     let page_size = sysconf(SysconfVar::PAGE_SIZE)
@@ -441,6 +467,7 @@ fn confirm_memory_scope(
         waiter,
         Path::new("/sys/fs/cgroup"),
         &output,
+        stop.proof.is_some_and(|child| child.root_scope.is_some()),
     )
 }
 
@@ -452,6 +479,7 @@ fn confirm_memory_scope_output(
     waiter: u32,
     cgroup_mount: &Path,
     output: &std::process::Output,
+    root_candidate: bool,
 ) -> Result<MemoryScope, PreflightError> {
     let properties = String::from_utf8_lossy(&output.stdout);
     let property = |key: &str| {
@@ -500,6 +528,10 @@ fn confirm_memory_scope_output(
         )));
     }
     let path = cgroup_mount.join(cgroup.trim_start_matches('/'));
+    let root_identity = root_candidate
+        .then(|| scope_identity(&path))
+        .transpose()
+        .map_err(PreflightError::Host)?;
     let read = |file: &str| {
         fs::read_to_string(path.join(file)).map_err(|error| {
             PreflightError::Host(io::Error::new(error.kind(), format!("{file}: {error}")))
@@ -529,11 +561,19 @@ fn confirm_memory_scope_output(
             "readiness waiter is not in the confirmed cgroup",
         )));
     }
+    if let Some(identity) = root_identity {
+        if scope_identity(&path).map_err(PreflightError::Host)? != identity {
+            return Err(PreflightError::Host(io::Error::other(
+                "cgroup identity changed during root scope confirmation",
+            )));
+        }
+    }
     Ok(MemoryScope {
         unit: unit.to_owned(),
         path,
         observed_oom_kills: Arc::new(AtomicU64::new(0)),
         proof_ceiling,
+        root_identity,
     })
 }
 
@@ -759,6 +799,7 @@ pub(super) fn kill_memory_scope_by_unit(unit: &str) -> io::Result<()> {
                 path: path.clone(),
                 observed_oom_kills: Arc::new(AtomicU64::new(0)),
                 proof_ceiling: None,
+                root_identity: None,
             };
             if confirm_terminal_memory_scope(&scope).is_ok() {
                 return Ok(());
@@ -1049,6 +1090,7 @@ mod tests {
                             ).into_bytes(),
                             stderr: Vec::new(),
                         },
+                        false,
                 )
             });
             assert!(matches!(
@@ -1097,6 +1139,7 @@ mod tests {
                 42,
                 &root,
                 &output,
+                false,
             );
             if controller_limit == effective {
                 assert_eq!(observed.unwrap().proof_ceiling, Some(ceiling));
@@ -1136,6 +1179,7 @@ mod tests {
                                 .to_vec(),
                             stderr: Vec::new(),
                         },
+                        false,
                     )
                 },
             );
@@ -1162,6 +1206,7 @@ mod tests {
             path: PathBuf::new(),
             observed_oom_kills: Arc::new(AtomicU64::new(0)),
             proof_ceiling: None,
+            root_identity: None,
         };
         let settlement = memory_scope_oom_killed_with(
             &scope,
@@ -1180,6 +1225,7 @@ mod tests {
             path: PathBuf::new(),
             observed_oom_kills: Arc::new(AtomicU64::new(1)),
             proof_ceiling: None,
+            root_identity: None,
         };
         let settlement = memory_scope_oom_killed_with(
             &scope,
@@ -1202,6 +1248,7 @@ mod tests {
             path: PathBuf::new(),
             observed_oom_kills: Arc::new(AtomicU64::new(0)),
             proof_ceiling: None,
+            root_identity: None,
         };
         let settlement = memory_scope_oom_killed_with(
             &scope,
@@ -1286,6 +1333,7 @@ mod tests {
         for stop in [
             PreflightStop::Cancelled(filament_exact::CancelCause::Requested),
             PreflightStop::TimedOut,
+            PreflightStop::WorkerAborted,
         ] {
             let error = settle_preflight_cleanup(
                 stop.clone(),

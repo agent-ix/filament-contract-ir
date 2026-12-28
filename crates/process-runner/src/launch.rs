@@ -6,7 +6,6 @@ use std::{
     io::{Read, Write},
     num::{NonZeroU64, NonZeroUsize},
     os::{fd::AsFd, unix::process::ExitStatusExt},
-    path::Path,
     process::{ChildStdin, Command, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -23,6 +22,7 @@ use super::{
 use crate::managed::spawn_process_group;
 use crate::memory::{ManagerStop, PreflightError, PreflightStop};
 use crate::proof::{ProofChild, ProofInterruption};
+use crate::{root_scope::RootObservation, scope_gate::RootGate};
 
 use filament_exact::{Cancel, CancelCause};
 use ix_trace_rs::implements;
@@ -153,6 +153,10 @@ const LAUNCHER_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// Default maximum bytes each of a child process's stdout and stderr may carry.
 pub const CAPTURE_LIMIT: usize = 8 * 1024 * 1024;
+
+const CAPTURE_CHUNK_BYTES: usize = 64 * 1024;
+/// Two live read buffers, one for each captured stream.
+pub(super) const CAPTURE_SCRATCH_BYTES: u64 = 2 * CAPTURE_CHUNK_BYTES as u64;
 
 /// Longest a capture thread keeps reading after it is told to stop. Whatever the launcher wrote
 /// before it ended is already in the pipe and is read in microseconds; the limit only bounds a
@@ -330,23 +334,16 @@ impl SharedLaunch {
 #[allow(clippy::too_many_arguments)] // Existing launch owners and resource boundaries stay explicit.
 #[implements("FR-045-AC-3")]
 pub(super) fn run_bounded_process_internal(
-    executable: &Path,
-    arguments: &[std::ffi::OsString],
+    command: Command,
     input: Vec<u8>,
     wall_clock: Duration,
-    output_limit: CaptureLimit,
+    output_limit: CaptureLimit<'_>,
     deadline: Instant,
     cancel: &Cancel,
     memory_limit_bytes: Option<u64>,
     owners: &LaunchOwners,
-    env_remove: &[&std::ffi::OsStr],
     proof: Option<&ProofChild<'_>>,
 ) -> io::Result<SharedLaunch> {
-    let mut command = Command::new(executable);
-    command.args(arguments);
-    for variable in env_remove {
-        command.env_remove(variable);
-    }
     run_monitored_with(
         command,
         wall_clock,
@@ -517,10 +514,19 @@ impl ProofChild<'_> {
             }
             Err(error) => failure_phase(error) != Some(LaunchFailurePhase::Spawn),
         };
-        if cleanup_unconfirmed {
+        self.finish_launch_reservation(cleanup_unconfirmed);
+        result
+    }
+
+    pub(super) fn finish_launch_reservation(self, cleanup_unconfirmed: bool) {
+        if cleanup_unconfirmed
+            || self
+                .root_scope
+                .as_ref()
+                .is_some_and(|root| root.activated_cleanup_unconfirmed())
+        {
             self.retain_unconfirmed();
         }
-        result
     }
 }
 
@@ -551,6 +557,11 @@ fn preflight_outcome(stop: PreflightStop) -> io::Result<LaunchOutcome> {
         PreflightStop::Cancelled(source) => LaunchOutcome::Cancelled { source },
         PreflightStop::TimedOut => LaunchOutcome::TimedOut,
         PreflightStop::ProofStopped => return Err(io::Error::from(io::ErrorKind::Interrupted)),
+        PreflightStop::WorkerAborted => LaunchOutcome::MemoryObservationFailed {
+            detail: "proof root worker supervisor requested teardown before grant".to_owned(),
+            terminating_signal: None,
+            streams: CapturedStreams::default(),
+        },
     })
 }
 
@@ -588,14 +599,20 @@ fn run_monitored_with(
     cancel: &Cancel,
     owners: &LaunchOwners,
     input: Option<Vec<u8>>,
-    capture_limit: CaptureLimit,
+    capture_limit: CaptureLimit<'_>,
     harnesses: NonZeroUsize,
     memory_limit_bytes: Option<u64>,
     proof: Option<&ProofChild<'_>>,
     options: ProofLaunchOptions,
 ) -> io::Result<SharedLaunch> {
     let limit = match capture_limit {
-        CaptureLimit::Separate(limit) | CaptureLimit::Shared(limit) => limit,
+        CaptureLimit::Separate(limit)
+        | CaptureLimit::Shared(limit)
+        | CaptureLimit::Complete(limit, _) => limit,
+    };
+    let observe_inherited_stop = match capture_limit {
+        CaptureLimit::Complete(_, observe) => Some(observe),
+        _ => None,
     };
     let shared_process = input.is_some();
     let deadline = supplied_deadline.or_else(|| Instant::now().checked_add(timeout));
@@ -699,7 +716,10 @@ fn run_monitored_with(
     if let Some(outcome) = proof_prelaunch(proof, deadline)? {
         return Ok(SharedLaunch::not_started(outcome));
     }
-    if matches!(capture_limit, CaptureLimit::Shared(_)) {
+    if matches!(
+        capture_limit,
+        CaptureLimit::Shared(_) | CaptureLimit::Complete(..)
+    ) {
         if let Some(source) = observed_cancellation(cancel) {
             note_proof_interruption(proof, ProofInterruption::Cancelled(source), deadline);
             return Ok(SharedLaunch::not_started(LaunchOutcome::Cancelled {
@@ -714,17 +734,39 @@ fn run_monitored_with(
     let mut child = spawn_process_group(command)
         .map_err(|error| staged_error(LaunchFailurePhase::Spawn, error, shared_process))?;
     let launcher = child.id();
+    let root_scope = proof.and_then(|child| child.root_scope.as_deref());
+    let mut root_gate = None;
     let memory_scope = match pending_scope {
         Some((unit, gate, limit)) => {
             let confirmation = ManagerStop {
                 deadline: deadline.or_else(|| Instant::now().checked_add(Duration::from_secs(5))),
                 ..manager_stop
             };
-            match gate.authorize(confirmation, |waiter| {
-                owners
-                    .memory_scope_control
-                    .confirm(&unit, limit, waiter, confirmation)
-            }) {
+            let confirm = |waiter| {
+                let scope =
+                    owners
+                        .memory_scope_control
+                        .confirm(&unit, limit, waiter, confirmation)?;
+                if let Some(root) = root_scope {
+                    root.begin(&scope).map_err(PreflightError::Host)?;
+                }
+                Ok(scope)
+            };
+            let authorized = if root_scope.is_some() {
+                let authorization =
+                    if let Some(worker) = proof.and_then(|proof| proof.root_worker.as_ref()) {
+                        gate.authorize_worker(confirmation, worker, confirm)
+                    } else {
+                        gate.authorize_root(confirmation, confirm)
+                    };
+                authorization.map(|(scope, gate)| {
+                    root_gate = Some(gate);
+                    scope
+                })
+            } else {
+                gate.authorize(confirmation, confirm)
+            };
+            match authorized {
                 Ok(scope) => Some(scope),
                 Err(error) => {
                     let (outcome, prior_cleanup) = match error {
@@ -798,6 +840,12 @@ fn run_monitored_with(
     };
     let allowance = match capture_limit {
         CaptureLimit::Separate(limit) => CaptureAllowance::Separate(limit),
+        CaptureLimit::Complete(limit, observe) => {
+            CaptureAllowance::Inherited(Arc::new(AtomicUsize::new(limit)), Arc::clone(observe))
+        }
+        CaptureLimit::Shared(limit) if proof.is_some_and(ProofChild::requires_complete_capture) => {
+            CaptureAllowance::Complete(Arc::new(AtomicUsize::new(limit)))
+        }
         CaptureLimit::Shared(limit) => CaptureAllowance::Shared(Arc::new(AtomicUsize::new(limit))),
     };
     let stdout_reader = spawn_capture(
@@ -841,7 +889,12 @@ fn run_monitored_with(
         owners.memory_scope_control.as_ref(),
         memory_scope.as_ref(),
         proof,
+        root_gate.as_mut(),
+        observe_inherited_stop.map(|observe| observe.as_ref() as &dyn Fn(InheritedStop)),
     );
+    if let Some(gate) = root_gate.as_mut() {
+        gate.discard_pending_activation();
+    }
     input_stop.store(true, Ordering::Release);
     // The group is signalled while the launcher is still unreaped, so the unreaped launcher
     // reserves the group id (FR-017-AC-68).
@@ -850,6 +903,11 @@ fn run_monitored_with(
         .and_then(|scope| owners.memory_scope_control.cleanup_scope(scope).err());
     owners.teardown.signal_group(child.as_mut());
     let reaped = owners.teardown.reap(child.as_mut());
+    if scope_teardown_error.is_none() && reaped.is_ok() {
+        if let (Some(root), Some(scope)) = (root_scope, memory_scope.as_ref()) {
+            root.confirm_cleanup(scope);
+        }
+    }
     flags.stop.store(true, Ordering::Release);
     let stdout_bytes = finish_capture(stdout_reader);
     let stderr_bytes = finish_capture(stderr_reader);
@@ -890,6 +948,9 @@ fn run_monitored_with(
     let output_exhausted = flags.output_exhausted.load(Ordering::Acquire);
     if output_exhausted {
         note_output_limit(proof, limit);
+        if let Some(observe) = observe_inherited_stop {
+            observe(InheritedStop::OutputLimit);
+        }
     }
     if let (WaitConclusion::Completed, Some(proof)) = (&exited, proof) {
         let output_stopped = output_exhausted
@@ -1049,19 +1110,37 @@ fn run_monitored_with(
     }
 
     let outcome = match exited {
-        WaitConclusion::Completed => LaunchOutcome::Completed {
-            exited_successfully: reaped.success(),
-            exit_code: reaped.code(),
-            terminating_signal: reaped.signal(),
-            streams: CapturedStreams {
-                stdout: partial_stdout
-                    .take()
-                    .ok_or_else(|| io::Error::other("stdout capture missing"))?,
-                stderr: partial_stderr
-                    .take()
-                    .ok_or_else(|| io::Error::other("stderr capture missing"))?,
-            },
-        },
+        WaitConclusion::Completed => {
+            let status = if let Some(gate) = root_gate.as_mut() {
+                let status = if reaped.success() {
+                    gate.completed_status()
+                } else {
+                    Err(io::Error::other("proof root waiter exit was unsuccessful"))
+                };
+                let status = status.map_err(|error| {
+                    staged_error(LaunchFailurePhase::Wait, error, shared_process)
+                })?;
+                root_scope
+                    .expect("root gate belongs to root scope")
+                    .complete_status(status.into_raw());
+                status
+            } else {
+                reaped
+            };
+            LaunchOutcome::Completed {
+                exited_successfully: status.success(),
+                exit_code: status.code(),
+                terminating_signal: status.signal(),
+                streams: CapturedStreams {
+                    stdout: partial_stdout
+                        .take()
+                        .ok_or_else(|| io::Error::other("stdout capture missing"))?,
+                    stderr: partial_stderr
+                        .take()
+                        .ok_or_else(|| io::Error::other("stderr capture missing"))?,
+                },
+            }
+        }
         WaitConclusion::TimedOut => LaunchOutcome::TimedOut,
         WaitConclusion::Cancelled { source } => LaunchOutcome::Cancelled { source },
         WaitConclusion::MemoryLimitExceeded { .. } => LaunchOutcome::MemoryLimitExceeded,
@@ -1181,15 +1260,33 @@ fn wait_until(
     memory_control: &dyn crate::memory::MemoryScopeControl,
     memory_scope: Option<&crate::memory::MemoryScope>,
     proof: Option<&ProofChild<'_>>,
+    mut root_gate: Option<&mut RootGate>,
+    observe_inherited_stop: Option<&dyn Fn(InheritedStop)>,
 ) -> io::Result<WaitResult> {
     let pid = i32::try_from(child.id())
         .ok()
         .and_then(Pid::from_raw)
         .ok_or_else(|| io::Error::other("the launcher's process id is not a valid pid"))?;
     let mut memory_peak_bytes = None;
+    let mut root_failure = None;
     loop {
-        if proof.is_some() && flags.output_exhausted.load(Ordering::Acquire) {
+        if let Some(observe) = observe_inherited_stop {
+            if let Some(source) = observed_cancellation(cancel) {
+                observe(InheritedStop::Interrupted(source));
+                return Ok(WaitResult {
+                    conclusion: WaitConclusion::Cancelled { source },
+                    memory_peak_bytes,
+                    memory_cleanup_error: None,
+                });
+            }
+        }
+        if (proof.is_some() || observe_inherited_stop.is_some())
+            && flags.output_exhausted.load(Ordering::Acquire)
+        {
             note_output_limit(proof, output_limit);
+            if let Some(observe) = observe_inherited_stop {
+                observe(InheritedStop::OutputLimit);
+            }
             // The capture result carries the offending stream after teardown.
             return Ok(WaitResult {
                 conclusion: WaitConclusion::OutputLimited,
@@ -1210,11 +1307,26 @@ fn wait_until(
                 memory_cleanup_error: None,
             });
         }
+        if proof
+            .and_then(|proof| proof.root_worker.as_ref())
+            .is_some_and(|worker| worker.abort.requested())
+        {
+            return Ok(WaitResult {
+                conclusion: WaitConclusion::MemoryObservationFailed {
+                    detail: "proof root worker supervisor requested teardown".to_owned(),
+                },
+                memory_peak_bytes,
+                memory_cleanup_error: None,
+            });
+        }
         // An exited launcher cannot turn an already elapsed ceiling into completion.
         let expired = deadline.is_some_and(|deadline| Instant::now() >= deadline);
         if flags.failed.load(Ordering::Acquire) || expired {
             if expired {
                 note_proof_interruption(proof, ProofInterruption::TimedOut, deadline);
+                if let Some(observe) = observe_inherited_stop {
+                    observe(InheritedStop::Interrupted(CancelCause::Deadline));
+                }
             }
             sample_scope_peak(
                 child.id(),
@@ -1230,6 +1342,9 @@ fn wait_until(
         }
         if let Some(source) = observed_cancellation(cancel) {
             note_proof_interruption(proof, ProofInterruption::Cancelled(source), deadline);
+            if let Some(observe) = observe_inherited_stop {
+                observe(InheritedStop::Interrupted(source));
+            }
             sample_scope_peak(
                 child.id(),
                 memory_scope,
@@ -1242,11 +1357,85 @@ fn wait_until(
                 memory_cleanup_error: None,
             });
         }
+        if let (Some(gate), Some(scope), Some(proof)) =
+            (root_gate.as_deref_mut(), memory_scope, proof)
+        {
+            if !gate.is_released() && root_failure.is_none() {
+                let root = proof
+                    .root_scope
+                    .as_deref()
+                    .expect("root gate belongs to root scope");
+                let reported = match gate.poll_worker_status_with_ceiling(
+                    ManagerStop {
+                        cancel,
+                        deadline,
+                        proof: Some(proof),
+                    },
+                    root.confirmed_memory_ceiling(),
+                ) {
+                    Ok(reported) => Ok(reported),
+                    Err(PreflightError::Stop(_)) => continue,
+                    Err(
+                        PreflightError::Host(error)
+                        | PreflightError::StopWithCleanup { cleanup: error, .. },
+                    ) => Err(error),
+                };
+                if let Some(failure) = gate.confinement_failure() {
+                    root.mark_confinement_failure(failure);
+                }
+                let observation = reported.and_then(|reported| {
+                    if gate.confined_ready() {
+                        root.mark_confined_ready();
+                    }
+                    if reported {
+                        root.observe_sentinel(scope, gate.waiter)
+                    } else {
+                        Ok(RootObservation::Pending)
+                    }
+                });
+                match observation {
+                    Ok(RootObservation::Pending) => {}
+                    Ok(RootObservation::Complete) => {
+                        if let Some(interruption) = proof.interruption(deadline) {
+                            return Ok(WaitResult { conclusion: interruption.into(), memory_peak_bytes, memory_cleanup_error: None });
+                        }
+                        if let Err(error) = gate.release() {
+                            root_failure = Some(error);
+                        }
+                    }
+                    Ok(RootObservation::LocalOom { limit, peak }) => {
+                        let conclusion = latch_root_oom(proof, deadline, limit, peak);
+                        return Ok(WaitResult { conclusion, memory_peak_bytes, memory_cleanup_error: None });
+                    }
+                    Ok(RootObservation::UnattributedOom) => return Ok(WaitResult {
+                        conclusion: WaitConclusion::MemoryObservationFailed { detail: "proof root reported an OOM kill without local memory-exhaustion evidence".to_owned() },
+                        memory_peak_bytes,
+                        memory_cleanup_error: None,
+                    }),
+                    Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => root_failure = Some(error),
+                    Err(error) => return Ok(WaitResult {
+                        conclusion: WaitConclusion::MemoryObservationFailed { detail: error.to_string() },
+                        memory_peak_bytes,
+                        memory_cleanup_error: None,
+                    }),
+                }
+            }
+        }
         match waitid(
             WaitId::Pid(pid),
             WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
         ) {
             Ok(Some(status)) => {
+                let confinement_failure = root_gate
+                    .as_deref_mut()
+                    .and_then(RootGate::confinement_failure_after_exit);
+                if let (Some(failure), Some(root)) = (
+                    confinement_failure,
+                    proof.and_then(|proof| proof.root_scope.as_deref()),
+                ) {
+                    root.mark_confinement_failure(failure);
+                    root_failure = Some(failure.diagnostic());
+                }
                 sample_scope_peak(
                     child.id(),
                     memory_scope,
@@ -1254,7 +1443,8 @@ fn wait_until(
                     &mut memory_peak_bytes,
                 );
                 let mut memory_cleanup_error = None;
-                if let Some(scope) = memory_scope.filter(|_| !status.exited()) {
+                let incomplete_root = root_gate.as_ref().is_some_and(|gate| !gate.is_released());
+                if let Some(scope) = memory_scope.filter(|_| !status.exited() || incomplete_root) {
                     scope.observe_oom_kill_count();
                     let mut sample = || {
                         scope.observe_oom_kill_count();
@@ -1267,6 +1457,17 @@ fn wait_until(
                     };
                     let settlement = memory_control.settle(scope, &mut sample);
                     memory_cleanup_error = settlement.cleanup_error.map(|error| error.to_string());
+                    if incomplete_root {
+                        if let Some(interruption) =
+                            proof.and_then(|proof| proof.interruption(deadline))
+                        {
+                            return Ok(WaitResult {
+                                conclusion: interruption.into(),
+                                memory_peak_bytes,
+                                memory_cleanup_error,
+                            });
+                        }
+                    }
                     match settlement.memory_exceeded {
                         Ok(true) => {
                             if let (Some(proof), Some(limit)) = (proof, memory_limit_bytes) {
@@ -1295,6 +1496,18 @@ fn wait_until(
                             });
                         }
                     }
+                }
+                if incomplete_root {
+                    return Ok(WaitResult {
+                        conclusion: WaitConclusion::MemoryObservationFailed {
+                            detail: root_failure.take().map_or_else(
+                                || "proof root waiter exited before release".to_owned(),
+                                |error| error.to_string(),
+                            ),
+                        },
+                        memory_peak_bytes,
+                        memory_cleanup_error,
+                    });
                 }
                 if (status.killed() || status.dumped()) && memory_scope.is_some() {
                     return Ok(WaitResult {
@@ -1330,6 +1543,31 @@ fn wait_until(
             Err(errno) => return Err(errno.into()),
         }
         thread::sleep(LAUNCHER_POLL_INTERVAL);
+    }
+}
+
+fn latch_root_oom(
+    proof: &ProofChild<'_>,
+    deadline: Option<Instant>,
+    limit: u64,
+    peak: u64,
+) -> WaitConclusion {
+    if let Some(interruption) = proof.interruption(deadline) {
+        return interruption.into();
+    }
+    proof.note_limit("storage.workspace_bytes", limit, peak);
+    if proof.budget().stopped().is_some_and(|stop| {
+        stop.cause == filament_exact::StopCause::StorageLimit
+            && stop.setting == Some("storage.workspace_bytes")
+    }) {
+        WaitConclusion::MemoryLimitExceeded {
+            resident_bytes: peak,
+        }
+    } else {
+        proof
+            .recorded_interruption()
+            .expect("the original proof stop is retained")
+            .into()
     }
 }
 
@@ -1453,15 +1691,26 @@ fn finish_capture(reader: thread::JoinHandle<Captured>) -> Captured {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum CaptureLimit {
+pub(super) enum CaptureLimit<'a> {
     Separate(usize),
     Shared(usize),
+    Complete(usize, &'a InheritedStopObserver),
+}
+
+pub(super) type InheritedStopObserver = Arc<dyn Fn(InheritedStop) + Send + Sync>;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum InheritedStop {
+    Interrupted(CancelCause),
+    OutputLimit,
 }
 
 #[derive(Clone)]
 enum CaptureAllowance {
     Separate(usize),
     Shared(Arc<AtomicUsize>),
+    Complete(Arc<AtomicUsize>),
+    Inherited(Arc<AtomicUsize>, InheritedStopObserver),
 }
 
 impl From<usize> for CaptureAllowance {
@@ -1475,10 +1724,17 @@ impl CaptureAllowance {
     fn retain(&self, kept: usize, read: usize) -> usize {
         match self {
             Self::Separate(limit) => read.min(limit.saturating_sub(kept)),
-            Self::Shared(remaining) => {
+            Self::Shared(remaining) | Self::Complete(remaining) | Self::Inherited(remaining, _) => {
                 // Reserve before appending to either retained stream.
                 let before = remaining
-                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                        // The allowance only decreases. Once this read cannot fit, a
+                        // competing reservation cannot make it fit before our CAS retries.
+                        if read > left {
+                            if let Self::Inherited(_, observe) = self {
+                                observe(InheritedStop::OutputLimit);
+                            }
+                        }
                         Some(left.saturating_sub(read))
                     })
                     .expect("capture reservation updates even when empty");
@@ -1502,8 +1758,12 @@ fn capture<R: Read + AsFd>(
     mut poll_pipe: impl FnMut(&mut [PollFd<'_>], Option<&Timespec>) -> Result<usize, Errno>,
 ) -> Captured {
     let allowance = allowance.into();
+    let require_eof = matches!(
+        &allowance,
+        CaptureAllowance::Complete(_) | CaptureAllowance::Inherited(..)
+    );
     let mut kept = Vec::new();
-    let mut chunk = [0_u8; 64 * 1024];
+    let mut chunk = [0_u8; CAPTURE_CHUNK_BYTES];
     let interval = Timespec::try_from(LAUNCHER_POLL_INTERVAL).unwrap_or_default();
     let no_wait = Timespec::default();
     let mut drain_until: Option<Instant> = None;
@@ -1515,16 +1775,21 @@ fn capture<R: Read + AsFd>(
             }
         }
         if drain_until.is_some_and(|until| Instant::now() >= until) {
+            if require_eof {
+                return Err(CaptureFailure::Unread {
+                    detail: "capture did not reach EOF after scope teardown".to_owned(),
+                });
+            }
             break;
         }
-        let wait = if drain_until.is_some() {
+        let wait = if drain_until.is_some() && !require_eof {
             &no_wait
         } else {
             &interval
         };
         let mut fds = [PollFd::new(&pipe, PollFlags::IN)];
         match poll_pipe(&mut fds, Some(wait)) {
-            Ok(0) if drain_until.is_some() => break,
+            Ok(0) if drain_until.is_some() && !require_eof => break,
             Ok(0) => continue,
             Ok(_) => {}
             Err(Errno::INTR) => continue,
@@ -1538,6 +1803,12 @@ fn capture<R: Read + AsFd>(
             Ok(0) => break,
             Ok(read) => {
                 let admitted = allowance.retain(kept.len(), read);
+                if require_eof {
+                    kept.try_reserve_exact(admitted)
+                        .map_err(|error| CaptureFailure::Unread {
+                            detail: format!("capture allocation failed: {error}"),
+                        })?;
+                }
                 kept.extend_from_slice(&chunk[..admitted]);
                 if read > admitted {
                     return Err(CaptureFailure::OverLimit { prefix: kept });
@@ -1634,6 +1905,8 @@ mod tests {
             owners.memory_scope_control.as_ref(),
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
         SystemTeardown.signal_group(&mut child);
@@ -1642,6 +1915,118 @@ mod tests {
             matches!(conclusion.conclusion, WaitConclusion::TimedOut),
             "an expired zero ceiling must time out, observed {conclusion:?}"
         );
+    }
+
+    #[test]
+    fn inherited_monitor_latches_timeout_or_output_before_later_cancellation() {
+        for output_exhausted in [false, true] {
+            let cancel = Cancel::new();
+            let selected = std::cell::Cell::new(None);
+            let observe = |stop| {
+                selected.set(Some(stop));
+                cancel.cancel(CancelCause::Requested);
+            };
+            let owners = LaunchOwners::real();
+            let mut child = spawn_process_group(Command::new("/bin/true")).unwrap();
+            let flags = CaptureFlags {
+                stop: Arc::new(AtomicBool::new(false)),
+                failed: Arc::new(AtomicBool::new(output_exhausted)),
+                output_exhausted: Arc::new(AtomicBool::new(output_exhausted)),
+            };
+            let wait = wait_until(
+                child.as_ref(),
+                Some(Instant::now()),
+                &flags,
+                64,
+                &cancel,
+                None,
+                owners.process_group_memory.as_ref(),
+                owners.memory_scope_control.as_ref(),
+                None,
+                None,
+                None,
+                Some(&observe),
+            )
+            .unwrap();
+            owners.teardown.signal_group(child.as_mut());
+            owners.teardown.reap(child.as_mut()).unwrap();
+            assert_eq!(cancel.cause(), Some(CancelCause::Requested));
+            assert!(matches!(
+                (output_exhausted, selected.get(), wait.conclusion),
+                (
+                    true,
+                    Some(InheritedStop::OutputLimit),
+                    WaitConclusion::OutputLimited
+                ) | (
+                    false,
+                    Some(InheritedStop::Interrupted(CancelCause::Deadline)),
+                    WaitConclusion::TimedOut
+                )
+            ));
+        }
+    }
+
+    #[test]
+    fn inherited_capture_latches_crossing_before_monitor_observes_later_cancel() {
+        let flags = CaptureFlags {
+            stop: Arc::new(AtomicBool::new(false)),
+            failed: Arc::new(AtomicBool::new(false)),
+            output_exhausted: Arc::new(AtomicBool::new(false)),
+        };
+        let selected = Arc::new(std::sync::OnceLock::new());
+        let observe: InheritedStopObserver = Arc::new({
+            let selected = Arc::clone(&selected);
+            let exhausted = Arc::clone(&flags.output_exhausted);
+            move |stop| {
+                if matches!(stop, InheritedStop::OutputLimit) {
+                    assert!(!exhausted.load(Ordering::Acquire));
+                }
+                selected.get_or_init(|| stop);
+            }
+        });
+        let (pipe, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let owners = LaunchOwners::real();
+        let captured = spawn_capture(
+            pipe,
+            &flags,
+            CaptureAllowance::Inherited(Arc::new(AtomicUsize::new(1)), Arc::clone(&observe)),
+            Arc::clone(&owners.stdout),
+        );
+        writer.write_all(b"ab").unwrap();
+        drop(writer);
+        assert!(matches!(
+            finish_capture(captured),
+            Err(CaptureFailure::OverLimit { .. })
+        ));
+        assert!(flags.output_exhausted.load(Ordering::Acquire));
+
+        let cancel = Cancel::new();
+        cancel.cancel(CancelCause::Requested);
+        let mut child = spawn_process_group(Command::new("/bin/true")).unwrap();
+        let wait = wait_until(
+            child.as_ref(),
+            None,
+            &flags,
+            1,
+            &cancel,
+            None,
+            owners.process_group_memory.as_ref(),
+            owners.memory_scope_control.as_ref(),
+            None,
+            None,
+            None,
+            Some(observe.as_ref()),
+        )
+        .unwrap();
+        owners.teardown.signal_group(child.as_mut());
+        owners.teardown.reap(child.as_mut()).unwrap();
+        assert!(matches!(
+            wait.conclusion,
+            WaitConclusion::Cancelled {
+                source: CancelCause::Requested
+            }
+        ));
+        assert!(matches!(selected.get(), Some(InheritedStop::OutputLimit)));
     }
 
     #[trace("FR-028-AC-2")]
@@ -1971,6 +2356,22 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(true));
         let kept = capture_within(reader, &stop, STOP_DRAIN_LIMIT, Duration::from_secs(10));
         assert_eq!(kept.as_deref(), Some(&b"written before stop"[..]));
+        drop(writer);
+    }
+
+    #[test]
+    #[trace("FR-331-AC-93")]
+    fn installed_version_probe_capture_requires_eof() {
+        let (reader, mut writer) = io::pipe().unwrap();
+        writer.write_all(b"1.2.3").unwrap();
+        let result = capture(
+            reader,
+            &AtomicBool::new(true),
+            CaptureAllowance::Complete(Arc::new(AtomicUsize::new(64))),
+            STOP_DRAIN_LIMIT,
+            poll,
+        );
+        assert!(matches!(result, Err(CaptureFailure::Unread { .. })));
         drop(writer);
     }
 
@@ -2594,7 +2995,10 @@ mod tests {
         final_cleanup_error: Option<&'static str>,
         stop_during_preflight: AtomicBool,
         confirmation_error: AtomicBool,
+        confirm_proof_ceiling: AtomicBool,
         cancel_on_confirm: AtomicBool,
+        wait_at_confirmation: Mutex<Option<std::sync::mpsc::SyncSender<()>>>,
+        cleaned_unconfirmed: AtomicBool,
         unconfirmed_cleanup_error: Mutex<Option<&'static str>>,
         applied_limit: std::sync::atomic::AtomicU64,
         launch_arguments: Mutex<Vec<String>>,
@@ -2638,10 +3042,17 @@ mod tests {
         fn confirm(
             &self,
             unit: &str,
-            _limit: u64,
+            limit: u64,
             _waiter: u32,
             stop: ManagerStop<'_>,
         ) -> Result<crate::memory::MemoryScope, crate::memory::PreflightError> {
+            if let Some(entered) = self.wait_at_confirmation.lock().unwrap().take() {
+                entered.try_send(()).unwrap();
+                loop {
+                    stop.check().map_err(PreflightError::Stop)?;
+                    thread::sleep(LAUNCHER_POLL_INTERVAL);
+                }
+            }
             if self.cancel_on_confirm.load(Ordering::Relaxed) {
                 stop.cancel.cancel(CancelCause::Requested);
             }
@@ -2654,7 +3065,12 @@ mod tests {
                 unit: unit.to_owned(),
                 path: std::env::temp_dir().join("unused-kani-memory-scope"),
                 observed_oom_kills: Arc::new(AtomicU64::new(0)),
-                proof_ceiling: None,
+                proof_ceiling: self
+                    .confirm_proof_ceiling
+                    .load(Ordering::Relaxed)
+                    .then(|| crate::memory::proof_memory_ceiling(limit))
+                    .transpose()?,
+                root_identity: None,
             })
         }
 
@@ -2678,6 +3094,7 @@ mod tests {
         }
 
         fn cleanup_unconfirmed(&self, _unit: &str) -> io::Result<()> {
+            self.cleaned_unconfirmed.store(true, Ordering::Relaxed);
             match *self.unconfirmed_cleanup_error.lock().unwrap() {
                 Some(error) => Err(io::Error::other(error)),
                 None => Ok(()),
@@ -2710,7 +3127,10 @@ mod tests {
             final_cleanup_error,
             stop_during_preflight: AtomicBool::new(false),
             confirmation_error: AtomicBool::new(false),
+            confirm_proof_ceiling: AtomicBool::new(false),
             cancel_on_confirm: AtomicBool::new(false),
+            wait_at_confirmation: Mutex::new(None),
+            cleaned_unconfirmed: AtomicBool::new(false),
             unconfirmed_cleanup_error: Mutex::new(None),
             applied_limit: std::sync::atomic::AtomicU64::new(0),
             launch_arguments: Mutex::new(Vec::new()),
@@ -2719,6 +3139,434 @@ mod tests {
             Arc::clone(&control) as Arc<dyn crate::memory::MemoryScopeControl>
         );
         (owners, control)
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
+    #[allow(unsafe_code)]
+    fn root_worker_abort_interrupts_slow_pregrant_confirmation_and_cleans_up() {
+        use crate::{
+            proof::{ProofBudget, ProofCeilings},
+            root_worker::{RootWorkerActivationError, RootWorkerCommand},
+        };
+        if !crate::scope_gate_wire::WORKER_ABI {
+            return;
+        }
+        let cancel = Cancel::new();
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            Some(Instant::now() + Duration::from_secs(5)),
+            None,
+            &cancel,
+        );
+        let (handoff, activation) = budget
+            .prepare_root_worker(NonZeroU64::new(4096).unwrap())
+            .unwrap();
+        let abort = activation.abort_handle();
+        let (owners, control) = owners_with_deterministic_memory_scope(Ok(false));
+        let (entered, await_entered) = std::sync::mpsc::sync_channel(1);
+        *control.wait_at_confirmation.lock().unwrap() = Some(entered);
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args([
+            "--ignored",
+            "--exact",
+            "scope_gate::tests::root_worker_target_fixture",
+        ]);
+        // SAFETY: this private fixture adopts the endpoint before reading or spawning.
+        let command = unsafe { RootWorkerCommand::for_private_entry(command) };
+        let result = thread::scope(|scope| {
+            let run = scope.spawn(|| {
+                budget.launch_root_worker_candidate(command, NonZeroUsize::MIN, &owners, handoff)
+            });
+            await_entered.recv_timeout(Duration::from_secs(3)).unwrap();
+            abort.request();
+            run.join().unwrap().unwrap()
+        });
+        assert!(result.worker_aborted());
+        assert!(result.first_stop().is_none());
+        assert!(budget.stopped().is_none());
+        assert!(!result.root().launch().started);
+        assert!(result.root().launch().memory.enforcement_error.is_none());
+        assert!(control.cleaned_unconfirmed.load(Ordering::Relaxed));
+        assert!(matches!(
+            activation.wait(),
+            Err(RootWorkerActivationError::Aborted)
+        ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[trace("FSpec-FR-833-AC-27", "FR-331-AC-93")]
+    fn installed_version_probe_configured_command_honors_its_working_directory() {
+        use crate::{
+            process::ProcessOutcome,
+            proof::{ProofBudget, ProofCeilings},
+            version::{
+                probe_installed_command, InstalledCommandProbeLimits, InstalledVersionError,
+                ToolVersion, ToolVersionSet,
+            },
+        };
+
+        let (owners, control) = owners_with_deterministic_memory_scope(Ok(false));
+        control.confirm_proof_ceiling.store(true, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(crate::memory::fresh_memory_unit());
+        fs::create_dir(&dir).unwrap();
+        let release = dir.join("release");
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            None,
+            &Cancel::new(),
+        );
+        let probe = || {
+            let mut command = Command::new("/bin/cat");
+            command.current_dir(&dir).arg("release");
+            probe_installed_command(
+                &budget,
+                command,
+                InstalledCommandProbeLimits {
+                    wall_clock: Duration::from_secs(2),
+                    output_bytes: NonZeroUsize::new(64).unwrap(),
+                    memory_bytes: NonZeroU64::new(64 * 1024 * 1024 + 1),
+                },
+                &owners,
+                |stdout, stderr| {
+                    assert!(stderr.is_empty());
+                    assert_eq!(budget.memory().live(), 64);
+                    if stdout != b"1.2.3\n" {
+                        return Err("unexpected version");
+                    }
+                    Ok(ToolVersionSet::new([ToolVersion::new(
+                        "configured",
+                        "1.2.3",
+                    )]))
+                },
+            )
+        };
+        fs::write(&release, b"1.2.3\n").unwrap();
+        assert_eq!(probe().unwrap().versions()[0].release(), "1.2.3");
+        fs::write(&release, b"malformed\n").unwrap();
+        assert!(matches!(
+            probe(),
+            Err(InstalledVersionError::Parse("unexpected version"))
+        ));
+        fs::remove_file(release).unwrap();
+        assert!(matches!(
+            probe(),
+            Err(InstalledVersionError::Outcome(ProcessOutcome::Completed {
+                success: false,
+                ..
+            }))
+        ));
+        fs::remove_dir(&dir).unwrap();
+        assert_eq!(budget.memory().live(), 0);
+    }
+
+    fn version_process(release: &str) -> crate::process::ProcessRequest {
+        use crate::process::{ProcessLimits, ProcessRequest};
+
+        ProcessRequest {
+            executable: "/usr/bin/printf".into(),
+            arguments: vec!["%s".into(), release.into()],
+            stdin: Vec::new(),
+            limits: ProcessLimits {
+                input_bytes: NonZeroUsize::MIN,
+                wall_clock: Duration::from_secs(2),
+                output_bytes: NonZeroUsize::new(64).unwrap(),
+                memory_bytes: NonZeroU64::new(64 * 1024 * 1024),
+            },
+            cancel: Cancel::new(),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28", "FR-331-AC-93")]
+    fn installed_version_probe_compares_fresh_observations() {
+        use crate::{
+            proof::{ProofBudget, ProofCeilings},
+            version::{
+                confirm_selected_version, probe_installed_version_with_owners,
+                select_supported_version, ToolVersion, ToolVersionSet, VersionCheckError,
+            },
+        };
+
+        let (owners, control) = owners_with_deterministic_memory_scope(Ok(false));
+        control.confirm_proof_ceiling.store(true, Ordering::Relaxed);
+        let enclosing_memory = 64 * 1024 * 1024;
+        let request = version_process("1.2.3");
+        let capture_bytes = request.limits.output_bytes.get() as u64;
+        let child_request = enclosing_memory - capture_bytes - CAPTURE_SCRATCH_BYTES - 1;
+        let ceiling = crate::memory::proof_memory_ceiling(child_request).unwrap();
+        assert!(ceiling.effective_bytes() < ceiling.requested_bytes());
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            Some(enclosing_memory - 1),
+            &Cancel::new(),
+        );
+        let version = |release: &str| ToolVersionSet::new([ToolVersion::new("probe", release)]);
+        let probe = |release| {
+            probe_installed_version_with_owners(
+                &budget,
+                version_process(release),
+                &[],
+                Arc::clone(&owners),
+                |stdout, stderr| {
+                    assert!(stderr.is_empty());
+                    assert_eq!(budget.memory().live(), capture_bytes);
+                    std::str::from_utf8(stdout).map(version)
+                },
+            )
+        };
+        let tested = [version("1.2.3"), version("1.2.4")];
+        let selected = select_supported_version(&tested, probe("1.2.3")).unwrap();
+        assert_eq!(
+            confirm_selected_version(selected.clone(), probe("1.2.3")).unwrap(),
+            tested[0]
+        );
+        assert!(matches!(
+            confirm_selected_version(selected, probe("1.2.4")),
+            Err(VersionCheckError::Disagree { selected, final_observation, .. })
+                if selected == tested[0] && final_observation == tested[1]
+        ));
+        assert_eq!(control.applied_limit.load(Ordering::Relaxed), child_request);
+        assert_eq!(budget.memory().live(), 0);
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
+    fn installed_version_probe_refuses_short_capture_scratch_before_launch() {
+        use crate::{
+            proof::{ProofBudget, ProofCeilings},
+            version::{probe_installed_version_with_owners, InstalledVersionError},
+        };
+
+        let (owners, control) = owners_with_deterministic_memory_scope(Ok(false));
+        let cancel = Cancel::new();
+        let denied = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            Some(64 + CAPTURE_SCRATCH_BYTES - 1),
+            &cancel,
+        );
+        let result = probe_installed_version_with_owners(
+            &denied,
+            version_process("1.2.3"),
+            &[],
+            owners,
+            |_, _| -> Result<_, ()> { panic!("denied scratch must never reach the parser") },
+        );
+        assert!(matches!(result, Err(InstalledVersionError::Stopped(stop))
+            if std::ptr::eq(stop, denied.stopped().unwrap())
+                && stop.setting == Some("storage.workspace_bytes")));
+        assert_eq!(control.applied_limit.load(Ordering::Relaxed), 0);
+        assert_eq!(denied.memory().live(), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[trace("FSpec-FR-833-AC-28")]
+    fn installed_version_probe_refuses_after_parser_cancellation() {
+        use crate::{
+            proof::{ProofBudget, ProofCeilings},
+            version::{probe_installed_version_with_owners, InstalledVersionError},
+        };
+
+        let (owners, control) = owners_with_deterministic_memory_scope(Ok(false));
+        control.confirm_proof_ceiling.store(true, Ordering::Relaxed);
+        let cancel = Cancel::new();
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            None,
+            &cancel,
+        );
+        let result = probe_installed_version_with_owners(
+            &budget,
+            version_process("1.2.3"),
+            &[],
+            owners,
+            |_, _| {
+                cancel.cancel(CancelCause::Requested);
+                Err("late parser refusal")
+            },
+        );
+        assert!(matches!(result, Err(InstalledVersionError::Stopped(stop))
+            if std::ptr::eq(stop, budget.stopped().unwrap())
+                && stop.cause == filament_exact::StopCause::Cancelled));
+        assert_eq!(budget.memory().live(), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[trace("FSpec-FR-833-AC-27", "FR-331-AC-93")]
+    fn installed_version_probe_refuses_unconfirmed_cleanup() {
+        use crate::{
+            process::ProcessOutcome,
+            proof::{ProofBudget, ProofCeilings},
+            version::{probe_installed_version_with_owners, InstalledVersionError},
+        };
+
+        let (owners, control) = owners_with_deterministic_memory_scope_with_final_cleanup(
+            Ok(false),
+            None,
+            Some("scope is still populated"),
+        );
+        control.confirm_proof_ceiling.store(true, Ordering::Relaxed);
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            None,
+            &Cancel::new(),
+        );
+        let result = probe_installed_version_with_owners(
+            &budget,
+            version_process("1.2.3"),
+            &[],
+            owners,
+            |_, _| -> Result<_, ()> { panic!("unconfirmed cleanup must refuse the observation") },
+        );
+        assert!(matches!(
+            result,
+            Err(InstalledVersionError::Outcome(ProcessOutcome::MemoryObservationFailed { detail }))
+                if detail.contains("scope is still populated")
+        ));
+        assert_eq!(budget.memory().live(), 64 * 1024 * 1024);
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    #[trace("FSpec-FR-833-AC-27", "FR-331-AC-93")]
+    fn installed_version_probe_refuses_on_hosts_without_linux_scope_launch() {
+        use crate::{
+            process::ProcessOutcome,
+            proof::{ProofBudget, ProofCeilings},
+            version::{probe_installed_version_with_owners, InstalledVersionError},
+        };
+
+        let (owners, _) = owners_with_deterministic_memory_scope(Ok(false));
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            None,
+            &Cancel::new(),
+        );
+        let result = probe_installed_version_with_owners(
+            &budget,
+            version_process("1.2.3"),
+            &[],
+            owners,
+            |_, _| -> Result<_, ()> { panic!("the host has no scope providing admissible output") },
+        );
+        assert!(matches!(result,
+            Err(InstalledVersionError::Outcome(ProcessOutcome::MemoryEnforcementUnavailable { detail }))
+                if detail.contains("memory scope launch requires Linux")));
+        assert!(budget.stopped().is_none());
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-27")]
+    fn root_scope_telemetry_refuses_short_capture_scratch_before_launch() {
+        use crate::{
+            proof::{ProofBudget, ProofCeilings},
+            root_scope::RootScopeLaunchError,
+        };
+
+        let (owners, control) = owners_with_deterministic_memory_scope(Ok(false));
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            Some(64 + CAPTURE_SCRATCH_BYTES - 1),
+            &Cancel::new(),
+        );
+        let result = budget.launch_root_candidate(
+            Command::new("/bin/true"),
+            NonZeroUsize::new(64).unwrap(),
+            &owners,
+        );
+        assert!(matches!(result, Err(RootScopeLaunchError::Stopped(stop))
+            if std::ptr::eq(stop, budget.stopped().unwrap())
+                && stop.setting == Some("storage.workspace_bytes")));
+        assert_eq!(control.applied_limit.load(Ordering::Relaxed), 0);
+        assert_eq!(budget.memory().live(), 0);
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
+    fn root_scope_telemetry_latches_local_oom_and_preserves_an_earlier_stop() {
+        use crate::proof::{ProofBudget, ProofCeilings};
+        use filament_exact::{StopCause, StopRecord};
+
+        let budget = || {
+            ProofBudget::new(
+                Instant::now(),
+                ProofCeilings::default(),
+                None,
+                None,
+                &Cancel::new(),
+            )
+        };
+        let proof = budget();
+        let child = proof.child(None).unwrap();
+        assert!(matches!(
+            latch_root_oom(&child, None, 4096, 4096),
+            WaitConclusion::MemoryLimitExceeded { .. }
+        ));
+        let stop = proof.stopped().unwrap();
+        assert_eq!(stop.cause, StopCause::StorageLimit);
+        assert_eq!(stop.setting, Some("storage.workspace_bytes"));
+        let proof = budget();
+        let child = proof.child(None).unwrap();
+        let original = proof.stop(StopRecord::search_limit("proof.checks", 10, 11));
+        assert!(matches!(
+            latch_root_oom(&child, None, 4096, 4096),
+            WaitConclusion::ProofStopped
+        ));
+        assert!(std::ptr::eq(original, proof.stopped().unwrap()));
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-27")]
+    fn root_scope_telemetry_refuses_target_grant_without_controller_identity() {
+        use crate::{
+            proof::{ProofBudget, ProofCeilings},
+            root_scope::RootScopeTelemetryError,
+        };
+
+        let (owners, control) = owners_with_deterministic_memory_scope(Ok(false));
+        control.confirm_proof_ceiling.store(true, Ordering::Relaxed);
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            None,
+            &Cancel::new(),
+        );
+        let marker = std::env::temp_dir().join(crate::memory::fresh_memory_unit());
+        let mut command = Command::new("/usr/bin/touch");
+        command.arg(&marker);
+        let result = budget
+            .launch_root_candidate(command, NonZeroUsize::new(64).unwrap(), &owners)
+            .unwrap();
+        assert!(!result.launch().started);
+        assert!(matches!(
+            result.launch().outcome,
+            LaunchOutcome::MemoryEnforcementUnavailable { .. }
+        ));
+        assert!(matches!(
+            result.telemetry(),
+            Err(RootScopeTelemetryError::MissingObservation)
+        ));
+        assert!(!marker.exists());
     }
 
     #[test]

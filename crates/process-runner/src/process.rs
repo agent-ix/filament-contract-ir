@@ -5,12 +5,13 @@ use std::{
     fmt, io,
     num::{NonZeroU64, NonZeroUsize},
     path::PathBuf,
+    process::Command,
     time::{Duration, Instant},
 };
 
 use crate::launch::{
     failure_phase, proof_prelaunch, run_bounded_process_internal, CaptureLimit, CaptureStream,
-    LaunchFailurePhase, LaunchOutcome, MemoryStop,
+    InheritedStopObserver, LaunchFailurePhase, LaunchOutcome, MemoryStop,
 };
 use crate::memory::ProofMemoryCeiling;
 use crate::proof::{ProofChild, ProofInterruption};
@@ -181,10 +182,10 @@ pub fn run_bounded_process_until(
     request: ProcessRequest,
     deadline: Instant,
 ) -> Result<ProcessRun, ProcessError> {
-    run_bounded_process_with_owners_and_env_removed(
+    run_bounded_process_with_command(
         request,
-        crate::owners::LaunchOwners::real(),
-        &[],
+        &crate::owners::LaunchOwners::real(),
+        ProcessCommand::Direct(&[]),
         Some(deadline),
         None,
     )
@@ -199,10 +200,10 @@ pub fn run_bounded_process_with_env_removed(
     request: ProcessRequest,
     variables: &[&OsStr],
 ) -> Result<ProcessRun, ProcessError> {
-    run_bounded_process_with_owners_and_env_removed(
+    run_bounded_process_with_command(
         request,
-        crate::owners::LaunchOwners::real(),
-        variables,
+        &crate::owners::LaunchOwners::real(),
+        ProcessCommand::Direct(variables),
         None,
         None,
     )
@@ -227,11 +228,58 @@ impl ProofChild<'_> {
 
     pub(super) fn run_process_with_owners(
         self,
-        mut request: ProcessRequest,
+        request: ProcessRequest,
         env_remove: &[&OsStr],
         owners: std::sync::Arc<crate::owners::LaunchOwners>,
     ) -> Result<ProcessRun, ProcessError> {
         let deadline = self.phase_deadline(request.limits.wall_clock);
+        self.run_process_with_owners_until(request, env_remove, owners, deadline)
+    }
+
+    pub(super) fn run_process_with_owners_until(
+        self,
+        request: ProcessRequest,
+        env_remove: &[&OsStr],
+        owners: std::sync::Arc<crate::owners::LaunchOwners>,
+        deadline: Instant,
+    ) -> Result<ProcessRun, ProcessError> {
+        self.run_process_command_until(
+            request,
+            ProcessCommand::Direct(env_remove),
+            &owners,
+            deadline,
+        )
+    }
+
+    pub(super) fn run_configured_process_until(
+        self,
+        command: Command,
+        limits: ProcessLimits,
+        owners: &crate::owners::LaunchOwners,
+        deadline: Instant,
+    ) -> Result<ProcessRun, ProcessError> {
+        let request = ProcessRequest {
+            executable: command.get_program().into(),
+            arguments: command.get_args().map(OsStr::to_os_string).collect(),
+            stdin: Vec::new(),
+            limits,
+            cancel: self.budget().cancel().clone(),
+        };
+        self.run_process_command_until(
+            request,
+            ProcessCommand::Configured(command),
+            owners,
+            deadline,
+        )
+    }
+
+    fn run_process_command_until(
+        self,
+        mut request: ProcessRequest,
+        command: ProcessCommand<'_>,
+        owners: &crate::owners::LaunchOwners,
+        deadline: Instant,
+    ) -> Result<ProcessRun, ProcessError> {
         request.cancel = self.budget().cancel().clone();
         request.limits.wall_clock = deadline.saturating_duration_since(Instant::now());
         let reserved = self.memory_bytes();
@@ -241,13 +289,8 @@ impl ProofChild<'_> {
                 .memory_bytes
                 .map_or(reserved, |limit| limit.min(reserved)),
         );
-        let result = run_bounded_process_with_owners_and_env_removed(
-            request,
-            owners,
-            env_remove,
-            Some(deadline),
-            Some(&self),
-        );
+        let result =
+            run_bounded_process_with_command(request, owners, command, Some(deadline), Some(&self));
         let cleanup_unconfirmed = match &result {
             Ok(run) => {
                 run.memory_enforcement_error.is_some()
@@ -274,13 +317,45 @@ fn run_bounded_process_with_owners(
     request: ProcessRequest,
     owners: std::sync::Arc<crate::owners::LaunchOwners>,
 ) -> Result<ProcessRun, ProcessError> {
-    run_bounded_process_with_owners_and_env_removed(request, owners, &[], None, None)
+    run_bounded_process_with_command(request, &owners, ProcessCommand::Direct(&[]), None, None)
 }
 
-fn run_bounded_process_with_owners_and_env_removed(
+enum ProcessCommand<'a> {
+    Direct(&'a [&'a OsStr]),
+    Configured(Command),
+    Inherited(Command, &'a InheritedStopObserver),
+}
+
+pub(super) fn run_inherited_process(
+    command: Command,
+    stdin: Vec<u8>,
+    mut limits: ProcessLimits,
+    deadline: Instant,
+    cancel: &Cancel,
+    observe_stop: &InheritedStopObserver,
+) -> Result<ProcessRun, ProcessError> {
+    limits.memory_bytes = None;
+    limits.wall_clock = deadline.saturating_duration_since(Instant::now());
+    let request = ProcessRequest {
+        executable: command.get_program().into(),
+        arguments: command.get_args().map(OsStr::to_os_string).collect(),
+        stdin,
+        limits,
+        cancel: cancel.clone(),
+    };
+    run_bounded_process_with_command(
+        request,
+        &crate::owners::LaunchOwners::real(),
+        ProcessCommand::Inherited(command, observe_stop),
+        Some(deadline),
+        None,
+    )
+}
+
+fn run_bounded_process_with_command(
     request: ProcessRequest,
-    owners: std::sync::Arc<crate::owners::LaunchOwners>,
-    env_remove: &[&OsStr],
+    owners: &crate::owners::LaunchOwners,
+    command: ProcessCommand<'_>,
     absolute_deadline: Option<Instant>,
     proof: Option<&ProofChild<'_>>,
 ) -> Result<ProcessRun, ProcessError> {
@@ -386,22 +461,33 @@ fn run_bounded_process_with_owners_and_env_removed(
                 "wall-clock limit cannot be represented",
             ),
         })?;
-    let output_limit = if absolute_deadline.is_some() {
+    let output_limit = if let ProcessCommand::Inherited(_, observe) = &command {
+        CaptureLimit::Complete(limits.output_bytes.get(), *observe)
+    } else if absolute_deadline.is_some() {
         CaptureLimit::Shared(limits.output_bytes.get())
     } else {
         CaptureLimit::Separate(limits.output_bytes.get())
     };
+    let command = match command {
+        ProcessCommand::Direct(env_remove) => {
+            let mut command = Command::new(&executable);
+            command.args(&arguments);
+            for variable in env_remove {
+                command.env_remove(variable);
+            }
+            command
+        }
+        ProcessCommand::Configured(command) | ProcessCommand::Inherited(command, _) => command,
+    };
     let run = run_bounded_process_internal(
-        &executable,
-        &arguments,
+        command,
         stdin,
         limits.wall_clock,
         output_limit,
         deadline,
         &cancel,
         limits.memory_bytes.map(NonZeroU64::get),
-        &owners,
-        env_remove,
+        owners,
         proof,
     )
     .map_err(|error| ProcessError::Io {

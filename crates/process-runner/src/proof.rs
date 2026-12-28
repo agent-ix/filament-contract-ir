@@ -53,8 +53,9 @@ pub enum ProofDeadlineOwner {
 /// scopes draw on the same live memory account.
 #[derive(Debug)]
 pub struct ProofBudget {
-    deadline: Instant,
-    deadline_owner: ProofDeadlineOwner,
+    pub(super) started: Instant,
+    clock: Arc<Mutex<(Instant, ProofDeadlineOwner)>>,
+    observed_deadline_owner: Arc<OnceLock<ProofDeadlineOwner>>,
     cancel: Cancel,
     work_cancel: Cancel,
     memory: StorageBudget,
@@ -101,15 +102,28 @@ impl ProofBudget {
             .get()
             .min(enclosing_memory_bytes.unwrap_or(u64::MAX));
         let stopped = Arc::new(OnceLock::new());
+        let clock = Arc::new(Mutex::new((deadline, deadline_owner)));
+        let observed_deadline_owner = Arc::new(OnceLock::new());
         let work_cancel = cancel.with_deadline({
-            // This callback reads only whether the cell was set. It never accesses
-            // the stop record's retained identities or enters its storage owners.
             let stopped = AssertUnwindSafe(Arc::clone(&stopped));
-            move || stopped.get().is_some() || Instant::now() >= deadline
+            let clock = Arc::clone(&clock);
+            let observed_owner = Arc::clone(&observed_deadline_owner);
+            move || {
+                if stopped.get().is_some() {
+                    return true;
+                }
+                let current = clock.lock().unwrap();
+                if Instant::now() < current.0 {
+                    return false;
+                }
+                observed_owner.get_or_init(|| current.1);
+                true
+            }
         });
         Self {
-            deadline,
-            deadline_owner,
+            started,
+            clock,
+            observed_deadline_owner,
             cancel: cancel.clone(),
             work_cancel,
             memory: StorageBudget::new(StorageClass::Workspace, memory_bytes),
@@ -119,13 +133,34 @@ impl ProofBudget {
     }
 
     /// The same absolute deadline used at each phase.
-    pub const fn deadline(&self) -> Instant {
-        self.deadline
+    pub fn deadline(&self) -> Instant {
+        self.clock.lock().unwrap().0
     }
 
     /// Which ceiling supplied the deadline, for the terminal disposition.
-    pub const fn deadline_owner(&self) -> ProofDeadlineOwner {
-        self.deadline_owner
+    pub fn deadline_owner(&self) -> ProofDeadlineOwner {
+        self.clock.lock().unwrap().1
+    }
+
+    /// Apply a newly discovered requested duration from the original proof intake.
+    /// The enclosing limit and the product wall-clock maximum still apply.
+    ///
+    /// # Errors
+    /// Returns the original stop or the stop reached by the tightened clock.
+    #[implements("FSpec-FR-833-AC-28")]
+    pub fn tighten_from_intake(&self, wall_clock: Duration) -> Result<(), &StopRecord> {
+        self.poll()?;
+        let requested = self
+            .started
+            .checked_add(wall_clock.min(PROOF_WALL_CLOCK))
+            .unwrap_or(self.started);
+        {
+            let mut clock = self.clock.lock().unwrap();
+            if requested < clock.0 {
+                *clock = (requested, ProofDeadlineOwner::Item);
+            }
+        }
+        self.poll()
     }
 
     /// The original caller cancellation handle, shared with the proof.
@@ -173,7 +208,7 @@ impl ProofBudget {
         Some(RecordedStop {
             record: StopRecord::interruption(cause),
             elapsed: self.work_cancel.local_deadline_tripped()
-                && self.deadline_owner == ProofDeadlineOwner::Item,
+                && self.observed_deadline_owner.get() == Some(&ProofDeadlineOwner::Item),
         })
     }
 
@@ -204,13 +239,25 @@ impl ProofBudget {
     }
 
     fn earlier_deadline(&self, phase: Option<Instant>) -> (Instant, ProofDeadlineOwner) {
+        let current = *self.clock.lock().unwrap();
         match phase {
-            Some(phase) if phase < self.deadline => (phase, ProofDeadlineOwner::Item),
-            _ => (self.deadline, self.deadline_owner),
+            Some(phase) if phase < current.0 => (phase, ProofDeadlineOwner::Item),
+            _ => current,
         }
     }
 
-    fn poll_until(&self, now: Instant, phase: Option<Instant>) -> Result<(), &StopRecord> {
+    pub(super) fn phase_deadline(&self, clock: Duration) -> Instant {
+        let deadline = self.deadline();
+        Instant::now()
+            .checked_add(clock)
+            .map_or(deadline, |phase| phase.min(deadline))
+    }
+
+    pub(super) fn poll_until(
+        &self,
+        now: Instant,
+        phase: Option<Instant>,
+    ) -> Result<(), &StopRecord> {
         if let Some(stop) = self.stopped() {
             return Err(stop);
         }
@@ -272,6 +319,9 @@ impl ProofBudget {
             budget: self,
             bytes,
             memory,
+            complete_capture: false,
+            root_scope: None,
+            root_worker: None,
         })
     }
 }
@@ -282,6 +332,9 @@ pub struct ProofChild<'a> {
     budget: &'a ProofBudget,
     bytes: NonZeroU64,
     memory: StorageLease,
+    complete_capture: bool,
+    pub(super) root_scope: Option<Arc<crate::root_scope::RootScopeProbe>>,
+    pub(super) root_worker: Option<crate::root_worker::RootWorkerControl>,
 }
 
 impl ProofChild<'_> {
@@ -295,12 +348,18 @@ impl ProofChild<'_> {
         self.budget
     }
 
+    pub(super) fn with_complete_capture(mut self) -> Self {
+        self.complete_capture = true;
+        self
+    }
+
+    pub(super) const fn requires_complete_capture(&self) -> bool {
+        self.complete_capture
+    }
+
     #[cfg(feature = "unix-launch")]
     pub(super) fn phase_deadline(&self, clock: Duration) -> Instant {
-        let deadline = self.budget.deadline;
-        Instant::now()
-            .checked_add(clock)
-            .map_or(deadline, |phase| phase.min(deadline))
+        self.budget.phase_deadline(clock)
     }
 
     #[cfg(feature = "unix-launch")]
@@ -513,6 +572,62 @@ mod tests {
             assert_eq!(budget.memory().bound(), 16_000_000_000);
             assert_eq!(budget.cancel(), &cancel);
         }
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-28")]
+    fn tightened_deadline_counts_intake_work_in_running_child_and_existing_bounds() {
+        let cancel = Cancel::new();
+        let started = Instant::now() - Duration::from_secs(5);
+        let budget = ProofBudget::new(started, ProofCeilings::default(), None, None, &cancel);
+        let admitted_deadline = budget.deadline();
+        let child = budget.child(NonZeroU64::new(64)).unwrap();
+        let bounds = budget.scoped_bounds(value_limits());
+        assert_eq!(bounds.poll(), Ok(()));
+        let stop = budget
+            .tighten_from_intake(Duration::from_secs(4))
+            .unwrap_err();
+        assert_eq!(budget.deadline(), started + Duration::from_secs(4));
+        assert!(bounds.poll().is_err());
+        assert!(matches!(
+            child.interruption(Some(admitted_deadline)),
+            Some(ProofInterruption::TimedOut)
+        ));
+        assert!(std::ptr::eq(stop, budget.stopped().unwrap()));
+    }
+
+    #[test]
+    #[trace("FSpec-FR-833-AC-28")]
+    fn concurrent_intake_tightening_keeps_the_minimum_and_preserves_prior_cancel() {
+        let cancel = Cancel::new();
+        let started = Instant::now();
+        let enclosing = started + Duration::from_secs(90);
+        let budget = ProofBudget::new(
+            started,
+            ProofCeilings::default(),
+            Some(enclosing),
+            None,
+            &cancel,
+        );
+        budget
+            .tighten_from_intake(Duration::from_secs(999))
+            .unwrap();
+        assert_eq!(budget.deadline(), enclosing);
+        assert_eq!(budget.deadline_owner(), ProofDeadlineOwner::Enclosing);
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| budget.tighten_from_intake(Duration::from_secs(30)));
+            let second = scope.spawn(|| budget.tighten_from_intake(Duration::from_secs(60)));
+            first.join().unwrap().unwrap();
+            second.join().unwrap().unwrap();
+        });
+        assert_eq!(budget.deadline(), started + Duration::from_secs(30));
+        assert_eq!(budget.deadline_owner(), ProofDeadlineOwner::Item);
+        cancel.cancel(CancelCause::Requested);
+        let first = budget.poll().unwrap_err();
+        let tightened = budget.tighten_from_intake(Duration::ZERO).unwrap_err();
+        assert!(std::ptr::eq(first, tightened));
+        assert_eq!(first.cause, StopCause::Cancelled);
+        assert!(!budget.timed_out());
     }
 
     #[test]

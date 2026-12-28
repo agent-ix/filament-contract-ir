@@ -3,6 +3,8 @@ use std::{env, path::PathBuf, process::Command};
 fn main() {
     println!("cargo:rerun-if-changed=src/scope_waiter.rs");
     println!("cargo:rerun-if-changed=src/scope_gate_wire.rs");
+    println!("cargo:rerun-if-changed=src/scope_waiter_fd.rs");
+    println!("cargo:rerun-if-changed=src/scope_waiter_confinement.rs");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux")
         || env::var_os("CARGO_FEATURE_UNIX_LAUNCH").is_none()
     {
