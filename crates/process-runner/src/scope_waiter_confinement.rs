@@ -4,12 +4,13 @@
 
 use std::{
     ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void, CStr, CString, OsString},
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
     io::{self, Read},
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
         unix::{
             ffi::{OsStrExt, OsStringExt},
+            fs::{MetadataExt, OpenOptionsExt},
             process::CommandExt,
         },
     },
@@ -17,6 +18,8 @@ use std::{
     process::Command,
     ptr,
 };
+
+use crate::scope_gate_wire::OUTPUT_DIRECTORY;
 
 const NEWUSER: c_int = 0x1000_0000;
 const NEWPID: c_int = 0x2000_0000;
@@ -34,6 +37,12 @@ const SET_SECUREBITS: c_int = 28;
 const SET_SECCOMP: c_int = 22;
 const SECUREBITS: c_ulong = 0x0f; // NOROOT and NO_SETUID_FIXUP, both locked.
 const AT_FDCWD: c_int = -100;
+const AT_EMPTY_PATH: c_int = 0x1000;
+// The supported GNU architectures use different values for these open flags.
+#[cfg(target_arch = "x86_64")]
+const OUTPUT_OPEN_FLAGS: c_int = 0x10000 | 0x20000;
+#[cfg(target_arch = "aarch64")]
+const OUTPUT_OPEN_FLAGS: c_int = 0x4000 | 0x8000;
 const AT_RECURSIVE: c_int = 0x8000;
 const OPEN_TREE_CLONE: c_int = 1;
 const OPEN_TREE_CLOEXEC: c_int = 0x80000;
@@ -47,8 +56,29 @@ const LANDLOCK_CREATE_RULESET: c_long = 444;
 const LANDLOCK_ADD_RULE: c_long = 445;
 const LANDLOCK_RESTRICT_SELF: c_long = 446;
 const MOUNTINFO_LIMIT: u64 = 1 << 20;
-const WRITE_RIGHTS: u64 = (1 << 1) | (0x3ff << 4) | (1 << 14);
-const WRITE_OUTPUT: u64 = WRITE_RIGHTS & !((1 << 6) | (1 << 12)); // no device nodes.
+const LL_WRITE_FILE: u64 = 1 << 1;
+const LL_REMOVE_DIR: u64 = 1 << 4;
+const LL_REMOVE_FILE: u64 = 1 << 5;
+const LL_MAKE_CHAR: u64 = 1 << 6;
+const LL_MAKE_DIR: u64 = 1 << 7;
+const LL_MAKE_REG: u64 = 1 << 8;
+const LL_MAKE_SOCK: u64 = 1 << 9;
+const LL_MAKE_FIFO: u64 = 1 << 10;
+const LL_MAKE_BLOCK: u64 = 1 << 11;
+const LL_MAKE_SYM: u64 = 1 << 12;
+const LL_REFER: u64 = 1 << 13;
+const LL_TRUNCATE: u64 = 1 << 14;
+const WRITE_OUTPUT: u64 = LL_WRITE_FILE
+    | LL_REMOVE_DIR
+    | LL_REMOVE_FILE
+    | LL_MAKE_DIR
+    | LL_MAKE_REG
+    | LL_MAKE_SOCK
+    | LL_MAKE_FIFO
+    | LL_MAKE_SYM
+    | LL_REFER
+    | LL_TRUNCATE;
+const WRITE_RIGHTS: u64 = WRITE_OUTPUT | LL_MAKE_CHAR | LL_MAKE_BLOCK;
 const SCRATCH: &str = "/run/filament-proof-tmp";
 
 #[repr(C)]
@@ -171,18 +201,27 @@ fn mount_attrs(fd: c_int, name: &CStr, flags: c_int, set: u64) -> io::Result<()>
 }
 
 fn detached_mount(path: &CStr, restriction: u64) -> io::Result<OwnedFd> {
+    clone_mount(AT_FDCWD, path, 0, restriction)
+}
+
+fn clone_mount(
+    directory: c_int,
+    path: &CStr,
+    flags: c_int,
+    restriction: u64,
+) -> io::Result<OwnedFd> {
     // SAFETY: this opens a detached cloned mount rooted at a live path string.
     let fd = checked(unsafe {
         syscall(
             OPEN_TREE,
-            AT_FDCWD,
+            directory,
             path.as_ptr(),
-            OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC,
+            OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | flags,
         )
     })?;
     // SAFETY: open_tree returned a new owned descriptor.
     let fd = unsafe { OwnedFd::from_raw_fd(fd as c_int) };
-    mount_attrs(fd.as_raw_fd(), c"", 0x1000, restriction)?;
+    mount_attrs(fd.as_raw_fd(), c"", AT_EMPTY_PATH, restriction)?;
     Ok(fd)
 }
 
@@ -268,7 +307,22 @@ fn hidden_path(path: &Path, roots: &[PathBuf]) -> bool {
     roots.iter().any(|root| path.starts_with(root))
 }
 
-pub(super) fn prepare(command: &Command, output: &[PathBuf]) -> io::Result<Command> {
+fn output_info(directory: &File, uid: u32) -> io::Result<(u64, u64)> {
+    let status = directory.metadata()?;
+    let descriptor = format!("/proc/self/fd/{}", directory.as_raw_fd());
+    if !status.is_dir()
+        || status.uid() != uid
+        || status.mode() & 0o7777 != 0o700
+        || fs::read_dir(descriptor)?.next().transpose()?.is_some()
+    {
+        return Err(io::Error::other(
+            "proof output authority is not a fresh private directory",
+        ));
+    }
+    Ok((status.dev(), status.ino()))
+}
+
+pub(super) fn prepare(command: &Command, output: File) -> io::Result<Command> {
     // SAFETY: get*id have no side effects and require no arguments.
     let (uid, gid) = unsafe { (geteuid(), getegid()) };
     if uid == 0 {
@@ -283,6 +337,8 @@ pub(super) fn prepare(command: &Command, output: &[PathBuf]) -> io::Result<Comma
     if !executable.metadata()?.is_file() {
         return Err(io::Error::other("confined worker executable is not a file"));
     }
+    let output_identity = output_info(&output, uid)?;
+    let output_path = fs::read_link(format!("/proc/self/fd/{}", output.as_raw_fd()))?;
     // SAFETY: this waiter is single-threaded. NEWPID applies to its next child.
     checked(unsafe { unshare(NEWUSER | NEWNS | NEWPID) } as c_long)?;
     fs::write("/proc/self/uid_map", format!("{uid} {uid} 1\n"))?;
@@ -305,23 +361,37 @@ pub(super) fn prepare(command: &Command, output: &[PathBuf]) -> io::Result<Comma
     if hidden_path(&cwd, &hidden) {
         return Err(io::Error::other("proof workspace is under a masked mount"));
     }
-    let mut writable = Vec::new();
-    for path in output {
-        if hidden_path(path, &hidden)
-            || path.starts_with("/dev")
-            || cwd.starts_with(path)
-            || path.starts_with(&cwd)
-            || table
-                .iter()
-                .any(|(mount, _)| mount != path && mount.starts_with(path))
-        {
-            return Err(io::Error::other(
-                "proof output overlaps an input, device or nested mount",
-            ));
-        }
-        let name = path_string(path)?;
-        writable.push((detached_mount(&name, NOSUID | NODEV)?, name));
+    if !output_path.is_absolute()
+        || hidden_path(&output_path, &hidden)
+        || output_path.starts_with("/dev")
+        || cwd.starts_with(&output_path)
+        || output_path.starts_with(&cwd)
+        || table
+            .iter()
+            .any(|(mount, _)| mount.starts_with(&output_path))
+    {
+        return Err(io::Error::other(
+            "proof output overlaps an input, device or nested mount",
+        ));
     }
+    // Reopen in the private mount namespace and verify against the original grant.
+    let local = OpenOptions::new()
+        .read(true)
+        .custom_flags(OUTPUT_OPEN_FLAGS)
+        .open(&output_path)?;
+    if output_info(&local, uid)? != output_identity {
+        return Err(io::Error::other(
+            "proof output directory identity changed before mounting",
+        ));
+    }
+    let writable = clone_mount(
+        local.as_raw_fd(),
+        c"",
+        AT_EMPTY_PATH,
+        NOSUID | NODEV | NOEXEC,
+    )?;
+    drop(local);
+    drop(output);
 
     let devices = [c"/dev/null", c"/dev/zero", c"/dev/urandom"]
         .map(|path| detached_mount(path, NOSUID).map(|fd| (fd, path)));
@@ -344,6 +414,7 @@ pub(super) fn prepare(command: &Command, output: &[PathBuf]) -> io::Result<Comma
         Some(c"size=1048576,mode=755"),
     )?;
     fs::create_dir(SCRATCH)?;
+    fs::create_dir(OUTPUT_DIRECTORY)?;
     const EXECUTABLE: &str = "/run/filament-proof-worker";
     File::create(EXECUTABLE)?;
     let program = CString::new(format!("/proc/self/fd/{}", executable.as_raw_fd()))
@@ -368,9 +439,8 @@ pub(super) fn prepare(command: &Command, output: &[PathBuf]) -> io::Result<Comma
     }
     hide(c"/sys")?;
     mount_attrs(AT_FDCWD, c"/", AT_RECURSIVE, RDONLY | NOSUID | NODEV)?;
-    for (fd, path) in writable {
-        attach_mount(fd, &path)?;
-    }
+    let output_target = CString::new(OUTPUT_DIRECTORY).expect("fixed output path contains no NUL");
+    attach_mount(writable, &output_target)?;
     for device in devices {
         let (fd, path) = device?;
         attach_mount(fd, path)?;
@@ -383,7 +453,7 @@ pub(super) fn prepare(command: &Command, output: &[PathBuf]) -> io::Result<Comma
         Some(c"size=67108864,mode=700"),
     )?;
 
-    let rules = filesystem_rules(output)?;
+    let rules = filesystem_rules()?;
     let mut target = Command::new(EXECUTABLE);
     target
         .args(command.get_args())
@@ -413,7 +483,7 @@ fn hide(path: &CStr) -> io::Result<()> {
     )
 }
 
-fn filesystem_rules(output: &[PathBuf]) -> io::Result<OwnedFd> {
+fn filesystem_rules() -> io::Result<OwnedFd> {
     // SAFETY: querying the version passes the documented null/zero arguments.
     let abi = checked(unsafe {
         syscall(
@@ -440,11 +510,7 @@ fn filesystem_rules(output: &[PathBuf]) -> io::Result<OwnedFd> {
     })?;
     // SAFETY: create_ruleset returned a new owned descriptor.
     let rules = unsafe { OwnedFd::from_raw_fd(fd as c_int) };
-    for path in output
-        .iter()
-        .map(PathBuf::as_path)
-        .chain(std::iter::once(Path::new(SCRATCH)))
-    {
+    for path in [OUTPUT_DIRECTORY, SCRATCH] {
         let directory = File::open(path)?;
         let rule = PathRule {
             allowed: WRITE_OUTPUT,
@@ -463,7 +529,7 @@ fn filesystem_rules(output: &[PathBuf]) -> io::Result<OwnedFd> {
     }
     let null = File::open("/dev/null")?;
     let rule = PathRule {
-        allowed: 1 << 1,
+        allowed: LL_WRITE_FILE,
         directory: null.as_raw_fd(),
     };
     // SAFETY: a live file descriptor and the Linux packed rule permit writes to /dev/null alone.

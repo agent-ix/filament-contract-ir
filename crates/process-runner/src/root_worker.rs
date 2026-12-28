@@ -18,7 +18,8 @@ use filament_exact::{Stop, StopRecord, StorageBudget, StorageClass, StorageLease
 use crate::{
     memory::{ManagerStop, PreflightError, PreflightStop},
     proof::ProofBudget,
-    scope_gate_wire::{WORKER_ABI, WORKER_FD_ENV, WORKER_START},
+    root_worker_output::ProofOutputRoot,
+    scope_gate_wire::{OUTPUT_ENDPOINT, WORKER_ABI, WORKER_ENDPOINT, WORKER_FD_ENV, WORKER_START},
 };
 
 /// Name set on the single worker exec. The private worker entry must set
@@ -262,6 +263,7 @@ impl ProofBudget {
                     })),
                     abort: abort.clone(),
                     confined: false,
+                    output: None,
                 },
             },
             RootWorkerActivation {
@@ -278,6 +280,7 @@ pub(super) struct RootWorkerControl {
     pending: Mutex<Option<Pending>>,
     pub(super) abort: RootWorkerAbort,
     pub(super) confined: bool,
+    pub(super) output: Option<Arc<ProofOutputRoot>>,
 }
 
 #[derive(Debug)]
@@ -302,8 +305,17 @@ impl RootWorkerControl {
         })?;
         stop.check().map_err(PreflightError::Stop)?;
         self.check_abort()?;
-        send_endpoint(gate, &worker).map_err(PreflightError::Host)?;
+        if self.confined != self.output.is_some() {
+            return Err(PreflightError::Host(io::Error::other(
+                "proof output authority does not match worker mode",
+            )));
+        }
+        send_descriptor(gate, &worker, WORKER_ENDPOINT).map_err(PreflightError::Host)?;
         drop(worker);
+        if let Some(output) = &self.output {
+            let directory = output.empty_descriptor().map_err(PreflightError::Host)?;
+            send_descriptor(gate, directory, OUTPUT_ENDPOINT).map_err(PreflightError::Host)?;
+        }
         stop.check().map_err(PreflightError::Stop)?;
         self.check_abort()?;
         sender.try_send(supervisor).map_err(|_| {
@@ -326,14 +338,17 @@ impl RootWorkerControl {
 }
 
 #[cfg(target_os = "linux")]
-fn send_endpoint(gate: &UnixStream, worker: &UnixStream) -> io::Result<()> {
-    use crate::scope_gate_wire::WORKER_ENDPOINT;
+fn send_descriptor(
+    gate: &UnixStream,
+    descriptor: impl std::os::fd::AsFd,
+    token: u8,
+) -> io::Result<()> {
     use rustix::net::{sendmsg, SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
-    use std::{io::IoSlice, mem::MaybeUninit, os::fd::AsFd};
+    use std::{io::IoSlice, mem::MaybeUninit};
 
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut control = SendAncillaryBuffer::new(&mut space);
-    let rights = [worker.as_fd()];
+    let rights = [descriptor.as_fd()];
     if !control.push(SendAncillaryMessage::ScmRights(&rights)) {
         return Err(io::Error::other(
             "root worker ancillary buffer is insufficient",
@@ -341,7 +356,7 @@ fn send_endpoint(gate: &UnixStream, worker: &UnixStream) -> io::Result<()> {
     }
     let count = sendmsg(
         gate,
-        &[IoSlice::new(&[WORKER_ENDPOINT])],
+        &[IoSlice::new(&[token])],
         &mut control,
         SendFlags::NOSIGNAL,
     )?;
@@ -354,7 +369,7 @@ fn send_endpoint(gate: &UnixStream, worker: &UnixStream) -> io::Result<()> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn send_endpoint(_: &UnixStream, _: &UnixStream) -> io::Result<()> {
+fn send_descriptor(_: &UnixStream, _: impl std::os::fd::AsFd, _: u8) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "root worker endpoint ABI is unavailable",

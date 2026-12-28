@@ -7,7 +7,7 @@ use std::{
     io::{self, Read},
     num::NonZeroUsize,
     os::unix::fs::MetadataExt,
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     sync::{Arc, Mutex},
     time::Duration,
@@ -23,6 +23,7 @@ use crate::{
     owners::LaunchOwners,
     proof::ProofBudget,
     root_worker::{RootWorkerCommand, RootWorkerControl, RootWorkerHandoff},
+    root_worker_output::ProofOutputRoot,
 };
 
 /// Deltas in the hierarchical cgroup `memory.events` counters.
@@ -138,11 +139,48 @@ pub enum RootScopeLaunchError<'a> {
     WorkerAborted,
 }
 
-/// Filesystem authority for one confined worker. The working directory is read-only.
-/// The existing output directories are the only host locations writable by the worker.
+/// The in-worker path for the freshly created, supervisor-owned output directory.
+pub const ROOT_WORKER_OUTPUT_DIRECTORY: &str = crate::scope_gate_wire::OUTPUT_DIRECTORY;
+
+/// Filesystem authority for one confined worker. Only its fresh output leaf is writable
+/// on the host. The working directory and protected roots stay read-only.
 pub struct RootWorkerConfinement {
-    pub working_directory: std::path::PathBuf,
-    pub output_directories: Vec<std::path::PathBuf>,
+    working_directory: PathBuf,
+    pub(super) output: Arc<ProofOutputRoot>,
+}
+
+impl RootWorkerConfinement {
+    /// Create an empty private output directory under a supervisor-controlled staging parent.
+    /// Supply the read-only source and toolchain roots in addition to the working directory.
+    /// The supervisor owns the resulting artifact directory and its eventual cleanup.
+    ///
+    /// # Errors
+    /// Returns an error if staging overlaps protected inputs or its identity cannot be verified.
+    pub fn prepare(
+        working_directory: &Path,
+        protected_roots: &[PathBuf],
+        staging_parent: &Path,
+    ) -> io::Result<Self> {
+        let working_directory = std::fs::canonicalize(working_directory)?;
+        let mut protected = vec![working_directory.clone()];
+        for root in protected_roots {
+            protected.push(std::fs::canonicalize(root)?);
+        }
+        let output = Arc::new(ProofOutputRoot::create(staging_parent, &protected)?);
+        Ok(Self {
+            working_directory,
+            output,
+        })
+    }
+
+    /// Recheck the output directory identity before returning its supervisor-side path.
+    ///
+    /// # Errors
+    /// Returns an error if the path no longer selects the originally created directory.
+    pub fn output_path(&self) -> io::Result<&Path> {
+        self.output.verify()?;
+        Ok(self.output.path())
+    }
 }
 
 impl ProofBudget {
@@ -187,7 +225,7 @@ impl ProofBudget {
     pub fn launch_confined_root_worker_candidate(
         &self,
         command: RootWorkerCommand,
-        confinement: RootWorkerConfinement,
+        confinement: &RootWorkerConfinement,
         output_bytes: NonZeroUsize,
         owners: &LaunchOwners,
         handoff: RootWorkerHandoff<'_>,
@@ -201,7 +239,7 @@ impl ProofBudget {
         output_bytes: NonZeroUsize,
         owners: &LaunchOwners,
         mut handoff: RootWorkerHandoff<'_>,
-        confinement: Option<RootWorkerConfinement>,
+        confinement: Option<&RootWorkerConfinement>,
     ) -> Result<RootWorkerCandidate<'_>, RootScopeLaunchError<'_>> {
         self.poll().map_err(RootScopeLaunchError::Stopped)?;
         if !std::ptr::eq(self, handoff.budget) {
@@ -215,10 +253,12 @@ impl ProofBudget {
             return Err(RootScopeLaunchError::WorkerAborted);
         }
         handoff.control.confined = confinement.is_some();
+        handoff.control.output = confinement.map(|value| Arc::clone(&value.output));
         let command = same_binary_worker_command(command.0)
             .and_then(|mut command| {
                 if let Some(confinement) = confinement {
-                    configure_confinement(&mut command, confinement)?;
+                    confinement.output.empty_descriptor()?;
+                    command.current_dir(&confinement.working_directory);
                 }
                 Ok(command)
             })
@@ -305,36 +345,6 @@ impl ProofBudget {
             _capture: capture,
         })
     }
-}
-
-fn configure_confinement(
-    command: &mut Command,
-    confinement: RootWorkerConfinement,
-) -> io::Result<()> {
-    let cwd = std::fs::canonicalize(confinement.working_directory)?;
-    if !cwd.is_dir() {
-        return Err(invalid("proof working directory is not a directory"));
-    }
-    command.current_dir(&cwd);
-    let mut outputs = Vec::new();
-    for path in confinement.output_directories {
-        let path = std::fs::canonicalize(path)?;
-        if !path.is_dir()
-            || cwd.starts_with(&path)
-            || path.starts_with(&cwd)
-            || outputs.iter().any(|prior: &std::path::PathBuf| {
-                prior.starts_with(&path) || path.starts_with(prior)
-            })
-        {
-            return Err(invalid("proof output roots overlap or are not directories"));
-        }
-        command.env(
-            format!("{}{}", crate::scope_gate_wire::OUTPUT_PREFIX, outputs.len()),
-            &path,
-        );
-        outputs.push(path);
-    }
-    Ok(())
 }
 
 fn same_binary_worker_command(command: Command) -> io::Result<Command> {

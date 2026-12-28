@@ -23,7 +23,7 @@ pub(super) use linux::with_worker_endpoint;
 pub(super) fn with_worker_endpoint(
     _: &UnixStream,
     _: &mut Command,
-    _: Option<&[std::path::PathBuf]>,
+    _: bool,
 ) -> io::Result<std::process::ExitStatus> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
@@ -53,7 +53,8 @@ mod linux {
 
     use super::{io, Command, UnixStream};
     use crate::scope_gate_wire::{
-        CONFINED_READY, TARGET_STATUS_LEN, WORKER_ENDPOINT, WORKER_FD_ENV, WORKER_START,
+        CONFINED_READY, OUTPUT_ENDPOINT, TARGET_STATUS_LEN, WORKER_ENDPOINT, WORKER_FD_ENV,
+        WORKER_START,
     };
 
     const SOL_SOCKET: c_int = 1;
@@ -113,7 +114,7 @@ mod linux {
         }
     }
 
-    fn receive(socket: &UnixStream) -> io::Result<OwnedFd> {
+    fn receive(socket: &UnixStream, expected_token: u8) -> io::Result<OwnedFd> {
         let mut token = [0u8; 1];
         let mut vector = IoVector {
             base: token.as_mut_ptr().cast(),
@@ -168,7 +169,7 @@ mod linux {
             }
         }
         if received != 1
-            || token != [WORKER_ENDPOINT]
+            || token != [expected_token]
             || count != 1
             || message.control_len != size_of::<[u64; 3]>()
             || header.len != size_of::<Header>() + size_of::<c_int>()
@@ -186,9 +187,14 @@ mod linux {
     pub(crate) fn with_worker_endpoint(
         mut socket: &UnixStream,
         command: &mut Command,
-        outputs: Option<&[std::path::PathBuf]>,
+        confined: bool,
     ) -> io::Result<ExitStatus> {
-        let endpoint = receive(socket)?;
+        let endpoint = receive(socket, WORKER_ENDPOINT)?;
+        let output = if confined {
+            Some(receive(socket, OUTPUT_ENDPOINT)?)
+        } else {
+            None
+        };
         let mut start = [0];
         socket.read_exact(&mut start)?;
         if start != [WORKER_START] {
@@ -198,8 +204,8 @@ mod linux {
         }
         let fd = endpoint.as_raw_fd();
         let mut confined_command;
-        let command = if let Some(outputs) = outputs {
-            confined_command = crate::scope_waiter_confinement::prepare(command, outputs)?;
+        let command = if let Some(output) = output {
+            confined_command = crate::scope_waiter_confinement::prepare(command, output.into())?;
             &mut confined_command
         } else {
             command
@@ -218,7 +224,7 @@ mod linux {
         let target = command.spawn();
         drop(endpoint);
         let mut target = target?;
-        if outputs.is_some() {
+        if confined {
             let mut ready = [0; TARGET_STATUS_LEN];
             ready[0] = CONFINED_READY;
             socket.write_all(&ready)?;

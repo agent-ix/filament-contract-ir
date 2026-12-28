@@ -28,8 +28,8 @@ mod scope_gate_wire;
 mod scope_waiter_confinement;
 mod scope_waiter_fd;
 use scope_gate_wire::{
-    CONFINEMENT_FAILURE, GRANT, OUTPUT_PREFIX, READY, RELEASE, ROOT_CONFINED_GRANT, ROOT_GRANT,
-    ROOT_WORKER_GRANT, TARGET_STATUS, TARGET_STATUS_LEN, WORKER_ABI,
+    CONFINEMENT_FAILURE, GRANT, READY, RELEASE, ROOT_CONFINED_GRANT, ROOT_GRANT, ROOT_WORKER_GRANT,
+    TARGET_STATUS, TARGET_STATUS_LEN, WORKER_ABI,
 };
 
 fn main() -> ExitCode {
@@ -116,16 +116,9 @@ fn wait_and_exec() -> io::Result<ExitCode> {
                 .ok_or_else(|| io::Error::other("missing memory scope target argument"))?,
         );
     }
-    let mut output = Vec::new();
     for entry in fields {
         let bytes = entry.as_bytes();
         if let Some(equals) = bytes.iter().position(|&byte| byte == b'=') {
-            if confined && bytes[..equals].starts_with(OUTPUT_PREFIX.as_bytes()) {
-                output.push(std::path::PathBuf::from(OsStr::from_bytes(
-                    &bytes[equals + 1..],
-                )));
-                continue;
-            }
             command.env(
                 OsStr::from_bytes(&bytes[..equals]),
                 OsStr::from_bytes(&bytes[equals + 1..]),
@@ -138,11 +131,7 @@ fn wait_and_exec() -> io::Result<ExitCode> {
         return Err(command.exec());
     };
     let status = if worker {
-        match scope_waiter_fd::with_worker_endpoint(
-            socket,
-            &mut command,
-            confined.then_some(output.as_slice()),
-        ) {
+        match scope_waiter_fd::with_worker_endpoint(socket, &mut command, confined) {
             Ok(status) => status,
             Err(error) if confined => {
                 let mut report = [0; TARGET_STATUS_LEN];

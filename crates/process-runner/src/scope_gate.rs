@@ -146,6 +146,21 @@ impl RootGate {
         self.confinement_failure
     }
 
+    /// Recheck the pre-readiness frame after waitid observes the waiter exit.
+    /// The exited peer cannot write more bytes. A stalled read does not extend the deadline.
+    pub(super) fn confinement_failure_after_exit(&mut self) -> Option<i32> {
+        if !self.confined || self.confined_ready || self.released {
+            return None;
+        }
+        while self.confinement_failure.is_none() {
+            let received = self.received;
+            if self.poll_status().is_err() || self.received <= received || self.confined_ready {
+                break;
+            }
+        }
+        self.confinement_failure
+    }
+
     pub(super) fn poll_status(&mut self) -> io::Result<bool> {
         if self.status.is_some() {
             return Ok(true);
@@ -527,6 +542,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn confined_gate_preserves_failure_written_after_last_poll() {
+        let (parent, mut peer) = UnixStream::pair().unwrap();
+        parent.set_nonblocking(true).unwrap();
+        let mut gate = RootGate {
+            waiter: 42,
+            socket: parent,
+            message: [0; TARGET_STATUS_LEN],
+            received: 0,
+            status: None,
+            released: false,
+            confined: true,
+            confined_ready: false,
+            confinement_failure: None,
+        };
+        assert!(!gate.poll_status().unwrap());
+        peer.write_all(&[CONFINEMENT_FAILURE]).unwrap();
+        assert!(!gate.poll_status().unwrap());
+        peer.write_all(&1_i32.to_le_bytes()).unwrap();
+        drop(peer);
+        assert_eq!(gate.confinement_failure_after_exit(), Some(1));
+        assert!(!gate.confined_ready());
+    }
+
     #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
     #[test]
     fn root_worker_gate_transfers_a_real_socket_and_waiter_does_not_hold_it_open() {
@@ -676,7 +715,6 @@ mod tests {
         fn new() -> Self {
             let directory = std::env::temp_dir().join(fresh_memory_unit());
             fs::create_dir_all(directory.join("work")).unwrap();
-            fs::create_dir(directory.join("out")).unwrap();
             fs::write(directory.join("work/source"), "read-only source").unwrap();
             let listener =
                 std::os::unix::net::UnixListener::bind(directory.join("work/manager.sock"))
@@ -697,6 +735,15 @@ mod tests {
             command.current_dir(self.directory.join("work"));
             command
         }
+
+        fn confinement(&self) -> crate::root_scope::RootWorkerConfinement {
+            crate::root_scope::RootWorkerConfinement::prepare(
+                &self.directory.join("work"),
+                &[],
+                &self.directory,
+            )
+            .unwrap()
+        }
     }
 
     impl Drop for ConfinedFixture {
@@ -713,6 +760,38 @@ mod tests {
         peer.read_exact(&mut response).unwrap();
         assert_eq!(&response, b"confined");
         assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[trace("FSpec-FR-833-AC-28")]
+    fn confined_worker_refuses_aliased_staging_and_replaced_output() {
+        use crate::root_scope::RootWorkerConfinement;
+        use std::os::unix::fs::symlink;
+
+        let fixture = ConfinedFixture::new();
+        let work = fixture.directory.join("work");
+        let staging_alias = fixture.directory.join("alias");
+        symlink(&work, &staging_alias).unwrap();
+        assert_eq!(
+            RootWorkerConfinement::prepare(&work, &[], &staging_alias)
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::InvalidInput,
+        );
+        let confinement = fixture.confinement();
+        let output = confinement.output_path().unwrap().to_owned();
+        assert!(fs::read_dir(&output).unwrap().next().is_none());
+        fs::write(output.join("unexpected"), b"nonempty").unwrap();
+        assert!(confinement.output.empty_descriptor().is_err());
+        fs::remove_file(output.join("unexpected")).unwrap();
+        let renamed = fixture.directory.join("original-output");
+        fs::rename(&output, &renamed).unwrap();
+        fs::create_dir(&output).unwrap();
+        assert!(confinement.output_path().is_err());
+        assert!(confinement.output.empty_descriptor().is_err());
+        assert!(renamed.is_dir());
     }
 
     #[test]
@@ -736,11 +815,9 @@ mod tests {
             .prepare_root_worker(NonZeroU64::new(4096).unwrap())
             .unwrap();
         handoff.control.confined = true;
-        let mut target = fixture.command();
-        target.env(
-            format!("{}0", crate::scope_gate_wire::OUTPUT_PREFIX),
-            fixture.directory.join("out"),
-        );
+        let confinement = fixture.confinement();
+        handoff.control.output = Some(std::sync::Arc::clone(&confinement.output));
+        let target = fixture.command();
         let (mut command, gate) = prepare(None, &target, true).unwrap();
         let mut waiter = command.spawn().unwrap();
         drop(command);
@@ -761,7 +838,11 @@ mod tests {
             fs::read(fixture.directory.join("work/source")).unwrap(),
             b"read-only source"
         );
-        assert!(fixture.directory.join("out/descendant").is_file());
+        assert!(confinement
+            .output_path()
+            .unwrap()
+            .join("descendant")
+            .is_file());
     }
 
     #[test]
@@ -772,12 +853,12 @@ mod tests {
         use crate::{
             owners::LaunchOwners,
             proof::{ProofBudget, ProofCeilings},
-            root_scope::RootWorkerConfinement,
             root_worker::RootWorkerCommand,
         };
         use std::num::{NonZeroU64, NonZeroUsize};
 
         let fixture = ConfinedFixture::new();
+        let confinement = fixture.confinement();
         let budget = ProofBudget::new(
             Instant::now(),
             ProofCeilings::default(),
@@ -794,10 +875,7 @@ mod tests {
             let peer = scope.spawn(|| confined_fixture_response(activation));
             let result = budget.launch_confined_root_worker_candidate(
                 command,
-                RootWorkerConfinement {
-                    working_directory: fixture.directory.join("work"),
-                    output_directories: vec![fixture.directory.join("out")],
-                },
+                &confinement,
                 NonZeroUsize::new(4096).unwrap(),
                 &LaunchOwners::real(),
                 handoff,
@@ -811,9 +889,11 @@ mod tests {
         let telemetry = result.root().telemetry().unwrap();
         assert!(telemetry.peak_bytes >= telemetry.pre_grant_current_bytes);
         assert_eq!(telemetry.events.oom, 0);
-        assert!(fs::read_to_string(fixture.directory.join("out/descendant"))
-            .unwrap()
-            .contains("/cgk-"));
+        assert!(
+            fs::read_to_string(confinement.output_path().unwrap().join("descendant"))
+                .unwrap()
+                .contains("/cgk-")
+        );
     }
 
     #[test]
@@ -825,13 +905,13 @@ mod tests {
             launch::LaunchOutcome,
             owners::LaunchOwners,
             proof::{ProofBudget, ProofCeilings},
-            root_scope::RootWorkerConfinement,
             root_worker::RootWorkerCommand,
         };
         use filament_exact::StopCause;
         use std::num::{NonZeroU64, NonZeroUsize};
 
         let fixture = ConfinedFixture::new();
+        let confinement = fixture.confinement();
         let cancel = Cancel::new();
         let budget = ProofBudget::new(
             Instant::now(),
@@ -865,10 +945,7 @@ mod tests {
             });
             let result = budget.launch_confined_root_worker_candidate(
                 command,
-                RootWorkerConfinement {
-                    working_directory: fixture.directory.join("work"),
-                    output_directories: vec![fixture.directory.join("out")],
-                },
+                &confinement,
                 NonZeroUsize::new(4096).unwrap(),
                 &LaunchOwners::real(),
                 handoff,
@@ -943,7 +1020,13 @@ mod tests {
             .status()
             .unwrap()
             .success());
-        let measured = fs::read_to_string("../out/descendant").unwrap();
+        let output = std::path::Path::new(crate::root_scope::ROOT_WORKER_OUTPUT_DIRECTORY);
+        let measured = fs::read_to_string(output.join("descendant")).unwrap();
+        std::os::unix::fs::symlink("descendant", output.join("result-link")).unwrap();
+        assert_eq!(
+            fs::read_to_string(output.join("result-link")).unwrap(),
+            measured
+        );
         assert_eq!(membership, measured);
         stream.write_all(b"confined").unwrap();
     }
@@ -955,7 +1038,12 @@ mod tests {
         assert!(UnixStream::connect("manager.sock").is_err());
         let fd = std::env::var(crate::root_worker::ROOT_WORKER_FD_ENV).unwrap();
         assert!(fs::read_link(format!("/proc/self/fd/{fd}")).is_err());
-        fs::write("../out/descendant", fs::read("/proc/self/cgroup").unwrap()).unwrap();
+        let output = std::path::Path::new(crate::root_scope::ROOT_WORKER_OUTPUT_DIRECTORY);
+        fs::write(
+            output.join("descendant"),
+            fs::read("/proc/self/cgroup").unwrap(),
+        )
+        .unwrap();
     }
 
     #[trace("FR-028-AC-21", "FR-045-AC-3", "TC-039", "TC-059")]

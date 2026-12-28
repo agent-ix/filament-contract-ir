@@ -1357,6 +1357,19 @@ fn wait_until(
             WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
         ) {
             Ok(Some(status)) => {
+                let confinement_failure = root_gate
+                    .as_deref_mut()
+                    .and_then(RootGate::confinement_failure_after_exit);
+                if let (Some(code), Some(root)) = (
+                    confinement_failure,
+                    proof.and_then(|proof| proof.root_scope.as_deref()),
+                ) {
+                    root.mark_confinement_failure(code);
+                    root_failure = Some(io::Error::other(format!(
+                        "proof worker confinement failed: {}",
+                        io::Error::from_raw_os_error(code)
+                    )));
+                }
                 sample_scope_peak(
                     child.id(),
                     memory_scope,
@@ -1378,6 +1391,17 @@ fn wait_until(
                     };
                     let settlement = memory_control.settle(scope, &mut sample);
                     memory_cleanup_error = settlement.cleanup_error.map(|error| error.to_string());
+                    if incomplete_root {
+                        if let Some(interruption) =
+                            proof.and_then(|proof| proof.interruption(deadline))
+                        {
+                            return Ok(WaitResult {
+                                conclusion: interruption.into(),
+                                memory_peak_bytes,
+                                memory_cleanup_error,
+                            });
+                        }
+                    }
                     match settlement.memory_exceeded {
                         Ok(true) => {
                             if let (Some(proof), Some(limit)) = (proof, memory_limit_bytes) {
