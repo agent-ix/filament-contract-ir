@@ -977,9 +977,8 @@ mod tests {
     }
 
     fn confined_fixture_response(
-        activation: crate::root_worker::RootWorkerActivation<'_>,
+        peer: crate::root_worker::RootWorkerPeer,
     ) -> Option<crate::memory::ProofMemoryCeiling> {
-        let peer = activation.wait().unwrap();
         let ceiling = peer.confirmed_memory_ceiling();
         let (mut peer, _headroom) = peer.into_parts();
         peer.set_read_timeout(Some(Duration::from_secs(10)))
@@ -1085,7 +1084,7 @@ mod tests {
             stop.check().unwrap();
             thread::sleep(Duration::from_millis(10));
         }
-        assert!(confined_fixture_response(activation).is_none());
+        assert!(confined_fixture_response(activation.wait().unwrap()).is_none());
         assert!(gate.confined_ready());
         gate.release().unwrap();
         assert!(waiter.wait().unwrap().success());
@@ -1487,8 +1486,8 @@ mod tests {
             .unwrap();
         // SAFETY: the selected fixture adopts the worker endpoint before starting descendants.
         let command = unsafe { RootWorkerCommand::for_private_entry(fixture.command()) };
-        let (result, activation_ceiling) = thread::scope(|scope| {
-            let peer = scope.spawn(|| confined_fixture_response(activation));
+        let (result, peer) = thread::scope(|scope| {
+            let peer = scope.spawn(|| activation.wait().map(confined_fixture_response));
             let result = budget.launch_confined_root_worker_candidate(
                 command,
                 &confinement,
@@ -1496,12 +1495,28 @@ mod tests {
                 &LaunchOwners::real(),
                 handoff,
             );
-            (result.unwrap(), peer.join().unwrap())
+            (result, peer.join())
         });
-        assert!(result.first_stop().is_none());
-        assert!(result.root().confinement_verified());
-        assert_eq!(result.root().raw_target_status(), Some(0));
-        let telemetry = result.root().telemetry().unwrap();
+        let result = result.expect("X8 launch did not return a candidate");
+        let root = result.root();
+        assert!(
+            result.first_stop().is_none() && root.confinement_verified(),
+            "X8 launch failed (outcome: {:?}, bootstrap: {:?}, stop: {:?}, telemetry: {:?})",
+            root.launch().outcome,
+            root.confinement_diagnostic(),
+            result.first_stop(),
+            root.telemetry()
+        );
+        assert_eq!(
+            root.raw_target_status(),
+            Some(0),
+            "X8 target failed (outcome: {:?})",
+            root.launch().outcome
+        );
+        let telemetry = root.telemetry().unwrap();
+        let activation_ceiling = peer
+            .expect("X8 activation fixture panicked")
+            .expect("X8 worker activation failed");
         assert_eq!(activation_ceiling, Some(telemetry.ceiling));
         assert!(telemetry.peak_bytes >= telemetry.pre_grant_current_bytes);
         assert_eq!(telemetry.events.oom, 0);
@@ -1547,17 +1562,19 @@ mod tests {
         ]);
         // SAFETY: this entry takes and secures its inherited descriptor before spawning the fixture descendant.
         let command = unsafe { RootWorkerCommand::for_private_entry(command) };
-        let result = thread::scope(|scope| {
+        let (result, peer) = thread::scope(|scope| {
             let peer = scope.spawn(|| {
-                let (mut stream, _headroom) = activation.wait().unwrap().into_parts();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(10)))
-                    .unwrap();
-                let mut started = [0; 5];
-                stream.read_exact(&mut started).unwrap();
-                assert_eq!(&started, b"armed");
-                cancel.cancel(CancelCause::Requested);
-                assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+                activation.wait().map(|peer| {
+                    let (mut stream, _headroom) = peer.into_parts();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(10)))
+                        .unwrap();
+                    let mut started = [0; 5];
+                    stream.read_exact(&mut started).unwrap();
+                    assert_eq!(&started, b"armed");
+                    cancel.cancel(CancelCause::Requested);
+                    assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+                })
             });
             let result = budget.launch_confined_root_worker_candidate(
                 command,
@@ -1566,22 +1583,35 @@ mod tests {
                 &LaunchOwners::real(),
                 handoff,
             );
-            peer.join().unwrap();
-            result.unwrap()
+            (result, peer.join())
         });
+        let result = result.expect("X8 cancellation launch did not return a candidate");
+        let root = result.root();
+        assert_eq!(
+            result.first_stop().map(|stop| &stop.cause),
+            Some(&StopCause::Cancelled),
+            "X8 cancellation failed (outcome: {:?}, bootstrap: {:?})",
+            root.launch().outcome,
+            root.confinement_diagnostic()
+        );
         let stop = result.first_stop().unwrap();
-        assert_eq!(stop.cause, StopCause::Cancelled);
         assert!(std::ptr::eq(stop, budget.stopped().unwrap()));
-        assert!(matches!(
-            result.root().launch().outcome,
-            LaunchOutcome::Cancelled {
-                source: CancelCause::Requested
-            }
-        ));
-        assert!(result.root().launch().memory.enforcement_error.is_none());
-        assert!(result.root().telemetry().is_err());
-        assert!(result.root().cleanup_confirmed());
-        assert!(!result.root().confinement_verified());
+        assert!(
+            matches!(
+                root.launch().outcome,
+                LaunchOutcome::Cancelled {
+                    source: CancelCause::Requested
+                }
+            ),
+            "unexpected X8 cancellation outcome: {:?}",
+            root.launch().outcome
+        );
+        assert!(root.launch().memory.enforcement_error.is_none());
+        assert!(root.telemetry().is_err());
+        assert!(root.cleanup_confirmed());
+        assert!(!root.confinement_verified());
+        peer.expect("X8 cancellation activation fixture panicked")
+            .expect("X8 cancellation worker activation failed");
     }
 
     #[test]
