@@ -323,6 +323,32 @@ fn run_bounded_process_with_owners(
 enum ProcessCommand<'a> {
     Direct(&'a [&'a OsStr]),
     Configured(Command),
+    Inherited(Command),
+}
+
+pub(super) fn run_inherited_process(
+    command: Command,
+    stdin: Vec<u8>,
+    mut limits: ProcessLimits,
+    deadline: Instant,
+    cancel: &Cancel,
+) -> Result<ProcessRun, ProcessError> {
+    limits.memory_bytes = None;
+    limits.wall_clock = deadline.saturating_duration_since(Instant::now());
+    let request = ProcessRequest {
+        executable: command.get_program().into(),
+        arguments: command.get_args().map(OsStr::to_os_string).collect(),
+        stdin,
+        limits,
+        cancel: cancel.clone(),
+    };
+    run_bounded_process_with_command(
+        request,
+        &crate::owners::LaunchOwners::real(),
+        ProcessCommand::Inherited(command),
+        Some(deadline),
+        None,
+    )
 }
 
 fn run_bounded_process_with_command(
@@ -434,7 +460,9 @@ fn run_bounded_process_with_command(
                 "wall-clock limit cannot be represented",
             ),
         })?;
-    let output_limit = if absolute_deadline.is_some() {
+    let output_limit = if matches!(&command, ProcessCommand::Inherited(_)) {
+        CaptureLimit::Complete(limits.output_bytes.get())
+    } else if absolute_deadline.is_some() {
         CaptureLimit::Shared(limits.output_bytes.get())
     } else {
         CaptureLimit::Separate(limits.output_bytes.get())
@@ -448,7 +476,7 @@ fn run_bounded_process_with_command(
             }
             command
         }
-        ProcessCommand::Configured(command) => command,
+        ProcessCommand::Configured(command) | ProcessCommand::Inherited(command) => command,
     };
     let run = run_bounded_process_internal(
         command,

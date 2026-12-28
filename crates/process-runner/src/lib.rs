@@ -7,6 +7,8 @@ pub mod proof;
 pub mod version;
 
 #[cfg(feature = "unix-launch")]
+pub mod confined_phase;
+#[cfg(feature = "unix-launch")]
 pub mod launch;
 #[cfg(feature = "unix-launch")]
 pub mod memory;

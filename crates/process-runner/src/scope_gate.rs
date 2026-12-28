@@ -1084,6 +1084,17 @@ mod tests {
     #[ignore = "requires Linux user, mount and PID namespaces, Landlock and seccomp"]
     #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
     fn confined_stdio_worker_namespace_live() {
+        run_confined_stdio_worker_namespace(false);
+    }
+
+    #[test]
+    #[ignore = "requires Linux user, mount and PID namespaces, Landlock and seccomp"]
+    #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
+    fn confined_phase_refuses_surviving_descendant_live() {
+        run_confined_stdio_worker_namespace(true);
+    }
+
+    fn run_confined_stdio_worker_namespace(residual: bool) {
         use crate::proof::{ProofBudget, ProofCeilings};
         use std::num::NonZeroU64;
 
@@ -1130,9 +1141,20 @@ mod tests {
         peer.set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
         peer.write_all(b"ping").unwrap();
-        let mut response = [0; 4];
-        peer.read_exact(&mut response).unwrap();
-        assert_eq!(&response, b"pong");
+        peer.write_all(
+            &budget
+                .root_worker_deadline()
+                .unwrap()
+                .monotonic_nanos()
+                .to_le_bytes(),
+        )
+        .unwrap();
+        peer.write_all(&[u8::from(residual)]).unwrap();
+        if !residual {
+            let mut response = [0; 4];
+            peer.read_exact(&mut response).unwrap();
+            assert_eq!(&response, b"pong");
+        }
         assert_eq!(peer.read(&mut [0]).unwrap(), 0);
         while !gate.poll_worker_status(stop).unwrap() {
             stop.check().unwrap();
@@ -1193,14 +1215,35 @@ mod tests {
     #[test]
     #[ignore = "private confined stdio worker target"]
     fn confined_stdio_worker_target() {
+        use crate::{
+            confined_phase::{
+                ConfinedPhaseError, ConfinedPhaseLimits, ConfinedPhaseRunner,
+                ConfinedWorkerChannel, RootWorkerDeadline,
+            },
+            process::ProcessOutcome,
+        };
+        use filament_exact::StopCause;
+        use std::num::{NonZeroU64, NonZeroUsize};
         use std::{os::unix::fs::PermissionsExt, path::Path};
 
-        let mut stream = crate::root_worker::adopt_root_worker_stdio().unwrap();
+        let stream = crate::root_worker::adopt_root_worker_stdio().unwrap();
+        let channel = ConfinedWorkerChannel::verify(&stream).unwrap();
         assert!(std::env::var_os(crate::root_worker::ROOT_WORKER_FD_ENV).is_none());
         assert_eq!(std::io::stdin().read(&mut [0]).unwrap(), 0);
-        let mut request = [0; 4];
-        stream.read_exact(&mut request).unwrap();
-        assert_eq!(&request, b"ping");
+        let mut request = [0; 13];
+        channel.stream().read_exact(&mut request).unwrap();
+        assert_eq!(&request[..4], b"ping");
+        let deadline = RootWorkerDeadline::from_monotonic_nanos(u64::from_le_bytes(
+            request[4..12].try_into().unwrap(),
+        ));
+        let cancel = Cancel::new();
+        let mut phases = ConfinedPhaseRunner::from_authenticated_bootstrap(
+            channel,
+            deadline,
+            &cancel,
+            NonZeroU64::new(256 * 1024).unwrap(),
+        )
+        .unwrap();
         let output = Path::new(crate::root_scope::ROOT_WORKER_OUTPUT_DIRECTORY);
         let helper = output.join("cargo-helper");
         fs::copy("/proc/self/exe", &helper).unwrap();
@@ -1219,9 +1262,87 @@ mod tests {
             fs::read(output.join("helper-cgroup")).unwrap(),
             expected_membership
         );
+        let limits = ConfinedPhaseLimits {
+            wall_clock: Duration::from_secs(5),
+            input_bytes: NonZeroUsize::new(32).unwrap(),
+            output_bytes: NonZeroUsize::new(64).unwrap(),
+        };
+        if request[12] == 1 {
+            let mut tool = Command::new(&helper);
+            tool.args([
+                "--ignored",
+                "--exact",
+                "scope_gate::tests::confined_phase_detached_child",
+            ]);
+            tool.env("RUST_TEST_NOCAPTURE", "1");
+            let larger = ConfinedPhaseLimits {
+                output_bytes: NonZeroUsize::new(4096).unwrap(),
+                ..limits
+            };
+            let result = phases.run(tool, Vec::new(), larger);
+            assert!(matches!(
+                result,
+                Err(ConfinedPhaseError::Cleanup { stop: None, .. })
+            ));
+            assert!(matches!(
+                phases.run(Command::new("/usr/bin/true"), Vec::new(), limits),
+                Err(ConfinedPhaseError::Cleanup { .. })
+            ));
+        } else {
+            let mut tool = Command::new("/usr/bin/cat");
+            tool.args(["source", "-"])
+                .current_dir(std::env::current_dir().unwrap());
+            let result = phases.run(tool, b" and stdin".to_vec(), limits).unwrap();
+            assert!(matches!(
+                result.process().outcome,
+                ProcessOutcome::Completed { success: true, .. }
+            ));
+            assert_eq!(
+                result.process().stdout.as_deref(),
+                Some(b"read-only source and stdin".as_slice())
+            );
+            assert_eq!(result.process().stderr.as_deref(), Some(b"".as_slice()));
+            assert!(result.process().proof_memory_ceiling.is_none());
+            assert!(result.process().limits.memory_bytes.is_none());
+            assert_eq!(phases.memory().live(), 64);
+            drop(result);
+            assert_eq!(phases.memory().live(), 0);
+
+            let mut tool = Command::new("/usr/bin/printf");
+            tool.arg("two");
+            let short = ConfinedPhaseLimits {
+                output_bytes: NonZeroUsize::new(2).unwrap(),
+                ..limits
+            };
+            let Err(ConfinedPhaseError::Stopped(stop)) = phases.run(tool, Vec::new(), short) else {
+                panic!("over-limit phase did not retain its typed stop");
+            };
+            assert_eq!(stop.cause, StopCause::StorageLimit);
+            assert_eq!(stop.setting, Some("proof.output_bytes"));
+            cancel.cancel(CancelCause::Requested);
+            assert!(
+                matches!(phases.poll(), Err(ConfinedPhaseError::Stopped(later))
+                if std::sync::Arc::ptr_eq(&stop, &later))
+            );
+            (&stream).write_all(b"pong").unwrap();
+        }
         println!("worker stdout");
         eprintln!("worker stderr");
-        stream.write_all(b"pong").unwrap();
+    }
+
+    #[test]
+    #[ignore = "private helper creates a child outside its phase group for the cleanup control"]
+    fn confined_phase_detached_child() {
+        use std::os::unix::process::CommandExt;
+
+        Command::new("/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
     }
 
     #[test]

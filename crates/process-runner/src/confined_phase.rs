@@ -1,0 +1,580 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Installed tool execution inside a confined proof worker. The supervisor owns proof authority.
+
+use std::{
+    io,
+    net::Shutdown,
+    num::{NonZeroU64, NonZeroUsize},
+    os::unix::net::UnixStream,
+    process::Command,
+    sync::{Arc, OnceLock},
+    time::{Duration, Instant},
+};
+
+use filament_exact::{
+    Bounds, Cancel, CancelCause, Needed, StopCause, StopNeeded, StopRecord, StopUnit,
+    StorageBudget, StorageClass, StorageLease, ValueLimits,
+};
+use ix_trace_rs::implements;
+use rustix::time::{clock_gettime, ClockId};
+
+use crate::{
+    launch::CAPTURE_SCRATCH_BYTES,
+    process::{run_inherited_process, ProcessError, ProcessLimits, ProcessOutcome, ProcessRun},
+    proof::{ProofBudget, PROOF_WALL_CLOCK},
+    scope_gate_wire::WORKER_ABI,
+};
+
+/// One proof-clock deadline carried by the authenticated worker bootstrap.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RootWorkerDeadline(u64);
+
+impl RootWorkerDeadline {
+    /// Reconstruct a deadline from the authenticated supervisor's monotonic nanoseconds.
+    pub const fn from_monotonic_nanos(nanos: u64) -> Self {
+        Self(nanos)
+    }
+
+    /// Nanoseconds on the shared Linux monotonic clock.
+    pub const fn monotonic_nanos(self) -> u64 {
+        self.0
+    }
+
+    fn instant(self) -> io::Result<Instant> {
+        // Sample the local Instant first so the conversion can only shorten the deadline.
+        let anchor = Instant::now();
+        let remaining = Duration::from_nanos(self.0.saturating_sub(monotonic_nanos()?));
+        if remaining > PROOF_WALL_CLOCK {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "worker proof deadline exceeds the product clock",
+            ));
+        }
+        anchor
+            .checked_add(remaining)
+            .ok_or_else(|| io::Error::other("worker proof deadline is not representable"))
+    }
+}
+
+impl ProofBudget {
+    /// Encode the existing deadline without restarting its clock in the worker.
+    ///
+    /// # Errors
+    /// The monotonic representation is unavailable or out of range.
+    pub fn root_worker_deadline(&self) -> io::Result<RootWorkerDeadline> {
+        let anchor = monotonic_nanos()?;
+        let remaining = self.deadline().saturating_duration_since(Instant::now());
+        let deadline = u128::from(anchor) + remaining.as_nanos();
+        u64::try_from(deadline)
+            .map(RootWorkerDeadline)
+            .map_err(|_| io::Error::other("worker proof deadline is not representable"))
+    }
+}
+
+fn monotonic_nanos() -> io::Result<u64> {
+    if !WORKER_ABI {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "confined worker phase ABI is unavailable",
+        ));
+    }
+    let elapsed = Duration::try_from(clock_gettime(ClockId::Monotonic))
+        .map_err(|_| io::Error::other("invalid worker monotonic clock"))?;
+    u64::try_from(elapsed.as_nanos())
+        .map_err(|_| io::Error::other("worker monotonic clock exceeds its wire range"))
+}
+
+/// Limits on one installed phase inside the already bounded root.
+#[derive(Clone, Copy, Debug)]
+pub struct ConfinedPhaseLimits {
+    /// Shortens the shared proof deadline when smaller.
+    pub wall_clock: Duration,
+    /// Maximum exact stdin bytes.
+    pub input_bytes: NonZeroUsize,
+    /// One retained allowance shared by stdout and stderr.
+    pub output_bytes: NonZeroUsize,
+}
+
+/// A worker-local outcome with its retained capture reservation.
+#[derive(Debug)]
+pub struct ConfinedPhaseRun {
+    process: ProcessRun,
+    _capture: StorageLease,
+}
+
+impl ConfinedPhaseRun {
+    /// Read the typed phase result and complete output for successful completion.
+    /// The phase did not establish a separate hard memory ceiling.
+    pub const fn process(&self) -> &ProcessRun {
+        &self.process
+    }
+}
+
+/// Why a confined phase could not return an outcome.
+#[derive(Debug)]
+pub enum ConfinedPhaseError {
+    /// The first cancellation, deadline, or byte denial observed inside the worker.
+    Stopped(Arc<StopRecord>),
+    /// The bounded child mechanism failed.
+    Process(ProcessError),
+    /// Further work is refused and the supervisor transport has been shut down.
+    Cleanup {
+        /// The reason descendant cleanup was unconfirmed.
+        source: io::Error,
+        /// An already observed stop remains primary if cleanup also failed.
+        stop: Option<Arc<StopRecord>>,
+    },
+}
+
+/// Borrowed private socket after a worker-side kernel boundary check.
+pub struct ConfinedWorkerChannel<'a>(&'a UnixStream);
+
+impl<'a> ConfinedWorkerChannel<'a> {
+    /// Check the kernel boundary and live connected peer before reading bootstrap bytes.
+    /// Proof acceptance still requires the supervisor's independently checked root receipt.
+    ///
+    /// # Errors
+    /// The expected worker boundary or live private connection was unavailable.
+    pub fn verify(stream: &'a UnixStream) -> io::Result<Self> {
+        if !WORKER_ABI || std::process::id() != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "installed phases require the private worker PID namespace",
+            ));
+        }
+        verify_worker_fence(stream)?;
+        Ok(Self(stream))
+    }
+
+    /// The original authenticated transport, with the descriptor still owned by the caller.
+    pub const fn stream(&self) -> &'a UnixStream {
+        self.0
+    }
+}
+
+/// Sequential tool phases run by the trusted private entry of the confined worker.
+pub struct ConfinedPhaseRunner<'a> {
+    transport: &'a UnixStream,
+    cancel: &'a Cancel,
+    work_cancel: Cancel,
+    deadline: Instant,
+    memory: StorageBudget,
+    stopped: Arc<OnceLock<Arc<StopRecord>>>,
+    poisoned: bool,
+}
+
+impl<'a> ConfinedPhaseRunner<'a> {
+    /// Initialize from the supervisor's authenticated private request. The worker must be
+    /// PID 1 in its private PID namespace, own all its descendant launches, and supply the
+    /// cancellation handle maintained by its supervisor protocol. The workspace allowance is
+    /// the worker's part of the root ceiling, including temporary capture buffers.
+    ///
+    /// # Errors
+    /// Returns an error outside the worker boundary or if initial child ownership is unclear.
+    pub fn from_authenticated_bootstrap(
+        channel: ConfinedWorkerChannel<'a>,
+        deadline: RootWorkerDeadline,
+        cancel: &'a Cancel,
+        workspace_bytes: NonZeroU64,
+    ) -> io::Result<Self> {
+        let deadline = deadline.instant()?;
+        confirm_children_gone(Instant::now()).map_err(|error| {
+            let _ = channel.0.shutdown(Shutdown::Both);
+            error
+        })?;
+        let stopped = Arc::new(OnceLock::new());
+        let work_cancel = cancel.with_deadline({
+            let stopped = std::panic::AssertUnwindSafe(Arc::clone(&stopped));
+            move || stopped.get().is_some() || Instant::now() >= deadline
+        });
+        Ok(Self {
+            transport: channel.0,
+            cancel,
+            work_cancel,
+            deadline,
+            memory: StorageBudget::new(StorageClass::Workspace, workspace_bytes.get()),
+            stopped,
+            poisoned: false,
+        })
+    }
+
+    /// The same absolute deadline used for framed I/O and all installed phases.
+    pub const fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    /// The worker's effective cancellation handle for bounded native work.
+    pub const fn cancel(&self) -> &Cancel {
+        &self.work_cancel
+    }
+
+    /// The shared worker-local account for retained native evaluation and phase capture.
+    pub const fn memory(&self) -> &StorageBudget {
+        &self.memory
+    }
+
+    /// Apply the shared clock, cancellation and prior stop to in-worker native evaluation.
+    pub fn scoped_bounds(&self, limits: ValueLimits) -> Bounds {
+        Bounds::new(limits, self.work_cancel.clone())
+    }
+
+    /// Retain an observed in-worker evaluation stop on the same local phase account.
+    pub fn record_stop(&self, record: StopRecord) -> Arc<StopRecord> {
+        let _ = self.poll();
+        Arc::clone(self.stopped.get_or_init(|| Arc::new(record)))
+    }
+
+    /// Observe the first stop before accepting an authoritative consumer's next operation.
+    ///
+    /// # Errors
+    /// Returns the retained stop or the earlier cleanup refusal.
+    pub fn poll(&self) -> Result<(), ConfinedPhaseError> {
+        self.poll_until(self.deadline)
+    }
+
+    /// Run one installed command with exact stdin under the existing worker root.
+    ///
+    /// # Errors
+    /// Returns a stop, typed process error, or whole-root abort on ambiguous cleanup.
+    #[implements("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
+    pub fn run(
+        &mut self,
+        command: Command,
+        stdin: Vec<u8>,
+        limits: ConfinedPhaseLimits,
+    ) -> Result<ConfinedPhaseRun, ConfinedPhaseError> {
+        let deadline = Instant::now()
+            .checked_add(limits.wall_clock)
+            .map_or(self.deadline, |phase| phase.min(self.deadline));
+        self.poll_until(deadline)?;
+        if let Err(source) = confirm_children_gone(Instant::now()) {
+            return Err(self.abort_root(source));
+        }
+        let input_bytes = stdin.len() as u64;
+        if input_bytes > limits.input_bytes.get() as u64 {
+            return Err(self.stop(byte_stop(
+                StopCause::InputLimit,
+                "proof.input_bytes",
+                limits.input_bytes.get() as u64,
+                input_bytes,
+            )));
+        }
+        let capture = self.retain(limits.output_bytes.get() as u64)?;
+        let scratch = self.retain(CAPTURE_SCRATCH_BYTES)?;
+        let result = run_inherited_process(
+            command,
+            stdin,
+            ProcessLimits {
+                input_bytes: limits.input_bytes,
+                wall_clock: limits.wall_clock,
+                output_bytes: limits.output_bytes,
+                memory_bytes: None,
+            },
+            deadline,
+            self.cancel,
+        );
+        drop(scratch);
+
+        // Preserve the result's original stop even if positive cleanup cannot be confirmed.
+        self.cancel.poll();
+        if let Some(cause) = self.cancel.cause() {
+            self.stop(StopRecord::interruption(cause));
+        }
+        if self.stopped.get().is_none() {
+            if let Ok(run) = &result {
+                match run.outcome {
+                    ProcessOutcome::Cancelled { source } => {
+                        self.stop(StopRecord::interruption(source));
+                    }
+                    ProcessOutcome::TimedOut => {
+                        self.stop(StopRecord::interruption(CancelCause::Deadline));
+                    }
+                    ProcessOutcome::OutputOverLimit { .. } => {
+                        let bound = limits.output_bytes.get() as u64;
+                        self.stop(byte_stop(
+                            StopCause::StorageLimit,
+                            "proof.output_bytes",
+                            bound,
+                            bound.saturating_add(1),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let _ = self.poll_until(deadline);
+        let cleanup_until = Instant::now()
+            .checked_add(Duration::from_millis(100))
+            .map_or(deadline, |bound| bound.min(deadline));
+        if let Err(source) = confirm_children_gone(cleanup_until) {
+            let _ = self.poll_until(deadline);
+            return Err(self.abort_root(source));
+        }
+        self.poll_until(deadline)?;
+        let process = result.map_err(ConfinedPhaseError::Process)?;
+        Ok(ConfinedPhaseRun {
+            process,
+            _capture: capture,
+        })
+    }
+
+    fn retain(&mut self, bytes: u64) -> Result<StorageLease, ConfinedPhaseError> {
+        self.memory.reserve(bytes).map_err(|error| {
+            let stop = StopRecord::from_kernel(error, "storage.workspace_bytes")
+                .expect("worker storage reserve only denies its byte bound");
+            self.stop(stop)
+        })
+    }
+
+    fn poll_until(&self, deadline: Instant) -> Result<(), ConfinedPhaseError> {
+        if let Some(stop) = self.stopped.get() {
+            return Err(ConfinedPhaseError::Stopped(Arc::clone(stop)));
+        }
+        self.cancel.poll();
+        if let Some(cause) = self.cancel.cause() {
+            return Err(self.stop(StopRecord::interruption(cause)));
+        }
+        if Instant::now() >= deadline {
+            return Err(self.stop(StopRecord::interruption(CancelCause::Deadline)));
+        }
+        if self.poisoned {
+            return Err(ConfinedPhaseError::Cleanup {
+                source: io::Error::other("the confined worker requires whole-root teardown"),
+                stop: None,
+            });
+        }
+        Ok(())
+    }
+
+    fn stop(&self, stop: StopRecord) -> ConfinedPhaseError {
+        ConfinedPhaseError::Stopped(Arc::clone(self.stopped.get_or_init(|| Arc::new(stop))))
+    }
+
+    fn abort_root(&mut self, source: io::Error) -> ConfinedPhaseError {
+        self.poisoned = true;
+        let _ = self.transport.shutdown(Shutdown::Both);
+        ConfinedPhaseError::Cleanup {
+            source,
+            stop: self.stopped.get().cloned(),
+        }
+    }
+}
+
+fn byte_stop(cause: StopCause, setting: &'static str, limit: u64, needed: u64) -> StopRecord {
+    StopRecord::limit(
+        cause,
+        setting,
+        limit,
+        StopNeeded {
+            amount: Needed::AtLeast(needed),
+            unit: StopUnit::Bytes,
+        },
+    )
+    .expect("installed phase byte bounds use exact stop settings")
+}
+
+#[cfg(target_os = "linux")]
+fn verify_worker_fence(stream: &UnixStream) -> io::Result<()> {
+    use rustix::{
+        event::{poll, PollFd, PollFlags},
+        fs::{statfs, statvfs, StatVfsMountFlags, PROC_SUPER_MAGIC},
+        io::Errno,
+        net::{getpeername, socket, sockopt::socket_type, AddressFamily, SocketType},
+        process::{getegid, geteuid, getppid},
+        time::Timespec,
+    };
+    use std::{fs, os::unix::fs::MetadataExt, path::Path};
+    let denied = |detail| io::Error::new(io::ErrorKind::PermissionDenied, detail);
+    let uid = geteuid().as_raw();
+    let gid = getegid().as_raw();
+    if uid == 0
+        || getppid().is_some()
+        || statfs("/proc")?.f_type != PROC_SUPER_MAGIC
+        || fs::read_link("/proc/self")? != Path::new("1")
+    {
+        return Err(denied("the worker lacks its private process view"));
+    }
+    let status = fs::read_to_string("/proc/self/status")?;
+    for expected in [
+        "NoNewPrivs:\t1",
+        "CapEff:\t0000000000000000",
+        "CapPrm:\t0000000000000000",
+        "CapInh:\t0000000000000000",
+        "Seccomp:\t2",
+    ] {
+        if !status.lines().any(|line| line == expected) {
+            return Err(denied(
+                "the worker lacks its expected privilege restrictions",
+            ));
+        }
+    }
+    for (path, id) in [("/proc/self/uid_map", uid), ("/proc/self/gid_map", gid)] {
+        let value = id.to_string();
+        if !fs::read_to_string(path)?.split_ascii_whitespace().eq([
+            value.as_str(),
+            value.as_str(),
+            "1",
+        ]) {
+            return Err(denied("the worker lacks its isolated identity map"));
+        }
+    }
+    let readonly = StatVfsMountFlags::RDONLY | StatVfsMountFlags::NOSUID | StatVfsMountFlags::NODEV;
+    let output = crate::root_scope::ROOT_WORKER_OUTPUT_DIRECTORY;
+    if !statvfs("/")?.f_flag.contains(readonly)
+        || !statvfs("/proc")?
+            .f_flag
+            .contains(readonly | StatVfsMountFlags::NOEXEC)
+        || Path::new("/run/user").try_exists()?
+        || fs::metadata("/sys")?.mode() & 0o777 != 0
+        || !statvfs("/sys")?.f_flag.contains(readonly)
+        || !statvfs(output)?
+            .f_flag
+            .contains(StatVfsMountFlags::NOSUID | StatVfsMountFlags::NODEV)
+    {
+        return Err(denied("the worker lacks its protected mount layout"));
+    }
+    if !matches!(
+        socket(AddressFamily::UNIX, SocketType::STREAM, None),
+        Err(Errno::PERM)
+    ) {
+        return Err(denied("the worker lacks its socket creation fence"));
+    }
+    if socket_type(stream)? != SocketType::STREAM
+        || !getpeername(stream)?.is_some_and(|peer| peer.address_family() == AddressFamily::UNIX)
+        || !private_supervisor_peer(stream, uid, gid)?
+    {
+        return Err(denied("the worker lacks its private supervisor peer"));
+    }
+    let closed = PollFlags::RDHUP | PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL;
+    let mut socket = [PollFd::new(stream, PollFlags::RDHUP)];
+    poll(&mut socket, Some(&Timespec::default()))?;
+    if socket[0].revents().intersects(closed) {
+        return Err(denied("the private supervisor peer has closed"));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)] // SO_PEERCRED may legitimately report PID zero across the PID namespace.
+fn private_supervisor_peer(stream: &UnixStream, uid: u32, gid: u32) -> io::Result<bool> {
+    use nix::libc;
+    use std::{mem::size_of, os::fd::AsRawFd};
+
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut length = size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: both writable buffers are live at their declared sizes. A C pid_t accepts zero.
+    let code = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut length,
+        )
+    };
+    if code != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(length as usize == size_of::<libc::ucred>()
+        && cred.pid == 0
+        && cred.uid == uid
+        && cred.gid == gid)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn verify_worker_fence(_: &UnixStream) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "confined worker admission requires Linux",
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn confirm_children_gone(until: Instant) -> io::Result<()> {
+    use rustix::{
+        io::Errno,
+        process::{waitid, WaitId, WaitIdOptions},
+    };
+
+    // Linux __WALL includes children created with a non-SIGCHLD exit signal.
+    const WAIT_ALL_CHILDREN: WaitIdOptions = WaitIdOptions::from_bits_retain(0x4000_0000);
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WAIT_ALL_CHILDREN;
+    loop {
+        match waitid(WaitId::All, options) {
+            Err(Errno::CHILD) => return Ok(()),
+            Ok(Some(_)) | Err(Errno::INTR) => {}
+            Ok(None) => {
+                std::thread::sleep(
+                    until
+                        .saturating_duration_since(Instant::now())
+                        .min(Duration::from_millis(2)),
+                );
+            }
+            Err(error) => return Err(error.into()),
+        }
+        if Instant::now() >= until {
+            return Err(io::Error::other(
+                "the confined worker still has unconfirmed descendants",
+            ));
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn confirm_children_gone(_: Instant) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "confined worker phase cleanup requires Linux",
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+
+    use super::*;
+    use crate::proof::ProofCeilings;
+
+    #[test]
+    fn confined_phase_deadline_crosses_worker_boundary_without_restarting() {
+        if !WORKER_ABI {
+            return;
+        }
+        let cancel = Cancel::new();
+        let started = Instant::now();
+        let budget = ProofBudget::new(
+            started,
+            ProofCeilings::default(),
+            started.checked_add(Duration::from_secs(5)),
+            None,
+            &cancel,
+        );
+        let wire = budget.root_worker_deadline().unwrap().monotonic_nanos();
+        let worker = RootWorkerDeadline::from_monotonic_nanos(wire)
+            .instant()
+            .unwrap();
+        assert!(worker <= budget.deadline());
+        assert!(worker > started);
+        let expired = RootWorkerDeadline::from_monotonic_nanos(0)
+            .instant()
+            .unwrap();
+        assert!(expired <= Instant::now());
+        assert!(RootWorkerDeadline::from_monotonic_nanos(u64::MAX)
+            .instant()
+            .is_err());
+    }
+
+    #[test]
+    fn confined_phase_rejects_ordinary_socket_before_consuming_input() {
+        let (mut candidate, mut supervisor) = UnixStream::pair().unwrap();
+        supervisor.write_all(b"private request").unwrap();
+        assert!(ConfinedWorkerChannel::verify(&candidate).is_err());
+        let mut request = [0; 15];
+        candidate.read_exact(&mut request).unwrap();
+        assert_eq!(&request, b"private request");
+    }
+}

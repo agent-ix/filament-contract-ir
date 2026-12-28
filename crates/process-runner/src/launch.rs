@@ -597,7 +597,9 @@ fn run_monitored_with(
     options: ProofLaunchOptions,
 ) -> io::Result<SharedLaunch> {
     let limit = match capture_limit {
-        CaptureLimit::Separate(limit) | CaptureLimit::Shared(limit) => limit,
+        CaptureLimit::Separate(limit)
+        | CaptureLimit::Shared(limit)
+        | CaptureLimit::Complete(limit) => limit,
     };
     let shared_process = input.is_some();
     let deadline = supplied_deadline.or_else(|| Instant::now().checked_add(timeout));
@@ -701,7 +703,10 @@ fn run_monitored_with(
     if let Some(outcome) = proof_prelaunch(proof, deadline)? {
         return Ok(SharedLaunch::not_started(outcome));
     }
-    if matches!(capture_limit, CaptureLimit::Shared(_)) {
+    if matches!(
+        capture_limit,
+        CaptureLimit::Shared(_) | CaptureLimit::Complete(_)
+    ) {
         if let Some(source) = observed_cancellation(cancel) {
             note_proof_interruption(proof, ProofInterruption::Cancelled(source), deadline);
             return Ok(SharedLaunch::not_started(LaunchOutcome::Cancelled {
@@ -822,6 +827,9 @@ fn run_monitored_with(
     };
     let allowance = match capture_limit {
         CaptureLimit::Separate(limit) => CaptureAllowance::Separate(limit),
+        CaptureLimit::Complete(limit) => {
+            CaptureAllowance::Complete(Arc::new(AtomicUsize::new(limit)))
+        }
         CaptureLimit::Shared(limit) if proof.is_some_and(ProofChild::requires_complete_capture) => {
             CaptureAllowance::Complete(Arc::new(AtomicUsize::new(limit)))
         }
@@ -1639,6 +1647,7 @@ fn finish_capture(reader: thread::JoinHandle<Captured>) -> Captured {
 pub(super) enum CaptureLimit {
     Separate(usize),
     Shared(usize),
+    Complete(usize),
 }
 
 #[derive(Clone)]
