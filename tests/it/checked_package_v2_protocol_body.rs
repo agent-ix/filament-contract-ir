@@ -11405,6 +11405,76 @@ fn protocol_bounded_domain(package: &mut Value, form: &str) -> Value {
     bounded
 }
 
+#[trace("FR-352-AC-49")]
+#[test]
+fn bounded_exact_scalar_projection_preserves_admitted_domains() {
+    use filament_contract_model::{
+        exact_fixture, ExactTypeProjectionBoundedError, SelectedExactIdentities,
+    };
+    use filament_exact::{
+        Bounds, Cancel, FloatType, IeeeWidth, Integer, LimitKind, RoundingMode, Stop, ValueType,
+    };
+
+    let numerator = exact_fixture::interval(Integer::from(-10_i64), Integer::from(10_i64)).unwrap();
+    let denominator = exact_fixture::interval(Integer::from(1_i64), Integer::from(10_i64)).unwrap();
+    let rational = exact_fixture::rational_domain(numerator, denominator).unwrap();
+    let decimal = exact_fixture::decimal_type(
+        Integer::from(-100_i64),
+        Integer::from(100_i64),
+        0,
+        0,
+        RoundingMode::NearestEven,
+    )
+    .unwrap();
+    let float = FloatType::new(IeeeWidth::Binary64, RoundingMode::NearestEven);
+
+    for (form, expected) in [
+        ("rational_range", ValueType::Rational(rational)),
+        ("decimal_range", ValueType::Decimal(decimal)),
+        ("float_rounding", ValueType::Float(float)),
+    ] {
+        let mut wire = v2_all_families();
+        protocol_bounded_domain(&mut wire, form);
+        settle(&mut wire);
+        let admission = read(&wire);
+        let CheckedPackageV2ReadResult::Admitted(package) = admission else {
+            panic!("{form} must pass package admission: {admission:?}");
+        };
+        let graph = package.resolved_graph();
+        let node = graph
+            .nodes
+            .iter()
+            .find(|node| node.semantic_form.as_ref() == form)
+            .unwrap();
+        let bounds = exact_fixture::bounds();
+        let storage = exact_fixture::storage();
+        let selected = SelectedExactIdentities::empty();
+        let projection = package
+            .project_exact_type_bounded(&node.node_id, &selected, &bounds, &storage)
+            .unwrap();
+        assert_eq!(projection.node(), &node.node_id);
+        assert_eq!(projection.type_node(), &node.node_id);
+        assert_eq!(projection.value_type(), &expected, "{form}");
+
+        let mut limits = *bounds.limits();
+        limits.text_input_bytes = 1;
+        let short = Bounds::new(limits, Cancel::new());
+        let live = storage.live();
+        let stop = package
+            .project_exact_type_bounded(&node.node_id, &selected, &short, &storage)
+            .unwrap_err();
+        assert!(matches!(
+            stop,
+            ExactTypeProjectionBoundedError::Stopped(Stop::ValueLimit {
+                limit: LimitKind::TextInputBytes,
+                bound: 1,
+                ..
+            })
+        ));
+        assert_eq!(storage.live(), live);
+    }
+}
+
 /// Trace: FR-038-AC-286
 #[trace("TC-947")]
 #[test]

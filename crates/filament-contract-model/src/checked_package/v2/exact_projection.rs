@@ -13,10 +13,11 @@ use super::{
     CheckedTerm, CompositeTypeForm, LiteralKind, ModelForm, ScalarTypeForm, ValueForm,
 };
 use filament_exact::{
-    Bounds, CardinalityBound, CarriedQuantityType, CollectionKind, CollectionType, EffectiveId,
-    EnumShape, FieldDeclaration, FloatType, IeeeWidth, Integer, IntegerInterval, MapType, MemberId,
-    MemberOwner, NodeKey, Presence, QuantityCarrier, RationalDomain, StorageBox, StorageBudget,
-    TextProfile, TextType, UnionMember, UnitId, ValueType, VariantId,
+    Bounds, CardinalityBound, CarriedQuantityType, CollectionKind, CollectionType, DecimalType,
+    EffectiveId, EnumShape, FieldDeclaration, FloatType, IeeeWidth, Integer, IntegerInterval,
+    MapType, MemberId, MemberOwner, NodeKey, Presence, QuantityCarrier, RationalDomain,
+    RoundingMode, StorageBox, StorageBudget, TextProfile, TextType, UnionMember, UnitId, ValueType,
+    VariantId,
 };
 use ix_trace_rs::implements;
 use std::sync::Arc;
@@ -4322,7 +4323,7 @@ impl CheckedPackageV2 {
             .map_err(bounded_projection_error)
     }
 
-    #[implements("FR-352-AC-47", "FR-352-AC-48", "FR-352-AC-7")]
+    #[implements("FR-352-AC-47", "FR-352-AC-48", "FR-352-AC-49", "FR-352-AC-7")]
     fn project_exact_type_inner(
         &self,
         requested: &CheckedNodeId,
@@ -4345,7 +4346,16 @@ impl CheckedPackageV2 {
                 ExactDiagnosticForm::Literal("unknown_node"),
             )
         })?;
-        let original_type_id = &node.semantic_type;
+        // A bounded scalar node's semantic edge names its carrier. A request
+        // for the bounded node itself must keep the original domain.
+        let original_type_id = match self.node_kind(requested) {
+            Some(CheckedNodeKind::BoundedDomain(
+                BoundedDomainForm::RationalRange
+                | BoundedDomainForm::DecimalRange
+                | BoundedDomainForm::FloatRounding,
+            )) => requested,
+            _ => &node.semantic_type,
+        };
         let mut type_id = original_type_id;
         // A short-lived walk layer: boxing the bounds would allocate outside
         // the read's storage owner.
@@ -4514,6 +4524,110 @@ impl CheckedPackageV2 {
             CheckedNodeKind::ScalarType(ScalarTypeForm::String) => ValueType::String,
             CheckedNodeKind::ScalarType(ScalarTypeForm::Uuid) => ValueType::Uuid,
             CheckedNodeKind::ScalarType(ScalarTypeForm::Timestamp) => ValueType::Timestamp,
+            CheckedNodeKind::ScalarType(ScalarTypeForm::Bytes) => ValueType::Bytes,
+            CheckedNodeKind::ScalarType(ScalarTypeForm::JsonObject) => ValueType::JsonObject,
+            CheckedNodeKind::ScalarType(ScalarTypeForm::ClockReference) => ValueType::ClockReference,
+            CheckedNodeKind::ScalarType(ScalarTypeForm::Float32) => {
+                ValueType::Float(FloatType::exact(IeeeWidth::Binary32))
+            }
+            CheckedNodeKind::ScalarType(ScalarTypeForm::Float64) => {
+                ValueType::Float(FloatType::exact(IeeeWidth::Binary64))
+            }
+            CheckedNodeKind::BoundedDomain(BoundedDomainForm::FloatRounding) => {
+                let [rounding] = self
+                    .term(type_id)
+                    .and_then(typed_aggregate)
+                    .ok_or_else(|| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?
+                else {
+                    return Err(refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType));
+                };
+                let rounding = bound_text(rounding, "rounding", LiteralKind::Text)
+                    .ok_or_else(|| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
+                check_native_text(work, rounding)?;
+                let rounding = RoundingMode::from_code(rounding)
+                    .ok_or_else(|| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
+                charge_work(requested, &type_node.semantic_type, "float_carrier", work)?;
+                let width = match self.node_kind(&type_node.semantic_type) {
+                    Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Float32)) => IeeeWidth::Binary32,
+                    Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Float64)) => IeeeWidth::Binary64,
+                    _ => return Err(refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType)),
+                };
+                ValueType::Float(FloatType::new(width, rounding))
+            }
+            CheckedNodeKind::BoundedDomain(BoundedDomainForm::RationalRange) => {
+                let [nmin, nmax, dmin, dmax] = self
+                    .term(type_id)
+                    .and_then(typed_aggregate)
+                    .ok_or_else(|| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?
+                else {
+                    return Err(refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType));
+                };
+                let mut endpoint = |term, name| {
+                    let text = bound_text(term, name, LiteralKind::Integer).ok_or_else(|| {
+                        refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType)
+                    })?;
+                    check_native_text(work, text)?;
+                    Ok(text)
+                };
+                let nmin = endpoint(nmin, "numerator_min")?;
+                let nmax = endpoint(nmax, "numerator_max")?;
+                let dmin = endpoint(dmin, "denominator_min")?;
+                let dmax = endpoint(dmax, "denominator_max")?;
+                let numerator = exact_integer_interval(nmin, nmax, work)?;
+                let denominator = exact_integer_interval(dmin, dmax, work)?;
+                let domain =
+                    RationalDomain::construct(numerator, denominator, work.bounds(), work.storage())
+                        .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
+                ValueType::Rational(domain)
+            }
+            CheckedNodeKind::BoundedDomain(BoundedDomainForm::DecimalRange) => {
+                let [cmin, cmax, smin, smax, rounding] = self
+                    .term(type_id)
+                    .and_then(typed_aggregate)
+                    .ok_or_else(|| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?
+                else {
+                    return Err(refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType));
+                };
+                let cmin = bound_text(cmin, "coefficient_min", LiteralKind::Integer)
+                    .ok_or_else(|| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
+                let cmax = bound_text(cmax, "coefficient_max", LiteralKind::Integer)
+                    .ok_or_else(|| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
+                let smin = bound_text(smin, "scale_min", LiteralKind::Integer)
+                    .ok_or_else(|| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
+                let smax = bound_text(smax, "scale_max", LiteralKind::Integer)
+                    .ok_or_else(|| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
+                let rounding = bound_text(rounding, "rounding", LiteralKind::Text)
+                    .ok_or_else(|| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
+                for text in [cmin, cmax, smin, smax, rounding] {
+                    check_native_text(work, text)?;
+                }
+                let rounding = RoundingMode::from_code(rounding)
+                    .ok_or_else(|| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
+                let minimum_scale = smin
+                    .parse::<u64>()
+                    .map_err(|_| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
+                let maximum_scale = smax
+                    .parse::<u64>()
+                    .map_err(|_| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
+                let coefficient_minimum =
+                    Integer::parse_canonical(cmin, work.bounds(), work.storage())
+                        .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
+                let coefficient_maximum =
+                    Integer::parse_canonical(cmax, work.bounds(), work.storage())
+                        .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
+                let decimal = DecimalType::from_bounds(
+                    coefficient_minimum,
+                    coefficient_maximum,
+                    minimum_scale,
+                    maximum_scale,
+                    rounding,
+                    work.bounds(),
+                    work.storage(),
+                )
+                .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?
+                .map_err(|_| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
+                ValueType::Decimal(decimal)
+            }
             CheckedNodeKind::ScalarType(ScalarTypeForm::Enum) => {
                 let row = identities.source_enums.get(type_id).ok_or_else(|| {
                     refuse!(ExactTypeProjectionErrorCode::UnavailableIdentityWitness)
@@ -4925,6 +5039,16 @@ fn bounded_map_type(
 #[implements("FR-352-AC-43", "FR-352-AC-47")]
 fn exact_text_type(lower: u64, upper: u64, profile: &str) -> Option<TextType> {
     TextProfile::from_code(profile).and_then(|profile| TextType::new(lower, upper, profile).ok())
+}
+
+fn bound_text<'a>(term: &'a CheckedTerm, name: &str, kind: LiteralKind) -> Option<&'a str> {
+    let CheckedTerm::Literal { value_kind, value, .. } = typed_binding(term, name)? else {
+        return None;
+    };
+    if *value_kind != kind {
+        return None;
+    }
+    value.as_str()
 }
 
 /// The Exact rational domain a bounded rational member type names, when its

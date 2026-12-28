@@ -56,6 +56,57 @@ fn admitted(wire: &Value) -> Box<CheckedPackageV2> {
     }
 }
 
+#[trace("FR-352-AC-49")]
+#[test]
+fn bounded_exact_scalar_projection_preserves_native_leaves_without_witnesses() {
+    use filament_exact::{FloatType, IeeeWidth};
+
+    let leaves = [
+        (
+            "float32",
+            ValueType::Float(FloatType::exact(IeeeWidth::Binary32)),
+        ),
+        (
+            "float64",
+            ValueType::Float(FloatType::exact(IeeeWidth::Binary64)),
+        ),
+        ("bytes", ValueType::Bytes),
+        ("json_object", ValueType::JsonObject),
+        ("clock_reference", ValueType::ClockReference),
+    ];
+    let mut wire = package(
+        leaves
+            .iter()
+            .map(|(name, _)| {
+                node(
+                    name,
+                    "scalar_type",
+                    name,
+                    name,
+                    &[],
+                    json!({"term":"aggregate","members":[]}),
+                )
+            })
+            .collect(),
+    );
+    wire["lock"]["definition_selections"] = json!([{
+        "authority": "agent-ix", "identity": "filament.value.ieee754-2019-default/v1"
+    }]);
+    settle(&mut wire);
+    let package = admitted(&wire);
+    let selected = SelectedExactIdentities::empty();
+    let bounds = filament_contract_model::exact_fixture::bounds();
+    let storage = filament_contract_model::exact_fixture::storage();
+    for (name, expected) in leaves {
+        let requested = serde_json::from_value(node_id(name)).unwrap();
+        let projection = package
+            .project_exact_type_bounded(&requested, &selected, &bounds, &storage)
+            .unwrap();
+        assert_eq!(projection.type_node(), &requested);
+        assert_eq!(projection.value_type(), &expected, "{name}");
+    }
+}
+
 #[trace("TC-467", "FR-358-AC-8")]
 #[test]
 fn bounded_stage_and_projection_preserve_storage_stops_and_release_leases() {
