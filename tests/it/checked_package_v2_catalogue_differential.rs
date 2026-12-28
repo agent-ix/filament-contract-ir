@@ -387,6 +387,10 @@ fn bounded_map_size_and_contains_read_the_original_key_and_result() {
     let value = bounded_text(&mut f, "nfd", "12");
     let wider_key = bounded_text(&mut f, "nfc", "12");
     let map = "checked-map";
+    let map_position = f.package["semantic_graph"]["nodes"]
+        .as_array()
+        .expect("nodes")
+        .len();
     node(
         &mut f.package,
         map,
@@ -397,13 +401,11 @@ fn bounded_map_size_and_contains_read_the_original_key_and_result() {
              {"term":"binding", "name":"key", "value":reference(&key)},
              {"term":"binding", "name":"value", "value":reference(&value)}]}),
     );
-    let mut key_and_value = [node_id(&key), node_id(&value)];
-    key_and_value.sort_by_key(structural_fixture_id);
     f.package["semantic_graph"]["nodes"]
         .as_array_mut()
         .expect("nodes")
         .last_mut()
-        .expect("Map type")["dependencies"] = json!(key_and_value);
+        .expect("Map type")["dependencies"] = json!([node_id(&key), node_id(&value)]);
     let bounded = "checked-map-with-two-entries";
     let mut map_bounds = bounds_body("0", "2");
     for member in map_bounds["members"]
@@ -509,6 +511,10 @@ fn bounded_map_size_and_contains_read_the_original_key_and_result() {
             ]),
         );
     }
+    f.package["semantic_graph"]["nodes"][map_position]["dependencies"]
+        .as_array_mut()
+        .expect("Map key and value dependencies")
+        .sort_by_key(structural_fixture_id);
     settle(&mut f.package);
     assert_catalogue_application_round_trip(&f.package);
 
@@ -519,14 +525,23 @@ fn bounded_map_size_and_contains_read_the_original_key_and_result() {
         settle(&mut wrong);
         assert_operand_refusal(&wrong, contains, 1, CONTAINS);
     }
-    for (position, identity, wrong_type) in [(contains, CONTAINS, integer), (size, SIZE, boolean)] {
-        let mut wrong = f.package.clone();
-        let node = &mut wrong["semantic_graph"]["nodes"][position];
-        node["semantic_type"] = node_id(&wrong_type);
-        node["body"]["result_type"] = node_id(&wrong_type);
-        settle(&mut wrong);
-        assert_result_refusal(&wrong, position, identity);
-    }
+    let mut wrong = f.package.clone();
+    let node = &mut wrong["semantic_graph"]["nodes"][contains];
+    node["semantic_type"] = node_id(&integer);
+    node["body"]["result_type"] = node_id(&integer);
+    settle(&mut wrong);
+    assert_result_refusal(&wrong, contains, CONTAINS);
+
+    let target = add_family_reference_target(&mut f.package);
+    let reference_type = composite(&mut f.package, "reference", &target);
+    population(&mut f, &reference_type);
+    let population_type = node_id(&format!("bounded/model_population/{reference_type}"));
+    let node = &mut f.package["semantic_graph"]["nodes"][size];
+    node["semantic_type"] = population_type.clone();
+    node["body"]["result_type"] = population_type.clone();
+    node["body"]["operation"]["member"]["declaration"] = population_type;
+    settle(&mut f.package);
+    assert_result_refusal(&f.package, size, SIZE);
 }
 
 fn read_with_evidence(
