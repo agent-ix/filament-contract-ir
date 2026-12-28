@@ -36,6 +36,7 @@ fn operation(
             .map(|entry| entry.name.clone())
             .collect(),
         parameters,
+        result: None,
     }
 }
 

@@ -587,7 +587,7 @@ impl ChannelDelivery {
 
 /// A non-empty run of ASCII digits with no leading zero (`0` itself is
 /// admitted) that fits `u64`.
-fn canonical_natural(numeral: &str) -> Option<u64> {
+pub(super) fn canonical_natural(numeral: &str) -> Option<u64> {
     let digits_only = !numeral.is_empty() && numeral.bytes().all(|byte| byte.is_ascii_digit());
     let leading_zero = numeral.len() > 1 && numeral.starts_with('0');
     if !digits_only || leading_zero {

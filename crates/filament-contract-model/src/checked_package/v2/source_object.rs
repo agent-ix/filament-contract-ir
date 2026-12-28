@@ -11,6 +11,7 @@ use super::{
     CheckedNodeId, CheckedNodeKind, CheckedNodeOwner, CheckedSemanticNodeV2, CheckedTerm,
     ModelForm, RelationForm,
 };
+use crate::checked_package::shared::{CheckedPackageRefusalLocation, JsonPointer};
 use ix_trace_rs::implements;
 
 /// Whether `node` of `kind` is a source-declared object type: a
@@ -146,6 +147,10 @@ pub struct SelectedSourceObjectOperation {
     /// a clock entry for one whose type has none. The probabilistic join of
     /// FR-369 reads a source operation's parameter names and types from here.
     pub parameters: Vec<SelectedSourceObjectMember>,
+    /// The declared result member. The outer absence is a legacy row that
+    /// omitted the fact. The inner absence is an explicit declaration with
+    /// no result.
+    pub result: Option<Option<SelectedSourceObjectMember>>,
 }
 
 /// One FSL-stage source-object identity row for an admitted source-declared
@@ -171,9 +176,8 @@ pub struct SelectedSourceObjectRow {
     /// The populations the type itself declares, in source order.
     pub populations: Vec<SelectedSourcePopulation>,
     /// The operations the type itself declares, in source order; an operation
-    /// the type only inherits has no entry. Carried as the producer states
-    /// it: the reader checks the entry set and types, not a join to the
-    /// package's `operation_effects` or source-operation rows.
+    /// the type only inherits has no entry. An explicit result is checked
+    /// against the declaring operation's available checked signature.
     pub operations: Vec<SelectedSourceObjectOperation>,
 }
 
@@ -296,7 +300,7 @@ impl<'a> SelectedSourceObjects<'a> {
             return fail(SelectedSourceObjectErrorCode::ForeignIdentityWitness);
         }
         let mut positions = Vec::with_capacity(rows.len());
-        for row in &rows {
+        for (row_index, row) in rows.iter().enumerate() {
             let Some(position) = package
                 .position_of(&row.structural_node)
                 .filter(|&p| is_type(p))
@@ -306,6 +310,7 @@ impl<'a> SelectedSourceObjects<'a> {
             if !row_matches_node(package, row, position, &is_type) {
                 return fail(SelectedSourceObjectErrorCode::UnknownIdentityWitness);
             }
+            check_operation_results(package, row, row_index, position, None)?;
             positions.push(position);
         }
         if supertypes_cycle(package, &rows, &positions) {
@@ -459,29 +464,33 @@ impl<'a> SelectedSourceObjects<'a> {
                     bounds.poll().map_err(stopped)?;
                     bytes = bytes.saturating_add(name.len() as u64);
                 }
-                for parameter in &operation.parameters {
+                for member in operation
+                    .parameters
+                    .iter()
+                    .chain(operation.result.iter().flatten())
+                {
                     bounds.poll().map_err(stopped)?;
                     bytes = bytes
                         .saturating_add(std::mem::size_of::<SelectedSourceObjectMember>() as u64)
-                        .saturating_add(parameter.name.len() as u64)
+                        .saturating_add(member.name.len() as u64)
                         .saturating_add(
-                            parameter
+                            member
                                 .type_node
                                 .as_ref()
                                 .map_or(0, super::native_join_storage::node_owned_bytes),
                         )
                         .saturating_add(
-                            parameter
+                            member
                                 .member_type
                                 .as_ref()
                                 .map_or(0, |text| text.len() as u64),
                         )
                         .saturating_add(
-                            (parameter.collections.capacity()
+                            (member.collections.capacity()
                                 * std::mem::size_of::<SelectedClockCollectionLayer>())
                                 as u64,
                         );
-                    for layer in &parameter.collections {
+                    for layer in &member.collections {
                         bounds.poll().map_err(stopped)?;
                         bytes = bytes
                             .saturating_add(
@@ -529,7 +538,7 @@ impl<'a> SelectedSourceObjects<'a> {
             }
         }
         let mut positions = Vec::new();
-        for row in &rows {
+        for (row_index, row) in rows.iter().enumerate() {
             bounds.poll().map_err(stopped)?;
             let Some(position) = package
                 .position_of(&row.structural_node)
@@ -571,6 +580,7 @@ impl<'a> SelectedSourceObjects<'a> {
                     stop: None,
                 });
             }
+            check_operation_results(package, row, row_index, position, Some(bounds))?;
             if positions.len() == positions.capacity() {
                 let next = positions.capacity().saturating_mul(2).max(4);
                 retain_bounded_storage(
@@ -1040,6 +1050,132 @@ fn operation_holds(
                 .iter()
                 .filter(|entry| entry.member_type.as_deref() == Some(NATIVE_CLOCK))
                 .map(|entry| entry.name.as_ref()))
+}
+
+/// Join an explicit result to its own declaring operation. The authored body
+/// is checked against the declared result type.
+#[implements("FSpec-FR-322-AC-687")]
+#[ix_trace_rs::string_edge]
+fn check_operation_results(
+    package: &super::CheckedPackageV2,
+    row: &SelectedSourceObjectRow,
+    row_index: usize,
+    declaring: usize,
+    bounds: Option<&filament_exact::Bounds>,
+) -> Result<(), SelectedSourceObjectError> {
+    let declaring = &package.resolved_graph().nodes[declaring].node_id;
+    let poll = || bounds.map_or(Ok(()), |bounds| bounds.poll().map_err(bounded_stop));
+    let refused = |operation_index, member| SelectedSourceObjectError {
+        code: SelectedSourceObjectErrorCode::InvalidValue,
+        locus: Some(CheckedPackageRefusalLocation {
+            path: Some(
+                JsonPointer::root()
+                    .key("source_objects")
+                    .index(row_index)
+                    .key("operations")
+                    .index(operation_index)
+                    .key(member),
+            ),
+            source_region: None,
+        }),
+        stop: None,
+    };
+    for (index, operation) in row.operations.iter().enumerate() {
+        poll()?;
+        for previous in &row.operations[..index] {
+            poll()?;
+            if previous.identity == operation.identity {
+                return Err(refused(index, "identity"));
+            }
+        }
+    }
+    for (operation_index, operation) in row.operations.iter().enumerate() {
+        poll()?;
+        let Some(result) = &operation.result else {
+            continue;
+        };
+        let refuse = || refused(operation_index, "result");
+        let name = operation
+            .identity
+            .strip_prefix(row.source_identity.as_ref())
+            .and_then(|rest| rest.strip_prefix("::"))
+            .filter(|name| super::identity::is_identifier(name))
+            .ok_or_else(refuse)?;
+        if result.as_ref().is_some_and(|entry| {
+            entry.name.as_ref() != "result"
+                || !entry_shape_holds(package, entry)
+                || entry.type_node.as_ref().is_some_and(|node| {
+                    !package
+                        .node_kind(node)
+                        .is_some_and(super::abstraction::is_value_type)
+                })
+        }) {
+            return Err(refuse());
+        }
+        if let Some(entry) = result.as_ref() {
+            if let Some(rendering) = entry.member_type.as_deref() {
+                if !clock_result_shape_holds(package, rendering, entry, &poll)? {
+                    return Err(refuse());
+                }
+            }
+        }
+        let body = super::source_operation::checked_source_operation_body(
+            package, declaring, name, bounds,
+        )
+        .map_err(bounded_stop)?;
+        if let Some(body) = body {
+            let expected = package.position_of(&body.semantic_type);
+            let agrees = result.as_ref().is_some_and(|entry| {
+                !entry.optional
+                    && entry.type_node.as_ref().is_some_and(|actual| {
+                        expected.is_some() && package.position_of(actual) == expected
+                    })
+            });
+            if !agrees {
+                return Err(refuse());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[ix_trace_rs::string_edge]
+fn clock_result_shape_holds(
+    package: &super::CheckedPackageV2,
+    mut rendering: &str,
+    result: &SelectedSourceObjectMember,
+    poll: &impl Fn() -> Result<(), SelectedSourceObjectError>,
+) -> Result<bool, SelectedSourceObjectError> {
+    use super::protocol_body::canonical_natural;
+    if result.optional && !rendering.starts_with("Option<") {
+        return Ok(false);
+    }
+    let mut layers = result.collections.iter();
+    while let Some((inner, kind, key)) = super::source_rendering::peel_wrapper(rendering) {
+        poll()?;
+        rendering = inner;
+        let Some(kind) = kind else { continue };
+        let Some(layer) = layers.next().filter(|layer| layer.kind.as_ref() == kind) else {
+            return Ok(false);
+        };
+        let Some(minimum) = canonical_natural(&layer.minimum) else {
+            return Ok(false);
+        };
+        let bounds_hold = if layer.maximum.as_ref() == "unbounded" {
+            kind != "map" || minimum == 0
+        } else {
+            canonical_natural(&layer.maximum).is_some_and(|maximum| minimum <= maximum)
+        };
+        if !bounds_hold {
+            return Ok(false);
+        }
+        if let Some(key) = key {
+            if !super::source_rendering::clock_map_key_holds(package, key, poll)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(rendering == NATIVE_CLOCK && layers.next().is_none())
 }
 
 /// Whether the supertype relation of the supplied rows has a cycle.
