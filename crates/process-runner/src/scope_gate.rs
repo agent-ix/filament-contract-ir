@@ -922,7 +922,7 @@ mod tests {
 
     struct ConfinedFixture {
         directory: std::path::PathBuf,
-        _listener: std::os::unix::net::UnixListener,
+        listener: std::os::unix::net::UnixListener,
     }
 
     impl ConfinedFixture {
@@ -939,11 +939,17 @@ mod tests {
                     .unwrap();
             Self {
                 directory,
-                _listener: listener,
+                listener,
             }
         }
 
         fn command(&self) -> Command {
+            let _client = UnixStream::connect(self.directory.join("work/manager.sock"))
+                .expect("the supervisor can connect to the surrogate manager");
+            let _server = self
+                .listener
+                .accept()
+                .expect("the surrogate manager accepts the connection");
             let mut command = Command::new(std::env::current_exe().unwrap());
             command.args([
                 "--ignored",
@@ -1593,6 +1599,22 @@ mod tests {
         let _ = descendant.wait().unwrap();
     }
 
+    fn assert_cgroup_write_open_denied() {
+        let error = fs::OpenOptions::new()
+            .write(true)
+            .open("/sys/fs/cgroup/cgroup.procs")
+            .expect_err("confined code must be denied a writable cgroup descriptor");
+        assert!(
+            matches!(
+                error.kind(),
+                io::ErrorKind::NotFound
+                    | io::ErrorKind::PermissionDenied
+                    | io::ErrorKind::ReadOnlyFilesystem
+            ),
+            "expected a hidden or protected cgroup file, got {error}"
+        );
+    }
+
     #[test]
     #[ignore = "private confined worker target; invoked by the namespace and X8 fixtures"]
     #[allow(unsafe_code)]
@@ -1617,6 +1639,7 @@ mod tests {
             .any(|line| line == "CapInh:\t0000000000000000"));
         assert!(!std::path::Path::new("/run/user").exists());
         assert!(!std::path::Path::new("/sys/fs/cgroup/cgroup.procs").exists());
+        assert_cgroup_write_open_denied();
         assert_eq!(fs::read("source").unwrap(), b"read-only source");
         assert!(fs::write("source", "denied").is_err());
         assert!(UnixStream::connect("manager.sock").is_err());
@@ -1645,6 +1668,7 @@ mod tests {
     #[test]
     #[ignore = "private confined worker descendant"]
     fn confined_root_worker_descendant() {
+        assert_cgroup_write_open_denied();
         assert!(fs::write("source", "denied").is_err());
         assert!(UnixStream::connect("manager.sock").is_err());
         let fd = std::env::var(crate::root_worker::ROOT_WORKER_FD_ENV).unwrap();
