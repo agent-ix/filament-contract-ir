@@ -2046,7 +2046,8 @@ fn check_object<Body: super::model_members::EmptyAggregateBody>(
             return Err(malformed(constructor_at.key("path"), cx));
         }
         let invalid = |at, cx: &mut ReadContext| adapter_failure(at, &entry.type_id, cx);
-        if let Some(repeat) = super::graph_storage::first_repeat(constructor.arguments.iter(), cx)? {
+        if let Some(repeat) = super::graph_storage::first_repeat(constructor.arguments.iter(), cx)?
+        {
             return Err(invalid(arguments_at.index(repeat), cx));
         }
         for (index, argument) in constructor.arguments.iter().enumerate() {
@@ -2198,7 +2199,8 @@ fn check_frame_adapters<Body: super::model_members::EmptyAggregateBody>(
     graph: &StepGraph<'_, '_, Body>,
     cx: &mut ReadContext,
 ) -> Result<(), ValidationFailure> {
-    let malformed = |at: Path<'static>, cx: &mut ReadContext| adapter_failure(at, &entry.context, cx);
+    let malformed =
+        |at: Path<'static>, cx: &mut ReadContext| adapter_failure(at, &entry.context, cx);
     if let Some(outcomes) = &entry.outcomes {
         let at = at.key("outcomes");
         let Some(view) = &entry.result_view else {
@@ -2222,7 +2224,19 @@ fn check_frame_adapters<Body: super::model_members::EmptyAggregateBody>(
                 return Err(malformed(path_at, cx));
             }
             previous = Some(&outcome.path);
-            if !cases.contains_key(&outcome.tag) {
+            let Some(case) = cases.get(&outcome.tag) else {
+                return Err(malformed(at.index(index).key("tag"), cx));
+            };
+            let Some(arm) = view
+                .members
+                .binary_search_by(|member| member.name.cmp(&outcome.tag))
+                .ok()
+            else {
+                return Err(malformed(at.index(index).key("tag"), cx));
+            };
+            // The regular recursive view pass checks each arm's admitted
+            // payload type. A nullary arm can only carry an empty child view.
+            if case.payload.is_none() && !view.members[arm].view.members.is_empty() {
                 return Err(malformed(at.index(index).key("tag"), cx));
             }
         }
@@ -2231,7 +2245,7 @@ fn check_frame_adapters<Body: super::model_members::EmptyAggregateBody>(
         {
             return Err(malformed(at.index(repeat).key("tag"), cx));
         }
-        if outcomes.len() != cases.len() {
+        if outcomes.len() != cases.len() || outcomes.len() != view.members.len() {
             return Err(malformed(at, cx));
         }
     }
@@ -2243,6 +2257,8 @@ fn check_frame_adapters<Body: super::model_members::EmptyAggregateBody>(
         }
     }
     if let Some(effects) = &entry.effects {
+        // The checked context supplies receiver fields. No checked carrier
+        // maps this operation's effects to declared environment channels.
         let fields = graph.owners.refinement_object_fields(&entry.context);
         for (index, effect) in effects.iter().enumerate() {
             let repeated = index != 0 && effects[index - 1] == *effect;
@@ -2261,7 +2277,11 @@ fn check_frame_adapters<Body: super::model_members::EmptyAggregateBody>(
     Ok(())
 }
 
-fn adapter_failure(at: Path<'static>, locus: &CheckedNodeId, cx: &mut ReadContext) -> ValidationFailure {
+fn adapter_failure(
+    at: Path<'static>,
+    locus: &CheckedNodeId,
+    cx: &mut ReadContext,
+) -> ValidationFailure {
     failure(
         cx,
         CheckedPackageRefusalCode::InvalidModelBinding,
