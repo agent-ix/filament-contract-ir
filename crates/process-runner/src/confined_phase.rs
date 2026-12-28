@@ -22,7 +22,7 @@ use ix_trace_rs::implements;
 use rustix::time::{clock_gettime, ClockId};
 
 use crate::{
-    launch::{InheritedStop, CAPTURE_SCRATCH_BYTES},
+    launch::{InheritedStop, InheritedStopObserver, CAPTURE_SCRATCH_BYTES},
     process::{run_inherited_process, ProcessError, ProcessLimits, ProcessOutcome, ProcessRun},
     proof::{ProofBudget, PROOF_WALL_CLOCK},
     scope_gate_wire::WORKER_ABI,
@@ -273,6 +273,11 @@ impl<'a> ConfinedPhaseRunner<'a> {
         }
         let capture = self.retain(limits.output_bytes.get() as u64)?;
         let scratch = self.retain(CAPTURE_SCRATCH_BYTES)?;
+        let stopped = Arc::clone(&self.stopped);
+        let output_bytes = limits.output_bytes;
+        let observe: InheritedStopObserver = Arc::new(move |stop| {
+            stopped.get_or_init(|| Arc::new(Self::monitor_stop(stop, output_bytes)));
+        });
         let result = run_inherited_process(
             command,
             stdin,
@@ -284,7 +289,7 @@ impl<'a> ConfinedPhaseRunner<'a> {
             },
             deadline,
             self.cancel,
-            &|stop| self.latch_monitor_stop(stop, limits.output_bytes),
+            &observe,
         );
         drop(scratch);
 
@@ -293,16 +298,10 @@ impl<'a> ConfinedPhaseRunner<'a> {
             if !run.started {
                 match run.outcome {
                     ProcessOutcome::Cancelled { source } => {
-                        self.latch_monitor_stop(
-                            InheritedStop::Interrupted(source),
-                            limits.output_bytes,
-                        );
+                        observe(InheritedStop::Interrupted(source));
                     }
                     ProcessOutcome::TimedOut => {
-                        self.latch_monitor_stop(
-                            InheritedStop::Interrupted(CancelCause::Deadline),
-                            limits.output_bytes,
-                        );
+                        observe(InheritedStop::Interrupted(CancelCause::Deadline));
                     }
                     _ => {}
                 }
@@ -324,8 +323,8 @@ impl<'a> ConfinedPhaseRunner<'a> {
         })
     }
 
-    fn latch_monitor_stop(&self, stop: InheritedStop, output_bytes: NonZeroUsize) {
-        let record = match stop {
+    fn monitor_stop(stop: InheritedStop, output_bytes: NonZeroUsize) -> StopRecord {
+        match stop {
             InheritedStop::Interrupted(source) => StopRecord::interruption(source),
             InheritedStop::OutputLimit => {
                 let bound = output_bytes.get() as u64;
@@ -336,8 +335,7 @@ impl<'a> ConfinedPhaseRunner<'a> {
                     bound.saturating_add(1),
                 )
             }
-        };
-        self.stop(record);
+        }
     }
 
     fn retain(&mut self, bytes: u64) -> Result<StorageLease, ConfinedPhaseError> {

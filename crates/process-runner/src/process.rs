@@ -11,7 +11,7 @@ use std::{
 
 use crate::launch::{
     failure_phase, proof_prelaunch, run_bounded_process_internal, CaptureLimit, CaptureStream,
-    InheritedStop, LaunchFailurePhase, LaunchOutcome, MemoryStop,
+    InheritedStopObserver, LaunchFailurePhase, LaunchOutcome, MemoryStop,
 };
 use crate::memory::ProofMemoryCeiling;
 use crate::proof::{ProofChild, ProofInterruption};
@@ -323,7 +323,7 @@ fn run_bounded_process_with_owners(
 enum ProcessCommand<'a> {
     Direct(&'a [&'a OsStr]),
     Configured(Command),
-    Inherited(Command, &'a dyn Fn(InheritedStop)),
+    Inherited(Command, &'a InheritedStopObserver),
 }
 
 pub(super) fn run_inherited_process(
@@ -332,7 +332,7 @@ pub(super) fn run_inherited_process(
     mut limits: ProcessLimits,
     deadline: Instant,
     cancel: &Cancel,
-    observe_stop: &dyn Fn(InheritedStop),
+    observe_stop: &InheritedStopObserver,
 ) -> Result<ProcessRun, ProcessError> {
     limits.memory_bytes = None;
     limits.wall_clock = deadline.saturating_duration_since(Instant::now());

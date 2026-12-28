@@ -840,8 +840,8 @@ fn run_monitored_with(
     };
     let allowance = match capture_limit {
         CaptureLimit::Separate(limit) => CaptureAllowance::Separate(limit),
-        CaptureLimit::Complete(limit, _) => {
-            CaptureAllowance::Complete(Arc::new(AtomicUsize::new(limit)))
+        CaptureLimit::Complete(limit, observe) => {
+            CaptureAllowance::Inherited(Arc::new(AtomicUsize::new(limit)), Arc::clone(observe))
         }
         CaptureLimit::Shared(limit) if proof.is_some_and(ProofChild::requires_complete_capture) => {
             CaptureAllowance::Complete(Arc::new(AtomicUsize::new(limit)))
@@ -890,7 +890,7 @@ fn run_monitored_with(
         memory_scope.as_ref(),
         proof,
         root_gate.as_mut(),
-        observe_inherited_stop,
+        observe_inherited_stop.map(|observe| observe.as_ref() as &dyn Fn(InheritedStop)),
     );
     if let Some(gate) = root_gate.as_mut() {
         gate.discard_pending_activation();
@@ -1270,15 +1270,15 @@ fn wait_until(
     let mut memory_peak_bytes = None;
     let mut root_failure = None;
     loop {
-        if let (Some(observe), Some(source)) =
-            (observe_inherited_stop, observed_cancellation(cancel))
-        {
-            observe(InheritedStop::Interrupted(source));
-            return Ok(WaitResult {
-                conclusion: WaitConclusion::Cancelled { source },
-                memory_peak_bytes,
-                memory_cleanup_error: None,
-            });
+        if let Some(observe) = observe_inherited_stop {
+            if let Some(source) = observed_cancellation(cancel) {
+                observe(InheritedStop::Interrupted(source));
+                return Ok(WaitResult {
+                    conclusion: WaitConclusion::Cancelled { source },
+                    memory_peak_bytes,
+                    memory_cleanup_error: None,
+                });
+            }
         }
         if (proof.is_some() || observe_inherited_stop.is_some())
             && flags.output_exhausted.load(Ordering::Acquire)
@@ -1691,8 +1691,10 @@ fn finish_capture(reader: thread::JoinHandle<Captured>) -> Captured {
 pub(super) enum CaptureLimit<'a> {
     Separate(usize),
     Shared(usize),
-    Complete(usize, &'a dyn Fn(InheritedStop)),
+    Complete(usize, &'a InheritedStopObserver),
 }
+
+pub(super) type InheritedStopObserver = Arc<dyn Fn(InheritedStop) + Send + Sync>;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum InheritedStop {
@@ -1705,6 +1707,7 @@ enum CaptureAllowance {
     Separate(usize),
     Shared(Arc<AtomicUsize>),
     Complete(Arc<AtomicUsize>),
+    Inherited(Arc<AtomicUsize>, InheritedStopObserver),
 }
 
 impl From<usize> for CaptureAllowance {
@@ -1718,10 +1721,17 @@ impl CaptureAllowance {
     fn retain(&self, kept: usize, read: usize) -> usize {
         match self {
             Self::Separate(limit) => read.min(limit.saturating_sub(kept)),
-            Self::Shared(remaining) | Self::Complete(remaining) => {
+            Self::Shared(remaining) | Self::Complete(remaining) | Self::Inherited(remaining, _) => {
                 // Reserve before appending to either retained stream.
                 let before = remaining
                     .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                        // The allowance only decreases. Once this read cannot fit, a
+                        // competing reservation cannot make it fit before our CAS retries.
+                        if read > left {
+                            if let Self::Inherited(_, observe) = self {
+                                observe(InheritedStop::OutputLimit);
+                            }
+                        }
                         Some(left.saturating_sub(read))
                     })
                     .expect("capture reservation updates even when empty");
@@ -1745,7 +1755,10 @@ fn capture<R: Read + AsFd>(
     mut poll_pipe: impl FnMut(&mut [PollFd<'_>], Option<&Timespec>) -> Result<usize, Errno>,
 ) -> Captured {
     let allowance = allowance.into();
-    let require_eof = matches!(&allowance, CaptureAllowance::Complete(_));
+    let require_eof = matches!(
+        &allowance,
+        CaptureAllowance::Complete(_) | CaptureAllowance::Inherited(..)
+    );
     let mut kept = Vec::new();
     let mut chunk = [0_u8; CAPTURE_CHUNK_BYTES];
     let interval = Timespec::try_from(LAUNCHER_POLL_INTERVAL).unwrap_or_default();
@@ -1948,6 +1961,69 @@ mod tests {
                 )
             ));
         }
+    }
+
+    #[test]
+    fn inherited_capture_latches_crossing_before_monitor_observes_later_cancel() {
+        let flags = CaptureFlags {
+            stop: Arc::new(AtomicBool::new(false)),
+            failed: Arc::new(AtomicBool::new(false)),
+            output_exhausted: Arc::new(AtomicBool::new(false)),
+        };
+        let selected = Arc::new(std::sync::OnceLock::new());
+        let observe: InheritedStopObserver = Arc::new({
+            let selected = Arc::clone(&selected);
+            let exhausted = Arc::clone(&flags.output_exhausted);
+            move |stop| {
+                if matches!(stop, InheritedStop::OutputLimit) {
+                    assert!(!exhausted.load(Ordering::Acquire));
+                }
+                selected.get_or_init(|| stop);
+            }
+        });
+        let (pipe, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let owners = LaunchOwners::real();
+        let captured = spawn_capture(
+            pipe,
+            &flags,
+            CaptureAllowance::Inherited(Arc::new(AtomicUsize::new(1)), Arc::clone(&observe)),
+            Arc::clone(&owners.stdout),
+        );
+        writer.write_all(b"ab").unwrap();
+        drop(writer);
+        assert!(matches!(
+            finish_capture(captured),
+            Err(CaptureFailure::OverLimit { .. })
+        ));
+        assert!(flags.output_exhausted.load(Ordering::Acquire));
+
+        let cancel = Cancel::new();
+        cancel.cancel(CancelCause::Requested);
+        let mut child = spawn_process_group(Command::new("/bin/true")).unwrap();
+        let wait = wait_until(
+            child.as_ref(),
+            None,
+            &flags,
+            1,
+            &cancel,
+            None,
+            owners.process_group_memory.as_ref(),
+            owners.memory_scope_control.as_ref(),
+            None,
+            None,
+            None,
+            Some(observe.as_ref()),
+        )
+        .unwrap();
+        owners.teardown.signal_group(child.as_mut());
+        owners.teardown.reap(child.as_mut()).unwrap();
+        assert!(matches!(
+            wait.conclusion,
+            WaitConclusion::Cancelled {
+                source: CancelCause::Requested
+            }
+        ));
+        assert!(matches!(selected.get(), Some(InheritedStop::OutputLimit)));
     }
 
     #[trace("FR-028-AC-2")]
