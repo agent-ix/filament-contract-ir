@@ -14,8 +14,8 @@ use crate::{
     memory::{ManagerStop, PreflightError},
     root_worker::RootWorkerControl,
     scope_gate_wire::{
-        CONFINED_READY, CONFINEMENT_FAILURE, GRANT, READY, READY_MESSAGE_LEN, RELEASE,
-        ROOT_CONFINED_GRANT, ROOT_CONFINED_STDIO_GRANT, ROOT_GRANT, ROOT_WORKER_GRANT,
+        BootstrapFailure, CONFINED_READY, CONFINEMENT_FAILURE, GRANT, READY, READY_MESSAGE_LEN,
+        RELEASE, ROOT_CONFINED_GRANT, ROOT_CONFINED_STDIO_GRANT, ROOT_GRANT, ROOT_WORKER_GRANT,
         TARGET_STATUS, TARGET_STATUS_LEN,
     },
 };
@@ -122,7 +122,7 @@ pub(super) struct RootGate {
     released: bool,
     confined: bool,
     confined_ready: bool,
-    confinement_failure: Option<i32>,
+    confinement_failure: Option<BootstrapFailure>,
 }
 
 impl RootGate {
@@ -148,13 +148,13 @@ impl RootGate {
         self.confined_ready
     }
 
-    pub(super) fn confinement_failure(&self) -> Option<i32> {
+    pub(super) fn confinement_failure(&self) -> Option<BootstrapFailure> {
         self.confinement_failure
     }
 
     /// Recheck the pre-readiness frame after waitid observes the waiter exit.
     /// The exited peer cannot write more bytes. A stalled read does not extend the deadline.
-    pub(super) fn confinement_failure_after_exit(&mut self) -> Option<i32> {
+    pub(super) fn confinement_failure_after_exit(&mut self) -> Option<BootstrapFailure> {
         if !self.confined || self.confined_ready || self.released {
             return None;
         }
@@ -183,16 +183,13 @@ impl RootGate {
                 }
                 let raw =
                     i32::from_le_bytes(self.message[1..].try_into().expect("fixed status frame"));
-                if self.confined
-                    && !self.confined_ready
-                    && self.message[0] == CONFINEMENT_FAILURE
-                    && raw > 0
-                {
-                    self.confinement_failure = Some(raw);
-                    return Err(io::Error::other(format!(
-                        "proof worker confinement failed: {}",
-                        io::Error::from_raw_os_error(raw)
-                    )));
+                if self.confined && !self.confined_ready && self.message[0] == CONFINEMENT_FAILURE {
+                    let failure = BootstrapFailure::decode(
+                        self.message[1..].try_into().expect("fixed status frame"),
+                    )
+                    .ok_or_else(|| io::Error::other("invalid confinement failure report"))?;
+                    self.confinement_failure = Some(failure);
+                    return Err(failure.diagnostic());
                 }
                 if self.confined && !self.confined_ready {
                     if self.message[0] != CONFINED_READY || raw != 0 {
@@ -550,6 +547,8 @@ mod tests {
 
     #[test]
     fn confined_gate_preserves_failure_written_after_last_poll() {
+        use crate::scope_gate_wire::BootstrapStage;
+
         let (parent, mut peer) = UnixStream::pair().unwrap();
         parent.set_nonblocking(true).unwrap();
         let mut gate = RootGate {
@@ -566,10 +565,30 @@ mod tests {
         assert!(!gate.poll_status().unwrap());
         peer.write_all(&[CONFINEMENT_FAILURE]).unwrap();
         assert!(!gate.poll_status().unwrap());
-        peer.write_all(&1_i32.to_le_bytes()).unwrap();
+        let failure = BootstrapFailure::at(
+            BootstrapStage::ChildSeccomp,
+            &io::Error::from_raw_os_error(1),
+        );
+        peer.write_all(&failure.encode()).unwrap();
         drop(peer);
-        assert_eq!(gate.confinement_failure_after_exit(), Some(1));
+        assert_eq!(gate.confinement_failure_after_exit(), Some(failure));
+        assert_eq!(failure.error().raw_os_error(), Some(1));
         assert!(!gate.confined_ready());
+    }
+
+    #[test]
+    fn confined_gate_rejects_invalid_failure_frame_and_keeps_unsupported_typed() {
+        use crate::scope_gate_wire::BootstrapStage;
+
+        let facility = io::Error::new(io::ErrorKind::Unsupported, "Landlock ABI");
+        let failure = BootstrapFailure::at(BootstrapStage::LandlockRules, &facility);
+        let wire = failure.encode();
+        let decoded = BootstrapFailure::decode(wire).unwrap();
+        assert_eq!(decoded.stage, BootstrapStage::LandlockRules);
+        assert_eq!(decoded.error().kind(), io::ErrorKind::Unsupported);
+        assert_eq!(decoded.error().raw_os_error(), None);
+        assert!(BootstrapFailure::decode([0, wire[1], 0, 0]).is_none());
+        assert!(BootstrapFailure::decode([wire[0], wire[1], 1, 0]).is_none());
     }
 
     #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
@@ -921,6 +940,11 @@ mod tests {
         let (_, mut gate) = gate
             .authorize_worker(stop, &handoff.control, |_| Ok(()))
             .unwrap();
+        while !gate.confined_ready() {
+            gate.poll_status().unwrap();
+            stop.check().unwrap();
+            thread::sleep(Duration::from_millis(10));
+        }
         let (mut peer, _headroom) = activation.wait().unwrap().into_parts();
         peer.set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();

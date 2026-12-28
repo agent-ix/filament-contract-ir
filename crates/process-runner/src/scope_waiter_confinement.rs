@@ -11,6 +11,7 @@ use std::{
         unix::{
             ffi::{OsStrExt, OsStringExt},
             fs::{MetadataExt, OpenOptionsExt},
+            net::UnixStream,
             process::CommandExt,
         },
     },
@@ -19,7 +20,7 @@ use std::{
     ptr,
 };
 
-use crate::scope_gate_wire::OUTPUT_DIRECTORY;
+use crate::scope_gate_wire::{BootstrapFailure, BootstrapStage, OUTPUT_DIRECTORY};
 
 const NEWUSER: c_int = 0x1000_0000;
 const NEWPID: c_int = 0x2000_0000;
@@ -30,8 +31,6 @@ const RDONLY: c_ulong = 1;
 const NOSUID: c_ulong = 2;
 const NODEV: c_ulong = 4;
 const NOEXEC: c_ulong = 8;
-const REMOUNT: c_ulong = 32;
-const BIND: c_ulong = 4096;
 const NO_NEW_PRIVS: c_int = 38;
 const SET_SECUREBITS: c_int = 28;
 const SET_SECCOMP: c_int = 22;
@@ -144,6 +143,7 @@ extern "C" {
     fn getegid() -> u32;
     fn prctl(option: c_int, ...) -> c_int;
     fn capset(header: *const CapabilityHeader, data: *const CapabilityData) -> c_int;
+    fn write(fd: c_int, bytes: *const c_void, len: usize) -> isize;
 }
 
 fn checked(result: c_long) -> io::Result<c_long> {
@@ -322,7 +322,14 @@ fn output_info(directory: &File, uid: u32) -> io::Result<(u64, u64)> {
     Ok((status.dev(), status.ino()))
 }
 
-pub(super) fn prepare(command: &Command, output: File) -> io::Result<Command> {
+pub(super) fn prepare(
+    command: &Command,
+    output: File,
+    stage: &mut BootstrapStage,
+) -> io::Result<(Command, UnixStream)> {
+    use BootstrapStage::*;
+
+    *stage = Authority;
     // SAFETY: get*id have no side effects and require no arguments.
     let (uid, gid) = unsafe { (geteuid(), getegid()) };
     if uid == 0 {
@@ -339,11 +346,14 @@ pub(super) fn prepare(command: &Command, output: File) -> io::Result<Command> {
     }
     let output_identity = output_info(&output, uid)?;
     let output_path = fs::read_link(format!("/proc/self/fd/{}", output.as_raw_fd()))?;
+    *stage = Namespaces;
     // SAFETY: this waiter is single-threaded. NEWPID applies to its next child.
     checked(unsafe { unshare(NEWUSER | NEWNS | NEWPID) } as c_long)?;
+    *stage = IdentityMap;
     fs::write("/proc/self/uid_map", format!("{uid} {uid} 1\n"))?;
     fs::write("/proc/self/setgroups", b"deny\n")?;
     fs::write("/proc/self/gid_map", format!("{gid} {gid} 1\n"))?;
+    *stage = MountInventory;
     mount_at(None, c"/", None, PRIVATE | RECURSIVE, None)?;
     let table = mounts()?;
     let mut hidden: Vec<_> = ["/proc", "/run", "/sys"]
@@ -361,6 +371,7 @@ pub(super) fn prepare(command: &Command, output: File) -> io::Result<Command> {
     if hidden_path(&cwd, &hidden) {
         return Err(io::Error::other("proof workspace is under a masked mount"));
     }
+    *stage = OutputClone;
     if !output_path.is_absolute()
         || hidden_path(&output_path, &hidden)
         || output_path.starts_with("/dev")
@@ -393,6 +404,7 @@ pub(super) fn prepare(command: &Command, output: File) -> io::Result<Command> {
     drop(local);
     drop(output);
 
+    *stage = Devices;
     let devices = [c"/dev/null", c"/dev/zero", c"/dev/urandom"]
         .map(|path| detached_mount(path, NOSUID).map(|fd| (fd, path)));
     mount_at(
@@ -406,6 +418,7 @@ pub(super) fn prepare(command: &Command, output: File) -> io::Result<Command> {
         File::create(path)?;
     }
 
+    *stage = PrivateRunMount;
     mount_at(
         Some(c"tmpfs"),
         c"/run",
@@ -415,36 +428,21 @@ pub(super) fn prepare(command: &Command, output: File) -> io::Result<Command> {
     )?;
     fs::create_dir(SCRATCH)?;
     fs::create_dir(OUTPUT_DIRECTORY)?;
-    const EXECUTABLE: &str = "/run/filament-proof-worker";
-    File::create(EXECUTABLE)?;
-    let program = CString::new(format!("/proc/self/fd/{}", executable.as_raw_fd()))
-        .expect("a numeric descriptor path contains no NUL");
-    mount_at(
-        Some(&program),
-        c"/run/filament-proof-worker",
-        None,
-        BIND,
-        None,
-    )?;
-    drop(executable);
-    mount_at(
-        None,
-        c"/run/filament-proof-worker",
-        None,
-        BIND | REMOUNT | RDONLY | NOSUID | NODEV,
-        None,
-    )?;
+    *stage = HostMounts;
     for alias in aliases {
         hide(&alias)?;
     }
     hide(c"/sys")?;
     mount_attrs(AT_FDCWD, c"/", AT_RECURSIVE, RDONLY | NOSUID | NODEV)?;
+    *stage = OutputMount;
     let output_target = CString::new(OUTPUT_DIRECTORY).expect("fixed output path contains no NUL");
     attach_mount(writable, &output_target)?;
+    *stage = Devices;
     for device in devices {
         let (fd, path) = device?;
         attach_mount(fd, path)?;
     }
+    *stage = ScratchMount;
     mount_at(
         Some(c"tmpfs"),
         c"/run/filament-proof-tmp",
@@ -453,8 +451,13 @@ pub(super) fn prepare(command: &Command, output: File) -> io::Result<Command> {
         Some(c"size=67108864,mode=700"),
     )?;
 
+    *stage = LandlockRules;
     let rules = filesystem_rules()?;
-    let mut target = Command::new(EXECUTABLE);
+    *stage = Spawn;
+    let (diagnostic, child_diagnostic) = UnixStream::pair()?;
+    // The child sees this descriptor through its freshly mounted procfs. It remains
+    // pinned through exec and closes only after the kernel has loaded the ELF.
+    let mut target = Command::new(format!("/proc/self/fd/{}", executable.as_raw_fd()));
     target
         .args(command.get_args())
         .env_clear()
@@ -468,9 +471,23 @@ pub(super) fn prepare(command: &Command, output: File) -> io::Result<Command> {
     // SAFETY: the configured hook uses only Linux syscalls, raw FDs owned by
     // its closure and preallocated buffers. It runs before any untrusted exec.
     unsafe {
-        target.pre_exec(move || restrict_child(&rules, &filter));
+        target.pre_exec(move || {
+            let _pinned_image = &executable;
+            let mut stage = ChildProc;
+            restrict_child(&rules, &filter, &mut stage).map_err(|error| {
+                let bytes = BootstrapFailure::at(stage, &error).encode();
+                // The fixed frame is sent before exec to the waiter-owned, CLOEXEC peer.
+                // write is async-signal-safe.
+                write(
+                    child_diagnostic.as_raw_fd(),
+                    bytes.as_ptr().cast(),
+                    bytes.len(),
+                );
+                error
+            })
+        });
     }
-    Ok(target)
+    Ok((target, diagnostic))
 }
 
 fn hide(path: &CStr) -> io::Result<()> {
@@ -545,7 +562,12 @@ fn filesystem_rules() -> io::Result<OwnedFd> {
     Ok(rules)
 }
 
-fn restrict_child(rules: &OwnedFd, instructions: &[Instruction]) -> io::Result<()> {
+fn restrict_child(
+    rules: &OwnedFd,
+    instructions: &[Instruction],
+    stage: &mut BootstrapStage,
+) -> io::Result<()> {
+    use BootstrapStage::*;
     mount_at(
         Some(c"proc"),
         c"/proc",
@@ -576,6 +598,7 @@ fn restrict_child(rules: &OwnedFd, instructions: &[Instruction]) -> io::Result<(
     // SAFETY: fixed Linux ABI calls operate on this child, existing FDs and
     // live, layout-checked argument buffers. On failure the child never execs.
     unsafe {
+        *stage = ChildSecureBits;
         checked(prctl(
             SET_SECUREBITS,
             SECUREBITS,
@@ -583,6 +606,7 @@ fn restrict_child(rules: &OwnedFd, instructions: &[Instruction]) -> io::Result<(
             0 as c_ulong,
             0 as c_ulong,
         ) as c_long)?;
+        *stage = ChildPrivileges;
         checked(prctl(
             NO_NEW_PRIVS,
             1 as c_ulong,
@@ -590,14 +614,18 @@ fn restrict_child(rules: &OwnedFd, instructions: &[Instruction]) -> io::Result<(
             0 as c_ulong,
             0 as c_ulong,
         ) as c_long)?;
+        *stage = ChildCapabilities;
         checked(capset(&header, caps.as_ptr()) as c_long)?;
+        *stage = ChildLandlock;
         checked(syscall(LANDLOCK_RESTRICT_SELF, rules.as_raw_fd(), 0_u32))?;
+        *stage = ChildDescriptors;
         checked(syscall(
             CLOSE_RANGE,
             3_u32,
             c_uint::MAX,
             CLOSE_RANGE_CLOEXEC,
         ))?;
+        *stage = ChildSeccomp;
         checked(prctl(
             SET_SECCOMP,
             2 as c_ulong,

@@ -24,6 +24,7 @@ use crate::{
     proof::ProofBudget,
     root_worker::{RootWorkerCommand, RootWorkerControl, RootWorkerHandoff},
     root_worker_output::ProofOutputRoot,
+    scope_gate_wire::BootstrapFailure,
 };
 
 /// Deltas in the hierarchical cgroup `memory.events` counters.
@@ -73,7 +74,7 @@ pub struct RootScopeLaunch {
     telemetry: Result<RootScopeTelemetry, RootScopeTelemetryError>,
     raw_target_status: Option<i32>,
     confined_ready: bool,
-    confinement_failure: Option<i32>,
+    confinement_failure: Option<BootstrapFailure>,
     _capture: StorageLease,
 }
 
@@ -98,9 +99,14 @@ impl RootScopeLaunch {
         self.confined_ready && self.telemetry.is_ok()
     }
 
-    /// Kernel error reported by the trusted bootstrap before a confined exec.
+    /// Kernel errno or typed facility refusal reported by the trusted bootstrap before exec.
     pub fn confinement_failure(&self) -> Option<io::Error> {
-        self.confinement_failure.map(io::Error::from_raw_os_error)
+        self.confinement_failure.map(BootstrapFailure::error)
+    }
+
+    /// Stage and cause reported by the trusted bootstrap before a confined exec.
+    pub fn confinement_diagnostic(&self) -> Option<io::Error> {
+        self.confinement_failure.map(BootstrapFailure::diagnostic)
     }
 }
 
@@ -387,7 +393,7 @@ struct Observation {
     terminal: Option<Terminal>,
     raw_target_status: Option<i32>,
     confined_ready: bool,
-    confinement_failure: Option<i32>,
+    confinement_failure: Option<BootstrapFailure>,
 }
 
 #[derive(Debug)]
@@ -420,11 +426,11 @@ impl RootScopeProbe {
         self.0.lock().unwrap().confined_ready
     }
 
-    pub(super) fn mark_confinement_failure(&self, code: i32) {
-        self.0.lock().unwrap().confinement_failure = Some(code);
+    pub(super) fn mark_confinement_failure(&self, failure: BootstrapFailure) {
+        self.0.lock().unwrap().confinement_failure = Some(failure);
     }
 
-    fn confinement_failure(&self) -> Option<i32> {
+    fn confinement_failure(&self) -> Option<BootstrapFailure> {
         self.0.lock().unwrap().confinement_failure
     }
     pub(super) fn complete_status(&self, status: i32) {

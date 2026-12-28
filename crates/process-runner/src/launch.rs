@@ -1311,8 +1311,8 @@ fn wait_until(
                     .as_deref()
                     .expect("root gate belongs to root scope");
                 let reported = gate.poll_status();
-                if let Some(code) = gate.confinement_failure() {
-                    root.mark_confinement_failure(code);
+                if let Some(failure) = gate.confinement_failure() {
+                    root.mark_confinement_failure(failure);
                 }
                 let observation = reported.and_then(|reported| {
                     if gate.confined_ready() {
@@ -1360,15 +1360,12 @@ fn wait_until(
                 let confinement_failure = root_gate
                     .as_deref_mut()
                     .and_then(RootGate::confinement_failure_after_exit);
-                if let (Some(code), Some(root)) = (
+                if let (Some(failure), Some(root)) = (
                     confinement_failure,
                     proof.and_then(|proof| proof.root_scope.as_deref()),
                 ) {
-                    root.mark_confinement_failure(code);
-                    root_failure = Some(io::Error::other(format!(
-                        "proof worker confinement failed: {}",
-                        io::Error::from_raw_os_error(code)
-                    )));
+                    root.mark_confinement_failure(failure);
+                    root_failure = Some(failure.diagnostic());
                 }
                 sample_scope_peak(
                     child.id(),

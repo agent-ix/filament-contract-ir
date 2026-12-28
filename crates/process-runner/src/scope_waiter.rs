@@ -28,8 +28,9 @@ mod scope_gate_wire;
 mod scope_waiter_confinement;
 mod scope_waiter_fd;
 use scope_gate_wire::{
-    CONFINEMENT_FAILURE, GRANT, READY, RELEASE, ROOT_CONFINED_GRANT, ROOT_CONFINED_STDIO_GRANT,
-    ROOT_GRANT, ROOT_WORKER_GRANT, TARGET_STATUS, TARGET_STATUS_LEN, WORKER_ABI,
+    BootstrapFailure, BootstrapStage, CONFINEMENT_FAILURE, GRANT, READY, RELEASE,
+    ROOT_CONFINED_GRANT, ROOT_CONFINED_STDIO_GRANT, ROOT_GRANT, ROOT_WORKER_GRANT, TARGET_STATUS,
+    TARGET_STATUS_LEN, WORKER_ABI,
 };
 
 fn main() -> ExitCode {
@@ -136,13 +137,21 @@ fn wait_and_exec() -> io::Result<ExitCode> {
         return Err(command.exec());
     };
     let status = if worker {
-        match scope_waiter_fd::with_worker_endpoint(socket, &mut command, confined, stdio) {
+        let mut stage = BootstrapStage::Transport;
+        match scope_waiter_fd::with_worker_endpoint(
+            socket,
+            &mut command,
+            confined,
+            stdio,
+            &mut stage,
+        ) {
             Ok(status) => status,
             Err(error) if confined => {
                 let mut report = [0; TARGET_STATUS_LEN];
                 report[0] = CONFINEMENT_FAILURE;
-                report[1..].copy_from_slice(&error.raw_os_error().unwrap_or(22).to_le_bytes());
+                report[1..].copy_from_slice(&BootstrapFailure::at(stage, &error).encode());
                 socket.write_all(&report)?;
+                eprintln!("proof worker confinement stage: {stage:?}");
                 return Err(error);
             }
             Err(error) => return Err(error),

@@ -25,6 +25,7 @@ pub(super) fn with_worker_endpoint(
     _: &mut Command,
     _: bool,
     _: bool,
+    _: &mut crate::scope_gate_wire::BootstrapStage,
 ) -> io::Result<std::process::ExitStatus> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
@@ -54,8 +55,8 @@ mod linux {
 
     use super::{io, Command, UnixStream};
     use crate::scope_gate_wire::{
-        CONFINED_READY, OUTPUT_ENDPOINT, TARGET_STATUS_LEN, WORKER_ENDPOINT, WORKER_FD_ENV,
-        WORKER_START,
+        BootstrapFailure, BootstrapStage, CONFINED_READY, OUTPUT_ENDPOINT, TARGET_STATUS_LEN,
+        WORKER_ENDPOINT, WORKER_FD_ENV, WORKER_START,
     };
 
     const SOL_SOCKET: c_int = 1;
@@ -190,6 +191,7 @@ mod linux {
         command: &mut Command,
         confined: bool,
         stdio: bool,
+        stage: &mut BootstrapStage,
     ) -> io::Result<ExitStatus> {
         let endpoint = receive(socket, WORKER_ENDPOINT)?;
         let output = if confined {
@@ -204,20 +206,23 @@ mod linux {
                 "proof root waiter received invalid worker start",
             ));
         }
-        let mut confined_command;
-        let command = if let Some(output) = output {
-            confined_command = crate::scope_waiter_confinement::prepare(command, output.into())?;
-            &mut confined_command
+        let mut prepared = if let Some(output) = output {
+            Some(crate::scope_waiter_confinement::prepare(
+                command,
+                output.into(),
+                stage,
+            )?)
         } else {
-            command
+            None
         };
-        let mut target = if stdio {
+        let command = prepared.as_mut().map_or(command, |(command, _)| command);
+        let target = if stdio {
             command.stdin(Stdio::from(endpoint));
             let target = command.spawn();
             // Command retains its Stdio after spawn. Close the waiter's copy before
             // waiting, including when exec or the pre-exec confinement setup failed.
             command.stdin(Stdio::null());
-            target?
+            target
         } else {
             let fd = endpoint.as_raw_fd();
             command.env(WORKER_FD_ENV, fd.to_string());
@@ -233,7 +238,23 @@ mod linux {
             }
             let target = command.spawn();
             drop(endpoint);
-            target?
+            target
+        };
+        let diagnostic = prepared.take().map(|(_, reader)| reader);
+        let mut target = match target {
+            Ok(target) => target,
+            Err(error) => {
+                if let Some(mut reader) = diagnostic {
+                    let mut bytes = [0; 4];
+                    if reader.read_exact(&mut bytes).is_ok() {
+                        if let Some(failure) = BootstrapFailure::decode(bytes) {
+                            *stage = failure.stage;
+                            return Err(failure.error());
+                        }
+                    }
+                }
+                return Err(error);
+            }
         };
         if confined {
             let mut ready = [0; TARGET_STATUS_LEN];
