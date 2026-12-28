@@ -4296,6 +4296,22 @@ fn project_source_collection(
         .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))
 }
 
+enum NumericDomain {
+    Integer(IntegerInterval),
+    Rational(RationalDomain),
+    Decimal(DecimalType),
+}
+
+impl NumericDomain {
+    fn into_value_type(self) -> ValueType {
+        match self {
+            Self::Integer(domain) => ValueType::Int(domain),
+            Self::Rational(domain) => ValueType::Rational(domain),
+            Self::Decimal(domain) => ValueType::Decimal(domain),
+        }
+    }
+}
+
 impl CheckedPackageV2 {
     /// Read one admitted node's semantic type without reparsing its source.
     ///
@@ -4330,7 +4346,7 @@ impl CheckedPackageV2 {
         type_id: &CheckedNodeId,
         form: BoundedDomainForm,
         work: &mut ProjectionBudget<'_>,
-    ) -> Result<ValueType, ExactTypeProjectionError> {
+    ) -> Result<NumericDomain, ExactTypeProjectionError> {
         macro_rules! unsupported {
             () => {
                 exact_diagnostic(
@@ -4353,7 +4369,7 @@ impl CheckedPackageV2 {
                     .ok_or_else(|| unsupported!())?;
                 check_native_text(work, lower)?;
                 check_native_text(work, upper)?;
-                ValueType::Int(exact_integer_interval(lower, upper, work)?)
+                NumericDomain::Integer(exact_integer_interval(lower, upper, work)?)
             }
             BoundedDomainForm::RationalRange => {
                 let [nmin, nmax, dmin, dmax] = self
@@ -4382,7 +4398,7 @@ impl CheckedPackageV2 {
                     work.storage(),
                 )
                 .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
-                ValueType::Rational(domain)
+                NumericDomain::Rational(domain)
             }
             BoundedDomainForm::DecimalRange => {
                 let [cmin, cmax, smin, smax, rounding] = self
@@ -4425,7 +4441,7 @@ impl CheckedPackageV2 {
                 )
                 .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?
                 .map_err(|_| unsupported!())?;
-                ValueType::Decimal(decimal)
+                NumericDomain::Decimal(decimal)
             }
             _ => return Err(unsupported!()),
         };
@@ -4672,7 +4688,9 @@ impl CheckedPackageV2 {
                 form @ (BoundedDomainForm::IntegerRange
                 | BoundedDomainForm::RationalRange
                 | BoundedDomainForm::DecimalRange),
-            ) => self.project_numeric_domain(requested, type_id, form, work)?,
+            ) => self
+                .project_numeric_domain(requested, type_id, form, work)?
+                .into_value_type(),
             CheckedNodeKind::ScalarType(ScalarTypeForm::Enum) => {
                 let row = identities.source_enums.get(type_id).ok_or_else(|| {
                     refuse!(ExactTypeProjectionErrorCode::UnavailableIdentityWitness)

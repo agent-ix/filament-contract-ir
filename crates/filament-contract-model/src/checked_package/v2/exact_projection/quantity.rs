@@ -5,7 +5,8 @@ use super::{
     bound_text, charge_work, check_native_text, exact_diagnostic, typed_aggregate, typed_binding,
     typed_reference, BoundedDomainForm, CheckedNodeId, CheckedNodeKind, CheckedNodeOwner,
     CheckedPackageV2, ExactDiagnosticForm, ExactTypeProjectionError, ExactTypeProjectionErrorCode,
-    LiteralKind, ProjectionBudget, ScalarTypeForm, SelectedExactIdentities, SelectedExactIdentity,
+    LiteralKind, NumericDomain, ProjectionBudget, ScalarTypeForm, SelectedExactIdentities,
+    SelectedExactIdentity,
 };
 use filament_exact::{
     BoundedQuantityType, CarriedQuantityType, Integer, Quantity, QuantityCarrier, Rational,
@@ -121,11 +122,11 @@ impl CheckedPackageV2 {
             return Err(unsupported(work));
         };
         let carrier = match self.project_numeric_domain(requested, carrier, form, work)? {
-            ValueType::Int(domain) => QuantityCarrier::Integer { domain, rounding },
-            ValueType::Decimal(domain) if domain.rounding() == rounding => {
+            NumericDomain::Integer(domain) => QuantityCarrier::Integer { domain, rounding },
+            NumericDomain::Decimal(domain) if domain.rounding() == rounding => {
                 QuantityCarrier::Decimal(domain)
             }
-            ValueType::Rational(domain) if rounding == RoundingMode::Exact => {
+            NumericDomain::Rational(domain) if rounding == RoundingMode::Exact => {
                 QuantityCarrier::Rational(domain)
             }
             _ => return Err(unsupported(work)),
