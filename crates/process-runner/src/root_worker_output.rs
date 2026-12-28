@@ -113,7 +113,7 @@ mod linux {
     }
 
     impl ProofOutputRoot {
-        pub(super) fn create(staging: &Path, protected: &[PathBuf]) -> io::Result<Self> {
+        pub(crate) fn create(staging: &Path, protected: &[PathBuf]) -> io::Result<Self> {
             let staging = fs::canonicalize(staging)?;
             let parent = File::from(open(&staging, FLAGS, Mode::empty())?);
             check_mount(&parent)?;
@@ -171,7 +171,7 @@ mod linux {
             result
         }
 
-        pub(super) fn verify(&self) -> io::Result<()> {
+        pub(crate) fn verify(&self) -> io::Result<()> {
             let name = self.path.file_name().expect("fresh output has a leaf name");
             let entry = File::from(openat(&self.parent, name, FLAGS, Mode::empty())?);
             let named = File::from(open(&self.path, FLAGS, Mode::empty())?);

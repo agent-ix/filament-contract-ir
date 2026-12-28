@@ -786,17 +786,25 @@ mod tests {
                 .kind(),
             io::ErrorKind::InvalidInput,
         );
+        let nonempty = fixture.confinement();
+        let nonempty_path = nonempty.output_path().unwrap();
+        assert!(fs::read_dir(nonempty_path).unwrap().next().is_none());
+        fs::write(nonempty_path.join("unexpected"), b"nonempty").unwrap();
+        assert_eq!(
+            nonempty.output.claim().unwrap_err().kind(),
+            io::ErrorKind::InvalidInput,
+        );
+
         let confinement = fixture.confinement();
         let output = confinement.output_path().unwrap().to_owned();
-        assert!(fs::read_dir(&output).unwrap().next().is_none());
-        fs::write(output.join("unexpected"), b"nonempty").unwrap();
-        assert!(confinement.output.empty_descriptor().is_err());
-        fs::remove_file(output.join("unexpected")).unwrap();
         let renamed = fixture.directory.join("original-output");
         fs::rename(&output, &renamed).unwrap();
         fs::create_dir(&output).unwrap();
         assert!(confinement.output_path().is_err());
-        assert!(confinement.output.empty_descriptor().is_err());
+        assert_eq!(
+            confinement.output.claim().unwrap_err().kind(),
+            io::ErrorKind::InvalidInput,
+        );
         assert!(renamed.is_dir());
     }
 
