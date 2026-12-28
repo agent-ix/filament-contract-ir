@@ -1251,6 +1251,14 @@ mod tests {
             NonZeroU64::new(256 * 1024).unwrap(),
         );
         assert!(matches!(second, Err(error) if error.kind() == io::ErrorKind::AlreadyExists));
+        let original = phases.deadline();
+        let shortened =
+            RootWorkerDeadline::from_monotonic_nanos(deadline.monotonic_nanos() - 1_000_000_000);
+        phases.tighten_deadline(shortened).unwrap();
+        let tightened = phases.deadline();
+        assert!(tightened < original);
+        phases.tighten_deadline(deadline).unwrap();
+        assert_eq!(phases.deadline(), tightened);
         let output = Path::new(crate::root_scope::ROOT_WORKER_OUTPUT_DIRECTORY);
         let helper = output.join("cargo-helper");
         fs::copy("/proc/self/exe", &helper).unwrap();
@@ -1328,7 +1336,7 @@ mod tests {
             assert_eq!(stop.setting, Some("proof.output_bytes"));
             cancel.cancel(CancelCause::Requested);
             assert!(
-                matches!(phases.poll(), Err(ConfinedPhaseError::Stopped(later))
+                matches!(phases.tighten_deadline(shortened), Err(ConfinedPhaseError::Stopped(later))
                 if std::sync::Arc::ptr_eq(&stop, &later))
             );
             (&stream).write_all(b"pong").unwrap();

@@ -9,7 +9,7 @@ use std::{
     process::Command,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock,
     },
     time::{Duration, Instant},
 };
@@ -120,6 +120,8 @@ pub enum ConfinedPhaseError {
     Stopped(Arc<StopRecord>),
     /// The bounded child mechanism failed.
     Process(ProcessError),
+    /// The supervisor's absolute deadline could not be represented in the worker.
+    Deadline(io::Error),
     /// Further work is refused and the supervisor transport has been shut down.
     Cleanup {
         /// The reason descendant cleanup was unconfirmed.
@@ -160,7 +162,8 @@ pub struct ConfinedPhaseRunner<'a> {
     transport: &'a UnixStream,
     cancel: &'a Cancel,
     work_cancel: Cancel,
-    deadline: Instant,
+    deadline: Arc<Mutex<Instant>>,
+    wire_deadline: RootWorkerDeadline,
     memory: StorageBudget,
     stopped: Arc<OnceLock<Arc<StopRecord>>>,
     poisoned: bool,
@@ -180,7 +183,8 @@ impl<'a> ConfinedPhaseRunner<'a> {
         cancel: &'a Cancel,
         workspace_bytes: NonZeroU64,
     ) -> io::Result<Self> {
-        let deadline = deadline.instant()?;
+        let wire_deadline = deadline;
+        let deadline = Arc::new(Mutex::new(deadline.instant()?));
         static PHASE_OWNER_CLAIMED: AtomicBool = AtomicBool::new(false);
         PHASE_OWNER_CLAIMED
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -197,13 +201,15 @@ impl<'a> ConfinedPhaseRunner<'a> {
         let stopped = Arc::new(OnceLock::new());
         let work_cancel = cancel.with_deadline({
             let stopped = std::panic::AssertUnwindSafe(Arc::clone(&stopped));
-            move || stopped.get().is_some() || Instant::now() >= deadline
+            let deadline = Arc::clone(&deadline);
+            move || stopped.get().is_some() || Instant::now() >= *deadline.lock().unwrap()
         });
         Ok(Self {
             transport: channel.0,
             cancel,
             work_cancel,
             deadline,
+            wire_deadline,
             memory: StorageBudget::new(StorageClass::Workspace, workspace_bytes.get()),
             stopped,
             poisoned: false,
@@ -211,8 +217,26 @@ impl<'a> ConfinedPhaseRunner<'a> {
     }
 
     /// The same absolute deadline used for framed I/O and all installed phases.
-    pub const fn deadline(&self) -> Instant {
-        self.deadline
+    pub fn deadline(&self) -> Instant {
+        *self.deadline.lock().unwrap()
+    }
+
+    /// Apply a shorter authenticated supervisor deadline before the next worker operation.
+    ///
+    /// # Errors
+    /// Returns the original stop, an invalid clock, or expiry after tightening.
+    pub fn tighten_deadline(
+        &mut self,
+        deadline: RootWorkerDeadline,
+    ) -> Result<(), ConfinedPhaseError> {
+        self.poll()?;
+        if deadline.0 < self.wire_deadline.0 {
+            let earlier = deadline.instant().map_err(ConfinedPhaseError::Deadline)?;
+            self.wire_deadline = deadline;
+            let mut current = self.deadline.lock().unwrap();
+            *current = (*current).min(earlier);
+        }
+        self.poll()
     }
 
     /// The worker's effective cancellation handle for bounded native work.
@@ -241,7 +265,7 @@ impl<'a> ConfinedPhaseRunner<'a> {
     /// # Errors
     /// Returns the retained stop or the earlier cleanup refusal.
     pub fn poll(&self) -> Result<(), ConfinedPhaseError> {
-        self.poll_until(self.deadline)
+        self.poll_until(self.deadline())
     }
 
     /// Run one installed command with exact stdin under the existing worker root.
@@ -255,9 +279,10 @@ impl<'a> ConfinedPhaseRunner<'a> {
         stdin: Vec<u8>,
         limits: ConfinedPhaseLimits,
     ) -> Result<ConfinedPhaseRun, ConfinedPhaseError> {
+        let current = self.deadline();
         let deadline = Instant::now()
             .checked_add(limits.wall_clock)
-            .map_or(self.deadline, |phase| phase.min(self.deadline));
+            .map_or(current, |phase| phase.min(current));
         self.poll_until(deadline)?;
         if let Err(source) = confirm_children_gone(Instant::now()) {
             return Err(self.abort_root(source));
