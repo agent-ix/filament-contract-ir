@@ -1482,8 +1482,7 @@ fn table(application: &str, context: &Value, declaring: &Value, candidates: Vec<
 }
 
 fn with_tables(mut package: Value, tables: Vec<Value>) -> Value {
-    package["checked_term_data"] = json!({"equality_decisions": [], "protocol_locations": [],
-        "dispatch_tables": tables, "clause_population_bounds": [], "clause_population_domains": [], "body_locations": [], "probabilistic_claims": []});
+    package["checked_term_data"]["dispatch_tables"] = json!(tables);
     package
 }
 
