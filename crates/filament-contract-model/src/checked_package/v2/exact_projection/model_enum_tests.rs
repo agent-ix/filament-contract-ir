@@ -985,7 +985,6 @@ fn model_enum_runtime_fields_share_admitted_storage_and_obey_value_bounds() {
     let needed = row
         .shape
         .variants()
-        .iter()
         .map(|variant| variant.case().len() as u64)
         .max()
         .expect("selected enum cases");
