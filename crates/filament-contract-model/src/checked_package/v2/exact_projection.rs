@@ -3832,6 +3832,7 @@ enum FieldWrapper {
     Collection(CheckedCollectionKind, Option<(u64, u64)>),
 }
 
+#[implements("FR-352-AC-45")]
 pub(super) fn project_wrapped_record_field_type_bounded_core(
     package: &CheckedPackageV2,
     identities: &SelectedExactIdentities,
