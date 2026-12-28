@@ -277,6 +277,12 @@ pub(super) fn prepare(command: &Command, output: &[PathBuf]) -> io::Result<Comma
             "proof worker requires an unprivileged launcher",
         ));
     }
+    // Pin the selected supervisor inode while still in its user namespace.
+    // Following another process's /proc/<pid>/exe may be denied after unshare.
+    let executable = File::open(command.get_program())?;
+    if !executable.metadata()?.is_file() {
+        return Err(io::Error::other("confined worker executable is not a file"));
+    }
     // SAFETY: this waiter is single-threaded. NEWPID applies to its next child.
     checked(unsafe { unshare(NEWUSER | NEWNS | NEWPID) } as c_long)?;
     fs::write("/proc/self/uid_map", format!("{uid} {uid} 1\n"))?;
@@ -340,7 +346,8 @@ pub(super) fn prepare(command: &Command, output: &[PathBuf]) -> io::Result<Comma
     fs::create_dir(SCRATCH)?;
     const EXECUTABLE: &str = "/run/filament-proof-worker";
     File::create(EXECUTABLE)?;
-    let program = path_string(Path::new(command.get_program()))?;
+    let program = CString::new(format!("/proc/self/fd/{}", executable.as_raw_fd()))
+        .expect("a numeric descriptor path contains no NUL");
     mount_at(
         Some(&program),
         c"/run/filament-proof-worker",
@@ -348,6 +355,7 @@ pub(super) fn prepare(command: &Command, output: &[PathBuf]) -> io::Result<Comma
         BIND,
         None,
     )?;
+    drop(executable);
     mount_at(
         None,
         c"/run/filament-proof-worker",
