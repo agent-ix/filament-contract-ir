@@ -11878,12 +11878,28 @@ mod tests {
                 { "term": "binding", "name": "value", "value": reference_to('V') }
             ] }),
         );
+        let bounded_text = |id, profile, maximum| {
+            let mut node = profiled_text_node(id, profile);
+            edit_body(&mut node, |body| {
+                let members = body["members"].as_array_mut().unwrap();
+                for (name, value) in [("min", "0"), ("max", maximum)] {
+                    members.push(json!({
+                        "term": "binding", "name": name,
+                        "value": { "term": "literal", "type": node_id('i'),
+                                   "value_kind": "integer", "value": value }
+                    }));
+                }
+            });
+            node
+        };
         let types = |probe| {
             vec![
                 map.clone(),
                 unpinned_text_node('T'),
-                profiled_text_node('K', "nfc"),
-                profiled_text_node('V', "nfd"),
+                scalar_type_node('i', "integer"),
+                bounded_text('K', "nfc", "8"),
+                bounded_text('V', "nfd", "12"),
+                bounded_text('B', "nfc", "12"),
                 parameter_of('a', 'M'),
                 parameter_of('b', probe),
             ]
@@ -11894,7 +11910,7 @@ mod tests {
             custom_application_node("collection", size_operation, vec![reference_to('a')]);
         size.semantic_type = node_id('i');
         edit_body(&mut size, |body| body["result_type"] = node_ref_of('i'));
-        let mut size_graph = vec![size, scalar_type_node('i', "integer")];
+        let mut size_graph = vec![size];
         size_graph.extend(types('K'));
         assert_eq!(defect_for_graph(size_graph), Ok(None));
 
@@ -11903,16 +11919,18 @@ mod tests {
         let (accepted, _) = leaves_defect(contains, key_leaf.clone(), types('K'), ['a', 'b']);
         assert_eq!(accepted, Ok(None));
 
-        let (wrong_probe, locus) = leaves_defect(contains, json!([]), types('V'), ['a', 'b']);
-        assert_eq!(
-            wrong_probe,
-            Ok(Some(refused_at(
-                CheckedPackageRefusalCode::IllTyped,
-                "/semantic_graph/nodes/0/body/arguments/1",
-                Some(CheckedPackageRefusalCause::OperatorIneligible),
-                locus,
-            )))
-        );
+        for probe in ['V', 'B'] {
+            let (wrong_probe, locus) = leaves_defect(contains, json!([]), types(probe), ['a', 'b']);
+            assert_eq!(
+                wrong_probe,
+                Ok(Some(refused_at(
+                    CheckedPackageRefusalCode::IllTyped,
+                    "/semantic_graph/nodes/0/body/arguments/1",
+                    Some(CheckedPackageRefusalCause::OperatorIneligible),
+                    locus,
+                )))
+            );
+        }
         let (missing, locus) = leaves_defect(contains, json!([]), types('K'), ['a', 'b']);
         assert_eq!(missing, leaves_missing(locus));
         let (value_leaf, locus) = leaves_defect(
