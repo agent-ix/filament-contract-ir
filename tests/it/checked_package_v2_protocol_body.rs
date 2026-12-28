@@ -11409,10 +11409,12 @@ fn protocol_bounded_domain(package: &mut Value, form: &str) -> Value {
 #[test]
 fn bounded_exact_scalar_projection_preserves_admitted_domains() {
     use filament_contract_model::{
-        exact_fixture, ExactTypeProjectionBoundedError, SelectedExactIdentities,
+        exact_fixture, ExactTypeProjectionBoundedError, ExactTypeProjectionErrorCode,
+        SelectedExactIdentities, SelectedSourceCollectionRow,
     };
     use filament_exact::{
-        Bounds, Cancel, FloatType, IeeeWidth, Integer, LimitKind, RoundingMode, Stop, ValueType,
+        Bounds, Cancel, CollectionKind, CollectionType, FloatType, IeeeWidth, Integer, LimitKind,
+        RoundingMode, Stop, ValueType,
     };
 
     let numerator = exact_fixture::interval(Integer::from(-10_i64), Integer::from(10_i64)).unwrap();
@@ -11434,7 +11436,18 @@ fn bounded_exact_scalar_projection_preserves_admitted_domains() {
         ("float_rounding", ValueType::Float(float)),
     ] {
         let mut wire = v2_all_families();
-        protocol_bounded_domain(&mut wire, form);
+        let domain = protocol_bounded_domain(&mut wire, form);
+        let body = json!({"term": "aggregate", "members": [
+            {"term": "reference", "target": domain},
+        ]});
+        let sequence = node_id(&structural_key("composite_type", "sequence", None, &body));
+        let nodes = wire["semantic_graph"]["nodes"].as_array_mut().unwrap();
+        let sequence_position = nodes.len();
+        nodes.push(json!({
+            "node_id": sequence, "schema_version": "filament.checked-semantic-graph/v2",
+            "node_tag": "composite_type", "semantic_form": "sequence", "semantic_type": sequence,
+            "dependencies": [domain], "occurrences": [{"role": "type", "ordinal": 0}], "body": body,
+        }));
         settle(&mut wire);
         let admission = read(&wire);
         let CheckedPackageV2ReadResult::Admitted(package) = admission else {
@@ -11455,6 +11468,44 @@ fn bounded_exact_scalar_projection_preserves_admitted_domains() {
         assert_eq!(projection.node(), &node.node_id);
         assert_eq!(projection.type_node(), &node.node_id);
         assert_eq!(projection.value_type(), &expected, "{form}");
+
+        let sequence = &graph.nodes[sequence_position].node_id;
+        let collection = |element| {
+            exact_fixture::collection(CollectionType::new(CollectionKind::Sequence, element, None))
+        };
+        let selected_collection = |value_type: &ValueType| {
+            selected
+                .with_source_collection_rows_bounded(
+                    &package,
+                    [SelectedSourceCollectionRow {
+                        structural_node: sequence.clone(),
+                        base_node: sequence.clone(),
+                        key_node: None,
+                        element_node: node.node_id.clone(),
+                        value_type: exact_fixture::copy_value(value_type).into(),
+                    }],
+                    &bounds,
+                    &storage,
+                )
+                .unwrap()
+        };
+        let expected_collection = collection(expected);
+        let selected_sequence = selected_collection(&expected_collection);
+        let projected = package
+            .project_exact_type_bounded(sequence, &selected_sequence, &bounds, &storage)
+            .unwrap();
+        assert_eq!(projected.value_type(), &expected_collection);
+
+        let altered = selected_collection(&collection(ValueType::Boolean));
+        let failure = package
+            .project_exact_type_bounded(sequence, &altered, &bounds, &storage)
+            .unwrap_err();
+        assert!(matches!(
+            failure,
+            ExactTypeProjectionBoundedError::Refused(error)
+                if error.code == ExactTypeProjectionErrorCode::MismatchedIdentityWitness
+                    && error.at.as_deref() == Some(&node.node_id)
+        ));
 
         let mut limits = *bounds.limits();
         limits.text_input_bytes = 1;

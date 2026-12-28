@@ -4054,27 +4054,18 @@ fn project_collection_element(
             work,
         )
     })?;
-    if package.node_kind(at)
-        == Some(CheckedNodeKind::BoundedDomain(
-            BoundedDomainForm::IntegerRange,
-        ))
+    let kind = package.node_kind(at);
+    if let Some(CheckedNodeKind::BoundedDomain(
+        form @ (BoundedDomainForm::IntegerRange
+        | BoundedDomainForm::RationalRange
+        | BoundedDomainForm::DecimalRange),
+    )) = kind
     {
-        let (lower, upper) = package
-            .term(at)
-            .and_then(integer_range_bounds)
-            .ok_or_else(|| {
-                source_collection_error(
-                    requested,
-                    at,
-                    ExactTypeProjectionErrorCode::UnsupportedExactType,
-                    work,
-                )
-            })?;
-        check_native_text(work, lower)?;
-        check_native_text(work, upper)?;
-        return exact_integer_interval(lower, upper, work).map(ValueType::Int);
+        return package
+            .project_numeric_domain(requested, at, form, work)
+            .map(NumericDomain::into_value_type);
     }
-    if node.semantic_type != *at {
+    if node.semantic_type != *at && !projects_declared_type_node(kind) {
         return Err(source_collection_error(
             requested,
             at,
@@ -4479,14 +4470,10 @@ impl CheckedPackageV2 {
         })?;
         // These declaration nodes name their own type. Their semantic edges
         // lead to the carrier or dimension.
-        let original_type_id = match self.node_kind(requested) {
-            Some(CheckedNodeKind::BoundedDomain(
-                BoundedDomainForm::RationalRange
-                | BoundedDomainForm::DecimalRange
-                | BoundedDomainForm::FloatRounding,
-            ))
-            | Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Unit)) => requested,
-            _ => &node.semantic_type,
+        let original_type_id = if projects_declared_type_node(self.node_kind(requested)) {
+            requested
+        } else {
+            &node.semantic_type
         };
         let mut type_id = original_type_id;
         // A short-lived walk layer: boxing the bounds would allocate outside
@@ -5088,6 +5075,17 @@ fn bounded_map_type(
 #[implements("FR-352-AC-43", "FR-352-AC-47")]
 fn exact_text_type(lower: u64, upper: u64, profile: &str) -> Option<TextType> {
     TextProfile::from_code(profile).and_then(|profile| TextType::new(lower, upper, profile).ok())
+}
+
+fn projects_declared_type_node(kind: Option<CheckedNodeKind>) -> bool {
+    matches!(
+        kind,
+        Some(CheckedNodeKind::BoundedDomain(
+            BoundedDomainForm::RationalRange
+                | BoundedDomainForm::DecimalRange
+                | BoundedDomainForm::FloatRounding,
+        )) | Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Unit))
+    )
 }
 
 fn bound_text<'a>(term: &'a CheckedTerm, name: &str, kind: LiteralKind) -> Option<&'a str> {
