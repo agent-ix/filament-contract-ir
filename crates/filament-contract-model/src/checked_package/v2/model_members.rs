@@ -426,7 +426,7 @@ fn decimal_text_is(number: i64, text: &str) -> bool {
 
 impl NativeTypeRef {
     #[string_edge]
-    fn from_name(name: &str) -> Option<Self> {
+    pub(super) fn from_name(name: &str) -> Option<Self> {
         Some(match name {
             "Boolean" => Self::Boolean,
             "Integer" => Self::Integer,
@@ -444,6 +444,10 @@ impl NativeTypeRef {
             "Clock" => Self::Clock,
             _ => return None,
         })
+    }
+
+    pub(super) const fn is_map_key(self) -> bool {
+        !matches!(self, Self::Rational | Self::Decimal | Self::Clock)
     }
 }
 
@@ -2217,19 +2221,64 @@ impl DomainModel {
     /// member type; `None` when the chain loops.
     #[implements("FR-322-AC-478")]
     fn resolve_type_alias<'a>(&'a self, name: &'a str) -> Option<&'a str> {
+        self.resolve_type_alias_with(name, &|| Ok::<_, std::convert::Infallible>(()))
+            .unwrap_or_else(|never| match never {})
+    }
+
+    fn resolve_type_alias_with<'a, E>(
+        &'a self,
+        name: &'a str,
+        poll: &impl Fn() -> Result<(), E>,
+    ) -> Result<Option<&'a str>, E> {
         let mut current = name;
         let mut followed = 0_usize;
         while !self.value_types.contains_key(current) {
+            poll()?;
             let Some(target) = self.aliases.get(current) else {
                 break;
             };
             followed += 1;
             if followed > self.aliases.len() {
-                return None;
+                return Ok(None);
             }
             current = target;
         }
-        Some(current)
+        Ok(Some(current))
+    }
+
+    /// Whether the retained type named by a clock map key can carry a scalar key.
+    pub(super) fn clock_map_key_holds<E>(
+        &self,
+        name: &str,
+        poll: &impl Fn() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let Some(terminal) = self.resolve_type_alias_with(name, poll)? else {
+            return Ok(false);
+        };
+        if let Some(NativeName::Known(native)) = NativeName::from_identity(terminal) {
+            return Ok(native.is_map_key());
+        }
+        if self.unit_refs.contains_key(terminal)
+            || self.units.contains_key(terminal)
+            || matches!(
+                self.value_types.get(terminal),
+                Some(Some(
+                    ValueBounds::Integer(_) | ValueBounds::Text(_) | ValueBounds::Rational(_, _)
+                ))
+            )
+        {
+            return Ok(true);
+        }
+        let Some(cases) = self.variant_types.get(terminal) else {
+            return Ok(false);
+        };
+        for case in cases.values() {
+            poll()?;
+            if case.payload.is_some() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// A slot's own decimal policy (FR-322-AC-478): the bounds it gives a

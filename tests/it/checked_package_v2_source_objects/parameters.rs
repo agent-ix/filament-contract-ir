@@ -29,6 +29,7 @@ fn operation(
         query: false,
         clock_parameters: clock_parameters.iter().map(|name| (*name).into()).collect(),
         parameters,
+        result: None,
     }
 }
 
