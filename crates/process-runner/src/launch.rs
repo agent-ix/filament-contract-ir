@@ -2990,6 +2990,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28", "FR-331-AC-93")]
     fn installed_version_probe_compares_fresh_observations() {
@@ -3047,14 +3048,13 @@ mod tests {
 
     #[test]
     #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
-    fn installed_version_probe_refuses_before_launch_and_after_parser_cancellation() {
+    fn installed_version_probe_refuses_short_capture_scratch_before_launch() {
         use crate::{
             proof::{ProofBudget, ProofCeilings},
             version::{probe_installed_version_with_owners, InstalledVersionError},
         };
 
         let (owners, control) = owners_with_deterministic_memory_scope(Ok(false));
-        control.confirm_proof_ceiling.store(true, Ordering::Relaxed);
         let cancel = Cancel::new();
         let denied = ProofBudget::new(
             Instant::now(),
@@ -3067,7 +3067,7 @@ mod tests {
             &denied,
             version_process("1.2.3"),
             &[],
-            Arc::clone(&owners),
+            owners,
             |_, _| -> Result<_, ()> { panic!("denied scratch must never reach the parser") },
         );
         assert!(matches!(result, Err(InstalledVersionError::Stopped(stop))
@@ -3075,7 +3075,20 @@ mod tests {
                 && stop.setting == Some("storage.workspace_bytes")));
         assert_eq!(control.applied_limit.load(Ordering::Relaxed), 0);
         assert_eq!(denied.memory().live(), 0);
+    }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[trace("FSpec-FR-833-AC-28")]
+    fn installed_version_probe_refuses_after_parser_cancellation() {
+        use crate::{
+            proof::{ProofBudget, ProofCeilings},
+            version::{probe_installed_version_with_owners, InstalledVersionError},
+        };
+
+        let (owners, control) = owners_with_deterministic_memory_scope(Ok(false));
+        control.confirm_proof_ceiling.store(true, Ordering::Relaxed);
+        let cancel = Cancel::new();
         let budget = ProofBudget::new(
             Instant::now(),
             ProofCeilings::default(),
@@ -3099,6 +3112,7 @@ mod tests {
         assert_eq!(budget.memory().live(), 0);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     #[trace("FSpec-FR-833-AC-27", "FR-331-AC-93")]
     fn installed_version_probe_refuses_unconfirmed_cleanup() {
@@ -3134,6 +3148,37 @@ mod tests {
                 if detail.contains("scope is still populated")
         ));
         assert_eq!(budget.memory().live(), 64 * 1024 * 1024);
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    #[trace("FSpec-FR-833-AC-27", "FR-331-AC-93")]
+    fn installed_version_probe_refuses_on_hosts_without_linux_scope_launch() {
+        use crate::{
+            process::ProcessOutcome,
+            proof::{ProofBudget, ProofCeilings},
+            version::{probe_installed_version_with_owners, InstalledVersionError},
+        };
+
+        let (owners, _) = owners_with_deterministic_memory_scope(Ok(false));
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            None,
+            &Cancel::new(),
+        );
+        let result = probe_installed_version_with_owners(
+            &budget,
+            version_process("1.2.3"),
+            &[],
+            owners,
+            |_, _| -> Result<_, ()> { panic!("the host has no scope providing admissible output") },
+        );
+        assert!(matches!(result,
+            Err(InstalledVersionError::Outcome(ProcessOutcome::MemoryEnforcementUnavailable { detail }))
+                if detail.contains("memory scope launch requires Linux")));
+        assert!(budget.stopped().is_none());
     }
 
     #[test]
