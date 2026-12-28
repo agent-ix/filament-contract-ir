@@ -77,7 +77,7 @@ for any of them.
 | classification | `fsl_package::checked_views::Classification` from `mapping_support` (FSL FR-527) | support disposition, target, outstanding premises, retained subject and sealed selection |
 | surrounding closure | `fsl_package::checked_views::Closure` | selects the closed-trace or online-prefix future target |
 | native request | `fsl_eval::temporal::evidence::EvidenceRequest` (FSL FR-516) | each member as stated in the disposition table below |
-| observed lasso | FR-329 `Lasso::Observed { prefix, loop }`, borrowed as the exact owner input | ordered prefix and non-empty loop of FR-106-admitted observations for the infinite-trace closed-past row; the native request anchor is the activation identity |
+| observed lasso | candidate FR-329 `Lasso::Observed { prefix, loop }` source, plus the future TL owner input defined below | the source value alone does not authenticate the prefix/loop partition and is not currently a valid request input |
 | exact occurrence | `fsl_package::checked_views::ClauseOccurrence` | node, role and ordinal of the assessed occurrence |
 | admitted observation revision | `filament_integration::temporal::AdmittedObservationRevision` (IT-021) over a Filament Observation bundle | observation records keyed by observation identity, with clock and owner anchor |
 | clock view | `filament_observation::authority::clock::View` | clock identity, clock revision and selected range |
@@ -204,7 +204,7 @@ stated payload:
 | --- | --- |
 | `tl-projection-binding` | the mapping-binding refusal (admission or reclassification) |
 | `tl-projection-unsupported` | the complete classification |
-| `tl-projection-incomplete` | one missing premise: `history`, `lasso`, `anchor`, `instance`, `activation`, `capture`, `complete-input`, `observation`, `position` or `valuation{position, operand}` |
+| `tl-projection-incomplete` | one missing premise: `history`, `lasso`, `lasso-owner-contract`, `anchor`, `instance`, `activation`, `capture`, `complete-input`, `observation`, `position` or `valuation{position, operand}` |
 | `tl-projection-native-premise` | one native premise: `occurrence`, `control`, `subject-name`, `clock-cover`, `correspondence-reference`, `anchor`, `activation`, `capture`, `lasso`, `observation-revision`, `observation`, `position`, `clock`, `clock-representation`, `decision-closure`, `surrounding-closure`, `progress`, `completeness`, `source` or `interval` |
 | `tl-projection-valuation` | the original request position index and unknown native atom index |
 | `tl-projection-native-clock` | the native `BindingMismatch` from `TraceBinding::authenticate` |
@@ -256,17 +256,48 @@ discharged by exactly one step below.
 
 For a finite classification, a supplied `selection.lasso` SHALL return
 `tl-projection-native-premise` with premise `lasso`. For the supported
-infinite-trace classification, an absent `selection.lasso` SHALL return
-`tl-projection-incomplete` with premise `lasso`; otherwise it SHALL be the
-exact FR-329 `Lasso::Observed` owner input. The bridge SHALL not accept a caller-authored
-prefix/loop mirror or a `Lasso::Model`; each observation in the owner lasso
-must be one FR-106-admitted observation in the supplied
-`AdmittedObservationRevision`, identified by its exact owner `EvidenceRef`.
-The `EvidenceRequest::anchor` SHALL select exactly one observation in the
-lasso as the activation; it is recorded separately from, and never changes,
-the ordered prefix and loop. The loop SHALL be non-empty as FR-329 requires.
-These checks bind the lasso to the admitted package, occurrence, observation
-revision and native activation before formula/input construction.
+infinite-trace classification, absence of `selection.lasso` SHALL return
+`tl-projection-incomplete` with premise `lasso`. Even when it is supplied, the
+bridge SHALL return `tl-projection-incomplete` with premise
+`lasso-owner-contract` until the staged TL owner contract below exists and is
+available at the pinned version. The current
+`filament_mltl::request::derive/read` `RequestInput` supports only finite
+future/past inputs; FR-329 `Lasso::Observed` by itself does not seal the
+prefix/loop partition. Therefore this bridge presently emits no infinite-row
+formula, request or record. When the prerequisite is available, the bridge
+SHALL accept only the exact owner-validated lasso input, not a caller-authored
+prefix/loop mirror or `Lasso::Model`; each observation must be one
+FR-106-admitted observation in the supplied `AdmittedObservationRevision`,
+identified by its exact owner `EvidenceRef`. The `EvidenceRequest::anchor`
+SHALL select exactly one observation in the lasso as the activation, recorded
+separately from, and never changing, the ordered prefix and loop. The loop
+SHALL be non-empty as FR-329 requires. These checks bind the lasso to the
+admitted package, occurrence, observation revision and native activation
+before formula/input construction.
+
+### Staged TL lasso request prerequisite
+
+Before this bridge can project an infinite-trace row, the TL owner SHALL
+publish a versioned lasso-request contract, `tl-mltl.lasso-request/v1`, with
+owner operations equivalent to `derive_lasso_request_v1` and
+`read_lasso_request_v1`. This is a prerequisite, not a claim about the pinned
+TL API. Its input SHALL contain the owner-admitted
+`tl-syntax.formula-unbounded/v1` formula and proposition map, the exact
+`tl-syntax.lasso-trace/v1` value, clock, subject identity, correspondence
+identity, activation anchor, observation views and owner limits. The lasso
+trace SHALL preserve the exact `prefix` and non-empty `loop` arrays as
+separate ordered members; flattening them into one trace, reconstructing the
+partition from producer maps, or accepting a caller-authored mirror is
+invalid. The activation anchor SHALL resolve to exactly one observation in
+those arrays. The strict reader SHALL reject unknown, duplicate, missing,
+reordered, non-canonical or trailing input; a changed prefix/loop boundary,
+activation, formula, proposition map, clock, subject, correspondence,
+observation view or limit SHALL fail equality against independently supplied
+expected owner inputs. It SHALL return the exact retained owner value, not a
+reconstructed projection. Until this contract is published and pinned,
+`project_tl` and `read_tl_projection` SHALL return the stated incomplete
+prerequisite result without constructing a TL lasso request or correspondence
+record.
 
 2. **Occurrence.** `subject.arena_of(occurrence)` failing, a present
    `request.occurrence` unequal to `{occurrence.role, occurrence.ordinal}`, or
@@ -414,20 +445,26 @@ values from earlier steps or the inputs, so no value depends on a later one:
 
 1. Admission, support and native input binding (steps 1 to 9 above).
 2. The source-map entry.
-3. TL formula and proposition map, then the trace (future), position history
-   (finite past), or exact `tl-syntax.lasso-trace/v1` from the observed
-   lasso's ordered prefix and non-empty loop (infinite closed-past). Lasso
-   members SHALL each resolve by exact identity to one FR-106-admitted
-   observation in the admitted revision; duplicates, omissions, reordered
-   identities, a foreign revision, or an empty loop refuse before TL output.
-   The native request anchor SHALL equal the selected activation observation's
-   identity in the admitted lasso. Each constructed TL input is owner-read.
-4. `filament_mltl::request::derive` with `RequestInput { formula,
-   proposition_map, input, clock, subject_identity, correspondence_identity,
-   anchor, observations }`, where `subject_identity` is the native subject
-   name and `correspondence_identity` is the constant profile name
-   `filament.native-temporal-correspondence/v1`; then
-   `filament_mltl::request::read` of the derived bytes against the same input.
+3. TL formula and proposition map, then the trace (future) or position history
+   (finite past). An infinite closed-past classification SHALL stop before
+   constructing a formula, request or record with
+   `tl-projection-incomplete{lasso-owner-contract}` unless the staged TL owner
+   lasso-request contract above is available at the pinned version. Once
+   available, it SHALL construct and strict-read the exact lasso input using
+   that owner's versioned operations; lasso members resolve by exact identity
+   to one FR-106-admitted observation in the admitted revision, the loop is
+   non-empty, and the native request anchor equals the activation observation.
+4. For finite routes, call the current
+   `filament_mltl::request::derive/read` with
+   `RequestInput { formula, proposition_map, input, clock, subject_identity,
+   correspondence_identity, anchor, observations }`, where `subject_identity`
+   is the native subject name and `correspondence_identity` is the constant
+   profile name `filament.native-temporal-correspondence/v1`. For an infinite
+   route, call `derive_lasso_request_v1/read_lasso_request_v1` only after the
+   staged lasso-request contract is published and pinned; otherwise stop with
+   `tl-projection-incomplete{lasso-owner-contract}` before producing a request
+   or record. The lasso operations and type are not implemented at the current
+   pinned TL head.
 5. The correspondence record, which contains the exact request bytes from
    step 4.
 
@@ -691,16 +728,17 @@ the same number of digits.
 
 | ID | Criteria | Verification |
 |---|---|---|
-| FR-350-AC-1 | Given an admitted package and a FSL `Supported` classification, projection takes its target from the classification and returns owner-admitted formula, proposition map, trace or history and request values for every supported row: finite future-only under complete and open surrounding closure using `tl-syntax.formula/v1` with `mltl.closed-trace/v1` or `mltl.online-prefix/v1`; each finite bounded past operator of FSpec FR-092 alone under both false-extension profiles using `tl-syntax.formula/v2` with `mltl.origin-complete-history/v1`; and each lasso case whose reachable operators are all closed-interval FR-092 past operators and contain no future operator, using `tl-syntax.formula-unbounded/v1`, `tl-syntax.lasso-trace/v1` and `mltl.infinite-trace/v1`. The lasso row is separate from both finite Formula-v1 and Formula-v2 wire editions. A non-zero range start or an `authoritative_origin` other than `Some(true)` for a finite past-history target returns incomplete `history`. | Test |
-| FR-350-AC-2 | Timestamped-event (finite-window), mixed past-and-future, and infinite-trace classifications outside FR-095's closed-past lasso row (future operator, interval-less or `[a,*]` past operator, or no temporal operator) return `tl-projection-unsupported` carrying the complete classification and no formula, request or record. A missing lasso for a supported infinite row returns `tl-projection-incomplete{lasso}`; a lasso supplied for a finite row returns `tl-projection-native-premise{lasso}`. A changed support, retained field, definition selection or surrounding closure, a foreign subject, or a classification from another admission of equal bytes returns `tl-projection-binding`; a clone retaining the admission is accepted. | Test |
-| FR-350-AC-3 | Mutating each correspondence-record member's source input independently (source entry, declaration, lock, subject profile, model selection, binding, interval, anchor, capture, trigger, payload, clock, each observation view, surrounding, origin, each position's observation reference and order key, each complete lasso prefix/loop owner observation and activation, owner document, selected valuation cell, and each `native` member including the correspondence reference and trigger scope) changes exactly the corresponding record member, and `read_tl_projection` of the original bytes against the mutated inputs returns `tl-projection-correspondence-mismatch`; a non-`holds` atom returns `tl-projection-formula`. | Test |
+| FR-350-AC-1 | Given an admitted package and a FSL `Supported` classification, projection takes its target from the classification and returns owner-admitted formula, proposition map, trace or history and request values for the finite rows: finite future-only under complete and open surrounding closure using `tl-syntax.formula/v1` with `mltl.closed-trace/v1` or `mltl.online-prefix/v1`; each finite bounded past operator of FSpec FR-092 alone under both false-extension profiles using `tl-syntax.formula/v2` with `mltl.origin-complete-history/v1`. The lasso row remains distinct as `tl-syntax.formula-unbounded/v1`, `tl-syntax.lasso-trace/v1` and `mltl.infinite-trace/v1`, but until the staged TL lasso-request contract is available at the pinned version, projection returns `tl-projection-incomplete{lasso-owner-contract}` and no formula, request or record. After that prerequisite, the infinite row uses that owner's strict lasso request path and preserves the exact prefix, non-empty loop and activation. A non-zero range start or an `authoritative_origin` other than `Some(true)` for a finite past-history target returns incomplete `history`. | Test |
+| FR-350-AC-2 | Timestamped-event (finite-window), mixed past-and-future, and infinite-trace classifications outside FR-095's closed-past lasso row (future operator, interval-less or `[a,*]` past operator, or no temporal operator) return `tl-projection-unsupported` carrying the complete classification and no formula, request or record. A missing lasso for a supported infinite row returns `tl-projection-incomplete{lasso}`; a supplied lasso returns `tl-projection-incomplete{lasso-owner-contract}` while the prerequisite is absent; a lasso supplied for a finite row returns `tl-projection-native-premise{lasso}`. A changed support, retained field, definition selection or surrounding closure, a foreign subject, or a classification from another admission of equal bytes returns `tl-projection-binding`; a clone retaining the admission is accepted. | Test |
+| FR-350-AC-3 | After the staged lasso-request prerequisite is available, mutating each correspondence-record member's source input independently (source entry, declaration, lock, subject profile, model selection, binding, interval, anchor, capture, trigger, payload, clock, each observation view, surrounding, origin, each position's observation reference and order key, each complete lasso prefix/loop owner observation and activation, owner document, selected valuation cell, and each `native` member including the correspondence reference and trigger scope) changes exactly the corresponding record member, and `read_tl_projection` of the original bytes against the mutated inputs returns `tl-projection-correspondence-mismatch`; a non-`holds` atom returns `tl-projection-formula`. | Test |
 | FR-350-AC-4 | Fixed-sample projection with a nanosecond unit retains epoch, period and unit and matches them to the owner anchor by exact equality; a changed period or event-count reinterpretation with equal formula bytes returns native-premise `clock`; a missing sample returns incomplete `position`; a non-nanosecond unit is not converted and returns native-premise `clock-representation` for a future target and `tl-projection-owner` with the TL request owner's refusal for a past target. | Test |
 | FR-350-AC-5 | For each of R1 to R8 a genuine owner-produced pair reaches that row with the stated decision, comparison and cause list, excluding the defensive row R4, including an equal-final pair with `P` false and a final/pending pair (R6), a TL `Failed` result (R2) and a native predecessor mismatch (R6); for each pair of rows R1 to R6 a pair satisfying both returns the first decision and both causes once in row order; only R7 carries a Boolean; every join retains the complete native and TL result values. Each lineage condition of `L` and a different prior issued carrier or TL equal-identity different-content predecessor yields R6, while a correction whose native issued identity and lineage and TL complete direct predecessor match the previous join's admitted results reaches R7. | Test |
 | FR-350-AC-6 | Each binding failure returns its assigned code and premise; an unknown native atom key returns `tl-projection-valuation` with original request position and atom index; explicit false projects as false; missing, undefined or absent selected values return incomplete `valuation{position, operand}`, and a foreign trigger's map cannot supply them. Each owner-reader refusal retains the typed owner error; alternate projection/join bytes return their mismatch code, with no partial value. Joins retain the original immutable native carrier or typed call failure and unchanged TL owner usage. No bridge operation calls `evaluate_temporal_evidence`, `filament_mltl::report::evaluate` or `filament_mltl::report::read`. | Test, Inspection |
 | FR-350-AC-8 | For each of the seven limits, `TlLimits::default()` returns the stated default; with the other six settings above their counts, an operation whose expected count `n`, computed by the test from its inputs by the Limits table, admits at setting `n` and, at setting `n - 1`, returns `limit-reached{limit, value: n, setting: n - 1}` with the rejected unit unvisited and no partial value; the operation's reported usage equals `n`; an action crossing two limits at once returns only the first in table order; for `max_bytes` the measured `n` is the record length with the setting embedded, so the boundary is the smallest setting `s` with `record_len(s) <= s`, which admits, while `s - 1` refuses with `value` equal to `record_len(s - 1)`. Projection exercises `max_bytes`, `max_nodes`, `max_positions`, `max_valuations` and `max_work`; join exercises `max_bytes`, `max_support`, `max_causes` and `max_work`; each strict reader exercises `max_bytes`. | Test |
 | FR-350-AC-9 | Given the authenticated binding, exact occurrence and original request maps, projection selects shared or selected-trigger Boolean values through the native atom-to-predicate mapping and maps the opaque request anchor by exact equality with one admitted position observation identity, including when it resembles another numeric position. An absent request occurrence selects the sole occurrence. Wrong binding, node/role/ordinal, ambiguous occurrence, foreign control, mismatched delivered anchor/capture, absent observation or duplicate observation each returns the assigned refusal before any TL artifact. Changing a selected request valuation changes the projected cell; a shared value cannot replace an instance-bound value, and a foreign trigger cannot supply it. | Test |
 | FR-350-AC-10 | The projection and join retain the exact supplied package admission; the `models` member equals `selected_model_packages()` in its ascending identity order, and two packages selecting the same model set in different source orders yield an identical `models` member. A correction join retains the original prior native carrier and TL direct predecessor; `previous` records the native issued identity or typed failure and complete TL result bytes. A different prior issued carrier or different complete TL predecessor of equal result identity refuses strict reading. | Test |
-| FR-350-AC-11 | The test constructs the expected correspondence record and join record independently from the owner inputs by the member tables and encodings above (no JSON number appears) and requires byte equality with the bridge's output for a future, a finite past, a fixed-sample projection, and an infinite closed-past lasso with an exact prefix, non-empty loop, and activation; and for an R7 and a correction join. The lasso record preserves the complete FR-329 owner lasso value, prefix and loop order, and exact observation values; a changed activation, reordered prefix, reordered loop, missing member, foreign observation or empty loop is refused by strict readback. The request bytes inside the record equal the owner-read request, whose `subject_identity` is the native subject name and `correspondence_identity` the profile name, and the request contains no record bytes. A wrong subject or profile name refuses before a projection is returned. | Test |
+| FR-350-AC-11 | The test constructs the expected correspondence record and join record independently from the owner inputs by the member tables and encodings above (no JSON number appears) and requires byte equality for a future, finite past, fixed-sample projection, and an R7 and correction join. While the staged lasso-request contract is absent, an infinite closed-past lasso returns `tl-projection-incomplete{lasso-owner-contract}` and emits no formula, request or record. After the prerequisite is available, the test constructs the expected lasso request and correspondence record from the exact owner inputs; strict readback preserves complete lasso owner value, prefix and loop order, activation and exact observation values, and rejects changed activation, reordered prefix/loop, missing member, foreign observation or empty loop. The request bytes equal the owner-read request and contain no record bytes. A wrong subject or profile name refuses before a projection is returned. | Test |
+| FR-350-AC-12 | The TL owner publishes and pins `tl-mltl.lasso-request/v1` with the derive and strict-read contract in “Staged TL lasso request prerequisite”; the exact prefix/loop partition and activation are preserved and independently supplied expected owner inputs are required for readback. Before publication and pinning, the bridge returns incomplete and emits no lasso projection artifacts. | Contract, Test |
 
 ## Dependencies
 
@@ -717,6 +755,9 @@ the same number of digits.
 - FSpec FR-095 owns the correspondence meaning; FR-092 the bounded-past
   semantics; FR-091 the future false-extension rules; FR-322 the structural
   package names and source references.
+- The current pinned TL request API supports finite future/past inputs only.
+  FR-350-AC-12 defines a versioned owner prerequisite; until it is published
+  and pinned, no Contract IR lasso projection request or record is produced.
 - Filament Observation FR-004 supplies observation, clock, progress, closure,
   completeness and availability views.
 - tl-syntax FR-011 to FR-014 and tl-mltl FR-018 supply the formula, proposition
