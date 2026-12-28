@@ -620,6 +620,7 @@ fn run_monitored_with(
         cancel,
         deadline,
         proof,
+        probe_deadline: None,
     };
     if let Some(outcome) = proof_prelaunch(proof, deadline)? {
         return Ok(SharedLaunch::not_started(outcome));
@@ -1370,6 +1371,7 @@ fn wait_until(
                         cancel,
                         deadline,
                         proof: Some(proof),
+                        probe_deadline: None,
                     },
                     root.confirmed_memory_ceiling(),
                 ) {

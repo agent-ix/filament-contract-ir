@@ -74,7 +74,7 @@ impl ScopeGate {
         let mut message = [0; READY_MESSAGE_LEN];
         let mut received = 0;
         loop {
-            stop.check().map_err(PreflightError::Stop)?;
+            stop.check_preflight()?;
             match self.0.read(&mut message[received..]) {
                 Ok(count) if count > 0 => {
                     received += count;
@@ -95,7 +95,7 @@ impl ScopeGate {
                             )));
                         }
                         let scope = confirm(waiter)?;
-                        stop.check().map_err(PreflightError::Stop)?;
+                        stop.check_preflight()?;
                         self.0.write_all(&[grant]).map_err(PreflightError::Host)?;
                         return Ok((scope, waiter, self.0));
                     }
