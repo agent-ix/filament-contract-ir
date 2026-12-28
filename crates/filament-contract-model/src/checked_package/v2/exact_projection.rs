@@ -4103,6 +4103,7 @@ fn project_collection_element(
         .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))
 }
 
+#[implements("FR-352-AC-21", "FR-352-AC-50")]
 fn compare_source_collection_value(
     mut expected: &ValueType,
     mut actual: &ValueType,
@@ -4155,11 +4156,18 @@ fn compare_source_collection_value(
             (ValueType::BoundedQuantity(_), ValueType::BoundedQuantity(_))
             | (ValueType::CarriedQuantity(_), ValueType::CarriedQuantity(_))
             | (
+                ValueType::Quantity(UnitId::Declared(_)),
+                ValueType::Quantity(UnitId::Declared(_)),
+            ) => {
+                return expected
+                    .try_eq_bounded(actual, budget.bounds(), budget.storage())
+                    .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop));
+            }
+            (
                 ValueType::Quantity(UnitId::Compound(_)),
                 ValueType::Quantity(UnitId::Compound(_)),
             ) => {
-                // These leaves have no Exact projection here. Their derived
-                // equality may materialize numeric caches before that refusal.
+                // A compound unit still requires an authoritative projection.
                 return Err(source_collection_error(
                     requested,
                     at,

@@ -1168,7 +1168,7 @@ fn nested_bounded_quantity_maps() -> (
 /// Trace: FR-357-AC-20, FR-352-AC-50.
 #[trace("TC-473", "FR-357-AC-20", "FR-352-AC-50")]
 #[test]
-fn unsupported_nested_bounded_quantities_keep_unsupported_exact_refusal() {
+fn nested_bounded_quantities_compare_the_selected_type_with_caller_limits() {
     use filament_contract_model::{exact_fixture, CheckedNodeOwner, SelectedSourceUnitRow};
     use filament_exact::{MapType, PathSegment, Quantity, UnitId, ValueType};
     let (package, outer, inner, bounded) = nested_bounded_quantity_maps();
@@ -1192,7 +1192,8 @@ fn unsupported_nested_bounded_quantities_keep_unsupported_exact_refusal() {
         )
         .unwrap(),
     );
-    let leaf = |cold: bool| {
+    let maximum = "680564733841876926926749214863536422913";
+    let leaf = |cold: bool, maximum: &str| {
         let quantity = |decimal: &str| {
             let parsed = filament_contract_model::exact_fixture::integer(decimal);
             let magnitude = if cold {
@@ -1209,14 +1210,14 @@ fn unsupported_nested_bounded_quantities_keep_unsupported_exact_refusal() {
             filament_contract_model::exact_fixture::quantity_bounds(
                 unit.clone(),
                 Some(quantity("170141183460469231731687303715884105728")),
-                Some(quantity("680564733841876926926749214863536422913")),
+                Some(quantity(maximum)),
             )
             .unwrap(),
         )
     };
-    let rows = |cold: bool| {
-        let inner_payload = leaf(cold);
-        let outer_payload = leaf(cold);
+    let rows = |outer_maximum| {
+        let inner_payload = leaf(true, maximum);
+        let outer_payload = leaf(true, outer_maximum);
         let (ValueType::BoundedQuantity(left), ValueType::BoundedQuantity(right)) =
             (&inner_payload, &outer_payload)
         else {
@@ -1288,7 +1289,7 @@ fn unsupported_nested_bounded_quantities_keep_unsupported_exact_refusal() {
         .unwrap();
     let projection = bounded_project(&package, &bounded, &selected).unwrap();
     assert_eq!(projection.type_node(), &bounded);
-    assert_eq!(projection.value_type(), &leaf(false));
+    assert_eq!(projection.value_type(), &leaf(false, maximum));
     let mut limits = *exact_fixture::bounds().limits();
     limits.integer_bits = 128;
     let bounds = filament_exact::Bounds::new(limits, filament_exact::Cancel::new());
@@ -1307,13 +1308,47 @@ fn unsupported_nested_bounded_quantities_keep_unsupported_exact_refusal() {
         )
     ));
     assert_eq!(storage.live(), 0);
-    let joined = bounded_collection_rows(&package, rows(true)).unwrap();
-    let error = bounded_project(&package, &outer, &joined)
-        .expect_err("unsupported nested bounded-quantity leaf");
+    let select_maps = |outer_maximum| {
+        selected
+            .with_source_collection_rows_bounded(
+                &package,
+                rows(outer_maximum),
+                &exact_fixture::bounds(),
+                &exact_fixture::storage(),
+            )
+            .unwrap()
+    };
+    let joined = select_maps(maximum);
+    let projection = bounded_project(&package, &outer, &joined).unwrap();
+    let ValueType::Map(outer_type) = projection.value_type() else {
+        panic!("outer map");
+    };
+    let ValueType::Map(inner_type) = outer_type.values() else {
+        panic!("inner map");
+    };
+    assert_eq!(inner_type.values(), &leaf(false, maximum));
+    let stopped = package
+        .project_exact_type_bounded(&outer, &joined, &bounds, &storage)
+        .unwrap_err();
+    assert!(matches!(
+        stopped,
+        filament_contract_model::ExactTypeProjectionBoundedError::Stopped(
+            filament_exact::Stop::ValueLimit {
+                limit: filament_exact::LimitKind::IntegerBits,
+                bound: 128,
+                ..
+            }
+        )
+    ));
+    assert_eq!(storage.live(), 0);
+    let altered = select_maps("680564733841876926926749214863536422912");
+    let error = bounded_project(&package, &outer, &altered)
+        .expect_err("a changed nested bound must refuse");
     assert_eq!(
         error.code,
-        ExactTypeProjectionErrorCode::UnsupportedExactType
+        ExactTypeProjectionErrorCode::MismatchedIdentityWitness
     );
+    assert_eq!(error.at.as_deref(), Some(&inner));
 }
 
 /// Trace: FR-357-AC-20.

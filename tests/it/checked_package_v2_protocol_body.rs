@@ -11661,9 +11661,12 @@ fn protocol_channel_admits_fifo_carried_quantity_key() {
     use filament_contract_model::{
         exact_fixture, ExactTypeProjectionBoundedError, ExactTypeProjectionErrorCode,
         SelectedExactDeclarationForm, SelectedExactDeclarationRow, SelectedExactIdentities,
-        SelectedExactIdentity,
+        SelectedExactIdentity, SelectedSourceCollectionRow,
     };
-    use filament_exact::{PathSegment, QuantityCarrier, RoundingMode, UnitId, ValueType};
+    use filament_exact::{
+        CollectionKind, CollectionType, PathSegment, QuantityCarrier, RoundingMode, UnitId,
+        ValueType,
+    };
 
     let (mut package, _) = package_with_member_queue();
     let dimension_identity = "ix://test/families/dimension/Length";
@@ -11816,20 +11819,24 @@ fn protocol_channel_admits_fifo_carried_quantity_key() {
         exact_fixture::node_key("test/families", vec![PathSegment::Text("metre".into())], 0)
             .unwrap(),
     );
-    let selected = SelectedExactIdentities::from_stage_rows_bounded(
-        &admitted,
-        [SelectedExactDeclarationRow::new(
-            unit_node,
-            "test/families",
-            SelectedExactDeclarationForm::DeclaredUnit,
-            unit_identity,
-            SelectedExactIdentity::DeclaredUnit(unit_id.clone()),
-        )],
-        [],
-        &bounds,
-        &storage,
-    )
-    .unwrap();
+    let unit_row = SelectedExactDeclarationRow::new(
+        unit_node,
+        "test/families",
+        SelectedExactDeclarationForm::DeclaredUnit,
+        unit_identity,
+        SelectedExactIdentity::DeclaredUnit(unit_id.clone()),
+    );
+    let with_unit = |package| {
+        SelectedExactIdentities::from_stage_rows_bounded(
+            package,
+            [unit_row.clone()],
+            [],
+            &bounds,
+            &storage,
+        )
+        .unwrap()
+    };
+    let selected = with_unit(&admitted);
     for node in [quantity, parameter] {
         let projection = admitted
             .project_exact_type_bounded(&node.node_id, &selected, &bounds, &storage)
@@ -11981,10 +11988,52 @@ fn protocol_channel_admits_fifo_carried_quantity_key() {
         CheckedPackageReadLimits::bounded(),
         &sequence_evidence,
     );
-    assert!(
-        matches!(sequence_result, CheckedPackageV2ReadResult::Admitted(_)),
-        "Sequence<Quantity> FIFO key should admit: {sequence_result:?}"
-    );
+    let CheckedPackageV2ReadResult::Admitted(admitted) = sequence_result else {
+        panic!("Sequence<Quantity> FIFO key should admit: {sequence_result:?}");
+    };
+    let graph = admitted.resolved_graph();
+    let element = &graph
+        .nodes
+        .iter()
+        .find(|node| node.semantic_form.as_ref() == "carried_quantity")
+        .unwrap()
+        .node_id;
+    let sequence = &graph
+        .nodes
+        .iter()
+        .find(|node| {
+            node.semantic_form.as_ref() == "sequence"
+                && node.dependencies.as_slice() == std::slice::from_ref(element)
+        })
+        .unwrap()
+        .node_id;
+    let selected = with_unit(&admitted);
+    let carried = admitted
+        .project_exact_type_bounded(element, &selected, &bounds, &storage)
+        .unwrap();
+    let expected = exact_fixture::collection(CollectionType::new(
+        CollectionKind::Sequence,
+        exact_fixture::copy_value(carried.value_type()),
+        None,
+    ));
+    let selected = selected
+        .with_source_collection_rows_bounded(
+            &admitted,
+            [SelectedSourceCollectionRow {
+                structural_node: sequence.clone(),
+                base_node: sequence.clone(),
+                key_node: None,
+                element_node: element.clone(),
+                value_type: exact_fixture::copy_value(&expected).into(),
+            }],
+            &bounds,
+            &storage,
+        )
+        .unwrap();
+    let projected = admitted
+        .project_exact_type_bounded(sequence, &selected, &bounds, &storage)
+        .unwrap();
+    assert_eq!(projected.value_type(), &expected);
 }
 
 /// A FIFO channel keyed by a type built over a model-owned unit node
