@@ -813,7 +813,7 @@ mod tests {
         assert_eq!(telemetry.events.oom, 0);
         assert!(fs::read_to_string(fixture.directory.join("out/descendant"))
             .unwrap()
-            .contains("filament-proof-"));
+            .contains("/cgk-"));
     }
 
     #[test]
