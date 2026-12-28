@@ -468,6 +468,15 @@ impl RootScopeProbe {
         observation.baseline.is_some() && !observation.cleanup_confirmed
     }
 
+    pub(super) fn confirmed_memory_ceiling(&self) -> Option<ProofMemoryCeiling> {
+        self.0
+            .lock()
+            .unwrap()
+            .baseline
+            .as_ref()
+            .map(|baseline| baseline.ceiling)
+    }
+
     pub(super) fn begin(&self, scope: &MemoryScope) -> io::Result<()> {
         let ceiling = scope
             .proof_ceiling

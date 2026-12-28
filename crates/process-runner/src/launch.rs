@@ -1365,11 +1365,14 @@ fn wait_until(
                     .root_scope
                     .as_deref()
                     .expect("root gate belongs to root scope");
-                let reported = match gate.poll_worker_status(ManagerStop {
-                    cancel,
-                    deadline,
-                    proof: Some(proof),
-                }) {
+                let reported = match gate.poll_worker_status_with_ceiling(
+                    ManagerStop {
+                        cancel,
+                        deadline,
+                        proof: Some(proof),
+                    },
+                    root.confirmed_memory_ceiling(),
+                ) {
                     Ok(reported) => Ok(reported),
                     Err(PreflightError::Stop(_)) => continue,
                     Err(

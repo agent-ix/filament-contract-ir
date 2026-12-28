@@ -16,7 +16,7 @@ use std::{
 use filament_exact::{Stop, StopRecord, StorageBudget, StorageClass, StorageLease};
 
 use crate::{
-    memory::{ManagerStop, PreflightError, PreflightStop},
+    memory::{ManagerStop, PreflightError, PreflightStop, ProofMemoryCeiling},
     proof::ProofBudget,
     root_worker_output::ProofOutputGrant,
     scope_gate_wire::{OUTPUT_ENDPOINT, WORKER_ABI, WORKER_ENDPOINT, WORKER_FD_ENV, WORKER_START},
@@ -155,6 +155,7 @@ impl RootWorkerAbort {
 pub struct RootWorkerPeer {
     stream: UnixStream,
     headroom: RootWorkerHeadroom,
+    confirmed_memory_ceiling: Option<ProofMemoryCeiling>,
 }
 
 /// Keep this with any live transport buffers or packets charged to its storage.
@@ -197,6 +198,11 @@ impl RootWorkerHeadroom {
 }
 
 impl RootWorkerPeer {
+    /// Controller-confirmed physical root memory at trusted activation, when available.
+    pub const fn confirmed_memory_ceiling(&self) -> Option<ProofMemoryCeiling> {
+        self.confirmed_memory_ceiling
+    }
+
     /// Transfer ownership to the supervisor transport. Keep the headroom
     /// alive through decoding and use of all retained transport data.
     pub fn into_parts(self) -> (UnixStream, RootWorkerHeadroom) {
@@ -298,6 +304,7 @@ impl ProofBudget {
                         activation: PendingWorkerActivation {
                             supervisor: RootWorkerPeer {
                                 stream: supervisor,
+                                confirmed_memory_ceiling: None,
                                 headroom: RootWorkerHeadroom {
                                     shared: Arc::new(ReservedHeadroom {
                                         storage: StorageBudget::new(
@@ -357,11 +364,16 @@ impl PendingWorkerActivation {
             .map_err(|_| io::Error::other("root worker supervisor declined activation"))
     }
 
-    pub(super) fn publish_confined(self, stop: ManagerStop<'_>) -> Result<(), PreflightError> {
+    pub(super) fn publish_confined(
+        mut self,
+        stop: ManagerStop<'_>,
+        ceiling: Option<ProofMemoryCeiling>,
+    ) -> Result<(), PreflightError> {
         stop.check().map_err(PreflightError::Stop)?;
         if self.abort.requested() {
             return Err(PreflightError::Stop(PreflightStop::WorkerAborted));
         }
+        self.supervisor.confirmed_memory_ceiling = ceiling;
         let abort = self.abort.clone();
         self.send().map_err(|_| {
             abort.request();

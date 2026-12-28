@@ -2,10 +2,12 @@
 //! Installed tool execution inside a confined proof worker. The supervisor owns proof authority.
 
 use std::{
+    fs::File,
     io,
     net::Shutdown,
     num::{NonZeroU64, NonZeroUsize},
     os::unix::net::UnixStream,
+    path::{Path, PathBuf},
     process::Command,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -105,6 +107,20 @@ pub struct ConfinedPhaseRun {
     _capture: StorageLease,
 }
 
+/// One anonymous sealed source, retained under the worker's workspace budget.
+pub struct ConfinedSealedSource {
+    file: File,
+    path: PathBuf,
+    _lease: StorageLease,
+}
+
+impl ConfinedSealedSource {
+    /// Exact compiler input path and diagnostic association for this phase descriptor.
+    pub fn command_path(&self) -> &Path {
+        &self.path
+    }
+}
+
 impl ConfinedPhaseRun {
     /// Read the typed phase result and complete output for successful completion.
     /// The phase did not establish a separate hard memory ceiling.
@@ -164,6 +180,7 @@ pub struct ConfinedPhaseRunner<'a> {
     work_cancel: Cancel,
     deadline: Arc<Mutex<Instant>>,
     wire_deadline: RootWorkerDeadline,
+    hard_cap: Option<NonZeroU64>,
     memory: StorageBudget,
     stopped: Arc<OnceLock<Arc<StopRecord>>>,
     poisoned: bool,
@@ -182,6 +199,31 @@ impl<'a> ConfinedPhaseRunner<'a> {
         deadline: RootWorkerDeadline,
         cancel: &'a Cancel,
         workspace_bytes: NonZeroU64,
+    ) -> io::Result<Self> {
+        Self::from_bootstrap(channel, deadline, cancel, workspace_bytes, None)
+    }
+
+    /// Initialize from the authenticated supervisor's confirmed effective cgroup cap.
+    ///
+    /// # Errors
+    /// Refuses an invalid physical cap or workspace exceeding it before claiming the runner.
+    pub fn from_authenticated_bootstrap_with_hard_cap(
+        channel: ConfinedWorkerChannel<'a>,
+        deadline: RootWorkerDeadline,
+        cancel: &'a Cancel,
+        workspace_bytes: NonZeroU64,
+        hard_cap: NonZeroU64,
+    ) -> io::Result<Self> {
+        validate_worker_hard_cap(workspace_bytes, hard_cap)?;
+        Self::from_bootstrap(channel, deadline, cancel, workspace_bytes, Some(hard_cap))
+    }
+
+    fn from_bootstrap(
+        channel: ConfinedWorkerChannel<'a>,
+        deadline: RootWorkerDeadline,
+        cancel: &'a Cancel,
+        workspace_bytes: NonZeroU64,
+        hard_cap: Option<NonZeroU64>,
     ) -> io::Result<Self> {
         let wire_deadline = deadline;
         let deadline = Arc::new(Mutex::new(deadline.instant()?));
@@ -210,10 +252,45 @@ impl<'a> ConfinedPhaseRunner<'a> {
             work_cancel,
             deadline,
             wire_deadline,
+            hard_cap,
             memory: StorageBudget::new(StorageClass::Workspace, workspace_bytes.get()),
             stopped,
             poisoned: false,
         })
+    }
+
+    /// Effective physical root cap from the authenticated controller readback.
+    pub const fn confirmed_hard_cap(&self) -> Option<NonZeroU64> {
+        self.hard_cap
+    }
+
+    /// Seal exact generated source and retain its bytes in the worker workspace.
+    ///
+    /// # Errors
+    /// Returns a typed stop or a source setup failure.
+    pub fn seal_source(&self, bytes: &[u8]) -> Result<ConfinedSealedSource, ConfinedPhaseError> {
+        self.poll()?;
+        let lease = self.retain(bytes.len() as u64)?;
+        let result = seal_source(bytes, lease);
+        self.poll()?;
+        result.map_err(source_error)
+    }
+
+    /// Run a configured command with only this phase inheriting the sealed source descriptor.
+    ///
+    /// # Errors
+    /// Returns a typed stop, source setup error, or bounded phase failure.
+    pub fn run_with_source(
+        &mut self,
+        source: &ConfinedSealedSource,
+        stdin: Vec<u8>,
+        limits: ConfinedPhaseLimits,
+        configure: impl FnOnce(&Path) -> Command,
+    ) -> Result<ConfinedPhaseRun, ConfinedPhaseError> {
+        self.poll()?;
+        let mut command = configure(source.command_path());
+        inherit_source(&mut command, &source.file);
+        self.run(command, stdin, limits)
     }
 
     /// The same absolute deadline used for framed I/O and all installed phases.
@@ -363,7 +440,7 @@ impl<'a> ConfinedPhaseRunner<'a> {
         }
     }
 
-    fn retain(&mut self, bytes: u64) -> Result<StorageLease, ConfinedPhaseError> {
+    fn retain(&self, bytes: u64) -> Result<StorageLease, ConfinedPhaseError> {
         self.memory.reserve(bytes).map_err(|error| {
             let stop = StopRecord::from_kernel(error, "storage.workspace_bytes")
                 .expect("worker storage reserve only denies its byte bound");
@@ -402,6 +479,78 @@ impl<'a> ConfinedPhaseRunner<'a> {
             source,
             stop: self.stopped.get().cloned(),
         }
+    }
+}
+
+fn validate_worker_hard_cap(workspace: NonZeroU64, hard_cap: NonZeroU64) -> io::Result<()> {
+    let validated = crate::memory::proof_memory_ceiling(hard_cap.get())
+        .map_err(|_| io::Error::other("worker physical cap cannot be validated"))?;
+    if workspace > hard_cap
+        || hard_cap > crate::proof::PROOF_MEMORY_BYTES
+        || validated.effective_bytes() != hard_cap
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid confirmed worker cap or workspace",
+        ));
+    }
+    Ok(())
+}
+
+fn source_error(source: io::Error) -> ConfinedPhaseError {
+    ConfinedPhaseError::Process(ProcessError::Io {
+        phase: crate::process::ProcessFailurePhase::Selection,
+        source,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn seal_source(bytes: &[u8], lease: StorageLease) -> io::Result<ConfinedSealedSource> {
+    use rustix::fs::{fcntl_add_seals, memfd_create, MemfdFlags, SealFlags};
+    use std::{io::Write, os::fd::AsRawFd};
+
+    let mut writable = File::from(memfd_create(
+        c"filament-verus-source.rs",
+        MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING | MemfdFlags::NOEXEC_SEAL,
+    )?);
+    writable.write_all(bytes)?;
+    fcntl_add_seals(
+        &writable,
+        SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL,
+    )?;
+    let file = File::open(format!("/proc/self/fd/{}", writable.as_raw_fd()))?;
+    let path = PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
+    Ok(ConfinedSealedSource {
+        file,
+        path,
+        _lease: lease,
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn seal_source(_: &[u8], _: StorageLease) -> io::Result<ConfinedSealedSource> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "sealed source requires Linux memfd",
+    ))
+}
+
+#[allow(unsafe_code)] // Only the spawned child clears close-on-exec for the borrowed sealed descriptor.
+fn inherit_source(command: &mut Command, source: &File) {
+    use rustix::io::{fcntl_setfd, FdFlags};
+    use std::os::unix::process::CommandExt;
+
+    // The caller holds the original descriptor through spawn. The closure needs its exact
+    // number because the command's source argument already refers to that descriptor.
+    use std::os::fd::AsRawFd;
+    let fd = source.as_raw_fd();
+    // SAFETY: the descriptor is live through this synchronous launch and fcntl is async-signal-safe.
+    unsafe {
+        command.pre_exec(move || {
+            use std::os::fd::BorrowedFd;
+            fcntl_setfd(BorrowedFd::borrow_raw(fd), FdFlags::empty())?;
+            Ok(())
+        });
     }
 }
 
@@ -583,6 +732,16 @@ mod tests {
 
     use super::*;
     use crate::proof::ProofCeilings;
+
+    #[test]
+    fn authenticated_root_cap_admits_only_aligned_bounded_workspace() {
+        let cap = crate::memory::proof_memory_ceiling(8 * 1024 * 1024)
+            .unwrap()
+            .effective_bytes();
+        assert!(validate_worker_hard_cap(cap, cap).is_ok());
+        assert!(validate_worker_hard_cap(NonZeroU64::new(cap.get() + 1).unwrap(), cap).is_err());
+        assert!(validate_worker_hard_cap(cap, NonZeroU64::new(cap.get() + 1).unwrap()).is_err());
+    }
 
     #[test]
     fn confined_phase_deadline_crosses_worker_boundary_without_restarting() {

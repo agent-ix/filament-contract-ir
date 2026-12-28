@@ -160,9 +160,15 @@ impl RootGate {
         self.activation.take();
     }
 
-    pub(super) fn poll_worker_status(
+    #[cfg(test)]
+    fn poll_worker_status(&mut self, stop: ManagerStop<'_>) -> Result<bool, PreflightError> {
+        self.poll_worker_status_with_ceiling(stop, None)
+    }
+
+    pub(super) fn poll_worker_status_with_ceiling(
         &mut self,
         stop: ManagerStop<'_>,
+        ceiling: Option<crate::memory::ProofMemoryCeiling>,
     ) -> Result<bool, PreflightError> {
         let reported = self.poll_status().map_err(|error| {
             self.discard_pending_activation();
@@ -170,7 +176,7 @@ impl RootGate {
         })?;
         if self.confined_ready {
             if let Some(activation) = self.activation.take() {
-                activation.publish_confined(stop)?;
+                activation.publish_confined(stop, ceiling)?;
             }
         }
         Ok(reported)
@@ -664,9 +670,13 @@ mod tests {
         assert!(!gate.poll_worker_status(stop).unwrap());
         assert!(activation.is_waiting());
         waiter.write_all(&[0; 3]).unwrap();
-        assert!(!gate.poll_worker_status(stop).unwrap());
+        let ceiling = crate::memory::proof_memory_ceiling(16 * 1024 * 1024 + 1).unwrap();
+        assert!(!gate
+            .poll_worker_status_with_ceiling(stop, Some(ceiling))
+            .unwrap());
         assert!(gate.confined_ready());
         let peer = activation.wait().unwrap();
+        assert_eq!(peer.confirmed_memory_ceiling(), Some(ceiling));
         assert!(!gate.poll_worker_status(stop).unwrap());
         drop(peer);
         assert_eq!(budget.memory().live(), 0);
@@ -961,7 +971,9 @@ mod tests {
     }
 
     fn confined_fixture_response(activation: crate::root_worker::RootWorkerActivation<'_>) {
-        let (mut peer, _headroom) = activation.wait().unwrap().into_parts();
+        let peer = activation.wait().unwrap();
+        assert!(peer.confirmed_memory_ceiling().is_none());
+        let (mut peer, _headroom) = peer.into_parts();
         peer.set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
         let mut response = [0; 8];
@@ -1237,6 +1249,15 @@ mod tests {
             request[4..12].try_into().unwrap(),
         ));
         let cancel = Cancel::new();
+        let denied = ConfinedPhaseRunner::from_authenticated_bootstrap_with_hard_cap(
+            channel,
+            deadline,
+            &cancel,
+            NonZeroU64::new(64 * 1024 * 1024).unwrap(),
+            NonZeroU64::new(4 * 1024 * 1024).unwrap(),
+        );
+        assert!(matches!(denied, Err(error) if error.kind() == io::ErrorKind::InvalidInput));
+        let channel = ConfinedWorkerChannel::verify(&stream).unwrap();
         let mut phases = ConfinedPhaseRunner::from_authenticated_bootstrap(
             channel,
             deadline,
@@ -1244,6 +1265,7 @@ mod tests {
             NonZeroU64::new(256 * 1024).unwrap(),
         )
         .unwrap();
+        assert!(phases.confirmed_hard_cap().is_none());
         let second = ConfinedPhaseRunner::from_authenticated_bootstrap(
             ConfinedWorkerChannel::verify(&stream).unwrap(),
             deadline,
@@ -1304,6 +1326,25 @@ mod tests {
                 Err(ConfinedPhaseError::Cleanup { .. })
             ));
         } else {
+            let sealed = phases.seal_source(b"fn exact() {}\n").unwrap();
+            assert!(fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(sealed.command_path())
+                .is_err());
+            let copied = phases
+                .run_with_source(&sealed, Vec::new(), limits, |path| {
+                    let mut command = Command::new("/usr/bin/cat");
+                    command.arg(path);
+                    command
+                })
+                .unwrap();
+            assert_eq!(
+                copied.process().stdout.as_deref(),
+                Some(b"fn exact() {}\n".as_slice())
+            );
+            drop(copied);
+            drop(sealed);
             let mut tool = Command::new("/usr/bin/cat");
             tool.args(["source", "-"])
                 .current_dir(std::env::current_dir().unwrap());
