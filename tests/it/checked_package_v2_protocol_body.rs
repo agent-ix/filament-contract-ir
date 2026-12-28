@@ -11604,9 +11604,16 @@ fn protocol_channel_admits_fifo_keys_with_stable_structural_leaves() {
 }
 
 /// Trace: FR-372-AC-2
-#[trace("FR-372-AC-2")]
+#[trace("FR-372-AC-2", "FR-352-AC-50")]
 #[test]
 fn protocol_channel_admits_fifo_carried_quantity_key() {
+    use filament_contract_model::{
+        exact_fixture, ExactTypeProjectionBoundedError, ExactTypeProjectionErrorCode,
+        SelectedExactDeclarationForm, SelectedExactDeclarationRow, SelectedExactIdentities,
+        SelectedExactIdentity,
+    };
+    use filament_exact::{PathSegment, QuantityCarrier, RoundingMode, UnitId, ValueType};
+
     let (mut package, _) = package_with_member_queue();
     let dimension_identity = "ix://test/families/dimension/Length";
     let unit_identity = "ix://test/families/unit/metre";
@@ -11721,10 +11728,90 @@ fn protocol_channel_admits_fifo_carried_quantity_key() {
         CheckedPackageReadLimits::bounded(),
         &evidence,
     );
-    assert!(
-        matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
-        "carried Quantity FIFO key should admit: {result:?}"
+    let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
+        panic!("carried Quantity FIFO key should admit: {result:?}");
+    };
+    let graph = admitted.resolved_graph();
+    let quantity = graph
+        .nodes
+        .iter()
+        .find(|node| node.semantic_form.as_ref() == "carried_quantity")
+        .unwrap();
+    let parameter = graph
+        .nodes
+        .iter()
+        .find(|node| {
+            node.semantic_form.as_ref() == "parameter" && node.semantic_type == quantity.node_id
+        })
+        .unwrap();
+    let unit_node = checked_node_id(&unit);
+    let bounds = exact_fixture::bounds();
+    let storage = exact_fixture::storage();
+    let missing = admitted
+        .project_exact_type_bounded(
+            &quantity.node_id,
+            &SelectedExactIdentities::empty(),
+            &bounds,
+            &storage,
+        )
+        .unwrap_err();
+    assert!(matches!(
+        missing,
+        ExactTypeProjectionBoundedError::Refused(error)
+            if error.code == ExactTypeProjectionErrorCode::UnavailableIdentityWitness
+                && error.at.as_deref() == Some(&unit_node)
+    ));
+    let unit_id = UnitId::Declared(
+        exact_fixture::node_key("test/families", vec![PathSegment::Text("metre".into())], 0)
+            .unwrap(),
     );
+    let selected = SelectedExactIdentities::from_stage_rows_bounded(
+        &admitted,
+        [SelectedExactDeclarationRow::new(
+            unit_node,
+            "test/families",
+            SelectedExactDeclarationForm::DeclaredUnit,
+            unit_identity,
+            SelectedExactIdentity::DeclaredUnit(unit_id.clone()),
+        )],
+        [],
+        &bounds,
+        &storage,
+    )
+    .unwrap();
+    for node in [quantity, parameter] {
+        let projection = admitted
+            .project_exact_type_bounded(&node.node_id, &selected, &bounds, &storage)
+            .unwrap();
+        let ValueType::CarriedQuantity(carried) = projection.value_type() else {
+            panic!("declared carried quantity");
+        };
+        assert_eq!(projection.type_node(), &quantity.node_id);
+        assert_eq!(carried.unit(), &unit_id);
+        assert!(matches!(
+            carried.carrier(),
+            QuantityCarrier::Integer {
+                rounding: RoundingMode::Exact,
+                ..
+            }
+        ));
+    }
+    let foreign = crate::read_and_account(
+        &canonical(&package),
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+    );
+    let CheckedPackageV2ReadResult::Admitted(foreign) = foreign else {
+        panic!("independent package read should admit: {foreign:?}");
+    };
+    let refusal = foreign
+        .project_exact_type_bounded(&quantity.node_id, &selected, &bounds, &storage)
+        .unwrap_err();
+    assert!(matches!(
+        refusal,
+        ExactTypeProjectionBoundedError::Refused(error)
+            if error.code == ExactTypeProjectionErrorCode::ForeignNode
+    ));
 
     // FSL represents `Quantity<m>` as a one-term compound unit; exponent 2
     // exercises a compound-unit quantity as a separate FIFO key.

@@ -1059,10 +1059,11 @@ fn nested_bounded_quantity_maps() -> (
     )
 }
 
-/// Trace: FR-357-AC-20.
-#[trace("TC-473", "FR-357-AC-20")]
+/// Trace: FR-357-AC-20, FR-352-AC-50.
+#[trace("TC-473", "FR-357-AC-20", "FR-352-AC-50")]
 #[test]
 fn unsupported_nested_bounded_quantities_keep_unsupported_exact_refusal() {
+    use filament_contract_model::{exact_fixture, CheckedNodeOwner, SelectedSourceUnitRow};
     use filament_exact::{MapType, PathSegment, Quantity, UnitId, ValueType};
     let (package, outer, inner, bounded) = nested_bounded_quantity_maps();
     assert_eq!(
@@ -1139,12 +1140,67 @@ fn unsupported_nested_bounded_quantities_keep_unsupported_exact_refusal() {
         );
         [inner_row, outer_row]
     };
-    let leaf_error = bounded_project(&package, &bounded, &SelectedExactIdentities::empty())
-        .expect_err("bounded quantity Exact leaves remain unsupported");
+    let unit_node = package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|node| node.semantic_form.as_ref() == "unit")
+        .unwrap();
+    let Some(CheckedNodeOwner::Source {
+        authority,
+        identity,
+    }) = unit_node.owner.as_ref()
+    else {
+        panic!("the original unit belongs to the selected source");
+    };
+    let missing = bounded_project(&package, &bounded, &SelectedExactIdentities::empty())
+        .expect_err("the unit must have a checked source witness");
     assert_eq!(
-        leaf_error.code,
-        ExactTypeProjectionErrorCode::UnsupportedExactType
+        missing.code,
+        ExactTypeProjectionErrorCode::UnavailableIdentityWitness
     );
+    assert_eq!(missing.at.as_deref(), Some(&unit_node.node_id));
+    let selected = SelectedExactIdentities::empty()
+        .with_admitted_type_rows_bounded(
+            &package,
+            &[],
+            &[SelectedSourceUnitRow::new(
+                unit_node.node_id.clone(),
+                authority.clone(),
+                identity.clone(),
+                unit_node
+                    .declaration
+                    .as_ref()
+                    .unwrap()
+                    .qualified_name
+                    .clone(),
+                unit.clone(),
+            )],
+            &exact_fixture::bounds(),
+            &exact_fixture::storage(),
+        )
+        .unwrap();
+    let projection = bounded_project(&package, &bounded, &selected).unwrap();
+    assert_eq!(projection.type_node(), &bounded);
+    assert_eq!(projection.value_type(), &leaf(false));
+    let mut limits = *exact_fixture::bounds().limits();
+    limits.integer_bits = 128;
+    let bounds = filament_exact::Bounds::new(limits, filament_exact::Cancel::new());
+    let storage = exact_fixture::storage();
+    let stop = package
+        .project_exact_type_bounded(&bounded, &selected, &bounds, &storage)
+        .unwrap_err();
+    assert!(matches!(
+        stop,
+        filament_contract_model::ExactTypeProjectionBoundedError::Stopped(
+            filament_exact::Stop::ValueLimit {
+                limit: filament_exact::LimitKind::IntegerBits,
+                bound: 128,
+                ..
+            }
+        )
+    ));
+    assert_eq!(storage.live(), 0);
     let joined = bounded_collection_rows(&package, rows(true)).unwrap();
     let error = bounded_project(&package, &outer, &joined)
         .expect_err("unsupported nested bounded-quantity leaf");
