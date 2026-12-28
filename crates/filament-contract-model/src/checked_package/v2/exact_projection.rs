@@ -13,16 +13,18 @@ use super::{
     CheckedTerm, CompositeTypeForm, LiteralKind, ModelForm, ScalarTypeForm, ValueForm,
 };
 use filament_exact::{
-    Bounds, CardinalityBound, CarriedQuantityType, CollectionKind, CollectionType, EffectiveId,
-    EnumShape, FieldDeclaration, FloatType, IeeeWidth, Integer, IntegerInterval, MapType, MemberId,
-    MemberOwner, NodeKey, Presence, QuantityCarrier, RationalDomain, StorageBox, StorageBudget,
-    TextProfile, TextType, UnionMember, UnitId, ValueType, VariantId,
+    Bounds, CardinalityBound, CarriedQuantityType, CollectionKind, CollectionType, DecimalType,
+    EffectiveId, EnumShape, FieldDeclaration, FloatType, IeeeWidth, Integer, IntegerInterval,
+    MapType, MemberId, MemberOwner, NodeKey, Presence, QuantityCarrier, RationalDomain,
+    RoundingMode, StorageBox, StorageBudget, TextProfile, TextType, UnionMember, UnitId, ValueType,
+    VariantId,
 };
 use ix_trace_rs::implements;
 use std::sync::Arc;
 
 mod complete_witness;
 mod model_union;
+mod quantity;
 pub use model_union::{
     ModelUnionScope, SelectedModelUnionCaseRow, SelectedModelUnionPayload, SelectedModelUnionRow,
 };
@@ -1136,20 +1138,31 @@ fn exact_collection_kind(form: CompositeTypeForm) -> Option<CollectionKind> {
     }
 }
 
-pub(super) fn source_map_key_matches(
+#[implements("FR-357-AC-24")]
+fn source_map_key_matches(
     package: &CheckedPackageV2,
     row: &SelectedSourceCollectionRow,
-) -> bool {
+    requested: &CheckedNodeId,
+    work: &mut ProjectionBudget<'_>,
+) -> Result<bool, ExactTypeProjectionError> {
     let Some(key_node) = &row.key_node else {
-        return false;
+        return Ok(false);
     };
     let Some([key, value]) = package.term(&row.base_node).and_then(typed_aggregate) else {
-        return false;
+        return Ok(false);
     };
-    typed_binding(key, "key").and_then(typed_reference) == Some(key_node)
-        && typed_binding(value, "value").and_then(typed_reference) == Some(&row.element_node)
-        && matches!(row.value_type.as_ref(), ValueType::Map(map)
-            if map_key_type(package.node_kind(key_node)).as_ref() == Some(map.key()))
+    if typed_binding(key, "key").and_then(typed_reference) != Some(key_node)
+        || typed_binding(value, "value").and_then(typed_reference) != Some(&row.element_node)
+    {
+        return Ok(false);
+    }
+    let ValueType::Map(map) = row.value_type.as_ref() else {
+        return Ok(false);
+    };
+    let Some(expected) = package.project_map_key_type(requested, key_node, work)? else {
+        return Ok(false);
+    };
+    compare_source_collection_value(&expected, map.key(), requested, key_node, work)
 }
 
 /// The Exact key type of a package map whose emitted key node has `kind`: the
@@ -1270,7 +1283,7 @@ fn validate_source_collection_row(
             "source_map_key",
             1,
         )?;
-        if !source_map_key_matches(package, row) {
+        if !source_map_key_matches(package, row, requested, work)? {
             return Err(source_collection_error(
                 requested,
                 id,
@@ -4052,27 +4065,18 @@ fn project_collection_element(
             work,
         )
     })?;
-    if package.node_kind(at)
-        == Some(CheckedNodeKind::BoundedDomain(
-            BoundedDomainForm::IntegerRange,
-        ))
+    let kind = package.node_kind(at);
+    if let Some(CheckedNodeKind::BoundedDomain(
+        form @ (BoundedDomainForm::IntegerRange
+        | BoundedDomainForm::RationalRange
+        | BoundedDomainForm::DecimalRange),
+    )) = kind
     {
-        let (lower, upper) = package
-            .term(at)
-            .and_then(integer_range_bounds)
-            .ok_or_else(|| {
-                source_collection_error(
-                    requested,
-                    at,
-                    ExactTypeProjectionErrorCode::UnsupportedExactType,
-                    work,
-                )
-            })?;
-        check_native_text(work, lower)?;
-        check_native_text(work, upper)?;
-        return exact_integer_interval(lower, upper, work).map(ValueType::Int);
+        return package
+            .project_numeric_domain(requested, at, form, work)
+            .map(NumericDomain::into_value_type);
     }
-    if node.semantic_type != *at {
+    if node.semantic_type != *at && !projects_declared_type_node(kind) {
         return Err(source_collection_error(
             requested,
             at,
@@ -4099,6 +4103,7 @@ fn project_collection_element(
         .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))
 }
 
+#[implements("FR-352-AC-21", "FR-352-AC-50")]
 fn compare_source_collection_value(
     mut expected: &ValueType,
     mut actual: &ValueType,
@@ -4119,7 +4124,16 @@ fn compare_source_collection_value(
                 (expected, actual) = (left.element(), right.element());
             }
             (ValueType::Map(left), ValueType::Map(right)) => {
-                if left.bound() != right.bound() {
+                // A map key is a leaf. Only the value can extend this walk.
+                if left.bound() != right.bound()
+                    || !compare_source_collection_value(
+                        left.key(),
+                        right.key(),
+                        requested,
+                        at,
+                        budget,
+                    )?
+                {
                     return Ok(false);
                 }
                 (expected, actual) = (left.values(), right.values());
@@ -4142,11 +4156,18 @@ fn compare_source_collection_value(
             (ValueType::BoundedQuantity(_), ValueType::BoundedQuantity(_))
             | (ValueType::CarriedQuantity(_), ValueType::CarriedQuantity(_))
             | (
+                ValueType::Quantity(UnitId::Declared(_)),
+                ValueType::Quantity(UnitId::Declared(_)),
+            ) => {
+                return expected
+                    .try_eq_bounded(actual, budget.bounds(), budget.storage())
+                    .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop));
+            }
+            (
                 ValueType::Quantity(UnitId::Compound(_)),
                 ValueType::Quantity(UnitId::Compound(_)),
             ) => {
-                // These leaves have no Exact projection here. Their derived
-                // equality may materialize numeric caches before that refusal.
+                // A compound unit still requires an authoritative projection.
                 return Err(source_collection_error(
                     requested,
                     at,
@@ -4294,6 +4315,22 @@ fn project_source_collection(
         .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))
 }
 
+enum NumericDomain {
+    Integer(IntegerInterval),
+    Rational(RationalDomain),
+    Decimal(DecimalType),
+}
+
+impl NumericDomain {
+    fn into_value_type(self) -> ValueType {
+        match self {
+            Self::Integer(domain) => ValueType::Int(domain),
+            Self::Rational(domain) => ValueType::Rational(domain),
+            Self::Decimal(domain) => ValueType::Decimal(domain),
+        }
+    }
+}
+
 impl CheckedPackageV2 {
     /// Read one admitted node's semantic type without reparsing its source.
     ///
@@ -4322,7 +4359,171 @@ impl CheckedPackageV2 {
             .map_err(bounded_projection_error)
     }
 
-    #[implements("FR-352-AC-47", "FR-352-AC-48", "FR-352-AC-7")]
+    #[implements("FR-357-AC-24")]
+    fn project_map_key_type(
+        &self,
+        requested: &CheckedNodeId,
+        key_node: &CheckedNodeId,
+        work: &mut ProjectionBudget<'_>,
+    ) -> Result<Option<ValueType>, ExactTypeProjectionError> {
+        match self.node_kind(key_node) {
+            Some(CheckedNodeKind::BoundedDomain(
+                form @ (BoundedDomainForm::IntegerRange
+                | BoundedDomainForm::RationalRange
+                | BoundedDomainForm::DecimalRange),
+            )) => self
+                .project_numeric_domain(requested, key_node, form, work)
+                .map(|domain| Some(domain.into_value_type())),
+            Some(CheckedNodeKind::BoundedDomain(BoundedDomainForm::TextBounds)) => self
+                .project_text_bounds(requested, key_node, work)
+                .map(Some),
+            kind => Ok(map_key_type(kind)),
+        }
+    }
+
+    fn project_text_bounds(
+        &self,
+        requested: &CheckedNodeId,
+        type_id: &CheckedNodeId,
+        work: &mut ProjectionBudget<'_>,
+    ) -> Result<ValueType, ExactTypeProjectionError> {
+        let unsupported = |work: &mut ProjectionBudget<'_>| {
+            exact_diagnostic(
+                work,
+                ExactTypeProjectionErrorCode::UnsupportedExactType,
+                requested,
+                Some(type_id),
+                ExactDiagnosticForm::Literal("bounded_domain/text_bounds"),
+            )
+        };
+        let (lower, upper, profile) = self
+            .term(type_id)
+            .and_then(super::equality_projection::text_bounds)
+            .ok_or_else(|| unsupported(work))?;
+        for text in [lower, upper, profile] {
+            check_native_text(work, text)?;
+        }
+        let lower = lower.parse::<u64>().map_err(|_| unsupported(work))?;
+        let upper = upper.parse::<u64>().map_err(|_| unsupported(work))?;
+        let text = exact_text_type(lower, upper, profile).ok_or_else(|| unsupported(work))?;
+        Ok(ValueType::Text(text))
+    }
+
+    fn project_numeric_domain(
+        &self,
+        requested: &CheckedNodeId,
+        type_id: &CheckedNodeId,
+        form: BoundedDomainForm,
+        work: &mut ProjectionBudget<'_>,
+    ) -> Result<NumericDomain, ExactTypeProjectionError> {
+        macro_rules! unsupported {
+            () => {
+                exact_diagnostic(
+                    work,
+                    ExactTypeProjectionErrorCode::UnsupportedExactType,
+                    requested,
+                    Some(type_id),
+                    self.node(type_id)
+                        .map_or(ExactDiagnosticForm::Literal("unknown_node"), |node| {
+                            ExactDiagnosticForm::Node(&node.node_tag, &node.semantic_form)
+                        }),
+                )
+            };
+        }
+        let value = match form {
+            BoundedDomainForm::IntegerRange => {
+                let (lower, upper) = self
+                    .term(type_id)
+                    .and_then(integer_range_bounds)
+                    .ok_or_else(|| unsupported!())?;
+                check_native_text(work, lower)?;
+                check_native_text(work, upper)?;
+                NumericDomain::Integer(exact_integer_interval(lower, upper, work)?)
+            }
+            BoundedDomainForm::RationalRange => {
+                let [nmin, nmax, dmin, dmax] = self
+                    .term(type_id)
+                    .and_then(typed_aggregate)
+                    .ok_or_else(|| unsupported!())?
+                else {
+                    return Err(unsupported!());
+                };
+                let mut endpoint = |term, name| {
+                    let text = bound_text(term, name, LiteralKind::Integer)
+                        .ok_or_else(|| unsupported!())?;
+                    check_native_text(work, text)?;
+                    Ok(text)
+                };
+                let nmin = endpoint(nmin, "numerator_min")?;
+                let nmax = endpoint(nmax, "numerator_max")?;
+                let dmin = endpoint(dmin, "denominator_min")?;
+                let dmax = endpoint(dmax, "denominator_max")?;
+                let numerator = exact_integer_interval(nmin, nmax, work)?;
+                let denominator = exact_integer_interval(dmin, dmax, work)?;
+                let domain = RationalDomain::construct(
+                    numerator,
+                    denominator,
+                    work.bounds(),
+                    work.storage(),
+                )
+                .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
+                NumericDomain::Rational(domain)
+            }
+            BoundedDomainForm::DecimalRange => {
+                let [cmin, cmax, smin, smax, rounding] = self
+                    .term(type_id)
+                    .and_then(typed_aggregate)
+                    .ok_or_else(|| unsupported!())?
+                else {
+                    return Err(unsupported!());
+                };
+                let cmin = bound_text(cmin, "coefficient_min", LiteralKind::Integer)
+                    .ok_or_else(|| unsupported!())?;
+                let cmax = bound_text(cmax, "coefficient_max", LiteralKind::Integer)
+                    .ok_or_else(|| unsupported!())?;
+                let smin = bound_text(smin, "scale_min", LiteralKind::Integer)
+                    .ok_or_else(|| unsupported!())?;
+                let smax = bound_text(smax, "scale_max", LiteralKind::Integer)
+                    .ok_or_else(|| unsupported!())?;
+                let rounding = bound_text(rounding, "rounding", LiteralKind::Text)
+                    .ok_or_else(|| unsupported!())?;
+                for text in [cmin, cmax, smin, smax, rounding] {
+                    check_native_text(work, text)?;
+                }
+                let rounding = RoundingMode::from_code(rounding).ok_or_else(|| unsupported!())?;
+                let minimum_scale = smin.parse::<u64>().map_err(|_| unsupported!())?;
+                let maximum_scale = smax.parse::<u64>().map_err(|_| unsupported!())?;
+                let coefficient_minimum =
+                    Integer::parse_canonical(cmin, work.bounds(), work.storage())
+                        .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
+                let coefficient_maximum =
+                    Integer::parse_canonical(cmax, work.bounds(), work.storage())
+                        .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
+                let decimal = DecimalType::from_bounds(
+                    coefficient_minimum,
+                    coefficient_maximum,
+                    minimum_scale,
+                    maximum_scale,
+                    rounding,
+                    work.bounds(),
+                    work.storage(),
+                )
+                .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?
+                .map_err(|_| unsupported!())?;
+                NumericDomain::Decimal(decimal)
+            }
+            _ => return Err(unsupported!()),
+        };
+        Ok(value)
+    }
+
+    #[implements(
+        "FR-352-AC-47",
+        "FR-352-AC-48",
+        "FR-352-AC-49",
+        "FR-352-AC-50",
+        "FR-352-AC-7"
+    )]
     fn project_exact_type_inner(
         &self,
         requested: &CheckedNodeId,
@@ -4345,7 +4546,20 @@ impl CheckedPackageV2 {
                 ExactDiagnosticForm::Literal("unknown_node"),
             )
         })?;
-        let original_type_id = &node.semantic_type;
+        // These declaration nodes name their own type. Their semantic edges
+        // lead to the carrier or dimension.
+        let requested_kind = self.node_kind(requested);
+        let is_bounded_map = requested_kind
+            == Some(CheckedNodeKind::BoundedDomain(
+                BoundedDomainForm::CollectionBounds,
+            ))
+            && self.node_kind(&node.semantic_type)
+                == Some(CheckedNodeKind::CompositeType(CompositeTypeForm::Map));
+        let original_type_id = if projects_declared_type_node(requested_kind) || is_bounded_map {
+            requested
+        } else {
+            &node.semantic_type
+        };
         let mut type_id = original_type_id;
         // A short-lived walk layer: boxing the bounds would allocate outside
         // the read's storage owner.
@@ -4456,7 +4670,9 @@ impl CheckedPackageV2 {
                         .and_then(typed_reference)
                         .ok_or_else(|| refuse_type!())?;
                     charge_work(requested, key, "map_key", work)?;
-                    let key = map_key_type(self.node_kind(key)).ok_or_else(|| refuse_type!())?;
+                    let key = self
+                        .project_map_key_type(requested, key, work)?
+                        .ok_or_else(|| refuse_type!())?;
 
                     map_layers
                         .push((option_depth, type_id, MapProjectionLayer::Value(key)))
@@ -4485,14 +4701,6 @@ impl CheckedPackageV2 {
                 ExactDiagnosticForm::Literal("unknown_node"),
             )
         })?;
-        let range_bounds = (kind
-            == CheckedNodeKind::BoundedDomain(BoundedDomainForm::IntegerRange))
-        .then(|| self.term(type_id).and_then(integer_range_bounds))
-        .flatten();
-        if let Some((lower, upper)) = range_bounds {
-            check_native_text(work, lower)?;
-            check_native_text(work, upper)?;
-        }
         macro_rules! refuse {
             ($code:expr) => {
                 exact_diagnostic(
@@ -4514,6 +4722,49 @@ impl CheckedPackageV2 {
             CheckedNodeKind::ScalarType(ScalarTypeForm::String) => ValueType::String,
             CheckedNodeKind::ScalarType(ScalarTypeForm::Uuid) => ValueType::Uuid,
             CheckedNodeKind::ScalarType(ScalarTypeForm::Timestamp) => ValueType::Timestamp,
+            CheckedNodeKind::ScalarType(ScalarTypeForm::Bytes) => ValueType::Bytes,
+            CheckedNodeKind::ScalarType(ScalarTypeForm::JsonObject) => ValueType::JsonObject,
+            CheckedNodeKind::ScalarType(ScalarTypeForm::ClockReference) => {
+                ValueType::ClockReference
+            }
+            CheckedNodeKind::ScalarType(ScalarTypeForm::Float32) => {
+                ValueType::Float(FloatType::exact(IeeeWidth::Binary32))
+            }
+            CheckedNodeKind::ScalarType(ScalarTypeForm::Float64) => {
+                ValueType::Float(FloatType::exact(IeeeWidth::Binary64))
+            }
+            CheckedNodeKind::BoundedDomain(BoundedDomainForm::FloatRounding) => {
+                let [rounding] = self
+                    .term(type_id)
+                    .and_then(typed_aggregate)
+                    .ok_or_else(|| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?
+                else {
+                    return Err(refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType));
+                };
+                let rounding = bound_text(rounding, "rounding", LiteralKind::Text)
+                    .ok_or_else(|| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
+                check_native_text(work, rounding)?;
+                let rounding = RoundingMode::from_code(rounding)
+                    .ok_or_else(|| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
+                charge_work(requested, &type_node.semantic_type, "float_carrier", work)?;
+                let width = match self.node_kind(&type_node.semantic_type) {
+                    Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Float32)) => {
+                        IeeeWidth::Binary32
+                    }
+                    Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Float64)) => {
+                        IeeeWidth::Binary64
+                    }
+                    _ => return Err(refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType)),
+                };
+                ValueType::Float(FloatType::new(width, rounding))
+            }
+            CheckedNodeKind::BoundedDomain(
+                form @ (BoundedDomainForm::IntegerRange
+                | BoundedDomainForm::RationalRange
+                | BoundedDomainForm::DecimalRange),
+            ) => self
+                .project_numeric_domain(requested, type_id, form, work)?
+                .into_value_type(),
             CheckedNodeKind::ScalarType(ScalarTypeForm::Enum) => {
                 let row = identities.source_enums.get(type_id).ok_or_else(|| {
                     refuse!(ExactTypeProjectionErrorCode::UnavailableIdentityWitness)
@@ -4529,31 +4780,8 @@ impl CheckedPackageV2 {
                 source_enum_view = identities.source_enums.shared(type_id).cloned();
                 value
             }
-            CheckedNodeKind::BoundedDomain(BoundedDomainForm::IntegerRange) => {
-                let (lower, upper) = range_bounds
-                    .ok_or_else(|| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
-
-                let interval = exact_integer_interval(lower, upper, work)?;
-                ValueType::Int(interval)
-            }
             CheckedNodeKind::BoundedDomain(BoundedDomainForm::TextBounds) => {
-                let (lower, upper, profile) = self
-                    .term(type_id)
-                    .and_then(super::equality_projection::text_bounds)
-                    .ok_or_else(|| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
-                for text in [lower, upper, profile] {
-                    check_native_text(work, text)?;
-                }
-                let lower = lower
-                    .parse::<u64>()
-                    .map_err(|_| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
-                let upper = upper
-                    .parse::<u64>()
-                    .map_err(|_| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
-
-                let text = exact_text_type(lower, upper, profile)
-                    .ok_or_else(|| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
-                ValueType::Text(text)
+                self.project_text_bounds(requested, type_id, work)?
             }
             CheckedNodeKind::CompositeType(
                 CompositeTypeForm::Sequence
@@ -4813,22 +5041,15 @@ impl CheckedPackageV2 {
                 source_tuple_view = identities.source_tuples.shared(type_id).cloned();
                 ValueType::Composite(row.type_handle.clone())
             }
-            CheckedNodeKind::ScalarType(ScalarTypeForm::Unit) => {
-                match identities
-                    .declaration_identity(self, type_id)
-                    .map_err(|code| refuse!(code))?
-                {
-                    SelectedExactIdentity::DeclaredUnit(unit @ UnitId::Declared(_)) => {
-                        preflight_unit_bounded_core(unit, work, type_id)?;
-
-                        ValueType::Quantity(unit.clone())
-                    }
-                    _ => {
-                        return Err(refuse!(
-                            ExactTypeProjectionErrorCode::MismatchedIdentityWitness
-                        ));
-                    }
-                }
+            CheckedNodeKind::ScalarType(ScalarTypeForm::Unit) => ValueType::Quantity(
+                self.project_quantity_unit(requested, type_id, identities, work)?
+                    .clone(),
+            ),
+            CheckedNodeKind::ScalarType(ScalarTypeForm::CarriedQuantity) => {
+                self.project_carried_quantity(requested, type_id, identities, work)?
+            }
+            CheckedNodeKind::ScalarType(ScalarTypeForm::BoundedQuantity) => {
+                self.project_bounded_quantity(requested, type_id, identities, work)?
             }
             _ => return Err(refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType)),
         };
@@ -4925,6 +5146,31 @@ fn bounded_map_type(
 #[implements("FR-352-AC-43", "FR-352-AC-47")]
 fn exact_text_type(lower: u64, upper: u64, profile: &str) -> Option<TextType> {
     TextProfile::from_code(profile).and_then(|profile| TextType::new(lower, upper, profile).ok())
+}
+
+fn projects_declared_type_node(kind: Option<CheckedNodeKind>) -> bool {
+    matches!(
+        kind,
+        Some(CheckedNodeKind::BoundedDomain(
+            BoundedDomainForm::RationalRange
+                | BoundedDomainForm::DecimalRange
+                | BoundedDomainForm::FloatRounding
+                | BoundedDomainForm::TextBounds,
+        )) | Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Unit))
+    )
+}
+
+fn bound_text<'a>(term: &'a CheckedTerm, name: &str, kind: LiteralKind) -> Option<&'a str> {
+    let CheckedTerm::Literal {
+        value_kind, value, ..
+    } = typed_binding(term, name)?
+    else {
+        return None;
+    };
+    if *value_kind != kind {
+        return None;
+    }
+    value.as_str()
 }
 
 /// The Exact rational domain a bounded rational member type names, when its

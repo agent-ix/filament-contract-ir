@@ -422,6 +422,112 @@ fn scalar_key_projects_its_own_exact_key_type() {
     }
 }
 
+#[trace("FR-038-AC-488", "FR-357-AC-24")]
+#[test]
+fn bounded_scalar_map_keys_preserve_the_selected_type_and_bounds() {
+    use crate::checked_package_v2_protocol_body::protocol_bounded_domain;
+    use crate::support::checked_package::family_key;
+    use filament_contract_model::{exact_fixture, SelectedSourceCollectionRow};
+    use filament_exact::{
+        CardinalityBound, Integer, MapType, RoundingMode, TextProfile, TextType, ValueType,
+    };
+
+    let interval = |lower: i64, upper: i64| {
+        exact_fixture::interval(Integer::from(lower), Integer::from(upper)).unwrap()
+    };
+    let rational = |upper| {
+        ValueType::Rational(
+            exact_fixture::rational_domain(interval(-10, upper), interval(1, 10)).unwrap(),
+        )
+    };
+    let decimal = |mode| {
+        ValueType::Decimal(
+            exact_fixture::decimal_type(
+                Integer::from(-100_i64),
+                Integer::from(100_i64),
+                0,
+                0,
+                mode,
+            )
+            .unwrap(),
+        )
+    };
+    let text = |profile| ValueType::Text(TextType::new(0, 8, profile).unwrap());
+    for (form, key_type, changed) in [
+        (
+            "integer_range",
+            ValueType::Int(interval(0, 99)),
+            ValueType::Int(interval(0, 98)),
+        ),
+        ("rational_range", rational(10), rational(9)),
+        (
+            "decimal_range",
+            decimal(RoundingMode::NearestEven),
+            decimal(RoundingMode::Exact),
+        ),
+        (
+            "text_bounds",
+            text(TextProfile::Nfc),
+            text(TextProfile::Nfd),
+        ),
+    ] {
+        let mut wire = v2_all_families();
+        let key = protocol_bounded_domain(&mut wire, form);
+        let value = node_id(&family_key("aaaa"));
+        let (map_position, base) = append_refusal_map(&mut wire, &key, &value);
+        let integer = node_id(&integer_key());
+        let bounded = json!({"package":wire["name"], "path":[
+            "bounded_domain", "collection_bounds", "min", integer, "0",
+            "max", integer, "2", base
+        ], "ordinal":0});
+        let nodes = wire["semantic_graph"]["nodes"].as_array_mut().unwrap();
+        let bounded_position = nodes.len();
+        nodes.push(json!({
+            "schema_version":"filament.checked-semantic-graph/v2", "node_id":bounded,
+            "node_tag":"bounded_domain", "semantic_form":"collection_bounds", "semantic_type":base,
+            "dependencies":[base], "occurrences":[{"role":"type","ordinal":0}],
+            "body":bounds_body("0","2")
+        }));
+        sort_map_fixture_dependencies(&mut wire);
+        settle(&mut wire);
+        index_fixture_node_ids(&mut wire);
+        let result = read(&wire);
+        let CheckedPackageV2ReadResult::Admitted(package) = result else {
+            panic!("{form} is a supported scalar map key: {result:?}");
+        };
+        let graph = package.resolved_graph();
+        let bounded = &graph.nodes[bounded_position].node_id;
+        let map = &graph.nodes[map_position].node_id;
+        let bound = Some(CardinalityBound::new(0, 2).unwrap());
+        let map_type =
+            |key| exact_fixture::map(MapType::new(key, ValueType::Boolean, bound).unwrap());
+        let expected = map_type(key_type);
+        let projected = bounded_project(&package, bounded, &SelectedExactIdentities::empty())
+            .expect("read the original key from the checked graph");
+        assert_eq!(projected.type_node(), bounded);
+        assert_eq!(projected.value_type(), &expected);
+
+        let row = SelectedSourceCollectionRow {
+            structural_node: bounded.clone(),
+            value_type: exact_fixture::copy_value(&expected).into(),
+            ..source_map_row(&package, map, ValueType::Boolean)
+        };
+        let selected = bounded_collection_rows(&package, [row.clone()]).unwrap();
+        let projected = bounded_project(&package, bounded, &selected).unwrap();
+        assert_eq!(projected.value_type(), &expected);
+        let altered = SelectedSourceCollectionRow {
+            value_type: map_type(changed).into(),
+            ..row
+        };
+        let refusal = bounded_collection_rows(&package, [altered]).unwrap_err();
+        assert_eq!(
+            refusal.code,
+            ExactTypeProjectionErrorCode::MismatchedIdentityWitness
+        );
+        assert_eq!(refusal.at.as_deref(), Some(bounded));
+    }
+}
+
 /// A source map row joins only when its Exact map key is the Exact type of
 /// its emitted key node.
 #[trace("TC-473", "FR-357-AC-24")]
@@ -1059,10 +1165,11 @@ fn nested_bounded_quantity_maps() -> (
     )
 }
 
-/// Trace: FR-357-AC-20.
-#[trace("TC-473", "FR-357-AC-20")]
+/// Trace: FR-357-AC-20, FR-352-AC-50.
+#[trace("TC-473", "FR-357-AC-20", "FR-352-AC-50")]
 #[test]
-fn unsupported_nested_bounded_quantities_keep_unsupported_exact_refusal() {
+fn nested_bounded_quantities_compare_the_selected_type_with_caller_limits() {
+    use filament_contract_model::{exact_fixture, CheckedNodeOwner, SelectedSourceUnitRow};
     use filament_exact::{MapType, PathSegment, Quantity, UnitId, ValueType};
     let (package, outer, inner, bounded) = nested_bounded_quantity_maps();
     assert_eq!(
@@ -1085,7 +1192,8 @@ fn unsupported_nested_bounded_quantities_keep_unsupported_exact_refusal() {
         )
         .unwrap(),
     );
-    let leaf = |cold: bool| {
+    let maximum = "680564733841876926926749214863536422913";
+    let leaf = |cold: bool, maximum: &str| {
         let quantity = |decimal: &str| {
             let parsed = filament_contract_model::exact_fixture::integer(decimal);
             let magnitude = if cold {
@@ -1102,14 +1210,14 @@ fn unsupported_nested_bounded_quantities_keep_unsupported_exact_refusal() {
             filament_contract_model::exact_fixture::quantity_bounds(
                 unit.clone(),
                 Some(quantity("170141183460469231731687303715884105728")),
-                Some(quantity("680564733841876926926749214863536422913")),
+                Some(quantity(maximum)),
             )
             .unwrap(),
         )
     };
-    let rows = |cold: bool| {
-        let inner_payload = leaf(cold);
-        let outer_payload = leaf(cold);
+    let rows = |outer_maximum| {
+        let inner_payload = leaf(true, maximum);
+        let outer_payload = leaf(true, outer_maximum);
         let (ValueType::BoundedQuantity(left), ValueType::BoundedQuantity(right)) =
             (&inner_payload, &outer_payload)
         else {
@@ -1139,19 +1247,108 @@ fn unsupported_nested_bounded_quantities_keep_unsupported_exact_refusal() {
         );
         [inner_row, outer_row]
     };
-    let leaf_error = bounded_project(&package, &bounded, &SelectedExactIdentities::empty())
-        .expect_err("bounded quantity Exact leaves remain unsupported");
+    let unit_node = package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|node| node.semantic_form.as_ref() == "unit")
+        .unwrap();
+    let Some(CheckedNodeOwner::Source {
+        authority,
+        identity,
+    }) = unit_node.owner.as_ref()
+    else {
+        panic!("the original unit belongs to the selected source");
+    };
+    let missing = bounded_project(&package, &bounded, &SelectedExactIdentities::empty())
+        .expect_err("the unit must have a checked source witness");
     assert_eq!(
-        leaf_error.code,
-        ExactTypeProjectionErrorCode::UnsupportedExactType
+        missing.code,
+        ExactTypeProjectionErrorCode::UnavailableIdentityWitness
     );
-    let joined = bounded_collection_rows(&package, rows(true)).unwrap();
-    let error = bounded_project(&package, &outer, &joined)
-        .expect_err("unsupported nested bounded-quantity leaf");
+    assert_eq!(missing.at.as_deref(), Some(&unit_node.node_id));
+    let selected = SelectedExactIdentities::empty()
+        .with_admitted_type_rows_bounded(
+            &package,
+            &[],
+            &[SelectedSourceUnitRow::new(
+                unit_node.node_id.clone(),
+                authority.clone(),
+                identity.clone(),
+                unit_node
+                    .declaration
+                    .as_ref()
+                    .unwrap()
+                    .qualified_name
+                    .clone(),
+                unit.clone(),
+            )],
+            &exact_fixture::bounds(),
+            &exact_fixture::storage(),
+        )
+        .unwrap();
+    let projection = bounded_project(&package, &bounded, &selected).unwrap();
+    assert_eq!(projection.type_node(), &bounded);
+    assert_eq!(projection.value_type(), &leaf(false, maximum));
+    let mut limits = *exact_fixture::bounds().limits();
+    limits.integer_bits = 128;
+    let bounds = filament_exact::Bounds::new(limits, filament_exact::Cancel::new());
+    let storage = exact_fixture::storage();
+    let stop = package
+        .project_exact_type_bounded(&bounded, &selected, &bounds, &storage)
+        .unwrap_err();
+    assert!(matches!(
+        stop,
+        filament_contract_model::ExactTypeProjectionBoundedError::Stopped(
+            filament_exact::Stop::ValueLimit {
+                limit: filament_exact::LimitKind::IntegerBits,
+                bound: 128,
+                ..
+            }
+        )
+    ));
+    assert_eq!(storage.live(), 0);
+    let select_maps = |outer_maximum| {
+        selected
+            .with_source_collection_rows_bounded(
+                &package,
+                rows(outer_maximum),
+                &exact_fixture::bounds(),
+                &exact_fixture::storage(),
+            )
+            .unwrap()
+    };
+    let joined = select_maps(maximum);
+    let projection = bounded_project(&package, &outer, &joined).unwrap();
+    let ValueType::Map(outer_type) = projection.value_type() else {
+        panic!("outer map");
+    };
+    let ValueType::Map(inner_type) = outer_type.values() else {
+        panic!("inner map");
+    };
+    assert_eq!(inner_type.values(), &leaf(false, maximum));
+    let stopped = package
+        .project_exact_type_bounded(&outer, &joined, &bounds, &storage)
+        .unwrap_err();
+    assert!(matches!(
+        stopped,
+        filament_contract_model::ExactTypeProjectionBoundedError::Stopped(
+            filament_exact::Stop::ValueLimit {
+                limit: filament_exact::LimitKind::IntegerBits,
+                bound: 128,
+                ..
+            }
+        )
+    ));
+    assert_eq!(storage.live(), 0);
+    let altered = select_maps("680564733841876926926749214863536422912");
+    let error = bounded_project(&package, &outer, &altered)
+        .expect_err("a changed nested bound must refuse");
     assert_eq!(
         error.code,
-        ExactTypeProjectionErrorCode::UnsupportedExactType
+        ExactTypeProjectionErrorCode::MismatchedIdentityWitness
     );
+    assert_eq!(error.at.as_deref(), Some(&inner));
 }
 
 /// Trace: FR-357-AC-20.
