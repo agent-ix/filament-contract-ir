@@ -970,9 +970,11 @@ mod tests {
         }
     }
 
-    fn confined_fixture_response(activation: crate::root_worker::RootWorkerActivation<'_>) {
+    fn confined_fixture_response(
+        activation: crate::root_worker::RootWorkerActivation<'_>,
+    ) -> Option<crate::memory::ProofMemoryCeiling> {
         let peer = activation.wait().unwrap();
-        assert!(peer.confirmed_memory_ceiling().is_none());
+        let ceiling = peer.confirmed_memory_ceiling();
         let (mut peer, _headroom) = peer.into_parts();
         peer.set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
@@ -980,6 +982,7 @@ mod tests {
         peer.read_exact(&mut response).unwrap();
         assert_eq!(&response, b"confined");
         assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+        ceiling
     }
 
     #[cfg(target_os = "linux")]
@@ -1076,7 +1079,7 @@ mod tests {
             stop.check().unwrap();
             thread::sleep(Duration::from_millis(10));
         }
-        confined_fixture_response(activation);
+        assert!(confined_fixture_response(activation).is_none());
         assert!(gate.confined_ready());
         gate.release().unwrap();
         assert!(waiter.wait().unwrap().success());
@@ -1470,7 +1473,7 @@ mod tests {
             .unwrap();
         // SAFETY: the selected fixture adopts the worker endpoint before starting descendants.
         let command = unsafe { RootWorkerCommand::for_private_entry(fixture.command()) };
-        let result = thread::scope(|scope| {
+        let (result, activation_ceiling) = thread::scope(|scope| {
             let peer = scope.spawn(|| confined_fixture_response(activation));
             let result = budget.launch_confined_root_worker_candidate(
                 command,
@@ -1479,13 +1482,13 @@ mod tests {
                 &LaunchOwners::real(),
                 handoff,
             );
-            peer.join().unwrap();
-            result.unwrap()
+            (result.unwrap(), peer.join().unwrap())
         });
         assert!(result.first_stop().is_none());
         assert!(result.root().confinement_verified());
         assert_eq!(result.root().raw_target_status(), Some(0));
         let telemetry = result.root().telemetry().unwrap();
+        assert_eq!(activation_ceiling, Some(telemetry.ceiling));
         assert!(telemetry.peak_bytes >= telemetry.pre_grant_current_bytes);
         assert_eq!(telemetry.events.oom, 0);
         assert!(
