@@ -6,7 +6,6 @@ use std::{
     io::{Read, Write},
     num::{NonZeroU64, NonZeroUsize},
     os::{fd::AsFd, unix::process::ExitStatusExt},
-    path::Path,
     process::{ChildStdin, Command, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -335,8 +334,7 @@ impl SharedLaunch {
 #[allow(clippy::too_many_arguments)] // Existing launch owners and resource boundaries stay explicit.
 #[implements("FR-045-AC-3")]
 pub(super) fn run_bounded_process_internal(
-    executable: &Path,
-    arguments: &[std::ffi::OsString],
+    command: Command,
     input: Vec<u8>,
     wall_clock: Duration,
     output_limit: CaptureLimit,
@@ -344,14 +342,8 @@ pub(super) fn run_bounded_process_internal(
     cancel: &Cancel,
     memory_limit_bytes: Option<u64>,
     owners: &LaunchOwners,
-    env_remove: &[&std::ffi::OsStr],
     proof: Option<&ProofChild<'_>>,
 ) -> io::Result<SharedLaunch> {
-    let mut command = Command::new(executable);
-    command.args(arguments);
-    for variable in env_remove {
-        command.env_remove(variable);
-    }
     run_monitored_with(
         command,
         wall_clock,
@@ -2971,6 +2963,75 @@ mod tests {
             activation.wait(),
             Err(RootWorkerActivationError::Aborted)
         ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[trace("FSpec-FR-833-AC-27", "FR-331-AC-93")]
+    fn installed_version_probe_configured_command_honors_its_working_directory() {
+        use crate::{
+            process::ProcessOutcome,
+            proof::{ProofBudget, ProofCeilings},
+            version::{
+                probe_installed_command, InstalledCommandProbeLimits, InstalledVersionError,
+                ToolVersion, ToolVersionSet,
+            },
+        };
+
+        let (owners, control) = owners_with_deterministic_memory_scope(Ok(false));
+        control.confirm_proof_ceiling.store(true, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(crate::memory::fresh_memory_unit());
+        fs::create_dir(&dir).unwrap();
+        let release = dir.join("release");
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            None,
+            None,
+            &Cancel::new(),
+        );
+        let probe = || {
+            let mut command = Command::new("/bin/cat");
+            command.current_dir(&dir).arg("release");
+            probe_installed_command(
+                &budget,
+                command,
+                InstalledCommandProbeLimits {
+                    wall_clock: Duration::from_secs(2),
+                    output_bytes: NonZeroUsize::new(64).unwrap(),
+                    memory_bytes: NonZeroU64::new(64 * 1024 * 1024 + 1),
+                },
+                &owners,
+                |stdout, stderr| {
+                    assert!(stderr.is_empty());
+                    assert_eq!(budget.memory().live(), 64);
+                    if stdout != b"1.2.3\n" {
+                        return Err("unexpected version");
+                    }
+                    Ok(ToolVersionSet::new([ToolVersion::new(
+                        "configured",
+                        "1.2.3",
+                    )]))
+                },
+            )
+        };
+        fs::write(&release, b"1.2.3\n").unwrap();
+        assert_eq!(probe().unwrap().versions()[0].release(), "1.2.3");
+        fs::write(&release, b"malformed\n").unwrap();
+        assert!(matches!(
+            probe(),
+            Err(InstalledVersionError::Parse("unexpected version"))
+        ));
+        fs::remove_file(release).unwrap();
+        assert!(matches!(
+            probe(),
+            Err(InstalledVersionError::Outcome(ProcessOutcome::Completed {
+                success: false,
+                ..
+            }))
+        ));
+        fs::remove_dir(&dir).unwrap();
+        assert_eq!(budget.memory().live(), 0);
     }
 
     fn version_process(release: &str) -> crate::process::ProcessRequest {

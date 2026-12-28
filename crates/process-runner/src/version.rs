@@ -10,7 +10,10 @@ mod installed;
 #[cfg(all(feature = "unix-launch", test))]
 pub(super) use installed::probe_installed_version_with_owners;
 #[cfg(feature = "unix-launch")]
-pub use installed::{probe_installed_version, InstalledVersionError};
+pub use installed::{
+    probe_installed_command, probe_installed_version, InstalledCommandProbeLimits,
+    InstalledVersionError,
+};
 
 /// One named component reported by a tool's version command.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize)]

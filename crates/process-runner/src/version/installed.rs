@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use std::{ffi::OsStr, sync::Arc, time::Instant};
+use std::{
+    ffi::OsStr,
+    num::{NonZeroU64, NonZeroUsize},
+    process::Command,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use filament_exact::StopRecord;
 use ix_trace_rs::implements;
@@ -9,8 +15,8 @@ use super::ToolVersionSet;
 use crate::{
     launch::CAPTURE_SCRATCH_BYTES,
     owners::LaunchOwners,
-    process::{ProcessError, ProcessOutcome, ProcessRequest},
-    proof::ProofBudget,
+    process::{ProcessError, ProcessLimits, ProcessOutcome, ProcessRequest, ProcessRun},
+    proof::{ProofBudget, ProofChild},
 };
 
 /// A failed installed-tool observation under an existing proof budget.
@@ -58,7 +64,62 @@ pub(crate) fn probe_installed_version_with_owners<'a, E>(
     owners: Arc<LaunchOwners>,
     parse: impl FnOnce(&[u8], &[u8]) -> Result<ToolVersionSet, E>,
 ) -> Result<ToolVersionSet, InstalledVersionError<'a, E>> {
-    let deadline = budget.phase_deadline(request.limits.wall_clock);
+    observe(
+        budget,
+        request.limits,
+        |child, deadline| {
+            child.run_process_with_owners_until(request, env_remove, owners, deadline)
+        },
+        parse,
+    )
+}
+
+/// Finite per-invocation limits for a configured version command.
+#[derive(Clone, Copy, Debug)]
+pub struct InstalledCommandProbeLimits {
+    /// May shorten the existing proof wall-clock deadline.
+    pub wall_clock: Duration,
+    /// Combined retained stdout and stderr bytes.
+    pub output_bytes: NonZeroUsize,
+    /// May further limit the child scope's share of the existing memory budget.
+    pub memory_bytes: Option<NonZeroU64>,
+}
+
+/// Observe one configured, absolute-path version command under the existing proof budget.
+/// Its arguments, working directory and explicit environment changes are retained. Its stdin
+/// is empty and the runner owns and bounds both output streams.
+///
+/// # Errors
+/// Returns the original proof stop, a process or observation failure, or the parser's rejection.
+#[implements("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28", "FR-331-AC-93")]
+pub fn probe_installed_command<'a, E>(
+    budget: &'a ProofBudget,
+    command: Command,
+    limits: InstalledCommandProbeLimits,
+    owners: &LaunchOwners,
+    parse: impl FnOnce(&[u8], &[u8]) -> Result<ToolVersionSet, E>,
+) -> Result<ToolVersionSet, InstalledVersionError<'a, E>> {
+    let limits = ProcessLimits {
+        input_bytes: NonZeroUsize::MIN,
+        wall_clock: limits.wall_clock,
+        output_bytes: limits.output_bytes,
+        memory_bytes: limits.memory_bytes,
+    };
+    observe(
+        budget,
+        limits,
+        |child, deadline| child.run_configured_process_until(command, limits, owners, deadline),
+        parse,
+    )
+}
+
+fn observe<'a, E>(
+    budget: &'a ProofBudget,
+    limits: ProcessLimits,
+    run: impl FnOnce(ProofChild<'a>, Instant) -> Result<ProcessRun, ProcessError>,
+    parse: impl FnOnce(&[u8], &[u8]) -> Result<ToolVersionSet, E>,
+) -> Result<ToolVersionSet, InstalledVersionError<'a, E>> {
+    let deadline = budget.phase_deadline(limits.wall_clock);
     let poll = || {
         budget
             .poll_until(Instant::now(), Some(deadline))
@@ -66,18 +127,16 @@ pub(crate) fn probe_installed_version_with_owners<'a, E>(
     };
     poll()?;
     let _capture = budget
-        .retain(request.limits.output_bytes.get() as u64)
+        .retain(limits.output_bytes.get() as u64)
         .map_err(InstalledVersionError::Stopped)?;
     let scratch = budget
         .retain(CAPTURE_SCRATCH_BYTES)
         .map_err(InstalledVersionError::Stopped)?;
     let child = budget
-        .child(request.limits.memory_bytes)
+        .child(limits.memory_bytes)
         .map_err(InstalledVersionError::Stopped)?;
     let requested_ceiling = child.memory_bytes();
-    let run = child
-        .with_complete_capture()
-        .run_process_with_owners_until(request, env_remove, owners, deadline);
+    let run = run(child.with_complete_capture(), deadline);
     drop(scratch);
     poll()?;
     let run = run.map_err(InstalledVersionError::Process)?;
