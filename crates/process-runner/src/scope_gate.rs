@@ -964,6 +964,11 @@ mod tests {
         assert!(gate.completed_status().unwrap().success());
         assert!(String::from_utf8_lossy(&output.stdout).contains("worker stdout"));
         assert!(String::from_utf8_lossy(&output.stderr).contains("worker stderr"));
+        let output_root = confinement.output_path().unwrap();
+        assert!(output_root.join("cargo-helper").is_file());
+        assert!(!fs::read(output_root.join("helper-cgroup"))
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -1007,13 +1012,20 @@ mod tests {
     #[test]
     #[ignore = "private confined stdio worker target"]
     fn confined_stdio_worker_target() {
+        use std::{os::unix::fs::PermissionsExt, path::Path};
+
         let mut stream = crate::root_worker::adopt_root_worker_stdio().unwrap();
         assert!(std::env::var_os(crate::root_worker::ROOT_WORKER_FD_ENV).is_none());
         assert_eq!(std::io::stdin().read(&mut [0]).unwrap(), 0);
         let mut request = [0; 4];
         stream.read_exact(&mut request).unwrap();
         assert_eq!(&request, b"ping");
-        assert!(Command::new("/proc/self/exe")
+        let output = Path::new(crate::root_scope::ROOT_WORKER_OUTPUT_DIRECTORY);
+        let helper = output.join("cargo-helper");
+        fs::copy("/proc/self/exe", &helper).unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+        let expected_membership = fs::read("/proc/self/cgroup").unwrap();
+        assert!(Command::new(&helper)
             .args([
                 "--ignored",
                 "--exact",
@@ -1022,6 +1034,10 @@ mod tests {
             .status()
             .unwrap()
             .success());
+        assert_eq!(
+            fs::read(output.join("helper-cgroup")).unwrap(),
+            expected_membership
+        );
         println!("worker stdout");
         eprintln!("worker stderr");
         stream.write_all(b"pong").unwrap();
@@ -1030,6 +1046,29 @@ mod tests {
     #[test]
     #[ignore = "private confined stdio worker descendant"]
     fn confined_stdio_worker_descendant() {
+        use std::{os::unix::fs::MetadataExt, path::Path};
+
+        let output = Path::new(crate::root_scope::ROOT_WORKER_OUTPUT_DIRECTORY);
+        let copied_image = fs::metadata(output.join("cargo-helper")).unwrap();
+        let loaded_image = fs::metadata("/proc/self/exe").unwrap();
+        assert_eq!(
+            (loaded_image.dev(), loaded_image.ino()),
+            (copied_image.dev(), copied_image.ino()),
+        );
+        let status = fs::read_to_string("/proc/self/status").unwrap();
+        for row in [
+            "NoNewPrivs:\t1",
+            "CapEff:\t0000000000000000",
+            "CapPrm:\t0000000000000000",
+            "CapInh:\t0000000000000000",
+            "Seccomp:\t2",
+        ] {
+            assert!(status.lines().any(|line| line == row), "missing {row}");
+        }
+        assert_eq!(fs::read("source").unwrap(), b"read-only source");
+        assert!(fs::write("source", "denied").is_err());
+        assert!(UnixStream::connect("manager.sock").is_err());
+        assert!(!Path::new("/sys/fs/cgroup/cgroup.procs").exists());
         assert_eq!(
             fs::read_link("/proc/self/fd/0").unwrap(),
             std::path::Path::new("/dev/null")
@@ -1040,6 +1079,11 @@ mod tests {
         assert!(!descriptors
             .into_iter()
             .any(|target| target.to_string_lossy().starts_with("socket:")));
+        fs::write(
+            output.join("helper-cgroup"),
+            fs::read("/proc/self/cgroup").unwrap(),
+        )
+        .unwrap();
     }
 
     #[test]

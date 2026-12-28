@@ -395,12 +395,7 @@ pub(super) fn prepare(
             "proof output directory identity changed before mounting",
         ));
     }
-    let writable = clone_mount(
-        local.as_raw_fd(),
-        c"",
-        AT_EMPTY_PATH,
-        NOSUID | NODEV | NOEXEC,
-    )?;
+    let writable = clone_mount(local.as_raw_fd(), c"", AT_EMPTY_PATH, NOSUID | NODEV)?;
     drop(local);
     drop(output);
 
