@@ -255,7 +255,8 @@ impl ProofBudget {
         }
         handoff.control.confined = confinement.is_some();
         if command.stdio && confinement.is_none() {
-            return Err(RootScopeLaunchError::Launch(invalid(
+            return Err(RootScopeLaunchError::Launch(io::Error::new(
+                io::ErrorKind::InvalidInput,
                 "proof worker stdio requires confinement",
             )));
         }

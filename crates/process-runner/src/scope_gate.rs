@@ -396,7 +396,7 @@ mod tests {
     use std::{
         ffi::OsStr,
         fs,
-        os::unix::ffi::OsStrExt,
+        os::unix::{ffi::OsStrExt, fs::DirBuilderExt},
         process::{Command, Stdio},
         time::{Duration, Instant},
     };
@@ -720,7 +720,11 @@ mod tests {
     impl ConfinedFixture {
         fn new() -> Self {
             let directory = std::env::temp_dir().join(fresh_memory_unit());
-            fs::create_dir_all(directory.join("work")).unwrap();
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&directory)
+                .unwrap();
+            fs::create_dir(directory.join("work")).unwrap();
             fs::write(directory.join("work/source"), "read-only source").unwrap();
             let listener =
                 std::os::unix::net::UnixListener::bind(directory.join("work/manager.sock"))
