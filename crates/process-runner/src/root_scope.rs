@@ -74,6 +74,7 @@ pub struct RootScopeLaunch {
     telemetry: Result<RootScopeTelemetry, RootScopeTelemetryError>,
     raw_target_status: Option<i32>,
     confined_ready: bool,
+    cleanup_confirmed: bool,
     confinement_failure: Option<BootstrapFailure>,
     _capture: StorageLease,
 }
@@ -94,9 +95,15 @@ impl RootScopeLaunch {
         self.raw_target_status
     }
 
+    /// The activated root cgroup was confirmed empty and terminal, and its launcher reaped.
+    /// This can be available after a stop with no terminal telemetry or target status.
+    pub const fn cleanup_confirmed(&self) -> bool {
+        self.cleanup_confirmed
+    }
+
     /// The trusted waiter observed a confined exec and verified root teardown.
     pub fn confinement_verified(&self) -> bool {
-        self.confined_ready && self.telemetry.is_ok()
+        self.confined_ready && self.cleanup_confirmed && self.telemetry.is_ok()
     }
 
     /// Kernel errno or typed facility refusal reported by the trusted bootstrap before exec.
@@ -355,6 +362,7 @@ impl ProofBudget {
             telemetry,
             raw_target_status: probe.raw_target_status(),
             confined_ready: probe.confined_ready(),
+            cleanup_confirmed: probe.cleanup_confirmed(),
             confinement_failure: probe.confinement_failure(),
             _capture: capture,
         })
@@ -394,6 +402,7 @@ struct Observation {
     terminal: Option<Terminal>,
     raw_target_status: Option<i32>,
     confined_ready: bool,
+    cleanup_confirmed: bool,
     confinement_failure: Option<BootstrapFailure>,
 }
 
@@ -440,6 +449,18 @@ impl RootScopeProbe {
 
     fn raw_target_status(&self) -> Option<i32> {
         self.0.lock().unwrap().raw_target_status
+    }
+
+    /// Called after the activated scope's final teardown and successful launcher reap.
+    pub(super) fn confirm_cleanup(&self, scope: &MemoryScope) {
+        let mut observation = self.0.lock().unwrap();
+        if let Some(baseline) = &observation.baseline {
+            observation.cleanup_confirmed = baseline.cleaned_scope(scope).unwrap_or(false);
+        }
+    }
+
+    fn cleanup_confirmed(&self) -> bool {
+        self.0.lock().unwrap().cleanup_confirmed
     }
 
     pub(super) fn begin(&self, scope: &MemoryScope) -> io::Result<()> {
@@ -516,6 +537,40 @@ impl RootScopeProbe {
 }
 
 impl Baseline {
+    fn cleaned_scope(&self, scope: &MemoryScope) -> io::Result<bool> {
+        let opened = self.directory.metadata()?;
+        let identity = (opened.dev(), opened.ino());
+        if scope.root_identity != Some(identity) || scope.proof_ceiling != Some(self.ceiling) {
+            return Ok(false);
+        }
+        match scope_identity(&scope.path) {
+            Ok(current) => Ok(current == identity && !self.populated()?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if opened.nlink() == 0 {
+                    return Ok(true);
+                }
+                // Older kernfs reports a synthesized link count for an unlinked directory.
+                // Require the kernel's deleted descriptor path and the loss of its control file.
+                #[cfg(target_os = "linux")]
+                {
+                    use std::os::fd::AsRawFd;
+
+                    let current = std::fs::read_link(format!(
+                        "/proc/self/fd/{}",
+                        self.directory.as_raw_fd()
+                    ))?;
+                    let mut removed = scope.path.as_os_str().to_owned();
+                    removed.push(" (deleted)");
+                    return Ok(current == Path::new(&removed)
+                        && matches!(self.populated(), Err(error) if error.kind() == io::ErrorKind::NotFound));
+                }
+                #[cfg(not(target_os = "linux"))]
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     fn check_scope(&self, path: &Path) -> io::Result<()> {
         let opened = self.directory.metadata()?;
         if (opened.dev(), opened.ino()) != scope_identity(path)? {
@@ -841,6 +896,41 @@ mod tests {
     }
 
     #[test]
+    #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
+    fn root_scope_cleanup_receipt_requires_original_empty_or_removed_scope() {
+        let fixture = Fixture::new();
+        let probe = RootScopeProbe::default();
+        probe.confirm_cleanup(&fixture.scope);
+        assert!(!probe.cleanup_confirmed());
+        probe.begin(&fixture.scope).unwrap();
+        probe.confirm_cleanup(&fixture.scope);
+        assert!(!probe.cleanup_confirmed());
+
+        let mut renamed = fixture.scope.path.as_os_str().to_owned();
+        renamed.push(" (deleted)");
+        fs::rename(&fixture.scope.path, Path::new(&renamed)).unwrap();
+        probe.confirm_cleanup(&fixture.scope);
+        assert!(!probe.cleanup_confirmed());
+        fs::create_dir(&fixture.scope.path).unwrap();
+        probe.confirm_cleanup(&fixture.scope);
+        assert!(!probe.cleanup_confirmed());
+        fs::remove_dir(&fixture.scope.path).unwrap();
+        fs::rename(Path::new(&renamed), &fixture.scope.path).unwrap();
+
+        fixture.write("cgroup.events", "populated 0\nfrozen 0\n");
+        probe.confirm_cleanup(&fixture.scope);
+        assert!(probe.cleanup_confirmed());
+        assert!(probe.raw_target_status().is_none());
+        assert!(matches!(
+            probe.finish(Duration::ZERO),
+            Err(RootScopeTelemetryError::MissingObservation)
+        ));
+        fs::remove_dir_all(&fixture.scope.path).unwrap();
+        probe.confirm_cleanup(&fixture.scope);
+        assert!(probe.cleanup_confirmed());
+    }
+
+    #[test]
     #[trace("FSpec-FR-833-AC-27")]
     fn root_scope_telemetry_distinguishes_local_oom_from_unattributed_kill() {
         for local in [false, true] {
@@ -900,6 +990,7 @@ mod tests {
         };
         assert_eq!(streams.stdout, b"root telemetry");
         assert_eq!(launch.raw_target_status(), Some(23 << 8));
+        assert!(launch.cleanup_confirmed());
         let telemetry = launch.telemetry().unwrap();
         assert!(telemetry.peak_bytes >= telemetry.pre_grant_current_bytes);
         assert_eq!(telemetry.events.oom, 0);

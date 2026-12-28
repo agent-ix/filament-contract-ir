@@ -889,6 +889,11 @@ fn run_monitored_with(
         .and_then(|scope| owners.memory_scope_control.cleanup_scope(scope).err());
     owners.teardown.signal_group(child.as_mut());
     let reaped = owners.teardown.reap(child.as_mut());
+    if scope_teardown_error.is_none() && reaped.is_ok() {
+        if let (Some(root), Some(scope)) = (root_scope, memory_scope.as_ref()) {
+            root.confirm_cleanup(scope);
+        }
+    }
     flags.stop.store(true, Ordering::Release);
     let stdout_bytes = finish_capture(stdout_reader);
     let stderr_bytes = finish_capture(stderr_reader);

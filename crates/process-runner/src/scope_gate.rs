@@ -1507,6 +1507,7 @@ mod tests {
         ));
         assert!(result.root().launch().memory.enforcement_error.is_none());
         assert!(result.root().telemetry().is_err());
+        assert!(result.root().cleanup_confirmed());
         assert!(!result.root().confinement_verified());
     }
 
