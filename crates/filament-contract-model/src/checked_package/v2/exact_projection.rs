@@ -3919,14 +3919,8 @@ pub(super) fn project_wrapped_record_field_type_bounded_core(
                     ),
                     None => None,
                 };
-                let mut element = value;
-                if kind == CollectionKind::Sequence && matches!(&element, ValueType::ClockReference)
-                {
-                    element = ValueType::option(element, &budget.bounds, &budget.storage)
-                        .map_err(ProjectionBudget::stopped)?;
-                }
                 ValueType::collection(
-                    CollectionType::new(kind, element, bound),
+                    CollectionType::new(kind, value, bound),
                     &budget.bounds,
                     &budget.storage,
                 )
