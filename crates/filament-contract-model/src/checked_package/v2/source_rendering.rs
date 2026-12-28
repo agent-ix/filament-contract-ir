@@ -338,7 +338,7 @@ pub(super) fn collection_layer<G: TypeGraph + ?Sized>(
 #[ix_trace_rs::string_edge]
 pub(super) fn well_formed(text: &str) -> bool {
     let mut rest = text;
-    while let Some((inner, _)) = peel_wrapper(rest) {
+    while let Some((inner, _, _)) = peel_wrapper(rest) {
         rest = inner;
     }
     (rest.starts_with("ix://") && rest.len() > "ix://".len() && !rest.contains(char::is_whitespace))
@@ -347,23 +347,105 @@ pub(super) fn well_formed(text: &str) -> bool {
 
 /// Read one rendered wrapper and its collection kind, if it carries slots.
 #[ix_trace_rs::string_edge]
-pub(super) fn peel_wrapper(text: &str) -> Option<(&str, Option<&'static str>)> {
+pub(super) fn peel_wrapper(text: &str) -> Option<(&str, Option<&'static str>, Option<&str>)> {
     let (wrapper, inner) = text.strip_suffix('>')?.split_once('<')?;
     Some(match wrapper {
-        "Option" => (inner, None),
-        "Sequence" => (inner, Some("sequence")),
-        "Set" => (inner, Some("set")),
-        "Bag" => (inner, Some("bag")),
-        "OrderedSet" => (inner, Some("ordered_set")),
+        "Option" => (inner, None, None),
+        "Sequence" => (inner, Some("sequence"), None),
+        "Set" => (inner, Some("set"), None),
+        "Bag" => (inner, Some("bag"), None),
+        "OrderedSet" => (inner, Some("ordered_set"), None),
         "Map" => {
             let (key, value) = inner.split_once(", ")?;
             if key.is_empty() {
                 return None;
             }
-            (value, Some("map"))
+            (value, Some("map"), Some(key))
         }
         _ => return None,
     })
+}
+
+/// Check the rendered scalar key of a map whose clock value has no type node.
+#[ix_trace_rs::string_edge]
+pub(super) fn clock_map_key_holds<G: TypeGraph, E>(
+    graph: &G,
+    key: &str,
+    poll: &impl Fn() -> Result<(), E>,
+) -> Result<bool, E> {
+    if matches!(
+        key,
+        "Boolean"
+            | "Integer"
+            | "Float32"
+            | "Float64"
+            | "Text"
+            | "String"
+            | "UUID"
+            | "Timestamp"
+            | "Bytes"
+            | "Duration"
+            | "JsonObject"
+    ) {
+        return Ok(true);
+    }
+    let Some((identity, name)) = super::source_object::source_type_identity(key) else {
+        return Ok(false);
+    };
+    for position in 0..graph.size() {
+        poll()?;
+        if !matches!(graph.owner(position), Some(CheckedNodeOwner::Source { identity: owner, .. })
+            if owner.as_ref() == identity)
+            || !graph.declaration(position).is_some_and(
+                |decl| matches!(decl.qualified_name.as_slice(), [only] if only.as_ref() == name),
+            )
+        {
+            continue;
+        }
+        let mut target_position = position;
+        for _ in 0..graph.size() {
+            poll()?;
+            match graph.kind(target_position) {
+                Some(CheckedNodeKind::ScalarType(form)) => {
+                    return Ok(matches!(form, ScalarTypeForm::Enum | ScalarTypeForm::Unit)
+                        || native_name(form).is_some_and(|native| {
+                            matches!(
+                                native,
+                                "Boolean"
+                                    | "Integer"
+                                    | "Float32"
+                                    | "Float64"
+                                    | "Text"
+                                    | "String"
+                                    | "UUID"
+                                    | "Timestamp"
+                                    | "Bytes"
+                                    | "JsonObject"
+                            )
+                        }));
+                }
+                Some(CheckedNodeKind::BoundedDomain(
+                    BoundedDomainForm::IntegerRange
+                    | BoundedDomainForm::RationalRange
+                    | BoundedDomainForm::TextBounds,
+                )) => return Ok(true),
+                Some(CheckedNodeKind::CompositeType(CompositeTypeForm::Alias)) => {
+                    let Some(next) = graph
+                        .body(target_position)
+                        .and_then(|term| members(term).first())
+                        .and_then(target)
+                        .and_then(|id| graph.locate(id))
+                    else {
+                        return Ok(false);
+                    };
+                    target_position = next;
+                }
+                _ => return Ok(false),
+            }
+        }
+        return Ok(false);
+    }
+    Ok(false)
 }
 
 /// The source type node `ix://<identity>/<name>` names: a node of the

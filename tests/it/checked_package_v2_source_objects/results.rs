@@ -268,3 +268,44 @@ fn duplicate_bodyless_operation_identity_refuses_before_its_result() {
         "/source_objects/0/operations/1/identity"
     );
 }
+
+#[test]
+#[trace("FSpec-FR-322-AC-687")]
+fn clock_map_results_require_scalar_keys_and_a_zero_unbounded_minimum() {
+    let package = admitted(&source_package());
+    let mut selected = row("Order", vec![], &[]);
+    for (rendering, minimum, allowed) in [
+        ("Map<Text, ix://filament/native/Clock>", "0", true),
+        ("Map<Clock, ix://filament/native/Clock>", "0", false),
+        (
+            "Map<ix://filament/native/Clock, ix://filament/native/Clock>",
+            "0",
+            false,
+        ),
+        (
+            "Map<ix://src/unknown/Record, ix://filament/native/Clock>",
+            "0",
+            false,
+        ),
+        ("Map<Text, ix://filament/native/Clock>", "1", false),
+    ] {
+        let mut clock = SelectedSourceObjectMember::clock("result", rendering);
+        clock.collections.push(SelectedClockCollectionLayer {
+            kind: "map".into(),
+            minimum: minimum.into(),
+            maximum: "unbounded".into(),
+        });
+        selected.operations[0].result = Some(Some(clock));
+        let result = bounded_source_rows(&package, [selected.clone()]);
+        if allowed {
+            result.expect("the canonical unbounded map result joins");
+        } else {
+            let error = result.expect_err("the map result refuses");
+            assert_eq!(error.code, RowError::InvalidValue);
+            assert_eq!(
+                error.locus.unwrap().path.unwrap().as_str(),
+                "/source_objects/0/operations/0/result"
+            );
+        }
+    }
+}

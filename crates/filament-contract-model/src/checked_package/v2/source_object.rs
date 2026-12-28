@@ -580,7 +580,7 @@ impl<'a> SelectedSourceObjects<'a> {
                     stop: None,
                 });
             }
-            check_operation_results(package, row, row_index, position, Some((bounds, storage)))?;
+            check_operation_results(package, row, row_index, position, Some(bounds))?;
             if positions.len() == positions.capacity() {
                 let next = positions.capacity().saturating_mul(2).max(4);
                 retain_bounded_storage(
@@ -1061,10 +1061,9 @@ fn check_operation_results(
     row: &SelectedSourceObjectRow,
     row_index: usize,
     declaring: usize,
-    context: Option<(&filament_exact::Bounds, &filament_exact::StorageBudget)>,
+    bounds: Option<&filament_exact::Bounds>,
 ) -> Result<(), SelectedSourceObjectError> {
     let declaring = &package.resolved_graph().nodes[declaring].node_id;
-    let bounds = context.map(|(bounds, _)| bounds);
     let poll = || bounds.map_or(Ok(()), |bounds| bounds.poll().map_err(bounded_stop));
     let refused = |operation_index, member| SelectedSourceObjectError {
         code: SelectedSourceObjectErrorCode::InvalidValue,
@@ -1081,22 +1080,11 @@ fn check_operation_results(
         }),
         stop: None,
     };
-    poll()?;
-    {
-        let _scratch = context
-            .map(|(_, storage)| {
-                let bytes = row
-                    .operations
-                    .len()
-                    .saturating_mul(4 * std::mem::size_of::<usize>());
-                storage.reserve(filament_exact::length_amount(bytes))
-            })
-            .transpose()
-            .map_err(bounded_stop)?;
-        let mut identities = std::collections::BTreeSet::new();
-        for (index, operation) in row.operations.iter().enumerate() {
+    for (index, operation) in row.operations.iter().enumerate() {
+        poll()?;
+        for previous in &row.operations[..index] {
             poll()?;
-            if !identities.insert(operation.identity.as_ref()) {
+            if previous.identity == operation.identity {
                 return Err(refused(index, "identity"));
             }
         }
@@ -1126,7 +1114,7 @@ fn check_operation_results(
         }
         if let Some(entry) = result.as_ref() {
             if let Some(rendering) = entry.member_type.as_deref() {
-                if !clock_result_shape_holds(rendering, entry, &poll)? {
+                if !clock_result_shape_holds(package, rendering, entry, &poll)? {
                     return Err(refuse());
                 }
             }
@@ -1153,6 +1141,7 @@ fn check_operation_results(
 
 #[ix_trace_rs::string_edge]
 fn clock_result_shape_holds(
+    package: &super::CheckedPackageV2,
     mut rendering: &str,
     result: &SelectedSourceObjectMember,
     poll: &impl Fn() -> Result<(), SelectedSourceObjectError>,
@@ -1162,7 +1151,7 @@ fn clock_result_shape_holds(
         return Ok(false);
     }
     let mut layers = result.collections.iter();
-    while let Some((inner, kind)) = super::source_rendering::peel_wrapper(rendering) {
+    while let Some((inner, kind, key)) = super::source_rendering::peel_wrapper(rendering) {
         poll()?;
         rendering = inner;
         let Some(kind) = kind else { continue };
@@ -1172,10 +1161,18 @@ fn clock_result_shape_holds(
         let Some(minimum) = canonical_natural(&layer.minimum) else {
             return Ok(false);
         };
-        if layer.maximum.as_ref() != "unbounded"
-            && !canonical_natural(&layer.maximum).is_some_and(|maximum| minimum <= maximum)
-        {
+        let bounds_hold = if layer.maximum.as_ref() == "unbounded" {
+            kind != "map" || minimum == 0
+        } else {
+            canonical_natural(&layer.maximum).is_some_and(|maximum| minimum <= maximum)
+        };
+        if !bounds_hold {
             return Ok(false);
+        }
+        if let Some(key) = key {
+            if !super::source_rendering::clock_map_key_holds(package, key, poll)? {
+                return Ok(false);
+            }
         }
     }
     Ok(rendering == NATIVE_CLOCK && layers.next().is_none())
