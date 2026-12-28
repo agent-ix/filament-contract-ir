@@ -580,10 +580,9 @@ impl CheckedMonitorPlanRef<'_> {
 pub(in crate::checked_package::v2) mod fixture_support;
 
 /// A committed genuine producer package's bytes as the current reader's rules
-/// require them: the `body_locations` rows of every function body (FSpec
-/// FR-322, FR-038-AC-581) and the one `generated` occurrence of each model
-/// declaration node (FR-322 stage 5). The committed bytes predate both rules
-/// and are not regenerated here; nothing else in the package is rewritten.
+/// require them: linked binders, `body_locations`, generated model declaration
+/// occurrences, and the population sidecar for the fixtures' sole temporal
+/// clause. The archived emissions predate these rules.
 ///
 /// Known limit (QSL-2694 review): because the rules are applied at read time,
 /// the committed files stay non-conforming on disk, and a later drift of the
@@ -599,6 +598,33 @@ pub(in crate::checked_package::v2) fn genuine_bytes_under_current_rules(
     fixture_support::link_let_binders(&mut package);
     fixture_support::rebuild_body_locations(&mut package);
     fixture_support::align_model_declarations(&mut package);
+
+    let [clause] = package["temporal_clause_names"]
+        .as_array()
+        .expect("archived temporal clause names")
+        .as_slice()
+    else {
+        panic!("the archived ConfigVersion fixture has one temporal clause");
+    };
+    let declaration = clause["declaration"].clone();
+    let occurrence = serde_json::json!({"role": "claim", "ordinal": clause["occurrence"]});
+    let checked = &mut package["checked_term_data"];
+    checked["clause_population_bounds"] = serde_json::json!([{
+        "clause": declaration,
+        "occurrence": occurrence,
+        "bounds": [],
+    }]);
+    // Both original model documents name config_history as the sole covering
+    // population for ConfigVersion. Neither clause declares a finite maximum.
+    checked["clause_population_domains"] = serde_json::json!([{
+        "clause": declaration,
+        "occurrence": occurrence,
+        "domains": [{
+            "model": "example/config-version",
+            "population": "ix://example/config-version/config_history",
+            "maximum": null,
+        }],
+    }]);
     fixture_support::canonical(&package)
 }
 
