@@ -309,3 +309,68 @@ fn clock_map_results_require_scalar_keys_and_a_zero_unbounded_minimum() {
         }
     }
 }
+
+#[test]
+#[trace("FSpec-FR-322-AC-687", "FSpec-FR-610-AC-10")]
+fn clock_map_result_uses_the_selected_models_original_key_alias() {
+    use super::{indexed, mixed_package};
+    use crate::support::checked_package::{
+        canonical, evidence_with_document, family_model_document,
+    };
+    use filament_contract_model::{CheckedPackageReadLimits, CheckedPackageV2ReadResult};
+
+    let wire = indexed(&mixed_package());
+    let mut document = family_model_document();
+    let identity = document["package"]["identity"]
+        .as_str()
+        .expect("selected model")
+        .to_owned();
+    let object = document["types"][0]["identity"]
+        .as_str()
+        .expect("object identity")
+        .to_owned();
+    let alias = format!("ix://{identity}/OrderKey");
+    document["types"]
+        .as_array_mut()
+        .expect("types")
+        .push(json!({
+            "identity": alias, "kind": "alias", "target": "ix://filament/native/Integer"
+        }));
+    let evidence = evidence_with_document(&wire, &identity, &document);
+    let CheckedPackageV2ReadResult::Admitted(package) = crate::read_and_account(
+        &canonical(&wire),
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+    ) else {
+        panic!("the selected package with a scalar key alias must admit");
+    };
+
+    let mut selected = row("Order", vec![], &[]);
+    for (key, accepted) in [
+        (alias.as_str(), true),
+        (object.as_str(), false),
+        ("ix://missing/domain/OrderKey", false),
+    ] {
+        let mut clock = SelectedSourceObjectMember::clock(
+            "result",
+            format!("Map<{key}, ix://filament/native/Clock>"),
+        );
+        clock.collections.push(SelectedClockCollectionLayer {
+            kind: "map".into(),
+            minimum: "0".into(),
+            maximum: "unbounded".into(),
+        });
+        selected.operations[0].result = Some(Some(clock));
+        let joined = bounded_source_rows(&package, [selected.clone()]);
+        if accepted {
+            joined.expect("the original selected scalar key joins");
+        } else {
+            let error = joined.expect_err("the wrong key refuses");
+            assert_eq!(error.code, RowError::InvalidValue);
+            assert_eq!(
+                error.locus.unwrap().path.unwrap().as_str(),
+                "/source_objects/0/operations/0/result"
+            );
+        }
+    }
+}

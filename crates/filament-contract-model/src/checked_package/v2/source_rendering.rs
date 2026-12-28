@@ -368,30 +368,30 @@ pub(super) fn peel_wrapper(text: &str) -> Option<(&str, Option<&'static str>, Op
 
 /// Check the rendered scalar key of a map whose clock value has no type node.
 #[ix_trace_rs::string_edge]
-pub(super) fn clock_map_key_holds<G: TypeGraph, E>(
-    graph: &G,
+pub(super) fn clock_map_key_holds<E>(
+    graph: &super::CheckedPackageV2,
     key: &str,
     poll: &impl Fn() -> Result<(), E>,
 ) -> Result<bool, E> {
-    if matches!(
-        key,
-        "Boolean"
-            | "Integer"
-            | "Float32"
-            | "Float64"
-            | "Text"
-            | "String"
-            | "UUID"
-            | "Timestamp"
-            | "Bytes"
-            | "Duration"
-            | "JsonObject"
-    ) {
-        return Ok(true);
+    use super::model_members::NativeTypeRef;
+    if let Some(native) = NativeTypeRef::from_name(key) {
+        return Ok(native.is_map_key());
     }
     let Some((identity, name)) = super::source_object::source_type_identity(key) else {
         return Ok(false);
     };
+    poll()?;
+    if let Some(model) = graph.models.selected_model(identity) {
+        return model.clock_map_key_holds(key, poll);
+    }
+    if key.starts_with("ix://filament/unit/") {
+        for model in graph.models.selected_models() {
+            poll()?;
+            if model.unit_refs.contains_key(key) {
+                return Ok(true);
+            }
+        }
+    }
     for position in 0..graph.size() {
         poll()?;
         if !matches!(graph.owner(position), Some(CheckedNodeOwner::Source { identity: owner, .. })
@@ -408,21 +408,9 @@ pub(super) fn clock_map_key_holds<G: TypeGraph, E>(
             match graph.kind(target_position) {
                 Some(CheckedNodeKind::ScalarType(form)) => {
                     return Ok(matches!(form, ScalarTypeForm::Enum | ScalarTypeForm::Unit)
-                        || native_name(form).is_some_and(|native| {
-                            matches!(
-                                native,
-                                "Boolean"
-                                    | "Integer"
-                                    | "Float32"
-                                    | "Float64"
-                                    | "Text"
-                                    | "String"
-                                    | "UUID"
-                                    | "Timestamp"
-                                    | "Bytes"
-                                    | "JsonObject"
-                            )
-                        }));
+                        || native_name(form)
+                            .and_then(NativeTypeRef::from_name)
+                            .is_some_and(NativeTypeRef::is_map_key));
                 }
                 Some(CheckedNodeKind::BoundedDomain(
                     BoundedDomainForm::IntegerRange

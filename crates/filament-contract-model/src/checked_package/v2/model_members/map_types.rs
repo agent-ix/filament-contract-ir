@@ -69,10 +69,7 @@ fn key_refusal(
         return Some(refusal);
     }
     let eligible = match key {
-        SelectedTypeRef::Native(native) => !matches!(
-            native,
-            NativeTypeRef::Rational | NativeTypeRef::Decimal | NativeTypeRef::Clock
-        ),
+        SelectedTypeRef::Native(native) => native.is_map_key(),
         SelectedTypeRef::Unit(_) => true,
         SelectedTypeRef::Map(..) => false,
         SelectedTypeRef::Declared(name) => {
