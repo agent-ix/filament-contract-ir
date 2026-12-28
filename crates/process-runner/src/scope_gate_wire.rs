@@ -14,6 +14,7 @@ pub(super) const ROOT_CONFINED_GRANT: u8 = 9;
 pub(super) const CONFINED_READY: u8 = 10;
 pub(super) const CONFINEMENT_FAILURE: u8 = 11;
 pub(super) const OUTPUT_ENDPOINT: u8 = 12;
+pub(super) const ROOT_CONFINED_STDIO_GRANT: u8 = 13;
 pub(super) const OUTPUT_DIRECTORY: &str = "/run/filament-proof-output";
 pub(super) const WORKER_ABI: bool = cfg!(all(
     target_os = "linux",

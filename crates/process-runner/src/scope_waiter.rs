@@ -28,8 +28,8 @@ mod scope_gate_wire;
 mod scope_waiter_confinement;
 mod scope_waiter_fd;
 use scope_gate_wire::{
-    CONFINEMENT_FAILURE, GRANT, READY, RELEASE, ROOT_CONFINED_GRANT, ROOT_GRANT, ROOT_WORKER_GRANT,
-    TARGET_STATUS, TARGET_STATUS_LEN, WORKER_ABI,
+    CONFINEMENT_FAILURE, GRANT, READY, RELEASE, ROOT_CONFINED_GRANT, ROOT_CONFINED_STDIO_GRANT,
+    ROOT_GRANT, ROOT_WORKER_GRANT, TARGET_STATUS, TARGET_STATUS_LEN, WORKER_ABI,
 };
 
 fn main() -> ExitCode {
@@ -83,7 +83,11 @@ fn wait_and_exec() -> io::Result<ExitCode> {
         // originally inherited descriptor before spawning the target.
         Ok(())
             if token == [ROOT_GRANT]
-                || (WORKER_ABI && matches!(token[0], ROOT_WORKER_GRANT | ROOT_CONFINED_GRANT)) =>
+                || (WORKER_ABI
+                    && matches!(
+                        token[0],
+                        ROOT_WORKER_GRANT | ROOT_CONFINED_GRANT | ROOT_CONFINED_STDIO_GRANT
+                    )) =>
         {
             Some(socket.try_clone()?)
         }
@@ -91,7 +95,8 @@ fn wait_and_exec() -> io::Result<ExitCode> {
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(ExitCode::FAILURE),
         Err(error) => return Err(error),
     };
-    let confined = token == [ROOT_CONFINED_GRANT];
+    let stdio = token == [ROOT_CONFINED_STDIO_GRANT];
+    let confined = stdio || token == [ROOT_CONFINED_GRANT];
     let worker = confined || token == [ROOT_WORKER_GRANT];
     drop(socket);
 
@@ -131,7 +136,7 @@ fn wait_and_exec() -> io::Result<ExitCode> {
         return Err(command.exec());
     };
     let status = if worker {
-        match scope_waiter_fd::with_worker_endpoint(socket, &mut command, confined) {
+        match scope_waiter_fd::with_worker_endpoint(socket, &mut command, confined, stdio) {
             Ok(status) => status,
             Err(error) if confined => {
                 let mut report = [0; TARGET_STATUS_LEN];

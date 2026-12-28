@@ -24,6 +24,7 @@ pub(super) fn with_worker_endpoint(
     _: &UnixStream,
     _: &mut Command,
     _: bool,
+    _: bool,
 ) -> io::Result<std::process::ExitStatus> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
@@ -47,7 +48,7 @@ mod linux {
             fd::{AsRawFd, FromRawFd, OwnedFd},
             unix::process::CommandExt,
         },
-        process::ExitStatus,
+        process::{ExitStatus, Stdio},
         ptr,
     };
 
@@ -188,6 +189,7 @@ mod linux {
         mut socket: &UnixStream,
         command: &mut Command,
         confined: bool,
+        stdio: bool,
     ) -> io::Result<ExitStatus> {
         let endpoint = receive(socket, WORKER_ENDPOINT)?;
         let output = if confined {
@@ -202,7 +204,6 @@ mod linux {
                 "proof root waiter received invalid worker start",
             ));
         }
-        let fd = endpoint.as_raw_fd();
         let mut confined_command;
         let command = if let Some(output) = output {
             confined_command = crate::scope_waiter_confinement::prepare(command, output.into())?;
@@ -210,20 +211,30 @@ mod linux {
         } else {
             command
         };
-        command.env(WORKER_FD_ENV, fd.to_string());
-        // SAFETY: this hook runs in the target child only. fcntl is async-signal
-        // safe and changes flags on the one descriptor owned through spawn.
-        unsafe {
-            command.pre_exec(move || {
-                if fcntl(fd, F_SETFD, 0 as c_int) < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let target = command.spawn();
-        drop(endpoint);
-        let mut target = target?;
+        let mut target = if stdio {
+            command.stdin(Stdio::from(endpoint));
+            let target = command.spawn();
+            // Command retains its Stdio after spawn. Close the waiter's copy before
+            // waiting, including when exec or the pre-exec confinement setup failed.
+            command.stdin(Stdio::null());
+            target?
+        } else {
+            let fd = endpoint.as_raw_fd();
+            command.env(WORKER_FD_ENV, fd.to_string());
+            // SAFETY: this hook runs in the target child only. fcntl is async-signal
+            // safe and changes flags on the one descriptor owned through spawn.
+            unsafe {
+                command.pre_exec(move || {
+                    if fcntl(fd, F_SETFD, 0 as c_int) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            let target = command.spawn();
+            drop(endpoint);
+            target?
+        };
         if confined {
             let mut ready = [0; TARGET_STATUS_LEN];
             ready[0] = CONFINED_READY;

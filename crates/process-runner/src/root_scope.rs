@@ -254,7 +254,13 @@ impl ProofBudget {
             return Err(RootScopeLaunchError::WorkerAborted);
         }
         handoff.control.confined = confinement.is_some();
-        let command = same_binary_worker_command(command.0)
+        if command.stdio && confinement.is_none() {
+            return Err(RootScopeLaunchError::Launch(invalid(
+                "proof worker stdio requires confinement",
+            )));
+        }
+        handoff.control.stdio = command.stdio;
+        let command = same_binary_worker_command(command.command)
             .and_then(|mut command| {
                 if let Some(confinement) = confinement {
                     handoff.control.output = Some(confinement.output.claim()?);

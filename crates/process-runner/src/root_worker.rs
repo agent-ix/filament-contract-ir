@@ -27,7 +27,10 @@ use crate::{
 pub const ROOT_WORKER_FD_ENV: &str = WORKER_FD_ENV;
 
 /// Selects a same-binary entry that adopts the private worker endpoint before doing work.
-pub struct RootWorkerCommand(pub(super) Command);
+pub struct RootWorkerCommand {
+    pub(super) command: Command,
+    pub(super) stdio: bool,
+}
 
 impl RootWorkerCommand {
     /// Identify a command whose selected internal entry takes the inherited endpoint.
@@ -37,7 +40,20 @@ impl RootWorkerCommand {
     /// adopt the endpoint and set close-on-exec before consuming input or spawning processes.
     #[allow(unsafe_code)] // Only the binary that owns the private dispatch can assert this contract.
     pub const unsafe fn for_private_entry(command: Command) -> Self {
-        Self(command)
+        Self {
+            command,
+            stdio: false,
+        }
+    }
+
+    /// Select a trusted private entry that takes the confined worker endpoint via stdin.
+    /// The entry must call [`adopt_root_worker_stdio`] before using stdin or creating threads
+    /// or descendants. Output and diagnostics continue to use stdout and stderr.
+    pub const fn for_private_stdio_entry(command: Command) -> Self {
+        Self {
+            command,
+            stdio: true,
+        }
     }
 }
 
@@ -54,10 +70,7 @@ impl RootWorkerCommand {
 /// endpoint that is not a connected Unix stream.
 #[allow(unsafe_code)] // The private entry transfers a raw inherited descriptor into Rust ownership.
 pub unsafe fn adopt_root_worker_endpoint(fd: std::os::fd::RawFd) -> io::Result<UnixStream> {
-    use rustix::{
-        io::{fcntl_getfd, fcntl_setfd, FdFlags},
-        net::{getpeername, sockopt::socket_type, AddressFamily, SocketType},
-    };
+    use rustix::io::{fcntl_getfd, fcntl_setfd, FdFlags};
     use std::os::fd::{FromRawFd, OwnedFd};
 
     if fd < 3 {
@@ -69,6 +82,35 @@ pub unsafe fn adopt_root_worker_endpoint(fd: std::os::fd::RawFd) -> io::Result<U
     // SAFETY: the private worker entry guarantees the inherited FD is open and uniquely owned.
     let owned = unsafe { OwnedFd::from_raw_fd(fd) };
     fcntl_setfd(&owned, fcntl_getfd(&owned)? | FdFlags::CLOEXEC)?;
+    connected_worker_stream(owned)
+}
+
+/// Take the private confined entry's stdin as one duplex Unix stream.
+/// Call at process entry before any other code reads stdin or creates threads or descendants.
+/// Stdin is replaced with `/dev/null` before this function returns a stream.
+///
+/// # Errors
+/// Returns an error if the worker transport ABI is unavailable, stdin cannot be
+/// secured, or it is not a connected Unix stream.
+pub fn adopt_root_worker_stdio() -> io::Result<UnixStream> {
+    if !WORKER_ABI {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "root worker stdio ABI is unavailable",
+        ));
+    }
+    use rustix::io::{fcntl_dupfd_cloexec, fcntl_getfd, fcntl_setfd, FdFlags};
+
+    let stdin = io::stdin();
+    fcntl_setfd(&stdin, fcntl_getfd(&stdin)? | FdFlags::CLOEXEC)?;
+    let endpoint = fcntl_dupfd_cloexec(&stdin, 3)?;
+    rustix::stdio::dup2_stdin(std::fs::File::open("/dev/null")?)?;
+    connected_worker_stream(endpoint)
+}
+
+fn connected_worker_stream(owned: std::os::fd::OwnedFd) -> io::Result<UnixStream> {
+    use rustix::net::{getpeername, sockopt::socket_type, AddressFamily, SocketType};
+
     if socket_type(&owned)? != SocketType::STREAM
         || !getpeername(&owned)?.is_some_and(|peer| peer.address_family() == AddressFamily::UNIX)
     {
@@ -263,6 +305,7 @@ impl ProofBudget {
                     })),
                     abort: abort.clone(),
                     confined: false,
+                    stdio: false,
                     output: None,
                 },
             },
@@ -280,6 +323,7 @@ pub(super) struct RootWorkerControl {
     pending: Mutex<Option<Pending>>,
     pub(super) abort: RootWorkerAbort,
     pub(super) confined: bool,
+    pub(super) stdio: bool,
     pub(super) output: Option<ProofOutputGrant>,
 }
 

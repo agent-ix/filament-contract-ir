@@ -15,7 +15,8 @@ use crate::{
     root_worker::RootWorkerControl,
     scope_gate_wire::{
         CONFINED_READY, CONFINEMENT_FAILURE, GRANT, READY, READY_MESSAGE_LEN, RELEASE,
-        ROOT_CONFINED_GRANT, ROOT_GRANT, ROOT_WORKER_GRANT, TARGET_STATUS, TARGET_STATUS_LEN,
+        ROOT_CONFINED_GRANT, ROOT_CONFINED_STDIO_GRANT, ROOT_GRANT, ROOT_WORKER_GRANT,
+        TARGET_STATUS, TARGET_STATUS_LEN,
     },
 };
 
@@ -46,10 +47,15 @@ impl ScopeGate {
         worker: &RootWorkerControl,
         confirm: impl FnOnce(u32) -> Result<T, PreflightError>,
     ) -> Result<(T, RootGate), PreflightError> {
-        let grant = if worker.confined {
-            ROOT_CONFINED_GRANT
-        } else {
-            ROOT_WORKER_GRANT
+        let grant = match (worker.confined, worker.stdio) {
+            (false, false) => ROOT_WORKER_GRANT,
+            (true, false) => ROOT_CONFINED_GRANT,
+            (true, true) => ROOT_CONFINED_STDIO_GRANT,
+            (false, true) => {
+                return Err(PreflightError::Host(io::Error::other(
+                    "proof worker stdio requires confinement",
+                )))
+            }
         };
         let (scope, waiter, socket) = self.grant(stop, grant, confirm)?;
         worker.grant(&socket, stop)?;
@@ -861,6 +867,143 @@ mod tests {
             .unwrap()
             .join("descendant")
             .is_file());
+    }
+
+    #[test]
+    #[ignore = "requires Linux user, mount and PID namespaces, Landlock and seccomp"]
+    #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
+    fn confined_stdio_worker_namespace_live() {
+        use crate::proof::{ProofBudget, ProofCeilings};
+        use std::num::NonZeroU64;
+
+        let fixture = ConfinedFixture::new();
+        let confinement = fixture.confinement();
+        let cancel = Cancel::new();
+        let until = Some(Instant::now() + Duration::from_secs(20));
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            until,
+            None,
+            &cancel,
+        );
+        let (mut handoff, activation) = budget
+            .prepare_root_worker(NonZeroU64::new(4096).unwrap())
+            .unwrap();
+        handoff.control.confined = true;
+        handoff.control.stdio = true;
+        handoff.control.output = Some(confinement.output.claim().unwrap());
+        let mut target = Command::new(std::env::current_exe().unwrap());
+        target.args([
+            "--ignored",
+            "--exact",
+            "scope_gate::tests::confined_stdio_worker_target",
+            "--nocapture",
+        ]);
+        target.current_dir(fixture.directory.join("work"));
+        let (mut command, gate) = prepare(None, &target, true).unwrap();
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let waiter = command.spawn().unwrap();
+        drop(command);
+        let stop = ManagerStop::outside_proof(&cancel, until);
+        let (_, mut gate) = gate
+            .authorize_worker(stop, &handoff.control, |_| Ok(()))
+            .unwrap();
+        let (mut peer, _headroom) = activation.wait().unwrap().into_parts();
+        peer.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        peer.write_all(b"ping").unwrap();
+        let mut response = [0; 4];
+        peer.read_exact(&mut response).unwrap();
+        assert_eq!(&response, b"pong");
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+        while !gate.poll_status().unwrap() {
+            stop.check().unwrap();
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(gate.confined_ready());
+        gate.release().unwrap();
+        let output = waiter.wait_with_output().unwrap();
+        assert!(output.status.success());
+        assert!(gate.completed_status().unwrap().success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("worker stdout"));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("worker stderr"));
+    }
+
+    #[test]
+    fn confined_stdio_worker_refuses_unconfined_launch() {
+        use crate::{
+            owners::LaunchOwners,
+            proof::{ProofBudget, ProofCeilings},
+            root_scope::RootScopeLaunchError,
+            root_worker::{RootWorkerActivationError, RootWorkerCommand},
+        };
+        use std::num::{NonZeroU64, NonZeroUsize};
+
+        let cancel = Cancel::new();
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            Some(Instant::now() + Duration::from_secs(2)),
+            None,
+            &cancel,
+        );
+        let (handoff, activation) = budget
+            .prepare_root_worker(NonZeroU64::new(4096).unwrap())
+            .unwrap();
+        let command = RootWorkerCommand::for_private_stdio_entry(Command::new(
+            std::env::current_exe().unwrap(),
+        ));
+        let result = budget.launch_root_worker_candidate(
+            command,
+            NonZeroUsize::MIN,
+            &LaunchOwners::real(),
+            handoff,
+        );
+        assert!(matches!(result, Err(RootScopeLaunchError::Launch(error))
+            if error.kind() == io::ErrorKind::InvalidInput));
+        assert!(matches!(
+            activation.wait(),
+            Err(RootWorkerActivationError::NotGranted)
+        ));
+    }
+
+    #[test]
+    #[ignore = "private confined stdio worker target"]
+    fn confined_stdio_worker_target() {
+        let mut stream = crate::root_worker::adopt_root_worker_stdio().unwrap();
+        assert!(std::env::var_os(crate::root_worker::ROOT_WORKER_FD_ENV).is_none());
+        assert_eq!(std::io::stdin().read(&mut [0]).unwrap(), 0);
+        let mut request = [0; 4];
+        stream.read_exact(&mut request).unwrap();
+        assert_eq!(&request, b"ping");
+        assert!(Command::new("/proc/self/exe")
+            .args([
+                "--ignored",
+                "--exact",
+                "scope_gate::tests::confined_stdio_worker_descendant"
+            ])
+            .status()
+            .unwrap()
+            .success());
+        println!("worker stdout");
+        eprintln!("worker stderr");
+        stream.write_all(b"pong").unwrap();
+    }
+
+    #[test]
+    #[ignore = "private confined stdio worker descendant"]
+    fn confined_stdio_worker_descendant() {
+        assert_eq!(
+            fs::read_link("/proc/self/fd/0").unwrap(),
+            std::path::Path::new("/dev/null")
+        );
+        let descriptors = fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok());
+        assert!(!descriptors
+            .into_iter()
+            .any(|target| target.to_string_lossy().starts_with("socket:")));
     }
 
     #[test]
