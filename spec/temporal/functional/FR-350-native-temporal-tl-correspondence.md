@@ -186,7 +186,12 @@ or `filament_mltl::report::read`, which re-evaluates). It admits TL results only
 as `ValidatedMappedResult` values, which only the filament-mltl readers construct;
 this is the TL owner's accepted result input. Neither `filament-contract-model`
 nor the `filament-contract-ir` root SHALL depend on a FSL crate to implement this
-profile (FR-028-AC-3).
+profile (FR-028-AC-3). The producer-side proposition map, formula and TL
+result SHALL NOT supply or reconstruct native checker inputs. Native
+qualification and checker paths SHALL reconstruct the checked subject,
+occurrence, valuation, trace or history from FSL-issued checked owner data and
+original evidence, independently of the producer map; a TL artifact cannot
+select a native identity or fill a missing native input.
 
 ### Error vocabulary
 
@@ -225,9 +230,15 @@ payloads. Steps run in order and the first failure is returned.
 
 The support domain SHALL be exactly the FSL FR-045 and FSpec FR-095 table. It
 includes each bounded past operator of FSpec FR-092, individually, under both
-false-extension profiles when no future operator is reachable. A mixed
-past-and-future graph, a timestamped-event (finite-window) profile and an
-infinite-trace profile are unsupported. Decision-scope closure,
+false-extension profiles when no future operator is reachable. It also
+includes the separate infinite-trace row: a lasso whose reachable temporal
+operators are all FR-092 past operators with closed intervals `[a, b]` and
+with no future operator. That row uses `tl-syntax.formula-unbounded/v1`,
+`tl-syntax.lasso-trace/v1` and `mltl.infinite-trace/v1`; it is not a finite
+Formula-v2 construction. A mixed past-and-future graph, a timestamped-event
+(finite-window) profile, or an infinite-trace graph with a future operator,
+an interval-less or `[a,*]` past operator, or no temporal operator is
+unsupported. Decision-scope closure,
 surrounding-execution closure, assessment execution, input completeness and
 availability SHALL remain independent; surrounding closure selects between the
 closed-trace and online-prefix targets and SHALL NOT substitute for
@@ -649,8 +660,8 @@ the same number of digits.
 
 | ID | Criteria | Verification |
 |---|---|---|
-| FR-350-AC-1 | Given an admitted package and a FSL `Supported` classification, projection takes its target from the classification and returns owner-admitted formula, proposition map, trace or history and request values for every supported row: future-only under complete and open surrounding closure (closed-trace and online-prefix targets), and each bounded past operator of FSpec FR-092 alone under both false-extension profiles with origin-complete history. A non-zero range start or an `authoritative_origin` other than `Some(true)` for a past target returns incomplete `history`. | Test |
-| FR-350-AC-2 | Timestamped-event (finite-window), mixed past-and-future and infinite-trace classifications return `tl-projection-unsupported` carrying the complete classification and no formula, request or record. A changed support, retained field, definition selection or surrounding closure, a foreign subject, or a classification from another admission of equal bytes returns `tl-projection-binding`; a clone retaining the admission is accepted. | Test |
+| FR-350-AC-1 | Given an admitted package and a FSL `Supported` classification, projection takes its target from the classification and returns owner-admitted formula, proposition map, trace or history and request values for every supported row: future-only under complete and open surrounding closure (closed-trace and online-prefix targets); each bounded past operator of FSpec FR-092 alone under both false-extension profiles with origin-complete history; and each lasso case whose reachable operators are all closed-interval FR-092 past operators and contain no future operator, using `tl-syntax.formula-unbounded/v1`, `tl-syntax.lasso-trace/v1` and `mltl.infinite-trace/v1`. The lasso row is separate from finite Formula-v2 construction. A non-zero range start or an `authoritative_origin` other than `Some(true)` for a finite past-history target returns incomplete `history`. | Test |
+| FR-350-AC-2 | Timestamped-event (finite-window), mixed past-and-future, and infinite-trace classifications outside FR-095's closed-past lasso row (future operator, interval-less or `[a,*]` past operator, or no temporal operator) return `tl-projection-unsupported` carrying the complete classification and no formula, request or record. A changed support, retained field, definition selection or surrounding closure, a foreign subject, or a classification from another admission of equal bytes returns `tl-projection-binding`; a clone retaining the admission is accepted. | Test |
 | FR-350-AC-3 | Mutating each correspondence-record member's source input independently (source entry, declaration, lock, subject profile, model selection, binding, interval, anchor, capture, trigger, payload, clock, each observation view, surrounding, origin, each position's observation reference and order key, owner document, selected valuation cell, and each `native` member including the correspondence reference and trigger scope) changes exactly the corresponding record member, and `read_tl_projection` of the original bytes against the mutated inputs returns `tl-projection-correspondence-mismatch`; a non-`holds` atom returns `tl-projection-formula`. | Test |
 | FR-350-AC-4 | Fixed-sample projection with a nanosecond unit retains epoch, period and unit and matches them to the owner anchor by exact equality; a changed period or event-count reinterpretation with equal formula bytes returns native-premise `clock`; a missing sample returns incomplete `position`; a non-nanosecond unit is not converted and returns native-premise `clock-representation` for a future target and `tl-projection-owner` with the TL request owner's refusal for a past target. | Test |
 | FR-350-AC-5 | For each of R1 to R8 a genuine owner-produced pair reaches that row with the stated decision, comparison and cause list, excluding the defensive row R4, including an equal-final pair with `P` false and a final/pending pair (R6), a TL `Failed` result (R2) and a native predecessor mismatch (R6); for each pair of rows R1 to R6 a pair satisfying both returns the first decision and both causes once in row order; only R7 carries a Boolean; every join retains the complete native and TL result values. Each lineage condition of `L` and a different prior issued carrier or TL equal-identity different-content predecessor yields R6, while a correction whose native issued identity and lineage and TL complete direct predecessor match the previous join's admitted results reaches R7. | Test |
