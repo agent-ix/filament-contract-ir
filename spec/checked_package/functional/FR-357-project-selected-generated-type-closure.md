@@ -249,7 +249,10 @@ package map type declares its key type, its value type and its entry-count
 bound, and a projected `ValueType::Map` SHALL carry the Exact type of the
 emitted key node, not a fixed key: a `Text` or `String` key projects as
 `ValueType::String`, and a `Boolean`, `Integer`, `UUID` or `Timestamp` key as
-its own Exact type. Row support SHALL NOT admit a key outside that domain. A key node of any other form SHALL keep
+its own Exact type. A bounded integer, rational, decimal or profiled text key
+SHALL retain the entire declared scalar domain. The comparison against a
+supplied row SHALL use the caller's bounds and storage. A key node outside the
+supported scalar forms SHALL keep
 the existing `UnsupportedExactType` refusal. A source map row whose Exact map
 key differs from the Exact type of its key node SHALL NOT join. A projection
 rebuilt from an existing map SHALL forward that map's key and bound
@@ -407,7 +410,7 @@ result alone SHALL NOT authorize either construction.
 | FR-357-AC-21 | Implemented (IR-1399; TC-470). The closure requires one FR-353 equality decision at each `expression`-role occurrence of a reached equality application. A `claim`-role occurrence of the same node is the clause's registration of the interned application, not an evaluation site, and neither needs nor receives a decision. A reached equality application with no `expression` occurrence still returns `UnavailableEqualityDecision` at that node. | Test |
 | FR-357-AC-22 | Implemented (IR-1399; TC-470). Given a bounded collection row whose `structural_node` is the `collection_bounds` wrapper and whose `base_node` is the unbounded collection node, the closure projects the wrapper from that row and does not project the base on its own. A base node that another reached node is typed by still requires its own row and returns `UnavailableIdentityWitness` without one. | Test |
 | FR-357-AC-23 | The selected-document reader retains a package map type's key type (with its authored reference), value type and `bound` `{lower, upper?}`. The key must be a scalar key type with a canonical key: a native other than `Rational`, `Decimal` and `Clock`, a unit, an `integer`, `string` or `rational` value type, or a variant with no payload-bearing case, through any alias chain. A clock, `Decimal`, record, object, tuple, union, option, sequence, map or reference key refuses `ill_typed`/`operator-ineligible` at `TypeDefinition.keys`. A missing, non-string or malformed `keys`, `values` or `bound`, a `bound` with a member other than `lower` and `upper`, a negative or non-integer bound, a member of another kind (including `items`) on a map, a `keys` or `bound` member on a sequence or option, and a key naming a non-type refuse `invalid_model_binding`/`malformed-declaration` at that member. A key naming no node refuses `missing_declaration`/`missing-name`. A `lower` above `upper`, or a `lower` above 0 with no `upper`, refuses `invalid_model_binding`/`unpreserved-model-meaning` at `TypeDefinition.bound`. A `reference` whose target is `Clock` or an alias of it reads as `Reference<Clock>`. Every `package_map_types` case of the owner's `map-type-vectors.json` (PM-01..PM-34) is read by reference from the owning FSpec checkout. | Test |
-| FR-357-AC-24 | The timed field-type rendering of a package map is `Map<K, V>` with `K` the native key name or, for any other key, the authored `keys` reference, and the map slot's `minimum` and `maximum` are the map type's declared `bound` (`unbounded` when it has no `upper`). A projected `ValueType::Map` carries the Exact type of its key node. | Test |
+| FR-357-AC-24 | The timed field-type rendering of a package map is `Map<K, V>` with `K` the native key name or, for any other key, the authored `keys` reference, and the map slot's `minimum` and `maximum` are the map type's declared `bound` (`unbounded` when it has no `upper`). A projected `ValueType::Map` carries the Exact type of its key node, including the full bounds and profile or rounding of a supported scalar refinement. A selected map row claiming a different domain for that key refuses before publication. | Test |
 
 ## Dependencies
 

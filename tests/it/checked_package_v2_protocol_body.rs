@@ -11257,7 +11257,7 @@ fn protocol_channel_admits_bounded_domain_carries() {
     );
 }
 
-fn protocol_bounded_domain(package: &mut Value, form: &str) -> Value {
+pub(super) fn protocol_bounded_domain(package: &mut Value, form: &str) -> Value {
     let integer = node_id(&family_key("a3a3"));
     let text = node_id(&family_key("a1a1"));
     let mut extra_nodes = Vec::new();
@@ -11405,6 +11405,127 @@ fn protocol_bounded_domain(package: &mut Value, form: &str) -> Value {
     bounded
 }
 
+#[trace("FR-352-AC-49")]
+#[test]
+fn bounded_exact_scalar_projection_preserves_admitted_domains() {
+    use filament_contract_model::{
+        exact_fixture, ExactTypeProjectionBoundedError, ExactTypeProjectionErrorCode,
+        SelectedExactIdentities, SelectedSourceCollectionRow,
+    };
+    use filament_exact::{
+        Bounds, Cancel, CollectionKind, CollectionType, FloatType, IeeeWidth, Integer, LimitKind,
+        RoundingMode, Stop, ValueType,
+    };
+
+    let numerator = exact_fixture::interval(Integer::from(-10_i64), Integer::from(10_i64)).unwrap();
+    let denominator = exact_fixture::interval(Integer::from(1_i64), Integer::from(10_i64)).unwrap();
+    let rational = exact_fixture::rational_domain(numerator, denominator).unwrap();
+    let decimal = exact_fixture::decimal_type(
+        Integer::from(-100_i64),
+        Integer::from(100_i64),
+        0,
+        0,
+        RoundingMode::NearestEven,
+    )
+    .unwrap();
+    let float = FloatType::new(IeeeWidth::Binary64, RoundingMode::NearestEven);
+
+    for (form, expected) in [
+        ("rational_range", ValueType::Rational(rational)),
+        ("decimal_range", ValueType::Decimal(decimal)),
+        ("float_rounding", ValueType::Float(float)),
+    ] {
+        let mut wire = v2_all_families();
+        let domain = protocol_bounded_domain(&mut wire, form);
+        let body = json!({"term": "aggregate", "members": [
+            {"term": "reference", "target": domain},
+        ]});
+        let sequence = node_id(&structural_key("composite_type", "sequence", None, &body));
+        let nodes = wire["semantic_graph"]["nodes"].as_array_mut().unwrap();
+        let sequence_position = nodes.len();
+        nodes.push(json!({
+            "node_id": sequence, "schema_version": "filament.checked-semantic-graph/v2",
+            "node_tag": "composite_type", "semantic_form": "sequence", "semantic_type": sequence,
+            "dependencies": [domain], "occurrences": [{"role": "type", "ordinal": 0}], "body": body,
+        }));
+        settle(&mut wire);
+        let admission = read(&wire);
+        let CheckedPackageV2ReadResult::Admitted(package) = admission else {
+            panic!("{form} must pass package admission: {admission:?}");
+        };
+        let graph = package.resolved_graph();
+        let node = graph
+            .nodes
+            .iter()
+            .find(|node| node.semantic_form.as_ref() == form)
+            .unwrap();
+        let bounds = exact_fixture::bounds();
+        let storage = exact_fixture::storage();
+        let selected = SelectedExactIdentities::empty();
+        let projection = package
+            .project_exact_type_bounded(&node.node_id, &selected, &bounds, &storage)
+            .unwrap();
+        assert_eq!(projection.node(), &node.node_id);
+        assert_eq!(projection.type_node(), &node.node_id);
+        assert_eq!(projection.value_type(), &expected, "{form}");
+
+        let sequence = &graph.nodes[sequence_position].node_id;
+        let collection = |element| {
+            exact_fixture::collection(CollectionType::new(CollectionKind::Sequence, element, None))
+        };
+        let selected_collection = |value_type: &ValueType| {
+            selected
+                .with_source_collection_rows_bounded(
+                    &package,
+                    [SelectedSourceCollectionRow {
+                        structural_node: sequence.clone(),
+                        base_node: sequence.clone(),
+                        key_node: None,
+                        element_node: node.node_id.clone(),
+                        value_type: exact_fixture::copy_value(value_type).into(),
+                    }],
+                    &bounds,
+                    &storage,
+                )
+                .unwrap()
+        };
+        let expected_collection = collection(expected);
+        let selected_sequence = selected_collection(&expected_collection);
+        let projected = package
+            .project_exact_type_bounded(sequence, &selected_sequence, &bounds, &storage)
+            .unwrap();
+        assert_eq!(projected.value_type(), &expected_collection);
+
+        let altered = selected_collection(&collection(ValueType::Boolean));
+        let failure = package
+            .project_exact_type_bounded(sequence, &altered, &bounds, &storage)
+            .unwrap_err();
+        assert!(matches!(
+            failure,
+            ExactTypeProjectionBoundedError::Refused(error)
+                if error.code == ExactTypeProjectionErrorCode::MismatchedIdentityWitness
+                    && error.at.as_deref() == Some(&node.node_id)
+        ));
+
+        let mut limits = *bounds.limits();
+        limits.text_input_bytes = 1;
+        let short = Bounds::new(limits, Cancel::new());
+        let live = storage.live();
+        let stop = package
+            .project_exact_type_bounded(&node.node_id, &selected, &short, &storage)
+            .unwrap_err();
+        assert!(matches!(
+            stop,
+            ExactTypeProjectionBoundedError::Stopped(Stop::ValueLimit {
+                limit: LimitKind::TextInputBytes,
+                bound: 1,
+                ..
+            })
+        ));
+        assert_eq!(storage.live(), live);
+    }
+}
+
 /// Trace: FR-038-AC-286
 #[trace("TC-947")]
 #[test]
@@ -11534,9 +11655,60 @@ fn protocol_channel_admits_fifo_keys_with_stable_structural_leaves() {
 }
 
 /// Trace: FR-372-AC-2
-#[trace("FR-372-AC-2")]
+#[trace("FR-372-AC-2", "FR-352-AC-50")]
 #[test]
 fn protocol_channel_admits_fifo_carried_quantity_key() {
+    use filament_contract_model::exact_fixture;
+    use filament_exact::{Integer, QuantityCarrier, RoundingMode};
+
+    let interval = |lower: i64, upper: i64| {
+        exact_fixture::interval(Integer::from(lower), Integer::from(upper)).unwrap()
+    };
+    let decimal = exact_fixture::decimal_type(
+        Integer::from(-100_i64),
+        Integer::from(100_i64),
+        0,
+        0,
+        RoundingMode::NearestEven,
+    )
+    .unwrap();
+    let rational = exact_fixture::rational_domain(interval(-10, 10), interval(1, 10)).unwrap();
+    for (form, rounding, expected_carrier) in [
+        (
+            "integer_range",
+            RoundingMode::Exact,
+            QuantityCarrier::Integer {
+                domain: interval(0, 1000),
+                rounding: RoundingMode::Exact,
+            },
+        ),
+        (
+            "decimal_range",
+            RoundingMode::NearestEven,
+            QuantityCarrier::Decimal(decimal),
+        ),
+        (
+            "rational_range",
+            RoundingMode::Exact,
+            QuantityCarrier::Rational(rational),
+        ),
+    ] {
+        check_fifo_carried_quantity_key(form, rounding, &expected_carrier);
+    }
+}
+
+fn check_fifo_carried_quantity_key(
+    form: &str,
+    rounding: filament_exact::RoundingMode,
+    expected_carrier: &filament_exact::QuantityCarrier,
+) {
+    use filament_contract_model::{
+        exact_fixture, ExactTypeProjectionBoundedError, ExactTypeProjectionErrorCode,
+        SelectedExactDeclarationForm, SelectedExactDeclarationRow, SelectedExactIdentities,
+        SelectedExactIdentity, SelectedSourceCollectionRow,
+    };
+    use filament_exact::{CollectionKind, CollectionType, PathSegment, UnitId, ValueType};
+
     let (mut package, _) = package_with_member_queue();
     let dimension_identity = "ix://test/families/dimension/Length";
     let unit_identity = "ix://test/families/unit/metre";
@@ -11577,15 +11749,20 @@ fn protocol_channel_admits_fifo_carried_quantity_key() {
                 "body": {"term": "aggregate", "members": []}
             }),
         ]);
-    let carrier = package["semantic_graph"]["nodes"]
-        .as_array()
-        .expect("nodes")
-        .iter()
-        .find(|node| {
-            node["node_tag"] == "bounded_domain" && node["semantic_form"] == "integer_range"
-        })
-        .expect("integer carrier")["node_id"]
-        .clone();
+    let carrier = if form == "integer_range" {
+        package["semantic_graph"]["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .find(|node| {
+                node["node_tag"] == "bounded_domain" && node["semantic_form"] == "integer_range"
+            })
+            .expect("integer carrier")["node_id"]
+            .clone()
+    } else {
+        protocol_bounded_domain(&mut package, form)
+    };
+    let rounding = rounding.as_str();
     let text = node_id(&family_key("a1a1"));
     let quantity = structural_id(
         "test/families",
@@ -11596,7 +11773,7 @@ fn protocol_channel_admits_fifo_carried_quantity_key() {
             json!(carrier),
             json!("rounding"),
             json!(text),
-            json!("exact"),
+            json!(rounding),
         ],
         0,
     );
@@ -11616,7 +11793,7 @@ fn protocol_channel_admits_fifo_carried_quantity_key() {
                 {"term": "binding", "name": "unit", "value": {"term": "reference", "target": unit}},
                 {"term": "binding", "name": "carrier", "value": {"term": "reference", "target": carrier}},
                 {"term": "binding", "name": "rounding", "value": {
-                    "term": "literal", "type": text, "value_kind": "text", "value": "exact"
+                    "term": "literal", "type": text, "value_kind": "text", "value": rounding
                 }}
             ]}
         }));
@@ -11651,10 +11828,88 @@ fn protocol_channel_admits_fifo_carried_quantity_key() {
         CheckedPackageReadLimits::bounded(),
         &evidence,
     );
-    assert!(
-        matches!(result, CheckedPackageV2ReadResult::Admitted(_)),
-        "carried Quantity FIFO key should admit: {result:?}"
+    let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
+        panic!("carried Quantity FIFO key over {form} should admit: {result:?}");
+    };
+    let graph = admitted.resolved_graph();
+    let quantity = graph
+        .nodes
+        .iter()
+        .find(|node| node.semantic_form.as_ref() == "carried_quantity")
+        .unwrap();
+    let parameter = graph
+        .nodes
+        .iter()
+        .find(|node| {
+            node.semantic_form.as_ref() == "parameter" && node.semantic_type == quantity.node_id
+        })
+        .unwrap();
+    let unit_node = checked_node_id(&unit);
+    let bounds = exact_fixture::bounds();
+    let storage = exact_fixture::storage();
+    let missing = admitted
+        .project_exact_type_bounded(
+            &quantity.node_id,
+            &SelectedExactIdentities::empty(),
+            &bounds,
+            &storage,
+        )
+        .unwrap_err();
+    assert!(matches!(
+        missing,
+        ExactTypeProjectionBoundedError::Refused(error)
+            if error.code == ExactTypeProjectionErrorCode::UnavailableIdentityWitness
+                && error.at.as_deref() == Some(&unit_node)
+    ));
+    let unit_id = UnitId::Declared(
+        exact_fixture::node_key("test/families", vec![PathSegment::Text("metre".into())], 0)
+            .unwrap(),
     );
+    let unit_row = SelectedExactDeclarationRow::new(
+        unit_node,
+        "test/families",
+        SelectedExactDeclarationForm::DeclaredUnit,
+        unit_identity,
+        SelectedExactIdentity::DeclaredUnit(unit_id.clone()),
+    );
+    let with_unit = |package| {
+        SelectedExactIdentities::from_stage_rows_bounded(
+            package,
+            [unit_row.clone()],
+            [],
+            &bounds,
+            &storage,
+        )
+        .unwrap()
+    };
+    let selected = with_unit(&admitted);
+    for node in [quantity, parameter] {
+        let projection = admitted
+            .project_exact_type_bounded(&node.node_id, &selected, &bounds, &storage)
+            .unwrap();
+        let ValueType::CarriedQuantity(carried) = projection.value_type() else {
+            panic!("declared carried quantity");
+        };
+        assert_eq!(projection.type_node(), &quantity.node_id);
+        assert_eq!(carried.unit(), &unit_id, "{form}");
+        assert_eq!(carried.carrier(), expected_carrier, "{form}");
+    }
+    let foreign = crate::read_and_account(
+        &canonical(&package),
+        CheckedPackageReadLimits::bounded(),
+        &evidence,
+    );
+    let CheckedPackageV2ReadResult::Admitted(foreign) = foreign else {
+        panic!("independent package read should admit: {foreign:?}");
+    };
+    let refusal = foreign
+        .project_exact_type_bounded(&quantity.node_id, &selected, &bounds, &storage)
+        .unwrap_err();
+    assert!(matches!(
+        refusal,
+        ExactTypeProjectionBoundedError::Refused(error)
+            if error.code == ExactTypeProjectionErrorCode::ForeignNode
+    ));
 
     // FSL represents `Quantity<m>` as a one-term compound unit; exponent 2
     // exercises a compound-unit quantity as a separate FIFO key.
@@ -11773,10 +12028,52 @@ fn protocol_channel_admits_fifo_carried_quantity_key() {
         CheckedPackageReadLimits::bounded(),
         &sequence_evidence,
     );
-    assert!(
-        matches!(sequence_result, CheckedPackageV2ReadResult::Admitted(_)),
-        "Sequence<Quantity> FIFO key should admit: {sequence_result:?}"
-    );
+    let CheckedPackageV2ReadResult::Admitted(admitted) = sequence_result else {
+        panic!("Sequence<Quantity> FIFO key should admit: {sequence_result:?}");
+    };
+    let graph = admitted.resolved_graph();
+    let element = &graph
+        .nodes
+        .iter()
+        .find(|node| node.semantic_form.as_ref() == "carried_quantity")
+        .unwrap()
+        .node_id;
+    let sequence = &graph
+        .nodes
+        .iter()
+        .find(|node| {
+            node.semantic_form.as_ref() == "sequence"
+                && node.dependencies.as_slice() == std::slice::from_ref(element)
+        })
+        .unwrap()
+        .node_id;
+    let selected = with_unit(&admitted);
+    let carried = admitted
+        .project_exact_type_bounded(element, &selected, &bounds, &storage)
+        .unwrap();
+    let expected = exact_fixture::collection(CollectionType::new(
+        CollectionKind::Sequence,
+        exact_fixture::copy_value(carried.value_type()),
+        None,
+    ));
+    let selected = selected
+        .with_source_collection_rows_bounded(
+            &admitted,
+            [SelectedSourceCollectionRow {
+                structural_node: sequence.clone(),
+                base_node: sequence.clone(),
+                key_node: None,
+                element_node: element.clone(),
+                value_type: exact_fixture::copy_value(&expected).into(),
+            }],
+            &bounds,
+            &storage,
+        )
+        .unwrap();
+    let projected = admitted
+        .project_exact_type_bounded(sequence, &selected, &bounds, &storage)
+        .unwrap();
+    assert_eq!(projected.value_type(), &expected);
 }
 
 /// A FIFO channel keyed by a type built over a model-owned unit node
