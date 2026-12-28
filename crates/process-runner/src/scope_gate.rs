@@ -1269,6 +1269,10 @@ mod tests {
         )
         .unwrap();
         assert!(phases.confirmed_hard_cap().is_none());
+        assert!(matches!(
+            phases.tighten_from_intake(Duration::from_secs(1)),
+            Err(ConfinedPhaseError::Deadline(error)) if error.kind() == io::ErrorKind::InvalidInput
+        ));
         let second = ConfinedPhaseRunner::from_authenticated_bootstrap(
             ConfinedWorkerChannel::verify(&stream).unwrap(),
             deadline,
@@ -1330,6 +1334,10 @@ mod tests {
             ));
         } else {
             let sealed = phases.seal_source(b"fn exact() {}\n").unwrap();
+            use rustix::fs::SealFlags;
+            assert!(sealed.seals().unwrap().contains(
+                SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL
+            ));
             assert!(fs::OpenOptions::new()
                 .write(true)
                 .truncate(true)

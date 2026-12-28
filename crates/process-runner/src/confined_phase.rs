@@ -34,6 +34,29 @@ use crate::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RootWorkerDeadline(u64);
 
+/// The original supervisor proof intake on the authenticated monotonic clock.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RootWorkerIntake(u64);
+
+impl RootWorkerIntake {
+    /// Reconstruct the original intake from the authenticated bootstrap.
+    pub const fn from_monotonic_nanos(nanos: u64) -> Self {
+        Self(nanos)
+    }
+
+    /// Nanoseconds on the shared Linux monotonic clock.
+    pub const fn monotonic_nanos(self) -> u64 {
+        self.0
+    }
+
+    fn deadline(self, duration: Duration) -> io::Result<RootWorkerDeadline> {
+        let nanos = u128::from(self.0) + duration.min(PROOF_WALL_CLOCK).as_nanos();
+        u64::try_from(nanos)
+            .map(RootWorkerDeadline)
+            .map_err(|_| io::Error::other("worker intake deadline is not representable"))
+    }
+}
+
 impl RootWorkerDeadline {
     /// Reconstruct a deadline from the authenticated supervisor's monotonic nanoseconds.
     pub const fn from_monotonic_nanos(nanos: u64) -> Self {
@@ -62,6 +85,21 @@ impl RootWorkerDeadline {
 }
 
 impl ProofBudget {
+    /// Encode the original intake for the authenticated private worker bootstrap.
+    /// Sampling the anchor before elapsed time can only move intake earlier.
+    ///
+    /// # Errors
+    /// Returns an error if the intake cannot be represented on the shared clock.
+    pub fn root_worker_intake(&self) -> io::Result<RootWorkerIntake> {
+        let anchor = u128::from(monotonic_nanos()?);
+        Instant::now()
+            .checked_duration_since(self.started)
+            .and_then(|age| anchor.checked_sub(age.as_nanos()))
+            .and_then(|nanos| u64::try_from(nanos).ok())
+            .map(RootWorkerIntake)
+            .ok_or_else(|| io::Error::other("original proof intake is not representable"))
+    }
+
     /// Encode the existing deadline without restarting its clock in the worker.
     ///
     /// # Errors
@@ -118,6 +156,11 @@ impl ConfinedSealedSource {
     /// Exact compiler input path and diagnostic association for this phase descriptor.
     pub fn command_path(&self) -> &Path {
         &self.path
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn seals(&self) -> io::Result<rustix::fs::SealFlags> {
+        rustix::fs::fcntl_get_seals(&self.file).map_err(Into::into)
     }
 }
 
@@ -180,6 +223,7 @@ pub struct ConfinedPhaseRunner<'a> {
     work_cancel: Cancel,
     deadline: Arc<Mutex<Instant>>,
     wire_deadline: RootWorkerDeadline,
+    intake: Option<RootWorkerIntake>,
     hard_cap: Option<NonZeroU64>,
     memory: StorageBudget,
     stopped: Arc<OnceLock<Arc<StopRecord>>>,
@@ -200,7 +244,7 @@ impl<'a> ConfinedPhaseRunner<'a> {
         cancel: &'a Cancel,
         workspace_bytes: NonZeroU64,
     ) -> io::Result<Self> {
-        Self::from_bootstrap(channel, deadline, cancel, workspace_bytes, None)
+        Self::from_bootstrap(channel, deadline, cancel, workspace_bytes, None, None)
     }
 
     /// Initialize from the authenticated supervisor's confirmed effective cgroup cap.
@@ -215,7 +259,43 @@ impl<'a> ConfinedPhaseRunner<'a> {
         hard_cap: NonZeroU64,
     ) -> io::Result<Self> {
         validate_worker_hard_cap(workspace_bytes, hard_cap)?;
-        Self::from_bootstrap(channel, deadline, cancel, workspace_bytes, Some(hard_cap))
+        Self::from_bootstrap(
+            channel,
+            deadline,
+            cancel,
+            workspace_bytes,
+            Some(hard_cap),
+            None,
+        )
+    }
+
+    /// Initialize from authenticated controller readback and original supervisor intake.
+    ///
+    /// # Errors
+    /// Rejects an invalid physical cap, workspace or intake timestamp before claiming the runner.
+    pub fn from_authenticated_bootstrap_with_intake(
+        channel: ConfinedWorkerChannel<'a>,
+        deadline: RootWorkerDeadline,
+        intake: RootWorkerIntake,
+        cancel: &'a Cancel,
+        workspace_bytes: NonZeroU64,
+        hard_cap: NonZeroU64,
+    ) -> io::Result<Self> {
+        validate_worker_hard_cap(workspace_bytes, hard_cap)?;
+        if intake.0 > monotonic_nanos()? || intake.0 > deadline.0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "worker proof intake follows current time or deadline",
+            ));
+        }
+        Self::from_bootstrap(
+            channel,
+            deadline,
+            cancel,
+            workspace_bytes,
+            Some(hard_cap),
+            Some(intake),
+        )
     }
 
     fn from_bootstrap(
@@ -224,6 +304,7 @@ impl<'a> ConfinedPhaseRunner<'a> {
         cancel: &'a Cancel,
         workspace_bytes: NonZeroU64,
         hard_cap: Option<NonZeroU64>,
+        intake: Option<RootWorkerIntake>,
     ) -> io::Result<Self> {
         let wire_deadline = deadline;
         let deadline = Arc::new(Mutex::new(deadline.instant()?));
@@ -253,6 +334,7 @@ impl<'a> ConfinedPhaseRunner<'a> {
             deadline,
             wire_deadline,
             hard_cap,
+            intake,
             memory: StorageBudget::new(StorageClass::Workspace, workspace_bytes.get()),
             stopped,
             poisoned: false,
@@ -262,6 +344,24 @@ impl<'a> ConfinedPhaseRunner<'a> {
     /// Effective physical root cap from the authenticated controller readback.
     pub const fn confirmed_hard_cap(&self) -> Option<NonZeroU64> {
         self.hard_cap
+    }
+
+    /// Tighten the effective tool duration measured from the authenticated original intake.
+    ///
+    /// # Errors
+    /// Returns the first stop or refuses missing intake authority or an invalid clock.
+    pub fn tighten_from_intake(&mut self, duration: Duration) -> Result<(), ConfinedPhaseError> {
+        self.poll()?;
+        let intake = self.intake.ok_or_else(|| {
+            ConfinedPhaseError::Deadline(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the worker lacks authenticated proof intake",
+            ))
+        })?;
+        let deadline = intake
+            .deadline(duration)
+            .map_err(ConfinedPhaseError::Deadline)?;
+        self.tighten_deadline(deadline)
     }
 
     /// Seal exact generated source and retain its bytes in the worker workspace.
@@ -741,6 +841,57 @@ mod tests {
         assert!(validate_worker_hard_cap(cap, cap).is_ok());
         assert!(validate_worker_hard_cap(NonZeroU64::new(cap.get() + 1).unwrap(), cap).is_err());
         assert!(validate_worker_hard_cap(cap, NonZeroU64::new(cap.get() + 1).unwrap()).is_err());
+    }
+
+    #[test]
+    fn authenticated_worker_intake_counts_early_work_and_refuses_next_phase() {
+        if !WORKER_ABI {
+            return;
+        }
+        let started = Instant::now() - Duration::from_secs(5);
+        let cancel = Cancel::new();
+        let budget = ProofBudget::new(started, ProofCeilings::default(), None, None, &cancel);
+        let intake = budget.root_worker_intake().unwrap();
+        let wire_deadline = budget.root_worker_deadline().unwrap();
+        let (transport, _peer) = UnixStream::pair().unwrap();
+        // Exercise just the clock policy without minting a real phase authority in this process.
+        let mut worker = ConfinedPhaseRunner {
+            transport: &transport,
+            cancel: &cancel,
+            work_cancel: cancel.clone(),
+            deadline: Arc::new(Mutex::new(wire_deadline.instant().unwrap())),
+            wire_deadline,
+            intake: Some(intake),
+            hard_cap: None,
+            memory: StorageBudget::new(StorageClass::Workspace, 0),
+            stopped: Arc::new(OnceLock::new()),
+            poisoned: false,
+        };
+        worker.tighten_from_intake(Duration::from_secs(30)).unwrap();
+        assert!(worker.deadline() <= started + Duration::from_secs(30));
+        let shortened = worker.deadline();
+        worker
+            .tighten_from_intake(Duration::from_secs(999))
+            .unwrap();
+        assert_eq!(worker.deadline(), shortened);
+        let Err(ConfinedPhaseError::Stopped(stop)) =
+            worker.tighten_from_intake(Duration::from_secs(4))
+        else {
+            panic!("early work must exhaust the shortened tool deadline");
+        };
+        let Err(ConfinedPhaseError::Stopped(later)) = worker.run(
+            Command::new("/unreachable-tool"),
+            Vec::new(),
+            ConfinedPhaseLimits {
+                wall_clock: Duration::from_secs(100),
+                input_bytes: NonZeroUsize::MIN,
+                output_bytes: NonZeroUsize::MIN,
+            },
+        ) else {
+            panic!("a stopped worker must reject the next phase before command selection");
+        };
+        assert_eq!(stop.cause, StopCause::Deadline);
+        assert!(Arc::ptr_eq(&stop, &later));
     }
 
     #[test]
