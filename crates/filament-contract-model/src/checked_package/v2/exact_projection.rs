@@ -1138,20 +1138,31 @@ fn exact_collection_kind(form: CompositeTypeForm) -> Option<CollectionKind> {
     }
 }
 
-pub(super) fn source_map_key_matches(
+#[implements("FR-357-AC-24")]
+fn source_map_key_matches(
     package: &CheckedPackageV2,
     row: &SelectedSourceCollectionRow,
-) -> bool {
+    requested: &CheckedNodeId,
+    work: &mut ProjectionBudget<'_>,
+) -> Result<bool, ExactTypeProjectionError> {
     let Some(key_node) = &row.key_node else {
-        return false;
+        return Ok(false);
     };
     let Some([key, value]) = package.term(&row.base_node).and_then(typed_aggregate) else {
-        return false;
+        return Ok(false);
     };
-    typed_binding(key, "key").and_then(typed_reference) == Some(key_node)
-        && typed_binding(value, "value").and_then(typed_reference) == Some(&row.element_node)
-        && matches!(row.value_type.as_ref(), ValueType::Map(map)
-            if map_key_type(package.node_kind(key_node)).as_ref() == Some(map.key()))
+    if typed_binding(key, "key").and_then(typed_reference) != Some(key_node)
+        || typed_binding(value, "value").and_then(typed_reference) != Some(&row.element_node)
+    {
+        return Ok(false);
+    }
+    let ValueType::Map(map) = row.value_type.as_ref() else {
+        return Ok(false);
+    };
+    let Some(expected) = package.project_map_key_type(requested, key_node, work)? else {
+        return Ok(false);
+    };
+    compare_source_collection_value(&expected, map.key(), requested, key_node, work)
 }
 
 /// The Exact key type of a package map whose emitted key node has `kind`: the
@@ -1272,7 +1283,7 @@ fn validate_source_collection_row(
             "source_map_key",
             1,
         )?;
-        if !source_map_key_matches(package, row) {
+        if !source_map_key_matches(package, row, requested, work)? {
             return Err(source_collection_error(
                 requested,
                 id,
@@ -4112,7 +4123,16 @@ fn compare_source_collection_value(
                 (expected, actual) = (left.element(), right.element());
             }
             (ValueType::Map(left), ValueType::Map(right)) => {
-                if left.bound() != right.bound() {
+                // A map key is a leaf. Only the value can extend this walk.
+                if left.bound() != right.bound()
+                    || !compare_source_collection_value(
+                        left.key(),
+                        right.key(),
+                        requested,
+                        at,
+                        budget,
+                    )?
+                {
                     return Ok(false);
                 }
                 (expected, actual) = (left.values(), right.values());
@@ -4331,6 +4351,56 @@ impl CheckedPackageV2 {
             .map_err(bounded_projection_error)
     }
 
+    #[implements("FR-357-AC-24")]
+    fn project_map_key_type(
+        &self,
+        requested: &CheckedNodeId,
+        key_node: &CheckedNodeId,
+        work: &mut ProjectionBudget<'_>,
+    ) -> Result<Option<ValueType>, ExactTypeProjectionError> {
+        match self.node_kind(key_node) {
+            Some(CheckedNodeKind::BoundedDomain(
+                form @ (BoundedDomainForm::IntegerRange
+                | BoundedDomainForm::RationalRange
+                | BoundedDomainForm::DecimalRange),
+            )) => self
+                .project_numeric_domain(requested, key_node, form, work)
+                .map(|domain| Some(domain.into_value_type())),
+            Some(CheckedNodeKind::BoundedDomain(BoundedDomainForm::TextBounds)) => self
+                .project_text_bounds(requested, key_node, work)
+                .map(Some),
+            kind => Ok(map_key_type(kind)),
+        }
+    }
+
+    fn project_text_bounds(
+        &self,
+        requested: &CheckedNodeId,
+        type_id: &CheckedNodeId,
+        work: &mut ProjectionBudget<'_>,
+    ) -> Result<ValueType, ExactTypeProjectionError> {
+        let unsupported = |work: &mut ProjectionBudget<'_>| {
+            exact_diagnostic(
+                work,
+                ExactTypeProjectionErrorCode::UnsupportedExactType,
+                requested,
+                Some(type_id),
+                ExactDiagnosticForm::Literal("bounded_domain/text_bounds"),
+            )
+        };
+        let (lower, upper, profile) = self
+            .term(type_id)
+            .and_then(super::equality_projection::text_bounds)
+            .ok_or_else(|| unsupported(work))?;
+        for text in [lower, upper, profile] {
+            check_native_text(work, text)?;
+        }
+        let lower = lower.parse::<u64>().map_err(|_| unsupported(work))?;
+        let upper = upper.parse::<u64>().map_err(|_| unsupported(work))?;
+        let text = exact_text_type(lower, upper, profile).ok_or_else(|| unsupported(work))?;
+        Ok(ValueType::Text(text))
+    }
+
     fn project_numeric_domain(
         &self,
         requested: &CheckedNodeId,
@@ -4470,7 +4540,14 @@ impl CheckedPackageV2 {
         })?;
         // These declaration nodes name their own type. Their semantic edges
         // lead to the carrier or dimension.
-        let original_type_id = if projects_declared_type_node(self.node_kind(requested)) {
+        let requested_kind = self.node_kind(requested);
+        let is_bounded_map = requested_kind
+            == Some(CheckedNodeKind::BoundedDomain(
+                BoundedDomainForm::CollectionBounds,
+            ))
+            && self.node_kind(&node.semantic_type)
+                == Some(CheckedNodeKind::CompositeType(CompositeTypeForm::Map));
+        let original_type_id = if projects_declared_type_node(requested_kind) || is_bounded_map {
             requested
         } else {
             &node.semantic_type
@@ -4585,7 +4662,9 @@ impl CheckedPackageV2 {
                         .and_then(typed_reference)
                         .ok_or_else(|| refuse_type!())?;
                     charge_work(requested, key, "map_key", work)?;
-                    let key = map_key_type(self.node_kind(key)).ok_or_else(|| refuse_type!())?;
+                    let key = self
+                        .project_map_key_type(requested, key, work)?
+                        .ok_or_else(|| refuse_type!())?;
 
                     map_layers
                         .push((option_depth, type_id, MapProjectionLayer::Value(key)))
@@ -4694,23 +4773,7 @@ impl CheckedPackageV2 {
                 value
             }
             CheckedNodeKind::BoundedDomain(BoundedDomainForm::TextBounds) => {
-                let (lower, upper, profile) = self
-                    .term(type_id)
-                    .and_then(super::equality_projection::text_bounds)
-                    .ok_or_else(|| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
-                for text in [lower, upper, profile] {
-                    check_native_text(work, text)?;
-                }
-                let lower = lower
-                    .parse::<u64>()
-                    .map_err(|_| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
-                let upper = upper
-                    .parse::<u64>()
-                    .map_err(|_| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
-
-                let text = exact_text_type(lower, upper, profile)
-                    .ok_or_else(|| refuse!(ExactTypeProjectionErrorCode::UnsupportedExactType))?;
-                ValueType::Text(text)
+                self.project_text_bounds(requested, type_id, work)?
             }
             CheckedNodeKind::CompositeType(
                 CompositeTypeForm::Sequence
@@ -5083,7 +5146,8 @@ fn projects_declared_type_node(kind: Option<CheckedNodeKind>) -> bool {
         Some(CheckedNodeKind::BoundedDomain(
             BoundedDomainForm::RationalRange
                 | BoundedDomainForm::DecimalRange
-                | BoundedDomainForm::FloatRounding,
+                | BoundedDomainForm::FloatRounding
+                | BoundedDomainForm::TextBounds,
         )) | Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Unit))
     )
 }

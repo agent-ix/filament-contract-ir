@@ -11257,7 +11257,7 @@ fn protocol_channel_admits_bounded_domain_carries() {
     );
 }
 
-fn protocol_bounded_domain(package: &mut Value, form: &str) -> Value {
+pub(super) fn protocol_bounded_domain(package: &mut Value, form: &str) -> Value {
     let integer = node_id(&family_key("a3a3"));
     let text = node_id(&family_key("a1a1"));
     let mut extra_nodes = Vec::new();

@@ -1012,6 +1012,7 @@ fn text_bounds_shape(term: Option<&CheckedTerm>, graph: &Graph<'_>) -> bool {
 
 /// FR-038-AC-124/125: validate the closed bodies of the ten derived type
 /// forms independently of their producer-assigned structural node IDs.
+#[implements("FR-038-AC-488")]
 #[ix_trace_rs::string_edge]
 pub(super) fn validate_derived_type_shapes(
     catalog: &super::operation_catalog::OperationCatalog,
@@ -1088,6 +1089,11 @@ pub(super) fn validate_derived_type_shapes(
                             | ScalarTypeForm::CompoundUnit | ScalarTypeForm::CarriedQuantity
                             | ScalarTypeForm::BoundedQuantity
                             | ScalarTypeForm::ClockReference
+                        ) | CheckedNodeKind::BoundedDomain(
+                            BoundedDomainForm::IntegerRange
+                            | BoundedDomainForm::RationalRange
+                            | BoundedDomainForm::DecimalRange
+                            | BoundedDomainForm::TextBounds
                         )))
                             && matches!(graph.kind(value),
                                 Some(CheckedNodeKind::ScalarType(_)

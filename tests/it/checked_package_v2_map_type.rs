@@ -422,6 +422,112 @@ fn scalar_key_projects_its_own_exact_key_type() {
     }
 }
 
+#[trace("FR-038-AC-488", "FR-357-AC-24")]
+#[test]
+fn bounded_scalar_map_keys_preserve_the_selected_type_and_bounds() {
+    use crate::checked_package_v2_protocol_body::protocol_bounded_domain;
+    use crate::support::checked_package::family_key;
+    use filament_contract_model::{exact_fixture, SelectedSourceCollectionRow};
+    use filament_exact::{
+        CardinalityBound, Integer, MapType, RoundingMode, TextProfile, TextType, ValueType,
+    };
+
+    let interval = |lower: i64, upper: i64| {
+        exact_fixture::interval(Integer::from(lower), Integer::from(upper)).unwrap()
+    };
+    let rational = |upper| {
+        ValueType::Rational(
+            exact_fixture::rational_domain(interval(-10, upper), interval(1, 10)).unwrap(),
+        )
+    };
+    let decimal = |mode| {
+        ValueType::Decimal(
+            exact_fixture::decimal_type(
+                Integer::from(-100_i64),
+                Integer::from(100_i64),
+                0,
+                0,
+                mode,
+            )
+            .unwrap(),
+        )
+    };
+    let text = |profile| ValueType::Text(TextType::new(0, 8, profile).unwrap());
+    for (form, key_type, changed) in [
+        (
+            "integer_range",
+            ValueType::Int(interval(0, 99)),
+            ValueType::Int(interval(0, 98)),
+        ),
+        ("rational_range", rational(10), rational(9)),
+        (
+            "decimal_range",
+            decimal(RoundingMode::NearestEven),
+            decimal(RoundingMode::Exact),
+        ),
+        (
+            "text_bounds",
+            text(TextProfile::Nfc),
+            text(TextProfile::Nfd),
+        ),
+    ] {
+        let mut wire = v2_all_families();
+        let key = protocol_bounded_domain(&mut wire, form);
+        let value = node_id(&family_key("aaaa"));
+        let (map_position, base) = append_refusal_map(&mut wire, &key, &value);
+        let integer = node_id(&integer_key());
+        let bounded = json!({"package":wire["name"], "path":[
+            "bounded_domain", "collection_bounds", "min", integer, "0",
+            "max", integer, "2", base
+        ], "ordinal":0});
+        let nodes = wire["semantic_graph"]["nodes"].as_array_mut().unwrap();
+        let bounded_position = nodes.len();
+        nodes.push(json!({
+            "schema_version":"filament.checked-semantic-graph/v2", "node_id":bounded,
+            "node_tag":"bounded_domain", "semantic_form":"collection_bounds", "semantic_type":base,
+            "dependencies":[base], "occurrences":[{"role":"type","ordinal":0}],
+            "body":bounds_body("0","2")
+        }));
+        sort_map_fixture_dependencies(&mut wire);
+        settle(&mut wire);
+        index_fixture_node_ids(&mut wire);
+        let result = read(&wire);
+        let CheckedPackageV2ReadResult::Admitted(package) = result else {
+            panic!("{form} is a supported scalar map key: {result:?}");
+        };
+        let graph = package.resolved_graph();
+        let bounded = &graph.nodes[bounded_position].node_id;
+        let map = &graph.nodes[map_position].node_id;
+        let bound = Some(CardinalityBound::new(0, 2).unwrap());
+        let map_type =
+            |key| exact_fixture::map(MapType::new(key, ValueType::Boolean, bound).unwrap());
+        let expected = map_type(key_type);
+        let projected = bounded_project(&package, bounded, &SelectedExactIdentities::empty())
+            .expect("read the original key from the checked graph");
+        assert_eq!(projected.type_node(), bounded);
+        assert_eq!(projected.value_type(), &expected);
+
+        let row = SelectedSourceCollectionRow {
+            structural_node: bounded.clone(),
+            value_type: exact_fixture::copy_value(&expected).into(),
+            ..source_map_row(&package, map, ValueType::Boolean)
+        };
+        let selected = bounded_collection_rows(&package, [row.clone()]).unwrap();
+        let projected = bounded_project(&package, bounded, &selected).unwrap();
+        assert_eq!(projected.value_type(), &expected);
+        let altered = SelectedSourceCollectionRow {
+            value_type: map_type(changed).into(),
+            ..row
+        };
+        let refusal = bounded_collection_rows(&package, [altered]).unwrap_err();
+        assert_eq!(
+            refusal.code,
+            ExactTypeProjectionErrorCode::MismatchedIdentityWitness
+        );
+        assert_eq!(refusal.at.as_deref(), Some(bounded));
+    }
+}
+
 /// A source map row joins only when its Exact map key is the Exact type of
 /// its emitted key node.
 #[trace("TC-473", "FR-357-AC-24")]
