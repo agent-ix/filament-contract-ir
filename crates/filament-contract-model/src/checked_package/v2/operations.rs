@@ -4176,6 +4176,7 @@ fn check_operands(
     } = *graph;
     let Some(CheckedTerm::Application {
         arguments: typed_arguments,
+        result_type,
         ..
     }) = graph
         .terms
@@ -4236,6 +4237,7 @@ fn check_operands(
         }
     }
     let mut string_in_text_mode = false;
+    let mut map_operand = false;
     for (position, expected) in entry.operands.iter().enumerate() {
         // Leaf-source operators require a value or type-bearing first
         // operand. These member terms have no operand family or type; do not
@@ -4286,6 +4288,7 @@ fn check_operands(
                 Some(owners),
             )
         }) {
+            map_operand |= position == 0 && actual == "map";
             if !catalog.family_fits(actual, expected) {
                 if entry.mode == Some(OperationModeKind::TextProfile)
                     && FamilyClass::from_wire(actual) == FamilyClass::String
@@ -4333,6 +4336,48 @@ fn check_operands(
             application.body(&["operation", "mode", "value"]),
             CheckedPackageRefusalCause::OperationModeTypeMismatch,
         )));
+    }
+    let identity = operation.identity.as_ref();
+    if map_operand
+        && matches!(
+            identity,
+            "filament.op.collection.contains" | "filament.op.collection.size"
+        )
+    {
+        let expected = if identity == "filament.op.collection.contains" {
+            let [collection, probe] = typed_arguments.as_slice() else {
+                return ineligible(None);
+            };
+            let Some(collection_type) =
+                operand_type_node_typed_with_lookup(collection, nodes, kinds, index, fast_index)
+            else {
+                return ineligible(Some(0));
+            };
+            let at = OperationPath::Read(application.read_node().key("body").key("arguments"));
+            let Some(key) = map_key_type(collection_type, graph, work.cx, work.structural, &at)?
+            else {
+                return ineligible(Some(0));
+            };
+            let probe_type =
+                operand_type_node_typed_with_lookup(probe, nodes, kinds, index, fast_index);
+            if !same_key(probe_type, key, work.cx)? {
+                return ineligible(Some(1));
+            }
+            ScalarTypeForm::Boolean
+        } else {
+            ScalarTypeForm::Integer
+        };
+        let at = OperationPath::Read(application.read_node().key("body").key("result_type"));
+        if !matches!(
+            work.structural.resolve(result_type, graph, work.cx, &at)?,
+            Some((_, CheckedNodeKind::ScalarType(form))) if form == expected
+        ) {
+            return Ok(Some(application.refuse(
+                CheckedPackageRefusalCode::IllTyped,
+                application.body(&["result_type"]),
+                CheckedPackageRefusalCause::OperatorIneligible,
+            )));
+        }
     }
     for constraint in &entry.constraints {
         if constraint
@@ -7704,39 +7749,71 @@ fn referenced_type(term: &CheckedTerm) -> Option<&CheckedNodeId> {
     Some(target)
 }
 
+/// The original key reference of the admitted anonymous Map type.
+#[implements("FR-038-AC-690")]
+fn map_key_type<'g>(
+    type_id: &CheckedNodeId,
+    graph: &Graph<'g>,
+    cx: &mut ReadContext,
+    structural: &mut StructuralTypes,
+    at: &impl DiagnosticPath,
+) -> Result<Option<&'g CheckedNodeId>, ValidationFailure> {
+    let Some((position, CheckedNodeKind::CompositeType(CompositeTypeForm::Map))) =
+        structural.resolve(type_id, graph, cx, at)?
+    else {
+        return Ok(None);
+    };
+    let Some(CheckedTerm::Aggregate { members, .. }) =
+        graph.terms.get(position).and_then(Option::as_ref)
+    else {
+        return Ok(None);
+    };
+    Ok(map_key_member(members))
+}
+
+fn map_key_member(members: &[CheckedTerm]) -> Option<&CheckedNodeId> {
+    let [CheckedTerm::Binding { name, value, .. }, _] = members else {
+        return None;
+    };
+    if name.as_ref() != "key" {
+        return None;
+    }
+    referenced_type(value)
+}
+
 /// The inner type of an `option`, `sequence`, `set`, `bag` or `ordered_set`
-/// type node: its first member's reference target.
+/// type node: its first member's reference target. Map containment instead
+/// uses the Map's original key binding.
 fn inner_type(
     type_id: &CheckedNodeId,
     graph: &Graph<'_>,
     cx: &mut ReadContext,
     structural: &mut StructuralTypes,
     at: &impl DiagnosticPath,
+    map_contains: bool,
 ) -> Result<Option<CheckedNodeId>, ValidationFailure> {
     let Some((position, kind)) = structural.resolve(type_id, graph, cx, at)? else {
         return Ok(None);
     };
-    let CheckedNodeKind::CompositeType(
-        CompositeTypeForm::Option
-        | CompositeTypeForm::Sequence
-        | CompositeTypeForm::Set
-        | CompositeTypeForm::Bag
-        | CompositeTypeForm::OrderedSet,
-    ) = kind
+    let Some(CheckedTerm::Aggregate { members, .. }) =
+        graph.terms.get(position).and_then(Option::as_ref)
     else {
         return Ok(None);
     };
-    graph
-        .terms
-        .get(position)
-        .and_then(Option::as_ref)
-        .and_then(|term| match term {
-            CheckedTerm::Aggregate { members, .. } => members.first(),
-            _ => None,
-        })
-        .and_then(referenced_type)
-        .map(|id| cx.clone_id(id))
-        .transpose()
+    let target = match kind {
+        CheckedNodeKind::CompositeType(CompositeTypeForm::Map) if map_contains => {
+            map_key_member(members)
+        }
+        CheckedNodeKind::CompositeType(
+            CompositeTypeForm::Option
+            | CompositeTypeForm::Sequence
+            | CompositeTypeForm::Set
+            | CompositeTypeForm::Bag
+            | CompositeTypeForm::OrderedSet,
+        ) => members.first().and_then(referenced_type),
+        _ => None,
+    };
+    target.map(|id| cx.clone_id(id)).transpose()
 }
 
 /// Why the leaves of a compared type could not be derived.
@@ -8772,9 +8849,15 @@ fn check_leaf_count(
                 .first()
                 .and_then(|argument| operand_type_node_typed(argument, nodes, kinds, index))
             {
-                Some(ty) => {
-                    inner_type(ty, graph, work.cx, work.structural, &operation_at)?.map(Some)
-                }
+                Some(ty) => inner_type(
+                    ty,
+                    graph,
+                    work.cx,
+                    work.structural,
+                    &operation_at,
+                    operation.identity.as_ref() == "filament.op.collection.contains",
+                )?
+                .map(Some),
                 None => None,
             }
         }
@@ -8800,8 +8883,15 @@ fn check_leaf_count(
                                 | CompositeTypeForm::Bag
                                 | CompositeTypeForm::OrderedSet,
                             ),
-                        )) => inner_type(result, graph, work.cx, work.structural, &operation_at)?
-                            .map(Some),
+                        )) => inner_type(
+                            result,
+                            graph,
+                            work.cx,
+                            work.structural,
+                            &operation_at,
+                            false,
+                        )?
+                        .map(Some),
                         Some(_) => Some(None),
                         None => None,
                     }
@@ -11808,6 +11898,122 @@ mod tests {
             Ok(None),
             "collection.contains over a set of integers has no text leaf, so `leaves: []` \
              must be admitted, got {result:?}"
+        );
+    }
+
+    #[trace("TC-048", "FR-038-AC-690")]
+    #[test]
+    fn map_contains_checks_the_original_key_type_and_leaf() {
+        let map = graph_node(
+            'M',
+            "composite_type",
+            "map",
+            &node_id('M'),
+            json!({ "term": "aggregate", "members": [
+                { "term": "binding", "name": "key", "value": reference_to('K') },
+                { "term": "binding", "name": "value", "value": reference_to('V') }
+            ] }),
+        );
+        let bounded_text = |id, profile, maximum| {
+            let mut node = profiled_text_node(id, profile);
+            edit_body(&mut node, |body| {
+                let members = body["members"].as_array_mut().unwrap();
+                for (position, (name, value)) in
+                    [("min", "0"), ("max", maximum)].into_iter().enumerate()
+                {
+                    members.insert(
+                        position,
+                        json!({
+                            "term": "binding", "name": name,
+                            "value": { "term": "literal", "type": node_id('i'),
+                                       "value_kind": "integer", "value": value }
+                        }),
+                    );
+                }
+            });
+            node
+        };
+        let types = |probe| {
+            vec![
+                map.clone(),
+                unpinned_text_node('T'),
+                scalar_type_node('i', "integer"),
+                scalar_type_node('c', "boolean"),
+                bounded_text('K', "nfc", "8"),
+                bounded_text('V', "nfd", "12"),
+                bounded_text('B', "nfc", "12"),
+                parameter_of('a', 'M'),
+                parameter_of('b', probe),
+            ]
+        };
+        let mut size_operation = plain_operation("filament.op.collection.size");
+        size_operation["member"] = json!({ "kind": "type_argument", "declaration": node_id('i') });
+        let mut size =
+            custom_application_node("collection", size_operation, vec![reference_to('a')]);
+        size.semantic_type = node_id('i');
+        edit_body(&mut size, |body| body["result_type"] = node_ref_of('i'));
+        let mut size_graph = vec![size];
+        size_graph.extend(types('K'));
+        assert_eq!(defect_for_graph(size_graph), Ok(None));
+
+        let contains = "filament.op.collection.contains";
+        let key_leaf = json!([text_leaf(&[])]);
+        let (accepted, _) = leaves_defect_result(
+            contains,
+            key_leaf.clone(),
+            types('K'),
+            ['a', 'b'],
+            Some('c'),
+        );
+        assert_eq!(accepted, Ok(None));
+
+        for probe in ['V', 'B'] {
+            let (wrong_probe, locus) =
+                leaves_defect_result(contains, json!([]), types(probe), ['a', 'b'], Some('c'));
+            assert_eq!(
+                wrong_probe,
+                Ok(Some(refused_at(
+                    CheckedPackageRefusalCode::IllTyped,
+                    "/semantic_graph/nodes/0/body/arguments/1",
+                    Some(CheckedPackageRefusalCause::OperatorIneligible),
+                    locus,
+                )))
+            );
+        }
+        let (missing, locus) =
+            leaves_defect_result(contains, json!([]), types('K'), ['a', 'b'], Some('c'));
+        assert_eq!(missing, leaves_missing(locus));
+        let (value_leaf, locus) = leaves_defect_result(
+            contains,
+            json!([text_leaf_pinning(&[], "nfd")]),
+            types('K'),
+            ['a', 'b'],
+            Some('c'),
+        );
+        assert_eq!(
+            value_leaf,
+            Ok(Some(refused_at(
+                CheckedPackageRefusalCode::InvalidPackage,
+                "/semantic_graph/nodes/0/body/operation/leaves/0/mode/value",
+                Some(CheckedPackageRefusalCause::OperationModeTypeMismatch),
+                locus,
+            )))
+        );
+
+        let (unsupported, locus) = leaves_defect(
+            "filament.op.collection.remove_one",
+            key_leaf,
+            types('K'),
+            ['a', 'b'],
+        );
+        assert_eq!(
+            unsupported,
+            Ok(Some(refused_at(
+                CheckedPackageRefusalCode::IllTyped,
+                "/semantic_graph/nodes/0/body/arguments/0",
+                Some(CheckedPackageRefusalCause::OperatorIneligible),
+                locus,
+            )))
         );
     }
 

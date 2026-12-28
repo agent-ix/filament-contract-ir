@@ -720,6 +720,7 @@ fn remaining_closed_forms_map_every_typed_identity_slot() {
                     identity: Some(CheckedAbstractionIdentity {
                         field: "key".into(),
                     }),
+                    constructor: None,
                     fields: Vec::new(),
                 }],
                 populations: vec![CheckedAbstractionPopulation {
@@ -733,6 +734,10 @@ fn remaining_closed_forms_map_every_typed_identity_slot() {
                     receiver: "original".into(),
                     parameters: Vec::new(),
                     result_view: None,
+                    outcomes: None,
+                    type_arguments: None,
+                    effects: None,
+                    executor: None,
                 }],
                 relationships: vec![CheckedAbstractionRelationship {
                     relationship: original.clone(),

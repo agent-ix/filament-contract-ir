@@ -51,7 +51,7 @@ jsonschema = { version = "=0.17.1", default-features = false }
 # `checked_package/v2/operation_catalog.rs`.
 # First-party dependencies name a release tag or a commit (`rev`), declared the
 # same way in every manifest so the graph holds one copy of each.
-filament-verification-contracts = { version = "0.3", git = "https://github.com/agent-ix/filament-verification-contracts", rev = "29389d6335599f8eabb20b78009e0fa4e31899fd" }
+filament-verification-contracts = { version = "0.3", git = "https://github.com/agent-ix/filament-verification-contracts", rev = "501e2ff22ff693ae3d539d09051052c261508681" }
 # The one RFC 8785 encoder every identity digest and the V2 wire types encode
 # through, and the reader's canonical-bytes check; see
 # `checked_package/v2/encode.rs`. The `serde_json` feature is its `Encode` for
