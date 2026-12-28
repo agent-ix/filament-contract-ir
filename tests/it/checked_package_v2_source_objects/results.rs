@@ -179,8 +179,12 @@ fn a_same_spelling_body_owned_by_another_source_is_no_result_evidence() {
         }
     }
     let package = admitted(&wire);
+    let declared_body = id("qualified:Order/deposit/body");
     let body = package
-        .node(&id("qualified:Order/deposit/body"))
+        .resolved_graph()
+        .nodes
+        .iter()
+        .find(|node| node.node_id == declared_body)
         .expect("admitted foreign callable");
     assert!(matches!(
         &body.owner,

@@ -169,7 +169,12 @@ pub(super) fn checked_source_operation_body<'p>(
     else {
         return Ok(None);
     };
-    for (node, kind) in package.resolved_graph().nodes.iter().zip(&package.kinds) {
+    for (node, kind) in package
+        .resolved_graph()
+        .nodes
+        .iter()
+        .zip(package.kinds.iter())
+    {
         if let Some(bounds) = bounds {
             bounds.poll()?;
         }
