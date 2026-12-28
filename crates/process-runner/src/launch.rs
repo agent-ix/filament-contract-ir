@@ -337,7 +337,7 @@ pub(super) fn run_bounded_process_internal(
     command: Command,
     input: Vec<u8>,
     wall_clock: Duration,
-    output_limit: CaptureLimit,
+    output_limit: CaptureLimit<'_>,
     deadline: Instant,
     cancel: &Cancel,
     memory_limit_bytes: Option<u64>,
@@ -514,10 +514,19 @@ impl ProofChild<'_> {
             }
             Err(error) => failure_phase(error) != Some(LaunchFailurePhase::Spawn),
         };
-        if cleanup_unconfirmed {
+        self.finish_launch_reservation(cleanup_unconfirmed);
+        result
+    }
+
+    pub(super) fn finish_launch_reservation(self, cleanup_unconfirmed: bool) {
+        if cleanup_unconfirmed
+            || self
+                .root_scope
+                .as_ref()
+                .is_some_and(|root| root.activated_cleanup_unconfirmed())
+        {
             self.retain_unconfirmed();
         }
-        result
     }
 }
 
@@ -590,7 +599,7 @@ fn run_monitored_with(
     cancel: &Cancel,
     owners: &LaunchOwners,
     input: Option<Vec<u8>>,
-    capture_limit: CaptureLimit,
+    capture_limit: CaptureLimit<'_>,
     harnesses: NonZeroUsize,
     memory_limit_bytes: Option<u64>,
     proof: Option<&ProofChild<'_>>,
@@ -599,7 +608,11 @@ fn run_monitored_with(
     let limit = match capture_limit {
         CaptureLimit::Separate(limit)
         | CaptureLimit::Shared(limit)
-        | CaptureLimit::Complete(limit) => limit,
+        | CaptureLimit::Complete(limit, _) => limit,
+    };
+    let observe_inherited_stop = match capture_limit {
+        CaptureLimit::Complete(_, observe) => Some(observe),
+        _ => None,
     };
     let shared_process = input.is_some();
     let deadline = supplied_deadline.or_else(|| Instant::now().checked_add(timeout));
@@ -705,7 +718,7 @@ fn run_monitored_with(
     }
     if matches!(
         capture_limit,
-        CaptureLimit::Shared(_) | CaptureLimit::Complete(_)
+        CaptureLimit::Shared(_) | CaptureLimit::Complete(..)
     ) {
         if let Some(source) = observed_cancellation(cancel) {
             note_proof_interruption(proof, ProofInterruption::Cancelled(source), deadline);
@@ -827,7 +840,7 @@ fn run_monitored_with(
     };
     let allowance = match capture_limit {
         CaptureLimit::Separate(limit) => CaptureAllowance::Separate(limit),
-        CaptureLimit::Complete(limit) => {
+        CaptureLimit::Complete(limit, _) => {
             CaptureAllowance::Complete(Arc::new(AtomicUsize::new(limit)))
         }
         CaptureLimit::Shared(limit) if proof.is_some_and(ProofChild::requires_complete_capture) => {
@@ -877,6 +890,7 @@ fn run_monitored_with(
         memory_scope.as_ref(),
         proof,
         root_gate.as_mut(),
+        observe_inherited_stop,
     );
     if let Some(gate) = root_gate.as_mut() {
         gate.discard_pending_activation();
@@ -934,6 +948,9 @@ fn run_monitored_with(
     let output_exhausted = flags.output_exhausted.load(Ordering::Acquire);
     if output_exhausted {
         note_output_limit(proof, limit);
+        if let Some(observe) = observe_inherited_stop {
+            observe(InheritedStop::OutputLimit);
+        }
     }
     if let (WaitConclusion::Completed, Some(proof)) = (&exited, proof) {
         let output_stopped = output_exhausted
@@ -1244,6 +1261,7 @@ fn wait_until(
     memory_scope: Option<&crate::memory::MemoryScope>,
     proof: Option<&ProofChild<'_>>,
     mut root_gate: Option<&mut RootGate>,
+    observe_inherited_stop: Option<&dyn Fn(InheritedStop)>,
 ) -> io::Result<WaitResult> {
     let pid = i32::try_from(child.id())
         .ok()
@@ -1252,8 +1270,23 @@ fn wait_until(
     let mut memory_peak_bytes = None;
     let mut root_failure = None;
     loop {
-        if proof.is_some() && flags.output_exhausted.load(Ordering::Acquire) {
+        if let (Some(observe), Some(source)) =
+            (observe_inherited_stop, observed_cancellation(cancel))
+        {
+            observe(InheritedStop::Interrupted(source));
+            return Ok(WaitResult {
+                conclusion: WaitConclusion::Cancelled { source },
+                memory_peak_bytes,
+                memory_cleanup_error: None,
+            });
+        }
+        if (proof.is_some() || observe_inherited_stop.is_some())
+            && flags.output_exhausted.load(Ordering::Acquire)
+        {
             note_output_limit(proof, output_limit);
+            if let Some(observe) = observe_inherited_stop {
+                observe(InheritedStop::OutputLimit);
+            }
             // The capture result carries the offending stream after teardown.
             return Ok(WaitResult {
                 conclusion: WaitConclusion::OutputLimited,
@@ -1291,6 +1324,9 @@ fn wait_until(
         if flags.failed.load(Ordering::Acquire) || expired {
             if expired {
                 note_proof_interruption(proof, ProofInterruption::TimedOut, deadline);
+                if let Some(observe) = observe_inherited_stop {
+                    observe(InheritedStop::Interrupted(CancelCause::Deadline));
+                }
             }
             sample_scope_peak(
                 child.id(),
@@ -1306,6 +1342,9 @@ fn wait_until(
         }
         if let Some(source) = observed_cancellation(cancel) {
             note_proof_interruption(proof, ProofInterruption::Cancelled(source), deadline);
+            if let Some(observe) = observe_inherited_stop {
+                observe(InheritedStop::Interrupted(source));
+            }
             sample_scope_peak(
                 child.id(),
                 memory_scope,
@@ -1649,10 +1688,16 @@ fn finish_capture(reader: thread::JoinHandle<Captured>) -> Captured {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum CaptureLimit {
+pub(super) enum CaptureLimit<'a> {
     Separate(usize),
     Shared(usize),
-    Complete(usize),
+    Complete(usize, &'a dyn Fn(InheritedStop)),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum InheritedStop {
+    Interrupted(CancelCause),
+    OutputLimit,
 }
 
 #[derive(Clone)]
@@ -1845,6 +1890,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
         SystemTeardown.signal_group(&mut child);
@@ -1853,6 +1899,55 @@ mod tests {
             matches!(conclusion.conclusion, WaitConclusion::TimedOut),
             "an expired zero ceiling must time out, observed {conclusion:?}"
         );
+    }
+
+    #[test]
+    fn inherited_monitor_latches_timeout_or_output_before_later_cancellation() {
+        for output_exhausted in [false, true] {
+            let cancel = Cancel::new();
+            let selected = std::cell::Cell::new(None);
+            let observe = |stop| {
+                selected.set(Some(stop));
+                cancel.cancel(CancelCause::Requested);
+            };
+            let owners = LaunchOwners::real();
+            let mut child = spawn_process_group(Command::new("/bin/true")).unwrap();
+            let flags = CaptureFlags {
+                stop: Arc::new(AtomicBool::new(false)),
+                failed: Arc::new(AtomicBool::new(output_exhausted)),
+                output_exhausted: Arc::new(AtomicBool::new(output_exhausted)),
+            };
+            let wait = wait_until(
+                child.as_ref(),
+                Some(Instant::now()),
+                &flags,
+                64,
+                &cancel,
+                None,
+                owners.process_group_memory.as_ref(),
+                owners.memory_scope_control.as_ref(),
+                None,
+                None,
+                None,
+                Some(&observe),
+            )
+            .unwrap();
+            owners.teardown.signal_group(child.as_mut());
+            owners.teardown.reap(child.as_mut()).unwrap();
+            assert_eq!(cancel.cause(), Some(CancelCause::Requested));
+            assert!(matches!(
+                (output_exhausted, selected.get(), wait.conclusion),
+                (
+                    true,
+                    Some(InheritedStop::OutputLimit),
+                    WaitConclusion::OutputLimited
+                ) | (
+                    false,
+                    Some(InheritedStop::Interrupted(CancelCause::Deadline)),
+                    WaitConclusion::TimedOut
+                )
+            ));
+        }
     }
 
     #[trace("FR-028-AC-2")]

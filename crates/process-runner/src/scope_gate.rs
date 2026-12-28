@@ -1244,6 +1244,13 @@ mod tests {
             NonZeroU64::new(256 * 1024).unwrap(),
         )
         .unwrap();
+        let second = ConfinedPhaseRunner::from_authenticated_bootstrap(
+            ConfinedWorkerChannel::verify(&stream).unwrap(),
+            deadline,
+            &cancel,
+            NonZeroU64::new(256 * 1024).unwrap(),
+        );
+        assert!(matches!(second, Err(error) if error.kind() == io::ErrorKind::AlreadyExists));
         let output = Path::new(crate::root_scope::ROOT_WORKER_OUTPUT_DIRECTORY);
         let helper = output.join("cargo-helper");
         fs::copy("/proc/self/exe", &helper).unwrap();

@@ -7,7 +7,10 @@ use std::{
     num::{NonZeroU64, NonZeroUsize},
     os::unix::net::UnixStream,
     process::Command,
-    sync::{Arc, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, OnceLock,
+    },
     time::{Duration, Instant},
 };
 
@@ -19,7 +22,7 @@ use ix_trace_rs::implements;
 use rustix::time::{clock_gettime, ClockId};
 
 use crate::{
-    launch::CAPTURE_SCRATCH_BYTES,
+    launch::{InheritedStop, CAPTURE_SCRATCH_BYTES},
     process::{run_inherited_process, ProcessError, ProcessLimits, ProcessOutcome, ProcessRun},
     proof::{ProofBudget, PROOF_WALL_CLOCK},
     scope_gate_wire::WORKER_ABI,
@@ -178,6 +181,15 @@ impl<'a> ConfinedPhaseRunner<'a> {
         workspace_bytes: NonZeroU64,
     ) -> io::Result<Self> {
         let deadline = deadline.instant()?;
+        static PHASE_OWNER_CLAIMED: AtomicBool = AtomicBool::new(false);
+        PHASE_OWNER_CLAIMED
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "the worker phase authority was already claimed",
+                )
+            })?;
         confirm_children_gone(Instant::now()).map_err(|error| {
             let _ = channel.0.shutdown(Shutdown::Both);
             error
@@ -272,31 +284,25 @@ impl<'a> ConfinedPhaseRunner<'a> {
             },
             deadline,
             self.cancel,
+            &|stop| self.latch_monitor_stop(stop, limits.output_bytes),
         );
         drop(scratch);
 
-        // Preserve the result's original stop even if positive cleanup cannot be confirmed.
-        self.cancel.poll();
-        if let Some(cause) = self.cancel.cause() {
-            self.stop(StopRecord::interruption(cause));
-        }
-        if self.stopped.get().is_none() {
-            if let Ok(run) = &result {
+        // Prelaunch refusal has no running monitor. No cleanup could have delayed it.
+        if let Ok(run) = &result {
+            if !run.started {
                 match run.outcome {
                     ProcessOutcome::Cancelled { source } => {
-                        self.stop(StopRecord::interruption(source));
+                        self.latch_monitor_stop(
+                            InheritedStop::Interrupted(source),
+                            limits.output_bytes,
+                        );
                     }
                     ProcessOutcome::TimedOut => {
-                        self.stop(StopRecord::interruption(CancelCause::Deadline));
-                    }
-                    ProcessOutcome::OutputOverLimit { .. } => {
-                        let bound = limits.output_bytes.get() as u64;
-                        self.stop(byte_stop(
-                            StopCause::StorageLimit,
-                            "proof.output_bytes",
-                            bound,
-                            bound.saturating_add(1),
-                        ));
+                        self.latch_monitor_stop(
+                            InheritedStop::Interrupted(CancelCause::Deadline),
+                            limits.output_bytes,
+                        );
                     }
                     _ => {}
                 }
@@ -316,6 +322,22 @@ impl<'a> ConfinedPhaseRunner<'a> {
             process,
             _capture: capture,
         })
+    }
+
+    fn latch_monitor_stop(&self, stop: InheritedStop, output_bytes: NonZeroUsize) {
+        let record = match stop {
+            InheritedStop::Interrupted(source) => StopRecord::interruption(source),
+            InheritedStop::OutputLimit => {
+                let bound = output_bytes.get() as u64;
+                byte_stop(
+                    StopCause::StorageLimit,
+                    "proof.output_bytes",
+                    bound,
+                    bound.saturating_add(1),
+                )
+            }
+        };
+        self.stop(record);
     }
 
     fn retain(&mut self, bytes: u64) -> Result<StorageLease, ConfinedPhaseError> {

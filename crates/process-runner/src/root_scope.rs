@@ -463,6 +463,11 @@ impl RootScopeProbe {
         self.0.lock().unwrap().cleanup_confirmed
     }
 
+    pub(super) fn activated_cleanup_unconfirmed(&self) -> bool {
+        let observation = self.0.lock().unwrap();
+        observation.baseline.is_some() && !observation.cleanup_confirmed
+    }
+
     pub(super) fn begin(&self, scope: &MemoryScope) -> io::Result<()> {
         let ceiling = scope
             .proof_ceiling
@@ -928,6 +933,43 @@ mod tests {
         fs::remove_dir_all(&fixture.scope.path).unwrap();
         probe.confirm_cleanup(&fixture.scope);
         assert!(probe.cleanup_confirmed());
+    }
+
+    #[test]
+    fn activated_root_retains_original_share_without_exact_cleanup() {
+        use crate::proof::ProofCeilings;
+        use filament_exact::{Cancel, CancelCause, StopRecord};
+        use std::num::NonZeroU64;
+        use std::time::Instant;
+
+        for (activated, cleaned, retained) in [
+            (false, false, false),
+            (true, false, true),
+            (true, true, false),
+        ] {
+            let fixture = Fixture::new();
+            let budget = ProofBudget::new(
+                Instant::now(),
+                ProofCeilings::default(),
+                None,
+                None,
+                &Cancel::new(),
+            );
+            let mut child = budget.child(NonZeroU64::new(64)).unwrap();
+            let probe = Arc::new(RootScopeProbe::default());
+            child.root_scope = Some(Arc::clone(&probe));
+            if activated {
+                probe.begin(&fixture.scope).unwrap();
+            }
+            if cleaned {
+                fixture.write("cgroup.events", "populated 0\n");
+                probe.confirm_cleanup(&fixture.scope);
+            }
+            let stop = budget.stop(StopRecord::interruption(CancelCause::Requested));
+            child.finish_launch_reservation(false);
+            assert_eq!(budget.memory().live(), if retained { 64 } else { 0 });
+            assert!(std::ptr::eq(stop, budget.stopped().unwrap()));
+        }
     }
 
     #[test]

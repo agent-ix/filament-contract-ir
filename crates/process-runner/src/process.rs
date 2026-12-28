@@ -11,7 +11,7 @@ use std::{
 
 use crate::launch::{
     failure_phase, proof_prelaunch, run_bounded_process_internal, CaptureLimit, CaptureStream,
-    LaunchFailurePhase, LaunchOutcome, MemoryStop,
+    InheritedStop, LaunchFailurePhase, LaunchOutcome, MemoryStop,
 };
 use crate::memory::ProofMemoryCeiling;
 use crate::proof::{ProofChild, ProofInterruption};
@@ -323,7 +323,7 @@ fn run_bounded_process_with_owners(
 enum ProcessCommand<'a> {
     Direct(&'a [&'a OsStr]),
     Configured(Command),
-    Inherited(Command),
+    Inherited(Command, &'a dyn Fn(InheritedStop)),
 }
 
 pub(super) fn run_inherited_process(
@@ -332,6 +332,7 @@ pub(super) fn run_inherited_process(
     mut limits: ProcessLimits,
     deadline: Instant,
     cancel: &Cancel,
+    observe_stop: &dyn Fn(InheritedStop),
 ) -> Result<ProcessRun, ProcessError> {
     limits.memory_bytes = None;
     limits.wall_clock = deadline.saturating_duration_since(Instant::now());
@@ -345,7 +346,7 @@ pub(super) fn run_inherited_process(
     run_bounded_process_with_command(
         request,
         &crate::owners::LaunchOwners::real(),
-        ProcessCommand::Inherited(command),
+        ProcessCommand::Inherited(command, observe_stop),
         Some(deadline),
         None,
     )
@@ -460,8 +461,8 @@ fn run_bounded_process_with_command(
                 "wall-clock limit cannot be represented",
             ),
         })?;
-    let output_limit = if matches!(&command, ProcessCommand::Inherited(_)) {
-        CaptureLimit::Complete(limits.output_bytes.get())
+    let output_limit = if let ProcessCommand::Inherited(_, observe) = &command {
+        CaptureLimit::Complete(limits.output_bytes.get(), *observe)
     } else if absolute_deadline.is_some() {
         CaptureLimit::Shared(limits.output_bytes.get())
     } else {
@@ -476,7 +477,7 @@ fn run_bounded_process_with_command(
             }
             command
         }
-        ProcessCommand::Configured(command) | ProcessCommand::Inherited(command) => command,
+        ProcessCommand::Configured(command) | ProcessCommand::Inherited(command, _) => command,
     };
     let run = run_bounded_process_internal(
         command,
