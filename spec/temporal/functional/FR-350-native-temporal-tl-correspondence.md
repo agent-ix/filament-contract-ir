@@ -228,14 +228,19 @@ payloads. Steps run in order and the first failure is returned.
    projection, with its target taken from the classification; `Unsupported`
    returns `tl-projection-unsupported`.
 
-The support domain SHALL be exactly the FSL FR-045 and FSpec FR-095 table. It
-includes each bounded past operator of FSpec FR-092, individually, under both
-false-extension profiles when no future operator is reachable. It also
-includes the separate infinite-trace row: a lasso whose reachable temporal
-operators are all FR-092 past operators with closed intervals `[a, b]` and
-with no future operator. That row uses `tl-syntax.formula-unbounded/v1`,
-`tl-syntax.lasso-trace/v1` and `mltl.infinite-trace/v1`; it is not a finite
-Formula-v2 construction. A mixed past-and-future graph, a timestamped-event
+The support domain SHALL be exactly the FSL FR-045 and FSpec FR-095 table.
+Finite future-only clauses emit `tl-syntax.formula/v1` with semantic
+correspondence `mltl.closed-trace/v1` or `mltl.online-prefix/v1` as selected
+by surrounding closure. Finite bounded-past-only clauses emit
+`tl-syntax.formula/v2` with semantic correspondence
+`mltl.origin-complete-history/v1`. These finite wire editions are distinct
+from the semantic correspondence identifiers. The domain also includes the
+separate infinite-trace row: a lasso whose reachable temporal operators are
+all FR-092 past operators with closed intervals `[a, b]` and no future
+operator. That row emits `tl-syntax.formula-unbounded/v1`, reads an exact
+`tl-syntax.lasso-trace/v1`, and uses semantic correspondence
+`mltl.infinite-trace/v1`; this is separate from both finite Formula-v1 and
+Formula-v2 wire editions. A mixed past-and-future graph, a timestamped-event
 (finite-window) profile, or an infinite-trace graph with a future operator,
 an interval-less or `[a,*]` past operator, or no temporal operator is
 unsupported. Decision-scope closure,
@@ -660,7 +665,7 @@ the same number of digits.
 
 | ID | Criteria | Verification |
 |---|---|---|
-| FR-350-AC-1 | Given an admitted package and a FSL `Supported` classification, projection takes its target from the classification and returns owner-admitted formula, proposition map, trace or history and request values for every supported row: future-only under complete and open surrounding closure (closed-trace and online-prefix targets); each bounded past operator of FSpec FR-092 alone under both false-extension profiles with origin-complete history; and each lasso case whose reachable operators are all closed-interval FR-092 past operators and contain no future operator, using `tl-syntax.formula-unbounded/v1`, `tl-syntax.lasso-trace/v1` and `mltl.infinite-trace/v1`. The lasso row is separate from finite Formula-v2 construction. A non-zero range start or an `authoritative_origin` other than `Some(true)` for a finite past-history target returns incomplete `history`. | Test |
+| FR-350-AC-1 | Given an admitted package and a FSL `Supported` classification, projection takes its target from the classification and returns owner-admitted formula, proposition map, trace or history and request values for every supported row: finite future-only under complete and open surrounding closure using `tl-syntax.formula/v1` with `mltl.closed-trace/v1` or `mltl.online-prefix/v1`; each finite bounded past operator of FSpec FR-092 alone under both false-extension profiles using `tl-syntax.formula/v2` with `mltl.origin-complete-history/v1`; and each lasso case whose reachable operators are all closed-interval FR-092 past operators and contain no future operator, using `tl-syntax.formula-unbounded/v1`, `tl-syntax.lasso-trace/v1` and `mltl.infinite-trace/v1`. The lasso row is separate from both finite Formula-v1 and Formula-v2 wire editions. A non-zero range start or an `authoritative_origin` other than `Some(true)` for a finite past-history target returns incomplete `history`. | Test |
 | FR-350-AC-2 | Timestamped-event (finite-window), mixed past-and-future, and infinite-trace classifications outside FR-095's closed-past lasso row (future operator, interval-less or `[a,*]` past operator, or no temporal operator) return `tl-projection-unsupported` carrying the complete classification and no formula, request or record. A changed support, retained field, definition selection or surrounding closure, a foreign subject, or a classification from another admission of equal bytes returns `tl-projection-binding`; a clone retaining the admission is accepted. | Test |
 | FR-350-AC-3 | Mutating each correspondence-record member's source input independently (source entry, declaration, lock, subject profile, model selection, binding, interval, anchor, capture, trigger, payload, clock, each observation view, surrounding, origin, each position's observation reference and order key, owner document, selected valuation cell, and each `native` member including the correspondence reference and trigger scope) changes exactly the corresponding record member, and `read_tl_projection` of the original bytes against the mutated inputs returns `tl-projection-correspondence-mismatch`; a non-`holds` atom returns `tl-projection-formula`. | Test |
 | FR-350-AC-4 | Fixed-sample projection with a nanosecond unit retains epoch, period and unit and matches them to the owner anchor by exact equality; a changed period or event-count reinterpretation with equal formula bytes returns native-premise `clock`; a missing sample returns incomplete `position`; a non-nanosecond unit is not converted and returns native-premise `clock-representation` for a future target and `tl-projection-owner` with the TL request owner's refusal for a past target. | Test |
