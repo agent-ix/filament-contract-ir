@@ -11658,15 +11658,56 @@ fn protocol_channel_admits_fifo_keys_with_stable_structural_leaves() {
 #[trace("FR-372-AC-2", "FR-352-AC-50")]
 #[test]
 fn protocol_channel_admits_fifo_carried_quantity_key() {
+    use filament_contract_model::exact_fixture;
+    use filament_exact::{Integer, QuantityCarrier, RoundingMode};
+
+    let interval = |lower: i64, upper: i64| {
+        exact_fixture::interval(Integer::from(lower), Integer::from(upper)).unwrap()
+    };
+    let decimal = exact_fixture::decimal_type(
+        Integer::from(-100_i64),
+        Integer::from(100_i64),
+        0,
+        0,
+        RoundingMode::NearestEven,
+    )
+    .unwrap();
+    let rational = exact_fixture::rational_domain(interval(-10, 10), interval(1, 10)).unwrap();
+    for (form, rounding, expected_carrier) in [
+        (
+            "integer_range",
+            RoundingMode::Exact,
+            QuantityCarrier::Integer {
+                domain: interval(0, 1000),
+                rounding: RoundingMode::Exact,
+            },
+        ),
+        (
+            "decimal_range",
+            RoundingMode::NearestEven,
+            QuantityCarrier::Decimal(decimal),
+        ),
+        (
+            "rational_range",
+            RoundingMode::Exact,
+            QuantityCarrier::Rational(rational),
+        ),
+    ] {
+        check_fifo_carried_quantity_key(form, rounding, &expected_carrier);
+    }
+}
+
+fn check_fifo_carried_quantity_key(
+    form: &str,
+    rounding: filament_exact::RoundingMode,
+    expected_carrier: &filament_exact::QuantityCarrier,
+) {
     use filament_contract_model::{
         exact_fixture, ExactTypeProjectionBoundedError, ExactTypeProjectionErrorCode,
         SelectedExactDeclarationForm, SelectedExactDeclarationRow, SelectedExactIdentities,
         SelectedExactIdentity, SelectedSourceCollectionRow,
     };
-    use filament_exact::{
-        CollectionKind, CollectionType, PathSegment, QuantityCarrier, RoundingMode, UnitId,
-        ValueType,
-    };
+    use filament_exact::{CollectionKind, CollectionType, PathSegment, UnitId, ValueType};
 
     let (mut package, _) = package_with_member_queue();
     let dimension_identity = "ix://test/families/dimension/Length";
@@ -11708,15 +11749,20 @@ fn protocol_channel_admits_fifo_carried_quantity_key() {
                 "body": {"term": "aggregate", "members": []}
             }),
         ]);
-    let carrier = package["semantic_graph"]["nodes"]
-        .as_array()
-        .expect("nodes")
-        .iter()
-        .find(|node| {
-            node["node_tag"] == "bounded_domain" && node["semantic_form"] == "integer_range"
-        })
-        .expect("integer carrier")["node_id"]
-        .clone();
+    let carrier = if form == "integer_range" {
+        package["semantic_graph"]["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .find(|node| {
+                node["node_tag"] == "bounded_domain" && node["semantic_form"] == "integer_range"
+            })
+            .expect("integer carrier")["node_id"]
+            .clone()
+    } else {
+        protocol_bounded_domain(&mut package, form)
+    };
+    let rounding = rounding.as_str();
     let text = node_id(&family_key("a1a1"));
     let quantity = structural_id(
         "test/families",
@@ -11727,7 +11773,7 @@ fn protocol_channel_admits_fifo_carried_quantity_key() {
             json!(carrier),
             json!("rounding"),
             json!(text),
-            json!("exact"),
+            json!(rounding),
         ],
         0,
     );
@@ -11747,7 +11793,7 @@ fn protocol_channel_admits_fifo_carried_quantity_key() {
                 {"term": "binding", "name": "unit", "value": {"term": "reference", "target": unit}},
                 {"term": "binding", "name": "carrier", "value": {"term": "reference", "target": carrier}},
                 {"term": "binding", "name": "rounding", "value": {
-                    "term": "literal", "type": text, "value_kind": "text", "value": "exact"
+                    "term": "literal", "type": text, "value_kind": "text", "value": rounding
                 }}
             ]}
         }));
@@ -11783,7 +11829,7 @@ fn protocol_channel_admits_fifo_carried_quantity_key() {
         &evidence,
     );
     let CheckedPackageV2ReadResult::Admitted(admitted) = result else {
-        panic!("carried Quantity FIFO key should admit: {result:?}");
+        panic!("carried Quantity FIFO key over {form} should admit: {result:?}");
     };
     let graph = admitted.resolved_graph();
     let quantity = graph
@@ -11845,14 +11891,8 @@ fn protocol_channel_admits_fifo_carried_quantity_key() {
             panic!("declared carried quantity");
         };
         assert_eq!(projection.type_node(), &quantity.node_id);
-        assert_eq!(carried.unit(), &unit_id);
-        assert!(matches!(
-            carried.carrier(),
-            QuantityCarrier::Integer {
-                rounding: RoundingMode::Exact,
-                ..
-            }
-        ));
+        assert_eq!(carried.unit(), &unit_id, "{form}");
+        assert_eq!(carried.carrier(), expected_carrier, "{form}");
     }
     let foreign = crate::read_and_account(
         &canonical(&package),
