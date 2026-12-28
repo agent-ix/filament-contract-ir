@@ -817,6 +817,95 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "X8 requires a delegated cgroup and Linux confinement"]
+    #[trace("FSpec-FR-833-AC-27", "FSpec-FR-833-AC-28")]
+    #[allow(unsafe_code)]
+    fn confined_root_worker_x8_interrupt_cleans_up_descendants() {
+        use crate::{
+            launch::LaunchOutcome,
+            owners::LaunchOwners,
+            proof::{ProofBudget, ProofCeilings},
+            root_scope::RootWorkerConfinement,
+            root_worker::RootWorkerCommand,
+        };
+        use filament_exact::StopCause;
+        use std::num::{NonZeroU64, NonZeroUsize};
+
+        let fixture = ConfinedFixture::new();
+        let cancel = Cancel::new();
+        let budget = ProofBudget::new(
+            Instant::now(),
+            ProofCeilings::default(),
+            Some(Instant::now() + Duration::from_secs(30)),
+            Some(256 * 1024 * 1024),
+            &cancel,
+        );
+        let (handoff, activation) = budget
+            .prepare_root_worker(NonZeroU64::new(4096).unwrap())
+            .unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args([
+            "--ignored",
+            "--exact",
+            "scope_gate::tests::confined_root_worker_waiting_target",
+        ]);
+        // SAFETY: this entry takes and secures its inherited descriptor before spawning the fixture descendant.
+        let command = unsafe { RootWorkerCommand::for_private_entry(command) };
+        let result = thread::scope(|scope| {
+            let peer = scope.spawn(|| {
+                let (mut stream, _headroom) = activation.wait().unwrap().into_parts();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(10)))
+                    .unwrap();
+                let mut started = [0; 5];
+                stream.read_exact(&mut started).unwrap();
+                assert_eq!(&started, b"armed");
+                cancel.cancel(CancelCause::Requested);
+                assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+            });
+            let result = budget.launch_confined_root_worker_candidate(
+                command,
+                RootWorkerConfinement {
+                    working_directory: fixture.directory.join("work"),
+                    output_directories: vec![fixture.directory.join("out")],
+                },
+                NonZeroUsize::new(4096).unwrap(),
+                &LaunchOwners::real(),
+                handoff,
+            );
+            peer.join().unwrap();
+            result.unwrap()
+        });
+        let stop = result.first_stop().unwrap();
+        assert_eq!(stop.cause, StopCause::Cancelled);
+        assert!(std::ptr::eq(stop, budget.stopped().unwrap()));
+        assert!(matches!(
+            result.root().launch().outcome,
+            LaunchOutcome::Cancelled {
+                source: CancelCause::Requested
+            }
+        ));
+        assert!(result.root().launch().memory.enforcement_error.is_none());
+        assert!(result.root().telemetry().is_err());
+        assert!(!result.root().confinement_verified());
+    }
+
+    #[test]
+    #[ignore = "private confined worker cancellation target"]
+    #[allow(unsafe_code)]
+    fn confined_root_worker_waiting_target() {
+        let fd = std::env::var(crate::root_worker::ROOT_WORKER_FD_ENV)
+            .unwrap()
+            .parse()
+            .unwrap();
+        // SAFETY: the private entry receives the unique endpoint from the trusted waiter.
+        let mut stream = unsafe { crate::root_worker::adopt_root_worker_endpoint(fd) }.unwrap();
+        let mut descendant = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        stream.write_all(b"armed").unwrap();
+        let _ = descendant.wait().unwrap();
+    }
+
+    #[test]
     #[ignore = "private confined worker target; invoked by the namespace and X8 fixtures"]
     #[allow(unsafe_code)]
     fn confined_root_worker_target() {
@@ -832,6 +921,12 @@ mod tests {
         assert!(status
             .lines()
             .any(|line| line == "CapEff:\t0000000000000000"));
+        assert!(status
+            .lines()
+            .any(|line| line == "CapPrm:\t0000000000000000"));
+        assert!(status
+            .lines()
+            .any(|line| line == "CapInh:\t0000000000000000"));
         assert!(!std::path::Path::new("/run/user").exists());
         assert!(!std::path::Path::new("/sys/fs/cgroup/cgroup.procs").exists());
         assert_eq!(fs::read("source").unwrap(), b"read-only source");
