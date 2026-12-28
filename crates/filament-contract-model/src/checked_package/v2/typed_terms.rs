@@ -4280,6 +4280,13 @@ pub struct CheckedAbstractionObject {
     /// Authored stable object identity field, when the source binding has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<CheckedAbstractionIdentity>,
+    /// Authored constructor and model field arguments in call order.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub constructor: Option<CheckedAbstractionConstructor>,
     /// Field mappings.
     #[serde(deserialize_with = "super::document_de::exact_vec")]
     pub fields: Vec<CheckedAbstractionField>,
@@ -4293,6 +4300,38 @@ pub struct CheckedAbstractionIdentity {
     pub field: Box<str>,
 }
 
+/// The constructor selected for an abstraction object.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckedAbstractionConstructor {
+    /// Rust constructor path.
+    #[serde(deserialize_with = "super::document_de::exact_vec")]
+    pub path: Vec<Box<str>>,
+    /// Model fields in constructor argument order.
+    #[serde(deserialize_with = "super::document_de::exact_vec")]
+    pub arguments: Vec<Box<str>>,
+}
+
+/// Bidirectional Rust conversion selected for an abstraction field.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckedAbstractionConversion {
+    /// Conversion from the Rust observation to the model representation.
+    #[serde(deserialize_with = "super::document_de::exact_vec")]
+    pub forward: Vec<Box<str>>,
+    /// Conversion from the model representation to the Rust value.
+    #[serde(deserialize_with = "super::document_de::exact_vec")]
+    pub inverse: Vec<Box<str>>,
+}
+
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 /// One abstraction field mapping.
 #[implements("FR-346-AC-10")]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -4300,9 +4339,28 @@ pub struct CheckedAbstractionIdentity {
 pub struct CheckedAbstractionField {
     /// Model field.
     pub name: Box<str>,
-    /// Rust field.
-    #[serde(rename = "rust_field")]
-    pub field_ident: Box<str>,
+    /// Direct Rust field when the mapping selects a field.
+    #[serde(
+        rename = "rust_field",
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub field_ident: Option<Box<str>>,
+    /// Rust getter when the mapping selects a method.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::document_de::exact_nonnull_optional_vec"
+    )]
+    pub getter: Option<Vec<Box<str>>>,
+    /// Authored forward and inverse conversions.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub conversion: Option<CheckedAbstractionConversion>,
     /// The FSL type and recursive Rust-member mapping for this value.
     pub view: CheckedValueView,
 }
@@ -4393,6 +4451,45 @@ pub struct CheckedAbstractionFrame {
     /// The result value view, or `None` for a unit result.
     #[serde(deserialize_with = "super::required_nullable")]
     pub result_view: Option<CheckedValueView>,
+    /// Rust constructor outcomes and their selected result union tags.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::document_de::exact_nonnull_optional_vec"
+    )]
+    pub outcomes: Option<Vec<CheckedAbstractionOutcome>>,
+    /// Receiver and method type arguments in declaration order.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::document_de::exact_nonnull_optional_vec"
+    )]
+    pub type_arguments: Option<Vec<Vec<Box<str>>>>,
+    /// Permitted model writes, including an explicit empty allowlist.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::document_de::exact_nonnull_optional_vec"
+    )]
+    pub effects: Option<Vec<Box<str>>>,
+    /// Authored controlled executor path.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::document_de::exact_nonnull_optional_vec"
+    )]
+    pub executor: Option<Vec<Box<str>>>,
+}
+
+/// One Rust constructor path and its result union tag.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckedAbstractionOutcome {
+    /// Rust constructor path, including nested variants.
+    #[serde(deserialize_with = "super::document_de::exact_vec")]
+    pub path: Vec<Box<str>>,
+    /// Tag declared by the result union.
+    pub tag: Box<str>,
 }
 
 /// One abstraction parameter mapping.
@@ -4441,6 +4538,15 @@ impl Encode for CheckedFrameModification {
 impl Encode for CheckedAbstractionObject {
     fn encode_into<S: Sink + ?Sized>(&self, writer: &mut Writer<'_, S>) -> Result<(), Error> {
         writer.begin_object()?;
+        if let Some(constructor) = &self.constructor {
+            writer.name("constructor")?;
+            writer.begin_object()?;
+            writer.name("arguments")?;
+            writer.serialize(&constructor.arguments)?;
+            writer.name("path")?;
+            writer.serialize(&constructor.path)?;
+            writer.end_object()?;
+        }
         writer.name("fields")?;
         writer.begin_array()?;
         for field in &self.fields {
@@ -4471,10 +4577,25 @@ impl Encode for CheckedAbstractionIdentity {
 impl Encode for CheckedAbstractionField {
     fn encode_into<S: Sink + ?Sized>(&self, writer: &mut Writer<'_, S>) -> Result<(), Error> {
         writer.begin_object()?;
+        if let Some(conversion) = &self.conversion {
+            writer.name("conversion")?;
+            writer.begin_object()?;
+            writer.name("forward")?;
+            writer.serialize(&conversion.forward)?;
+            writer.name("inverse")?;
+            writer.serialize(&conversion.inverse)?;
+            writer.end_object()?;
+        }
+        if let Some(getter) = &self.getter {
+            writer.name("getter")?;
+            writer.serialize(getter)?;
+        }
         writer.name("name")?;
         writer.serialize(&self.name)?;
-        writer.name("rust_field")?;
-        writer.serialize(&self.field_ident)?;
+        if let Some(field) = &self.field_ident {
+            writer.name("rust_field")?;
+            writer.serialize(field)?;
+        }
         writer.name("view")?;
         self.view.encode_into(writer)?;
         writer.end_object()
@@ -4554,10 +4675,31 @@ impl Encode for CheckedAbstractionFrame {
         writer.begin_object()?;
         writer.name("context")?;
         self.context.encode_into(writer)?;
+        if let Some(effects) = &self.effects {
+            writer.name("effects")?;
+            writer.serialize(effects)?;
+        }
+        if let Some(executor) = &self.executor {
+            writer.name("executor")?;
+            writer.serialize(executor)?;
+        }
         writer.name("function")?;
         writer.serialize(&self.function)?;
         writer.name("operation")?;
         writer.serialize(&self.operation)?;
+        if let Some(outcomes) = &self.outcomes {
+            writer.name("outcomes")?;
+            writer.begin_array()?;
+            for outcome in outcomes {
+                writer.begin_object()?;
+                writer.name("path")?;
+                writer.serialize(&outcome.path)?;
+                writer.name("tag")?;
+                writer.serialize(&outcome.tag)?;
+                writer.end_object()?;
+            }
+            writer.end_array()?;
+        }
         writer.name("parameters")?;
         writer.begin_array()?;
         for parameter in &self.parameters {
@@ -4571,6 +4713,10 @@ impl Encode for CheckedAbstractionFrame {
             result_view.encode_into(writer)?;
         } else {
             writer.null()?;
+        }
+        if let Some(arguments) = &self.type_arguments {
+            writer.name("type_arguments")?;
+            writer.serialize(arguments)?;
         }
         writer.end_object()
     }
