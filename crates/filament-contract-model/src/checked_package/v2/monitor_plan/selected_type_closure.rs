@@ -486,7 +486,20 @@ impl<'a> CheckedMonitorPlanRef<'a> {
                 bounds,
                 storage,
             )
-            .map_err(exact_bounded_error)?;
+            .map_err(|(error, collection_key_mismatch)| {
+                match (exact_bounded_error(error), collection_key_mismatch) {
+                    (SelectedMonitorTypeClosureBoundedError::Refused(error), true) => {
+                        SelectedMonitorTypeClosureBoundedError::Refused(
+                            SelectedMonitorTypeClosureError {
+                                code: SelectedMonitorTypeClosureErrorCode::CollectionKey,
+                                at: error.at,
+                                occurrence: error.occurrence,
+                            },
+                        )
+                    }
+                    (other, _) => other,
+                }
+            })?;
 
         let mut required_types = storage::LeasedVec::<&CheckedNodeId>::with_capacity(storage, 0)
             .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
