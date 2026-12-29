@@ -8,11 +8,11 @@ use super::super::{
     CheckedTerm, CompositeTypeForm, ScalarTypeForm,
 };
 use super::{
-    charge_native_text_pair, charge_source_union_text, check_native_text, exact_collection_kind,
-    poll_projection_step, selected_declaration_error, selected_declaration_error_budgeted,
-    witness_error, witness_error_with_budget, ExactTypeProjectionError,
-    ExactTypeProjectionErrorCode, ProjectionBudget, SelectedExactIdentities, SelectedExactIdentity,
-    SelectedSourceUnitRow, SelectedTupleDeclarationRow,
+    ExactTypeProjectionError, ExactTypeProjectionErrorCode, ProjectionBudget,
+    SelectedExactIdentities, SelectedExactIdentity, SelectedSourceUnitRow,
+    SelectedTupleDeclarationRow, charge_native_text_pair, charge_source_union_text,
+    check_native_text, exact_collection_kind, poll_projection_step, selected_declaration_error,
+    selected_declaration_error_budgeted, witness_error, witness_error_with_budget,
 };
 use filament_exact::{NodeKey, UnitId};
 use ix_trace_rs::implements;
@@ -549,12 +549,14 @@ impl SelectedExactIdentities {
                 check_row_key(id, &row.structural_node, budget)?;
                 storage::preflight_value_type(&row.value_type, budget, &row.structural_node)?;
             }
-            scratch.with_indexed_source_collection_claims(
-                package,
-                self.source_collections.claims().enumerate(),
-                budget,
-                super::CollectionKeyErrorPolicy::ExactIdentity,
-            )?;
+            scratch
+                .with_indexed_source_collection_claims(
+                    package,
+                    self.source_collections.claims().enumerate(),
+                    budget,
+                    super::CollectionKeyErrorPolicy::ExactIdentity,
+                )
+                .map_err(|(error, _)| error)?;
         }
         Ok(())
     }
