@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-use super::super::model_fields::{build_field_tables, RecordBinderTypes};
+use super::super::model_fields::{RecordBinderTypes, build_field_tables};
 use super::*;
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{
     CheckedPackageRefusalCause as Cause, CheckedPackageRefusalCode as Code,
 };
 use ix_trace_rs::trace;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
@@ -749,10 +749,7 @@ fn record_binders_keep_field_declaration_order() {
         }));
     let model = read(&source).expect("selected record");
     let RecordBinderTypes::Known(binders) = model
-        .record_binder_types(
-            RECORD,
-            &mut Budget::new(&mut ReadContext::new(), 0, BYTES),
-        )
+        .record_binder_types(RECORD, &mut Budget::new(&mut ReadContext::new(), 0, BYTES))
         .expect("budget")
         .expect("record signature")
     else {
@@ -1642,8 +1639,8 @@ fn resolutions(label: &str, types: &[Declared<'_>]) -> Vec<String> {
 
 /// The documents whose resolutions are recorded below, each with cyclic or
 /// redefining declarations.
-pub(in crate::checked_package::v2) fn differential_documents(
-) -> Vec<(&'static str, Vec<Declared<'static>>)> {
+pub(in crate::checked_package::v2) fn differential_documents()
+-> Vec<(&'static str, Vec<Declared<'static>>)> {
     vec![
         ("self_cycle", vec![("A", &["A"], &[("f", None)])]),
         (
@@ -1785,26 +1782,69 @@ fn runtime_member_helpers_precharge_each_owned_layer_and_unit_handle() {
             filament_exact::Stop,
         >,
     ) {
+        fn run(
+            storage: &filament_exact::StorageBudget,
+            bounds: &filament_exact::Bounds,
+            read: &mut impl FnMut(
+                &filament_exact::Bounds,
+                &filament_exact::StorageBudget,
+            ) -> Result<
+                Option<super::super::native_join_storage::Leased<MemberType>>,
+                filament_exact::Stop,
+            >,
+        ) -> (
+            Result<
+                Option<super::super::native_join_storage::Leased<MemberType>>,
+                filament_exact::Stop,
+            >,
+            u64,
+        ) {
+            let mut result = None;
+            let measured = allocation_counter::measure(|| result = Some(read(bounds, storage)));
+            (
+                result.expect("runtime member helper ran"),
+                measured.bytes_max as u64,
+            )
+        }
+
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let ample =
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
-        let result = read(&bounds, &ample).unwrap();
+        let (result, independent_peak) = run(&ample, &bounds, &mut read);
+        let result = result.unwrap();
         assert_eq!(result.as_deref(), Some(&expected));
         assert_eq!(
             ample.live(),
             expected_retained_bytes,
             "the fixture's independently counted retained payload"
         );
+        assert_eq!(
+            ample.peak_live(),
+            independent_peak,
+            "charged storage matches the independently measured live allocation peak"
+        );
         drop(result);
         assert_eq!(ample.live(), 0);
-        if expected_retained_bytes > 0 {
+        if independent_peak > 0 {
+            let exact = filament_exact::StorageBudget::new(
+                filament_exact::StorageClass::Workspace,
+                independent_peak,
+            );
+            let (result, measured_peak) = run(&exact, &bounds, &mut read);
+            let result = result.expect("the independently measured peak admits");
+            assert_eq!(result.as_deref(), Some(&expected));
+            assert_eq!(measured_peak, independent_peak);
+            assert_eq!(exact.peak_live(), independent_peak);
+            drop(result);
+            assert_eq!(exact.live(), 0);
             let short = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
-                expected_retained_bytes - 1,
+                independent_peak - 1,
             );
-            let stop = read(&bounds, &short).expect_err("the below-peak bound refuses");
+            let (result, _) = run(&short, &bounds, &mut read);
+            let stop = result.expect_err("the below-peak bound refuses");
             assert!(
-                matches!(stop, filament_exact::Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { bound, .. }) if bound == expected_retained_bytes - 1),
+                matches!(stop, filament_exact::Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { bound, .. }) if bound == independent_peak - 1),
                 "the refusal keeps its typed workspace bound for {expected:?}: {stop:?}"
             );
             assert_eq!(short.live(), 0);
@@ -1920,16 +1960,14 @@ fn runtime_member_helpers_precharge_each_owned_layer_and_unit_handle() {
     }
     let slot = &model.object_types[WIDGET].fields[0].slot;
     let expected = MemberType::Collection {
-            kind: CollectionKind::Set,
-            element: Box::new(MemberType::Integer),
-            bounds: Some((0, 3)),
-        };
+        kind: CollectionKind::Set,
+        element: Box::new(MemberType::Integer),
+        bounds: Some((0, 3)),
+    };
     let retained = retained_member_fixture_bytes(&expected);
-    check(
-        expected,
-        retained,
-        |bounds, storage| model.slot_type_runtime_bounded(slot, bounds, storage),
-    );
+    check(expected, retained, |bounds, storage| {
+        model.slot_type_runtime_bounded(slot, bounds, storage)
+    });
 }
 
 /// One shared slot decision table preserves ordinary and runtime multiplicities.

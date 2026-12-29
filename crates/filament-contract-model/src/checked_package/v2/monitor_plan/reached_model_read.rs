@@ -101,13 +101,8 @@ pub(super) fn exact_bounded_error(
             SelectedMonitorTypeClosureBoundedError::Stopped(stop)
         }
         ExactTypeProjectionBoundedError::Refused(error) => {
-            let code = if error.collection_key_mismatch {
-                SelectedMonitorTypeClosureErrorCode::CollectionKey
-            } else {
-                SelectedMonitorTypeClosureErrorCode::Exact(error.code)
-            };
             SelectedMonitorTypeClosureBoundedError::Refused(SelectedMonitorTypeClosureError {
-                code,
+                code: SelectedMonitorTypeClosureErrorCode::Exact(error.code),
                 at: error.at.or(error.requested),
                 occurrence: None,
             })

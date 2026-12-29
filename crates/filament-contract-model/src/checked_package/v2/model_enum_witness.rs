@@ -301,6 +301,7 @@ impl<'a> SelectedModelEnums<'a> {
             package,
             declarations.into_iter().map(storage::RowClaim::Owned),
             members.into_iter().map(storage::RowClaim::Owned),
+            None,
             &mut cx,
         )
         .map_err(|error| bounded_enum_error(cx.public_error(error)))
@@ -310,6 +311,7 @@ impl<'a> SelectedModelEnums<'a> {
         package: &'a CheckedPackageV2,
         declarations: impl IntoIterator<Item = storage::RowClaim<'r, SelectedModelEnumDeclarationRow>>,
         members: impl IntoIterator<Item = storage::RowClaim<'r, SelectedModelEnumMemberRow>>,
+        reached: Option<&[&CheckedNodeId]>,
         cx: &mut EnumVisits,
     ) -> Result<Self, RuntimeEnumError> {
         let mut selected_declarations = cx.edit(&storage::IdentityRows::default())?;
@@ -317,7 +319,11 @@ impl<'a> SelectedModelEnums<'a> {
         let mut exact_keys = storage::LeasedVec::with_capacity(cx.storage(), 0)?;
         for row in declarations {
             let node = &row.structural_node;
-            cx.visit(node)?;
+            cx.poll()?;
+            if reached.is_some_and(|required| required.binary_search(&node).is_err()) {
+                continue;
+            }
+            cx.text(&node.package)?;
             cx.text(&row.selected_document)?;
             cx.text(&row.original_identity)?;
             if package.node(node).is_none() {
@@ -359,6 +365,12 @@ impl<'a> SelectedModelEnums<'a> {
         let mut original_members = storage::LeasedVec::with_capacity(cx.storage(), 0)?;
         for row in members {
             let node = &row.structural_node;
+            cx.poll()?;
+            if reached
+                .is_some_and(|required| required.binary_search(&&row.declaration_node).is_err())
+            {
+                continue;
+            }
             cx.visit(node)?;
             cx.inspect(&row.declaration_node)?;
             cx.text(&row.selected_document)?;
@@ -662,36 +674,20 @@ fn join_shapes_runtime_inner<'a>(
         cx.visit(id)?;
         required_ids.insert_unique(id)?;
     }
-    let mut declarations = storage::LeasedVec::with_capacity(cx.storage(), 0)?;
-    for row in rows.declarations {
-        if reached_only && required_ids.binary_search(&&row.structural_node).is_err() {
-            continue;
-        }
-        cx.visit(&row.structural_node)?;
-        declarations.push(row)?;
-    }
-    let mut members = storage::LeasedVec::with_capacity(cx.storage(), 0)?;
-    for row in rows.members {
-        if reached_only && required_ids.binary_search(&&row.declaration_node).is_err() {
-            continue;
-        }
-        cx.visit(&row.declaration_node)?;
-        members.push(row)?;
-    }
     let enums = SelectedModelEnums::from_stage_rows_inner(
         package,
-        declarations
-            .iter()
-            .map(|row| storage::RowClaim::Borrowed(*row)),
-        members.iter().map(|row| storage::RowClaim::Borrowed(*row)),
+        rows.declarations.iter().map(storage::RowClaim::Borrowed),
+        rows.members.iter().map(storage::RowClaim::Borrowed),
+        reached_only.then_some(&required_ids),
         cx,
     )?;
     let mut selected = storage::LeasedVec::with_capacity(cx.storage(), 0)?;
     for row in rows.shapes {
-        cx.visit(&row.structural_node)?;
+        cx.poll()?;
         if reached_only && required_ids.binary_search(&&row.structural_node).is_err() {
             continue;
         }
+        cx.text(&row.structural_node.package)?;
         for previous in &selected {
             let previous: &SelectedModelEnumShapeRow = previous;
             cx.visit(&previous.structural_node)?;

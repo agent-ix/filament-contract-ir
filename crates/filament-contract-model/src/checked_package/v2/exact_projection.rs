@@ -1128,21 +1128,6 @@ fn source_collection_error(
     )
 }
 
-fn source_collection_key_error(
-    requested: &CheckedNodeId,
-    at: &CheckedNodeId,
-    work: &mut ProjectionBudget<'_>,
-) -> ExactTypeProjectionError {
-    let mut error = source_collection_error(
-        requested,
-        at,
-        ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
-        work,
-    );
-    error.collection_key_mismatch = true;
-    error
-}
-
 fn exact_collection_kind(form: CompositeTypeForm) -> Option<CollectionKind> {
     match form {
         CompositeTypeForm::Sequence => Some(CollectionKind::Sequence),
@@ -1224,6 +1209,7 @@ fn validate_source_collection_row(
     requested: &CheckedNodeId,
     work: &mut ProjectionBudget<'_>,
     key_policy: CollectionKeyErrorPolicy,
+    collection_key_mismatch: &mut bool,
 ) -> Result<(), ExactTypeProjectionError> {
     let id = &row.structural_node;
     charge_work(requested, id, "source_collection_row", work)?;
@@ -1313,6 +1299,54 @@ fn validate_source_collection_row(
             )
         })?)
     };
+    if form != CompositeTypeForm::Map && row.key_node.is_some() {
+        return Err(match key_policy {
+            CollectionKeyErrorPolicy::ExactIdentity => source_collection_error(
+                requested,
+                id,
+                ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
+                work,
+            ),
+            CollectionKeyErrorPolicy::TypedCollectionKey => {
+                *collection_key_mismatch = true;
+                source_collection_error(
+                    requested,
+                    id,
+                    ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
+                    work,
+                )
+            }
+        });
+    }
+    if form == CompositeTypeForm::Map {
+        poll_bounded_step(
+            work,
+            requested,
+            row.key_node.as_ref().unwrap_or(id),
+            "source_map_key",
+            1,
+        )?;
+        let key_check = source_map_key_matches(package, row, requested, work)?;
+        if key_check != SourceMapKeyCheck::Match {
+            return Err(match (key_check, key_policy) {
+                (SourceMapKeyCheck::KeyMismatch, CollectionKeyErrorPolicy::TypedCollectionKey) => {
+                    *collection_key_mismatch = true;
+                    source_collection_error(
+                        requested,
+                        id,
+                        ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
+                        work,
+                    )
+                }
+                _ => source_collection_error(
+                    requested,
+                    id,
+                    ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
+                    work,
+                ),
+            });
+        }
+    }
     poll_bounded_step(
         work,
         requested,
@@ -1331,42 +1365,6 @@ fn validate_source_collection_row(
             requested,
             work,
         ));
-    }
-    if form != CompositeTypeForm::Map && row.key_node.is_some() {
-        return Err(match key_policy {
-            CollectionKeyErrorPolicy::ExactIdentity => source_collection_error(
-                requested,
-                id,
-                ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
-                work,
-            ),
-            CollectionKeyErrorPolicy::TypedCollectionKey => {
-                source_collection_key_error(requested, id, work)
-            }
-        });
-    }
-    if form == CompositeTypeForm::Map {
-        poll_bounded_step(
-            work,
-            requested,
-            row.key_node.as_ref().unwrap_or(id),
-            "source_map_key",
-            1,
-        )?;
-        let key_check = source_map_key_matches(package, row, requested, work)?;
-        if key_check != SourceMapKeyCheck::Match {
-            return Err(match (key_check, key_policy) {
-                (SourceMapKeyCheck::KeyMismatch, CollectionKeyErrorPolicy::TypedCollectionKey) => {
-                    source_collection_key_error(requested, id, work)
-                }
-                _ => source_collection_error(
-                    requested,
-                    id,
-                    ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
-                    work,
-                ),
-            });
-        }
     }
     let shape_matches = match (row.value_type.as_ref(), kind, form) {
         (ValueType::Collection(collection), Some(kind), _) => {
@@ -2095,7 +2093,9 @@ impl SelectedExactIdentities {
         let Some(first) = rows.peek().map(|row| &row.structural_node) else {
             return self.empty_source_join(package, budget);
         };
-        let mut selected = self.begin_source_join(package, budget, first)?;
+        let mut selected = self
+            .begin_source_join(package, budget, first)
+            .map_err(|error| (error, false))?;
         let first = storage::Leased::new(
             storage::copy_node(first, budget.storage())
                 .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?,
@@ -2295,7 +2295,9 @@ impl SelectedExactIdentities {
         let Some(first) = rows.peek().map(|row| &row.structural_node) else {
             return self.empty_source_join(package, budget);
         };
-        let mut selected = self.begin_source_join(package, budget, first)?;
+        let mut selected = self
+            .begin_source_join(package, budget, first)
+            .map_err(|error| (error, false))?;
         (|| {
             let mut edited = selected
                 .source_records
@@ -2741,7 +2743,7 @@ impl SelectedExactIdentities {
             &mut budget,
             CollectionKeyErrorPolicy::ExactIdentity,
         )
-        .map_err(bounded_projection_error)
+        .map_err(|(error, _)| bounded_projection_error(error))
     }
 
     /// Join borrowed source collection rows while preserving their original
@@ -2761,7 +2763,7 @@ impl SelectedExactIdentities {
             &mut budget,
             CollectionKeyErrorPolicy::ExactIdentity,
         )
-        .map_err(bounded_projection_error)
+        .map_err(|(error, _)| bounded_projection_error(error))
     }
 
     /// Join retained rows without replacing their original producer indices.
@@ -2778,6 +2780,7 @@ impl SelectedExactIdentities {
             budget,
             CollectionKeyErrorPolicy::ExactIdentity,
         )
+        .map_err(|(error, _)| error)
     }
 
     pub(super) fn with_indexed_source_collection_claims<'r>(
@@ -2786,15 +2789,18 @@ impl SelectedExactIdentities {
         rows: impl IntoIterator<Item = (usize, storage::RowClaim<'r, SelectedSourceCollectionRow>)>,
         budget: &mut ProjectionBudget<'_>,
         key_policy: CollectionKeyErrorPolicy,
-    ) -> Result<Self, ExactTypeProjectionError> {
+    ) -> Result<Self, (ExactTypeProjectionError, bool)> {
         let mut rows = rows.into_iter().peekable();
         let Some((_, first)) = rows
             .peek()
             .map(|(index, row)| (*index, &row.structural_node))
         else {
-            return self.empty_source_join(package, budget);
+            return self
+                .empty_source_join(package, budget)
+                .map_err(|error| (error, false));
         };
         let mut selected = self.begin_source_join(package, budget, first)?;
+        let mut collection_key_mismatch = false;
         (|| {
             let mut edited = selected
                 .source_collections
@@ -2802,7 +2808,14 @@ impl SelectedExactIdentities {
                 .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
             for (_, row) in rows {
                 let id = &row.structural_node;
-                validate_source_collection_row(package, &row, id, budget, key_policy)?;
+                validate_source_collection_row(
+                    package,
+                    &row,
+                    id,
+                    budget,
+                    key_policy,
+                    &mut collection_key_mismatch,
+                )?;
                 if edited.contains_key(id) {
                     return Err(source_collection_error(
                         id,
@@ -2821,6 +2834,7 @@ impl SelectedExactIdentities {
                 .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
             Ok(selected)
         })()
+        .map_err(|error| (error, collection_key_mismatch))
     }
 
     /// Monitor closure joins preserve a typed key refusal for the caller.
@@ -2830,7 +2844,7 @@ impl SelectedExactIdentities {
         rows: impl IntoIterator<Item = (usize, &'r SelectedSourceCollectionRow)>,
         bounds: &Bounds,
         storage: &StorageBudget,
-    ) -> Result<Self, ExactTypeProjectionBoundedError> {
+    ) -> Result<Self, (ExactTypeProjectionBoundedError, bool)> {
         let mut budget = bounded_projection_budget(bounds, storage);
         self.with_indexed_source_collection_claims(
             package,
@@ -2839,7 +2853,7 @@ impl SelectedExactIdentities {
             &mut budget,
             CollectionKeyErrorPolicy::TypedCollectionKey,
         )
-        .map_err(bounded_projection_error)
+        .map_err(|(error, key_mismatch)| (bounded_projection_error(error), key_mismatch))
     }
 
     /// Structurally joined collection rows, keyed by final emitted type node.
@@ -3080,7 +3094,6 @@ pub struct ExactTypeProjectionError {
     pub form: Option<storage::DiagnosticText>,
     /// Original kernel stop, when bounded execution interrupted the projection.
     pub stop: Option<filament_exact::Stop>,
-    pub(super) collection_key_mismatch: bool,
 }
 
 impl ExactTypeProjectionError {
@@ -3091,7 +3104,6 @@ impl ExactTypeProjectionError {
             at: None,
             form: None,
             stop: Some(stop),
-            collection_key_mismatch: false,
         }
     }
 }
@@ -3152,7 +3164,6 @@ impl<'a> ProjectionBudget<'a> {
             at: None,
             form: None,
             stop: Some(stop),
-            collection_key_mismatch: false,
         }
     }
 
@@ -3188,7 +3199,6 @@ impl<'a> ProjectionBudget<'a> {
                 at,
                 form: Some(form),
                 stop: None,
-                collection_key_mismatch: false,
             },
             Err(stop) => Self::stopped(stop),
         }
@@ -3223,7 +3233,6 @@ impl<'a> ProjectionBudget<'a> {
                 at,
                 form: Some(form),
                 stop: None,
-                collection_key_mismatch: false,
             },
             Err(stop) => Self::stopped(stop),
         }
@@ -3509,7 +3518,6 @@ fn exact_diagnostic(
             at,
             form: Some(form),
             stop: None,
-            collection_key_mismatch: false,
         },
         // A diagnostic that cannot be built returns the stop that prevented it.
         Err(stop) => ExactTypeProjectionError::stopped(budget, stop),
@@ -4332,6 +4340,7 @@ fn project_source_collection(
             requested,
             work,
             CollectionKeyErrorPolicy::ExactIdentity,
+            &mut false,
         )?;
         if !seen
             .insert_unique(&row.structural_node)

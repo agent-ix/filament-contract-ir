@@ -2272,9 +2272,10 @@ impl CheckedPackageV2 {
         self.admitted_equality_in(
             application,
             occurrence,
-            EqualityRows::Selected(application_rows),
+            EqualityRows::All(application_rows),
             EqualityRows::All(fact_rows),
             EqualityRows::All(source_unit_rows),
+            false,
             &mut work,
         )
         .map_err(bounded_equality_error)
@@ -2300,6 +2301,7 @@ impl CheckedPackageV2 {
             EqualityRows::Selected(application_rows),
             EqualityRows::Selected(fact_rows),
             EqualityRows::Selected(source_unit_rows),
+            false,
             &mut work,
         )
         .map_err(bounded_equality_error)
@@ -2325,6 +2327,7 @@ impl CheckedPackageV2 {
             EqualityRows::All(application_rows),
             EqualityRows::All(fact_rows),
             EqualityRows::All(source_unit_rows),
+            true,
             &mut work,
         )
         .map_err(bounded_equality_error)
@@ -2338,6 +2341,7 @@ impl CheckedPackageV2 {
         application_rows: EqualityRows<'_, SelectedEqualityApplicationRow>,
         fact_rows: EqualityRows<'_, SelectedEqualityFactRow>,
         source_unit_rows: EqualityRows<'_, SelectedSourceUnitRow>,
+        filter_application_rows: bool,
         work: &mut EqualityBudget,
     ) -> Result<LeasedEqualityDecision, AdmittedEqualityReadError> {
         charge_work(work, application, application)?;
@@ -2477,7 +2481,9 @@ impl CheckedPackageV2 {
             .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
         for candidate in application_rows {
             charge_work(work, application, &candidate.application)?;
-            if &candidate.application != application || &candidate.occurrence != occurrence {
+            if filter_application_rows
+                && (&candidate.application != application || &candidate.occurrence != occurrence)
+            {
                 continue;
             }
             check_node_key_text(work, &candidate.node_key)?;

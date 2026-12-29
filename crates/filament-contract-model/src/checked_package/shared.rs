@@ -40,6 +40,22 @@ fn arc_allocation_bytes<T>() -> Result<u64, filament_exact::Stop> {
     })
 }
 
+fn triomphe_arc_allocation_bytes<T>() -> Result<u64, filament_exact::Stop> {
+    let header = std::alloc::Layout::new::<std::sync::atomic::AtomicUsize>()
+        .extend(std::alloc::Layout::new::<T>())
+        .map(|(layout, _)| layout)
+        .map_err(|_| {
+            filament_exact::Stop::Physical(filament_exact::PhysicalStop::Capacity {
+                requested: filament_exact::Needed::Unrepresentable,
+            })
+        })?;
+    u64::try_from(header.pad_to_align().size()).map_err(|_| {
+        filament_exact::Stop::Physical(filament_exact::PhysicalStop::Capacity {
+            requested: filament_exact::Needed::Unrepresentable,
+        })
+    })
+}
+
 fn try_refusal_arc_with<T, E>(
     value: T,
     requested_bytes: u64,
@@ -68,24 +84,71 @@ impl<'de> serde::de::DeserializeSeed<'de> for SharedText {
 
 #[cfg(test)]
 mod refusal_backing_allocation_tests {
-    use super::try_refusal_arc_with;
+    use super::*;
+
+    fn refusal() -> CheckedPackageRefusal {
+        CheckedPackageRefusal::new(RefusalFields {
+            code: CheckedPackageRefusalCode::MalformedWire,
+            path: None,
+            cause: None,
+            locus: None,
+            contract_version: None,
+            document_pointer: None,
+        })
+    }
 
     #[test]
-    fn backing_allocation_failure_preserves_typed_stop_and_releases_reservation() {
-        let owner = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 64);
+    fn both_building_allocations_fail_typed_and_release_the_lease() {
+        for fail_data in [false, true] {
+            let owner =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
+            let lease = owner.reserve(filament_exact::length_amount(16)).unwrap();
+            let mut value = refusal();
+            let stop = if fail_data {
+                value.with_building_storage_with(lease, triomphe::Arc::try_new, |_| Err(()))
+            } else {
+                value.with_building_storage_with(lease, |_| Err(()), triomphe::Arc::try_new)
+            }
+            .expect_err("injected allocation fails in the real construction path");
+            let requested = if fail_data {
+                triomphe_arc_allocation_bytes::<CheckedPackageRefusalData>().unwrap()
+            } else {
+                triomphe_arc_allocation_bytes::<filament_exact::StorageLease>().unwrap()
+            };
+            assert!(matches!(
+                stop,
+                filament_exact::Stop::Physical(filament_exact::PhysicalStop::Allocation {
+                    requested_bytes
+                }) if requested_bytes as u64 == requested
+            ));
+            assert_eq!(
+                owner.live(),
+                0,
+                "failed backing allocation releases its lease"
+            );
+        }
+    }
+
+    #[test]
+    fn retained_refusal_allocation_failure_is_typed_and_releases_the_lease() {
+        let owner =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
         let lease = owner.reserve(filament_exact::length_amount(16)).unwrap();
-        let stop = try_refusal_arc_with(lease, 32, |_| Err(()))
-            .expect_err("injected shared backing failure becomes a typed stop");
+        let bounds = crate::exact_fixture::bounds();
+        let stop = refusal()
+            .retain_storage_with(lease, &bounds, &owner, |_| Err(()))
+            .expect_err("injected allocation fails in retained refusal construction");
+        let requested = triomphe_arc_allocation_bytes::<CheckedPackageRefusalData>().unwrap();
         assert!(matches!(
             stop,
             filament_exact::Stop::Physical(filament_exact::PhysicalStop::Allocation {
-                requested_bytes: 32
-            })
+                requested_bytes
+            }) if requested_bytes as u64 == requested
         ));
         assert_eq!(
             owner.live(),
             0,
-            "failed backing allocation releases its lease"
+            "failed retained backing releases its lease"
         );
     }
 }
@@ -1096,12 +1159,29 @@ impl CheckedPackageRefusal {
     }
 
     pub(crate) fn building_storage_bytes() -> Result<u64, filament_exact::Stop> {
-        arc_allocation_bytes::<filament_exact::StorageLease>()
+        triomphe_arc_allocation_bytes::<filament_exact::StorageLease>()
     }
 
     pub(crate) fn with_building_storage(
         &mut self,
         storage: filament_exact::StorageLease,
+    ) -> Result<(), filament_exact::Stop> {
+        self.with_building_storage_with(storage, triomphe::Arc::try_new, triomphe::Arc::try_new)
+    }
+
+    fn with_building_storage_with<LeaseError, DataError>(
+        &mut self,
+        storage: filament_exact::StorageLease,
+        allocate_reservation: impl FnOnce(
+            filament_exact::StorageLease,
+        ) -> Result<
+            triomphe::Arc<filament_exact::StorageLease>,
+            LeaseError,
+        >,
+        allocate_data: impl FnOnce(
+            CheckedPackageRefusalData,
+        )
+            -> Result<triomphe::Arc<CheckedPackageRefusalData>, DataError>,
     ) -> Result<(), filament_exact::Stop> {
         let RefusalBacking::Building(data) = &mut self.0 else {
             if matches!(self.0, RefusalBacking::BuildingLeased { .. }) {
@@ -1116,7 +1196,7 @@ impl CheckedPackageRefusal {
         let building_data = data.as_ref().expect("building refusal data is present");
         let credited_payload_bytes = Self::owned_bytes_without_loci(building_data)
             .saturating_add(Self::loci_bytes(&building_data.loci));
-        let extra = arc_allocation_bytes::<CheckedPackageRefusalData>()?;
+        let extra = triomphe_arc_allocation_bytes::<CheckedPackageRefusalData>()?;
         let mut storage = storage;
         let requested = storage.bytes().checked_add(extra).ok_or_else(|| {
             filament_exact::Stop::Physical(filament_exact::PhysicalStop::Capacity {
@@ -1125,9 +1205,9 @@ impl CheckedPackageRefusal {
         })?;
         storage.resize(requested)?;
         let reservation_bytes = Self::building_storage_bytes()?;
-        let reservation = try_refusal_arc_with(storage, reservation_bytes, triomphe::Arc::try_new)?;
+        let reservation = try_refusal_arc_with(storage, reservation_bytes, allocate_reservation)?;
         let data = data.take().expect("building refusal data is present");
-        let data = try_refusal_arc_with(data, extra, triomphe::Arc::try_new)?;
+        let data = try_refusal_arc_with(data, extra, allocate_data)?;
         self.0 = RefusalBacking::BuildingLeased {
             data,
             reservation,
@@ -1440,9 +1520,21 @@ impl CheckedPackageRefusal {
         bounds: &filament_exact::Bounds,
         owner: &filament_exact::StorageBudget,
     ) -> Result<Self, filament_exact::Stop> {
+        self.retain_storage_with(storage, bounds, owner, triomphe::Arc::try_new)
+    }
+
+    fn retain_storage_with<E>(
+        self,
+        storage: filament_exact::StorageLease,
+        bounds: &filament_exact::Bounds,
+        owner: &filament_exact::StorageBudget,
+        allocate_data: impl FnOnce(
+            CheckedPackageRefusalData,
+        ) -> Result<triomphe::Arc<CheckedPackageRefusalData>, E>,
+    ) -> Result<Self, filament_exact::Stop> {
         match self.0 {
             RefusalBacking::Building(Some(data)) => {
-                let arc_bytes = arc_allocation_bytes::<CheckedPackageRefusalData>()?;
+                let arc_bytes = triomphe_arc_allocation_bytes::<CheckedPackageRefusalData>()?;
                 let mut storage = storage;
                 let requested = storage.bytes().checked_add(arc_bytes).ok_or_else(|| {
                     filament_exact::Stop::Physical(filament_exact::PhysicalStop::Capacity {
@@ -1451,7 +1543,7 @@ impl CheckedPackageRefusal {
                 })?;
                 storage.resize(requested)?;
                 let value = RefusalAllocation {
-                    data: try_refusal_arc_with(data, arc_bytes, triomphe::Arc::try_new)?,
+                    data: try_refusal_arc_with(data, arc_bytes, allocate_data)?,
                     _storage: storage,
                     _building_reservation: None,
                 };
