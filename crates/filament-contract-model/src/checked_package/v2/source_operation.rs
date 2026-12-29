@@ -560,15 +560,21 @@ impl CheckedPackageV2 {
                 .map_err(CheckedSourceOperationCallableBoundedError::Stopped)?
                 .map(|function| &function.node_id)
                 .ok_or_else(|| refused(CallableCode::MissingSelectedJoin))?;
-        let parsed = super::callable::parse_function_bounded(self, function, bounds, storage)
-            .map_err(|error| match error {
-                super::callable::CheckedCallableBoundedError::Refused(error) => {
-                    CheckedSourceOperationCallableBoundedError::Refused(error)
-                }
-                super::callable::CheckedCallableBoundedError::Stopped(stop) => {
-                    CheckedSourceOperationCallableBoundedError::Stopped(stop)
-                }
-            })?;
+        let parsed = super::callable::parse_function_bounded(
+            self,
+            function,
+            super::callable::BodyRootPolicy::Ordinary,
+            bounds,
+            storage,
+        )
+        .map_err(|error| match error {
+            super::callable::CheckedCallableBoundedError::Refused(error) => {
+                CheckedSourceOperationCallableBoundedError::Refused(error)
+            }
+            super::callable::CheckedCallableBoundedError::Stopped(stop) => {
+                CheckedSourceOperationCallableBoundedError::Stopped(stop)
+            }
+        })?;
         let callable_body = parsed
             .function
             .body

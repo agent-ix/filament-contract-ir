@@ -996,6 +996,7 @@ fn validate_source_row<Body>(
             creates,
             deletes,
             deletes_scoped,
+            ..
         }) = join
             .position(frame)
             .and_then(|position| join.terms.get(position))

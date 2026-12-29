@@ -21,7 +21,7 @@ use super::read_charge::{Denied, ReadStorage, Site};
 use super::typed_terms::TermConversionCause;
 use super::{
     ApplicationOperator, BodyTerm, CheckedNodeId, CheckedNodePathSegment,
-    CheckedOperationAnchorBody, CheckedTerm, LiteralKind,
+    CheckedOperationAnchorBody, CheckedTerm, CheckedTermStorage, LiteralKind,
 };
 use crate::checked_package::common::{TermField, TermTag, ValidationFailure};
 use crate::checked_package::shared::CheckedOperandEntry;
@@ -1591,6 +1591,7 @@ fn decode_term<'d, 'ctx>(
             creates: decode_vec_field(context, term, TermField::Creates)?,
             deletes: decode_vec_field(context, term, TermField::Deletes)?,
             deletes_scoped: decode_vec_field(context, term, TermField::DeletesScoped)?,
+            storage: CheckedTermStorage::default(),
         }),
         TermTag::Known(BodyTerm::AbstractionRelation) => Ok(CheckedTerm::AbstractionRelation {
             objects: decode_vec_field(context, term, TermField::Objects)?,

@@ -19,7 +19,6 @@ use crate::checked_package::v2::{
     SelectedSourceUnitRow, SelectedTupleDeclarationRow, SelectedTypeDeclarations,
     SelectedTypeDeclarationsBoundedError,
 };
-use filament_exact::Stop;
 
 pub(super) struct ReachedProducerRows<'a> {
     pub(super) declarations: &'a [SelectedExactDeclarationRow],
@@ -187,10 +186,25 @@ fn model_identity_reached(
 }
 
 impl CheckedMonitorPlanRef<'_> {
+    fn require_enum_bounded(
+        required_enums: &mut storage::LeasedVec<CheckedNodeId>,
+        id: &CheckedNodeId,
+        storage_budget: &filament_exact::StorageBudget,
+    ) -> Result<(), SelectedMonitorTypeClosureBoundedError> {
+        let (id, lease) = storage::copy_node(id, storage_budget)
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        required_enums
+            .push(id)
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        required_enums.retain_payload(lease);
+        Ok(())
+    }
+
     fn follow_member_type_bounded(
         &self,
         mut member: &MemberType,
         pending: &mut storage::LeasedVec<storage::Leased<CheckedNodeId>>,
+        required_enums: &mut storage::LeasedVec<CheckedNodeId>,
         bounds: &filament_exact::Bounds,
         storage_budget: &filament_exact::StorageBudget,
         at: &CheckedNodeId,
@@ -201,9 +215,18 @@ impl CheckedMonitorPlanRef<'_> {
                 MemberType::Reference(id)
                 | MemberType::Record(id)
                 | MemberType::Tuple(id)
-                | MemberType::Variant(id)
                 | MemberType::Quantity(id)
                 | MemberType::CarriedRational(_, id) => {
+                    pending
+                        .push(storage::Leased::new(
+                            storage::copy_node(id, storage_budget)
+                                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?,
+                        ))
+                        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+                    break;
+                }
+                MemberType::Variant(id) => {
+                    Self::require_enum_bounded(required_enums, id, storage_budget)?;
                     pending
                         .push(storage::Leased::new(
                             storage::copy_node(id, storage_budget)
@@ -226,6 +249,7 @@ impl CheckedMonitorPlanRef<'_> {
             Item = crate::checked_package::v2::model_fields::SelectedRecordField<'a>,
         >,
         pending: &mut storage::LeasedVec<storage::Leased<CheckedNodeId>>,
+        required_enums: &mut storage::LeasedVec<CheckedNodeId>,
         bounds: &filament_exact::Bounds,
         storage_budget: &filament_exact::StorageBudget,
         at: &CheckedNodeId,
@@ -238,15 +262,23 @@ impl CheckedMonitorPlanRef<'_> {
                 break;
             };
             if let Some(member) = field.member_type {
-                self.follow_member_type_bounded(member, pending, bounds, storage_budget, at)?;
+                self.follow_member_type_bounded(
+                    member,
+                    pending,
+                    required_enums,
+                    bounds,
+                    storage_budget,
+                    at,
+                )?;
             }
         }
         Ok(())
     }
 
-    fn followed_model_nodes_bounded(
-        &self,
+    fn followed_model_nodes_bounded<'p>(
+        &'p self,
         reached: &mut storage::LeasedVec<CheckedNodeId>,
+        required_enums: &mut storage::LeasedVec<CheckedNodeId>,
         bounds: &filament_exact::Bounds,
         storage_budget: &filament_exact::StorageBudget,
     ) -> Result<(), SelectedMonitorTypeClosureBoundedError> {
@@ -340,6 +372,7 @@ impl CheckedMonitorPlanRef<'_> {
                     self.follow_member_type_bounded(
                         &member,
                         &mut pending,
+                        required_enums,
                         bounds,
                         storage_budget,
                         &id,
@@ -347,6 +380,7 @@ impl CheckedMonitorPlanRef<'_> {
                 }
             }
             if declaration.form == DeclarationForm::VariantType {
+                Self::require_enum_bounded(required_enums, &canonical.node_id, storage_budget)?;
                 let cases = model
                     .variant_types
                     .get(&declaration.node)
@@ -361,6 +395,7 @@ impl CheckedMonitorPlanRef<'_> {
                         self.follow_member_type_bounded(
                             &member,
                             &mut pending,
+                            required_enums,
                             bounds,
                             storage_budget,
                             &id,
@@ -396,14 +431,28 @@ impl CheckedMonitorPlanRef<'_> {
                         .models
                         .selected_record_fields(&id)
                         .ok_or_else(|| unresolved_bounded(&id, bounds, storage_budget))?;
-                    self.follow_fields_bounded(fields, &mut pending, bounds, storage_budget, &id)?;
+                    self.follow_fields_bounded(
+                        fields,
+                        &mut pending,
+                        required_enums,
+                        bounds,
+                        storage_budget,
+                        &id,
+                    )?;
                 } else {
                     let (_, fields) = self
                         .package
                         .models
                         .selected_object_fields(&id)
                         .ok_or_else(|| unresolved_bounded(&id, bounds, storage_budget))?;
-                    self.follow_fields_bounded(fields, &mut pending, bounds, storage_budget, &id)?;
+                    self.follow_fields_bounded(
+                        fields,
+                        &mut pending,
+                        required_enums,
+                        bounds,
+                        storage_budget,
+                        &id,
+                    )?;
                 }
                 if declaration.form == DeclarationForm::ObjectType {
                     for operation in &bearing.operations {
@@ -416,6 +465,7 @@ impl CheckedMonitorPlanRef<'_> {
                                 self.follow_member_type_bounded(
                                     &member,
                                     &mut pending,
+                                    required_enums,
                                     bounds,
                                     storage_budget,
                                     &id,
@@ -430,6 +480,7 @@ impl CheckedMonitorPlanRef<'_> {
                                 self.follow_member_type_bounded(
                                     &member,
                                     &mut pending,
+                                    required_enums,
                                     bounds,
                                     storage_budget,
                                     &id,
@@ -478,7 +529,14 @@ impl CheckedMonitorPlanRef<'_> {
             })?;
         let mut reached = graph.nodes;
         reached.sort_by(Ord::cmp);
-        self.followed_model_nodes_bounded(&mut reached, bounds, storage_budget)?;
+        let mut required_enums = storage::LeasedVec::with_capacity(storage_budget, 0)
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        self.followed_model_nodes_bounded(
+            &mut reached,
+            &mut required_enums,
+            bounds,
+            storage_budget,
+        )?;
 
         let mut declarations = storage::LeasedVec::with_capacity(storage_budget, 0)
             .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
@@ -531,17 +589,36 @@ impl CheckedMonitorPlanRef<'_> {
         )
         .map_err(exact_bounded_error)?;
         let identities = identities
-            .with_admitted_model_enum_rows_bounded(
+            .with_admitted_model_enum_rows_for_bounded(
                 self.package,
                 crate::SelectedModelEnumRows {
                     declarations: rows.enum_declarations,
                     members: rows.enum_members,
                     shapes: rows.enum_shapes,
                 },
+                required_enums.iter(),
                 bounds,
                 storage_budget,
             )
-            .map_err(exact_bounded_error)?;
+            .map_err(|error| match exact_bounded_error(error) {
+                SelectedMonitorTypeClosureBoundedError::Refused(error)
+                    if error.code
+                        == SelectedMonitorTypeClosureErrorCode::Exact(
+                            crate::ExactTypeProjectionErrorCode::UnavailableIdentityWitness,
+                        ) =>
+                {
+                    SelectedMonitorTypeClosureBoundedError::Refused(
+                        SelectedMonitorTypeClosureError {
+                            code: SelectedMonitorTypeClosureErrorCode::ModelEnum(
+                                crate::SelectedModelEnumErrorCode::UnavailableWitness,
+                            ),
+                            at: error.at,
+                            occurrence: None,
+                        },
+                    )
+                }
+                other => other,
+            })?;
         let identities = identities
             .with_model_union_rows_reached_set_bounded(
                 self.package,
@@ -563,8 +640,17 @@ impl CheckedMonitorPlanRef<'_> {
                 storage_budget,
             )
             .map_err(types_bounded_error)?;
-        let enums = storage::LeasedVec::with_capacity(storage_budget, 0)
+        let mut enums = storage::LeasedVec::with_capacity(storage_budget, 0)
             .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        for row in identities.model_enum_rows() {
+            let (row, lease) = storage::RowCopy::new(storage_budget)
+                .and_then(|copy| copy.model_enum(row))
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            enums
+                .push(row)
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            enums.retain_payload(lease);
+        }
         Ok(ReachedModelRead {
             types,
             enums,
@@ -669,7 +755,7 @@ pub(super) mod tests {
         SelectedMonitorTypeClosureBoundedError, SelectedMonitorTypeClosureErrorCode,
     };
     use filament_exact::{
-        CollectionKind, CollectionType, MemberOwner, NodeKey, PathSegment, Presence, UnitId,
+        CollectionKind, CollectionType, MemberOwner, NodeKey, PathSegment, Presence, Stop, UnitId,
         ValueType,
     };
     use filament_semantic_value::declaration::{EqualityOperator, EqualitySchedule};
@@ -1520,7 +1606,7 @@ pub(super) mod tests {
                 )
                 .expect_err("storage below the retained bytes");
             assert!(matches!(
-                error,
+                &error,
                 SelectedMonitorTypeClosureBoundedError::Stopped(_)
             ));
             assert_eq!(short.live(), 0, "a stopped read holds nothing");
@@ -3776,6 +3862,7 @@ pub(super) mod tests {
                     .find(|item| item.structural_node == row)
                     .unwrap();
                 map.key_node = mismatch.then(|| map.element_node.clone());
+                let row_snapshot = map.clone();
                 let error = plan
                     .project_selected_type_closure_bounded(
                         rows.view(),
@@ -3788,7 +3875,9 @@ pub(super) mod tests {
                 };
                 assert_eq!(
                     error.code,
-                    SelectedMonitorTypeClosureErrorCode::CollectionKey
+                    SelectedMonitorTypeClosureErrorCode::CollectionKey,
+                    "mismatch={mismatch}, at={:?}, row={row_snapshot:#?}",
+                    error.at
                 );
                 assert_eq!(error.at.as_deref(), Some(&row));
             }
@@ -3867,11 +3956,12 @@ pub(super) mod tests {
             );
             let zero =
                 filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
+            let zero_bounds = crate::exact_fixture::bounds();
             let mut zero_result = None;
             let zero_allocations = allocation_counter::measure(|| {
                 zero_result = Some(plan.project_selected_type_closure_bounded(
                     rows.view(),
-                    &crate::exact_fixture::bounds(),
+                    &zero_bounds,
                     &zero,
                 ));
             });
@@ -3881,6 +3971,7 @@ pub(super) mod tests {
                 error,
                 SelectedMonitorTypeClosureBoundedError::Stopped(_)
             ));
+            drop(error);
             assert_eq!(zero.live(), 0);
         }
     }

@@ -47,7 +47,8 @@ use super::stage_storage::{self, Path, Refusal, Site};
 use super::PackageReadStage;
 use super::{
     BodyTerm, CheckedFieldScope, CheckedFrameModification, CheckedNodeKind, CheckedScopedDeletion,
-    CheckedTerm, FrameEntryKind, ModelForm, RawSemanticNodeV2 as CheckedSemanticNodeV2,
+    CheckedTerm, CheckedTermStorage, FrameEntryKind, ModelForm,
+    RawSemanticNodeV2 as CheckedSemanticNodeV2,
     ReadContext, RelationForm, TermNode,
 };
 use crate::checked_package::common::{Trail, ValidationFailure};
@@ -121,6 +122,7 @@ impl ModifiesEntry {
 /// A frame body as the wire carries it, entries in wire order.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct FrameBody {
+    storage: CheckedTermStorage,
     pub(super) modifies: Vec<ModifiesEntry>,
     pub(super) creates: Vec<CheckedNodeId>,
     pub(super) deletes: Vec<CheckedNodeId>,
@@ -135,6 +137,7 @@ impl FrameBody {
         self,
         cx: &mut ReadContext,
     ) -> Result<CheckedTerm, ValidationFailure> {
+        let allocation_mark = cx.read_allocation_mark();
         let mut modifies = cx.vec(self.modifies.len())?;
         for entry in self.modifies {
             cx.push(
@@ -175,6 +178,9 @@ impl FrameBody {
             creates: self.creates,
             deletes: self.deletes,
             deletes_scoped: cx.retained(deletes_scoped),
+            storage: CheckedTermStorage::retain(
+                cx.take_read_allocation(cx.read_allocation_mark().saturating_sub(allocation_mark)),
+            ),
         })
     }
 
@@ -183,6 +189,7 @@ impl FrameBody {
         &self,
         cx: &mut ReadContext,
     ) -> Result<CheckedTerm, ValidationFailure> {
+        let allocation_mark = cx.read_allocation_mark();
         let mut modifies = cx.vec(self.modifies.len())?;
         for entry in &self.modifies {
             modifies.push(match entry {
@@ -227,6 +234,9 @@ impl FrameBody {
             creates: cx.retained(creates),
             deletes: cx.retained(deletes),
             deletes_scoped: cx.retained(deletes_scoped),
+            storage: CheckedTermStorage::retain(
+                cx.take_read_allocation(cx.read_allocation_mark().saturating_sub(allocation_mark)),
+            ),
         })
     }
 }
@@ -239,6 +249,7 @@ pub(super) fn read_frame_body(
     cx: &mut ReadContext,
     at: &Trail<'_>,
 ) -> Result<(FrameBody, u64), ValidationFailure> {
+    let allocation_mark = cx.read_allocation_mark();
     let invalid = |position: &Trail<'_>| {
         ValidationFailure::refused(
             CheckedPackageRefusalCode::InvalidSemanticGraph,
@@ -290,6 +301,9 @@ pub(super) fn read_frame_body(
     let work = work.saturating_add(count(deletes_scoped.len()));
     Ok((
         FrameBody {
+            storage: CheckedTermStorage::retain(
+                cx.take_read_allocation(cx.read_allocation_mark().saturating_sub(allocation_mark)),
+            ),
             modifies: cx.retained(modifies),
             creates,
             deletes,
@@ -925,11 +939,14 @@ mod document_storage_tests {
         );
         assert_eq!(
             term,
-            frame.into_checked_term(&mut unbounded_context()).unwrap()
+            frame.clone().into_checked_term(&mut unbounded_context()).unwrap()
         );
         assert!(budget.live() > 0, "the retained frame holds live storage");
         let storage = budget.clone();
         drop(budget);
+        assert!(storage.live() > 0, "the returned frame and term retain storage");
+        drop(frame);
+        drop(term);
         assert_eq!(storage.live(), 0);
         let needed =
             smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
@@ -1031,6 +1048,7 @@ mod document_storage_tests {
             (
                 15,
                 FrameBody {
+                    storage: CheckedTermStorage::default(),
                     modifies: vec![
                         field(0, "alpha", FieldScope::EveryObject),
                         field(1, "beta", FieldScope::Receiver),
@@ -1133,7 +1151,7 @@ mod document_storage_tests {
         });
         bodies[0].1.creates = vec![semantic_id(999)];
         let (result, budget) = bounded_semantics(&nodes, &kinds, &bodies, u64::MAX);
-        let Err(ValidationFailure::Refused(refusal)) = result else {
+        let Err(ValidationFailure::Refused(ref refusal)) = result else {
             panic!("expected meaning refusal: {result:?}")
         };
         assert_eq!(refusal.code, CheckedPackageRefusalCode::MissingDeclaration);
@@ -1181,7 +1199,7 @@ mod document_storage_tests {
         })
         .collect();
         let (result, budget) = bounded_semantics(&nodes, &kinds, &bodies, u64::MAX);
-        let Err(ValidationFailure::Refused(refusal)) = result else {
+        let Err(ValidationFailure::Refused(ref refusal)) = result else {
             panic!("expected conflict refusal: {result:?}")
         };
         assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidModelBinding);
@@ -1196,6 +1214,8 @@ mod document_storage_tests {
         assert_eq!(refusal.locus.as_ref(), Some(&semantic_id(0)));
         let storage = budget.clone();
         drop(budget);
+        assert!(storage.live() > 0, "the refusal retains its diagnostic");
+        drop(result);
         assert_eq!(storage.live(), 0);
     }
 }

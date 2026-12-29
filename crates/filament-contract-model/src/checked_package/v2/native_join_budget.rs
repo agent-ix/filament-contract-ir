@@ -9,6 +9,8 @@ use filament_exact::{Bounds, Cancel, StorageBudget, StorageClass, ValueLimits};
 pub(super) struct JoinExecution {
     pub(super) bounds: Bounds,
     pub(super) storage: StorageBudget,
+    /// Discrete graph-walk visits admitted by the caller's join budget.
+    pub(super) visit_limit: Option<u64>,
 }
 
 impl JoinExecution {
@@ -26,6 +28,7 @@ impl JoinExecution {
         Self {
             bounds: Bounds::new(values, Cancel::new()),
             storage: StorageBudget::new(StorageClass::Workspace, limits.storage_bound()),
+            visit_limit: Some(limits.edges),
         }
     }
 }

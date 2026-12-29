@@ -16,13 +16,13 @@
 //! counted from them and reserved, and only then is a block of exactly that
 //! length requested.
 
-use super::native_join_budget::{NativeJoinLocus, NativeJoinLocusSource, PackageReadStage};
 use super::ReadContext;
+use super::native_join_budget::{NativeJoinLocus, NativeJoinLocusSource, PackageReadStage};
 use crate::checked_package::common::{Step, Trail, ValidationFailure};
 use crate::checked_package::shared::{
-    push_index, push_key, CheckedNodeId, CheckedNodePathSegment, CheckedPackageIncomplete,
-    CheckedPackageLimit, CheckedPackageRefusal, CheckedPackageRefusalCause,
-    CheckedPackageRefusalCode, CheckedPackageRefusalLocation, JsonPointer,
+    CheckedNodeId, CheckedNodePathSegment, CheckedPackageIncomplete, CheckedPackageLimit,
+    CheckedPackageRefusal, CheckedPackageRefusalCause, CheckedPackageRefusalCode,
+    CheckedPackageRefusalLocation, JsonPointer, push_index, push_key,
 };
 use filament_exact::{Needed, PhysicalStop, Stop, StorageLease};
 use std::mem::size_of;
@@ -53,9 +53,12 @@ impl<'a> Path<'a> {
     /// or parsing an owned diagnostic pointer.
     pub(super) fn graph_node_index(&self) -> Option<usize> {
         match self.steps() {
-            [Step::Key("semantic_graph"), Step::Key("nodes"), Step::Index(index), ..] => {
-                Some(*index)
-            }
+            [
+                Step::Key("semantic_graph"),
+                Step::Key("nodes"),
+                Step::Index(index),
+                ..,
+            ] => Some(*index),
             _ => None,
         }
     }
@@ -735,6 +738,33 @@ pub(super) fn refuse(
     site: &Site<'_>,
     refusal: Refusal<'_>,
 ) -> ValidationFailure {
+    let bytes = refusal.bytes();
+    let wrapper = match CheckedPackageRefusal::building_storage_bytes() {
+        Ok(bytes) => bytes as usize,
+        Err(stop) => return ValidationFailure::Stopped(stop),
+    };
+    let Some(total) = bytes.checked_add(wrapper) else {
+        return ValidationFailure::Stopped(Stop::Physical(PhysicalStop::Capacity {
+            requested: Needed::from_size((bytes as u128).saturating_add(wrapper as u128)),
+        }));
+    };
+    if let Err(stop) = diagnostic(cx, site, total) {
+        return stop;
+    }
+    let lease = cx.take_read_allocation(total as u64);
+    refusal
+        .build()
+        .retain_building_storage(lease)
+        .unwrap_or_else(ValidationFailure::Stopped)
+}
+
+/// A refusal whose caller owns only a temporary comparison reservation and
+/// explicitly releases that reservation before returning its diagnostic.
+pub(super) fn refuse_temporary(
+    cx: &mut ReadContext<'_>,
+    site: &Site<'_>,
+    refusal: Refusal<'_>,
+) -> ValidationFailure {
     if let Err(stop) = diagnostic(cx, site, refusal.bytes()) {
         return stop;
     }
@@ -774,13 +804,24 @@ pub(super) fn refuse_charged(
     site: super::read_charge::Site,
     refusal: Refusal<'_>,
 ) -> ValidationFailure {
+    let wrapper = match CheckedPackageRefusal::building_storage_bytes() {
+        Ok(bytes) => bytes,
+        Err(stop) => return ValidationFailure::Stopped(stop),
+    };
+    let total = refusal.bytes().saturating_add(wrapper as usize);
     if cx
-        .charge(site.form(DIAGNOSTIC_FORM), refusal.bytes() as u128)
+        .charge(site.form(DIAGNOSTIC_FORM), total as u128)
         .is_err()
     {
         return cx.denial();
     }
-    refusal.build()
+    let Some(lease) = cx.take_storage(total as u64) else {
+        return cx.denial();
+    };
+    refusal
+        .build()
+        .retain_building_storage(lease)
+        .unwrap_or_else(ValidationFailure::Stopped)
 }
 
 /// The position of `/semantic_graph/nodes/{position}` on the stack.
@@ -898,10 +939,10 @@ mod tests {
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::evidence::CheckedPackageEvidence;
     use crate::checked_package::v2::{
-        test_support::node_id, CheckedNodeKind, ExtensionForm, RawCheckedPackageWireV2, ValueForm,
+        CheckedNodeKind, ExtensionForm, RawCheckedPackageWireV2, ValueForm, test_support::node_id,
     };
     use ix_trace_rs::trace;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     fn wire(report: &[&str], required: &[&str]) -> RawCheckedPackageWireV2 {
         let definition = json!({"authority": "test", "identity": "stage"});
@@ -1111,7 +1152,7 @@ mod tests {
                 storage_limit,
             );
             let stop = {
-                let mut cx = ReadContext::bounded(&bounds, &storage);
+                let mut cx = ReadContext::bounded_with_visit_limit(&bounds, &storage, 0);
                 work(&mut cx, &site, 1).expect_err("no work is allowed")
             };
             let ValidationFailure::Incomplete(incomplete) = stop else {

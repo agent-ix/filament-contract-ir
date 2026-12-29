@@ -12,7 +12,7 @@ use super::{
     PackageReadStage, ValidationFailure,
 };
 use crate::checked_package::common::{
-    exceeds, refuse_bytes_exceeded, Step, Trail, JSON_NESTING_LIMIT,
+    JSON_NESTING_LIMIT, Step, Trail, exceeds, refuse_bytes_exceeded,
 };
 use crate::checked_package::shared::{
     CheckedPackageIncomplete, CheckedPackageReadLimits, CheckedPackageRefusal,
@@ -203,19 +203,25 @@ impl CheckedPackageV2 {
                 Ok(CheckedPackageV2BudgetedReadResult::Admitted(package))
             }
             CheckedPackageV2BudgetedReadResult::Refused(mut refusal) => {
-                let data = refusal.building_mut();
-                data.loci
-                    .iter_mut()
-                    .filter_map(|location| location.path.as_mut())
-                    .chain(data.document_pointer.as_mut())
-                    .try_for_each(|pointer| Self::retain_pointer(pointer, budget))
-                    .and_then(|()| {
-                        let shared = refusal.shared_bytes(budget.bounds(), budget.storage())?;
-                        let bytes = refusal.owned_bytes().saturating_add(shared);
-                        let lease = Self::retain_diagnostic_bytes(bytes, budget)?;
-                        refusal.retain_storage(lease, budget.bounds(), budget.storage())
-                    })
-                    .map(CheckedPackageV2BudgetedReadResult::Refused)
+                let pending = refusal.pending_storage_bytes();
+                if pending == 0 {
+                    let data = refusal.building_mut();
+                    data.loci
+                        .iter_mut()
+                        .filter_map(|location| location.path.as_mut())
+                        .chain(data.document_pointer.as_mut())
+                        .try_for_each(|pointer| Self::retain_pointer(pointer, budget))
+                } else {
+                    Ok(())
+                }
+                .and_then(|()| {
+                    let shared = refusal.shared_bytes(budget.bounds(), budget.storage())?;
+                    let bytes = refusal.owned_bytes().saturating_add(shared);
+                    let lease =
+                        Self::retain_diagnostic_bytes(bytes.saturating_sub(pending), budget)?;
+                    refusal.retain_storage(lease, budget.bounds(), budget.storage())
+                })
+                .map(CheckedPackageV2BudgetedReadResult::Refused)
             }
             CheckedPackageV2BudgetedReadResult::Incomplete(mut incomplete) => incomplete
                 .path

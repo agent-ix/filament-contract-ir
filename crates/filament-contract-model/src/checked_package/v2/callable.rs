@@ -217,6 +217,7 @@ pub(super) struct ParsedFunction<'a> {
 pub(super) fn parse_function_bounded<'a>(
     package: &'a CheckedPackageV2,
     node: &CheckedNodeId,
+    body_policy: BodyRootPolicy,
     bounds: &Bounds,
     storage: &StorageBudget,
 ) -> Result<ParsedFunctionBounded<'a>, CheckedCallableBoundedError> {
@@ -297,7 +298,7 @@ pub(super) fn parse_function_bounded<'a>(
                 let CheckedTerm::Reference { target } = value.as_ref() else {
                     return Err(refuse());
                 };
-                if !BodyRootPolicy::Ordinary.accepts(package.node_kind(target))
+                if !body_policy.accepts(package.node_kind(target))
                     || !reference_owner_matches(package, node, target)
                     || body.is_some()
                 {
@@ -340,7 +341,7 @@ pub(super) fn parse_function_bounded<'a>(
 }
 
 #[derive(Clone, Copy)]
-enum BodyRootPolicy {
+pub(super) enum BodyRootPolicy {
     Ordinary,
     MonitorEntry,
 }
@@ -404,7 +405,7 @@ impl CheckedPackageV2 {
                 .map_err(CheckedCallableBoundedError::Stopped)?;
             return Ok(CheckedCallableBoundedRead::new(None, lease));
         }
-        let parsed = parse_function_bounded(self, node, bounds, storage)?;
+        let parsed = parse_function_bounded(self, node, BodyRootPolicy::Ordinary, bounds, storage)?;
         let identity_bytes = parsed
             .function
             .body
@@ -631,7 +632,13 @@ fn bounded_callable_table(
         {
             continue;
         }
-        let parsed = parse_function_bounded(package, &node.node_id, bounds, storage)?;
+        let parsed = parse_function_bounded(
+            package,
+            &node.node_id,
+            BodyRootPolicy::Ordinary,
+            bounds,
+            storage,
+        )?;
         let ParsedFunction {
             parameters,
             body,
@@ -707,7 +714,8 @@ pub(super) fn monitor_entry_callable_bounded(
     bounds: &Bounds,
     storage: &StorageBudget,
 ) -> Result<CheckedCallableBoundedRead, CheckedCallableBoundedError> {
-    let parsed = parse_function_bounded(package, node, bounds, storage)?;
+    let parsed =
+        parse_function_bounded(package, node, BodyRootPolicy::MonitorEntry, bounds, storage)?;
     let body = parsed.function.body.ok_or_else(|| {
         CheckedCallableBoundedError::Refused(CheckedCallableReadError {
             code: CheckedCallableReadErrorCode::MissingBody,
