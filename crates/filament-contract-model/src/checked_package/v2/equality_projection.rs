@@ -21,8 +21,8 @@ use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence, CheckedSourceMapEntry};
 use filament_exact::{
     Bounds, FloatType, IeeeWidth, Integer, IntegerInterval, Location, NodeKey, Rational,
-    RoundingMode, Stop, StorageBox, StorageBudget, StorageLease, TextProfile, TextType, UnitId,
-    ValueType,
+    PathSegmentView, RoundingMode, Stop, StorageBox, StorageBudget, StorageLease, TextProfile,
+    TextType, UnitId, ValueType,
 };
 use filament_semantic_value::declaration::{
     AdmittedEqualityDecision, EqualityDecisionDescriptor, EqualityEnumDeclarationDescriptor,
@@ -688,6 +688,32 @@ fn charge_work_amount(
 fn check_text(work: &EqualityBudget, value: &str) -> Result<(), AdmittedEqualityReadError> {
     native_join_storage::check_text_bytes(work.bounds(), value.len())
         .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))
+}
+
+fn check_node_key_text(
+    work: &EqualityBudget,
+    key: &NodeKey,
+) -> Result<(), AdmittedEqualityReadError> {
+    let mut pending = LeasedVec::with_capacity(work.storage(), 0)
+        .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+    pending
+        .push(key.view())
+        .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+    while let Some(view) = pending.pop() {
+        check_text(work, view.package())?;
+        for segment in view.path() {
+            work.bounds()
+                .poll()
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            match segment {
+                PathSegmentView::Text(text) => check_text(work, text)?,
+                PathSegmentView::Node(child) => pending
+                    .push(child)
+                    .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?,
+            }
+        }
+    }
+    Ok(())
 }
 
 fn read_error(
@@ -2426,6 +2452,7 @@ impl CheckedPackageV2 {
             .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
         for candidate in application_rows {
             charge_work(work, application, &candidate.application)?;
+            check_node_key_text(work, &candidate.node_key)?;
             if candidate.application.package.as_ref() != self.wire.name.as_ref() {
                 return Err(read_error(
                     work,

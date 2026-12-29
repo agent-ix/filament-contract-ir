@@ -1397,12 +1397,28 @@ impl SelectedExactIdentities {
         bounds: &Bounds,
         storage: &StorageBudget,
     ) -> Result<Self, ExactTypeProjectionBoundedError> {
+        let required = package.models.selected_declarations().filter_map(|(id, declaration)| {
+            (declaration.form == super::model_members::DeclarationForm::VariantType).then_some(id)
+        });
+        self.with_admitted_model_enum_rows_for_bounded(package, rows, required, bounds, storage)
+    }
+
+    /// Join enum evidence only for the selected variant declarations reached
+    /// by a caller's closure. The public complete-package join above keeps its
+    /// stronger all-selected-enums contract.
+    pub(in crate::checked_package::v2) fn with_admitted_model_enum_rows_for_bounded<'a>(
+        self,
+        package: &CheckedPackageV2,
+        rows: super::SelectedModelEnumRows<'_>,
+        required: impl IntoIterator<Item = &'a CheckedNodeId>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, ExactTypeProjectionBoundedError> {
         let mut budget = ProjectionBudget::new(bounds, storage);
         if let Some(first) = package.resolved_graph().nodes.first() {
             self.check_binding(package, &mut budget, &first.node_id)
                 .map_err(bounded_projection_error)?;
         }
-        let required = package.models.selected_declarations().map(|(id, _)| id);
         let shapes = super::model_enum_witness::join_shapes_runtime_bounded(
             package, rows, required, bounds, storage,
         )

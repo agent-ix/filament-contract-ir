@@ -428,7 +428,7 @@ pub(super) fn admit_dependencies<'e>(
             Some(package) if package.name() == entry.identity.as_ref() => package,
             _ => {
                 let path = at(index);
-                return Err(stage_storage::refuse(
+                return Err(stage_storage::refuse_temporary(
                     cx,
                     &Site::new(PackageReadStage::Lock, index, F, path),
                     Refusal::new(CheckedPackageRefusalCode::MissingImport, path)
@@ -483,7 +483,7 @@ impl Referrer<'_> {
         let steps = at.flat_steps(member, count);
         let path = super::stage_storage::Position::from(Trail::Base(&steps));
         let cx = budget.reader_budget(form);
-        stage_storage::refuse(
+        stage_storage::refuse_temporary(
             cx,
             &Site::new(PackageReadStage::Graph, self.position, form, path),
             Refusal::new(code, path)

@@ -1792,17 +1792,34 @@ fn runtime_member_helpers_precharge_each_owned_layer_and_unit_handle() {
         let live = ample.live();
         drop(result);
         assert_eq!(ample.live(), 0);
-        let exact =
-            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, live);
-        assert_eq!(read(&bounds, &exact).unwrap().as_deref(), Some(&expected));
-        for storage in 0..live {
+        let mut required = None;
+        for storage in 0..=live.saturating_add(1024) {
+            let candidate =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, storage);
+            match read(&bounds, &candidate) {
+                Ok(result) => {
+                    assert_eq!(
+                        result.as_deref(),
+                        Some(&expected),
+                        "first admitted bound for {expected:?}"
+                    );
+                    drop(result);
+                    assert_eq!(candidate.live(), 0);
+                    required = Some(storage);
+                    break;
+                }
+                Err(_) => assert_eq!(candidate.live(), 0),
+            }
+        }
+        let required = required.expect("the helper admits within the bounded search");
+        for storage in 0..required {
             let short = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
                 storage,
             );
             assert!(
                 read(&bounds, &short).is_err(),
-                "storage {storage} must refuse before ownership"
+                "storage {storage} must refuse before ownership for {expected:?} (bound {required})"
             );
             assert_eq!(short.live(), 0);
         }

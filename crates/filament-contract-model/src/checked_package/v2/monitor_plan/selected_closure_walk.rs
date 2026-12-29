@@ -401,6 +401,7 @@ mod tests {
             creates: Vec::new(),
             deletes: Vec::new(),
             deletes_scoped: Vec::new(),
+            storage: super::super::CheckedTermStorage::default(),
         };
         let bounds = crate::exact_fixture::bounds();
         let error = package

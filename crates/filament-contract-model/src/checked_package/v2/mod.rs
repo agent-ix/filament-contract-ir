@@ -1943,6 +1943,7 @@ impl Eq for CheckedPackageV2 {}
 pub(super) struct ReadContext<'b> {
     source: ContextSource,
     execution: native_join_budget::JoinExecution,
+    visits: u64,
     active_locus: Option<NativeJoinLocus>,
     /// Where the graph stage's heap requests are reserved.
     site: Option<graph_storage::ReadSite>,
@@ -2099,7 +2100,9 @@ impl<'b> ReadContext<'b> {
             execution: native_join_budget::JoinExecution {
                 bounds: bounds.clone(),
                 storage: storage.clone(),
+                visit_limit: None,
             },
+            visits: 0,
             active_locus: None,
             site: None,
             bodies: None,
@@ -2108,7 +2111,20 @@ impl<'b> ReadContext<'b> {
 
     pub(super) fn for_reader(limits: CheckedPackageReadLimits) -> Self {
         let execution = native_join_budget::JoinExecution::for_reader(limits);
-        Self::bounded(&execution.bounds, &execution.storage)
+        let mut context = Self::bounded(&execution.bounds, &execution.storage);
+        context.execution.visit_limit = execution.visit_limit;
+        context
+    }
+
+    /// A direct bounded context with an explicit discrete join-visit budget.
+    pub(super) fn bounded_with_visit_limit(
+        bounds: &filament_exact::Bounds,
+        storage: &filament_exact::StorageBudget,
+        visit_limit: u64,
+    ) -> Self {
+        let mut context = Self::bounded(bounds, storage);
+        context.execution.visit_limit = Some(visit_limit);
+        context
     }
 
     pub(super) fn bounds(&self) -> &filament_exact::Bounds {
@@ -2313,7 +2329,7 @@ impl<'b> ReadContext<'b> {
     #[implements("FR-355-AC-4")]
     pub(super) fn charge(
         &mut self,
-        _work: u64,
+        work: u64,
         at: impl FnOnce() -> JsonPointer,
     ) -> Result<(), ValidationFailure> {
         if let Err(stop) = self.execution.bounds.poll() {
@@ -2322,7 +2338,18 @@ impl<'b> ReadContext<'b> {
             }
             return Err(ValidationFailure::Stopped(stop));
         }
-        let _ = at;
+        if let Some(limit) = self.execution.visit_limit {
+            let consumed = self.visits.saturating_add(work);
+            if consumed > limit {
+                return Err(ValidationFailure::incomplete(
+                    CheckedPackageLimit::Edges,
+                    limit,
+                    consumed,
+                    Some(at()),
+                ));
+            }
+            self.visits = consumed;
+        }
         Ok(())
     }
 }
@@ -4954,7 +4981,8 @@ fn selected_body_document(
     body: &CheckedTerm,
     position: usize,
     cx: &mut ReadContext,
-) -> Result<filament_canonical::Document, ValidationFailure> {
+) -> Result<native_join_storage::Leased<filament_canonical::Document>, ValidationFailure> {
+    let allocation_mark = cx.read_allocation_mark();
     struct Reserving<'p, 'm> {
         cx: &'p mut ReadContext<'m>,
         site: read_charge::Site,
@@ -5005,8 +5033,15 @@ fn selected_body_document(
     {
         return Err(stop(&reserving));
     }
-    filament_canonical::read_exact_with_reservation(&held, u64::MAX, &mut reserving)
-        .map_err(|_| stop(&reserving))
+    let document = filament_canonical::read_exact_with_reservation(&held, u64::MAX, &mut reserving)
+        .map_err(|_| stop(&reserving))?;
+    let storage = reserving.cx.take_read_allocation(
+        reserving
+            .cx
+            .read_allocation_mark()
+            .saturating_sub(allocation_mark),
+    );
+    Ok(native_join_storage::Leased::new((document, storage)))
 }
 
 /// Compare a selected import's complete content after resolving each graph-
@@ -7169,15 +7204,29 @@ mod tests {
                     let mut cx = super::ReadContext::bounded(&bounds, &storage);
                     validate_recursion_group_paths(&nodes, &mut cx)
                 };
-                assert_eq!(storage.live(), 0);
-                result
+                (result, storage)
             };
-            let result = run(u64::MAX);
+            let (result, storage) = run(u64::MAX);
             assert_eq!(result.is_err(), malformed);
-            let needed = smallest_allowance(|limit| run(limit) == result);
+            if malformed {
+                assert!(storage.live() > 0, "the refusal retains its diagnostic");
+            } else {
+                assert_eq!(storage.live(), 0);
+            }
+            let needed = smallest_allowance(|limit| run(limit).0 == result);
             assert!(needed > 0);
-            assert_eq!(run(needed), result);
-            assert!(workspace_limited(&run(needed - 1).unwrap_err()));
+            let (exact, exact_storage) = run(needed);
+            assert_eq!(exact, result);
+            if malformed {
+                assert!(exact_storage.live() > 0);
+            }
+            drop(exact);
+            assert_eq!(exact_storage.live(), 0);
+            drop(result);
+            assert_eq!(storage.live(), 0);
+            let (short, short_storage) = run(needed - 1);
+            assert!(workspace_limited(&short.unwrap_err()));
+            assert_eq!(short_storage.live(), 0);
         }
     }
 
@@ -8606,6 +8655,10 @@ mod namespace_fault_storage_tests {
         assert!(workspace_limited(&short));
         let (zero, zero_storage) = run(0);
         assert!(workspace_limited(&zero));
+        assert!(ample.live() > 0, "the expected refusal retains its diagnostic");
+        assert!(exact_storage.live() > 0, "the exact refusal retains its diagnostic");
+        drop(expected);
+        drop(exact);
         for storage in [ample, exact_storage, short_storage, zero_storage] {
             assert_eq!(storage.live(), 0);
         }
@@ -8667,12 +8720,15 @@ mod header_fault_storage_tests {
         assert!(needed > 0);
         let (exact, exact_storage) = run(needed);
         assert_eq!(exact, expected);
+        assert!(exact_storage.live() > 0, "the exact-bound refusal holds its diagnostic");
+        drop(exact);
+        assert_eq!(exact_storage.live(), 0, "the exact-bound refusal releases its diagnostic");
         for limit in [0, needed - 1] {
             let (short, storage) = run(limit);
             assert!(workspace_limited(&short.unwrap_err()));
             assert_eq!(storage.live(), 0);
         }
-        assert_eq!(exact_storage.live(), 0);
+        drop(expected);
         assert_eq!(ample.live(), 0);
     }
 }

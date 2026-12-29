@@ -678,9 +678,28 @@ impl<'de> Deserialize<'de> for OwnedJson {
                 self,
                 mut map: A,
             ) -> Result<Self::Value, A::Error> {
+                let Some(first) = map.next_key::<String>()? else {
+                    return Ok(OwnedJson::Object(Vec::new()));
+                };
+                if first == SERDE_JSON_NUMBER_TOKEN {
+                    let text = map.next_value::<String>()?;
+                    if let Ok(integer) = text.parse::<i64>() {
+                        return Ok(OwnedJson::Integer(integer));
+                    }
+                    if let Ok(integer) = text.parse::<u64>() {
+                        return Ok(OwnedJson::Unsigned(integer));
+                    }
+                    return text
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|number| number.is_finite())
+                        .map(OwnedJson::Float)
+                        .ok_or_else(|| serde::de::Error::custom("non-finite JSON number token"));
+                }
                 let mut values = Vec::new();
-                while let Some(value) = map.next_entry()? {
-                    values.push(value);
+                values.push((first, map.next_value::<OwnedJson>()?));
+                while let Some(key) = map.next_key::<String>()? {
+                    values.push((key, map.next_value::<OwnedJson>()?));
                 }
                 Ok(OwnedJson::Object(values))
             }

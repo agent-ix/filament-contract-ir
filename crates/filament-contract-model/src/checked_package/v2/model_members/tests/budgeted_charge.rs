@@ -212,7 +212,7 @@ fn population_keys_are_reserved_before_both_retained_copies_are_allocated() {
 #[derive(Debug, Eq, PartialEq)]
 struct PopulationFaultOutcome {
     failure: ValidationFailure,
-    live_after_drop: u64,
+    live_while_held: u64,
 }
 
 /// Runs the actual selected-model read and its public refusal projection.
@@ -240,7 +240,7 @@ fn run_population_fault(document: &Value, allowance: u64) -> PopulationFaultOutc
     .expect_err("the malformed population refuses");
     PopulationFaultOutcome {
         failure,
-        live_after_drop: storage.live(),
+        live_while_held: storage.live(),
     }
 }
 
@@ -319,7 +319,7 @@ fn bare_population_faults_refuse_with_one_owner_locus_and_stop_on_storage() {
         assert!(refusal.contract_version.is_none(), "{name}");
         assert!(refusal.extension_detail.is_none(), "{name}");
         assert!(refusal.protocol_detail.is_none(), "{name}");
-        assert_eq!(unlimited.live_after_drop, 0, "{name}");
+        assert!(unlimited.live_while_held > 0, "{name}: refusal lease");
         assert_eq!(
             run_population_fault(&document, u64::MAX),
             unlimited,
@@ -334,7 +334,7 @@ fn bare_population_faults_refuse_with_one_owner_locus_and_stop_on_storage() {
             ),
             "{name}"
         );
-        assert_eq!(zero.live_after_drop, 0, "{name}");
+        assert_eq!(zero.live_while_held, 0, "{name}");
         assert_eq!(
             run_population_fault(&document, 0),
             zero,

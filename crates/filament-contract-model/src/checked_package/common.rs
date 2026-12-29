@@ -39,6 +39,20 @@ pub(super) enum ValidationFailure {
 }
 
 impl ValidationFailure {
+    /// Keep a diagnostic reservation with a refusal that can still be enriched
+    /// by later read stages.
+    pub(super) fn retain_building_storage(
+        self,
+        storage: filament_exact::StorageLease,
+    ) -> Result<Self, filament_exact::Stop> {
+        match self {
+            Self::Refused(refusal) => (*refusal)
+                .with_building_storage(storage)
+                .map(|refusal| Self::Refused(Box::new(refusal))),
+            other => Ok(other),
+        }
+    }
+
     /// A refusal about the value at `path`.
     pub(super) fn refused(code: CheckedPackageRefusalCode, path: JsonPointer) -> Self {
         Self::Refused(Box::new(CheckedPackageRefusal::new(RefusalFields {

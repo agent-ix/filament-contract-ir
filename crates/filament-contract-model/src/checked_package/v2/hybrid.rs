@@ -414,12 +414,14 @@ fn parameter_name_level(term: &CheckedTerm) -> Option<(&str, usize)> {
 struct IdSort<'a> {
     depth_bound: usize,
     order: Option<CheckedNodeIdOrder<'a>>,
+    _storage: Option<filament_exact::StorageLease>,
 }
 impl<'a> IdSort<'a> {
     fn new(depth_bound: usize) -> Self {
         Self {
             depth_bound,
             order: None,
+            _storage: None,
         }
     }
     fn prepare(
@@ -428,7 +430,11 @@ impl<'a> IdSort<'a> {
         cx: &mut ReadContext,
     ) -> Result<Option<&mut CheckedNodeIdOrder<'a>>, ValidationFailure> {
         if nested && self.order.is_none() {
-            cx.reserve(CheckedNodeIdOrder::bytes(self.depth_bound))?;
+            let bytes = CheckedNodeIdOrder::bytes(self.depth_bound);
+            cx.reserve(bytes)?;
+            self._storage = Some(cx.take_read_allocation(
+                u64::try_from(bytes).unwrap_or(u64::MAX),
+            ));
             self.order = Some(CheckedNodeIdOrder::with_capacity(self.depth_bound));
         }
         Ok(self.order.as_mut())
@@ -2463,11 +2469,13 @@ mod budget_tests {
             sort_ids(&mut rows, &mut cx, &mut sort).unwrap();
             rows.reverse();
             sort_ids(&mut rows, &mut cx, &mut sort).unwrap();
-            drop(sort);
         });
-        assert_eq!(measured.bytes_total, 0, "including reusable scratch drop");
+        assert_eq!(measured.bytes_total, 0, "reusing prepared scratch");
         assert_eq!(storage.live(), required, "sorting reserves nothing more");
         assert_eq!(rows, expected);
+        let dropped = allocation_counter::measure(|| drop(sort));
+        assert_eq!(dropped.bytes_total, 0, "dropping reusable scratch allocates nothing");
+        assert_eq!(storage.live(), 0, "dropping scratch releases its lease");
         for limit in [0, required - 1] {
             let mut rows: Vec<_> = keys.iter().rev().collect();
             let before = rows.clone();

@@ -751,12 +751,17 @@ pub struct CheckedPackageRefusal(RefusalBacking);
 
 enum RefusalBacking {
     Building(CheckedPackageRefusalData),
+    BuildingLeased {
+        data: CheckedPackageRefusalData,
+        reservation: std::sync::Arc<filament_exact::StorageLease>,
+    },
     Admitted(filament_exact::StorageBox<RefusalAllocation>),
 }
 
 struct RefusalAllocation {
     data: CheckedPackageRefusalData,
     _storage: filament_exact::StorageLease,
+    _building_reservation: Option<std::sync::Arc<filament_exact::StorageLease>>,
 }
 
 impl std::ops::Deref for CheckedPackageRefusal {
@@ -765,6 +770,7 @@ impl std::ops::Deref for CheckedPackageRefusal {
     fn deref(&self) -> &Self::Target {
         match &self.0 {
             RefusalBacking::Building(data) => data,
+            RefusalBacking::BuildingLeased { data, .. } => data,
             RefusalBacking::Admitted(value) => &value.data,
         }
     }
@@ -777,6 +783,12 @@ impl Clone for CheckedPackageRefusal {
             RefusalBacking::Building(data) => Self(RefusalBacking::Building(
                 data.cloned_with_loci(data.loci.clone()),
             )),
+            RefusalBacking::BuildingLeased { data, reservation } => {
+                Self(RefusalBacking::BuildingLeased {
+                    data: data.cloned_with_loci(data.loci.clone()),
+                    reservation: reservation.clone(),
+                })
+            }
         }
     }
 }
@@ -983,6 +995,7 @@ impl CheckedPackageRefusal {
     pub(crate) fn building_mut(&mut self) -> &mut CheckedPackageRefusalData {
         match &mut self.0 {
             RefusalBacking::Building(data) => data,
+            RefusalBacking::BuildingLeased { data, .. } => data,
             RefusalBacking::Admitted(_) => unreachable!("a completed refusal is immutable"),
         }
     }
@@ -992,6 +1005,43 @@ impl CheckedPackageRefusal {
     pub(crate) fn owned_bytes(&self) -> u64 {
         self.owned_bytes_without_loci()
             .saturating_add(Self::loci_bytes(&self.loci))
+    }
+
+    pub(crate) fn pending_storage_bytes(&self) -> u64 {
+        match &self.0 {
+            RefusalBacking::BuildingLeased { reservation, .. } => reservation.bytes(),
+            RefusalBacking::Building(_) | RefusalBacking::Admitted(_) => 0,
+        }
+    }
+
+    pub(crate) fn building_storage_bytes() -> Result<u64, filament_exact::Stop> {
+        std::alloc::Layout::new::<std::sync::atomic::AtomicUsize>()
+            .extend(std::alloc::Layout::new::<filament_exact::StorageLease>())
+            .map(|(layout, _)| layout.pad_to_align().size() as u64)
+            .map_err(|_| {
+                filament_exact::Stop::Physical(filament_exact::PhysicalStop::Capacity {
+                    requested: filament_exact::Needed::Unrepresentable,
+                })
+            })
+    }
+
+    pub(crate) fn with_building_storage(
+        self,
+        storage: filament_exact::StorageLease,
+    ) -> Result<Self, filament_exact::Stop> {
+        let data = match self.0 {
+            RefusalBacking::Building(data) => data,
+            RefusalBacking::BuildingLeased { .. } => {
+                return Err(filament_exact::Stop::Physical(
+                    filament_exact::PhysicalStop::Allocation {
+                        requested_bytes: std::mem::size_of::<filament_exact::StorageLease>(),
+                    },
+                ));
+            }
+            RefusalBacking::Admitted(value) => return Ok(Self(RefusalBacking::Admitted(value))),
+        };
+        let reservation = std::sync::Arc::new(storage);
+        Ok(Self(RefusalBacking::BuildingLeased { data, reservation }))
     }
 
     /// The backing buffers of the locations, the vector and what each holds.
@@ -1303,6 +1353,16 @@ impl CheckedPackageRefusal {
                 let value = RefusalAllocation {
                     data,
                     _storage: storage,
+                    _building_reservation: None,
+                };
+                filament_exact::StorageBox::admitted(value, bounds, owner)
+                    .map(|value| Self(RefusalBacking::Admitted(value)))
+            }
+            RefusalBacking::BuildingLeased { data, reservation } => {
+                let value = RefusalAllocation {
+                    data,
+                    _storage: storage,
+                    _building_reservation: Some(reservation),
                 };
                 filament_exact::StorageBox::admitted(value, bounds, owner)
                     .map(|value| Self(RefusalBacking::Admitted(value)))
@@ -3455,10 +3515,12 @@ mod node_id_serde_token_tests {
             json!([{"node":1,"operand":0}]),
             json!([{"node":{"package":"example","path":["nested"],"ordinal":0}}]),
         ] {
-            assert!(serde_json::from_value::<CheckedNodeId>(
-                json!({"package":"example", "path":path, "ordinal":0})
-            )
-            .is_err());
+            assert!(
+                serde_json::from_value::<CheckedNodeId>(
+                    json!({"package":"example", "path":path, "ordinal":0})
+                )
+                .is_err()
+            );
         }
         let unchecked: CheckedNodeId =
             serde_json::from_value(json!({"package":"", "path":[], "ordinal":0}))
@@ -3584,8 +3646,8 @@ mod node_id_drop_storage_tests {
 
 #[cfg(test)]
 mod dependency_segment_tests {
-    use super::{segment_order, CheckedNodeId, CheckedNodePathSegment as Segment};
-    use serde_json::{json, Value};
+    use super::{CheckedNodeId, CheckedNodePathSegment as Segment, segment_order};
+    use serde_json::{Value, json};
     use std::cmp::Ordering;
 
     const BOUND: u64 = 9_007_199_254_740_991;
@@ -3774,7 +3836,7 @@ mod dependency_segment_tests {
 
 #[cfg(test)]
 mod structural_rank_order_tests {
-    use super::{segment_order, CheckedNodeId, CheckedNodePathSegment, NodeKeyProbe};
+    use super::{CheckedNodeId, CheckedNodePathSegment, NodeKeyProbe, segment_order};
     use filament_exact::NodeRankTable;
     use ix_trace_rs::trace;
     use std::cmp::Ordering;

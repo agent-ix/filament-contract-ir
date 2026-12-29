@@ -33,6 +33,7 @@ use serde::de::DeserializeOwned;
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::error::Category;
+use std::sync::Arc;
 #[cfg(test)]
 use serde_json::Value;
 
@@ -2380,6 +2381,33 @@ mod literal_read;
 pub(super) use literal_read::decode as decode_literal;
 pub use literal_read::CheckedLiteralBytes;
 
+/// Storage retained by a standalone checked term copied by a bounded reader.
+#[doc(hidden)]
+#[derive(Clone, Default)]
+pub struct CheckedTermStorage(Option<Arc<filament_exact::StorageLease>>);
+
+impl CheckedTermStorage {
+    pub(super) fn retain(lease: filament_exact::StorageLease) -> Self {
+        Self(Some(Arc::new(lease)))
+    }
+}
+
+impl std::fmt::Debug for CheckedTermStorage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("CheckedTermStorage")
+            .field(&self.0.as_ref().map(|storage| storage.bytes()))
+            .finish()
+    }
+}
+
+impl PartialEq for CheckedTermStorage {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for CheckedTermStorage {}
+
 /// A body term in an admitted checked-package V2 node.
 ///
 /// Destruction releases nested terms iteratively. To extract an owned field,
@@ -2454,6 +2482,10 @@ pub enum CheckedTerm {
         deletes: Vec<CheckedNodeId>,
         /// Scoped deletion grants.
         deletes_scoped: Vec<CheckedScopedDeletion>,
+        /// Live reservation for a frame term copied by a bounded read.
+        #[serde(skip)]
+        #[doc(hidden)]
+        storage: CheckedTermStorage,
     },
     /// The closed abstraction relation body.
     AbstractionRelation {
@@ -3644,6 +3676,7 @@ impl CheckedTerm {
                 creates: field(wire, TermField::Creates)?,
                 deletes: field(wire, TermField::Deletes)?,
                 deletes_scoped: field(wire, TermField::DeletesScoped)?,
+                storage: CheckedTermStorage::default(),
             }),
             TermTag::Known(BodyTerm::AbstractionRelation) => Ok(Self::AbstractionRelation {
                 objects: field(wire, TermField::Objects)?,
@@ -3878,6 +3911,7 @@ impl Encode for CheckedTerm {
                             creates,
                             deletes,
                             deletes_scoped,
+                            ..
                         } => {
                             writer.name("term")?;
                             writer.string("frame")?;
