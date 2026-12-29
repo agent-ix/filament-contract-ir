@@ -2797,7 +2797,9 @@ impl SelectedExactIdentities {
                 .empty_source_join(package, budget)
                 .map_err(|error| (error, false));
         };
-        let mut selected = self.begin_source_join(package, budget, first)?;
+        let mut selected = self
+            .begin_source_join(package, budget, first)
+            .map_err(|error| (error, false))?;
         let mut collection_key_mismatch = false;
         (|| {
             let mut edited = selected
