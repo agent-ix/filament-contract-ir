@@ -40,6 +40,18 @@ fn arc_allocation_bytes<T>() -> Result<u64, filament_exact::Stop> {
     })
 }
 
+fn try_refusal_arc_with<T, E>(
+    value: T,
+    requested_bytes: u64,
+    allocate: impl FnOnce(T) -> Result<triomphe::Arc<T>, E>,
+) -> Result<triomphe::Arc<T>, filament_exact::Stop> {
+    allocate(value).map_err(|_| {
+        filament_exact::Stop::Physical(filament_exact::PhysicalStop::Allocation {
+            requested_bytes: usize::try_from(requested_bytes).unwrap_or(usize::MAX),
+        })
+    })
+}
+
 /// [`deserialize_arc_str`] for a map value read by hand.
 struct SharedText;
 
@@ -51,6 +63,30 @@ impl<'de> serde::de::DeserializeSeed<'de> for SharedText {
         deserializer: D,
     ) -> Result<Self::Value, D::Error> {
         deserialize_arc_str(deserializer)
+    }
+}
+
+#[cfg(test)]
+mod refusal_backing_allocation_tests {
+    use super::try_refusal_arc_with;
+
+    #[test]
+    fn backing_allocation_failure_preserves_typed_stop_and_releases_reservation() {
+        let owner = filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 64);
+        let lease = owner.reserve(filament_exact::length_amount(16)).unwrap();
+        let stop = try_refusal_arc_with(lease, 32, |_| Err(()))
+            .expect_err("injected shared backing failure becomes a typed stop");
+        assert!(matches!(
+            stop,
+            filament_exact::Stop::Physical(filament_exact::PhysicalStop::Allocation {
+                requested_bytes: 32
+            })
+        ));
+        assert_eq!(
+            owner.live(),
+            0,
+            "failed backing allocation releases its lease"
+        );
     }
 }
 
@@ -774,17 +810,17 @@ pub struct CheckedPackageRefusal(RefusalBacking);
 enum RefusalBacking {
     Building(Option<CheckedPackageRefusalData>),
     BuildingLeased {
-        data: Arc<CheckedPackageRefusalData>,
-        reservation: std::sync::Arc<filament_exact::StorageLease>,
+        data: triomphe::Arc<CheckedPackageRefusalData>,
+        reservation: triomphe::Arc<filament_exact::StorageLease>,
         credited_payload_bytes: u64,
     },
     Admitted(filament_exact::StorageBox<RefusalAllocation>),
 }
 
 struct RefusalAllocation {
-    data: Arc<CheckedPackageRefusalData>,
+    data: triomphe::Arc<CheckedPackageRefusalData>,
     _storage: filament_exact::StorageLease,
-    _building_reservation: Option<std::sync::Arc<filament_exact::StorageLease>>,
+    _building_reservation: Option<triomphe::Arc<filament_exact::StorageLease>>,
 }
 
 impl std::ops::Deref for CheckedPackageRefusal {
@@ -814,13 +850,11 @@ impl Clone for CheckedPackageRefusal {
                 data,
                 reservation,
                 credited_payload_bytes,
-            } => {
-                Self(RefusalBacking::BuildingLeased {
-                    data: Arc::clone(data),
-                    reservation: reservation.clone(),
-                    credited_payload_bytes: *credited_payload_bytes,
-                })
-            }
+            } => Self(RefusalBacking::BuildingLeased {
+                data: triomphe::Arc::clone(data),
+                reservation: reservation.clone(),
+                credited_payload_bytes: *credited_payload_bytes,
+            }),
         }
     }
 }
@@ -1028,9 +1062,8 @@ impl CheckedPackageRefusal {
             RefusalBacking::Building(data) => {
                 data.as_mut().expect("building refusal data is present")
             }
-            RefusalBacking::BuildingLeased { data, .. } => {
-                Arc::get_mut(data).expect("leased refusal data is immutable after it is shared")
-            }
+            RefusalBacking::BuildingLeased { data, .. } => triomphe::Arc::get_mut(data)
+                .expect("leased refusal data is immutable after it is shared"),
             RefusalBacking::Admitted(_) => unreachable!("a completed refusal is immutable"),
         }
     }
@@ -1038,8 +1071,7 @@ impl CheckedPackageRefusal {
     /// The backing buffers that move into the completed refusal. Pointers
     /// with their own live owners are excluded from this group.
     pub(crate) fn owned_bytes(&self) -> u64 {
-        Self::owned_bytes_without_loci(&**self)
-            .saturating_add(Self::loci_bytes(&self.loci))
+        Self::owned_bytes_without_loci(&**self).saturating_add(Self::loci_bytes(&self.loci))
     }
 
     pub(crate) fn pending_storage_bytes(&self) -> u64 {
@@ -1092,10 +1124,12 @@ impl CheckedPackageRefusal {
             })
         })?;
         storage.resize(requested)?;
-        let reservation = std::sync::Arc::new(storage);
+        let reservation_bytes = Self::building_storage_bytes()?;
+        let reservation = try_refusal_arc_with(storage, reservation_bytes, triomphe::Arc::try_new)?;
         let data = data.take().expect("building refusal data is present");
+        let data = try_refusal_arc_with(data, extra, triomphe::Arc::try_new)?;
         self.0 = RefusalBacking::BuildingLeased {
-            data: Arc::new(data),
+            data,
             reservation,
             credited_payload_bytes,
         };
@@ -1417,7 +1451,7 @@ impl CheckedPackageRefusal {
                 })?;
                 storage.resize(requested)?;
                 let value = RefusalAllocation {
-                    data: Arc::new(data),
+                    data: try_refusal_arc_with(data, arc_bytes, triomphe::Arc::try_new)?,
                     _storage: storage,
                     _building_reservation: None,
                 };

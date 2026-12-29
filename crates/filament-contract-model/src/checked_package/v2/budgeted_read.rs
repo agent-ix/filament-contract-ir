@@ -1221,3 +1221,81 @@ mod bounded_budgeted_entry_tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod edge_ceiling_entry_tests {
+    use super::*;
+
+    #[trace("FR-038-AC-495", "FR-038-AC-496")]
+    #[test]
+    fn strict_reader_routes_agree_at_edge_ceiling_and_report_first_omitted_edge() {
+        let package = super::super::composite_operands::tests::package();
+        let document = serde_json::to_value(package.wire.as_ref()).expect("fixture document");
+        let nodes = document["semantic_graph"]["nodes"]
+            .as_array()
+            .expect("semantic graph nodes");
+        let mut edge_count = 0_u64;
+        let mut last_edge = None;
+        for (node_index, node) in nodes.iter().enumerate() {
+            let dependencies = node["dependencies"].as_array().expect("node dependencies");
+            for dependency_index in 0..dependencies.len() {
+                edge_count += 1;
+                last_edge = Some((node_index, dependency_index));
+            }
+        }
+        assert!(edge_count > 0, "fixture exercises graph edge limits");
+        let bytes = super::super::test_support::canonical(&document);
+        let evidence = CheckedPackageEvidence::new();
+        let bounds = crate::exact_fixture::bounds();
+        let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let mut exact_limits = CheckedPackageReadLimits::bounded();
+        exact_limits.edges = edge_count;
+        assert!(matches!(
+            CheckedPackageV2::read(&bytes, exact_limits, &evidence),
+            CheckedPackageV2ReadResult::Admitted(_)
+        ));
+        assert!(matches!(
+            CheckedPackageV2::read_with_budget_bounded(
+                &bytes,
+                exact_limits,
+                &evidence,
+                &bounds,
+                &storage,
+            ),
+            CheckedPackageV2BudgetedReadResult::Admitted(_)
+        ));
+
+        let (node_index, dependency_index) = last_edge.expect("the fixture has an edge");
+        let expected_path =
+            format!("/semantic_graph/nodes/{node_index}/dependencies/{dependency_index}");
+        let mut short_limits = exact_limits;
+        short_limits.edges = edge_count - 1;
+        let CheckedPackageV2ReadResult::Incomplete(plain) =
+            CheckedPackageV2::read(&bytes, short_limits, &evidence)
+        else {
+            panic!("plain read stops at the first omitted edge");
+        };
+        assert_eq!(plain.limit_kind, super::super::CheckedPackageLimit::Edges);
+        assert_eq!(plain.limit, edge_count - 1);
+        assert_eq!(plain.consumed, edge_count);
+        assert_eq!(
+            plain.path.as_ref().map(JsonPointer::as_str),
+            Some(expected_path.as_str())
+        );
+
+        let CheckedPackageV2BudgetedReadResult::Incomplete(bounded) =
+            CheckedPackageV2::read_with_budget_bounded(
+                &bytes,
+                short_limits,
+                &evidence,
+                &bounds,
+                &storage,
+            )
+        else {
+            panic!("bounded read stops at the first omitted edge");
+        };
+        assert_eq!(bounded, plain);
+        drop(bounded);
+        assert_eq!(storage.live(), 0);
+    }
+}
