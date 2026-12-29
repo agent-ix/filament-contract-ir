@@ -180,12 +180,12 @@ fn same_period_bounded(
 ) -> Result<bool, SelectedMonitorTypeClosureBoundedError> {
     let (numerator, denominator) = admitted.split_once('/').unwrap_or((admitted, "1"));
     let parse = |numerator: &str, denominator: &str| {
-        let numerator = Integer::parse_canonical(numerator, bounds, storage_budget)?;
-        let denominator = Integer::parse_canonical(denominator, bounds, storage_budget)?;
+        let numerator = Integer::parse_canonical(numerator, bounds)?;
+        let denominator = Integer::parse_canonical(denominator, bounds)?;
         if numerator.is_negative() || denominator.is_negative() || denominator.is_zero() {
             return Ok(None);
         }
-        Rational::from_parts(&numerator, &denominator, bounds, storage_budget).map(Some)
+        Rational::from_parts(&numerator, &denominator, bounds).map(Some)
     };
     let left = match parse(numerator, denominator) {
         Ok(Some(value)) => value,

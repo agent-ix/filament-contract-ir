@@ -82,7 +82,7 @@ impl ExactParse for Parser<'_> {
     type Error = Stop;
 
     fn exact_integer(&mut self, text: &str) -> Result<Option<Integer>, Stop> {
-        match Integer::parse_canonical(text, self.bounds, self.storage) {
+        match Integer::parse_canonical(text, self.bounds) {
             Ok(value) => Ok(Some(value)),
             Err(Stop::Semantic(SemanticStop::IntegerSpelling)) => Ok(None),
             Err(stop) => Err(stop),
@@ -104,7 +104,7 @@ impl ExactParse for Parser<'_> {
         if denominator <= Integer::one() {
             return Ok(None);
         }
-        let reduced = Rational::from_parts(&numerator, &denominator, self.bounds, self.storage)?;
+        let reduced = Rational::from_parts(&numerator, &denominator, self.bounds)?;
         Ok(
             (reduced.numerator() == &numerator && reduced.denominator() == &denominator)
                 .then_some((numerator, denominator)),

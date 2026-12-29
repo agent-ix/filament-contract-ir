@@ -1672,7 +1672,7 @@ fn decode_standalone_integer(
     let execution = super::native_join_budget::JoinExecution::for_reader(
         super::CheckedPackageReadLimits::bounded(),
     );
-    let value = Integer::parse_canonical(text, &execution.bounds, &execution.storage)?;
+    let value = Integer::parse_canonical(text, &execution.bounds)?;
     let value = CheckedOperationInteger::new(value, &execution.bounds, &execution.storage)?;
     StorageBox::admitted(value, &execution.bounds, &execution.storage)
 }

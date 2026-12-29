@@ -700,7 +700,6 @@ impl DecimalBounds {
             max_scale,
             filament_exact::RoundingMode::Exact,
             bounds,
-            storage,
         )?
         .ok())
     }

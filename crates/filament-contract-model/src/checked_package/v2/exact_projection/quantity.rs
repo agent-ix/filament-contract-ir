@@ -188,11 +188,11 @@ fn project_magnitude(
 ) -> Result<Rational, ExactTypeProjectionError> {
     check_native_text(work, text)?;
     let (numerator, denominator) = text.split_once('/').unwrap_or((text, "1"));
-    let parse = |part| Integer::parse_canonical(part, work.bounds(), work.storage());
+    let parse = |part| Integer::parse_canonical(part, work.bounds());
     let magnitude = || {
         let numerator = parse(numerator)?;
         let denominator = parse(denominator)?;
-        Rational::from_parts(&numerator, &denominator, work.bounds(), work.storage())
+        Rational::from_parts(&numerator, &denominator, work.bounds())
     };
     magnitude().map_err(|stop| ExactTypeProjectionError::stopped(work, stop))
 }

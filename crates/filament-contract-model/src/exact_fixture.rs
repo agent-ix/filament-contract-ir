@@ -94,11 +94,11 @@ pub fn compound(terms: Vec<(NodeKey, Integer)>) -> UnitId {
 }
 
 pub fn integer(text: &str) -> Integer {
-    Integer::parse_canonical(text, &bounds(), &storage()).unwrap()
+    Integer::parse_canonical(text, &bounds()).unwrap()
 }
 
 pub fn copy_integer(value: &Integer) -> Integer {
-    value.checked_copy(&bounds(), &storage()).unwrap()
+    value.checked_copy(&bounds()).unwrap()
 }
 
 pub fn copy_value(value: &ValueType) -> ValueType {
@@ -110,14 +110,14 @@ pub fn copy_interval(value: &IntegerInterval) -> IntegerInterval {
 }
 
 pub fn interval(lower: Integer, upper: Integer) -> Result<IntegerInterval, Stop> {
-    IntegerInterval::construct(lower, upper, &bounds(), &storage())
+    IntegerInterval::construct(lower, upper, &bounds())
 }
 
 pub fn rational_domain(
     numerator: IntegerInterval,
     denominator: IntegerInterval,
 ) -> Result<RationalDomain, Stop> {
-    RationalDomain::construct(numerator, denominator, &bounds(), &storage())
+    RationalDomain::construct(numerator, denominator, &bounds())
 }
 
 pub fn decimal_type(
@@ -134,13 +134,12 @@ pub fn decimal_type(
         max_scale,
         rounding,
         &bounds(),
-        &storage(),
     )
     .unwrap()
 }
 
 pub fn rational(numerator: Integer, denominator: Integer) -> Result<Rational, Stop> {
-    Rational::from_parts(&numerator, &denominator, &bounds(), &storage())
+    Rational::from_parts(&numerator, &denominator, &bounds())
 }
 
 pub fn rational_integer(value: Integer) -> Rational {

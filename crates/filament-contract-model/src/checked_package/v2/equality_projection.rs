@@ -851,11 +851,11 @@ fn exact_type(
                 })?;
             check_text(work, lower)?;
             check_text(work, upper)?;
-            let lower = Integer::parse_canonical(lower, work.bounds(), work.storage())
+            let lower = Integer::parse_canonical(lower, work.bounds())
                 .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
-            let upper = Integer::parse_canonical(upper, work.bounds(), work.storage())
+            let upper = Integer::parse_canonical(upper, work.bounds())
                 .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
-            let interval = IntegerInterval::construct(lower, upper, work.bounds(), work.storage())
+            let interval = IntegerInterval::construct(lower, upper, work.bounds())
                 .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
             Ok(ValueType::Int(interval))
         }
@@ -1441,11 +1441,11 @@ fn checked_rational(
     charge_work(work, application, at)?;
     check_text(work, &value.numerator)?;
     check_text(work, &value.denominator)?;
-    let numerator = Integer::parse_canonical(&value.numerator, work.bounds(), work.storage())
+    let numerator = Integer::parse_canonical(&value.numerator, work.bounds())
         .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
-    let denominator = Integer::parse_canonical(&value.denominator, work.bounds(), work.storage())
+    let denominator = Integer::parse_canonical(&value.denominator, work.bounds())
         .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
-    Rational::from_parts(&numerator, &denominator, work.bounds(), work.storage())
+    Rational::from_parts(&numerator, &denominator, work.bounds())
         .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))
 }
 
@@ -1679,7 +1679,7 @@ fn quantity_unit(
                 },
                 work,
             )?;
-            let exponent = Integer::parse_canonical(&term.exponent, work.bounds(), work.storage())
+            let exponent = Integer::parse_canonical(&term.exponent, work.bounds())
                 .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
             result
                 .push((fact.structural_key.clone(), exponent))
@@ -1911,7 +1911,7 @@ fn quantity_unit(
                 )?;
                 check_text(work, &term.exponent)?;
 
-                if &Integer::parse_canonical(&term.exponent, work.bounds(), work.storage())
+                if &Integer::parse_canonical(&term.exponent, work.bounds())
                     .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?
                     != exponent
                 {

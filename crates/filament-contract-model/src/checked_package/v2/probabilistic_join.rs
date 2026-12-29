@@ -575,9 +575,9 @@ pub(super) fn decimal_is_member(
     let effective = scale.max(kind.min_scale());
     let shift = u64::from(effective - scale);
     Ok(effective <= kind.max_scale()
-        && filament_exact::compare_shifted(coefficient, shift, kind.lower(), bounds, storage)?
+        && filament_exact::compare_shifted(coefficient, shift, kind.lower(), bounds)?
             .is_ge()
-        && filament_exact::compare_shifted(coefficient, shift, kind.upper(), bounds, storage)?
+        && filament_exact::compare_shifted(coefficient, shift, kind.upper(), bounds)?
             .is_le())
 }
 

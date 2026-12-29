@@ -2074,7 +2074,7 @@ impl CheckedPackageV2 {
 
 
                         let parse = |value: &str| {
-                            Integer::parse_canonical(value, ctx.budget.bounds(), ctx.budget.storage())
+                            Integer::parse_canonical(value, ctx.budget.bounds())
                         };
                         let parsed = parse(numerator).and_then(|_| parse(denominator));
                         let valid = match parsed {

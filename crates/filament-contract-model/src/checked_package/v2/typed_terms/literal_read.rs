@@ -82,7 +82,7 @@ fn text_scalars(text: &str, bounds: &Bounds) -> Result<(), Stop> {
 }
 
 fn integer(text: &str, bounds: &Bounds, storage: &StorageBudget) -> Result<Option<Integer>, Stop> {
-    match Integer::parse_canonical(text, bounds, storage) {
+    match Integer::parse_canonical(text, bounds) {
         Ok(integer) => Ok(Some(integer)),
         Err(Stop::Semantic(SemanticStop::IntegerSpelling)) => Ok(None),
         Err(stop) => Err(stop),

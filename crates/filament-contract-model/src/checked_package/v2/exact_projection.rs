@@ -3113,7 +3113,6 @@ pub(super) fn project_record_field_type_bounded_core(
                 bounds.lower.into(),
                 bounds.upper.into(),
                 &budget.bounds,
-                &budget.storage,
             )
             .map_err(ProjectionBudget::stopped)?;
             return Ok(ValueType::Int(interval));
@@ -3247,21 +3246,18 @@ pub(super) fn project_record_field_type_bounded_core(
                 Integer::from(bounds.numerator_min),
                 Integer::from(bounds.numerator_max),
                 &budget.bounds,
-                &budget.storage,
             )
             .map_err(ProjectionBudget::stopped)?;
             let denominator = IntegerInterval::construct(
                 Integer::from(bounds.denominator_min),
                 Integer::from(bounds.denominator_max),
                 &budget.bounds,
-                &budget.storage,
             )
             .map_err(ProjectionBudget::stopped)?;
             return RationalDomain::construct(
                 numerator,
                 denominator,
                 &budget.bounds,
-                &budget.storage,
             )
             .map(ValueType::Rational)
             .map_err(ProjectionBudget::stopped);
@@ -3290,18 +3286,16 @@ pub(super) fn project_record_field_type_bounded_core(
                 Integer::from(bounds.numerator_min),
                 Integer::from(bounds.numerator_max),
                 &budget.bounds,
-                &budget.storage,
             )
             .map_err(ProjectionBudget::stopped)?;
             let denominator = IntegerInterval::construct(
                 Integer::from(bounds.denominator_min),
                 Integer::from(bounds.denominator_max),
                 &budget.bounds,
-                &budget.storage,
             )
             .map_err(ProjectionBudget::stopped)?;
             let domain =
-                RationalDomain::construct(numerator, denominator, &budget.bounds, &budget.storage)
+                RationalDomain::construct(numerator, denominator, &budget.bounds)
                     .map_err(ProjectionBudget::stopped)?;
             return ValueType::carried_quantity(
                 CarriedQuantityType::new(
@@ -3599,11 +3593,11 @@ fn exact_integer_interval(
     upper: &str,
     budget: &ProjectionBudget<'_>,
 ) -> Result<IntegerInterval, ExactTypeProjectionError> {
-    let lower = Integer::parse_canonical(lower, budget.bounds(), budget.storage())
+    let lower = Integer::parse_canonical(lower, budget.bounds())
         .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
-    let upper = Integer::parse_canonical(upper, budget.bounds(), budget.storage())
+    let upper = Integer::parse_canonical(upper, budget.bounds())
         .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
-    IntegerInterval::construct(lower, upper, budget.bounds(), budget.storage())
+    IntegerInterval::construct(lower, upper, budget.bounds())
         .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))
 }
 
@@ -3648,7 +3642,6 @@ pub(super) fn project_record_field_type(
                 bounds.lower.into(),
                 bounds.upper.into(),
                 budget.bounds(),
-                budget.storage(),
             )
             .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
             return Ok(ValueType::Int(interval));
@@ -4461,7 +4454,6 @@ impl CheckedPackageV2 {
                     numerator,
                     denominator,
                     work.bounds(),
-                    work.storage(),
                 )
                 .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
                 NumericDomain::Rational(domain)
@@ -4491,10 +4483,10 @@ impl CheckedPackageV2 {
                 let minimum_scale = smin.parse::<u64>().map_err(|_| unsupported!())?;
                 let maximum_scale = smax.parse::<u64>().map_err(|_| unsupported!())?;
                 let coefficient_minimum =
-                    Integer::parse_canonical(cmin, work.bounds(), work.storage())
+                    Integer::parse_canonical(cmin, work.bounds())
                         .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
                 let coefficient_maximum =
-                    Integer::parse_canonical(cmax, work.bounds(), work.storage())
+                    Integer::parse_canonical(cmax, work.bounds())
                         .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
                 let decimal = DecimalType::from_bounds(
                     coefficient_minimum,
@@ -4503,7 +4495,6 @@ impl CheckedPackageV2 {
                     maximum_scale,
                     rounding,
                     work.bounds(),
-                    work.storage(),
                 )
                 .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?
                 .map_err(|_| unsupported!())?;
@@ -5180,15 +5171,13 @@ fn rational_domain(
         Integer::from(bounds.numerator_min),
         Integer::from(bounds.numerator_max),
         budget.bounds(),
-        budget.storage(),
     )?;
     let denominator = IntegerInterval::construct(
         Integer::from(bounds.denominator_min),
         Integer::from(bounds.denominator_max),
         budget.bounds(),
-        budget.storage(),
     )?;
-    RationalDomain::construct(numerator, denominator, budget.bounds(), budget.storage())
+    RationalDomain::construct(numerator, denominator, budget.bounds())
 }
 
 #[cfg(test)]
