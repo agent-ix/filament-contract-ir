@@ -40,15 +40,14 @@
 //! its order key refuses as `invalid_semantic_graph` at the frame body,
 //! located at the frame node. The first frame carrying a defect is reported.
 
+use super::PackageReadStage;
 use super::graph_storage::GraphIndex;
 use super::identity::is_identifier;
 use super::model_members::{MemberKind, ModelOwners, ModelRefusal};
 use super::stage_storage::{self, Path, Refusal, Site};
-use super::PackageReadStage;
 use super::{
     BodyTerm, CheckedFieldScope, CheckedFrameModification, CheckedNodeKind, CheckedScopedDeletion,
-    CheckedTerm, CheckedTermStorage, FrameEntryKind, ModelForm,
-    RawSemanticNodeV2 as CheckedSemanticNodeV2,
+    CheckedTerm, FrameEntryKind, ModelForm, RawSemanticNodeV2 as CheckedSemanticNodeV2,
     ReadContext, RelationForm, TermNode,
 };
 use crate::checked_package::common::{Trail, ValidationFailure};
@@ -120,76 +119,23 @@ impl ModifiesEntry {
 }
 
 /// A frame body as the wire carries it, entries in wire order.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Debug, Default)]
 pub(super) struct FrameBody {
-    storage: CheckedTermStorage,
     pub(super) modifies: Vec<ModifiesEntry>,
     pub(super) creates: Vec<CheckedNodeId>,
     pub(super) deletes: Vec<CheckedNodeId>,
     pub(super) deletes_scoped: Vec<DeletesScopedEntry>,
+    _storage: Option<filament_exact::StorageLease>,
 }
 
 impl FrameBody {
     /// Retains the already validated frame as the public typed term. This
     /// avoids a second generic JSON decode of nested structural node IDs.
-    #[cfg(test)]
-    pub(super) fn into_checked_term(
-        self,
-        cx: &mut ReadContext,
-    ) -> Result<CheckedTerm, ValidationFailure> {
-        let allocation_mark = cx.read_allocation_mark();
-        let mut modifies = cx.vec(self.modifies.len())?;
-        for entry in self.modifies {
-            cx.push(
-                &mut modifies,
-                match entry {
-                    ModifiesEntry::Relationship { declaration } => {
-                        CheckedFrameModification::Relationship { declaration }
-                    }
-                    ModifiesEntry::Field {
-                        declaration,
-                        name,
-                        scope,
-                    } => CheckedFrameModification::Field {
-                        declaration,
-                        name,
-                        scope: match scope {
-                            FieldScope::EveryObject => CheckedFieldScope::EveryObject,
-                            FieldScope::Receiver => CheckedFieldScope::Receiver,
-                        },
-                    },
-                },
-            )?;
-        }
-        let mut deletes_scoped = cx.vec(self.deletes_scoped.len())?;
-        for entry in self.deletes_scoped {
-            cx.push(
-                &mut deletes_scoped,
-                match entry {
-                    DeletesScopedEntry::Receiver => CheckedScopedDeletion::Receiver,
-                    DeletesScopedEntry::Parameter { name } => {
-                        CheckedScopedDeletion::Parameter { name }
-                    }
-                },
-            )?;
-        }
-        Ok(CheckedTerm::Frame {
-            modifies: cx.retained(modifies),
-            creates: self.creates,
-            deletes: self.deletes,
-            deletes_scoped: cx.retained(deletes_scoped),
-            storage: CheckedTermStorage::retain(
-                cx.take_read_allocation(cx.read_allocation_mark().saturating_sub(allocation_mark)),
-            ),
-        })
-    }
-
     /// Copies the retained typed representation using the same caller's read context.
     pub(super) fn checked_term(
         &self,
         cx: &mut ReadContext,
     ) -> Result<CheckedTerm, ValidationFailure> {
-        let allocation_mark = cx.read_allocation_mark();
         let mut modifies = cx.vec(self.modifies.len())?;
         for entry in &self.modifies {
             modifies.push(match entry {
@@ -234,9 +180,6 @@ impl FrameBody {
             creates: cx.retained(creates),
             deletes: cx.retained(deletes),
             deletes_scoped: cx.retained(deletes_scoped),
-            storage: CheckedTermStorage::retain(
-                cx.take_read_allocation(cx.read_allocation_mark().saturating_sub(allocation_mark)),
-            ),
         })
     }
 }
@@ -249,7 +192,7 @@ pub(super) fn read_frame_body(
     cx: &mut ReadContext,
     at: &Trail<'_>,
 ) -> Result<(FrameBody, u64), ValidationFailure> {
-    let allocation_mark = cx.read_allocation_mark();
+    let allocation_start = cx.read_allocation_mark();
     let invalid = |position: &Trail<'_>| {
         ValidationFailure::refused(
             CheckedPackageRefusalCode::InvalidSemanticGraph,
@@ -299,15 +242,17 @@ pub(super) fn read_frame_body(
         .saturating_add(count(creates.len()))
         .saturating_add(count(deletes.len()));
     let work = work.saturating_add(count(deletes_scoped.len()));
+    let modifies = cx.retained(modifies);
+    let deletes_scoped = cx.retained(deletes_scoped);
+    let allocation_end = cx.read_allocation_mark();
+    let frame_storage = cx.take_read_allocation(allocation_end.saturating_sub(allocation_start));
     Ok((
         FrameBody {
-            storage: CheckedTermStorage::retain(
-                cx.take_read_allocation(cx.read_allocation_mark().saturating_sub(allocation_mark)),
-            ),
-            modifies: cx.retained(modifies),
+            modifies,
             creates,
             deletes,
-            deletes_scoped: cx.retained(deletes_scoped),
+            deletes_scoped,
+            _storage: Some(frame_storage),
         },
         work,
     ))
@@ -569,7 +514,7 @@ fn field_entry(kind: CheckedNodeKind) -> bool {
 /// order, reporting the first one carrying a defect. `frames` holds each
 /// frame node's key, position and body as [`read_frame_body`] read them.
 pub(super) fn validate_frame_semantics(
-    mut frames: Vec<(&CheckedNodeId, usize, FrameBody)>,
+    frames: &mut [(&CheckedNodeId, usize, FrameBody)],
     nodes: &[CheckedSemanticNodeV2],
     kinds: &[CheckedNodeKind],
     index: &GraphIndex<'_>,
@@ -584,7 +529,7 @@ pub(super) fn validate_frame_semantics(
         structural_keys: &[],
     };
     frames.sort_unstable_by(|a, b| a.0.cmp(b.0));
-    for (node_id, position, body) in &frames {
+    for (node_id, position, body) in frames.iter() {
         let Some(node) = nodes.get(*position) else {
             continue;
         };
@@ -907,6 +852,39 @@ mod document_storage_tests {
         serde_json::from_value(json!({"term":"frame", "modifies":[{"kind":"field", "declaration":id, "name":"field", "scope":"receiver"}], "creates":[id], "deletes":[], "deletes_scoped":[{"kind":"parameter", "name":"argument"}]})).unwrap()
     }
 
+    fn fixture_frame_storage_bytes() -> u64 {
+        use crate::checked_package::shared::CheckedNodePathSegment;
+        // The decoded body has one field declaration and one `creates` key;
+        // the typed copy retains those same two IDs plus each vector slot.
+        // `deletes` is empty, so it contributes no `CheckedNodeId` slot.
+        (std::mem::size_of::<ModifiesEntry>()
+            + std::mem::size_of::<CheckedNodeId>()
+            + std::mem::size_of::<CheckedNodePathSegment>()
+            + "field".len()
+            + std::mem::size_of::<CheckedNodeId>()
+            + std::mem::size_of::<CheckedNodePathSegment>()
+            + std::mem::size_of::<DeletesScopedEntry>()
+            + "argument".len()
+            + std::mem::size_of::<CheckedFrameModification>()
+            + std::mem::size_of::<CheckedNodeId>()
+            + std::mem::size_of::<CheckedNodePathSegment>()
+            + "field".len()
+            + std::mem::size_of::<CheckedNodePathSegment>()
+            + std::mem::size_of::<CheckedScopedDeletion>()
+            + "argument".len()) as u64
+    }
+
+    fn fixture_frame_copy_bytes() -> u64 {
+        use crate::checked_package::shared::CheckedNodePathSegment;
+        (std::mem::size_of::<CheckedFrameModification>()
+            + std::mem::size_of::<CheckedNodeId>()
+            + std::mem::size_of::<CheckedNodePathSegment>()
+            + "field".len()
+            + std::mem::size_of::<CheckedNodePathSegment>()
+            + std::mem::size_of::<CheckedScopedDeletion>()
+            + "argument".len()) as u64
+    }
+
     #[trace("TC-472", "FR-038-AC-504", "FR-038-AC-511")]
     #[test]
     fn frame_document_and_retained_term_reserve_live_blocks_before_allocation() {
@@ -915,45 +893,55 @@ mod document_storage_tests {
             let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage =
                 filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
-            let result = {
-                let mut cx = ReadContext::bounded(&bounds, &storage);
-                cx.at_node(7, "state");
-                read_frame_body(
-                    TermNode::of(&body),
-                    &[crate::CheckedOperandEntry::Node(42)],
-                    &mut cx,
-                    &Trail::Base(&[]),
-                )
-                .and_then(|(frame, work)| {
-                    frame.checked_term(&mut cx).map(|term| (frame, term, work))
-                })
-            };
-            (result, storage)
+            let mut cx = ReadContext::bounded(&bounds, &storage);
+            cx.at_node(7, "state");
+            let result = read_frame_body(
+                TermNode::of(&body),
+                &[crate::CheckedOperandEntry::Node(42)],
+                &mut cx,
+                &Trail::Base(&[]),
+            )
+            .and_then(|(frame, work)| frame.checked_term(&mut cx).map(|term| (frame, term, work)));
+            let retained = cx.take_read_storage();
+            (
+                result.map(|(frame, term, work)| (frame, term, work, retained)),
+                storage,
+            )
         };
-        let (result, budget) = run(u64::MAX);
-        let (frame, term, work) = result.unwrap();
+        let expected_bytes = fixture_frame_storage_bytes();
+        let (result, budget) = run(expected_bytes);
+        let (frame, term, work, retained) = result.expect("fixture storage bound is exact");
         assert_eq!(work, 4);
         assert_eq!(
             frame.creates[0].path,
             vec![crate::checked_package::shared::CheckedNodePathSegment::Index(42)]
         );
+        assert_eq!(term, frame.checked_term(&mut unbounded_context()).unwrap());
+        let retained = retained.expect("package-owned frame storage");
         assert_eq!(
-            term,
-            frame.clone().into_checked_term(&mut unbounded_context()).unwrap()
+            retained.bytes(),
+            fixture_frame_copy_bytes(),
+            "only the typed copy outlives FrameBody"
         );
-        assert!(budget.live() > 0, "the retained frame holds live storage");
+        assert_eq!(budget.live(), expected_bytes);
         let storage = budget.clone();
         drop(budget);
-        assert!(storage.live() > 0, "the returned frame and term retain storage");
+        assert_eq!(storage.live(), expected_bytes);
         drop(frame);
+        assert_eq!(storage.live(), fixture_frame_copy_bytes());
         drop(term);
+        drop(retained);
         assert_eq!(storage.live(), 0);
-        let needed =
-            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
-        assert!(needed > 0);
-        assert!(run(needed).0.is_ok());
-        let (short, budget) = run(needed - 1);
-        assert!(short.as_ref().is_err_and(is_storage_failure), "{short:?}");
+        let (short, budget) = run(expected_bytes - 1);
+        assert!(
+            matches!(
+                short.as_ref(),
+                Err(ValidationFailure::Stopped(filament_exact::Stop::Physical(
+                    filament_exact::PhysicalStop::WorkspaceLimit { bound, .. }
+                ))) if *bound == expected_bytes - 1
+            ),
+            "the below-peak assertion is the typed WorkspaceLimit"
+        );
         let storage = budget.clone();
         drop(short);
         drop(budget);
@@ -976,22 +964,21 @@ mod document_storage_tests {
             let bounds = crate::checked_package::v2::test_unbounded_bounds();
             let storage =
                 filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, limit);
-            let result = {
-                let mut cx = ReadContext::bounded(&bounds, &storage);
-                cx.at_node(7, "state");
-                frame.checked_term(&mut cx)
-            };
-            (result, storage)
+            let mut cx = ReadContext::bounded(&bounds, &storage);
+            cx.at_node(7, "state");
+            let result = frame.checked_term(&mut cx);
+            let retained = cx.take_read_storage();
+            (result, storage, retained)
         };
-        let (result, budget) = run(u64::MAX);
+        let expected_bytes = fixture_frame_copy_bytes();
+        let (result, budget, retained) = run(expected_bytes);
         let expected = result.unwrap();
-        assert!(budget.live() > 0, "the copy holds live storage");
+        let retained = retained.expect("package-owned frame copy storage");
+        assert_eq!(retained.bytes(), expected_bytes);
+        assert_eq!(budget.live(), expected_bytes);
         drop(budget);
-        let needed =
-            smallest_unstopped(|limit| run(limit).0.as_ref().is_err_and(is_storage_failure));
-        assert!(needed > 0);
-        assert_eq!(run(needed).0.unwrap(), expected);
-        let (result, budget) = run(needed - 1);
+        assert_eq!(run(expected_bytes).0.unwrap(), expected);
+        let (result, budget, _) = run(expected_bytes - 1);
         assert!(result.as_ref().is_err_and(is_storage_failure), "{result:?}");
         let storage = budget.clone();
         drop(result);
@@ -1007,6 +994,16 @@ mod document_storage_tests {
                 crate::checked_package::shared::CheckedNodePathSegment::Index(position as u64),
             ],
             ordinal: 0,
+        }
+    }
+
+    fn fixture_body_copy(body: &FrameBody) -> FrameBody {
+        FrameBody {
+            modifies: body.modifies.clone(),
+            creates: body.creates.clone(),
+            deletes: body.deletes.clone(),
+            deletes_scoped: body.deletes_scoped.clone(),
+            _storage: None,
         }
     }
 
@@ -1048,7 +1045,6 @@ mod document_storage_tests {
             (
                 15,
                 FrameBody {
-                    storage: CheckedTermStorage::default(),
                     modifies: vec![
                         field(0, "alpha", FieldScope::EveryObject),
                         field(1, "beta", FieldScope::Receiver),
@@ -1056,6 +1052,7 @@ mod document_storage_tests {
                     creates: vec![semantic_id(0)],
                     deletes: vec![semantic_id(1)],
                     deletes_scoped: vec![],
+                    ..FrameBody::default()
                 },
             ),
             (
@@ -1093,9 +1090,9 @@ mod document_storage_tests {
             |_, _| Ok(()),
         )
         .unwrap();
-        let frames = bodies
+        let mut frames: Vec<_> = bodies
             .iter()
-            .map(|(position, body)| (&nodes[*position].node_id, *position, body.clone()))
+            .map(|(position, body)| (&nodes[*position].node_id, *position, fixture_body_copy(body)))
             .collect();
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage =
@@ -1103,7 +1100,7 @@ mod document_storage_tests {
         let result = {
             let mut cx = ReadContext::bounded(&bounds, &storage);
             cx.at_node(7, "relation");
-            validate_frame_semantics(frames, nodes, kinds, &index, &owners, &mut cx)
+            validate_frame_semantics(&mut frames, nodes, kinds, &index, &owners, &mut cx)
         };
         (result, storage)
     }
@@ -1134,10 +1131,12 @@ mod document_storage_tests {
             drop(budget);
             assert_eq!(storage.live(), 0);
         }
-        assert!(bounded_semantics(&nodes, &kinds, &bodies, 0)
-            .0
-            .as_ref()
-            .is_err_and(is_storage_failure));
+        assert!(
+            bounded_semantics(&nodes, &kinds, &bodies, 0)
+                .0
+                .as_ref()
+                .is_err_and(is_storage_failure)
+        );
     }
 
     #[trace("TC-472", "FR-038-AC-504", "FR-038-AC-511", "TC-053", "TC-056")]

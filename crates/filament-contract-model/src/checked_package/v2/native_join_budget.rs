@@ -9,8 +9,6 @@ use filament_exact::{Bounds, Cancel, StorageBudget, StorageClass, ValueLimits};
 pub(super) struct JoinExecution {
     pub(super) bounds: Bounds,
     pub(super) storage: StorageBudget,
-    /// Discrete graph-walk visits admitted by the caller's join budget.
-    pub(super) visit_limit: Option<u64>,
 }
 
 impl JoinExecution {
@@ -28,8 +26,24 @@ impl JoinExecution {
         Self {
             bounds: Bounds::new(values, Cancel::new()),
             storage: StorageBudget::new(StorageClass::Workspace, limits.storage_bound()),
-            visit_limit: Some(limits.edges),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::checked_package::shared::{CheckedPackageReadLimits, JsonPointer};
+
+    #[test]
+    fn reader_edge_limit_does_not_debit_validation_visits() {
+        let limits = CheckedPackageReadLimits {
+            edges: 0,
+            ..CheckedPackageReadLimits::bounded()
+        };
+        let mut context = super::super::ReadContext::for_reader(limits);
+        context
+            .charge(1, JsonPointer::root)
+            .expect("validation work is not a graph dependency edge");
     }
 }
 

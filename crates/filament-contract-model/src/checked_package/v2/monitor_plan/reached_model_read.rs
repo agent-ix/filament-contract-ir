@@ -3,12 +3,12 @@
 
 //! Reached model and unit facts for the selected monitor graph walk.
 
+use super::CheckedMonitorPlanRef;
 use super::selected_closure_walk::{BoundedRuntimeWalkError, SelectedGraphWalkErrorCode};
 use super::selected_type_closure::{
     SelectedMonitorTypeClosureBoundedError, SelectedMonitorTypeClosureError,
     SelectedMonitorTypeClosureErrorCode,
 };
-use super::CheckedMonitorPlanRef;
 use crate::checked_package::v2::model_members::{DeclarationForm, MemberType};
 use crate::checked_package::v2::native_join_storage as storage;
 use crate::checked_package::v2::{
@@ -589,7 +589,7 @@ impl CheckedMonitorPlanRef<'_> {
         )
         .map_err(exact_bounded_error)?;
         let identities = identities
-            .with_admitted_model_enum_rows_for_bounded(
+            .with_admitted_reached_model_enum_rows_bounded(
                 self.package,
                 crate::SelectedModelEnumRows {
                     declarations: rows.enum_declarations,
@@ -815,8 +815,8 @@ pub(super) mod tests {
         admitted_monitor_with_variant(false)
     }
 
-    pub(in crate::checked_package::v2::monitor_plan) fn admitted_monitor_for_closure(
-    ) -> CheckedPackageV2 {
+    pub(in crate::checked_package::v2::monitor_plan) fn admitted_monitor_for_closure()
+    -> CheckedPackageV2 {
         admitted_monitor_for_closure_with_status("integer")
     }
 
@@ -1564,15 +1564,19 @@ pub(super) mod tests {
             assert_eq!(closure.tick_unit_dimension(), &dimension, "model={model}");
             let types = closure.model_types();
             if model {
-                assert!(types
-                    .model_units()
-                    .iter()
-                    .any(|unit| unit.structural_node == tick));
+                assert!(
+                    types
+                        .model_units()
+                        .iter()
+                        .any(|unit| unit.structural_node == tick)
+                );
             } else {
-                assert!(types
-                    .units()
-                    .iter()
-                    .any(|unit| unit.structural_node == tick));
+                assert!(
+                    types
+                        .units()
+                        .iter()
+                        .any(|unit| unit.structural_node == tick)
+                );
             }
             assert!(
                 types
@@ -2450,8 +2454,10 @@ pub(super) mod tests {
                     Some(CheckedNodeKind::CompositeType(super::super::CompositeTypeForm::Map)),
                     None,
                 ) => {
-                    let [CheckedTerm::Binding { value: key, .. }, CheckedTerm::Binding { value, .. }] =
-                        members.as_slice()
+                    let [
+                        CheckedTerm::Binding { value: key, .. },
+                        CheckedTerm::Binding { value, .. },
+                    ] = members.as_slice()
                     else {
                         panic!("map operands");
                     };
@@ -3527,7 +3533,7 @@ pub(super) mod tests {
         );
         let variant = crate::exact_fixture::variant(declaration.node_key.clone(), "Gold").unwrap();
         let shape = SelectedModelEnumShapeRow {
-            structural_node: enum_node,
+            structural_node: enum_node.clone(),
             node_key: declaration.node_key.clone(),
             selected_document: declaration.selected_document.clone(),
             original_identity: declaration.original_identity.clone(),
@@ -3540,9 +3546,45 @@ pub(super) mod tests {
                 variant,
             }],
         };
-        let enum_declarations = [declaration];
-        let enum_members = [member];
-        let enum_shapes = [shape];
+        let unrelated = package
+            .resolved_graph()
+            .nodes
+            .iter()
+            .map(|node| node.node_id.clone())
+            .find(|node| node != &enum_node)
+            .expect("an unrelated graph node exists");
+        let enum_declarations = vec![
+            declaration.clone(),
+            SelectedModelEnumDeclarationRow::new(
+                unrelated.clone(),
+                "foreign-document",
+                "not-an-enum",
+                key("unrelated-enum"),
+            ),
+        ];
+        let enum_members = vec![
+            member.clone(),
+            SelectedModelEnumMemberRow::new(
+                unrelated.clone(),
+                unrelated.clone(),
+                "foreign-document",
+                "not-an-enum",
+                "not-a-member",
+                "unexpected-case",
+                key("unrelated-member"),
+            ),
+        ];
+        let enum_shapes = vec![
+            shape,
+            SelectedModelEnumShapeRow {
+                structural_node: unrelated,
+                node_key: key("unrelated-shape"),
+                selected_document: "foreign-document".into(),
+                original_identity: "not-an-enum".into(),
+                shape: crate::exact_fixture::enum_shape(false, []),
+                cases: Vec::new(),
+            },
+        ];
         let plan = package.monitor_plans().next().unwrap();
         let bounds = crate::exact_fixture::bounds();
         let read = |storage: &filament_exact::StorageBudget| {
@@ -3563,7 +3605,7 @@ pub(super) mod tests {
         };
         let storage = crate::exact_fixture::storage();
         let complete = read(&storage).expect("reached enum shape");
-        assert_eq!(&*complete.enums, enum_shapes.as_slice());
+        assert_eq!(&*complete.enums, &enum_shapes[..1]);
         assert!(!complete.types.objects().is_empty());
         assert!(!complete.types.model_units().is_empty());
         let retained = storage.live();
@@ -3646,10 +3688,12 @@ pub(super) mod tests {
         fixture_support::rebuild_complete_source_map(&mut emitted);
         fixture_support::refresh_identity(&mut emitted);
         let extra = admit_wire(&emitted, &document);
-        assert!(extra
-            .models
-            .selected_declaration_entry(&selected_node(&extra, original))
-            .is_some());
+        assert!(
+            extra
+                .models
+                .selected_declaration_entry(&selected_node(&extra, original))
+                .is_some()
+        );
         let (declarations, fields, units) = producer_rows(&baseline);
         let read = |package: &CheckedPackageV2| {
             package
@@ -3882,6 +3926,63 @@ pub(super) mod tests {
                 assert_eq!(error.at.as_deref(), Some(&row));
             }
             let mut rows = Rows::new(&package);
+            let row = rows.reached_map().structural_node.clone();
+            let map = rows
+                .collections
+                .iter_mut()
+                .find(|item| item.structural_node == row)
+                .unwrap();
+            map.value_type = ValueType::Boolean.into();
+            let error = plan
+                .project_selected_type_closure_bounded(
+                    rows.view(),
+                    &crate::exact_fixture::bounds(),
+                    &crate::exact_fixture::storage(),
+                )
+                .expect_err("a correct key edge with a non-map value keeps the Exact mismatch");
+            let SelectedMonitorTypeClosureBoundedError::Refused(error) = error else {
+                panic!("non-map selected value must refuse")
+            };
+            assert_eq!(
+                error.code,
+                SelectedMonitorTypeClosureErrorCode::Exact(
+                    ExactTypeProjectionErrorCode::MismatchedIdentityWitness
+                )
+            );
+            assert_eq!(error.at.as_deref(), Some(&row));
+            let mut rows = Rows::new(&package);
+            let reached_map = rows.reached_map().clone();
+            let admitted_key = reached_map.key_node.as_ref().expect("map key");
+            let foreign_key = package
+                .resolved_graph()
+                .nodes
+                .iter()
+                .map(|node| &node.node_id)
+                .find(|id| *id != admitted_key && *id != &reached_map.element_node)
+                .expect("a third admitted node exists")
+                .clone();
+            let map = rows
+                .collections
+                .iter_mut()
+                .find(|item| item.structural_node == reached_map.structural_node)
+                .expect("reached map row");
+            map.key_node = Some(foreign_key);
+            let error = plan
+                .project_selected_type_closure_bounded(
+                    rows.view(),
+                    &crate::exact_fixture::bounds(),
+                    &crate::exact_fixture::storage(),
+                )
+                .expect_err("a foreign producer key disagrees with the admitted map key edge");
+            let SelectedMonitorTypeClosureBoundedError::Refused(error) = error else {
+                panic!("foreign map key must refuse")
+            };
+            assert_eq!(
+                error.code,
+                SelectedMonitorTypeClosureErrorCode::CollectionKey
+            );
+            assert_eq!(error.at.as_deref(), Some(&reached_map.structural_node));
+            let mut rows = Rows::new(&package);
             rows.collections[0].key_node = None;
             let closure = plan
                 .project_selected_type_closure_bounded(
@@ -3890,10 +3991,12 @@ pub(super) mod tests {
                     &crate::exact_fixture::storage(),
                 )
                 .expect("unreached malformed map does not refuse");
-            assert!(!closure
-                .identities()
-                .source_collection_rows()
-                .any(|row| row.structural_node == rows.collections[0].structural_node));
+            assert!(
+                !closure
+                    .identities()
+                    .source_collection_rows()
+                    .any(|row| row.structural_node == rows.collections[0].structural_node)
+            );
             let mut rows = Rows::new(&package);
             let key = rows.reached_map().key_node.clone();
             let unary = rows
@@ -3918,6 +4021,51 @@ pub(super) mod tests {
                 SelectedMonitorTypeClosureErrorCode::CollectionKey
             );
             assert_eq!(error.at.as_deref(), Some(&node));
+
+            // An earlier invalid base points at a scalar declaration. A
+            // later row's forged key aliases that locus, but cannot change
+            // the earlier validator's exact mismatch classification.
+            let mut rows = Rows::new(&package);
+            let map_index = rows
+                .collections
+                .iter()
+                .position(|row| row.structural_node == rows.reached_map().structural_node)
+                .expect("the reached map row");
+            let scalar = package
+                .resolved_graph()
+                .nodes
+                .iter()
+                .map(|node| &node.node_id)
+                .find(|id| matches!(package.node_kind(id), Some(CheckedNodeKind::ScalarType(_))))
+                .expect("a scalar declaration in the admitted graph")
+                .clone();
+            let mut early_bad_row = rows.collections.remove(map_index);
+            early_bad_row.base_node = scalar.clone();
+            rows.collections.insert(0, early_bad_row);
+            let later_row = rows
+                .collections
+                .iter_mut()
+                .skip(1)
+                .find(|row| row.key_node.is_none())
+                .expect("a later ordinary collection row");
+            later_row.key_node = Some(scalar.clone());
+            let error = plan
+                .project_selected_type_closure_bounded(
+                    rows.view(),
+                    &crate::exact_fixture::bounds(),
+                    &crate::exact_fixture::storage(),
+                )
+                .expect_err("the first row has a non-key identity mismatch");
+            let SelectedMonitorTypeClosureBoundedError::Refused(error) = error else {
+                panic!("the earlier base mismatch must refuse")
+            };
+            assert_eq!(
+                error.code,
+                SelectedMonitorTypeClosureErrorCode::Exact(
+                    ExactTypeProjectionErrorCode::MismatchedIdentityWitness
+                )
+            );
+            assert_eq!(error.at.as_deref(), Some(&scalar));
         }
         #[trace("TC-473", "FR-357-AC-20")]
         #[test]

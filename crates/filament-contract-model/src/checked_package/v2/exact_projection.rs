@@ -1144,25 +1144,43 @@ fn source_map_key_matches(
     row: &SelectedSourceCollectionRow,
     requested: &CheckedNodeId,
     work: &mut ProjectionBudget<'_>,
-) -> Result<bool, ExactTypeProjectionError> {
+) -> Result<SourceMapKeyCheck, ExactTypeProjectionError> {
     let Some(key_node) = &row.key_node else {
-        return Ok(false);
+        return Ok(SourceMapKeyCheck::KeyMismatch);
     };
     let Some([key, value]) = package.term(&row.base_node).and_then(typed_aggregate) else {
-        return Ok(false);
+        return Ok(SourceMapKeyCheck::ExactMismatch);
     };
-    if typed_binding(key, "key").and_then(typed_reference) != Some(key_node)
-        || typed_binding(value, "value").and_then(typed_reference) != Some(&row.element_node)
-    {
-        return Ok(false);
+    if typed_binding(key, "key").and_then(typed_reference) != Some(key_node) {
+        return Ok(SourceMapKeyCheck::KeyMismatch);
+    }
+    if typed_binding(value, "value").and_then(typed_reference) != Some(&row.element_node) {
+        return Ok(SourceMapKeyCheck::ExactMismatch);
     }
     let ValueType::Map(map) = row.value_type.as_ref() else {
-        return Ok(false);
+        return Ok(SourceMapKeyCheck::ExactMismatch);
     };
     let Some(expected) = package.project_map_key_type(requested, key_node, work)? else {
-        return Ok(false);
+        return Ok(SourceMapKeyCheck::ExactMismatch);
     };
-    compare_source_collection_value(&expected, map.key(), requested, key_node, work)
+    Ok(if compare_source_collection_value(&expected, map.key(), requested, key_node, work)? {
+        SourceMapKeyCheck::Match
+    } else {
+        SourceMapKeyCheck::KeyMismatch
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SourceMapKeyCheck {
+    Match,
+    KeyMismatch,
+    ExactMismatch,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum CollectionKeyErrorPolicy {
+    ExactIdentity,
+    TypedCollectionKey,
 }
 
 /// The Exact key type of a package map whose emitted key node has `kind`: the
@@ -1188,6 +1206,7 @@ fn validate_source_collection_row(
     row: &SelectedSourceCollectionRow,
     requested: &CheckedNodeId,
     work: &mut ProjectionBudget<'_>,
+    key_policy: CollectionKeyErrorPolicy,
 ) -> Result<(), ExactTypeProjectionError> {
     let id = &row.structural_node;
     charge_work(requested, id, "source_collection_row", work)?;
@@ -1277,6 +1296,21 @@ fn validate_source_collection_row(
             )
         })?)
     };
+    if form != CompositeTypeForm::Map && row.key_node.is_some() {
+        return Err(source_collection_error(
+            requested,
+            id,
+            match key_policy {
+                CollectionKeyErrorPolicy::ExactIdentity => {
+                    ExactTypeProjectionErrorCode::MismatchedIdentityWitness
+                }
+                CollectionKeyErrorPolicy::TypedCollectionKey => {
+                    ExactTypeProjectionErrorCode::MismatchedCollectionKey
+                }
+            },
+            work,
+        ));
+    }
     if form == CompositeTypeForm::Map {
         poll_bounded_step(
             work,
@@ -1285,11 +1319,20 @@ fn validate_source_collection_row(
             "source_map_key",
             1,
         )?;
-        if !source_map_key_matches(package, row, requested, work)? {
+        let key_check = source_map_key_matches(package, row, requested, work)?;
+        if key_check != SourceMapKeyCheck::Match {
             return Err(source_collection_error(
                 requested,
                 id,
-                ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
+                match (key_check, key_policy) {
+                    (
+                        SourceMapKeyCheck::KeyMismatch,
+                        CollectionKeyErrorPolicy::TypedCollectionKey,
+                    ) => {
+                        ExactTypeProjectionErrorCode::MismatchedCollectionKey
+                    }
+                    _ => ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
+                },
                 work,
             ));
         }
@@ -1397,9 +1440,13 @@ impl SelectedExactIdentities {
         bounds: &Bounds,
         storage: &StorageBudget,
     ) -> Result<Self, ExactTypeProjectionBoundedError> {
-        let required = package.models.selected_declarations().filter_map(|(id, declaration)| {
-            (declaration.form == super::model_members::DeclarationForm::VariantType).then_some(id)
-        });
+        let required = package
+            .models
+            .selected_declarations()
+            .filter_map(|(id, declaration)| {
+                (declaration.form == super::model_members::DeclarationForm::VariantType)
+                    .then_some(id)
+            });
         self.with_admitted_model_enum_rows_for_bounded(package, rows, required, bounds, storage)
     }
 
@@ -1414,14 +1461,48 @@ impl SelectedExactIdentities {
         bounds: &Bounds,
         storage: &StorageBudget,
     ) -> Result<Self, ExactTypeProjectionBoundedError> {
+        self.with_admitted_model_enum_rows_mode_bounded(
+            package, rows, required, bounds, storage, false,
+        )
+    }
+
+    pub(in crate::checked_package::v2) fn with_admitted_reached_model_enum_rows_bounded<'a>(
+        self,
+        package: &CheckedPackageV2,
+        rows: super::SelectedModelEnumRows<'_>,
+        required: impl IntoIterator<Item = &'a CheckedNodeId>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, ExactTypeProjectionBoundedError> {
+        self.with_admitted_model_enum_rows_mode_bounded(
+            package, rows, required, bounds, storage, true,
+        )
+    }
+
+    fn with_admitted_model_enum_rows_mode_bounded<'a>(
+        self,
+        package: &CheckedPackageV2,
+        rows: super::SelectedModelEnumRows<'_>,
+        required: impl IntoIterator<Item = &'a CheckedNodeId>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+        reached_only: bool,
+    ) -> Result<Self, ExactTypeProjectionBoundedError> {
         let mut budget = ProjectionBudget::new(bounds, storage);
         if let Some(first) = package.resolved_graph().nodes.first() {
             self.check_binding(package, &mut budget, &first.node_id)
                 .map_err(bounded_projection_error)?;
         }
-        let shapes = super::model_enum_witness::join_shapes_runtime_bounded(
-            package, rows, required, bounds, storage,
-        )
+        let joined = if reached_only {
+            super::model_enum_witness::join_shapes_reached_runtime_bounded(
+                package, rows, required, bounds, storage,
+            )
+        } else {
+            super::model_enum_witness::join_shapes_runtime_bounded(
+                package, rows, required, bounds, storage,
+            )
+        };
+        let shapes = joined
         .map_err(|error| match error {
             super::SelectedModelEnumBoundedError::Stopped(stop) => {
                 ExactTypeProjectionBoundedError::Stopped(stop)
@@ -2647,6 +2728,7 @@ impl SelectedExactIdentities {
                 .enumerate()
                 .map(|(index, row)| (index, storage::RowClaim::Borrowed(row))),
             &mut budget,
+            CollectionKeyErrorPolicy::ExactIdentity,
         )
         .map_err(bounded_projection_error)
     }
@@ -2666,6 +2748,7 @@ impl SelectedExactIdentities {
             rows.into_iter()
                 .map(|(index, row)| (index, storage::RowClaim::Borrowed(row))),
             &mut budget,
+            CollectionKeyErrorPolicy::ExactIdentity,
         )
         .map_err(bounded_projection_error)
     }
@@ -2682,6 +2765,7 @@ impl SelectedExactIdentities {
             rows.into_iter()
                 .map(|(index, row)| (index, storage::RowClaim::Owned(row))),
             budget,
+            CollectionKeyErrorPolicy::ExactIdentity,
         )
     }
 
@@ -2690,6 +2774,7 @@ impl SelectedExactIdentities {
         package: &CheckedPackageV2,
         rows: impl IntoIterator<Item = (usize, storage::RowClaim<'r, SelectedSourceCollectionRow>)>,
         budget: &mut ProjectionBudget<'_>,
+        key_policy: CollectionKeyErrorPolicy,
     ) -> Result<Self, ExactTypeProjectionError> {
         let mut rows = rows.into_iter().peekable();
         let Some((_, first)) = rows
@@ -2706,7 +2791,13 @@ impl SelectedExactIdentities {
                 .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
             for (_, row) in rows {
                 let id = &row.structural_node;
-                validate_source_collection_row(package, &row, id, budget)?;
+                validate_source_collection_row(
+                    package,
+                    &row,
+                    id,
+                    budget,
+                    key_policy,
+                )?;
                 if edited.contains_key(id) {
                     return Err(source_collection_error(
                         id,
@@ -2725,6 +2816,25 @@ impl SelectedExactIdentities {
                 .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
             Ok(selected)
         })()
+    }
+
+    /// Monitor closure joins preserve a typed key refusal for the caller.
+    pub(super) fn with_monitor_source_collection_rows_ref_bounded<'r>(
+        &self,
+        package: &CheckedPackageV2,
+        rows: impl IntoIterator<Item = (usize, &'r SelectedSourceCollectionRow)>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, ExactTypeProjectionBoundedError> {
+        let mut budget = bounded_projection_budget(bounds, storage);
+        self.with_indexed_source_collection_claims(
+            package,
+            rows.into_iter()
+                .map(|(index, row)| (index, storage::RowClaim::Borrowed(row))),
+            &mut budget,
+            CollectionKeyErrorPolicy::TypedCollectionKey,
+        )
+        .map_err(bounded_projection_error)
     }
 
     /// Structurally joined collection rows, keyed by final emitted type node.
@@ -2901,6 +3011,8 @@ pub enum ExactTypeProjectionErrorCode {
     IncompleteIdentityWitness,
     /// A selected declaration row disagrees with admission-retained facts.
     MismatchedIdentityWitness,
+    /// A collection producer's map key disagrees with the admitted key edge.
+    MismatchedCollectionKey,
     /// Competing rows claim one selected declaration or structural node.
     ConflictingIdentityWitness,
     /// The selected declaration is not resolved in the admitted package.
@@ -2920,6 +3032,7 @@ impl ExactTypeProjectionErrorCode {
             Self::UnavailableIdentityWitness => "unavailable_identity_witness",
             Self::IncompleteIdentityWitness => "incomplete_identity_witness",
             Self::MismatchedIdentityWitness => "mismatched_identity_witness",
+            Self::MismatchedCollectionKey => "mismatched_collection_key",
             Self::ConflictingIdentityWitness => "conflicting_identity_witness",
             Self::UnresolvedSelectedDeclaration => "unresolved_selected_declaration",
             Self::UnsupportedExactType => "unsupported_exact_type",
@@ -2935,6 +3048,7 @@ impl ExactTypeProjectionErrorCode {
             Self::UnavailableIdentityWitness,
             Self::IncompleteIdentityWitness,
             Self::MismatchedIdentityWitness,
+            Self::MismatchedCollectionKey,
             Self::ConflictingIdentityWitness,
             Self::UnresolvedSelectedDeclaration,
             Self::UnsupportedExactType,
@@ -4193,7 +4307,13 @@ fn project_source_collection(
     let mut seen = storage::LeasedVec::with_capacity(work.storage(), 0)
         .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
     loop {
-        validate_source_collection_row(package, row, requested, work)?;
+        validate_source_collection_row(
+            package,
+            row,
+            requested,
+            work,
+            CollectionKeyErrorPolicy::ExactIdentity,
+        )?;
         if !seen
             .insert_unique(&row.structural_node)
             .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?
@@ -5093,8 +5213,10 @@ impl CheckedPackageV2 {
             storage::copy_node(requested, work.storage())
                 .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?,
         );
+        let projected_type_id = collection_row(original_type_id)
+            .map_or(original_type_id, |row| &row.base_node);
         let type_node = storage::Leased::new(
-            storage::copy_node(original_type_id, work.storage())
+            storage::copy_node(projected_type_id, work.storage())
                 .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?,
         );
         Ok(ExactTypeProjection {
@@ -5114,6 +5236,7 @@ impl CheckedPackageV2 {
             .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?,
         })
     }
+
 }
 
 /// `projected` with `bound` declared; its key and values carry over unchanged.

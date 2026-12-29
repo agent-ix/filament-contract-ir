@@ -5,12 +5,12 @@
 //! canonical form identically regardless of which closed schema is decoded
 //! from the resulting value.
 
-use super::shared::{push_index, push_key, CheckedOperandEntry};
 use super::shared::{
     CheckedArtifactRef, CheckedNodeId, CheckedPackageIncomplete, CheckedPackageLimit,
     CheckedPackageReadLimits, CheckedPackageRefusal, CheckedPackageRefusalCause,
     CheckedPackageRefusalCode, CheckedSourceRef, JsonPointer, RefusalFields,
 };
+use super::shared::{CheckedOperandEntry, push_index, push_key};
 use super::terms::{At, Cursor, TermSource};
 use super::v2::read_charge::{ReadStorage, Site, WalkScratch};
 use super::v2::{
@@ -18,8 +18,8 @@ use super::v2::{
 };
 use filament_walk::{Children, Walk};
 use ix_trace_rs::implements;
-use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::Deserialize;
+use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -46,9 +46,9 @@ impl ValidationFailure {
         storage: filament_exact::StorageLease,
     ) -> Result<Self, filament_exact::Stop> {
         match self {
-            Self::Refused(refusal) => (*refusal)
+            Self::Refused(mut refusal) => refusal
                 .with_building_storage(storage)
-                .map(|refusal| Self::Refused(Box::new(refusal))),
+                .map(|()| Self::Refused(refusal)),
             other => Ok(other),
         }
     }
@@ -1947,20 +1947,20 @@ impl<'de> Visitor<'de> for StrictSeed<'_> {
 #[cfg(test)]
 mod tests {
     use super::{
-        canonical_value, first_difference, validate_term, with_unmetered_ids, Step, TermGrammar,
-        TermSource, Trail, ValidationFailure,
+        Step, TermGrammar, TermSource, Trail, ValidationFailure, canonical_value, first_difference,
+        validate_term, with_unmetered_ids,
     };
     use crate::checked_package::shared::{
         CheckedPackageReadLimits, CheckedPackageRefusalCode, JsonPointer,
     };
     use ix_trace_rs::trace;
-    use serde_json::{json, Number, Value};
+    use serde_json::{Number, Value, json};
 
     #[trace("TC-047", "FR-035-AC-37")]
     #[test]
     fn bounded_v1_term_walk_polls_a_sibling_that_needs_no_growth() {
-        use crate::checked_package::v2::{CheckedJson, PackageReadStage, ReadContext, TermNode};
         use super::{Ids, Site};
+        use crate::checked_package::v2::{CheckedJson, PackageReadStage, ReadContext, TermNode};
         use filament_exact::{CancelCause, Stop};
 
         let body = CheckedJson::from_serializable(&json!({
@@ -2186,7 +2186,7 @@ mod tests {
 
 #[cfg(test)]
 mod depth_tests {
-    use super::{read_value, strict_json_value, strict_shape, ValidationFailure};
+    use super::{ValidationFailure, read_value, strict_json_value, strict_shape};
     use crate::checked_package::shared::{
         CheckedPackageReadLimits, CheckedPackageRefusalCode, JsonPointer,
     };

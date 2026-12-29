@@ -1776,6 +1776,7 @@ mod map_types;
 fn runtime_member_helpers_precharge_each_owned_layer_and_unit_handle() {
     fn check(
         expected: MemberType,
+        expected_retained_bytes: u64,
         mut read: impl FnMut(
             &filament_exact::Bounds,
             &filament_exact::StorageBudget,
@@ -1789,39 +1790,61 @@ fn runtime_member_helpers_precharge_each_owned_layer_and_unit_handle() {
             filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
         let result = read(&bounds, &ample).unwrap();
         assert_eq!(result.as_deref(), Some(&expected));
-        let live = ample.live();
+        assert_eq!(
+            ample.live(),
+            expected_retained_bytes,
+            "the fixture's independently counted retained payload"
+        );
         drop(result);
         assert_eq!(ample.live(), 0);
-        let mut required = None;
-        for storage in 0..=live.saturating_add(1024) {
-            let candidate =
-                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, storage);
-            match read(&bounds, &candidate) {
-                Ok(result) => {
-                    assert_eq!(
-                        result.as_deref(),
-                        Some(&expected),
-                        "first admitted bound for {expected:?}"
-                    );
-                    drop(result);
-                    assert_eq!(candidate.live(), 0);
-                    required = Some(storage);
-                    break;
-                }
-                Err(_) => assert_eq!(candidate.live(), 0),
-            }
-        }
-        let required = required.expect("the helper admits within the bounded search");
-        for storage in 0..required {
+        if expected_retained_bytes > 0 {
             let short = filament_exact::StorageBudget::new(
                 filament_exact::StorageClass::Workspace,
-                storage,
+                expected_retained_bytes - 1,
             );
+            let stop = read(&bounds, &short).expect_err("the below-peak bound refuses");
             assert!(
-                read(&bounds, &short).is_err(),
-                "storage {storage} must refuse before ownership for {expected:?} (bound {required})"
+                matches!(stop, filament_exact::Stop::Physical(filament_exact::PhysicalStop::WorkspaceLimit { bound, .. }) if bound == expected_retained_bytes - 1),
+                "the refusal keeps its typed workspace bound for {expected:?}: {stop:?}"
             );
             assert_eq!(short.live(), 0);
+        }
+    }
+
+    fn retained_member_fixture_bytes(member: &MemberType) -> u64 {
+        use std::mem::size_of;
+        match member {
+            MemberType::Option(inner) => {
+                size_of::<MemberType>() as u64 + retained_member_fixture_bytes(inner)
+            }
+            MemberType::Collection { element, .. } => {
+                size_of::<MemberType>() as u64 + retained_member_fixture_bytes(element)
+            }
+            MemberType::Quantity(node)
+            | MemberType::Reference(node)
+            | MemberType::Record(node)
+            | MemberType::Tuple(node)
+            | MemberType::Variant(node) => {
+                (node.path.len() * size_of::<CheckedNodePathSegment>()) as u64
+            }
+            MemberType::CarriedRational(_, node) => {
+                (node.path.len() * size_of::<CheckedNodePathSegment>()) as u64
+            }
+            MemberType::TextBounds(bounds) => bounds.profile.len() as u64,
+            MemberType::Boolean
+            | MemberType::Integer
+            | MemberType::Float32
+            | MemberType::Float64
+            | MemberType::String
+            | MemberType::Uuid
+            | MemberType::Timestamp
+            | MemberType::Bytes
+            | MemberType::JsonObject
+            | MemberType::Clock
+            | MemberType::ClockReference
+            | MemberType::IntRange(_)
+            | MemberType::RationalRange(_)
+            | MemberType::DecimalRange(_) => 0,
         }
     }
 
@@ -1890,17 +1913,21 @@ fn runtime_member_helpers_precharge_each_owned_layer_and_unit_handle() {
             })),
         ),
     ] {
-        check(expected, |bounds, storage| {
+        let retained = retained_member_fixture_bytes(&expected);
+        check(expected, retained, |bounds, storage| {
             model.element_type_runtime_bounded(&type_ref, bounds, storage)
         });
     }
     let slot = &model.object_types[WIDGET].fields[0].slot;
-    check(
-        MemberType::Collection {
+    let expected = MemberType::Collection {
             kind: CollectionKind::Set,
             element: Box::new(MemberType::Integer),
             bounds: Some((0, 3)),
-        },
+        };
+    let retained = retained_member_fixture_bytes(&expected);
+    check(
+        expected,
+        retained,
         |bounds, storage| model.slot_type_runtime_bounded(slot, bounds, storage),
     );
 }

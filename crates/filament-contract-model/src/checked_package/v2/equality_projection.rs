@@ -2305,6 +2305,31 @@ impl CheckedPackageV2 {
         .map_err(bounded_equality_error)
     }
 
+    /// Read from a selected application row and the borrowed complete fact
+    /// and source-unit channels. Those channels are filtered by application
+    /// and occurrence during the join, without copying their payloads.
+    pub(super) fn admitted_equality_selected_with_whole_facts_bounded(
+        &self,
+        application: &CheckedNodeId,
+        occurrence: &CheckedOccurrence,
+        application_rows: &[&SelectedEqualityApplicationRow],
+        fact_rows: &[SelectedEqualityFactRow],
+        source_unit_rows: &[SelectedSourceUnitRow],
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<LeasedEqualityDecision, AdmittedEqualityBoundedReadError> {
+        let mut work = EqualityBudget::bounded(bounds, storage);
+        self.admitted_equality_in(
+            application,
+            occurrence,
+            EqualityRows::Selected(application_rows),
+            EqualityRows::All(fact_rows),
+            EqualityRows::All(source_unit_rows),
+            &mut work,
+        )
+        .map_err(bounded_equality_error)
+    }
+
     #[implements("FR-353-AC-4")]
     pub(super) fn admitted_equality_in(
         &self,

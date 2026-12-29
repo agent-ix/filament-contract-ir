@@ -7,16 +7,16 @@ use super::authority::{
     SelectedMonitorAuthorityErrorCode, SelectedMonitorAuthorityReceipt, SelectedMonitorAuthorityRow,
 };
 use super::layout_context::SelectedMonitorLayoutContext;
-use super::reached_model_read::{exact_bounded_error, ReachedProducerRows};
+use super::reached_model_read::{ReachedProducerRows, exact_bounded_error};
 use super::{CheckedMonitorClockRead, CheckedMonitorClockReadErrorCode, CheckedMonitorPlanRef};
 use crate::checked_package::v2::equality_projection::equality_operator;
 use crate::checked_package::v2::native_join_storage as storage;
 use crate::checked_package::v2::{
-    AdmittedEqualityReadErrorCode, ApplicationOperator,
-    BoundedDomainForm, CheckedNodeId, CheckedNodeKind, CheckedOccurrence, CheckedOccurrenceRole,
-    CheckedTerm, ExactTypeProjection, ExactTypeProjectionErrorCode, ScalarTypeForm,
-    SelectedEqualityApplicationRow, SelectedEqualityFactRow, SelectedExactDeclarationRow,
-    SelectedExactFieldRow, SelectedExactIdentities, SelectedFactEquality, SelectedFactEqualityId,
+    AdmittedEqualityReadErrorCode, ApplicationOperator, BoundedDomainForm, CheckedNodeId,
+    CheckedNodeKind, CheckedOccurrence, CheckedOccurrenceRole, CheckedTerm, ExactTypeProjection,
+    ExactTypeProjectionErrorCode, ScalarTypeForm, SelectedEqualityApplicationRow,
+    SelectedEqualityFactRow, SelectedExactDeclarationRow, SelectedExactFieldRow,
+    SelectedExactIdentities, SelectedFactEquality, SelectedFactEqualityId,
     SelectedModelEnumDeclarationRow, SelectedModelEnumErrorCode, SelectedModelEnumMemberRow,
     SelectedModelEnumShapeRow, SelectedSourceCollectionRow, SelectedSourceEnumRow,
     SelectedSourceRecordRow, SelectedSourceTupleRow, SelectedSourceUnionRow, SelectedSourceUnitRow,
@@ -389,34 +389,14 @@ impl<'a> CheckedMonitorPlanRef<'a> {
                         .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
                 }
             }
-            let mut fact_rows = storage::LeasedVec::with_capacity(storage, 0)
-                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
-            for row in rows.equality_facts {
-                bounds
-                    .poll()
-                    .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
-                fact_rows
-                    .push(row)
-                    .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
-            }
-            let mut source_unit_rows = storage::LeasedVec::with_capacity(storage, 0)
-                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
-            for row in rows.source_units {
-                bounds
-                    .poll()
-                    .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
-                source_unit_rows
-                    .push(row)
-                    .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
-            }
             let decision = self
                 .package
-                .admitted_equality_selected_bounded(
+                .admitted_equality_selected_with_whole_facts_bounded(
                     id,
                     occurrence,
                     &application_rows,
-                    &fact_rows,
-                    &source_unit_rows,
+                    rows.equality_facts,
+                    rows.source_units,
                     bounds,
                     storage,
                 )
@@ -512,7 +492,7 @@ impl<'a> CheckedMonitorPlanRef<'a> {
                 storage,
             )
             .map_err(exact_bounded_error)?
-            .with_indexed_source_collection_rows_ref_bounded(
+            .with_monitor_source_collection_rows_ref_bounded(
                 self.package,
                 source_collections.iter().copied(),
                 bounds,
@@ -522,23 +502,8 @@ impl<'a> CheckedMonitorPlanRef<'a> {
                 SelectedMonitorTypeClosureBoundedError::Refused(error)
                     if error.code
                         == SelectedMonitorTypeClosureErrorCode::Exact(
-                            ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
-                        )
-                                && error.at.as_ref().is_some_and(|at| {
-                            source_collections.iter().any(|(_, row)| {
-                                let locus_matches = row.structural_node == **at
-                                    || row.key_node.as_ref().is_some_and(|key| *key == **at);
-                                let malformed_key = match self.package.node_kind(&row.base_node) {
-                                    Some(CheckedNodeKind::CompositeType(
-                                        crate::checked_package::v2::CompositeTypeForm::Map,
-                                    )) => row.key_node.as_ref().is_none_or(|key| {
-                                        key == &row.element_node
-                                    }),
-                                    _ => row.key_node.is_some(),
-                                };
-                                locus_matches && malformed_key
-                            })
-                        }) =>
+                            ExactTypeProjectionErrorCode::MismatchedCollectionKey,
+                        ) =>
                 {
                     SelectedMonitorTypeClosureBoundedError::Refused(
                         SelectedMonitorTypeClosureError {

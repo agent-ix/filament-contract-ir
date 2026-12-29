@@ -1937,13 +1937,11 @@ impl PartialEq for CheckedPackageV2 {
 
 impl Eq for CheckedPackageV2 {}
 
-/// The validation visits and live read storage of one read: a caller's
-/// context (the strict read), or a bounded context of its own (lowering and
-/// unit tests).
+/// The live read storage and kernel bounds for one read: a caller's context
+/// (the strict read), or a bounded context of its own (lowering and tests).
 pub(super) struct ReadContext<'b> {
     source: ContextSource,
     execution: native_join_budget::JoinExecution,
-    visits: u64,
     active_locus: Option<NativeJoinLocus>,
     /// Where the graph stage's heap requests are reserved.
     site: Option<graph_storage::ReadSite>,
@@ -2100,9 +2098,7 @@ impl<'b> ReadContext<'b> {
             execution: native_join_budget::JoinExecution {
                 bounds: bounds.clone(),
                 storage: storage.clone(),
-                visit_limit: None,
             },
-            visits: 0,
             active_locus: None,
             site: None,
             bodies: None,
@@ -2111,20 +2107,7 @@ impl<'b> ReadContext<'b> {
 
     pub(super) fn for_reader(limits: CheckedPackageReadLimits) -> Self {
         let execution = native_join_budget::JoinExecution::for_reader(limits);
-        let mut context = Self::bounded(&execution.bounds, &execution.storage);
-        context.execution.visit_limit = execution.visit_limit;
-        context
-    }
-
-    /// A direct bounded context with an explicit discrete join-visit budget.
-    pub(super) fn bounded_with_visit_limit(
-        bounds: &filament_exact::Bounds,
-        storage: &filament_exact::StorageBudget,
-        visit_limit: u64,
-    ) -> Self {
-        let mut context = Self::bounded(bounds, storage);
-        context.execution.visit_limit = Some(visit_limit);
-        context
+        Self::bounded(&execution.bounds, &execution.storage)
     }
 
     pub(super) fn bounds(&self) -> &filament_exact::Bounds {
@@ -2329,26 +2312,14 @@ impl<'b> ReadContext<'b> {
     #[implements("FR-355-AC-4")]
     pub(super) fn charge(
         &mut self,
-        work: u64,
-        at: impl FnOnce() -> JsonPointer,
+        _work: u64,
+        _at: impl FnOnce() -> JsonPointer,
     ) -> Result<(), ValidationFailure> {
         if let Err(stop) = self.execution.bounds.poll() {
             if let ContextSource::Bounded { stop: recorded, .. } = &mut self.source {
                 *recorded = Some(stop.clone());
             }
             return Err(ValidationFailure::Stopped(stop));
-        }
-        if let Some(limit) = self.execution.visit_limit {
-            let consumed = self.visits.saturating_add(work);
-            if consumed > limit {
-                return Err(ValidationFailure::incomplete(
-                    CheckedPackageLimit::Edges,
-                    limit,
-                    consumed,
-                    Some(at()),
-                ));
-            }
-            self.visits = consumed;
         }
         Ok(())
     }
@@ -5778,7 +5749,7 @@ fn validate_graph<'w>(
     extension::validate(wire, &kinds, &terms, &index, evidence, &owners, cx)?;
     let declarations = owners.index_charged(&mut Budget::node(cx, 0))?;
     frame::validate_frame_semantics(
-        cx.retained(frames),
+        &mut frames,
         &graph.nodes,
         &kinds,
         &index,

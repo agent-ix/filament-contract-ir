@@ -10319,30 +10319,12 @@ mod tests {
         lock: &CheckedPackageLockV2,
         opaque_law_definitions: bool,
     ) -> Result<Option<ValidationFailure>, ValidationFailure> {
-        defect_for_graph_mode_with_visit_limit(nodes, lock, opaque_law_definitions, None)
-    }
-
-    fn defect_for_graph_mode_with_visit_limit(
-        nodes: Vec<CheckedSemanticNodeV2>,
-        lock: &CheckedPackageLockV2,
-        opaque_law_definitions: bool,
-        visit_limit: Option<u64>,
-    ) -> Result<Option<ValidationFailure>, ValidationFailure> {
         let index: GraphIndex<'_> = nodes
             .iter()
             .enumerate()
             .map(|(position, node)| (&node.node_id, position))
             .collect();
-        let mut cx = if let Some(visit_limit) = visit_limit {
-            let bounds = crate::checked_package::v2::test_unbounded_bounds();
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                u64::MAX,
-            );
-            ReadContext::bounded_with_visit_limit(&bounds, &storage, visit_limit)
-        } else {
-            unbounded_context()
-        };
+        let mut cx = unbounded_context();
         let kinds = kinds_of(&nodes);
         let terms = decoded_terms(&nodes);
         let structural_keys: Vec<_> = nodes
@@ -11742,7 +11724,7 @@ mod tests {
     fn leaves_defect(
         identity: &str,
         leaves: Value,
-        mut types: Vec<CheckedSemanticNodeV2>,
+        types: Vec<CheckedSemanticNodeV2>,
         operands: impl IntoIterator<Item = char>,
     ) -> (
         Result<Option<ValidationFailure>, ValidationFailure>,
@@ -11777,27 +11759,10 @@ mod tests {
     fn leaves_defect_locked(
         identity: &str,
         leaves: Value,
-        types: Vec<CheckedSemanticNodeV2>,
-        operands: impl IntoIterator<Item = char>,
-        result: Option<char>,
-        lock: &CheckedPackageLockV2,
-    ) -> (
-        Result<Option<ValidationFailure>, ValidationFailure>,
-        CheckedNodeId,
-    ) {
-        leaves_defect_locked_with_visit_limit(
-            identity, leaves, types, operands, result, lock, None,
-        )
-    }
-
-    fn leaves_defect_locked_with_visit_limit(
-        identity: &str,
-        leaves: Value,
         mut types: Vec<CheckedSemanticNodeV2>,
         operands: impl IntoIterator<Item = char>,
         result: Option<char>,
         lock: &CheckedPackageLockV2,
-        visit_limit: Option<u64>,
     ) -> (
         Result<Option<ValidationFailure>, ValidationFailure>,
         CheckedNodeId,
@@ -11822,7 +11787,7 @@ mod tests {
         let mut graph = vec![root];
         graph.append(&mut types);
         (
-            defect_for_graph_mode_with_visit_limit(graph, lock, false, visit_limit),
+            defect_for_graph_mode(graph, lock, false),
             locus,
         )
     }
@@ -13516,13 +13481,12 @@ mod tests {
         );
     }
 
-    /// Nesting is bounded by the work budget, not a depth cutoff: text under
-    /// 40 options is still found, and 2000 options of integer exhaust the
-    /// budget instead of being admitted or overflowing the stack.
+    /// The iterative type walk handles both ordinary and deep nested inputs
+    /// without a synthetic visit counter or recursion cutoff.
     #[trace("TC-048", "FR-038-AC-43")]
     #[test]
-    fn tc_048_leaf_walk_depth_is_bounded_by_the_work_budget() {
-        let chain = |depth: u32, leaf: &str, visit_limit: u64| {
+    fn tc_048_leaf_walk_depth_is_iterative() {
+        let chain = |depth: u32, leaf: &str| {
             let id = |level: u32| char::from_u32(0x4e00 + level).expect("test id");
             let mut types = vec![scalar_type_node('x', leaf)];
             types.extend((0..depth).map(|level| {
@@ -13537,25 +13501,21 @@ mod tests {
             let mut graph = types;
             graph.push(parameter_of('a', outer));
             graph.push(parameter_of('b', outer));
-            leaves_defect_locked_with_visit_limit(
+            leaves_defect_locked(
                 "filament.op.structural.eq",
                 json!([]),
                 graph,
                 ['a', 'b'],
                 None,
                 &text_selecting_lock(),
-                Some(visit_limit),
             )
         };
-        let (result, locus) = chain(40, "text", 1024);
+        let (result, locus) = chain(40, "text");
         assert_eq!(result, leaves_missing(locus), "text under 40 options");
-        let (result, _) = chain(40, "integer", 1024);
+        let (result, _) = chain(40, "integer");
         assert_eq!(result, Ok(None), "integer under 40 options");
-        let (result, _) = chain(2000, "integer", 1024);
-        assert!(
-            matches!(&result, Err(ValidationFailure::Incomplete(incomplete)) if incomplete.limit_kind == CheckedPackageLimit::Edges),
-            "2000 nested options must exhaust the visit budget, got {result:?}"
-        );
+        let (result, _) = chain(2000, "integer");
+        assert_eq!(result, Ok(None), "2000 nested options are walked iteratively");
     }
 
     /// The leaf count settles before any leaf's mode: with a leaf whose mode
