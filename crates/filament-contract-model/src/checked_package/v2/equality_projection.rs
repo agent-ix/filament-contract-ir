@@ -20,9 +20,9 @@ use super::{
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence, CheckedSourceMapEntry};
 use filament_exact::{
-    Bounds, FloatType, IeeeWidth, Integer, IntegerInterval, Location, NodeKey, Rational,
-    PathSegmentView, RoundingMode, Stop, StorageBox, StorageBudget, StorageLease, TextProfile,
-    TextType, UnitId, ValueType,
+    Bounds, FloatType, IeeeWidth, Integer, IntegerInterval, Location, NodeKey, PathSegmentView,
+    Rational, RoundingMode, Stop, StorageBox, StorageBudget, StorageLease, TextProfile, TextType,
+    UnitId, ValueType,
 };
 use filament_semantic_value::declaration::{
     AdmittedEqualityDecision, EqualityDecisionDescriptor, EqualityEnumDeclarationDescriptor,
@@ -30,8 +30,8 @@ use filament_semantic_value::declaration::{
     EqualityUnitDescriptor, EqualityUnitEdgeDescriptor, EqualityUnitForm,
 };
 use filament_semantic_value::reader_admission::{
-    mint_admitted_equality_decision, EqualityMaterializationCode, EqualityMaterializationError,
-    EqualityMaterializationLocus, ReaderSeal,
+    EqualityMaterializationCode, EqualityMaterializationError, EqualityMaterializationLocus,
+    ReaderSeal, mint_admitted_equality_decision,
 };
 use ix_trace_rs::implements;
 
@@ -2272,7 +2272,7 @@ impl CheckedPackageV2 {
         self.admitted_equality_in(
             application,
             occurrence,
-            EqualityRows::All(application_rows),
+            EqualityRows::Selected(application_rows),
             EqualityRows::All(fact_rows),
             EqualityRows::All(source_unit_rows),
             &mut work,
@@ -2312,7 +2312,7 @@ impl CheckedPackageV2 {
         &self,
         application: &CheckedNodeId,
         occurrence: &CheckedOccurrence,
-        application_rows: &[&SelectedEqualityApplicationRow],
+        application_rows: &[SelectedEqualityApplicationRow],
         fact_rows: &[SelectedEqualityFactRow],
         source_unit_rows: &[SelectedSourceUnitRow],
         bounds: &Bounds,
@@ -2322,7 +2322,7 @@ impl CheckedPackageV2 {
         self.admitted_equality_in(
             application,
             occurrence,
-            EqualityRows::Selected(application_rows),
+            EqualityRows::All(application_rows),
             EqualityRows::All(fact_rows),
             EqualityRows::All(source_unit_rows),
             &mut work,
@@ -2477,6 +2477,9 @@ impl CheckedPackageV2 {
             .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
         for candidate in application_rows {
             charge_work(work, application, &candidate.application)?;
+            if &candidate.application != application || &candidate.occurrence != occurrence {
+                continue;
+            }
             check_node_key_text(work, &candidate.node_key)?;
             if candidate.application.package.as_ref() != self.wire.name.as_ref() {
                 return Err(read_error(

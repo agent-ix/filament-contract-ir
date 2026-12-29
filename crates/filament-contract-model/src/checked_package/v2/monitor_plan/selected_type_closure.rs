@@ -377,24 +377,12 @@ impl<'a> CheckedMonitorPlanRef<'a> {
         let mut equalities = storage::LeasedVec::with_capacity(storage, 0)
             .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
         for &(id, occurrence) in &equality_occurrences {
-            let mut application_rows = storage::LeasedVec::with_capacity(storage, 0)
-                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
-            for row in rows.equality_applications {
-                bounds
-                    .poll()
-                    .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
-                if row.application == *id && row.occurrence == *occurrence {
-                    application_rows
-                        .push(row)
-                        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
-                }
-            }
             let decision = self
                 .package
                 .admitted_equality_selected_with_whole_facts_bounded(
                     id,
                     occurrence,
-                    &application_rows,
+                    rows.equality_applications,
                     rows.equality_facts,
                     rows.source_units,
                     bounds,
@@ -498,23 +486,7 @@ impl<'a> CheckedMonitorPlanRef<'a> {
                 bounds,
                 storage,
             )
-            .map_err(|error| match exact_bounded_error(error) {
-                SelectedMonitorTypeClosureBoundedError::Refused(error)
-                    if error.code
-                        == SelectedMonitorTypeClosureErrorCode::Exact(
-                            ExactTypeProjectionErrorCode::MismatchedCollectionKey,
-                        ) =>
-                {
-                    SelectedMonitorTypeClosureBoundedError::Refused(
-                        SelectedMonitorTypeClosureError {
-                            code: SelectedMonitorTypeClosureErrorCode::CollectionKey,
-                            at: error.at,
-                            occurrence: error.occurrence,
-                        },
-                    )
-                }
-                other => other,
-            })?;
+            .map_err(exact_bounded_error)?;
 
         let mut required_types = storage::LeasedVec::<&CheckedNodeId>::with_capacity(storage, 0)
             .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;

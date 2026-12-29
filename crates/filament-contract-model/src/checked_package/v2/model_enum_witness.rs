@@ -662,34 +662,28 @@ fn join_shapes_runtime_inner<'a>(
         cx.visit(id)?;
         required_ids.insert_unique(id)?;
     }
-    for row in rows.declarations {
-        cx.visit(&row.structural_node)?;
-    }
-    for row in rows.members {
-        cx.visit(&row.declaration_node)?;
-    }
     let mut declarations = storage::LeasedVec::with_capacity(cx.storage(), 0)?;
     for row in rows.declarations {
-        cx.visit(&row.structural_node)?;
-        if !reached_only || required_ids.binary_search(&&row.structural_node).is_ok() {
-            declarations.push(row)?;
+        if reached_only && required_ids.binary_search(&&row.structural_node).is_err() {
+            continue;
         }
+        cx.visit(&row.structural_node)?;
+        declarations.push(row)?;
     }
     let mut members = storage::LeasedVec::with_capacity(cx.storage(), 0)?;
     for row in rows.members {
-        cx.visit(&row.declaration_node)?;
-        if !reached_only || required_ids.binary_search(&&row.declaration_node).is_ok() {
-            members.push(row)?;
+        if reached_only && required_ids.binary_search(&&row.declaration_node).is_err() {
+            continue;
         }
+        cx.visit(&row.declaration_node)?;
+        members.push(row)?;
     }
     let enums = SelectedModelEnums::from_stage_rows_inner(
         package,
         declarations
             .iter()
             .map(|row| storage::RowClaim::Borrowed(*row)),
-        members
-            .iter()
-            .map(|row| storage::RowClaim::Borrowed(*row)),
+        members.iter().map(|row| storage::RowClaim::Borrowed(*row)),
         cx,
     )?;
     let mut selected = storage::LeasedVec::with_capacity(cx.storage(), 0)?;

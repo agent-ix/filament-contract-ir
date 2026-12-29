@@ -62,6 +62,7 @@ serde = { version = "1.0.228", features = ["derive", "rc"] }
 # text exact, so the canonical-bytes comparison of the value read holds
 # whatever other crates in the build turn on (FR-038-AC-111).
 serde_json = { version = "1.0.151", features = ["unbounded_depth", "float_roundtrip", "raw_value"] }
+triomphe = "0.1.17"
 # Locates a closed-schema decode failure at the member the decoder reached,
 # so a checked-package refusal carries the RFC 6901 pointer of that value.
 serde_path_to_error = "=0.1.20"
