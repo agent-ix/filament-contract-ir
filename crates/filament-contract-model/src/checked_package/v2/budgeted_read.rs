@@ -203,6 +203,7 @@ impl CheckedPackageV2 {
                 Ok(CheckedPackageV2BudgetedReadResult::Admitted(package))
             }
             CheckedPackageV2BudgetedReadResult::Refused(mut refusal) => {
+                let credited_payload = refusal.credited_payload_bytes();
                 let pending = refusal.pending_storage_bytes();
                 if pending == 0 {
                     let data = refusal.building_mut();
@@ -217,8 +218,13 @@ impl CheckedPackageV2 {
                 .and_then(|()| {
                     let shared = refusal.shared_bytes(budget.bounds(), budget.storage())?;
                     let bytes = refusal.owned_bytes().saturating_add(shared);
-                    let lease =
-                        Self::retain_diagnostic_bytes(bytes.saturating_sub(pending), budget)?;
+                    // Only the payload portion of the building reservation
+                    // overlaps this estimate. The reservation also owns Arc
+                    // counters and construction bookkeeping, so subtracting
+                    // its full size can silently erase newly retained shared
+                    // diagnostic data from the final lease.
+                    let additional = bytes.saturating_sub(credited_payload);
+                    let lease = Self::retain_diagnostic_bytes(additional, budget)?;
                     refusal.retain_storage(lease, budget.bounds(), budget.storage())
                 })
                 .map(CheckedPackageV2BudgetedReadResult::Refused)
@@ -851,7 +857,11 @@ mod canonical_verdict_tests {
     #[test]
     fn encoder_resource_failures_are_typed_stops_never_noncanonical_wire() {
         for matched in [true, false] {
-            for found in [None, Some(NoncanonicalValue::WholeNumberPastMaximum)] {
+            for found in [
+                None,
+                Some(NoncanonicalValue::WholeNumberPastMaximum),
+                Some(NoncanonicalValue::SerdeJsonNumberToken),
+            ] {
                 assert_eq!(
                     canonical_verdict(
                         Err(Error::ReservationDenied { requested: 64 }),
@@ -891,10 +901,7 @@ mod canonical_verdict_tests {
                 CanonicalVerdict::Noncanonical
             );
         }
-        for found in [
-            NoncanonicalValue::WholeNumberPastMaximum,
-            NoncanonicalValue::SerdeJsonNumberToken,
-        ] {
+        for found in [NoncanonicalValue::WholeNumberPastMaximum] {
             assert_eq!(
                 canonical_verdict(
                     Err(Error::Internal { invariant: "value" }),

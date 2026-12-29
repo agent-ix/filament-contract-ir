@@ -553,6 +553,7 @@ impl SelectedExactIdentities {
                 package,
                 self.source_collections.claims().enumerate(),
                 budget,
+                super::CollectionKeyErrorPolicy::ExactIdentity,
             )?;
         }
         Ok(())
