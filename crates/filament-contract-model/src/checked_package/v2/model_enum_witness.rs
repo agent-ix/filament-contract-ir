@@ -214,6 +214,10 @@ struct EnumVisits {
     storage: StorageBudget,
 }
 impl EnumVisits {
+    fn poll(&self) -> Result<(), RuntimeEnumError> {
+        self.bounds.poll().map_err(RuntimeEnumError::Stopped)
+    }
+
     fn edit<T: storage::IdentityRow>(
         &mut self,
         rows: &storage::IdentityRows<T>,
