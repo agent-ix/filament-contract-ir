@@ -2094,8 +2094,7 @@ impl SelectedExactIdentities {
             return self.empty_source_join(package, budget);
         };
         let mut selected = self
-            .begin_source_join(package, budget, first)
-            .map_err(|error| (error, false))?;
+            .begin_source_join(package, budget, first)?;
         let first = storage::Leased::new(
             storage::copy_node(first, budget.storage())
                 .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?,
@@ -2296,8 +2295,7 @@ impl SelectedExactIdentities {
             return self.empty_source_join(package, budget);
         };
         let mut selected = self
-            .begin_source_join(package, budget, first)
-            .map_err(|error| (error, false))?;
+            .begin_source_join(package, budget, first)?;
         (|| {
             let mut edited = selected
                 .source_records
