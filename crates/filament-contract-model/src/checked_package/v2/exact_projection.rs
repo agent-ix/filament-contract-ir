@@ -1299,6 +1299,18 @@ fn validate_source_collection_row(
             )
         })?)
     };
+    if form != CompositeTypeForm::Map
+        && row.key_node.is_some()
+        && key_policy == CollectionKeyErrorPolicy::TypedCollectionKey
+    {
+        *collection_key_mismatch = true;
+        return Err(source_collection_error(
+            requested,
+            id,
+            ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
+            work,
+        ));
+    }
     if form == CompositeTypeForm::Map {
         poll_bounded_step(
             work,
@@ -1347,24 +1359,16 @@ fn validate_source_collection_row(
             work,
         ));
     }
-    if form != CompositeTypeForm::Map && row.key_node.is_some() {
-        return Err(match key_policy {
-            CollectionKeyErrorPolicy::ExactIdentity => source_collection_error(
-                requested,
-                id,
-                ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
-                work,
-            ),
-            CollectionKeyErrorPolicy::TypedCollectionKey => {
-                *collection_key_mismatch = true;
-                source_collection_error(
-                    requested,
-                    id,
-                    ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
-                    work,
-                )
-            }
-        });
+    if form != CompositeTypeForm::Map
+        && row.key_node.is_some()
+        && key_policy == CollectionKeyErrorPolicy::ExactIdentity
+    {
+        return Err(source_collection_error(
+            requested,
+            id,
+            ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
+            work,
+        ));
     }
     let shape_matches = match (row.value_type.as_ref(), kind, form) {
         (ValueType::Collection(collection), Some(kind), _) => {

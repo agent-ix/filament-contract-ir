@@ -4071,6 +4071,34 @@ pub(super) mod tests {
             );
             assert_eq!(error.at.as_deref(), Some(&node));
 
+            let mut rows = Rows::new(&package);
+            let key = rows.reached_map().key_node.clone();
+            let unary = rows
+                .collections
+                .iter_mut()
+                .find(|row| row.key_node.is_none())
+                .expect("ordinary sequence");
+            let node = unary.structural_node.clone();
+            unary.key_node = key;
+            let mut missing_element = unary.element_node.clone();
+            missing_element.ordinal = missing_element.ordinal.saturating_add(10_000);
+            unary.element_node = missing_element;
+            let error = plan
+                .project_selected_type_closure_bounded(
+                    rows.view(),
+                    &crate::exact_fixture::bounds(),
+                    &crate::exact_fixture::storage(),
+                )
+                .expect_err("typed policy keeps the extra-key refusal before missing element");
+            let SelectedMonitorTypeClosureBoundedError::Refused(error) = error else {
+                panic!("typed extra-key refusal must be semantic")
+            };
+            assert_eq!(
+                error.code,
+                SelectedMonitorTypeClosureErrorCode::CollectionKey
+            );
+            assert_eq!(error.at.as_deref(), Some(&node));
+
             // An earlier invalid base points at a scalar declaration. A
             // later row's forged key aliases that locus, but cannot change
             // the earlier validator's exact mismatch classification.
