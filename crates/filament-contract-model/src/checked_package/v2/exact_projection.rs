@@ -4272,7 +4272,7 @@ fn compare_source_collection_value(
                 ValueType::Quantity(UnitId::Declared(_)),
             ) => {
                 return expected
-                    .try_eq_bounded(actual, budget.bounds(), budget.storage())
+                    .try_eq_bounded(actual, budget.bounds())
                     .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop));
             }
             (
